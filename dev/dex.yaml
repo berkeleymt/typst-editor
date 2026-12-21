@@ -1,0 +1,26 @@
+# A stand-in for id.berkeley.mt in development. Its mock connector signs
+# everyone in as the same person ("Kilgore Trout", group "authors") without a
+# Discord round trip.
+issuer: http://localhost:5556
+
+web:
+  http: 0.0.0.0:5556
+
+storage:
+  type: memory
+
+oauth2:
+  skipApprovalScreen: true
+
+connectors:
+  - type: mockCallback
+    id: mock
+    name: Mock
+
+staticClients:
+  - id: typst
+    name: BMT Typst
+    secret: dev-secret
+    redirectURIs:
+      - http://localhost:5173/auth/callback
+      - http://localhost:3000/auth/callback

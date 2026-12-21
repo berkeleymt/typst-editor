@@ -1,0 +1,183 @@
+//! OpenID Connect client for id.berkeley.mt (Dex; Discord is its only login).
+
+use anyhow::{Context, Result, anyhow};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use openidconnect::{
+    AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
+    EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
+    RedirectUrl, RefreshToken, RequestTokenError, Scope, TokenResponse,
+    core::{
+        CoreAuthenticationFlow, CoreClient, CoreErrorResponseType, CoreIdToken,
+        CoreProviderMetadata,
+    },
+    reqwest,
+};
+use serde::Deserialize;
+
+use crate::{config::Config, db::UserClaims};
+
+type Client = CoreClient<
+    EndpointSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointMaybeSet,
+    EndpointMaybeSet,
+>;
+
+pub struct Oidc {
+    client: Client,
+    http: reqwest::Client,
+}
+
+pub struct AuthRequest {
+    pub url: String,
+    pub state: String,
+    pub nonce: String,
+    pub pkce_verifier: String,
+}
+
+pub struct Tokens {
+    pub claims: UserClaims,
+    pub refresh_token: Option<String>,
+}
+
+pub enum RefreshError {
+    /// id.berkeley.mt says the login is over (revoked, replaced, or Discord ended it).
+    Refused,
+    /// We could not find out (outage, misconfiguration); the login may still be good.
+    Unknown(anyhow::Error),
+}
+
+impl Oidc {
+    pub async fn discover(config: &Config) -> Result<Self> {
+        let http = reqwest::ClientBuilder::new()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10))
+            .build()?;
+        let metadata = CoreProviderMetadata::discover_async(
+            IssuerUrl::new(config.oidc_issuer.clone())?,
+            &http,
+        )
+        .await
+        .with_context(|| format!("OIDC discovery at {}", config.oidc_issuer))?;
+        let client = CoreClient::from_provider_metadata(
+            metadata,
+            ClientId::new(config.oidc_client_id.clone()),
+            Some(ClientSecret::new(config.oidc_client_secret.clone())),
+        )
+        .set_redirect_uri(RedirectUrl::new(format!(
+            "{}/auth/callback",
+            config.public_url
+        ))?);
+        Ok(Self { client, http })
+    }
+
+    pub fn authorize(&self) -> AuthRequest {
+        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+        let (url, state, nonce) = self
+            .client
+            .authorize_url(
+                CoreAuthenticationFlow::AuthorizationCode,
+                CsrfToken::new_random,
+                Nonce::new_random,
+            )
+            // `groups`: permissions mapped from Discord roles. `offline_access`: a
+            // refresh token, so those are re-read without a new login.
+            .add_scope(Scope::new("profile".into()))
+            .add_scope(Scope::new("email".into()))
+            .add_scope(Scope::new("groups".into()))
+            .add_scope(Scope::new("offline_access".into()))
+            .set_pkce_challenge(challenge)
+            .url();
+        AuthRequest {
+            url: url.into(),
+            state: state.into_secret(),
+            nonce: nonce.secret().clone(),
+            pkce_verifier: verifier.into_secret(),
+        }
+    }
+
+    pub async fn redeem(
+        &self,
+        code: String,
+        pkce_verifier: String,
+        nonce: String,
+    ) -> Result<Tokens> {
+        let response = self
+            .client
+            .exchange_code(AuthorizationCode::new(code))?
+            .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
+            .request_async(&self.http)
+            .await
+            .context("redeeming the sign-in code")?;
+        let id_token = response.id_token().ok_or_else(|| anyhow!("no ID token"))?;
+        id_token.claims(&self.client.id_token_verifier(), &Nonce::new(nonce))?;
+        Ok(Tokens {
+            claims: user_claims(id_token)?,
+            refresh_token: response.refresh_token().map(|t| t.secret().clone()),
+        })
+    }
+
+    /// Reads the person's claims again. The refresh token returned replaces the one given.
+    pub async fn refresh(&self, refresh_token: String) -> Result<Tokens, RefreshError> {
+        let unknown = |e: anyhow::Error| RefreshError::Unknown(e);
+        let response = self
+            .client
+            .exchange_refresh_token(&RefreshToken::new(refresh_token))
+            .map_err(|e| unknown(e.into()))?
+            .request_async(&self.http)
+            .await
+            .map_err(|e| match &e {
+                RequestTokenError::ServerResponse(r)
+                    if *r.error() == CoreErrorResponseType::InvalidGrant =>
+                {
+                    RefreshError::Refused
+                }
+                _ => unknown(e.into()),
+            })?;
+        let id_token = response
+            .id_token()
+            .ok_or_else(|| unknown(anyhow!("no ID token")))?;
+        // A refreshed token carries no nonce of ours to compare.
+        id_token
+            .claims(&self.client.id_token_verifier(), |_: Option<&Nonce>| Ok(()))
+            .map_err(|e| unknown(e.into()))?;
+        Ok(Tokens {
+            claims: user_claims(id_token).map_err(unknown)?,
+            refresh_token: response.refresh_token().map(|t| t.secret().clone()),
+        })
+    }
+}
+
+/// Reads the claims we use from an ID token that has already been verified.
+fn user_claims(id_token: &CoreIdToken) -> Result<UserClaims> {
+    #[derive(Deserialize)]
+    struct Payload {
+        sub: String,
+        name: Option<String>,
+        preferred_username: Option<String>,
+        email: Option<String>,
+        picture: Option<String>,
+        #[serde(default)]
+        groups: Vec<String>,
+    }
+
+    let jwt = id_token.to_string();
+    let payload = jwt
+        .split('.')
+        .nth(1)
+        .ok_or_else(|| anyhow!("malformed ID token"))?;
+    let p: Payload = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+    Ok(UserClaims {
+        name: p
+            .name
+            .or(p.preferred_username)
+            .or_else(|| p.email.clone())
+            .unwrap_or_else(|| p.sub.clone()),
+        id: p.sub,
+        email: p.email,
+        avatar_url: p.picture,
+        groups: p.groups,
+    })
+}

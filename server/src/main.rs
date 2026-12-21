@@ -1,0 +1,70 @@
+mod api;
+mod auth;
+mod config;
+mod db;
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use axum::Router;
+use sqlx::PgPool;
+use tower_http::{
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
+
+use crate::config::Config;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<Config>,
+    pub db: PgPool,
+    pub oidc: Arc<auth::Oidc>,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt::init();
+
+    let config = Arc::new(Config::from_env()?);
+    let db = db::connect(&config.database_url).await?;
+    let oidc = Arc::new(auth::Oidc::discover(&config).await?);
+    let state = AppState {
+        config: config.clone(),
+        db: db.clone(),
+        oidc,
+    };
+
+    tokio::spawn(async move {
+        let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            hourly.tick().await;
+            if let Err(e) = db::delete_expired_sessions(&db).await {
+                tracing::warn!("deleting expired sessions: {e:#}");
+            }
+        }
+    });
+
+    let mut app = Router::new().merge(api::routes()).merge(auth::routes());
+    if let Some(dir) = &config.static_dir {
+        // Client-side routes all load the app shell.
+        let shell = ServeFile::new(dir.join("index.html"));
+        app = app.fallback_service(ServeDir::new(dir).fallback(shell));
+    }
+    let app = app.layer(TraceLayer::new_for_http()).with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(config.bind).await?;
+    tracing::info!("listening on {}", config.bind);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("SIGTERM handler");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        })
+        .await?;
+    Ok(())
+}
