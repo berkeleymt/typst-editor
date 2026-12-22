@@ -1,6 +1,7 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
 use std::collections::{BTreeSet, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -233,18 +234,18 @@ pub fn check_remote(url: &str, branch: &str, token: &Token) -> Result<Remote> {
     let connection = remote
         .connect_auth(git2::Direction::Fetch, Some(callbacks(token)), None)
         .map_err(|e| remote_error(e, "looking at the remote"))?;
-    let mut branches = connection
-        .list()?
-        .iter()
-        .filter_map(|head| head.name().strip_prefix("refs/heads/"))
-        .peekable();
-    Ok(if branches.peek().is_none() {
-        Remote::Empty
-    } else if branches.any(|name| name == branch) {
-        Remote::Ready
-    } else {
-        Remote::NoSuchBranch
-    })
+    let wanted = format!("refs/heads/{branch}");
+    let mut found = Remote::Empty;
+    for head in connection.list()? {
+        // `name` panics on a name that isn't UTF-8, which git allows; the
+        // branch asked for is another one.
+        match std::panic::catch_unwind(AssertUnwindSafe(|| head.name())) {
+            Ok(name) if name == wanted => return Ok(Remote::Ready),
+            Ok(name) if !name.starts_with("refs/heads/") => {}
+            _ => found = Remote::NoSuchBranch,
+        }
+    }
+    Ok(found)
 }
 
 /// Brings `branch` up to date with the remote. Only that branch: a branch that

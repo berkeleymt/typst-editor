@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -120,6 +122,14 @@ async fn an_unreachable_repository_says_so_and_keeps_the_work() {
 async fn a_workspace_needs_a_repository_with_its_branch() {
     let (app, _daemon) = Daemon::start().await;
     app.remote("bmt/docs", &[("main.typ", "= Docs\n")]);
+    // A branch listed before main, named in Latin-1.
+    let name = OsStr::from_bytes(b"archive-\xe9");
+    let branched = Command::new("git")
+        .arg("-C")
+        .arg(app.path().join("remotes/bmt/docs"))
+        .args(["branch".as_ref(), name, "main".as_ref()])
+        .status();
+    assert!(branched.unwrap().success());
     Remote::create_empty(&app.path().join("remotes/bmt/empty"));
     app.idp.person("grace", &[ADMINS]);
     let grace = app.sign_in("grace").await;
