@@ -82,6 +82,13 @@ export const sessionContentQuery = (slug: string, session: string, side: 'files'
     staleTime: Infinity,
   })
 
+/** A file as it is now. `at` is a `sessionUrl` or a `commitUrl`. */
+export const currentContentQuery = (at: string, path: string) =>
+  queryOptions({
+    queryKey: ['current-content', at, path],
+    queryFn: () => readContent(fileUrlAt(at, path)),
+  })
+
 /** Read each time a version is opened, and not again while it is: `as_of` is when that was. */
 export const editsQuery = (slug: string, session: string, entry: string, path: string) =>
   queryOptions({
