@@ -434,11 +434,7 @@ impl Session {
                 else {
                     return Ok(());
                 };
-                let before = doc.doc.transact().state_vector();
-                doc.doc
-                    .transact_mut()
-                    .apply_update(Update::decode_v1(frame.payload)?)?;
-                if doc.doc.transact().state_vector() == before {
+                if !apply_update(&doc.doc, frame.payload)? {
                     // Nothing new (a resend); don't log or relay it.
                     return Ok(());
                 }
@@ -736,5 +732,60 @@ impl Session {
         if c.out.try_send(message).is_err() {
             self.leave(conn);
         }
+    }
+}
+
+/// Applies a browser's update and says whether it changed the document.
+/// Deleting text adds nothing to the state vector, only to the delete set,
+/// so both are compared.
+fn apply_update(doc: &Doc, update: &[u8]) -> Result<bool, anyhow::Error> {
+    let before = doc.transact().snapshot();
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(update)?)?;
+    Ok(doc.transact().snapshot() != before)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yrs::{GetString, Text};
+
+    /// The update a browser would send for `edit`, and the browser's document after it.
+    fn edit(browser: &Doc, edit: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut)) -> Vec<u8> {
+        let before = browser.transact().state_vector();
+        let text = browser.get_or_insert_text("content");
+        let mut txn = browser.transact_mut();
+        edit(&text, &mut txn);
+        txn.encode_diff_v1(&before)
+    }
+
+    fn content(doc: &Doc) -> String {
+        doc.get_or_insert_text("content")
+            .get_string(&doc.transact())
+    }
+
+    #[test]
+    fn a_deletion_alone_counts_as_a_change() {
+        let browser = Doc::new();
+        let server = Doc::new();
+        let typed = edit(&browser, |text, txn| text.insert(txn, 0, "hello world"));
+        assert!(apply_update(&server, &typed).unwrap());
+
+        let deleted = edit(&browser, |text, txn| text.remove_range(txn, 5, 6));
+        assert!(apply_update(&server, &deleted).unwrap());
+        assert_eq!(content(&server), "hello");
+    }
+
+    #[test]
+    fn a_resend_is_not_a_change() {
+        let browser = Doc::new();
+        let server = Doc::new();
+        let typed = edit(&browser, |text, txn| text.insert(txn, 0, "hello world"));
+        let deleted = edit(&browser, |text, txn| text.remove_range(txn, 0, 6));
+        assert!(apply_update(&server, &typed).unwrap());
+        assert!(apply_update(&server, &deleted).unwrap());
+        assert!(!apply_update(&server, &typed).unwrap());
+        assert!(!apply_update(&server, &deleted).unwrap());
+        assert_eq!(content(&server), "world");
     }
 }
