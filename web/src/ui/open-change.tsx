@@ -208,6 +208,28 @@ class OldLines extends WidgetType {
     // The browser clears a selection that is clicked on only after the click.
     dom.addEventListener('mousedown', (event) => event.button === 0 && !event.shiftKey && getSelection()?.removeAllRanges())
     dom.addEventListener('click', () => getSelection()?.isCollapsed && view.focus())
+    this.draw(dom)
+    return dom
+  }
+
+  /** Redraws in place, as people type in the new lines, keeping what is selected here. */
+  updateDOM(dom: HTMLElement, view: EditorView, from: OldLines) {
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = getSelection()!
+    const wasSelected = dom.contains(anchorNode) && dom.contains(focusNode)
+    const ends = wasSelected ? [placeIn(dom, anchorNode!, anchorOffset), placeIn(dom, focusNode!, focusOffset)] : []
+    dom.replaceChildren()
+    this.draw(dom)
+    if (!wasSelected) return true
+    const [anchor, focus] = ends.map(({ row, column }) => {
+      const now = row + from.first - this.first
+      return textOf(from.lines[row]) === textOf(this.lines[now]) ? nodeAt(dom.children[now], column) : null
+    })
+    if (anchor && focus) getSelection()!.setBaseAndExtent(...anchor, ...focus)
+    else if (dom === document.activeElement) queueMicrotask(() => view.focus())
+    return true
+  }
+
+  private draw(dom: HTMLElement) {
     for (const pieces of this.lines) {
       const line = dom.appendChild(element('div', 'cm-oldLine'))
       for (const { text, classes, changed } of pieces) {
@@ -218,8 +240,30 @@ class OldLines extends WidgetType {
     }
     dom.firstElementChild!.classList.add('cm-besideActions')
     if (this.more > 0) dom.append(element('div', 'cm-moreOldLines', `${this.more} more deleted ${this.more === 1 ? 'line' : 'lines'}`))
-    return dom
   }
+}
+
+const textOf = (line: Piece[] | undefined) => line?.map(({ text }) => text).join('')
+
+/** Which of the rows in `dom` a place is in, and how many characters into it. */
+function placeIn(dom: HTMLElement, node: Node, offset: number) {
+  if (node === dom) return { row: offset, column: 0 }
+  const row = [...dom.children].findIndex((child) => child.contains(node))
+  const before = document.createRange()
+  before.setStart(dom.children[row], 0)
+  before.setEnd(node, offset)
+  return { row, column: before.toString().length }
+}
+
+function nodeAt(row: Element | undefined, column: number): [Node, number] | null {
+  if (!row) return null
+  const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
+  while (texts.nextNode()) {
+    const { length } = texts.currentNode as Text
+    if (column <= length) return [texts.currentNode, column]
+    column -= length
+  }
+  return [row, 0]
 }
 
 export const isOldLines = (widget: WidgetType): widget is OldLines => widget instanceof OldLines
