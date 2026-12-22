@@ -232,7 +232,7 @@ async fn the_model_is_asked_once_about_the_same_changes() {
     let model = Model::start().await;
     let app = app(&model).await;
     app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
 
@@ -286,7 +286,7 @@ async fn an_admin_can_turn_drafts_off_and_nothing_is_sent() {
     let app = app(&model).await;
     app.workspace("docs", FILES).await;
     app.idp.person("grace", &[ADMINS]);
-    let (ada, grace) = (app.staff("ada").await, app.sign_in("grace").await);
+    let (ada, grace) = (app.staff("ada").await, app.staff("grace").await);
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
     model.says("Offer fruit");
@@ -331,7 +331,7 @@ async fn files_that_keep_changing_are_described_every_ten_seconds() {
     let model = Model::start().await;
     let app = app(&model).await;
     app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let paths = ["snacks.typ"];
 
