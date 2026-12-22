@@ -198,7 +198,7 @@ async fn commit(
         .await??;
     let Some(outcome) = outcome else {
         return Err(bad(
-            "only files the session has changed or settled can be committed",
+            "these files changed while you were committing. Check the list and commit again.",
         ));
     };
 
