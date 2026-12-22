@@ -8,10 +8,10 @@ import * as stylex from '@stylexjs/stylex'
 
 export const color = stylex.defineVars({
   // Layers, back to front: the window, panels on it, controls and cards on a panel, things that float.
-  window: 'light-dark(oklch(0.957 0 0), oklch(0.185 0 0))',
+  window: 'light-dark(oklch(0.945 0 0), oklch(0.155 0 0))',
   /** The row of open files on top of a panel; the open one is the panel's own color. */
-  strip: 'light-dark(oklch(0.974 0 0), oklch(0.204 0 0))',
-  panel: 'light-dark(oklch(0.998 0 0), oklch(0.222 0 0))',
+  strip: 'light-dark(oklch(0.968 0 0), oklch(0.188 0 0))',
+  panel: 'light-dark(oklch(0.998 0 0), oklch(0.216 0 0))',
   card: 'light-dark(oklch(1 0 0), oklch(0.257 0 0))',
   float: 'light-dark(oklch(1 0 0), oklch(0.282 0 0))',
   /** The chosen part of a segmented control, on its darker track. */
