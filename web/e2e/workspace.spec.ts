@@ -10,10 +10,17 @@ test('files and whole folders can be moved', async ({ startSession }) => {
     await alice.page.getByRole('menuitem', { name: action, exact: true }).click()
   }
 
+  const keep = alice.page.getByRole('button', { name: 'Keep previewing this file' })
+  await keep.click()
   await choose('drafts', 'Rename')
   await alice.page.getByLabel('New name').fill('chapters')
   await alice.page.keyboard.press('Enter')
   await expect(alice.page).toHaveURL(/chapters(\/|%2F)intro\.typ/)
+
+  // The pinned preview follows too.
+  await alice.open('main.typ')
+  await expect(keep).toHaveAttribute('aria-pressed', 'true')
+  await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
 
   await choose('end.typ', 'Move')
   await alice.page.getByLabel('New path').fill('end.typ')
@@ -71,11 +78,13 @@ test("a colleague's name can be read on the first line", async ({ startSession }
 })
 
 test('the commit window fills in a drafted description, and keeps what you type instead', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice
+  let drafts = 0
   let answer = () => {}
   let held = Promise.resolve()
   await page.route('**/draft', async (route) => {
+    drafts++
     await held
     const { paths } = route.request().postDataJSON() as { paths: string[] }
     await route.fulfill({ json: { text: `Draft for ${paths.join(' and ')}` } })
@@ -90,6 +99,12 @@ test('the commit window fills in a drafted description, and keeps what you type 
   const dialog = page.getByRole('dialog')
   const field = dialog.getByLabel('What changed')
   await expect(field).toHaveValue('Draft for main.typ and other.typ')
+
+  // Someone else's later change to a chosen file is drafted too.
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(1, ' again')
+  await expect.poll(() => drafts).toBeGreaterThan(1)
+  await expect(field).toHaveValue(/^Draft /)
 
   // Another choice of files gets its own draft, and committing never waits for it.
   held = new Promise((resolve) => (answer = resolve))

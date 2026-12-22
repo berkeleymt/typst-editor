@@ -49,7 +49,7 @@ import { color, radius } from '../../../ui/tokens.stylex'
 import { CommitDialog } from '@/workspace/commit-dialog'
 import { Cursor } from '@/workspace/cursor'
 import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
-import { useFileTabs } from '@/workspace/use-file-tabs'
+import { movedPath, useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
@@ -165,11 +165,18 @@ function Workspace({ slug }: { slug: string }) {
   const pinKey = `typst-editor:main:${slug}`
   const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey))
   const compiled = (has(pinned) && pinned) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
-  function togglePin() {
-    const next = pinned ? null : compiled
+  function pin(next: string | null) {
     if (next) localStorage.setItem(pinKey, next)
     else localStorage.removeItem(pinKey)
     setPinned(next)
+  }
+  /** Tabs and the pinned preview follow a file, or a folder's files, to a new name. */
+  function moved(from: string, to: string) {
+    tabs.moved(from, to)
+    if (pinned) pin(movedPath(pinned, from, to))
+  }
+  function togglePin() {
+    pin(pinned ? null : compiled)
   }
 
   // Files that changed other than by typing here (a collaborator, an outside push) are re-read by tinymist.
@@ -311,7 +318,7 @@ function Workspace({ slug }: { slug: string }) {
           path={file}
           onLiveText={setLiveText}
           onEdit={() => tabs.keep(file)}
-          onMoved={(to) => void queryClient.invalidateQueries(sessionQuery(slug, sessionId)).then(() => tabs.moved(file, to))}
+          onMoved={(to) => void queryClient.invalidateQueries(sessionQuery(slug, sessionId)).then(() => moved(file, to))}
         />
       )
     )
@@ -413,7 +420,7 @@ function Workspace({ slug }: { slug: string }) {
                   onKeep={tabs.keep}
                   onCreate={(path) => void createFile(path)}
                   onRename={async (from, to) => {
-                    if (await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to))) tabs.moved(from, to)
+                    if (await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to))) moved(from, to)
                   }}
                   onDelete={setDeleting}
                   onUpload={(dir, uploads) =>

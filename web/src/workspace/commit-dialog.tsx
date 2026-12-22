@@ -55,7 +55,8 @@ export function CommitDialog({ slug, session, branch, onClose }: Props) {
   const picked = allowed.filter((path) => !left.has(path))
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 
-  const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [] })
+  const version = [session.base_commit, ...session.files.filter((f) => picked.includes(f.path)).map((f) => f.blob)].join()
+  const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [], version })
   const message = typed ?? draft ?? ''
 
   const commit = useMutation({

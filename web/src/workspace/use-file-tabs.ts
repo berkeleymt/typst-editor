@@ -8,6 +8,10 @@ type Tabs = {
   shown: string | undefined
 }
 
+/** Where `path` is after `from`, itself or a folder it is in, has moved to `to`. */
+export const movedPath = (path: string, from: string, to: string) =>
+  path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
+
 function withFile(tabs: Tabs, path: string): Tabs {
   if (tabs.paths.includes(path)) return tabs
   const { paths, passing } = tabs
@@ -36,7 +40,7 @@ export function useFileTabs(file: string | undefined, show: (path: string | unde
     },
     /** A file, or every file in a folder, has a new name. */
     moved(from: string, to: string) {
-      const now = (path: string) => (path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path)
+      const now = (path: string) => movedPath(path, from, to)
       setTabs((old) => ({ ...old, paths: [...new Set(old.paths.map(now))], passing: old.passing && now(old.passing) }))
       if (file && now(file) !== file) show(now(file))
     },
