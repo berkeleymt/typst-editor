@@ -175,6 +175,12 @@ export class Person {
     return this.page.locator('.typst-pages')
   }
 
+  /** The list of errors and warnings, opened from the bottom bar. */
+  async openProblems(options?: { timeout?: number }) {
+    await this.page.getByRole('button', { name: /^\d+ (error|warning)/ }).click(options)
+    return this.page.getByRole('dialog', { name: 'Problems' })
+  }
+
   async rename(from: string, to: string) {
     const response = await this.context.request.post(`${this.session.api}/rename`, { data: { from, to } })
     expect(response.ok(), await response.text()).toBe(true)
