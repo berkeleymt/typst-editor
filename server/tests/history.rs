@@ -594,6 +594,30 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
         .expect(StatusCode::NOT_FOUND);
 }
 
+/// What is remembered from reading the history once still gives the right
+/// answer the next time, also after another commit.
+#[tokio::test]
+async fn reading_the_history_again_gives_the_same_commits() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    remote.push("Notes", &[("notes.typ", "Notes.\n")]);
+    session.saved("notes.typ", "Notes.\n").await;
+
+    let log = "/api/w/docs/log";
+    let first = ada.get(log).await.json();
+    assert_eq!(support::names(&first["entries"][0]["files"]), ["notes.typ"]);
+    assert_eq!(ada.get(log).await.json(), first);
+
+    session.write("main.typ", "= After\n").await.ok();
+    session.commit("After").await.ok();
+    let after = ada.get(log).await.json();
+    assert_eq!(support::names(&after["entries"][0]["files"]), ["main.typ"]);
+    assert_eq!(after["entries"][1], first["entries"][0]);
+}
+
 /// A path that was a file is a folder now, and the other way round: restoring
 /// one file or everything puts back what was there, and saves what goes.
 #[tokio::test]

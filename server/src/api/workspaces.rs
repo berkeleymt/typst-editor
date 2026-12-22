@@ -1201,7 +1201,7 @@ async fn history(
     let path = query.path.as_deref().map(clean_path).transpose()?;
     let (repo, head) = main_now(&state, &access.workspace).await?;
     let entries = repo
-        .run(move |r| ops::history(r, head, path.as_deref(), 200))
+        .read_history(move |r, _| ops::history(r, head, path.as_deref(), 200))
         .await?;
     Ok(Json(entries))
 }
@@ -1687,7 +1687,7 @@ async fn log(
     };
     let (repo, head) = main_now(&state, &access.workspace).await?;
     let (commits, names) = repo
-        .run(move |r| ops::log(r, head, &filter, LOG_DEPTH))
+        .read_history(move |r, changes| ops::log(r, changes, head, &filter, LOG_DEPTH))
         .await?;
     let saved = db::workspace_saved_versions(
         &state.db,
@@ -1724,7 +1724,9 @@ async fn log_people(
 ) -> Result<Json<Vec<LogAuthor>>, ApiError> {
     let ids = author_ids(&state).await?;
     let (repo, head) = main_now(&state, &access.workspace).await?;
-    let authors = repo.run(move |r| ops::authors(r, head, LOG_DEPTH)).await?;
+    let authors = repo
+        .read_history(move |r, _| ops::authors(r, head, LOG_DEPTH))
+        .await?;
     let replacers = db::workspace_replacers(&state.db, access.workspace.id).await?;
 
     let committed = authors.into_iter().map(|(name, email)| LogAuthor {
@@ -1749,7 +1751,9 @@ async fn log_paths(
     access: Access<Read>,
 ) -> Result<Json<BTreeSet<String>>, ApiError> {
     let (repo, head) = main_now(&state, &access.workspace).await?;
-    let mut paths = repo.run(move |r| ops::paths(r, head, LOG_DEPTH)).await?;
+    let mut paths = repo
+        .read_history(move |r, changes| ops::paths(r, changes, head, LOG_DEPTH))
+        .await?;
     paths.extend(db::workspace_saved_paths(&state.db, access.workspace.id).await?);
     Ok(Json(paths))
 }
