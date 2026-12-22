@@ -83,7 +83,8 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct WorkspaceList {
     workspaces: Vec<db::WorkspaceSummary>,
     can_create: bool,
@@ -168,7 +169,8 @@ async fn create(
     Ok(StatusCode::CREATED)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct WorkspaceView {
     #[serde(flatten)]
     workspace: Workspace,
@@ -233,7 +235,8 @@ async fn start_session(
     Ok(Json(json!({ "id": id })))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct SessionView {
     #[serde(flatten)]
     session: EditSession,

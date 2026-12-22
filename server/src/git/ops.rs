@@ -14,11 +14,13 @@ pub fn session_ref(session_id: &str) -> String {
     format!("refs/editor/sessions/{session_id}")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct TreeEntry {
     pub path: String,
     /// The blob id, which changes exactly when the content does.
     pub blob: String,
+    #[ts(type = "number")]
     pub size: u64,
 }
 
@@ -28,7 +30,8 @@ pub enum Change {
     Rename { from: String, to: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "lowercase")]
 pub enum ChangeKind {
     Added,
@@ -36,7 +39,8 @@ pub enum ChangeKind {
     Deleted,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct ChangedFile {
     pub path: String,
     pub kind: ChangeKind,
@@ -330,7 +334,8 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
 }
 
 /// The two sides of a file that can't be merged at commit.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Conflict {
     pub path: String,
     /// The session's version; `None` if the session deleted it or it isn't text.
@@ -454,11 +459,13 @@ fn editor_signature() -> Result<Signature<'static>> {
     Ok(Signature::now("BMT Typst", "typst@berkeley.mt")?)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct HistoryEntry {
     pub commit: String,
     pub author: String,
     /// Seconds since the Unix epoch.
+    #[ts(type = "number")]
     pub time: i64,
     /// The first line of the message.
     pub summary: String,
@@ -503,10 +510,12 @@ pub fn history(
     Ok(entries)
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct SearchHit {
     pub path: String,
     /// Counted from 1.
+    #[ts(type = "number")]
     pub line: usize,
     pub text: String,
 }

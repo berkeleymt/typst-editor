@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use super::User;
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
+#[ts(export)]
 pub struct WorkspaceSummary {
     pub slug: String,
     pub name: String,
@@ -74,7 +75,8 @@ pub async fn create_workspace(db: &PgPool, new: NewWorkspace<'_>) -> Result<bool
     Ok(true)
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
+#[ts(export)]
 pub struct EditSession {
     pub id: Uuid,
     pub title: String,
@@ -83,8 +85,10 @@ pub struct EditSession {
     pub branch: String,
     pub created_by_name: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
     pub last_activity_at: OffsetDateTime,
 }
 

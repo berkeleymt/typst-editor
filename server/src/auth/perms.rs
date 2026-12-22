@@ -15,8 +15,9 @@ use uuid::Uuid;
 
 use crate::{AppState, api::ApiError, auth::CurrentUser, db::User};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(export)]
 pub enum Role {
     View,
     Edit,
@@ -73,7 +74,8 @@ fn allows(role: Option<Role>, action: Action) -> bool {
 }
 
 /// A workspace someone was allowed to act on. Only `Access` builds one.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Workspace {
     pub id: Uuid,
     pub slug: String,

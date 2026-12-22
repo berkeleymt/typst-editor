@@ -55,6 +55,9 @@ Checks, as CI runs them:
 (cd web && pnpm e2e)
 ```
 
+`cargo test` also rewrites `web/src/lib/generated/`, the TypeScript types of the
+API's JSON, from the Rust types; commit what it changes.
+
 ## Configuration
 
 | Variable | Meaning |

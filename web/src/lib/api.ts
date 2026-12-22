@@ -1,37 +1,29 @@
 import { queryOptions } from '@tanstack/react-query'
 
-export type User = {
-  id: string
-  name: string
-  email: string | null
-  avatar_url: string | null
-  groups: string[]
-}
+// The server's JSON, as types generated from the Rust ones by `cargo test`.
+export type { ChangedFile } from './generated/ChangedFile'
+export type { Conflict } from './generated/Conflict'
+export type { EditSession } from './generated/EditSession'
+export type { HistoryEntry } from './generated/HistoryEntry'
+export type { PagePlace } from './generated/PagePlace'
+export type { Role } from './generated/Role'
+export type { SearchHit } from './generated/SearchHit'
+export type { SessionView } from './generated/SessionView'
+export type { SourcePlace } from './generated/SourcePlace'
+export type { TreeEntry as FileEntry } from './generated/TreeEntry'
+export type { User } from './generated/User'
+export type { WorkspaceSummary } from './generated/WorkspaceSummary'
+export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
-export type Role = 'view' | 'edit' | 'admin'
-
-export type WorkspaceSummary = { slug: string; name: string; repo: string }
-
-export type EditSession = {
-  id: string
-  title: string
-  base_commit: string
-  created_by_name: string | null
-  created_at: string
-  last_activity_at: string
-}
-
-export type Workspace = WorkspaceSummary & {
-  default_branch: string
-  role: Role
-  sessions: EditSession[]
-}
-
-export type FileEntry = { path: string; blob: string; size: number }
-export type ChangedFile = { path: string; kind: 'added' | 'modified' | 'deleted' }
-/** A file changed both in the session and on the default branch; null means deleted or not text. */
-export type Conflict = { path: string; mine: string | null; theirs: string | null }
-export type SessionView = EditSession & { files: FileEntry[]; changes: ChangedFile[]; conflicts: Conflict[] }
+import type { HistoryEntry } from './generated/HistoryEntry'
+import type { PagePlace } from './generated/PagePlace'
+import type { SearchHit } from './generated/SearchHit'
+import type { SessionView } from './generated/SessionView'
+import type { SourcePlace } from './generated/SourcePlace'
+import type { User } from './generated/User'
+import type { WorkspaceList } from './generated/WorkspaceList'
+import type { WorkspaceSummary } from './generated/WorkspaceSummary'
+import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 export class ApiError extends Error {
   status: number
@@ -78,7 +70,7 @@ export const logout = () => json<void>('/auth/logout', { method: 'POST' })
 
 export const workspacesQuery = queryOptions({
   queryKey: ['workspaces'],
-  queryFn: () => json<{ workspaces: WorkspaceSummary[]; can_create: boolean }>('/api/workspaces'),
+  queryFn: () => json<WorkspaceList>('/api/workspaces'),
 })
 
 export const createWorkspace = (workspace: WorkspaceSummary) => json<void>('/api/workspaces', post(workspace))
@@ -131,7 +123,6 @@ export const commitSession = (slug: string, session: string, message: string) =>
 export const resolveConflict = (slug: string, session: string, path: string, keep: 'mine' | 'theirs') =>
   json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, keep }))
 
-export type HistoryEntry = { commit: string; author: string; time: number; summary: string }
 
 export const historyQuery = (slug: string, path: string) =>
   queryOptions({
@@ -155,7 +146,6 @@ export const fileAtQuery = (slug: string, commit: string, path: string) =>
     staleTime: Infinity,
   })
 
-export type SearchHit = { path: string; line: number; text: string }
 
 export const searchQuery = (slug: string, session: string, q: string) =>
   queryOptions({
@@ -164,10 +154,6 @@ export const searchQuery = (slug: string, session: string, q: string) =>
     enabled: q.trim().length > 1,
   })
 
-/** Line and column counted from 1. */
-export type SourcePlace = { path: string; line: number; column: number }
-/** Page counted from 1; x and y in points from its top left. */
-export type PagePlace = { page: number; x: number; y: number }
 
 /** The source behind a spot in the preview, or null (a package, a gap, a document with errors). */
 export const jumpToSource = (slug: string, session: string, main: string, place: PagePlace) =>

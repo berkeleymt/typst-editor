@@ -20,12 +20,14 @@ pub async fn connect(url: &str) -> Result<PgPool> {
     Ok(pool)
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, ts_rs::TS)]
+#[ts(export)]
 pub struct User {
     pub id: String,
     pub name: String,
     pub email: Option<String>,
     pub avatar_url: Option<String>,
+    #[ts(type = "string[]")]
     pub groups: Json<Vec<String>>,
 }
 

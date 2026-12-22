@@ -26,11 +26,13 @@ use typst_ide::{IdeWorld, Jump};
 use super::PackageCache;
 use crate::git::ops;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Diagnostic {
     pub severity: &'static str,
     pub path: Option<String>,
     /// Counted from 1.
+    #[ts(type = "number | null")]
     pub line: Option<usize>,
     pub message: String,
     pub hints: Vec<String>,
@@ -95,16 +97,21 @@ pub fn pdf(job: &Job) -> Result<Vec<u8>, ExportError> {
 }
 
 /// A place in a source file; line and column counted from 1.
-#[derive(Debug, Serialize, serde::Deserialize)]
+#[derive(Debug, Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct SourcePlace {
     pub path: String,
+    #[ts(type = "number")]
     pub line: usize,
+    #[ts(type = "number")]
     pub column: usize,
 }
 
 /// A place on a page: the page counted from 1, `x` and `y` in points from its top left.
-#[derive(Debug, Serialize, serde::Deserialize)]
+#[derive(Debug, Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct PagePlace {
+    #[ts(type = "number")]
     pub page: usize,
     pub x: f64,
     pub y: f64,
