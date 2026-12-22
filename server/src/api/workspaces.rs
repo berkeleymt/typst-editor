@@ -726,6 +726,8 @@ async fn edits(
 struct Restore {
     /// The file's name now, or the one it had in that version.
     path: String,
+    /// The file to restore it into, if the person was already told which.
+    into: Option<String>,
     commit: Option<String>,
     saved: Option<Uuid>,
     /// `as_of` from `edits`, read when the person opened the version. If
@@ -767,6 +769,7 @@ async fn restore(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = &access.workspace;
     let path = clean_path(&request.path)?;
+    let into = request.into.as_deref().map(clean_path).transpose()?;
     let source = match (&request.commit, request.saved) {
         (Some(commit), None) => Ok(Oid::from_str(commit).map_err(|_| ApiError::NotFound)?),
         (None, Some(saved)) => Err(saved),
@@ -789,7 +792,9 @@ async fn restore(
             let done: anyhow::Result<Restored> = async {
                 let renames = db::session_renames(&db, session_id).await?;
                 let asked = file.clone();
-                let file = {
+                let file = if let Some(into) = into {
+                    into
+                } else {
                     let (branch, refname) = (branch.clone(), refname.clone());
                     let renames = renames.clone();
                     repo.run(move |r| {
@@ -804,8 +809,13 @@ async fn restore(
                         let Some(name) = ops::name_since(r, head, source.ok(), &file)? else {
                             return Ok(file);
                         };
-                        let renamed = renames.into_iter().find(|(from, _)| *from == name);
-                        let name = renamed.map_or(name, |(_, to)| to);
+                        let mut moved = renames.into_iter().filter(|(from, _)| *from == name);
+                        let name = match (moved.next(), moved.next()) {
+                            (None, _) => name,
+                            (Some((_, to)), None) => to,
+                            // Another file got the name and moved too: no telling which is it.
+                            _ => return Ok(file),
+                        };
                         Ok(if is_here(&name)? { name } else { file })
                     })
                     .await?

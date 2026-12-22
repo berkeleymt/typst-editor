@@ -55,12 +55,12 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
   }
 
   const run = useMutation({
-    mutationFn: async ({ target, force }: { target: Target; force: boolean }) => {
+    mutationFn: async ({ target, force, into }: { target: Target; force: boolean; into?: string }) => {
       const { id } = await startSession(slug)
       // Without that time, any edit by someone else counts as later, so nothing is replaced unasked.
       const check = { as_of: opened.data?.as_of ?? new Date(0).toISOString(), force }
       if ('path' in target) {
-        const { path } = await restoreFile(slug, id, { path: target.path, ...target.source, ...check })
+        const { path } = await restoreFile(slug, id, { path: target.path, into, ...target.source, ...check })
         return { session: id, file: path }
       }
       await restoreWorkspace(slug, id, { commit: target.commit, ...check })
@@ -98,7 +98,7 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
           : 'Every file goes back to how it was in this version, for everyone editing. What it replaces stays in the history as saved copies.'
       }
       confirm={isFile ? 'Restore file' : 'Restore workspace'}
-      onConfirm={() => run.mutate({ target: question.target, force: !!question.edited })}
+      onConfirm={() => run.mutate({ target: question.target, force: !!question.edited, into: isFile ? question.edited?.[0].path : undefined })}
     />
   )
 

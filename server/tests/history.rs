@@ -884,12 +884,31 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     let refused = refused.expect(StatusCode::CONFLICT);
     let refused: Value = serde_json::from_slice(&refused.body).unwrap();
     assert_eq!(refused["path"], "paper.typ");
+    // Going ahead replaces the file she was warned about, also if there is a
+    // new one under the old name by then.
+    graces.write("draft.typ", "New.\n").await.ok();
+    let mut confirmed = by_old_name.clone();
+    confirmed["into"] = refused["path"].clone();
+    confirmed["force"] = json!(true);
+    ada.post(&restore, confirmed).await.ok();
+    assert_eq!(session.read("paper.typ").await.text(), first_text);
+    assert_eq!(session.read("draft.typ").await.text(), "New.\n");
+    session.remove("draft.typ").await.ok();
     let body = json!({ "path": "essay.typ", "saved": saved });
     assert_eq!(ada.post(&restore, body).await.json()["path"], "paper.typ");
     assert_eq!(session.read("paper.typ").await.text(), second_text);
     let files = session.files().await;
     let old = ["draft.typ", "essay.typ"].map(str::to_owned);
     assert!(!old.iter().any(|name| files.contains(name)), "{files:?}");
+
+    // Two files were moved away from the name: neither is replaced.
+    session.write("essay.typ", "Unrelated.\n").await.ok();
+    session.rename("essay.typ", "a.typ").await.ok();
+    let restored = ada.post(&restore, by_old_name.clone()).await.json();
+    assert_eq!(restored["path"], "draft.typ");
+    assert_eq!(session.read("a.typ").await.text(), "Unrelated.\n");
+    assert_eq!(session.read("paper.typ").await.text(), second_text);
+    session.remove("draft.typ").await.ok();
 
     // A deleted file comes back under the name it had.
     session.remove("paper.typ").await.ok();
