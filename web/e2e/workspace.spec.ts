@@ -503,6 +503,7 @@ test('an open image keeps its shape, and is never larger than it is or than fits
     await page.goto(session.page(path))
     const image = page.getByRole('img', { name: path })
     await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth)).toBeTruthy()
+    await expect(image, 'shows where it is transparent').toHaveCSS('background-image', /conic-gradient/)
     const { width, height } = (await image.boundingBox())!
     return [Math.round(width), Math.round(height)]
   }
@@ -514,13 +515,6 @@ test('an open image keeps its shape, and is never larger than it is or than fits
   const [width, height] = await size('tall.png')
   expect(height).toBeLessThan(400)
   expect(Math.abs(height / width - 4)).toBeLessThan(0.1)
-})
-
-test('an open image has a checkered background, which shows where it is transparent', async ({ startSession }) => {
-  const circle = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle cx="100" cy="100" r="60"/></svg>'
-  const [{ page, session }] = await startSession({ 'main.typ': '', 'circle.svg': circle }, 'Alice')
-  await page.goto(session.page('circle.svg'))
-  await expect(page.getByRole('img', { name: 'circle.svg' })).toHaveCSS('background-image', /conic-gradient/)
 })
 
 test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
