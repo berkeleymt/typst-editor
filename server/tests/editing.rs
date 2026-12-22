@@ -784,3 +784,55 @@ async fn a_name_git_refuses_does_not_stop_saving() {
     adas.commit("Mine").await.ok();
     assert_eq!(remote.log()[0].author, "Ada 3");
 }
+
+/// Everyone sees who is here and which file each person has open, until they leave.
+#[tokio::test]
+async fn people_see_who_is_here_and_what_they_have_open() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    let mut g = grace.session("docs", &session.id).live().await;
+    let paths = |live: &support::live::Live| -> Vec<Vec<String>> {
+        live.here().into_iter().map(|(_, paths)| paths).collect()
+    };
+
+    let none = Vec::<String>::new;
+    assert!(a.until(|a| paths(a) == [none(), none()]).await);
+    a.look_at(Some("main.typ")).await;
+    g.look_at(Some("notes/a.typ")).await;
+    assert!(
+        a.until(|a| paths(a) == [["main.typ"], ["notes/a.typ"]])
+            .await
+    );
+
+    // Another tab counts as the same person.
+    let mut tab = session.live().await;
+    tab.look_at(Some("notes/a.typ")).await;
+    let both = vec!["main.typ".to_owned(), "notes/a.typ".to_owned()];
+    let theirs = vec!["notes/a.typ".to_owned()];
+    assert!(
+        g.until(|g| paths(g) == [both.clone(), theirs.clone()])
+            .await
+    );
+
+    // What can't be a file's path isn't passed on.
+    tab.look_at(Some(&"x".repeat(2000))).await;
+    assert!(
+        g.until(|g| paths(g) == [vec!["main.typ".to_owned()], theirs.clone()])
+            .await
+    );
+
+    drop(tab);
+    g.look_at(None).await;
+    assert!(
+        a.until(|a| paths(a) == [vec!["main.typ".to_owned()], none()])
+            .await
+    );
+    drop(g);
+    assert!(a.until(|a| paths(a) == [["main.typ"]]).await);
+}

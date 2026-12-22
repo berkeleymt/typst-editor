@@ -6,13 +6,14 @@ mod wire;
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use anyhow::{Context, Result};
 use futures_util::future::BoxFuture;
+use serde::Serialize;
 use sqlx::PgPool;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -87,6 +88,11 @@ enum Cmd {
         conn: ConnId,
         bytes: Vec<u8>,
     },
+    /// A browser shows this file now, or none.
+    Looking {
+        conn: ConnId,
+        path: Option<String>,
+    },
     /// A browser asks to hear when everything it sent before this is stored.
     Received {
         conn: ConnId,
@@ -151,6 +157,12 @@ impl FrameSender {
                 bytes,
             })
             .await;
+    }
+
+    /// Says which file the browser shows, for the others to see.
+    pub async fn looking(&self, path: Option<String>) {
+        let conn = self.conn;
+        let _ = self.session.send(Cmd::Looking { conn, path }).await;
     }
 
     /// Answers once every edit sent before this is stored.
@@ -265,6 +277,19 @@ struct Conn {
     /// Per document: the awareness clients this browser announced, with their
     /// latest clocks, and its latest announcement to replay to newcomers.
     awareness: HashMap<String, (HashMap<u64, u64>, Vec<u8>)>,
+    /// The file it shows. Not simply what it subscribes to: browsers also
+    /// follow files they showed before.
+    looking_at: Option<String>,
+}
+
+/// Someone in the session, as the others see them.
+#[derive(Serialize)]
+struct Present<'a> {
+    id: &'a str,
+    name: &'a str,
+    avatar_url: Option<&'a str>,
+    /// The files they have open, one per browser at most.
+    paths: BTreeSet<&'a str>,
 }
 
 struct LiveDoc {
@@ -337,6 +362,8 @@ struct Session {
     autosave: Option<(Instant, Instant)>,
     /// Browsers to answer once no edit is missing from the log.
     asking: HashSet<ConnId>,
+    /// Someone came, left or opened another file, and the browsers don't know yet.
+    people_changed: bool,
 }
 
 impl Session {
@@ -349,6 +376,7 @@ impl Session {
             editors: Vec::new(),
             autosave: None,
             asking: HashSet::new(),
+            people_changed: false,
         }
     }
 
@@ -378,6 +406,10 @@ impl Session {
                     self.deliver(conn, Out::Text(RECEIVED.into()));
                     self.tell_if_saved(conn);
                 }
+            }
+            // Again if telling them cut someone off.
+            while std::mem::take(&mut self.people_changed) {
+                self.broadcast_all(self.people());
             }
         }
     }
@@ -412,14 +444,24 @@ impl Session {
                         can_edit,
                         out,
                         awareness: HashMap::new(),
+                        looking_at: None,
                     },
                 );
                 self.tell_if_saved(conn);
+                self.people_changed = true;
             }
             Cmd::Leave { conn } => self.leave(conn),
             Cmd::Frame { conn, bytes } => {
                 if let Err(e) = self.frame(conn, &bytes).await {
                     tracing::warn!(session = %self.ctx.id, "bad frame: {e:#}");
+                }
+            }
+            Cmd::Looking { conn, path } => {
+                if let Some(c) = self.conns.get_mut(&conn)
+                    && c.looking_at != path
+                {
+                    c.looking_at = path;
+                    self.people_changed = true;
                 }
             }
             Cmd::Received { conn } => {
@@ -445,10 +487,31 @@ impl Session {
         }
     }
 
+    /// Everyone here and the files they have open, as the message that says so.
+    fn people(&self) -> String {
+        let mut people = BTreeMap::new();
+        for conn in self.conns.values() {
+            let user = &conn.user;
+            people
+                .entry(&user.id)
+                .or_insert_with(|| Present {
+                    id: &user.id,
+                    name: &user.name,
+                    avatar_url: user.avatar_url.as_deref(),
+                    paths: BTreeSet::new(),
+                })
+                .paths
+                .extend(conn.looking_at.as_deref());
+        }
+        let people: Vec<_> = people.into_values().collect();
+        serde_json::json!({ "type": "people", "people": people }).to_string()
+    }
+
     fn leave(&mut self, conn: ConnId) {
         let Some(gone) = self.conns.remove(&conn) else {
             return;
         };
+        self.people_changed = true;
         for (path, (clients, _)) in gone.awareness {
             self.announce_gone(&path, conn, clients);
         }
