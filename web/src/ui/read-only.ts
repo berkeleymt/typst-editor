@@ -25,16 +25,17 @@ function bubble(words: string) {
   return dom
 }
 
+// Vim's keys move the cursor even in text that can't change, so with them on it shows.
 const look = EditorView.theme({
-  '&.cm-editor .cm-cursorLayer, &.cm-editor .cm-vimCursorLayer': { display: 'none' },
+  '.cm-scroller:not(.cm-vimMode) .cm-cursorLayer': { display: 'none' },
   '.cm-content': { caretColor: 'transparent' },
-  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'transparent' },
+  '.cm-scroller:not(.cm-vimMode) :is(.cm-activeLine, .cm-activeLineGutter)': { backgroundColor: 'transparent', color: 'inherit' },
   '.cm-readOnlyHint': { padding: '4px 9px' },
 })
 
 const startsInsert = new Set(['i', 'I', 'a', 'A', 'o', 'O'])
 
-/** Text to read: no cursor, and trying to change it says `words` where you are. */
+/** Text to read: no cursor unless vim keys are on, and trying to change it says `words` where you are. */
 export function readOnlyText(words: string): Extension {
   let timer = 0
   const tell = (view: EditorView) => {
