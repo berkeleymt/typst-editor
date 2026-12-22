@@ -464,6 +464,28 @@ test('offline text from a deleted file is not lost when the browser has no room 
     .toEqual([{ path: 'main.typ', text: 'Alpha offline\nBravo\nCharlie' }])
 })
 
+test('the page says saved again after a colleague deleted a file edited offline', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' lost')
+  await alice.delete('main.typ')
+  await bob.goOnline()
+  await bob.switchTo('other.typ')
+  await bob.seesSaved()
+})
+
+test('the page says saved when the autosave happened while offline', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await bob.typeAtEndOf(1, ' sent')
+  await expect.poll(() => alice.text()).toBe('Alpha sent\nBravo\nCharlie')
+  await bob.goOffline()
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha sent\nBravo\nCharlie')
+  await bob.goOnline()
+  await bob.seesSaved()
+})
+
 test('text from a file deleted twice is kept both times', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
   await bob.open('main.typ')
