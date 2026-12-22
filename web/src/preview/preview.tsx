@@ -39,6 +39,9 @@ const STYLE = `
   .pseudo-link:hover { fill: rgb(0 0 0 / 8%); }
 `
 
+/** What a page with anything on it has. */
+const DRAWN = 'use, image, path, foreignObject'
+
 /** One page, drawn. */
 type Sheet = HTMLElement
 
@@ -145,6 +148,8 @@ type Props = {
   reveal?: PagePlace | null
   /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
   onProblems?: (problems: Problem[]) => void
+  /** Shown instead of pages that have nothing on them. */
+  whenEmpty?: ReactNode
   /** The file open beside the preview. */
   open?: string
   /** An error was chosen from those listed when there are no pages. */
@@ -204,6 +209,8 @@ const styles = stylex.create({
   bad: { color: color.bad },
   errors: { display: 'flex', flexDirection: 'column', gap: 4, padding: 8 },
   insteadOfPages: { position: 'absolute', insetInline: 0, top: 0 },
+  hidden: { visibility: 'hidden' },
+  blank: { position: 'absolute', inset: 0, display: 'grid' },
   errorsTitle: { paddingInline: 8, paddingBlock: 6, fontWeight: 550 },
   more: { paddingInline: 8, color: color.ink3, fontSize: text.small },
 })
@@ -272,7 +279,7 @@ function OutOfDate({ errors, file, onOpen }: { errors: Problem[]; file?: string;
   )
 }
 
-export function Preview({ filesUrl, files, version, main, at, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, isAlone = false, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, at, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, isAlone = false, whenEmpty, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -306,6 +313,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
     return () => window.clearTimeout(timer)
   }, [isCurrent, main, version])
   const shownSheets = (showing.state !== 'waiting' && showing.sheets) || NO_SHEETS
+  const isBlank = useMemo(() => showing.state !== 'waiting' && !!showing.sheets && shownSheets.every((sheet) => !sheet.querySelector(DRAWN)), [showing, shownSheets])
   useLayoutEffect(() => {
     sheets.current ??= new Sheets(container.current!)
     sheets.current.show(shownSheets)
@@ -581,7 +589,10 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
   const errors = problems.filter((p) => p.severity === 'error')
   const isStale = showing.state === 'broken' && showing.sheets !== null
 
-  const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), isStale && styles.stale)
+  // While another document takes over, `whenEmpty` is already about that one.
+  const instead = isCurrent && isBlank ? whenEmpty : null
+
+  const pages = stylex.props(styles.pages, !!instead && styles.hidden, zoom !== null && styles.zoomed(zoom), isStale && styles.stale)
 
   return (
     <div {...stylex.props(styles.root)}>
@@ -633,6 +644,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
           className={`typst-pages ${pages.className}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
+        {instead && <div {...stylex.props(styles.blank)}>{instead}</div>}
         {showing.state === 'broken' && !showing.sheets && (
           <div {...stylex.props(styles.insteadOfPages)}>
             <Errors title={canFix ? `Fix ${counted(errors)} to see the preview` : `${counted(errors)} in this version`} errors={errors} file={open} onOpen={onOpenProblem} />

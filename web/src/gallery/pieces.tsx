@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useState } from 'react'
 
 import type { Command } from '../lib/commands'
+import { movedPath } from '../lib/tree'
 import { useResource } from '../lib/use-resource'
 import { Button } from '../ui/button'
 import { Segmented, Switch } from '../ui/choice'
@@ -65,7 +66,12 @@ export function Pieces() {
                 canEdit
                 onSelect={setFile}
                 onCreate={(path) => setList([...list, path])}
-                onRename={(from, to) => setList(list.map((p) => (p === from ? to : p)))}
+                onRename={async (from, to) => {
+                  setList(list.map((p) => movedPath(p, from, to)))
+                  setFolders(folders.map((p) => movedPath(p, from, to)))
+                  setFile(movedPath(file, from, to))
+                  return true
+                }}
                 onDuplicate={(path) => setList([...list, path.replace(/(\.[^./]*)?$/, '-copy$1')])}
                 onDownload={() => {}}
                 onHistory={() => {}}
