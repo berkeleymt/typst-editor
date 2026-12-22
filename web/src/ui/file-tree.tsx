@@ -3,11 +3,12 @@ import { type MouseEvent, type ReactNode, useMemo, useRef, useState } from 'reac
 import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
 
 import { Avatar } from './avatar'
-import { ChevronRight, CircleAlert, Copy, Download, FilePlus, FileText, Folder, FolderOpen, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
+import { ChevronRight, CircleAlert, Copy, Download, FilePlus, Folder, History, Link, Pencil, Trash2, Undo, Upload } from './icons'
 import { isMac, matches } from '../lib/commands'
 import { buildTree, type TreeNode } from '../lib/tree'
 import { IconButton } from './button'
 import { Checkbox } from './choice'
+import { FileIcon, FolderIcon } from './file-icon'
 import { type MenuEntry, useContextMenu } from './menu'
 import { PaneHeader } from './pane'
 import type { Person } from './person'
@@ -37,6 +38,8 @@ const styles = stylex.create({
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
+  /** The row whose menu is open, which may not be the selected one. */
+  menuOpen: { outline: `1.5px solid ${color.ink3}`, outlineOffset: -1.5 },
   content: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: '100%', minWidth: 0, paddingRight: 8 },
   indent: (level: number, start: number) => ({ paddingLeft: start + (level - 1) * 14 }),
   chevron: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 14, height: 14, color: color.ink3 },
@@ -176,6 +179,8 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
   const context = useContextMenu('File actions')
+  const [menuId, setMenuId] = useState('')
+  const menuRow = context.isOpen ? menuId : null
 
   // A folder clicked since the open file last changed: where new files go.
   const [clicked, setClicked] = useState<{ folder: string; file?: string } | null>(null)
@@ -256,6 +261,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       if (isFile && isLive) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete?.(path) })
     }
     const entries = groups.filter((group) => group.length > 0).flatMap((group, i) => (i > 0 ? ['separator' as const, ...group] : group))
+    setMenuId(id)
     context.show(event, entries)
   }
 
@@ -310,12 +316,11 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         id={idOf(node)}
         textValue={node.name || 'New file'}
         className={(s) =>
-          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow)
+          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow, idOf(node) === menuRow && styles.menuOpen)
         }
       >
         <TreeItemContent>
           {({ level, isExpanded }) => {
-            const Icon = node.children ? (isExpanded ? FolderOpen : Folder) : /\.(png|jpe?g|svg|gif|webp|pdf)$/i.test(node.name) ? Image : FileText
             return (
               <div title={ticks && [node.path, notes?.get(node.path)].filter(Boolean).join('\n')} {...stylex.props(styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4))}>
                 {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
@@ -326,7 +331,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
                 ) : (
                   <span {...stylex.props(styles.spacer)} />
                 )}
-                <Icon size={15} {...stylex.props(styles.icon)} />
+                {node.children ? <FolderIcon open={isExpanded} {...stylex.props(styles.icon)} /> : <FileIcon name={node.name} {...stylex.props(styles.icon)} />}
                 {isNaming ? (
                   nameField(naming?.kind === 'move' ? node.path : node.name)
                 ) : (
@@ -410,7 +415,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         <Tree
           aria-label={title}
           items={nodes.map((n) => ({ ...n, id: idOf(n) }))}
-          dependencies={[changes, renames, errors, people, naming, ticks, details, notes]}
+          dependencies={[changes, renames, errors, people, naming, ticks, details, notes, menuRow]}
           selectionMode="single"
           selectedKeys={folder !== null ? [folderId(folder)] : selected ? [selected] : []}
           onSelectionChange={(keys) => {
