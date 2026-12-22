@@ -88,6 +88,76 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
 }
 
 #[tokio::test]
+async fn a_rewritten_renamed_file_is_still_one_rename() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("snacks.typ", "lunch.typ").await.ok();
+    session
+        .write("lunch.typ", "Sandwiches at noon.\n")
+        .await
+        .ok();
+
+    model.says("Replace snacks with lunch");
+    draft(&session, &["lunch.typ"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(
+        changes.contains("Renamed snacks.typ to lunch.typ"),
+        "{changes}"
+    );
+    assert!(changes.contains("-Bagels and juice."), "{changes}");
+    assert!(changes.contains("+Sandwiches at noon."), "{changes}");
+    assert!(!changes.contains("Deleted"), "{changes}");
+}
+
+#[tokio::test]
+async fn a_folder_in_a_deleted_files_place_is_not_sent_with_it() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", &[("notes", "Old notes.\n"), ("main.typ", "Hi.\n")])
+        .await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("notes").await.ok();
+    session
+        .write("notes/secret.typ", "Not chosen.\n")
+        .await
+        .ok();
+
+    model.says("Delete the old notes");
+    draft(&session, &["notes"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(changes.contains("Deleted notes"), "{changes}");
+    assert!(!changes.contains("Not chosen"), "{changes}");
+}
+
+#[tokio::test]
+async fn a_conflict_settled_with_mains_version_can_be_described() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+    remote.push("Rewrite", &[("snacks.typ", "Cake.\n")]);
+    let conflicted = support::eventually(async || {
+        support::names(&session.view().await["conflicts"]) == ["snacks.typ"]
+    })
+    .await;
+    assert!(conflicted);
+    session.resolve("snacks.typ", "theirs").await.ok();
+
+    model.says("Keep main's snacks");
+    assert_eq!(draft(&session, &["snacks.typ"]).await, "Keep main's snacks");
+    let asked = model.asked();
+    assert!(sent(&asked[0]).contains("Settled a conflict in snacks.typ"));
+}
+
+#[tokio::test]
 async fn a_huge_change_is_cut_short_without_hiding_the_other_files() {
     let model = Model::start().await;
     let app = app(&model).await;

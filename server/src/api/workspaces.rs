@@ -1925,21 +1925,31 @@ async fn draft_description(
     // Read after the flush: a sync may have moved the base.
     let (live, repo, base) = session(&state, &access.workspace, session_id).await?;
     let renames = db::session_renames(&state.db, live.id).await?;
+    let settled = db::settled_conflicts(&state.db, live.id).await?;
     let changes = repo
         .run(move |r| {
             let tip = ops::ref_head(r, &live.branch)?;
             let changed = ops::changed_files(r, base, tip)?;
-            let mut paths = ops::with_both_sides(request.paths, &changed, &renames);
-            paths.retain(|p| changed.iter().any(|f| f.path == *p));
-            if paths.is_empty() {
-                return Ok(None);
+            let paths = ops::with_both_sides(request.paths, &changed, &renames);
+            let mut chosen = ops::with_renames(changed, &renames);
+            chosen.retain(|f| paths.contains(&f.path));
+            let mut text = ops::describe_changes(r, base, tip, &chosen, MAX_DRAFT_BYTES)?;
+            // Settled by taking the default branch's version, so there is no change to show.
+            for file in settled.iter().filter(|f| paths.contains(&f.path)) {
+                if !chosen.iter().any(|f| f.path == file.path) {
+                    text.push_str(&format!(
+                        "Settled a conflict in {} by keeping the default branch's version\n",
+                        file.path
+                    ));
+                }
             }
-            ops::describe_changes(r, base, tip, &paths, MAX_DRAFT_BYTES).map(Some)
+            Ok(text)
         })
         .await?;
-    let Some(changes) = changes else {
+    // Asked again right before sending: an admin may have turned drafts off meanwhile.
+    if changes.is_empty() || !db::draft_descriptions(&state.db, access.workspace.id).await? {
         return Ok(none);
-    };
+    }
     Ok(Json(DraftedDescription {
         text: drafter.describe(&changes).await,
     }))

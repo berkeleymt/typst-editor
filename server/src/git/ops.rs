@@ -310,46 +310,34 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
     Ok(files)
 }
 
-/// The changes to `paths` between `base` and `session` as text for a person or
-/// a model to read, at most about `max_bytes` of it, shared evenly by the files.
+/// `changes` between `base` and `session` as text for a person or a model to
+/// read, at most about `max_bytes` of it, shared evenly by the files.
 pub fn describe_changes(
     repo: &Repository,
     base: Oid,
     session: Oid,
-    paths: &[String],
+    changes: &[ChangedFile],
     max_bytes: usize,
 ) -> Result<String> {
-    let old = repo.find_commit(base)?.tree()?;
-    let new = repo.find_commit(session)?.tree()?;
-    let mut options = git2::DiffOptions::new();
-    options.disable_pathspec_match(true);
-    for path in paths {
-        options.pathspec(path)?;
-    }
-    let mut diff = repo.diff_tree_to_tree(Some(&old), Some(&new), Some(&mut options))?;
-    diff.find_similar(None)?;
-
-    let share = max_bytes / diff.deltas().len().max(1);
+    let share = max_bytes / changes.len().max(1);
     let mut text = String::new();
-    for (i, delta) in diff.deltas().enumerate() {
-        let path = |file: git2::DiffFile| {
-            let path = file.path().unwrap_or(Path::new(""));
-            path.display().to_string()
+    for change in changes {
+        let path = &change.path;
+        let from = change.from.as_ref().unwrap_or(path);
+        let mut file = match change.kind {
+            ChangeKind::Added => format!("Added {path}\n"),
+            ChangeKind::Deleted => format!("Deleted {path}\n"),
+            ChangeKind::Renamed => format!("Renamed {from} to {path}\n"),
+            ChangeKind::Modified => format!("Changed {path}\n"),
         };
-        let (from, to) = (path(delta.old_file()), path(delta.new_file()));
-        let mut file = match delta.status() {
-            git2::Delta::Added => format!("Added {to}\n"),
-            git2::Delta::Deleted => format!("Deleted {from}\n"),
-            git2::Delta::Renamed => format!("Renamed {from} to {to}\n"),
-            _ => format!("Changed {to}\n"),
-        };
+        let old = read_file(repo, base, from)?.unwrap_or_default();
+        let new = read_file(repo, session, path)?.unwrap_or_default();
+        let mut patch = git2::Patch::from_buffers(&old, None, &new, None, None)?;
+        let patch = patch.to_buf()?;
+        let patch = String::from_utf8_lossy(&patch);
         // Files that aren't text have no hunks.
-        if let Some(mut patch) = git2::Patch::from_diff(&diff, i)? {
-            let patch = patch.to_buf()?;
-            let patch = String::from_utf8_lossy(&patch);
-            if let Some(hunks) = patch.find("\n@@") {
-                file.push_str(&patch[hunks + 1..]);
-            }
+        if let Some(hunks) = patch.find("\n@@") {
+            file.push_str(&patch[hunks + 1..]);
         }
         if file.len() > share {
             file.truncate(file.floor_char_boundary(share));

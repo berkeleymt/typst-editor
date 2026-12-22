@@ -75,6 +75,14 @@ pub async fn create_workspace(db: &PgPool, new: NewWorkspace<'_>) -> Result<bool
     Ok(true)
 }
 
+pub async fn draft_descriptions(db: &PgPool, workspace_id: Uuid) -> Result<bool> {
+    let on = sqlx::query_scalar("SELECT draft_descriptions FROM workspaces WHERE id = $1")
+        .bind(workspace_id)
+        .fetch_one(db)
+        .await?;
+    Ok(on)
+}
+
 pub async fn set_draft_descriptions(db: &PgPool, workspace_id: Uuid, on: bool) -> Result<()> {
     sqlx::query("UPDATE workspaces SET draft_descriptions = $2 WHERE id = $1")
         .bind(workspace_id)
