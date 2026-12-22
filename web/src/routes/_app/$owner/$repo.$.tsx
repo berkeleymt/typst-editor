@@ -194,6 +194,16 @@ function Workspace({ slug }: { slug: string }) {
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
+  /** Only the source's place can show a file without pages. */
+  const showIfPageless = (path: string | undefined) => {
+    if (path && !path.endsWith('.typ') && view === 'read') setView('split')
+  }
+  // Going back and a rename change the file too.
+  const [lastFile, setLastFile] = useState(file)
+  if (file !== lastFile) {
+    setLastFile(file)
+    showIfPageless(file)
+  }
   const [problems, setProblems] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
@@ -219,8 +229,7 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo((jump) => (jump?.path === path ? jump : null))
     // The changes, or a commit, stay in the editor's place while the file gets a new name.
     if (isRenamed) return void navigate({ params: fileAt(path), search: (old) => ({ ...old, changes: old.changes === file ? path : old.changes }), replace: true })
-    // Only the source's place can show a file without pages.
-    if (path && !path.endsWith('.typ') && view === 'read') setView('split')
+    showIfPageless(path)
     // The list of changes can be what the address was for.
     void navigate({ params: fileAt(path), search: (old) => ({ at: browsed, committing: file ? undefined : old.committing }), replace: !file && !compared && !openCommit })
   }
@@ -300,7 +309,7 @@ function Workspace({ slug }: { slug: string }) {
   useEffect(() => {
     if (lastPreviewed) sessionStorage.setItem(lastKey, lastPreviewed)
   }, [lastKey, lastPreviewed])
-  const compiled = chosen ?? [lastPreviewed, 'main.typ'].find(has) ?? null
+  const compiled = chosen ?? [lastPreviewed, 'main.typ'].find((path) => path?.endsWith('.typ') && has(path)) ?? null
   const opened = useCommit(slug, openCommit, pinned)
   const hasPages = compiled !== null || !!opened.main
   const isPreviewShown = view !== 'write' && hasPages
@@ -837,6 +846,9 @@ function Workspace({ slug }: { slug: string }) {
       >
         {socket && session && file && !isImage(file) && !isFileInEditor && (
           <FollowRename key={`${file} ${exists}`} socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />
+        )}
+        {socket && session && !chosen && lastPreviewed && lastPreviewed !== file && (
+          <FollowRename key={`previewed ${lastPreviewed} ${has(lastPreviewed)}`} socket={socket} path={lastPreviewed} onMoved={setLastPreviewed} />
         )}
         {isSourceShown && (
           <Pane>

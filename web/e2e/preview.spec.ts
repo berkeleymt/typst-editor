@@ -259,3 +259,42 @@ test('the last document stays in the preview beside an image or another file wit
   await expect(image).toBeVisible()
   await expect(preview).toContainText('badgers')
 })
+
+test('going back to an image, or renaming a document to something else, brings the source into view', async ({ startSession }) => {
+  const [alice] = await startSession({ 'guides/venue.typ': 'Sixteen badgers.\n', 'logo.svg': picture('red') }, 'Alice')
+  const { page, preview } = alice
+  const image = page.getByRole('img', { name: 'logo.svg' })
+  const onlyPreview = page.getByRole('button', { name: 'Show only the preview' })
+  await alice.open('guides/venue.typ')
+  await expect(preview).toContainText('badgers', LOADING)
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await alice.fileRow('venue.typ').click()
+  await expect(page.locator('.cm-content')).toContainText('badgers')
+  await onlyPreview.click()
+  await page.goBack()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('badgers')
+
+  // It can still be put away by hand.
+  await onlyPreview.click()
+  await expect(image).toBeHidden()
+
+  await alice.fileRow('venue.typ').click()
+  await expect(image).toBeHidden()
+  await alice.rename('guides/venue.typ', 'guides/venue.md')
+  await expect(page.locator('.cm-content')).toContainText('badgers')
+  await expect(preview).toBeHidden()
+})
+
+test('the preview beside an image follows a document a colleague renames', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'guides/venue.typ': 'Sixteen badgers.\n', 'logo.svg': picture('red') }, 'Alice', 'Bob')
+  await Promise.all([alice.open('guides/venue.typ'), bob.open('guides/venue.typ')])
+  await expect(alice.preview).toContainText('badgers', LOADING)
+  await alice.fileRow('logo.svg').click()
+  await expect(alice.page.getByRole('img', { name: 'logo.svg' })).toBeVisible()
+  await bob.rename('guides/venue.typ', 'guides/hall.typ')
+  await expect(alice.fileRow('hall.typ')).toBeVisible()
+  await expect(alice.page.getByText('guides/hall.typ', { exact: true })).toBeVisible()
+  await expect(alice.preview).toContainText('badgers')
+})
