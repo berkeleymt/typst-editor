@@ -510,10 +510,33 @@ impl Session {
         let doc = Doc::new();
         let (doc_id, logged) = match db::load_live_doc(&self.db, self.ctx.id, path).await? {
             Some(stored) => {
-                let mut txn = doc.transact_mut();
-                txn.apply_update(Update::decode_v1(&stored.snapshot)?)?;
-                for update in &stored.updates {
-                    txn.apply_update(Update::decode_v1(update)?)?;
+                {
+                    let mut txn = doc.transact_mut();
+                    txn.apply_update(Update::decode_v1(&stored.snapshot)?)?;
+                    for update in &stored.updates {
+                        txn.apply_update(Update::decode_v1(update)?)?;
+                    }
+                }
+                // With nothing logged since its snapshot, the document was last
+                // equal to git; if git has moved since (a commit merged outside
+                // changes, an upload), follow it. Logged updates are edits git
+                // doesn't have yet, so then the document is the newer one.
+                if stored.updates.is_empty() {
+                    match self.read_from_git(path).await? {
+                        None => {
+                            db::delete_live_doc(&self.db, self.ctx.id, path).await?;
+                            return Ok(false);
+                        }
+                        Some(text) => {
+                            if set_text(&doc, &text) {
+                                let snapshot = doc
+                                    .transact()
+                                    .encode_state_as_update_v1(&StateVector::default());
+                                db::compact_live_doc(&self.db, self.ctx.id, path, &snapshot)
+                                    .await?;
+                            }
+                        }
+                    }
                 }
                 (stored.doc_id, stored.updates.len())
             }
@@ -609,6 +632,10 @@ impl Session {
         Ok(())
     }
 
+    /// Brings the documents in memory in line with git. The stored documents
+    /// of files nobody has open are left alone and brought in line when next
+    /// opened (see `load`): forgetting them would give the file a new document,
+    /// and a browser holding unsent edits to the old one would discard them.
     async fn reset(&mut self, reset: Reset) -> Result<()> {
         match reset {
             Reset::Paths(paths) => {
@@ -627,11 +654,6 @@ impl Session {
                             Some(text) => self.replace_text(path, &text).await?,
                         }
                     }
-                    let keep: Vec<String> = open
-                        .into_iter()
-                        .filter(|p| self.docs.contains_key(p))
-                        .collect();
-                    db::delete_live_docs_under(&self.db, self.ctx.id, changed, &keep).await?;
                 }
             }
             Reset::Reconcile => {
@@ -642,8 +664,6 @@ impl Session {
                         Some(text) => self.replace_text(path, &text).await?,
                     }
                 }
-                let keep: Vec<String> = self.docs.keys().cloned().collect();
-                db::delete_live_docs_except(&self.db, self.ctx.id, &keep).await?;
             }
         }
         Ok(())
@@ -654,16 +674,9 @@ impl Session {
         let Some(doc) = self.docs.get_mut(path) else {
             return Ok(());
         };
-        if doc.text() == text {
-            return Ok(());
-        }
         let before = doc.doc.transact().state_vector();
-        {
-            let shared = doc.doc.get_or_insert_text(TEXT);
-            let mut txn = doc.doc.transact_mut();
-            let len = shared.len(&txn);
-            shared.remove_range(&mut txn, 0, len);
-            shared.insert(&mut txn, 0, text);
+        if !set_text(&doc.doc, text) {
+            return Ok(());
         }
         let update = doc.doc.transact().encode_diff_v1(&before);
         let snapshot = doc.snapshot();
@@ -733,6 +746,41 @@ impl Session {
             self.leave(conn);
         }
     }
+}
+
+/// Makes the document read `text` by replacing only the part that differs, so
+/// that edits made elsewhere to the rest of it still land where they were
+/// typed. Says whether anything changed.
+fn set_text(doc: &Doc, text: &str) -> bool {
+    let shared = doc.get_or_insert_text(TEXT);
+    let mut txn = doc.transact_mut();
+    let current = shared.get_string(&txn);
+    if current == text {
+        return false;
+    }
+    // Offsets are in UTF-8 bytes (yrs's default), cut at character boundaries.
+    let prefix: usize = current
+        .chars()
+        .zip(text.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let suffix: usize = current[prefix..]
+        .chars()
+        .rev()
+        .zip(text[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let removed = current.len() - prefix - suffix;
+    if removed > 0 {
+        shared.remove_range(&mut txn, prefix as u32, removed as u32);
+    }
+    let inserted = &text[prefix..text.len() - suffix];
+    if !inserted.is_empty() {
+        shared.insert(&mut txn, prefix as u32, inserted);
+    }
+    true
 }
 
 /// Applies a browser's update and says whether it changed the document.
