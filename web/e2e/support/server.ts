@@ -92,6 +92,7 @@ export class Server {
   /** Pushes these files to the repository from outside the editor. */
   push(repo: string, files: Record<string, string>) {
     const work = this.workTree(repo)
+    if (git(work, 'ls-remote', 'origin', 'main').length > 0) git(work, 'pull', '-q', 'origin', 'main')
     for (const [path, content] of Object.entries(files)) {
       mkdirSync(dirname(join(work, path)), { recursive: true })
       writeFileSync(join(work, path), content)
