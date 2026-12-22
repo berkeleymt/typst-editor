@@ -11,9 +11,11 @@ use std::{
 use ::typst::{
     Library, LibraryExt, World,
     diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic},
-    foundations::{Bytes, Datetime},
+    foundations::{Bytes, Datetime, NativeElement},
+    introspection::{Location, Tag},
     layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
-    syntax::{FileId, Source, Span, SyntaxKind, package::PackageSpec},
+    model::{FigureCaption, FigureElem, HeadingElem, OutlineEntry},
+    syntax::{FileId, LinkedNode, Side, Source, Span, SyntaxKind, package::PackageSpec},
     text::{Font, FontBook, Glyph},
     utils::LazyHash,
 };
@@ -320,16 +322,142 @@ pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, Expo
     let cursor = source
         .lines()
         .line_column_to_byte(line, place.column.saturating_sub(before));
-    let Some(cursor) = cursor else {
+    let Some(span) = cursor.and_then(|cursor| text_span(&source, cursor)) else {
         return Ok(None);
     };
-    Ok(typst_ide::jump_from_cursor(&document, &source, cursor)
-        .first()
-        .map(|position| PagePlace {
-            page: position.page.get(),
-            x: position.point.x.to_pt(),
-            y: position.point.y.to_pt(),
-        }))
+    // A heading or a caption is also shown in the table of contents, and maybe in
+    // page headers. The one meant is where the element itself is.
+    let mut search = Search {
+        span,
+        element: outlined_at(&document, &source, span),
+        caption: None,
+        inside: 0,
+        entry: None,
+        found: None,
+    };
+    for (page, number) in document.pages.iter().zip(1..) {
+        search.look(&page.frame, number, Transform::identity());
+    }
+    Ok(search.found.map(|(_, page, point)| PagePlace {
+        page,
+        x: point.x.to_pt(),
+        y: point.y.to_pt(),
+    }))
+}
+
+/// The text at the cursor.
+fn text_span(source: &Source, cursor: usize) -> Option<Span> {
+    let root = LinkedNode::new(source.root());
+    [Side::Before, Side::After]
+        .into_iter()
+        .filter_map(|side| root.leaf_at(cursor, side))
+        .find(|node| matches!(node.kind(), SyntaxKind::Text | SyntaxKind::MathText))
+        .map(|node| node.span())
+}
+
+/// Finds where the text from `span` starts on the pages, looking in order.
+struct Search {
+    span: Span,
+    /// The heading or figure that has the text.
+    element: Option<Location>,
+    /// The figure's caption; a floating one is laid out away from its figure.
+    caption: Option<Location>,
+    /// How many of the two the look is in.
+    inside: usize,
+    /// The entry of a table of contents or list of figures the look is in.
+    entry: Option<Location>,
+    /// The first of the best kind so far, with its page.
+    found: Option<(Shown, usize, Point)>,
+}
+
+/// Where text is shown, best first.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Shown {
+    InElement,
+    Elsewhere,
+    InOutline,
+}
+
+impl Search {
+    fn pass(&mut self, tag: &Tag) {
+        if self.entry.is_some() {
+            // An entry can show the whole caption, tags and all.
+            if matches!(tag, Tag::End(..)) && self.entry == Some(tag.location()) {
+                self.entry = None;
+            }
+            return;
+        }
+        if let Tag::Start(content, _) = tag
+            && content.is::<OutlineEntry>()
+        {
+            self.entry = Some(tag.location());
+            return;
+        }
+        if self.element.is_none() {
+            return;
+        }
+        if let Tag::Start(content, _) = tag
+            && let Some(caption) = content.to_packed::<FigureCaption>()
+            && caption.figure_location.flatten() == self.element
+        {
+            self.caption = Some(tag.location());
+        }
+        if [self.element, self.caption].contains(&Some(tag.location())) {
+            match tag {
+                Tag::Start(..) => self.inside += 1,
+                Tag::End(..) => self.inside = self.inside.saturating_sub(1),
+            }
+        }
+    }
+
+    fn look(&mut self, frame: &Frame, page: usize, to_page: Transform) {
+        for (at, item) in frame.items() {
+            match item {
+                FrameItem::Group(group) => {
+                    let to_group = Transform::translate(at.x, at.y).pre_concat(group.transform);
+                    self.look(&group.frame, page, to_page.pre_concat(to_group));
+                }
+                FrameItem::Tag(tag) => self.pass(tag),
+                FrameItem::Text(text) => {
+                    let mut x = Abs::zero();
+                    for glyph in &text.glyphs {
+                        if glyph.span.0 == self.span {
+                            let shown = match (self.entry, self.inside) {
+                                (Some(_), _) => Shown::InOutline,
+                                (None, 0) => Shown::Elsewhere,
+                                (None, _) => Shown::InElement,
+                            };
+                            if self.found.is_none_or(|(best, ..)| shown < best) {
+                                let point = Point::new(at.x + x, at.y).transform(to_page);
+                                self.found = Some((shown, page, point));
+                            }
+                            break;
+                        }
+                        x += glyph.x_advance.at(text.size);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The innermost heading or figure whose source contains `span`.
+fn outlined_at(document: &PagedDocument, source: &Source, span: Span) -> Option<Location> {
+    let text = source.range(span)?;
+    let elements = [HeadingElem::ELEM, FigureElem::ELEM]
+        .map(|element| document.introspector.query(&element.select()));
+    elements
+        .iter()
+        .flatten()
+        .filter(|element| element.span().id() == Some(source.id()))
+        .filter_map(|element| {
+            let range = source.range(element.span())?;
+            let contains = range.start <= text.start && text.end <= range.end;
+            contains.then_some((range.len(), element.location()?))
+        })
+        .min_by_key(|(len, _)| *len)
+        .map(|(_, location)| location)
 }
 
 fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
