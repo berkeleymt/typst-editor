@@ -95,6 +95,48 @@ async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_
     graces.saved("main.typ", &full).await;
 }
 
+/// Postgres is still refusing when the autosave comes, and then the server
+/// crashes. Ada's browser has the edit, so it is there once: not undone by
+/// what was logged before it, nor repeated.
+#[tokio::test]
+async fn an_autosave_while_edits_can_not_be_logged_neither_undoes_nor_repeats_them() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    for before in ["", "Before. "] {
+        let mut a = session.live().await;
+        let start = a.open("main.typ").await;
+        let doc_id = a.doc_id("main.typ").unwrap().to_vec();
+        if !before.is_empty() {
+            a.append("main.typ", before).await;
+            a.listen(std::time::Duration::from_millis(500)).await;
+        }
+        sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        a.append("main.typ", "During. ").await;
+        a.listen(std::time::Duration::from_secs(3)).await;
+        let held = a.take("main.typ");
+        a.vanish();
+        sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        app.restart().await;
+
+        let full = format!("{start}{before}During. ");
+        let mut a = session.live().await;
+        a.reopen("main.typ", held, &doc_id).await;
+        session.saved("main.typ", &full).await;
+        assert_eq!(a.text("main.typ"), full);
+        a.vanish();
+    }
+}
+
 /// Grace types while disconnected, the server restarts, and Ada commits a
 /// different file. Grace's text must still be hers when she reconnects.
 #[tokio::test]

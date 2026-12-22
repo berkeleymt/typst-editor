@@ -261,7 +261,8 @@ struct LiveDoc {
     subscribers: HashSet<ConnId>,
     /// Updates logged since the last snapshot.
     logged: usize,
-    /// An update could not be logged; the next one logged is the whole document.
+    /// An update could not be logged. The next one logged is the whole
+    /// document, and until then it isn't written to git either.
     log_incomplete: bool,
     /// Edited since the last autosave to git.
     dirty: bool,
@@ -478,7 +479,7 @@ impl Session {
                     return Ok(());
                 }
                 // The edit is in the document now, so whatever happens to the
-                // log, everyone else gets it and the autosave writes it to git.
+                // log, everyone else gets it and an autosave is due.
                 let logged = if doc.log_incomplete {
                     let whole = doc.snapshot();
                     db::append_live_update(&self.db, self.ctx.id, path, &whole).await
@@ -638,6 +639,15 @@ impl Session {
 
     /// Autosaves every edited document to the session's git ref.
     async fn flush(&mut self) -> Result<()> {
+        // Postgres comes before git: after a crash, documents are put together
+        // from what is there, and one that lacks edits git has would undo or
+        // repeat them.
+        for (path, doc) in &mut self.docs {
+            if doc.log_incomplete {
+                db::append_live_update(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
+                doc.log_incomplete = false;
+            }
+        }
         let changes: Vec<Change> = self
             .docs
             .iter()
@@ -679,7 +689,6 @@ impl Session {
             // Everything logged is in git now; the snapshot alone is enough to resume.
             db::compact_live_doc(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
             doc.logged = 0;
-            doc.log_incomplete = false;
             doc.dirty = false;
             let editors = std::mem::take(&mut doc.editors);
             db::record_file_edits(&self.db, self.ctx.id, path, &editors).await?;
