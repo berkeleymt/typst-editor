@@ -145,7 +145,7 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
   // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
   const about = path ?? folder
   const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
-  const top = working && !q && (!about || uncommittedPaths(working.session).some(isAbout)) ? working : null
+  const top = working && !q && (!about || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
   const graph = !q && !about ? layOut(entries, top?.session.base_commit, log.hasNextPage) : undefined
   const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))
