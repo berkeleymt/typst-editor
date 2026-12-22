@@ -552,3 +552,102 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     session.commit("Plain").await.ok();
     assert_eq!(remote.parents(remote.head()).len(), 1);
 }
+
+/// The session renames a file and edits it while main edits the same line
+/// under the old name: one conflict, with all three versions, that can be
+/// settled every way there is, and that the history records.
+#[tokio::test]
+async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
+    let app = App::start().await;
+    let text = |line: &str| format!("= Title\n\nOne.\n\nTwo.\n\n{line}\n\nThree.\n\nFour.\n");
+    let started = text("Start.");
+    let files = [
+        ("a.typ", started.as_str()),
+        ("b.typ", started.as_str()),
+        ("c.typ", started.as_str()),
+        ("gone.typ", started.as_str()),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let (mine, theirs) = (text("Mine."), text("Theirs."));
+
+    for (from, to) in [
+        ("a.typ", "a2.typ"),
+        ("b.typ", "b2.typ"),
+        ("c.typ", "c2.typ"),
+        ("gone.typ", "gone2.typ"),
+    ] {
+        session.rename(from, to).await.ok();
+        session.write(to, mine.as_str()).await.ok();
+    }
+    remote.push_as(
+        "Outsider",
+        "Theirs",
+        &[("a.typ", &theirs), ("b.typ", &theirs), ("c.typ", &theirs)],
+    );
+    remote.delete("gone.typ", None);
+
+    conflict(&session, "gone2.typ").await;
+    let view = session.view().await;
+    let renamed = ["a2.typ", "b2.typ", "c2.typ", "gone2.typ"];
+    assert_eq!(support::names(&view["conflicts"]), renamed);
+    let found = &view["conflicts"][0];
+    assert_eq!(found["base"], started);
+    assert_eq!(found["mine"], mine);
+    assert_eq!(found["theirs"], theirs);
+    assert_eq!(view["conflicts"][3]["theirs"], Value::Null);
+
+    session.resolve("a2.typ", "theirs").await.ok();
+    session.resolve("b2.typ", "mine").await.ok();
+    let both = text("Both.");
+    let version = &view["conflicts"][2]["theirs_version"];
+    merged(&session, "c2.typ", &both, version).await.ok();
+    session.resolve("gone2.typ", "mine").await.ok();
+    assert_eq!(session.view().await["conflicts"], json!([]));
+
+    // Only one of them, chosen by its new name: the commit still records both sides.
+    let commit = format!("{}/commit", session.path);
+    let only = json!({ "message": "Mine", "paths": ["b2.typ"] });
+    assert!(ada.post(&commit, only).await.json()["commit"].is_string());
+    let history = ada.get("/api/w/docs/history?path=b2.typ").await.json();
+    let resolved = &history[0]["resolved"];
+    assert_eq!(resolved["paths"], json!(["b2.typ"]));
+    assert_eq!(resolved["theirs_by"], json!(["Outsider"]));
+    assert_eq!(remote.read("b2.typ").unwrap(), mine);
+    assert_eq!(remote.read("b.typ"), None);
+
+    session.commit("The rest").await.ok();
+    assert_eq!(remote.read("a2.typ").unwrap(), theirs);
+    assert_eq!(remote.read("c2.typ").unwrap(), both);
+    assert_eq!(remote.read("gone2.typ").unwrap(), mine);
+    for old in ["a.typ", "c.typ", "gone.typ"] {
+        assert_eq!(remote.read(old), None, "{old} is back");
+    }
+    assert_eq!(session.view().await["changes"], json!([]));
+}
+
+/// The other way round: main renames the file the session edits.
+#[tokio::test]
+async fn a_conflict_with_a_file_main_renamed_is_listed_once() {
+    let app = App::start().await;
+    let text = |line: &str| format!("= Title\n\nOne.\n\nTwo.\n\n{line}\n\nThree.\n\nFour.\n");
+    let started = text("Start.");
+    let remote = app.workspace("docs", &[("a.typ", &started)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("a.typ", text("Mine.")).await.ok();
+    remote.delete("a.typ", Some(("moved.typ", &text("Theirs."))));
+
+    let found = conflict(&session, "a.typ").await;
+    assert_eq!(found["theirs"], Value::Null);
+    let view = session.view().await;
+    assert_eq!(support::names(&view["conflicts"]), ["a.typ"]);
+    session.resolve("a.typ", "mine").await.ok();
+    session.commit("Keep mine too").await.ok();
+    assert_eq!(remote.read("a.typ").unwrap(), text("Mine."));
+    assert_eq!(remote.read("moved.typ").unwrap(), text("Theirs."));
+}

@@ -90,6 +90,32 @@ impl Remote {
         .unwrap()
     }
 
+    /// Someone else deletes `path`, or moves it to the path and content in `to`.
+    pub fn delete(&self, path: &str, to: Option<(&str, &str)>) -> Oid {
+        let repo = self.repo();
+        let parent = repo.find_commit(self.head()).unwrap();
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        update.remove(path).unwrap();
+        if let Some((to, content)) = to {
+            let blob = repo.blob(content.as_bytes()).unwrap();
+            update.upsert(to, blob, git2::FileMode::Blob).unwrap();
+        }
+        let tree = update
+            .create_updated(&repo, &parent.tree().unwrap())
+            .unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        repo.commit(
+            Some("refs/heads/main"),
+            &who,
+            &who,
+            "Delete",
+            &tree,
+            &[&parent],
+        )
+        .unwrap()
+    }
+
     pub fn head(&self) -> Oid {
         self.repo().refname_to_id("refs/heads/main").unwrap()
     }

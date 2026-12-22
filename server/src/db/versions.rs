@@ -359,6 +359,7 @@ pub async fn settled_conflicts(
             .map(|editor| editor.name)
             .collect();
         settled.push(crate::git::ops::Settled {
+            path_before: path.clone(),
             path,
             ours,
             base_version,

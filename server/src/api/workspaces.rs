@@ -375,7 +375,7 @@ async fn show_session(
             Ok((
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
-                ops::conflicts(r, &branch, base, tip)?,
+                ops::conflicts(r, &branch, base, tip, &renames)?,
             ))
         })
         .await?
@@ -785,7 +785,8 @@ async fn discard_file(
                     let (branch, refname) = (branch.clone(), session.branch.clone());
                     let resolved = repo
                         .run(move |r| {
-                            ops::resolve(r, &branch, base, &refname, &path, ops::Keep::Theirs, None)
+                            let keep = ops::Keep::Theirs;
+                            ops::resolve(r, &branch, base, &refname, &path, &path, keep, None)
                         })
                         .await?;
                     if let Resolved::Done(new_base) = resolved {
@@ -1731,12 +1732,17 @@ async fn commit(
                                 if !paths.iter().all(known) {
                                     return Ok(None);
                                 }
+                                let paths = ops::with_both_sides(paths, &changed, &renames);
                                 // Only the chosen files' settled conflicts are recorded.
                                 settled.retain(|f| paths.contains(&f.path));
-                                Some(ops::with_both_sides(paths, &changed, &renames))
+                                Some(paths)
                             }
                             None => None,
                         };
+                        for file in &mut settled {
+                            file.path_before =
+                                ops::name_before(r, base, tip, &renames, &file.path)?;
+                        }
                         // Set if the session's base moved without a commit being made.
                         let mut moved = None;
                         let mut attempt = 1;
@@ -1767,8 +1773,9 @@ async fn commit(
                                 }
                                 None => tip,
                             };
-                            let outcome =
-                                ops::squash(r, &branch, base, chosen, &author, &message, &settled)?;
+                            let outcome = ops::squash(
+                                r, &branch, base, chosen, &author, &message, &settled, &renames,
+                            )?;
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(Some((outcome, None, moved, paths)));
                             };
@@ -1899,12 +1906,24 @@ async fn resolve(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
                 let (refname, file) = (session.branch.clone(), path.clone());
+                let renames = db::session_renames(&db, session_id).await?;
                 let (resolved, before, after, started_from) = repo
                     .run(move |r| {
-                        let started_from = ops::file_version(r, base, &file)?;
-                        let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
+                        let tip = ops::ref_head(r, &refname)?;
+                        let name_before = ops::name_before(r, base, tip, &renames, &file)?;
+                        let started_from = ops::file_version(r, base, &name_before)?;
+                        let before = ops::read_file(r, tip, &file)?;
                         let seen = mine_version.as_deref();
-                        let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
+                        let resolved = ops::resolve(
+                            r,
+                            &branch,
+                            base,
+                            &refname,
+                            &file,
+                            &name_before,
+                            keep,
+                            seen,
+                        )?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         Ok((resolved, before, after, started_from))
                     })
