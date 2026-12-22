@@ -6,7 +6,7 @@ import { changeAt, changes } from '../lib/changes'
 import { closeChange, isOldLines, openChange, toggleChange } from './open-change'
 import { color, motion } from './tokens.stylex'
 
-type Kind = 'added' | 'changed' | 'removed' | 'removedBelow' | 'oldEdited' | 'oldDeleted'
+type Kind = 'added' | 'changed' | 'removed' | 'removedBelow' | 'hidden' | 'oldEdited' | 'oldDeleted'
 
 class Bar extends GutterMarker {
   readonly kind: Kind
@@ -19,7 +19,9 @@ class Bar extends GutterMarker {
   }
   toDOM() {
     const bar = document.createElement('div')
-    bar.className = this.kind === 'oldEdited' || this.kind === 'oldDeleted' ? `cm-oldBar cm-${this.kind}` : `cm-change cm-change-${this.kind}`
+    if (this.kind === 'oldEdited' || this.kind === 'oldDeleted') bar.className = `cm-oldBar cm-${this.kind}`
+    else if (this.kind === 'hidden') bar.className = 'cm-change cm-change-changed cm-change-hidden'
+    else bar.className = `cm-change cm-change-${this.kind}`
     return bar
   }
 }
@@ -31,6 +33,8 @@ const bars = {
   removed: new Bar('removed'),
   /** Lines are gone from the end of the file, after this one. */
   removedBelow: new Bar('removedBelow'),
+  /** On a folded line that has changes hidden in it. */
+  hidden: new Bar('hidden'),
   /** Beside the original lines of an open change, which others replaced. */
   oldEdited: new Bar('oldEdited'),
   /** The same, with nothing in their place. */
@@ -94,21 +98,31 @@ function near(gutter: Element, target: Element | null) {
 /** A bar for a folded line that has changes hidden in it, unless it has one of its own. */
 function hiddenChange({ state }: EditorView, line: BlockInfo, shown: readonly GutterMarker[]): GutterMarker | null {
   if (shown.includes(bars.added) || shown.includes(bars.changed)) return null
-  const { to } = state.doc.lineAt(line.from)
-  let isHiding = false
-  if (line.to > to) state.field(marks).between(to + 1, line.to, () => void (isHiding = true))
-  return isHiding ? bars.changed : null
+  return firstHidden(state, line) ? bars.hidden : null
 }
 
-/** The change a mark stands for; the first one inside, for a folded line that has none itself. */
+/** The first mark inside a folded line. */
+function firstHidden(state: EditorState, { from, to }: BlockInfo) {
+  const { to: end } = state.doc.lineAt(from)
+  let first: { at: number; isBelow: boolean } | null = null
+  if (to > end)
+    state.field(marks).between(end + 1, to, (at, _, marker) => {
+      first = { at, isBelow: marker === bars.removedBelow }
+      return false
+    })
+  return first as { at: number; isBelow: boolean } | null
+}
+
+/** The change a mark stands for; the first one inside, for a folded line's mark for what it hides. */
 function clicked(view: EditorView, mark: Element) {
   const { top, bottom } = mark.parentElement!.getBoundingClientRect()
   const block = view.lineBlockAtHeight((top + bottom) / 2 - view.documentTop)
-  const { doc } = view.state
-  const first = doc.lineAt(block.from).number
-  const last = doc.lineAt(block.to).number
-  const isBelow = mark.classList.contains('cm-change-removedBelow')
-  return changeAt(view.state, first, isBelow) ?? view.state.field(changes).find(({ line }) => line > first && line <= last)
+  const { state } = view
+  const { at, isBelow } = (mark.matches('.cm-change-hidden') && firstHidden(state, block)) || {
+    at: block.from,
+    isBelow: mark.matches('.cm-change-removedBelow'),
+  }
+  return changeAt(state, state.doc.lineAt(at).number, isBelow)
 }
 
 /** Marks the lines that differ from `before`: added, changed, or with lines gone next to them. Clicking a mark shows the change. */

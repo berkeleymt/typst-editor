@@ -48,6 +48,46 @@ test('sections fold, and a folded heading shows that something in it changed', a
   await expect.poll(() => alice.markedLines()).toEqual(['2 removed'])
 })
 
+test('the mark on a folded heading opens what is hidden, not what is next to it', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'zero\ngone\n= One\na\nb\n= Two\nc\nd' }, 'Alice')
+  const { page } = alice
+  const fold = async (heading: string) => {
+    await page.locator('.cm-gutters').hover()
+    const at = await page.locator('.cm-line', { hasText: heading }).boundingBox()
+    const arrows = page.locator('.cm-foldGutter').getByTitle('Fold line').filter({ visible: true })
+    for (const arrow of await arrows.all()) {
+      const box = await arrow.boundingBox()
+      if (Math.abs(box!.y + box!.height / 2 - at!.y - at!.height / 2) < 8) return arrow.click()
+    }
+    throw new Error(`no arrow at ${heading}`)
+  }
+  await alice.open('main.typ')
+  await alice.deleteLastCharacters(2, '\ngone'.length)
+  await alice.typeAtEndOf(4, '!')
+  await alice.deleteLastCharacters(7, '\nd'.length)
+  await expect.poll(() => alice.markedLines()).toEqual(['2 removed', '4 changed', '6 removedBelow'])
+
+  await fold('= One')
+  await expect.poll(() => alice.markedLines()).toEqual(['2 changed', '2 removed', '4 removedBelow'])
+  await page.locator('.cm-change-hidden').click()
+  expect(await alice.openedChange()).toEqual({ before: ['b'], after: ['b!'] })
+
+  await fold('= Two')
+  await page.locator('.cm-change-hidden').click()
+  expect(await alice.openedChange()).toEqual({ before: ['d'], after: [] })
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+
+  // A change that starts at the heading and goes on inside.
+  await alice.typeAtEndOf(5, '!')
+  await alice.typeAtEndOf(6, '!')
+  await fold('= Two!')
+  await page.locator('.cm-change-changed').last().click()
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(0)
+  await expect(page.locator('.cm-newLine').last()).toHaveText('c!')
+})
+
 test('a fold keeps to its section while someone else types at its edges', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': '= One\na\n\n= Two\nb\n' }, 'Alice', 'Bob')
   const { page } = alice

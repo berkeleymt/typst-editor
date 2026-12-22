@@ -86,17 +86,24 @@ export function changeAt(state: EditorState, line: number, isBelow = false): Cha
   )
 }
 
+/** The first change that has any of these lines, or lines gone from between them. */
+export const changeWithin = (state: EditorState, first: number, last: number): Change | undefined =>
+  state.field(changes).find(({ line, count }) => (count > 0 ? line <= last && line + count > first : line > first && line <= last + 1))
+
 /** Puts the original lines back in place of a change. */
 export function revert(state: EditorState, { line, count, before }: Change): ChangeSet {
   const { doc } = state
   const text = before.join('\n')
+  // At the end of the file, a blank line is only there if it has a newline of its own.
+  const lastLeft = before.length > 0 ? before.at(-1) : line > 1 ? doc.line(line - 1).text : null
+  const ending = lastLeft === '' ? '\n' : ''
   const hasLineAfter = line + count <= doc.lines
   const from = line <= doc.lines ? doc.line(line).from : doc.length
   const to = hasLineAfter ? doc.line(line + count).from : doc.length
   let undone: ChangeSet
   if (hasLineAfter) undone = state.changes({ from, to, insert: before.length > 0 ? `${text}\n` : '' })
-  else if (before.length === 0) undone = state.changes({ from: Math.max(0, from - 1), to })
-  else undone = state.changes({ from, to, insert: line > doc.lines ? `\n${text}` : text })
+  else if (before.length === 0) undone = state.changes({ from: Math.max(0, from - 1), to, insert: ending })
+  else undone = state.changes({ from, to, insert: `${line > doc.lines ? '\n' : ''}${text}${ending}` })
 
   // With nothing else changed, the file should be the original again, to its last newline.
   const whole = state.facet(original)

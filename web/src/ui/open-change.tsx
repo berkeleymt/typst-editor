@@ -4,7 +4,7 @@ import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMark
 import { highlightTree } from '@lezer/highlight'
 import { createRoot, type Root } from 'react-dom/client'
 
-import { type Change, changeAt, changes, original, revert } from '../lib/changes'
+import { type Change, changeAt, changeWithin, changes, original, revert } from '../lib/changes'
 import { changedWords, type Span } from '../lib/diff-rows'
 import { typstSyntax } from '../lib/typst-syntax'
 import { asOwnStep } from '../lib/undo'
@@ -82,8 +82,12 @@ const field = StateField.define<Open | null>({
     for (const effect of tr.effects) if (effect.is(show)) return effect.value && openAt(tr.state, effect.value, true)
     if (!open || tr.startState.field(changes) === tr.state.field(changes)) return open
     // Follows the change while people type in it, and closes once nothing is different.
-    const isBelow = open.change.line > tr.startState.doc.lines
-    const change = changeAt(tr.state, tr.state.doc.lineAt(tr.changes.mapPos(open.at, -1)).number, isBelow)
+    const { doc } = tr.startState
+    const { line, count } = open.change
+    const lineAt = (at: number, side: number) => tr.state.doc.lineAt(tr.changes.mapPos(at, side)).number
+    const first = lineAt(open.at, -1)
+    const last = lineAt(count > 0 ? doc.line(line + count - 1).to : open.at, 1)
+    const change = changeAt(tr.state, first, line > doc.lines) ?? changeWithin(tr.state, first, last)
     return change ? openAt(tr.state, change, false) : null
   },
   provide: (self) => [
@@ -97,10 +101,11 @@ export function toggleChange(view: EditorView, change: Change) {
   const { state } = view
   const from = startOf(state, change)
   if (state.field(field)?.change === change) return closeChange(view)
-  const to = change.count > 0 ? state.doc.line(change.line + change.count - 1).to : from
+  // Up to the start of the last line, as a fold that starts on that line hides what comes after it.
+  const to = change.count > 0 ? state.doc.line(change.line + change.count - 1).from : from
   const effects: StateEffect<unknown>[] = [show.of(change)]
   foldedRanges(state).between(from, to, (start, end) => {
-    if (start < from) effects.push(unfoldEffect.of({ from: start, to: end }))
+    if (start < to && end >= from) effects.push(unfoldEffect.of({ from: start, to: end }))
   })
   view.dispatch({ effects })
 }

@@ -80,7 +80,7 @@ export class Person {
       return [...document.querySelectorAll('.cm-changeGutter .cm-change')].map((mark) => {
         const { top, bottom } = mark.parentElement!.getBoundingClientRect()
         const line = lines.findIndex((box) => box.top < (top + bottom) / 2 && box.bottom > (top + bottom) / 2)
-        return `${line + 1} ${mark.className.replace('cm-change cm-change-', '')}`
+        return `${line + 1} ${mark.classList[1].replace('cm-change-', '')}`
       })
     })
   }

@@ -110,6 +110,39 @@ test('reverting the last change puts the final newline back too', async ({ start
   await expect.poll(() => alice.savedText('main.typ')).toBe('One\nTwo\n')
 })
 
+test('reverting at the end of the file leaves blank lines alone', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\n\n', 'gone.typ': 'One\nTwo\n\n' }, 'Alice')
+  const revert = alice.page.getByRole('button', { name: 'Revert' })
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.typeAtEndOf(3, 'Extra')
+  await alice.clickMark(2)
+  expect(await alice.openedChange()).toEqual({ before: [], after: ['Extra'] })
+  await revert.click()
+  await expect.poll(() => alice.savedText('main.typ')).toBe('One!\n\n')
+  expect(await alice.markedLines()).toEqual(['1 changed'])
+
+  await alice.open('gone.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.deleteLastCharacters(4, 2)
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '2 removedBelow'])
+  await alice.clickMark(2)
+  expect(await alice.openedChange()).toEqual({ before: [''], after: [] })
+  await revert.click()
+  await expect.poll(() => alice.savedText('gone.typ')).toBe('One!\nTwo\n\n')
+})
+
+test('an open change stays open while any of it is left', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\n' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.typeAtEndOf(2, '!')
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: ['One', 'Two'], after: ['One!', 'Two!'] })
+  await alice.deleteLastCharacters(1, 1)
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['Two'], after: ['Two!'] })
+})
+
 test('the original lines in an open change can be selected and copied', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\n' }, 'Alice')
   const { page } = alice
