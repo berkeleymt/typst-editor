@@ -44,6 +44,17 @@ export const color = stylex.defineVars({
   badSoft: 'light-dark(oklch(0.55 0.19 26 / 10%), oklch(0.7 0.16 22 / 16%))',
   badFill: 'light-dark(oklch(0.53 0.19 26), oklch(0.54 0.18 26))',
 
+  // What changed: bars and numbers, then the backgrounds of lines, their numbers and their changed words.
+  diffAdded: 'light-dark(#0dbe4e, #5ecc71)',
+  diffAddedLine: 'light-dark(rgb(13 190 78 / 12%), rgb(94 204 113 / 20%))',
+  diffAddedNumber: 'light-dark(rgb(13 190 78 / 9%), rgb(94 204 113 / 15%))',
+  diffAddedWord: 'light-dark(rgb(13 190 78 / 15%), rgb(94 204 113 / 20%))',
+  diffDeleted: 'light-dark(#ff2e3f, #ff6762)',
+  diffDeletedLine: 'light-dark(rgb(255 46 63 / 12%), rgb(255 103 98 / 20%))',
+  diffDeletedNumber: 'light-dark(rgb(255 46 63 / 9%), rgb(255 103 98 / 15%))',
+  diffDeletedWord: 'light-dark(rgb(255 46 63 / 15%), rgb(255 103 98 / 20%))',
+  diffEdited: 'light-dark(#d5a910, #ffd452)',
+
   scrim: 'light-dark(oklch(0.25 0 0 / 28%), oklch(0.06 0 0 / 58%))',
 })
 
