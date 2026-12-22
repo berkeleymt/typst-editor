@@ -150,7 +150,11 @@ function keep(sessionId: string, kept: KeptText) {
 export const hasUnsentEdits = (sessionId: string) => unsentMarks(sessionId).length > 0
 
 /** Held by every tab that has a session open, so its saved copies aren't deleted while one still types in them. */
-const openLock = (sessionId: string) => `typst-editor:open:${sessionId}`
+function withOpenLock<T>(sessionId: string, mode: LockMode, run: () => Promise<T>): Promise<T> {
+  // Browsers have no locks on plain HTTP; tabs don't wait for each other there.
+  const locks = navigator.locks as LockManager | undefined
+  return locks ? locks.request(`typst-editor:open:${sessionId}`, { mode }, run) : run()
+}
 
 /**
  * Sets aside every unsent edit of a session that can't take them any more, as
@@ -160,7 +164,7 @@ const openLock = (sessionId: string) => `typst-editor:open:${sessionId}`
  * workspace now.
  */
 export function keepUnsentTexts(sessionId: string, reason: KeptText['reason'] = 'discarded'): Promise<KeptText[]> {
-  return navigator.locks.request(openLock(sessionId), async () => {
+  return withOpenLock(sessionId, 'exclusive', async () => {
     for (const path of new Set(unsentMarks(sessionId).map((mark) => mark.path))) {
       const docId = localStorage.getItem(docKey(sessionId, path))
       if (docId) {
@@ -536,7 +540,7 @@ export class SessionSocket extends Emitter {
     this.sessionId = sessionId
     this.onTreeChange = onTreeChange
     const released = new Promise<void>((resolve) => (this.releaseLock = resolve))
-    void navigator.locks.request(openLock(sessionId), { mode: 'shared' }, () => released)
+    void withOpenLock(sessionId, 'shared', () => released)
     this.unsent = new Set(unsentMarks(sessionId).map((mark) => mark.path))
     this.kept = keptTexts(sessionId)
     for (const path of this.unsent) this.files.set(path, { file: new LiveFile(this, path), users: 0 })
