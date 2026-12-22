@@ -1,11 +1,11 @@
-import { expect, test } from './support/fixtures.ts'
+import { expect, LOADING, test } from './support/fixtures.ts'
 
 test("the preview's own styles stay inside it, and its pages can still be clicked", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': '= Handbook\n\n#include "part.typ"\n', 'part.typ': 'Sixteen badgers.\n' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  const preview = page.locator('.typst-pages')
-  await expect(preview).toContainText('badgers', { timeout: 90_000 })
+  const preview = alice.preview
+  await expect(preview).toContainText('badgers', LOADING)
 
   // Typst's pages style every `svg` with `fill: none`, which would blank the app's icons.
   const fill = await page.evaluate(() => {
@@ -35,7 +35,7 @@ test("the preview's own styles stay inside it, and its pages can still be clicke
   expect(jumps).toEqual([])
 
   // A click inside a selection keeps it, so clear it first.
-  await page.locator('.cm-content').click()
+  await alice.content.click()
   await text.click()
   await expect.poll(() => alice.text()).toContain('Sixteen badgers.')
   expect(jumps).toHaveLength(1)
@@ -47,7 +47,7 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   const { page } = alice
   await alice.open('main.typ')
   const sheets = alice.preview.locator('.sheet')
-  await expect(sheets).toHaveCount(3, { timeout: 90_000 })
+  await expect(sheets).toHaveCount(3, LOADING)
   const box = async (index: number) => (await sheets.nth(index).boundingBox())!
   const width = async () => (await box(0)).width
   // The room for pages, between the panel's paddings.
@@ -113,13 +113,46 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   await expect(page.getByRole('button', { name: 'Fit to width' })).toHaveCount(0)
 })
 
+test("the preview's name and pages change together, and pages that take long leave no old ones behind", async ({ startSession }) => {
+  const [alice] = await startSession({ 'badgers.typ': 'Sixteen badgers.\n', 'otters.typ': 'Twelve otters.\n', 'foxes.typ': 'Nine foxes.\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('badgers.typ')
+  await expect(alice.preview).toContainText('badgers', { timeout: 90_000 })
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name })
+
+  // What the pane says and shows in every frame, whenever that changes.
+  const seen = await alice.preview.evaluateHandle((pages) => {
+    const list: string[] = []
+    const look = () => {
+      const words = pages.shadowRoot!.querySelector('.pages')!.textContent!.match(/badgers|otters|foxes/)?.[0] ?? 'nothing'
+      const name = pages.parentElement!.previousElementSibling!.textContent!.match(/\w+(?=\.typ)/)![0]
+      if (list.at(-1) !== `${name}: ${words}`) list.push(`${name}: ${words}`)
+      requestAnimationFrame(look)
+    }
+    look()
+    return list
+  })
+  await row('otters.typ').click()
+  await expect(alice.preview).toContainText('otters')
+  await row('badgers.typ').click()
+  await expect(alice.preview).toContainText('badgers')
+
+  // Its text can't be read for now.
+  alice.network.goSilent()
+  await row('foxes.typ').click()
+  await expect.poll(async () => (await seen.jsonValue()).at(-1)).toBe('foxes: nothing')
+  alice.network.recover()
+  await expect(alice.preview).toContainText('foxes')
+  for (const moment of await seen.jsonValue()) expect(['badgers: badgers', 'otters: otters', 'foxes: foxes', 'badgers: nothing', 'otters: nothing', 'foxes: nothing']).toContain(moment)
+})
+
 test('text under the mouse is highlighted, and the document is prepared for a click', async ({ startSession }) => {
   const main = '= Handbook <top>\n\nSixteen badgers.\n\nTwelve otters.\n\n#link("https://example.com")[Elsewhere]\n'
   const [alice] = await startSession({ 'main.typ': main }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  const preview = page.locator('.typst-pages')
-  await expect(preview).toContainText('Elsewhere', { timeout: 90_000 })
+  const preview = alice.preview
+  await expect(preview).toContainText('Elsewhere', LOADING)
   const badgers = preview.getByText('Sixteen badgers.')
   const otters = preview.getByText('Twelve otters.')
   const link = preview.locator('.pseudo-link')
@@ -139,7 +172,7 @@ test('text under the mouse is highlighted, and the document is prepared for a cl
 
   await link.hover()
   await expect(link).toHaveCSS('fill', gray)
-  await page.locator('.cm-content').hover()
+  await alice.content.hover()
   await expect(link).not.toHaveCSS('fill', gray)
   await expect(otters).toHaveCSS('background-color', none)
 })

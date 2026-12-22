@@ -1,14 +1,20 @@
 /** Colors for Typst source. Line by line and approximate, so it never holds up typing. */
-import { StreamLanguage, type StreamParser } from '@codemirror/language'
+import { type IndentContext, StreamLanguage, type StreamParser } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 
 type Mode = 'markup' | 'code' | 'math'
 type State = {
-  /** The innermost bracket or `$` we are in, last. */
-  stack: { mode: Mode; close: string }[]
+  /** The innermost bracket or `$` we are in, last. `indent` is that of the line it is on,
+   *  and `nested` counts the brackets in its text that are only text, as in `[see [1]]`. */
+  stack: { mode: Mode; close: string; indent: number; nested?: number }[]
+  /** How many of `stack` were open before this line and still are. */
+  older: number
+  /** The indentation of the line with the outermost bracket that this line closes, if that is another line. */
+  closed: number | null
   /** Inside a `#…` expression that has no brackets of its own yet. */
   inline: boolean
   comment: number
+  /** What closes the raw text or string we are in. */
   raw: string | null
 }
 
@@ -17,16 +23,35 @@ const KEYWORDS =
 
 const mode = (state: State): Mode => (state.inline ? 'code' : (state.stack.at(-1)?.mode ?? 'markup'))
 
+function startLine(state: State) {
+  state.older = state.stack.length
+  state.closed = null
+}
+
 const parser: StreamParser<State> = {
   name: 'typst',
-  startState: () => ({ stack: [], inline: false, comment: 0, raw: null }),
+  startState: () => ({ stack: [], older: 0, closed: null, inline: false, comment: 0, raw: null }),
   copyState: (s) => ({ ...s, stack: s.stack.slice() }),
   languageData: {
     commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
     closeBrackets: { brackets: ['(', '[', '{', '"', '$'] },
+    indentOnInput: /^\s*[)\]}]$/,
+  },
+  blankLine: startLine,
+  indent(state, after, { simulatedBreak, unit }: IndentContext) {
+    const top = state.stack.at(-1)
+    if (state.comment > 0 || state.raw || top?.close === '$') return null
+    // Not when Enter pushes the bracket down: what is typed next goes before it.
+    if (top && !top.nested && after.startsWith(top.close) && simulatedBreak === null) return top.indent
+    // Deeper lines mean something in text, as in lists, so only its first line is given an indentation.
+    if (top && (top.mode === 'code' || state.stack.length > state.older)) return top.indent + unit
+    return state.closed
   },
   token(stream, state) {
-    if (stream.sol() && state.inline) state.inline = false
+    if (stream.sol()) {
+      state.inline = false
+      startLine(state)
+    }
 
     if (state.comment > 0) {
       while (!stream.eol()) {
@@ -37,11 +62,11 @@ const parser: StreamParser<State> = {
       }
       return 'comment'
     }
+    // The closing quote is a token of its own, so that before it we are still in the string.
     if (state.raw) {
-      if (stream.skipTo(state.raw)) {
-        stream.match(state.raw)
-        state.raw = null
-      } else stream.skipToEnd()
+      if (stream.match(state.raw)) state.raw = null
+      else if (state.raw === '"') stream.match(/^(?:[^"\\]|\\.?)+/)
+      else if (!stream.skipTo(state.raw)) stream.skipToEnd()
       return 'string'
     }
     if (stream.match('/*')) {
@@ -60,11 +85,28 @@ const parser: StreamParser<State> = {
 
     if (top && stream.peek() === top.close) {
       stream.next()
+      if (top.nested) {
+        state.stack[state.stack.length - 1] = { ...top, nested: top.nested - 1 }
+        return null
+      }
       state.stack.pop()
+      if (state.stack.length < state.older) {
+        state.older = state.stack.length
+        state.closed = top.indent
+      }
       if (top.close === '$') return 'math'
       // `#f(..)` may go on with `[..]`, `(..)` or `.field`; anything else is back to text.
       state.inline = mode({ ...state, inline: false }) !== 'code' && /[[(.]/.test(stream.peek() ?? '')
       return 'bracket'
+    }
+
+    if (now !== 'math') {
+      const fence = (stream.match(/^`+/) as RegExpMatchArray | null)?.[0]
+      if (fence) {
+        // Two are empty raw text.
+        if (fence.length !== 2) state.raw = fence
+        return 'string'
+      }
     }
 
     if (now === 'markup') {
@@ -75,20 +117,19 @@ const parser: StreamParser<State> = {
         return 'keyword'
       }
       if (stream.match('$')) {
-        state.stack.push({ mode: 'math', close: '$' })
+        state.stack.push({ mode: 'math', close: '$', indent: stream.indentation() })
         return 'math'
       }
-      if (stream.match('```')) {
-        state.raw = '```'
-        return 'string'
-      }
-      if (stream.match(/^`[^`]*`?/)) return 'string'
       if (stream.match(/^\*[^*\s][^*]*\*/)) return 'strong'
       if (stream.match(/^_[^_\s][^_]*_(?!\w)/)) return 'emphasis'
       if (stream.match(/^@[\w:-]+|^<[\w:-]+>/)) return 'labelName'
       if (stream.match(/^\\./)) return 'escape'
+      if (stream.match('[')) {
+        if (top) state.stack[state.stack.length - 1] = { ...top, nested: (top.nested ?? 0) + 1 }
+        return null
+      }
       stream.next()
-      stream.eatWhile(/[^#$`*_@<\\/\]]/)
+      stream.eatWhile(/[^#$`*_@<\\/[\]]/)
       return null
     }
 
@@ -110,7 +151,10 @@ const parser: StreamParser<State> = {
       }
       return null
     }
-    if (stream.match(/^"(?:[^"\\]|\\.)*"?/)) return 'string'
+    if (stream.match('"')) {
+      state.raw = '"'
+      return 'string'
+    }
     if (stream.match(/^\d+(?:\.\d+)?(?:pt|mm|cm|in|em|fr|deg|rad|%)?/)) return 'number'
     if (stream.match(KEYWORDS)) return 'keyword'
     if (stream.match(/^[\p{L}_][\p{L}\p{N}_-]*(?=[([])/u)) return 'function'
@@ -121,12 +165,12 @@ const parser: StreamParser<State> = {
     }
     const open = stream.next()!
     if (open === '(' || open === '{' || open === '[') {
-      state.stack.push({ mode: open === '[' ? 'markup' : 'code', close: { '(': ')', '{': '}', '[': ']' }[open] })
+      state.stack.push({ mode: open === '[' ? 'markup' : 'code', close: { '(': ')', '{': '}', '[': ']' }[open], indent: stream.indentation() })
       state.inline = false
       return 'bracket'
     }
     if (open === '$') {
-      state.stack.push({ mode: 'math', close: '$' })
+      state.stack.push({ mode: 'math', close: '$', indent: stream.indentation() })
       state.inline = false
       return 'math'
     }
@@ -144,5 +188,5 @@ export const typstCode = StreamLanguage.define({
   ...parser,
   tokenTable,
   name: 'typst-code',
-  startState: (): State => ({ stack: [{ mode: 'code', close: '' }], inline: false, comment: 0, raw: null }),
+  startState: (): State => ({ stack: [{ mode: 'code', close: '', indent: 0 }], older: 0, closed: null, inline: false, comment: 0, raw: null }),
 })
