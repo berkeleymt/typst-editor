@@ -104,9 +104,11 @@ type Props = {
   after: string
   /** One column with removed lines above added ones, or the two versions side by side. */
   layout?: 'unified' | 'split'
+  /** For the two sides of a conflict in `split`: neither is the older one, so both are marked alike. */
+  isConflict?: boolean
 }
 
-export function Diff({ before, after, layout = 'unified' }: Props) {
+export function Diff({ before, after, layout = 'unified', isConflict = false }: Props) {
   const found = useMemo(() => cutBlocks(diffRows(before, after)), [before, after])
   const [opened, setOpened] = useState<Set<number>>(new Set())
 
@@ -117,7 +119,7 @@ export function Diff({ before, after, layout = 'unified' }: Props) {
           block.folded && !opened.has(block.start) ? (
             <Fold key={block.start} count={block.rows.length} onOpen={() => setOpened(new Set(opened).add(block.start))} />
           ) : (
-            <Fragment key={block.start}>{layout === 'split' ? splitRows(block) : unifiedRows(block)}</Fragment>
+            <Fragment key={block.start}>{layout === 'split' ? splitRows(block, isConflict) : unifiedRows(block)}</Fragment>
           ),
         )}
       </div>
@@ -137,11 +139,11 @@ export function PlainText({ text }: { text: string }) {
   )
 }
 
-function splitRows({ rows, start }: Block) {
+function splitRows({ rows, start }: Block, isConflict: boolean) {
   return rows.map((row, i) => (
     <Fragment key={start + i}>
-      <CodeLine line={row.before} tone={row.same ? 'plain' : 'removed'} />
-      <CodeLine line={row.after} tone={row.same ? 'plain' : 'added'} divided />
+      <CodeLine line={row.before} tone={row.same ? 'plain' : isConflict ? 'open' : 'removed'} />
+      <CodeLine line={row.after} tone={row.same ? 'plain' : isConflict ? 'open' : 'added'} divided />
     </Fragment>
   ))
 }

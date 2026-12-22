@@ -198,6 +198,10 @@ export const searchQuery = (at: string, q: string) =>
 export const jumpToSource = (at: string, main: string, place: PagePlace) =>
   json<SourcePlace | null>(`${at}/jump/source`, post({ main, ...place })).catch(() => null)
 
+/** The same, in the files of a commit. */
+export const jumpToSourceAt = (slug: string, commit: string, main: string, place: PagePlace) =>
+  json<SourcePlace | null>(`/api/w/${slug}/history/${commit}/jump/source`, post({ main, ...place })).catch(() => null)
+
 /** Has the server compile the document now, so that the first jump doesn't wait for it. */
 export const prepareJumps = (at: string, main: string) => json(`${at}/jump/prepare`, post({ main })).catch(() => null)
 
