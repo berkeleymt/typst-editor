@@ -18,7 +18,7 @@ pub async fn workspace(state: &AppState, workspace: &WorkspaceRepo) -> Result<()
     let token = repo.token().await?;
     let head = repo
         .run(move |r| {
-            ops::fetch(r, &token)?;
+            ops::fetch(r, &branch, &token)?;
             ops::branch_head(r, &branch)
         })
         .await?;

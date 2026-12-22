@@ -1,5 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -142,12 +143,19 @@ fn callbacks(token: &Token) -> git2::RemoteCallbacks<'_> {
     callbacks
 }
 
-/// Brings every branch up to date with the remote.
-pub fn fetch(repo: &Repository, token: &Token) -> Result<()> {
+/// Brings `branch` up to date with the remote. Only that branch: a branch that
+/// was replaced on the remote by one inside it (`x` by `x/y`) can't be fetched
+/// while the old one is still here, and would fail the whole fetch. Tags likewise.
+pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
     let mut options = git2::FetchOptions::new();
     options.remote_callbacks(callbacks(token));
+    options.download_tags(git2::AutotagOption::None);
     repo.find_remote("origin")?
-        .fetch(&[] as &[&str], Some(&mut options), None)
+        .fetch(
+            &[format!("+refs/heads/{branch}:refs/heads/{branch}")],
+            Some(&mut options),
+            None,
+        )
         .context("fetching from the remote")
 }
 
@@ -260,6 +268,25 @@ pub fn commit_changes(
 }
 
 /// Identifies the content of `path` at `commit`; `None` if it isn't there.
+/// The files in the folder `path` at `commit`, with their content; none if
+/// `path` isn't a folder there.
+pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    if !is_folder(&tree, path) {
+        return Ok(Vec::new());
+    }
+    let inside = format!("{path}/");
+    let mut files = Vec::new();
+    for file in list_files(repo, commit)? {
+        if file.path.starts_with(&inside)
+            && let Some(content) = read_file(repo, commit, &file.path)?
+        {
+            files.push((file.path, content));
+        }
+    }
+    Ok(files)
+}
+
 pub fn file_version(repo: &Repository, commit: Oid, path: &str) -> Result<Option<String>> {
     let tree = repo.find_commit(commit)?.tree()?;
     Ok(tree
@@ -445,6 +472,8 @@ pub fn squash(
         let mode = [&session_tree, &head.tree()?, &fork_tree]
             .iter()
             .find_map(|tree| tree.get_path(Path::new(&file.path)).ok())
+            // A folder there now says nothing about the file `ours` was.
+            .filter(|e| e.kind() != Some(ObjectType::Tree))
             .map(|e| file_mode(&e))
             .unwrap_or(FileMode::Blob);
         let entry = match &file.ours {
@@ -453,19 +482,11 @@ pub fn squash(
         };
         files.insert(file.path.clone(), entry);
     }
-    let mut ours = TreeUpdateBuilder::new();
+    let mut ours_tree = fork_tree.clone();
     for (path, entry) in &files {
-        match entry {
-            Some((id, mode)) => {
-                ours.upsert(path, *id, *mode)?;
-            }
-            None if fork_tree.get_path(Path::new(path)).is_ok() => {
-                ours.remove(path)?;
-            }
-            None => {}
-        }
+        let entry = entry.map(|(id, mode)| (id, i32::from(mode)));
+        ours_tree = with_entry(repo, &ours_tree, path, entry)?;
     }
-    let ours_tree = repo.find_tree(ours.create_updated(repo, &fork_tree)?)?;
     let summary = message.lines().next().unwrap_or_default();
     let ours_commit = repo.commit(
         None,
@@ -537,7 +558,9 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
         for file in &changed {
             for (end, _) in file.path.match_indices('/') {
                 let folder = &file.path[..end];
-                if entry_at(&head_tree, folder).is_some() && !is_folder(&head_tree, folder) {
+                // Checked in `tree`: an earlier file of the same folder has
+                // already put the folder there.
+                if entry_at(&tree, folder).is_some() && !is_folder(&tree, folder) {
                     tree = with_entry(repo, &tree, folder, None)?;
                 }
             }
@@ -640,6 +663,20 @@ pub fn conflicts(
         .collect()
 }
 
+/// Whether committing the session onto `branch` would conflict on `path`.
+pub fn is_conflicting(
+    repo: &Repository,
+    branch: &str,
+    base: Oid,
+    session: Oid,
+    path: &str,
+) -> Result<bool> {
+    let head = branch_head(repo, branch)?;
+    Ok(conflicting_paths(repo, head, base, session)?
+        .iter()
+        .any(|conflicting| conflicting == path))
+}
+
 fn conflicting_paths(repo: &Repository, head: Oid, base: Oid, session: Oid) -> Result<Vec<String>> {
     let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
     let merged = repo.merge_trees(&tree(base)?, &tree(head)?, &tree(session)?, None)?;
@@ -670,12 +707,22 @@ pub enum Keep {
 pub enum Resolved {
     /// The session's new base; its ref has moved to the settled version.
     Done(Oid),
-    /// The default branch's version is no longer the one the text was merged against.
+    /// One of the two versions is no longer the one the choice was made looking at.
     Stale,
     /// One side deleted the file or it isn't text, so there is nothing to merge into.
     NotText,
     /// The default branch has a folder where the session's file is.
     Folder,
+}
+
+/// The versions of a conflicting file a choice was made looking at; each is
+/// checked against the file as it is now when given.
+#[derive(Clone, Copy, Default)]
+pub struct Seen<'a> {
+    /// The session's version (`mine_version` of `Conflict`).
+    pub mine: Option<&'a str>,
+    /// The default branch's version; `Some(None)` when the file was deleted there.
+    pub theirs: Option<Option<&'a str>>,
 }
 
 /// Settles a conflict on `path`, so the next commit goes through.
@@ -686,8 +733,9 @@ pub fn resolve(
     session_ref: &str,
     path: &str,
     keep: Keep,
-    mine_version: Option<&str>,
+    seen: Seen,
 ) -> Result<Resolved> {
+    let (mine_version, theirs_seen) = (seen.mine, seen.theirs);
     let head = branch_head(repo, branch)?;
     let head_tree = repo.find_commit(head)?.tree()?;
     let base_commit = repo.find_commit(base)?;
@@ -700,11 +748,18 @@ pub fn resolve(
     {
         return Ok(Resolved::Stale);
     }
-    if let Keep::Merged { theirs_version, .. } = &keep {
-        let theirs = head_tree.get_path(Path::new(path)).ok().map(|e| e.id());
-        if theirs.map(|id| id.to_string()).as_ref() != Some(theirs_version) {
-            return Ok(Resolved::Stale);
-        }
+    // Or at an older version than the default branch has now (`None` in
+    // `theirs_seen`: the file was deleted there).
+    let theirs = head_tree.get_path(Path::new(path)).ok().map(|e| e.id());
+    let theirs = theirs.map(|id| id.to_string());
+    let theirs_seen = match &keep {
+        Keep::Merged { theirs_version, .. } => Some(Some(theirs_version.as_str())),
+        _ => theirs_seen,
+    };
+    if theirs_seen.is_some_and(|seen| seen != theirs.as_deref()) {
+        return Ok(Resolved::Stale);
+    }
+    if matches!(keep, Keep::Merged { .. }) {
         let is_text = |commit: Oid| -> Result<bool> {
             Ok(read_file(repo, commit, path)?.is_some_and(|b| String::from_utf8(b).is_ok()))
         };
@@ -954,7 +1009,7 @@ pub struct LogFilter {
     pub path: Option<String>,
     /// Only commits that changed something in this folder.
     pub folder: Option<String>,
-    /// Only commits by an author with one of these email addresses or this name.
+    /// Only commits by an author with one of these (lowercase) email addresses or this name.
     pub emails: Option<Vec<String>>,
     pub author: Option<String>,
 }
@@ -1057,7 +1112,7 @@ pub fn log(
             let by_email = filter
                 .emails
                 .as_ref()
-                .is_some_and(|emails| emails.contains(&entry.email));
+                .is_some_and(|emails| emails.contains(&entry.email.to_lowercase()));
             let by_name = filter.author.as_ref() == Some(&entry.author);
             keep &= by_email || by_name;
         }
@@ -1066,6 +1121,27 @@ pub fn log(
         }
     }
     Ok((commits, names))
+}
+
+/// The name and email of everyone who wrote the branch's last `limit` commits
+/// leading up to `from`, latest first.
+pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String, String)>> {
+    let mut seen = HashSet::new();
+    let mut authors = Vec::new();
+    let mut next = Some(repo.find_commit(from)?);
+    for _ in 0..limit {
+        let Some(commit) = next else { break };
+        let author = commit.author();
+        let who = (
+            author.name().unwrap_or("Unknown").to_owned(),
+            author.email().unwrap_or_default().to_owned(),
+        );
+        if seen.insert(who.clone()) {
+            authors.push(who);
+        }
+        next = commit.parent(0).ok();
+    }
+    Ok(authors)
 }
 
 /// The commits leading up to `from`, newest first; with `path`, only those
@@ -1232,7 +1308,7 @@ mod tests {
         }
         let url = format!("file://{}", dir.path().join("remote.git").display());
         let repo = open_or_clone(&dir.path().join("clone.git"), &url).unwrap();
-        fetch(&repo, &None).unwrap();
+        fetch(&repo, "main", &None).unwrap();
         (dir, remote, repo)
     }
 
@@ -1592,9 +1668,16 @@ mod tests {
             )
             .unwrap();
 
-            let Resolved::Done(new_base) =
-                resolve(&repo, "main", base, &session, "main.typ", keep, None).unwrap()
-            else {
+            let Resolved::Done(new_base) = resolve(
+                &repo,
+                "main",
+                base,
+                &session,
+                "main.typ",
+                keep,
+                Seen::default(),
+            )
+            .unwrap() else {
                 panic!("expected the conflict to be settled");
             };
             let tip = repo.refname_to_id(&session).unwrap();

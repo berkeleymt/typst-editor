@@ -4,7 +4,7 @@
 //! autosave commits. Committing squashes them onto the default branch as one
 //! commit by the person, and pushes it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use axum::{
@@ -61,6 +61,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/main/jump/page", post(main_jump_to_page))
         .route("/api/w/{workspace}/history", get(history))
         .route("/api/w/{workspace}/log", get(log))
+        .route("/api/w/{workspace}/log/people", get(log_people))
         .route("/api/w/{workspace}/log/{commit}", get(log_commit))
         .route("/api/w/{workspace}/saved/{version}", get(workspace_saved))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
@@ -305,7 +306,7 @@ async fn start_session(
         let refname = refname.clone();
         let token = repo.token().await?;
         repo.run(move |r| {
-            ops::fetch(r, &token)?;
+            ops::fetch(r, &branch, &token)?;
             let base = ops::branch_head(r, &branch)?;
             ops::set_ref(r, &refname, base, "start session")?;
             Ok(base)
@@ -785,7 +786,15 @@ async fn discard_file(
                     let (branch, refname) = (branch.clone(), session.branch.clone());
                     let resolved = repo
                         .run(move |r| {
-                            ops::resolve(r, &branch, base, &refname, &path, ops::Keep::Theirs, None)
+                            ops::resolve(
+                                r,
+                                &branch,
+                                base,
+                                &refname,
+                                &path,
+                                ops::Keep::Theirs,
+                                ops::Seen::default(),
+                            )
                         })
                         .await?;
                     if let Resolved::Done(new_base) = resolved {
@@ -1013,7 +1022,7 @@ async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle
             if let Ok(head) = ops::branch_head(r, &branch) {
                 return Ok(head);
             }
-            ops::fetch(r, &token)?;
+            ops::fetch(r, &branch, &token)?;
             ops::branch_head(r, &branch)
         })
         .await?;
@@ -1399,6 +1408,32 @@ async fn log(
     }))
 }
 
+/// Everyone the workspace's history can be filtered by: once each, by name.
+async fn log_people(
+    State(state): State<AppState>,
+    access: Access<Read>,
+) -> Result<Json<Vec<LogAuthor>>, ApiError> {
+    let ids = author_ids(&state).await?;
+    let (repo, head) = main_now(&state, &access.workspace).await?;
+    let authors = repo.run(move |r| ops::authors(r, head, LOG_DEPTH)).await?;
+    let replacers = db::workspace_replacers(&state.db, access.workspace.id).await?;
+
+    let committed = authors.into_iter().map(|(name, email)| LogAuthor {
+        id: ids.get(&email.to_lowercase()).cloned(),
+        name,
+    });
+    let replaced = replacers
+        .into_iter()
+        .map(|(id, name)| LogAuthor { id: Some(id), name });
+    let mut seen = HashSet::new();
+    let mut people: Vec<LogAuthor> = committed
+        .chain(replaced)
+        .filter(|person| seen.insert(person.id.clone().ok_or_else(|| person.name.clone())))
+        .collect();
+    people.sort_by_key(|person| person.name.to_lowercase());
+    Ok(Json(people))
+}
+
 /// One commit of the default branch's history and what it changed, file by file.
 async fn log_commit(
     State(state): State<AppState>,
@@ -1592,7 +1627,7 @@ async fn main_files(
         .run(move |r| {
             // Sessions are kept up to date in the background; without one,
             // nothing else looks at the remote.
-            if let Err(e) = ops::fetch(r, &token) {
+            if let Err(e) = ops::fetch(r, &branch, &token) {
                 tracing::warn!("fetching before browsing: {e:#}");
             }
             let head = ops::branch_head(r, &branch)?;
@@ -1743,7 +1778,7 @@ async fn commit(
                         loop {
                             // Start from what the remote has now; this also drops a
                             // local commit whose push lost a race.
-                            ops::fetch(r, &token)?;
+                            ops::fetch(r, &branch, &token)?;
                             // Changes the default branch has made too stop being the
                             // session's, or it would undo a later revert of them.
                             let head = ops::branch_head(r, &branch)?;
@@ -1780,7 +1815,7 @@ async fn commit(
                                     return Ok(Some((outcome, Some(new_base), None, paths)));
                                 }
                                 Err(e) if attempt == PUSH_ATTEMPTS => {
-                                    ops::fetch(r, &token)?;
+                                    ops::fetch(r, &branch, &token)?;
                                     return Err(e);
                                 }
                                 Err(_) => attempt += 1,
@@ -1843,10 +1878,19 @@ struct Resolve {
     path: String,
     keep: Option<KeepSide>,
     text: Option<String>,
-    theirs_version: Option<String>,
+    /// The default branch's version the choice was made on (`theirs_version`
+    /// of the conflict, `null` when the file is deleted there). Required with
+    /// `text`; with `keep` it is checked if the field is sent at all.
+    #[serde(default, deserialize_with = "sent")]
+    theirs_version: Option<Option<String>>,
     /// The session's version the choice was made on (`mine_version` of the
     /// conflict). Required with `text`; with `keep` it is checked if sent.
     mine_version: Option<String>,
+}
+
+/// Tells a field sent as `null` from one left out.
+fn sent<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(de).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -1873,13 +1917,16 @@ async fn resolve(
         workspace.default_branch.clone(),
     );
     let mine_version = request.mine_version;
+    let theirs_seen = request.theirs_version.clone();
     let keep = match (request.keep, request.text, request.theirs_version) {
-        (Some(KeepSide::Mine), None, None) => ops::Keep::Mine,
-        (Some(KeepSide::Theirs), None, None) => ops::Keep::Theirs,
-        (None, Some(text), Some(theirs_version)) if mine_version.is_some() => ops::Keep::Merged {
-            text,
-            theirs_version,
-        },
+        (Some(KeepSide::Mine), None, _) => ops::Keep::Mine,
+        (Some(KeepSide::Theirs), None, _) => ops::Keep::Theirs,
+        (None, Some(text), Some(Some(theirs_version))) if mine_version.is_some() => {
+            ops::Keep::Merged {
+                text,
+                theirs_version,
+            }
+        }
         _ => {
             return Err(bad(
                 "send either `keep`, or `text` with `theirs_version` and `mine_version`",
@@ -1899,14 +1946,30 @@ async fn resolve(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
                 let (refname, file) = (session.branch.clone(), path.clone());
-                let (resolved, before, after, started_from) = repo
+                let (resolved, before, after, started_from, folder) = repo
                     .run(move |r| {
                         let started_from = ops::file_version(r, base, &file)?;
                         let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
-                        let seen = mine_version.as_deref();
+                        let tip = ops::ref_head(r, &refname)?;
+                        // Where the session has a folder, taking the other side
+                        // replaces every file in it.
+                        let folder = if replaces {
+                            ops::folder_files(r, tip, &file)?
+                        } else {
+                            Vec::new()
+                        };
+                        // Nothing to settle: taking a side would drop the other's
+                        // changes that merge cleanly.
+                        if !ops::is_conflicting(r, &branch, base, tip, &file)? {
+                            return Ok((Resolved::Stale, None, None, None, folder));
+                        }
+                        let seen = ops::Seen {
+                            mine: mine_version.as_deref(),
+                            theirs: theirs_seen.as_ref().map(|seen| seen.as_deref()),
+                        };
                         let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
-                        Ok((resolved, before, after, started_from))
+                        Ok((resolved, before, after, started_from, folder))
                     })
                     .await?;
                 let mut kept = None;
@@ -1928,6 +1991,9 @@ async fn resolve(
                             db::save_version(&db, session_id, &path, &before, &user_id).await?,
                         );
                     }
+                    for (file, content) in &folder {
+                        db::save_version(&db, session_id, file, content, &user_id).await?;
+                    }
                 }
                 Ok((resolved, kept))
             }
@@ -1940,7 +2006,7 @@ async fn resolve(
         Resolved::Done(..) => Ok(Json(json!({ "saved": kept }))),
         // The session view has the new versions to merge again.
         Resolved::Stale => Err(ApiError::Conflict(json!({
-            "error": "the file changed since this was decided; look at its new versions",
+            "error": "the file changed since this was decided, or no longer conflicts; look again",
             "stale": true,
         }))),
         Resolved::Folder => Err(bad(
