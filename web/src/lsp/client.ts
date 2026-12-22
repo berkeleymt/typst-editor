@@ -39,7 +39,8 @@ type Server = {
   key: string
   client: LSPClient
   worker: Worker
-  send: (message: Refresh) => void
+  /** Sends once the server is ready, in order with the client's own notifications; tinymist ignores files before that. */
+  send: (message: Refresh | Closed) => void
   /** Blob id of each file in the session. */
   files: Map<string, string>
   /** Opens a file in the editor. */
@@ -82,7 +83,7 @@ class SessionWorkspace extends Workspace {
     if (!this.files.some((file) => file.view === view)) return
     // What was typed may not be saved yet, and tinymist forgets the open text once it is closed.
     if (current?.client === this.client && current.files.has(pathOf(uri))) {
-      current.worker.postMessage({ closed: { uri, text: view.state.doc.toString() } } satisfies Closed)
+      current.send({ closed: { uri, text: view.state.doc.toString() } })
     }
     this.files = this.files.filter((file) => file.view !== view)
     this.client.didClose(uri)
@@ -108,7 +109,7 @@ function start(key: string, filesUrl: string): Server {
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
   // Loading both compilers at once slows down the page and the preview, which comes first.
   const turn = after(PREVIEW_MOUNT_MS).then(() => Promise.race([previewStarted(), after(PREVIEW_START_MS)]))
-  const send = (message: string | Setup | Refresh) => void turn.then(() => worker.postMessage(message))
+  const send = (message: string | Setup | Refresh | Closed) => void turn.then(() => worker.postMessage(message))
   send({ setup: { filesUrl } })
   const handlers = new Map<(value: string) => void, (event: MessageEvent<string>) => void>()
   const transport: Transport = {
@@ -135,7 +136,14 @@ function start(key: string, filesUrl: string): Server {
     // Diagnostics come from the preview's compile, which also knows the packages.
     unhandledNotification: () => {},
   }).connect(transport)
-  return { key, client, worker, send, files: new Map(), open: () => {} }
+  return {
+    key,
+    client,
+    worker,
+    send: (message) => void client.initializing.then(() => send(message)),
+    files: new Map(),
+    open: () => {},
+  }
 }
 
 function serverFor(workspace: string, session: string): Server {

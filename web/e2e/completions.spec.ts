@@ -52,6 +52,32 @@ test('a name added to an imported file completes after switching back', async ({
 
 const LIBRARY = { 'main.typ': '#import "style.typ": *\n\n#zeb', 'style.typ': '#let zebra-one = 1\n' }
 
+test('a name added before the language server has started completes', async ({ startSession }) => {
+  const [alice] = await startSession(LIBRARY, 'Alice')
+  await alice.open('style.typ')
+  await alice.typeAtEndOf(1, '\n#let zebra-two = 2')
+  await alice.switchTo('main.typ')
+  await alice.goToEndOf(3)
+  await alice.page.keyboard.press('Control+Space')
+  await expect(alice.page.getByRole('option', { name: 'zebra-two' })).toBeVisible(FIRST)
+})
+
+test("a colleague's change made while the language server starts completes", async ({ startSession }) => {
+  const [alice, bob] = await startSession(LIBRARY, 'Alice', 'Bob')
+  const option = (name: string) => alice.page.getByRole('option', { name })
+  await alice.open('style.typ')
+  await alice.switchTo('main.typ')
+  await bob.replace('style.typ', '#let zebra-two = 2\n')
+  await alice.goToEndOf(3)
+  await alice.page.keyboard.press('Control+Space')
+  await expect(alice.page.locator('.cm-tooltip-autocomplete')).toBeVisible(FIRST)
+  await expect(async () => {
+    await alice.page.keyboard.press('Escape')
+    await alice.page.keyboard.press('Control+Space')
+    await expect(option('zebra-two')).toBeVisible({ timeout: 1000 })
+  }).toPass({ timeout: 15_000 })
+})
+
 test("a colleague's change to a file opened before the one importing it completes", async ({ startSession }) => {
   const [alice, bob] = await startSession(LIBRARY, 'Alice', 'Bob')
   const option = (name: string) => alice.page.getByRole('option', { name })

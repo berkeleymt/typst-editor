@@ -25,6 +25,8 @@ let filesUrl = ''
 let workspaceFiles = new Set<string>()
 let server: TinymistLanguageServer
 const watched = new Set<string>()
+/** Files whose text came from an editor that closed. tinymist may use them without asking to watch them. */
+const given = new Set<string>()
 const pendingEvents: number[] = []
 /** Our own ids for requests tinymist sends to the page, so they can't clash with the page's. */
 const post = (message: Rpc) => self.postMessage(JSON.stringify(message))
@@ -172,12 +174,13 @@ self.onmessage = (event: MessageEvent<string | Setup | Refresh | Closed>) => {
       if (typeof data === 'string') return fromPage(JSON.parse(data))
       if ('closed' in data) {
         const { uri, text } = data.closed
+        given.add(uri)
         return sendFiles([uri], false, new Map([[uri, text]]))
       }
       if ('refresh' in data) {
         workspaceFiles = new Set(data.files)
         const changed = new Set(data.refresh)
-        return sendFiles([...watched].filter((uri) => uri.startsWith(ROOT) && changed.has(pathOf(uri).slice(3))), false)
+        return sendFiles([...new Set([...watched, ...given])].filter((uri) => uri.startsWith(ROOT) && changed.has(pathOf(uri).slice(3))), false)
       }
       filesUrl = data.setup.filesUrl
       await quiet()
