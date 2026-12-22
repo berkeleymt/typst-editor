@@ -8,7 +8,7 @@ const FILES = {
   'other.typ': 'Other',
 }
 
-test.fail('replacing a branch with one inside it does not stop syncing or commits', async ({ startSession, server }) => {
+test('replacing a branch with one inside it does not stop syncing or commits', async ({ startSession, server }) => {
   const people = await startSession(FILES, 'Alice', 'Bob')
   const [alice, bob] = people
   const { repo } = alice.session
