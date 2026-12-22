@@ -1,3 +1,4 @@
+import { picture } from './support/documents.ts'
 import { expect, LOADING, test } from './support/fixtures.ts'
 
 test("the preview's own styles stay inside it, and its pages can still be clicked", async ({ startSession }) => {
@@ -215,4 +216,46 @@ test('text under the mouse is highlighted, and the document is prepared for a cl
   await alice.content.hover()
   await expect(link).not.toHaveCSS('fill', gray)
   await expect(otters).toHaveCSS('background-color', none)
+})
+
+test('the last document stays in the preview beside an image or another file without pages', async ({ startSession }) => {
+  const [alice] = await startSession(
+    { 'guides/venue.typ': 'Sixteen badgers.\n', 'guides/rooms.typ': 'Seven walruses.\n', 'logo.svg': picture('red'), 'data.csv': 'a,b\n' },
+    'Alice',
+  )
+  const { page, preview } = alice
+  const image = page.getByRole('img', { name: 'logo.svg' })
+  await alice.open('guides/venue.typ')
+  await expect(preview).toContainText('badgers', LOADING)
+  await alice.fileRow('rooms.typ').click()
+  await expect(preview).toContainText('walruses')
+
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('walruses')
+  await alice.fileRow('data.csv').click()
+  await expect.poll(() => alice.text()).toContain('a,b')
+  await expect(preview).toContainText('walruses')
+
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await page.reload()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('walruses', LOADING)
+
+  await alice.chooseForFile('rooms.typ', 'Rename')
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('halls.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.fileRow('halls.typ')).toBeVisible()
+  await expect(preview).toContainText('walruses')
+
+  // With only the preview showing, an image still has to come into view.
+  await alice.fileRow('venue.typ').click()
+  await expect(preview).toContainText('badgers')
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect(image).toBeHidden()
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('badgers')
 })

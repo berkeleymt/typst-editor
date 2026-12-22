@@ -220,6 +220,8 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo((jump) => (jump?.path === path ? jump : null))
     // The changes, or a commit, stay in the editor's place while the file gets a new name.
     if (isRenamed && (compared || openCommit)) return void navigate({ params: fileAt(path), search: { changes: compared && compared === file ? path : openChange, commit: openCommit, at: browsed }, replace: true })
+    // Only the source's place can show a file without pages.
+    if (path && !path.endsWith('.typ') && view === 'read') setView('split')
     void navigate({ params: fileAt(path), search: { changes: isChanges ? 'all' : undefined, at: browsed }, replace: !file && !compared && !openCommit })
   }
   const tabs = useFileTabs(slug, file, show)
@@ -286,11 +288,18 @@ function Workspace({ slug }: { slug: string }) {
   const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
   useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined)
 
-  // The preview follows the open file unless it is kept on one.
+  // The preview follows the open file unless it is kept on one. Beside an image or anything else without pages, it stays on the last document.
   const pinKey = `typst-editor:main:${slug}`
   // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
   const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
-  const compiled = pinned.find(has) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+  const lastKey = `typst-editor:previewed:${slug}`
+  const [lastPreviewed, setLastPreviewed] = useState(() => sessionStorage.getItem(lastKey))
+  const chosen = pinned.find(has) || (exists && file.endsWith('.typ') && file) || null
+  if (chosen && chosen !== lastPreviewed) setLastPreviewed(chosen)
+  useEffect(() => {
+    if (lastPreviewed) sessionStorage.setItem(lastKey, lastPreviewed)
+  }, [lastKey, lastPreviewed])
+  const compiled = chosen ?? [lastPreviewed, 'main.typ'].find(has) ?? null
   const opened = useCommit(slug, openCommit, pinned)
   const hasPages = compiled !== null || !!opened.main
   const isPreviewShown = view !== 'write' && hasPages
@@ -316,9 +325,10 @@ function Workspace({ slug }: { slug: string }) {
     else localStorage.removeItem(pinKey)
     setPinned(next)
   }
-  /** Tabs and the pinned preview follow a file, or a folder's files, to a new name. */
+  /** Tabs and the preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
     tabs.moved(from, to)
+    setLastPreviewed((old) => old && movedPath(old, from, to))
     // A folder's deleted files stay where they were.
     const deleted = new Set(session?.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
     setCommitForm((old) => ({ ...old, left: new Set([...old.left].map((path) => (deleted.has(path) ? path : movedPath(path, from, to)))) }))
