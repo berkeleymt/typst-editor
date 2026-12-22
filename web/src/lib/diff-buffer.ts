@@ -1,3 +1,5 @@
+import type * as Y from 'yjs'
+
 import { diffRows, type DiffRow, type Line } from './diff-rows'
 
 /** A file in the buffer: what changed in it, or a line that says why that isn't shown. */
@@ -7,7 +9,15 @@ export type BufferFile = {
   from?: string | null
   counts?: { added: number; removed: number } | null
   canEdit?: boolean
-} & ({ before: string; after: string } | { note: string })
+} & (
+  | {
+      before: string
+      after: string
+      /** The shared text that `after` was read from, if the file can be changed here. */
+      live?: Y.Text
+    }
+  | { note: string }
+)
 
 export type BufferLine = {
   kind: 'same' | 'added' | 'removed' | 'note'
@@ -36,6 +46,8 @@ export function linesOf(file: BufferFile): BufferLine[] {
     if (row.after) lines.push(lineOf(row.after, 'same'))
   }
   endRun()
+  // Somewhere to type in an empty file.
+  if (file.live && file.after === '') lines.push({ kind: 'added', text: '', number: 1, words: [] })
   return lines
 }
 

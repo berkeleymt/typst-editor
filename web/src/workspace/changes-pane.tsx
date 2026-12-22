@@ -1,14 +1,18 @@
 import * as stylex from '@stylexjs/stylex'
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
 
+import type * as Y from 'yjs'
+
 import type { SessionView } from '@/lib/api'
 import type { BufferFile } from '@/lib/diff-buffer'
+import type { SessionSocket } from '@/lib/live'
 import { inTreeOrder } from '@/lib/tree'
 import { Button } from '@/ui/button'
 import { DiffBuffer } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
 import { shared } from '@/ui/styles'
 import { LineCounts } from './line-counts'
+import { useKeptOpen, useLiveFile } from './source'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({
@@ -21,32 +25,55 @@ export type Jump = { path: string }
 type Props = {
   slug: string
   session: SessionView
+  socket: SessionSocket
   jump: Jump
   vimKeys: boolean
-  onEdit: (path: string) => void
+  onVimMode: (mode: string) => void
+  /** Opens a file by itself. */
+  onOpen: (path: string) => void
+  /** Reports the live text of the file that was edited last, for the preview. */
+  onLiveText: (live: { path: string; text: Y.Text } | null) => void
 }
 
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, jump, vimKeys, onEdit }: Props) {
+export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onOpen, onLiveText }: Props) {
   const [loaded, setLoaded] = useState<Loaded>(new Map())
-  const list = inTreeOrder(uncommittedPaths(session)).join('\n')
+  // It stays until the next commit even if it has no changes any more, so that it doesn't go away while someone types in it.
+  const [edited, setEdited] = useState<{ path: string; base: string } | null>(null)
+  const kept = edited?.base === session.base_commit && session.files.some((f) => f.path === edited.path) ? edited.path : null
+  const uncommitted = uncommittedPaths(session)
+  const list = inTreeOrder(kept !== null && !uncommitted.includes(kept) ? [...uncommitted, kept] : uncommitted).join('\n')
   const paths = useMemo(() => (list ? list.split('\n') : []), [list])
   const files = useMemo(() => paths.map((path) => loaded.get(path) ?? { path, note: 'Loading…' }), [paths, loaded])
+
+  // Undo still works after leaving and coming back.
+  useKeptOpen(socket, edited?.path)
+  const editedFile = files.find((f) => f.path === kept)
+  const text = editedFile && 'live' in editedFile ? editedFile.live : undefined
+  useEffect(() => {
+    if (!text || kept === null) return
+    onLiveText({ path: kept, text })
+    return () => onLiveText(null)
+  }, [onLiveText, kept, text])
+
+  const base = session.base_commit
+  const onEdit = useCallback((path: string) => setEdited((old) => (old?.path === path && old.base === base ? old : { path, base })), [base])
 
   if (paths.length === 0) return <EmptyState title="No changes">Nothing here is waiting to be committed.</EmptyState>
   return (
     <>
       {paths.map((path) => (
-        <LoadedFile key={path} slug={slug} session={session} path={path} onLoaded={setLoaded} />
+        <LoadedFile key={path} slug={slug} session={session} socket={socket} path={path} isKept={path === kept} onLoaded={setLoaded} />
       ))}
       <DiffBuffer
         label="Uncommitted changes"
         files={files}
         jump={jump}
-        readOnly="Press Edit file to change this"
         vimKeys={vimKeys}
+        onEdit={onEdit}
+        onVimMode={onVimMode}
         header={({ path, from, counts, canEdit }) => (
           <>
             <span {...stylex.props(styles.title)}>
@@ -54,7 +81,7 @@ export function ChangesPane({ slug, session, jump, vimKeys, onEdit }: Props) {
               {counts && <LineCounts {...counts} />}
             </span>
             {canEdit && (
-              <Button size="sm" variant="ghost" aria-label={`Edit file ${path}`} onPress={() => onEdit(path)}>
+              <Button size="sm" variant="ghost" aria-label={`Edit file ${path}`} onPress={() => onOpen(path)}>
                 Edit file
               </Button>
             )}
@@ -65,15 +92,33 @@ export function ChangesPane({ slug, session, jump, vimKeys, onEdit }: Props) {
   )
 }
 
-type FileProps = { slug: string; session: SessionView; path: string; onLoaded: Dispatch<SetStateAction<Loaded>> }
+type FileProps = {
+  slug: string
+  session: SessionView
+  socket: SessionSocket
+  path: string
+  /** It was edited here, so its text stays even without changes. */
+  isKept: boolean
+  onLoaded: Dispatch<SetStateAction<Loaded>>
+}
+
+const unixLines = (text: string | undefined) => text?.replace(/\r\n?/g, '\n')
+const ignore = () => {}
 
 /** Reads one file for the text; draws nothing itself. */
-function LoadedFile({ slug, session, path, onLoaded }: FileProps) {
-  const { change, before, after, counts, isBinary, error } = useFileChange(slug, session, path)
+function LoadedFile({ slug, session, socket, path, isKept, onLoaded }: FileProps) {
+  const { change, before: savedBefore, after: savedAfter, counts, isBinary, error } = useFileChange(slug, session, path)
+  // The editor and the shared text have no carriage returns.
+  const [before, after] = [unixLines(savedBefore), unixLines(savedAfter)]
+  const isSameButEndings = before === after && savedBefore !== savedAfter
   const from = change?.from
-  const isSettled = !change
+  const isSettled = !change && !isKept
   const canEdit = session.files.some((f) => f.path === path)
   const message = error?.message
+
+  const canType = canEdit && !isBinary && before !== undefined && after !== undefined
+  const { file, state } = useLiveFile(socket, canType ? path : null, ignore)
+  const live = state === 'ready' ? (file?.text ?? undefined) : undefined
 
   const read = useCallback((): BufferFile => {
     const file = { path, from, counts, canEdit }
@@ -81,10 +126,11 @@ function LoadedFile({ slug, session, path, onLoaded }: FileProps) {
     if (isBinary) return { ...file, note: "This isn't a text file, so its changes can't be shown here." }
     if (message) return { ...file, note: `Couldn't load this file: ${message}` }
     if (before === undefined || after === undefined) return { ...file, note: 'Loading…' }
-    if (before === after) return { ...file, note: from ? 'Moved without other changes.' : 'This file is empty.' }
-    if (!counts) return { ...file, note: 'Too much changed in this file to show here.' }
-    return { ...file, before, after }
-  }, [path, from, counts, canEdit, isSettled, isBinary, message, before, after])
+    if (before === after && after !== '' && !isKept) return { ...file, note: isSameButEndings ? 'Only the line endings changed.' : 'Moved without other changes.' }
+    if (before === '' && after === '' && !live) return { ...file, note: 'This file is empty.' }
+    if (!counts && !isKept) return { ...file, note: 'Too much changed in this file to show here.' }
+    return { ...file, before, after, live }
+  }, [path, from, counts, canEdit, isSettled, isBinary, message, before, after, isSameButEndings, isKept, live])
 
   useEffect(() => onLoaded((old) => new Map(old).set(path, read())), [onLoaded, path, read])
   return null

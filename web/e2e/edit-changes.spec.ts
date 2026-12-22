@@ -1,0 +1,154 @@
+/** Typing right in the "Uncommitted changes" tab. */
+import type { Page } from '@playwright/test'
+
+import { expect, type Person, test } from './support/fixtures.ts'
+
+const shown = (page: Page) =>
+  page.locator('.cm-line').evaluateAll((lines) =>
+    lines.map((line) => `${line.classList.contains('cm-diff-added') ? '+' : line.classList.contains('cm-diff-removed') ? '-' : ' '}${line.textContent}`),
+  )
+
+/** Opens the changes with these texts saved over the committed ones. */
+async function openChanges({ page, session }: Person, files: Record<string, string>) {
+  for (const [path, data] of Object.entries(files)) {
+    expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
+  }
+  const [first] = Object.keys(files)
+  await page.goto(`${new URL(page.url()).pathname}?file=${first}&changes=${first}`)
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+  for (const path of Object.keys(files)) await expect(page.getByRole('button', { name: `Edit file ${path}` })).toBeVisible()
+  await expect(page.getByText('Loading…')).toHaveCount(0)
+  return buffer
+}
+
+const line = (page: Page, text: string, kind = 'added') => page.locator(`.cm-line.cm-diff-${kind}`).getByText(text, { exact: true })
+
+for (const keys of ['normal', 'vim']) {
+  test(`typing in the changes edits each file, with ${keys} keys`, async ({ startSession }) => {
+    const [alice, bob] = await startSession({ 'a.typ': 'One\nTwo\nThree\n', 'b.typ': 'Beta\n' }, 'Alice', 'Bob')
+    const { page } = alice
+    if (keys === 'vim') await alice.useVim()
+    await alice.open('a.typ')
+    await openChanges(alice, { 'a.typ': 'One\nTwo new\nThree\n', 'b.typ': 'Beta new\n' })
+    await bob.open('b.typ')
+
+    const typeAtEnd = async (text: string, more: string) => {
+      await page.locator('.cm-line:not(.cm-diff-removed)').getByText(text, { exact: true }).click()
+      await page.keyboard.press('End')
+      if (keys === 'vim') await page.keyboard.press('a')
+      await page.keyboard.type(more)
+      if (keys === 'vim') await page.keyboard.press('Escape')
+    }
+    await typeAtEnd('Three', ' more')
+    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '-Three', '+Two new', '+Three more', '-Beta', '+Beta new'])
+    await typeAtEnd('Beta new', ' too')
+    await expect.poll(() => alice.savedText('a.typ')).toBe('One\nTwo new\nThree more\n')
+    await expect.poll(() => alice.savedText('b.typ')).toBe('Beta new too\n')
+    await expect(bob.page.locator('.cm-content')).toContainText('Beta new too')
+
+    // The last edit first, whichever file it was in.
+    const press = (key: string, vimKey: string) => page.keyboard.press(keys === 'vim' ? vimKey : key)
+    await press('ControlOrMeta+z', 'u')
+    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '-Three', '+Two new', '+Three more', '-Beta', '+Beta new'])
+    await press('ControlOrMeta+z', 'u')
+    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new', ' Three', '-Beta', '+Beta new'])
+    await press('ControlOrMeta+Shift+z', 'Control+r')
+    await expect.poll(() => alice.savedText('a.typ')).toBe('One\nTwo new\nThree more\n')
+    await expect.poll(() => alice.savedText('b.typ')).toBe('Beta new\n')
+  })
+}
+
+test('new lines, joined lines and selections leave removed lines out', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\nTwo\nThree\nFour', 'b.typ': 'Beta\nGamma' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'One\nTwo new\nThree\nFour', 'b.typ': 'Beta new\nGamma' })
+
+  await line(page, 'Two new').click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => shown(page)).toEqual(['-One', '-Two', '+OneTwo new', ' Three', ' Four', '-Beta', '+Beta new', ' Gamma'])
+  await page.keyboard.press('Enter')
+  await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new', ' Three', ' Four', '-Beta', '+Beta new', ' Gamma'])
+  await page.keyboard.type('Now ')
+  await expect.poll(() => shown(page)).toContain('+Now Two new')
+
+  // At the end of the file, which has no line break of its own.
+  await page.locator('.cm-line').getByText('Four', { exact: true }).click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Five')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('One\nNow Two new\nThree\nFour\nFive\n')
+
+  // From the middle of one file to the middle of the next.
+  await page.locator('.cm-line').getByText('Three', { exact: true }).click()
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowRight')
+  await line(page, 'Beta new').click({ modifiers: ['Shift'], position: { x: 1, y: 8 } })
+  await page.keyboard.press('Shift+Home')
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Delete')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('new\nGamma')
+  await expect.poll(() => alice.savedText('a.typ')).toMatch(/^One\nNow Two new\nTh\n*$/)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('Beta new\nGamma')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('One\nNow Two new\nThree\nFour\nFive\n')
+})
+
+test('vim commands work on the lines that are there', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\nTwo\nThree\nFour\n', 'b.typ': 'Beta\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'One\nTwo new\nThree\nFour\n', 'b.typ': 'Beta new\n' })
+  const saved = (text: string) => expect.poll(() => alice.savedText('a.typ')).toBe(text)
+
+  await line(page, 'Two new').click()
+  await page.keyboard.type('dd')
+  await saved('One\nThree\nFour\n')
+  await page.keyboard.type('dd')
+  await saved('One\nFour\n')
+  await expect(page.locator('.cm-activeLine')).toHaveText('Four')
+  await page.keyboard.type('cwLast')
+  await page.keyboard.press('Escape')
+  await saved('One\nLast\n')
+  await page.keyboard.type('oEnd')
+  await page.keyboard.press('Escape')
+  await saved('One\nLast\nEnd\n')
+  await page.keyboard.type('yyp')
+  await saved('One\nLast\nEnd\nEnd\n')
+  await page.keyboard.type('uu')
+  await saved('One\nLast\n')
+
+  await page.locator('.cm-line').getByText('Beta new').click()
+  await page.keyboard.type('0x')
+  await page.keyboard.type('OTop')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('Top\neta new\n')
+  await saved('One\nLast\n')
+})
+
+test("a colleague's typing moves neither the cursor nor what is folded", async ({ startSession }) => {
+  const rows = Array.from({ length: 30 }, (_, i) => `Row ${i}`)
+  const [alice, bob] = await startSession({ 'a.typ': `Old\n${rows.join('\n')}\nEnd` }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': `New\n${rows.join('\n')}\nEnd` })
+  await bob.open('a.typ')
+  await line(page, 'New').click()
+  await page.keyboard.press('End')
+  const fold = page.getByRole('button', { name: 'unchanged lines' })
+  await expect(fold).toHaveText('28 unchanged lines')
+  await bob.typeAtEndOf(1, ' from Bob')
+  await expect(line(page, 'New from Bob')).toBeVisible()
+  await expect(fold).toHaveText('28 unchanged lines')
+  await page.keyboard.type('!')
+  await expect.poll(() => alice.savedText('a.typ')).toContain('New! from Bob\n')
+  await fold.click()
+  await expect(fold).toHaveCount(0)
+  await page.locator('.cm-line').getByText('Row 12', { exact: true }).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' edited')
+  await expect(line(page, 'Row 12 edited')).toBeVisible()
+  await expect(fold).toHaveCount(0)
+})

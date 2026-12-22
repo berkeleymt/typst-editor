@@ -17,14 +17,17 @@ const KEYWORDS =
 
 const mode = (state: State): Mode => (state.inline ? 'code' : (state.stack.at(-1)?.mode ?? 'markup'))
 
+/** What the editor's commands for comments and brackets go by. */
+export const typstTokens = {
+  commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
+  closeBrackets: { brackets: ['(', '[', '{', '"', '$'] },
+}
+
 const parser: StreamParser<State> = {
   name: 'typst',
   startState: () => ({ stack: [], inline: false, comment: 0, raw: null }),
   copyState: (s) => ({ ...s, stack: s.stack.slice() }),
-  languageData: {
-    commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
-    closeBrackets: { brackets: ['(', '[', '{', '"', '$'] },
-  },
+  languageData: typstTokens,
   token(stream, state) {
     if (stream.sol() && state.inline) state.inline = false
 

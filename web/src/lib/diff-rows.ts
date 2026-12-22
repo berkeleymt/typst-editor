@@ -15,17 +15,22 @@ export function diffRows(before: string, after: string): DiffRow[] {
   let oldNumber = 1
   let newNumber = 1
   // A missing final newline isn't a change worth showing.
-  const parts = diffLines(endWithNewline(before), endWithNewline(after))
+  const [old, next] = [endWithNewline(before), endWithNewline(after)]
+  // Texts with too little in common to compare in time are shown as replaced.
+  const parts = diffLines(old, next, { timeout: 1000 }) ?? [
+    { added: false, removed: true, value: old },
+    { added: true, removed: false, value: next },
+  ]
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]
     if (!part.added && !part.removed) {
       for (const text of lines(part.value)) rows.push({ same: true, before: plain(oldNumber++, text), after: plain(newNumber++, text) })
       continue
     }
-    const next = parts[i + 1]
+    const following = parts[i + 1]
     const removed = part.removed ? lines(part.value) : []
-    const added = part.added ? lines(part.value) : part.removed && next?.added ? lines(next.value) : []
-    if (part.removed && next?.added) i++
+    const added = part.added ? lines(part.value) : part.removed && following?.added ? lines(following.value) : []
+    if (part.removed && following?.added) i++
     for (let j = 0; j < Math.max(removed.length, added.length); j++) {
       const row: DiffRow = { same: false }
       if (j < removed.length) row.before = plain(oldNumber++, removed[j])

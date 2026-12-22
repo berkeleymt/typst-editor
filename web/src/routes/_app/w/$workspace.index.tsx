@@ -619,7 +619,7 @@ function Workspace({ slug }: { slug: string }) {
         }
         status={
           <StatusBar flush bare>
-            {vim && !compared && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
+            {vim && (compared || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             {sessionId ? (
               <>
                 <SyncStatus state={connection === 'offline' || connection === 'signed-out' ? connection : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
@@ -667,10 +667,10 @@ function Workspace({ slug }: { slug: string }) {
               </Banner>
             )}
             <div {...stylex.props(styles.source)}>
-              {compared && session ? (
+              {compared && session && socket ? (
                 <>
-                  {socket && file && exists && !isImage(file) && <FollowRename socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />}
-                  <ChangesPane slug={slug} session={session} jump={openJump} vimKeys={vim} onEdit={show} />
+                  {file && exists && !isImage(file) && <FollowRename socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />}
+                  <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} onLiveText={setLiveText} />
                 </>
               ) : (
                 source()

@@ -80,7 +80,8 @@ const fromCursor = lineNumbers({
   },
 })
 
-function watchVim(editor: EditorView, onMode: (mode: string) => void) {
+/** Reports vim's mode. Call when vim keys are turned on or off. */
+export function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   const cm = getCM(editor)
   watchKeyRepeat(editor)
   if (!cm) return
@@ -117,7 +118,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
           readOnly === undefined ? [] : readOnlyText(readOnly),
           keys.current.of(vimAtStart()),
           keyRepeat,
-          sharedUndo(text),
+          sharedUndo(undoManagerFor(text)),
           // Before the line numbers, so it is left of them. There with nothing to compare too,
           // so the text doesn't move when Edit is pressed.
           changeGutter,

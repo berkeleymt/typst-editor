@@ -3,15 +3,75 @@ import { type EditorView, keymap, ViewPlugin } from '@codemirror/view'
 import { CodeMirror, getCM } from '@replit/codemirror-vim'
 import * as Y from 'yjs'
 
-const undoManager = Facet.define<Y.UndoManager, Y.UndoManager | undefined>({ combine: (all) => all[0] })
+type Undo = { undo(): unknown; redo(): unknown; stopCapturing(): void }
+const undoManager = Facet.define<Undo, Undo | undefined>({ combine: (all) => all[0] })
 
 const managers = new WeakMap<Y.Text, Y.UndoManager>()
+
+/** Counts the edits, so that undo can go back through several files in the order they were made. */
+let edits = 0
+let isGrouped = false
+const EDIT = 'edit'
+const editOf = (stack: Y.UndoManager['undoStack']) => (stack.at(-1)?.meta.get(EDIT) as number | undefined) ?? 0
+
+/** Makes everything `change` does, in any number of files, one step. */
+function asOneEdit(change: () => void) {
+  edits++
+  isGrouped = true
+  try {
+    change()
+  } finally {
+    isGrouped = false
+  }
+}
 
 /** Undoes only this person's edits to `text`. One per text, so undo still works after leaving the file and coming back. */
 export function undoManagerFor(text: Y.Text) {
   let manager = managers.get(text)
-  if (!manager) managers.set(text, (manager = new Y.UndoManager(text)))
+  if (!manager) {
+    managers.set(text, (manager = new Y.UndoManager(text)))
+    const stamp = ({ stackItem }: { stackItem: Y.UndoManager['undoStack'][number] }) => stackItem.meta.set(EDIT, isGrouped ? edits : ++edits)
+    manager.on('stack-item-added', stamp)
+    manager.on('stack-item-updated', stamp)
+  }
   return manager
+}
+
+/** Undo that goes through several texts, the last edit first. */
+export class UndoAcross {
+  private readonly texts: () => Y.Text[]
+  constructor(texts: () => Y.Text[]) {
+    this.texts = texts
+  }
+
+  private step(direction: 'undo' | 'redo') {
+    const all = this.texts().map(undoManagerFor)
+    const last = (manager: Y.UndoManager) => editOf(direction === 'undo' ? manager.undoStack : manager.redoStack)
+    const newest = Math.max(0, ...all.map(last))
+    if (newest === 0) return
+    const those = all.filter((manager) => last(manager) === newest)
+    asOneEdit(() => those.forEach((manager) => manager[direction]()))
+  }
+  undo() {
+    this.step('undo')
+  }
+  redo() {
+    this.step('redo')
+  }
+  stopCapturing() {
+    for (const text of this.texts()) undoManagerFor(text).stopCapturing()
+  }
+
+  /** Edits these texts as one step. */
+  edit(changed: Y.Text[], change: () => void) {
+    // A manager only knows of edits made after it was.
+    changed.forEach(undoManagerFor)
+    if (changed.length > 1) this.stopCapturing()
+    asOneEdit(change)
+    if (changed.length > 1) this.stopCapturing()
+    // As in one text, there is nothing to redo after a new edit.
+    for (const text of this.texts()) if (!changed.includes(text)) undoManagerFor(text).clear(false, true)
+  }
 }
 
 function step(view: EditorView, direction: 'undo' | 'redo') {
@@ -39,8 +99,8 @@ const vimSteps = ViewPlugin.define((view) => {
 })
 
 /** Use without CodeMirror's own history, which would undo other people's edits too. */
-export const sharedUndo = (text: Y.Text): Extension => [
-  undoManager.of(undoManagerFor(text)),
+export const sharedUndo = (undo: Undo): Extension => [
+  undoManager.of(undo),
   vimSteps,
   keymap.of([
     { key: 'Mod-z', run: (view) => step(view, 'undo'), preventDefault: true },

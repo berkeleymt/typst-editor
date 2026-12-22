@@ -384,7 +384,7 @@ for (const keys of ['normal', 'vim']) {
       await page.keyboard.type('gg/Beta old')
       await page.keyboard.press('Enter')
       await expect(line).toHaveText('Beta old')
-      await page.keyboard.type('i')
+      await page.keyboard.type('ix')
     } else {
       await page.keyboard.press('ControlOrMeta+a')
       const selected = () => page.evaluate(() => getSelection()?.toString().split('\n'))
@@ -396,7 +396,8 @@ for (const keys of ['normal', 'vim']) {
       await page.keyboard.press('Escape')
       await page.keyboard.type('x')
     }
-    await expect(page.getByText('Press Edit file to change this')).toBeVisible()
+    await expect(page.getByText("Removed lines can't be changed")).toBeVisible()
+    await expect(buffer).toContainText('Beta old')
     expect(await alice.savedText('b.typ')).toBe('Beta new')
   })
 }

@@ -1,19 +1,25 @@
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import { defaultKeymap, indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldedRanges, foldEffect, foldKeymap, unfoldEffect } from '@codemirror/language'
-import { defaultKeymap } from '@codemirror/commands'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
-import { Compartment, EditorState, type Extension, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, type Extension, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type TransactionSpec } from '@codemirror/state'
 import { Decoration, type DecorationSet, drawSelection, EditorView, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
-import { vim } from '@replit/codemirror-vim'
+import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
 import { diffArrays } from 'diff'
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import * as Y from 'yjs'
 
-import { type BufferFile, type BufferLine, linesOf, quietRuns } from '@/lib/diff-buffer'
-import { typstSyntax } from '@/lib/typst-syntax'
+import { applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
+import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
+import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
+import { sharedUndo, UndoAcross } from '@/lib/undo'
+import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
-import { readOnlyText } from './read-only'
+import { keyRepeat } from './key-repeat'
+import { hints, sayAtCursor } from './read-only'
 import { color, font, text } from './tokens.stylex'
 
 const HEADER = 30
@@ -33,42 +39,6 @@ const styles = stylex.create({
     fontSize: text.body,
   },
 })
-
-type Section = { file: BufferFile; lines: BufferLine[]; from: number }
-type Built = { sections: Section[]; text: string }
-
-/** One text with every file's lines in it, one file after another. */
-function build(files: BufferFile[], isCollapsed: (path: string) => boolean): Built {
-  const sections: Section[] = []
-  const all: string[] = []
-  let from = 0
-  for (const file of files) {
-    const lines = isCollapsed(file.path) ? [{ kind: 'note' as const, text: '', words: [] }] : linesOf(file)
-    sections.push({ file, lines, from })
-    for (const { text } of lines) {
-      all.push(text)
-      from += text.length + 1
-    }
-  }
-  return { sections, text: all.join('\n') }
-}
-
-const endOf = ({ lines, from }: Section) => from + lines.reduce((sum, { text }) => sum + text.length + 1, 0) - 1
-
-/** The files that look the same in both, as pairs of indexes in order. */
-function kept(old: Section[], next: Section[]) {
-  const isSame = (a: Section, b: Section) =>
-    a.file.path === b.file.path && a.lines.length === b.lines.length && a.lines.every(({ kind, text }, n) => kind === b.lines[n].kind && text === b.lines[n].text)
-  const pairs: [number, number][] = []
-  let last = -1
-  next.forEach((section, j) => {
-    const i = old.findIndex((other, i) => i > last && isSame(other, section))
-    if (i < 0) return
-    pairs.push([i, j])
-    last = i
-  })
-  return pairs
-}
 
 type Change = { from: number; to: number; insert: string }
 
@@ -177,7 +147,17 @@ class HeaderWidget extends WidgetType {
   }
 }
 
-type Drawn = { decorations: DecorationSet; rows: Map<number, BufferLine>; gutters: ReturnType<typeof gutterRows>; sections: Section[] }
+/** What the buffer needs to draw files again: the elements for their headers, and their lines. */
+type Source = { headerOf: (path: string) => HTMLElement; readLines: (file: BufferFile) => BufferLine[] }
+type Drawn = {
+  decorations: DecorationSet
+  rows: Map<number, BufferLine>
+  gutters: ReturnType<typeof gutterRows>
+  sections: Section[]
+  source: Source
+  /** Something was typed, and its file isn't compared again yet. */
+  isTyped: boolean
+}
 const setDrawn = StateEffect.define<Drawn>()
 const drawn = StateField.define<Drawn | null>({
   create: () => null,
@@ -224,39 +204,179 @@ const lineLooks = {
 }
 const word = Decoration.mark({ class: 'cm-diff-word' })
 
-function draw({ sections }: Built, headerOf: (path: string) => HTMLElement): Drawn {
-  const found: { from: number; to: number; value: Decoration }[] = []
-  const add = (from: number, to: number, value: Decoration) => found.push({ from, to, value })
+type Found = { from: number; to: number; value: Decoration }
+const looks = new WeakMap<BufferLine[], Found[]>()
+
+/** How a file's lines look, with positions from its start. */
+function looksOf({ file, lines }: Section): Found[] {
+  let found = looks.get(lines)
+  if (found) return found
+  found = []
+  const add = (from: number, to: number, value: Decoration) => found!.push({ from, to, value })
+  let pos = 0
+  for (const line of lines) {
+    if (line.kind !== 'same') add(pos, pos, lineLooks[line.kind])
+    for (const { from, to } of line.words) if (from < to) add(pos + from, pos + to, word)
+    pos += line.text.length + 1
+  }
+  if (file.path.endsWith('.typ')) {
+    colorSide({ file, lines, from: 0 }, 'added', add)
+    colorSide({ file, lines, from: 0 }, 'removed', add)
+  }
+  looks.set(lines, found)
+  return found
+}
+
+function draw(sections: Section[], source: Source, isTyped = false): Drawn {
+  const all: { from: number; to: number; value: Decoration }[] = []
   const rows = new Map<number, BufferLine>()
   for (const section of sections) {
-    add(section.from, section.from, Decoration.widget({ widget: new HeaderWidget(headerOf(section.file.path)), block: true, side: -1 }))
+    all.push({ from: section.from, to: section.from, value: Decoration.widget({ widget: new HeaderWidget(source.headerOf(section.file.path)), block: true, side: -1 }) })
+    for (const { from, to, value } of looksOf(section)) all.push({ from: section.from + from, to: section.from + to, value })
     let pos = section.from
     for (const line of section.lines) {
       rows.set(pos, line)
-      if (line.kind !== 'same') add(pos, pos, lineLooks[line.kind])
-      for (const { from, to } of line.words) if (from < to) add(pos + from, pos + to, word)
       pos += line.text.length + 1
     }
-    if (section.file.path.endsWith('.typ')) {
-      colorSide(section, 'added', add)
-      colorSide(section, 'removed', add)
-    }
   }
-  return { decorations: Decoration.set(found.map(({ from, to, value }) => value.range(from, to)), true), rows, gutters: gutterRows(rows), sections }
+  return { decorations: Decoration.set(all.map(({ from, to, value }) => value.range(from, to)), true), rows, gutters: gutterRows(rows), sections, source, isTyped }
 }
 
-/** The unchanged runs of these sections, as folds. */
-function foldsOf(sections: Section[]) {
-  return sections.flatMap(({ lines, from }) => {
-    const starts: number[] = []
-    let pos = from
-    for (const { text } of lines) {
-      starts.push(pos)
-      pos += text.length + 1
-    }
-    return quietRuns(lines).map(({ first, last }) => foldEffect.of({ from: starts[first], to: starts[last] + lines[last].text.length }))
-  })
+/** The file with its text as it is now. */
+const latest = (file: BufferFile): BufferFile => ('live' in file && file.live ? { ...file, after: file.live.toString() } : file)
+
+const isRedrawn = Annotation.define<boolean>()
+
+/** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes. */
+function redraw(state: EditorState, files: BufferFile[], source: Source, move: (pos: number) => Place | null, selection = state.selection): TransactionSpec {
+  const old = state.field(drawn)?.sections ?? []
+  const next = sectionsOf(files, source.readLines)
+  const changes = ChangeSet.of(lineChanges(old, next), state.doc.length)
+
+  const folded = rangesIn(foldedRanges(state).map(changes), 0, changes.newLength)
+  const folds = foldsAfter(old, next, foldsIn(state, 0, state.doc.length))
+  const isIn = (some: Fold[], { from, to }: Fold) => some.some((f) => f.from === from && f.to === to)
+  const to = (pos: number) => {
+    const place = move(pos)
+    return (place && positionOf(next, place)) ?? changes.mapPos(Math.min(pos, state.doc.length))
+  }
+  const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(to(anchor), to(head)))
+  const { head } = ranges[selection.mainIndex]
+  return {
+    changes,
+    selection: EditorSelection.create(ranges, selection.mainIndex),
+    effects: [
+      setDrawn.of(draw(next, source)),
+      ...folded.filter((f) => !isIn(folds, f)).map((f) => unfoldEffect.of(f)),
+      ...folds.filter((f) => !isIn(folded, f) && (head <= f.from || head >= f.to)).map((f) => foldEffect.of(f)),
+    ],
+    annotations: isRedrawn.of(true),
+  }
 }
+
+/** Follows a place in a file to where it is in the text that file has now. */
+function follow(sections: Section[], files: BufferFile[]) {
+  return (pos: number) => {
+    const place = placeAt(sections, pos)
+    const old = place && sections.find((s) => s.file.path === place.path)?.source
+    const now = place && files.find((f) => f.path === place.path)
+    if (!place || old === undefined || old === null || !now || 'note' in now) return null
+    return { ...place, offset: moveThrough(place.offset, editBetween(old, now.after)) }
+  }
+}
+
+/** What was typed, as edits to each file's text, to make one after another. */
+type Typed = { path: string; edits: Edit[] }
+const typed = StateEffect.define<Typed[]>()
+
+const NOT_HERE = "Removed lines can't be changed"
+
+/** Turns what is typed in the buffer into edits of the files it shows. */
+const editing = EditorState.transactionFilter.of((tr) => {
+  const shown = tr.startState.field(drawn)
+  if (!tr.docChanged || tr.annotation(isRedrawn) || !shown) return tr
+  const { sections, source } = shown
+  const { head } = tr.startState.selection.main
+
+  const changes: { from: number; to: number; insert: string; start: number; end: number; edits: { path: string; edit: Edit }[] }[] = []
+  let isBetweenFiles = false
+  tr.changes.iterChanges((from, to, start, end, inserted) => {
+    // The line break before a file's first line isn't in either file.
+    if (to === from + 1 && head === to && sections.some((s) => s.from === to)) isBetweenFiles = true
+    const insert = inserted.toString()
+    let left = insert
+    const edits: { path: string; edit: Edit }[] = []
+    sections.forEach((section, i) => {
+      if (section.from > to || endOf(section) < from || !('live' in section.file && section.file.live)) return
+      const edit = editIn(section, from, to, left, i === sections.length - 1)
+      if (!edit) return
+      edits.push({ path: section.file.path, edit })
+      left = ''
+    })
+    changes.push({ from, to, insert, start, end, edits: left ? [] : edits })
+  }, true)
+  if (isBetweenFiles) return []
+  if (changes.some((c) => c.edits.length === 0 && c.insert) || changes.every((c) => c.edits.length === 0)) {
+    const section = sections.findLast((s) => s.from <= head)
+    const canEdit = section && 'live' in section.file && section.file.live
+    return { effects: sayAtCursor(canEdit ? NOT_HERE : section?.file.canEdit ? 'Press Edit file to change this' : "This can't be changed") }
+  }
+
+  // From the end on, so that each edit's place still counts for the ones after it.
+  const byFile = new Map<string, Edit[]>()
+  for (const { edits } of changes.toReversed()) for (const { path, edit } of edits) byFile.set(path, [...(byFile.get(path) ?? []), edit])
+  const textNow = (section: Section) => (byFile.get(section.file.path) ?? []).reduce(applyEdit, section.source ?? '')
+  const effect = typed.of([...byFile].map(([path, edits]) => ({ path, edits })))
+
+  let inPlace: Section[] | null = sections
+  for (const { from, to, insert, edits } of changes.toReversed()) {
+    const section = edits.length === 1 && sections.find((s) => s.file.path === edits[0].path)
+    inPlace = section && inPlace ? editInPlace(inPlace, from, to, insert, textNow(section)) : null
+  }
+  if (inPlace) return [tr, { effects: [setDrawn.of(draw(inPlace, source, true)), effect] }]
+  // It would move the removed line instead, into the text.
+  if (tr.isUserEvent('move.line')) return { effects: sayAtCursor(NOT_HERE) }
+
+  const files = sections.map((section): BufferFile => ('note' in section.file ? section.file : { ...section.file, after: textNow(section) }))
+  const moved = ({ path, offset }: Place) => ({ path, offset: (byFile.get(path) ?? []).reduce(moveThrough, offset) })
+  const back = tr.changes.invertedDesc
+  const move = (pos: number): Place | null => {
+    const change = changes.find((c) => c.start <= pos && pos <= c.end && c.edits.length > 0)
+    if (!change) {
+      const place = placeAt(sections, back.mapPos(pos))
+      return place && moved(place)
+    }
+    const { path, edit } = change.edits[0]
+    const before = (byFile.get(path) ?? []).filter((e) => e.at < edit.at).reduce((sum, e) => sum + e.insert.length - e.remove, 0)
+    return { path, offset: edit.at + before + Math.min(Math.max(pos - change.start + (edit.lead ?? 0), 0), edit.insert.length) }
+  }
+  const { effects, ...rest } = redraw(tr.startState, files, source, move, tr.newSelection)
+  const event = tr.annotation(Transaction.userEvent)
+  return { ...rest, effects: [...(effects as StateEffect<unknown>[]), effect], scrollIntoView: tr.scrollIntoView, userEvent: event }
+})
+
+/** Vim opens a line above by going to the end of the one before, which at the top of a file is in another file. */
+const openAtTop = Prec.highest(
+  EditorView.domEventHandlers({
+    keydown(event, view) {
+      const cm = getCM(view)
+      const state = cm?.state.vim
+      if (event.key !== 'O' || event.ctrlKey || event.metaKey || !cm || !state || state.insertMode || state.visualMode) return false
+      if (state.inputState.operator || state.inputState.keyBuffer.length > 0) return false
+      const { from } = view.state.doc.lineAt(view.state.selection.main.head)
+      const { sections } = view.state.field(drawn) ?? { sections: [] }
+      if (from === 0 || !sections.some((s) => s.from === from) || !placeAt(sections, from)) return false
+      view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
+      Vim.handleKey(cm, 'i', 'user')
+      return true
+    },
+  }),
+)
+
+const typstData = EditorState.languageData.of((state, pos) => {
+  const section = state.field(drawn)?.sections.findLast((s) => s.from <= pos)
+  return section?.file.path.endsWith('.typ') ? [typstTokens] : []
+})
 
 const look = EditorView.theme({
   '.cm-content': { paddingBlock: '0 40vh' },
@@ -302,11 +422,12 @@ const numbers = gutter({
   initialSpacer: () => new NumberMarker({ kind: 'same', text: '', number: 999, words: [] }),
 })
 
-function foldsIn(state: EditorState, from: number, to: number) {
-  const found: { from: number; to: number }[] = []
-  foldedRanges(state).between(from, to, (from, to) => void found.push({ from, to }))
+function rangesIn(set: DecorationSet, from: number, to: number) {
+  const found: Fold[] = []
+  set.between(from, to, (from, to) => void found.push({ from, to }))
   return found
 }
+const foldsIn = (state: EditorState, from: number, to: number) => rangesIn(foldedRanges(state), from, to)
 
 // A fold only opens by itself for a cursor strictly inside it, which a match at its end doesn't have.
 const showMatches = EditorState.transactionExtender.of((tr) => {
@@ -321,9 +442,10 @@ type Props = {
   /** Brings a file into view; a new object each time, even for the same file. */
   jump?: { path: string }
   collapsed?: Set<string>
-  /** Said when someone types. */
-  readOnly: string
   vimKeys?: boolean
+  /** Someone here changed a file. */
+  onEdit?: (path: string) => void
+  onVimMode?: (mode: string) => void
   header: (file: BufferFile) => ReactNode
   /** Shown between a file's header and its text. */
   below?: (file: BufferFile) => ReactNode
@@ -331,8 +453,8 @@ type Props = {
 
 const none = new Set<string>()
 
-/** Every file's changes as one text to read, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vimKeys = false, header, below }: Props) {
+/** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
+export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = false, onEdit, onVimMode, header, below }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
@@ -350,6 +472,28 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     return dom
   }
   for (const { path } of files) headerOf(path)
+
+  const [source] = useState((): Source => {
+    const read = new Map<string, { before: string; after: string; isLive: boolean; lines: BufferLine[] }>()
+    return {
+      headerOf,
+      readLines(file) {
+        if ('note' in file) return linesOf(file)
+        const { path, before, after, live } = file
+        const old = read.get(path)
+        if (old?.before === before && old.after === after && old.isLive === !!live) return old.lines
+        const lines = linesOf(file)
+        read.set(path, { before, after, isLive: !!live, lines })
+        return lines
+      },
+    }
+  })
+  const [undo] = useState(
+    () =>
+      new UndoAcross(() =>
+        (view.current?.state.field(drawn)?.sections ?? []).flatMap(({ file }) => ('live' in file && file.live ? [file.live] : [])),
+      ),
+  )
 
   /** Keeps the header of the file at the top in sight, until the next one pushes it out. */
   function stick(editor: EditorView) {
@@ -371,13 +515,67 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     if (section) editor.dispatch({ effects: EditorView.scrollIntoView(section.from, { y: 'start', yMargin: 0 }) })
   }
 
+  /** Makes what was typed in the files' shared texts. */
+  const save = useEffectEvent((editor: EditorView, all: Typed[]) => {
+    const { sections } = editor.state.field(drawn)!
+    const changed = all.flatMap(({ path, edits }) => {
+      const file = sections.find((s) => s.file.path === path)?.file
+      return file && 'live' in file && file.live ? [{ text: file.live, edits }] : []
+    })
+    undo.edit(changed.map(({ text }) => text), () => {
+      for (const { text, edits } of changed) {
+        text.doc!.transact(() => {
+          for (const { at, remove, insert } of edits) {
+            if (remove > 0) text.delete(at, remove)
+            if (insert) text.insert(at, insert)
+          }
+        })
+      }
+    })
+    onEdit?.(all.at(-1)!.path)
+  })
+
+  /** Compares the files again after typing. */
+  function settle(editor: EditorView) {
+    if (view.current !== editor || editor.composing || !editor.state.field(drawn)?.isTyped) return
+    const { sections } = editor.state.field(drawn)!
+    editor.dispatch(redraw(editor.state, sections.map((s) => latest(s.file)), source, (pos) => placeAt(sections, pos)))
+  }
+
+  /** Someone else changed a file, or an edit was undone. */
+  function changed(editor: EditorView, text: Y.Text, isUndo: boolean) {
+    const { sections } = editor.state.field(drawn)!
+    const section = sections.find(({ file }) => 'live' in file && file.live === text)
+    const now = text.toString()
+    if (!section || section.source === undefined || section.source === now) return
+    const files = sections.map((s) => latest(s.file))
+    const { at, insert } = editBetween(section.source, now)
+    const place = { path: section.file.path, offset: vimKeys ? at : at + insert.length }
+    const move = isUndo ? () => place : follow(sections, files)
+    editor.dispatch({ ...redraw(editor.state, files, source, move, isUndo ? EditorSelection.single(0) : undefined), scrollIntoView: isUndo })
+  }
+  const textChanged = useEffectEvent((event: Y.YTextEvent) => {
+    if (view.current) changed(view.current, event.target, event.transaction.origin instanceof Y.UndoManager)
+  })
+  useEffect(() => {
+    const texts = files.flatMap((file) => ('live' in file && file.live ? [file.live] : []))
+    for (const text of texts) text.observe(textChanged)
+    return () => {
+      for (const text of texts) text.unobserve(textChanged)
+    }
+  }, [files])
+
   const extensions = useEffectEvent((): Extension => [
-    readOnlyText(readOnly),
-    // Or it would drop the carriage returns that the positions here count.
-    EditorState.lineSeparator.of('\n'),
+    openAtTop,
     EditorView.scrollMargins.of(() => ({ top: HEADER })),
     vimMode.of(vimKeys ? vim() : []),
+    keyRepeat,
+    sharedUndo(undo),
     drawn,
+    editing,
+    hints,
+    typstData,
+    closeBrackets(),
     numbers,
     folding,
     showMatches,
@@ -385,12 +583,16 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorState.allowMultipleSelections.of(true),
-    keymap.of([...defaultKeymap, ...searchKeymap, ...foldKeymap]),
+    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...foldKeymap, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,
     look,
+    EditorView.domEventObservers({ compositionend: (_, editor) => void setTimeout(() => settle(editor), 100) }),
     EditorView.updateListener.of((update) => {
+      for (const { effects } of update.transactions) for (const effect of effects) if (effect.is(typed)) save(update.view, effect.value)
+      // Vim goes on to move the cursor by the lines as it left them, so not before it is done.
+      if (update.docChanged) queueMicrotask(() => settle(update.view))
       if (!update.geometryChanged) return
       const { dom } = update.view
       dom.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
@@ -409,23 +611,18 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     }
   }, [])
 
+  const modeChanged = useEffectEvent((mode: string) => onVimMode?.(mode))
   useEffect(() => {
-    view.current?.dispatch({ effects: vimMode.reconfigure(vimKeys ? vim() : []) })
+    const editor = view.current
+    if (!editor) return
+    if (!!getCM(editor) !== vimKeys) editor.dispatch({ effects: vimMode.reconfigure(vimKeys ? vim() : []) })
+    watchVim(editor, (mode) => modeChanged(mode))
   }, [vimKeys, vimMode])
 
   const show = useEffectEvent((editor: EditorView) => {
     const old = editor.state.field(drawn)?.sections ?? []
-    const built = build(files, (path) => collapsed.has(path))
-    const keep = kept(old, built.sections)
-    // The files that are the same keep what was unfolded in them; the others are folded anew.
-    const [isOldKept, isKept] = [new Set(keep.map(([i]) => i)), new Set(keep.map(([, j]) => j))]
-    const stale = old.filter((_, i) => !isOldKept.has(i)).flatMap((section) => foldsIn(editor.state, section.from, endOf(section)))
-    if (stale.length > 0) editor.dispatch({ effects: stale.map((fold) => unfoldEffect.of(fold)) })
-
-    const changes = editor.state.changes(lineChanges(old, built.sections))
-    const cursor = changes.mapPos(editor.state.selection.main.head)
-    const folds = foldsOf(built.sections.filter((_, j) => !isKept.has(j))).filter(({ value }) => cursor <= value.from || cursor >= value.to)
-    editor.dispatch({ changes, effects: [setDrawn.of(draw(built, headerOf)), ...folds] })
+    const shown = files.map((file) => (collapsed.has(file.path) ? { path: file.path, note: '' } : latest(file)))
+    editor.dispatch(redraw(editor.state, shown, source, follow(old, shown)))
     reveal(editor)
     stick(editor)
   })
