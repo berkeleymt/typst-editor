@@ -1,7 +1,7 @@
 /** The workspace's history screen, against the real server. */
 import type { Page } from '@playwright/test'
 
-import { expect, type Person, test } from './support/fixtures.ts'
+import { expect, expectText, type Person, test } from './support/fixtures.ts'
 import type { Server } from './support/server.ts'
 
 const FILES = {
@@ -203,6 +203,86 @@ test('a file is restored from the history, and what it replaced is kept', async 
   await expect(shown(page)).toContainText("Bob's draft.")
   await shown(page).getByRole('button', { name: 'Restore file' }).click()
   await expect.poll(() => alice.savedText('main.typ')).toBe("Bob's draft.\n")
+})
+
+test('a restore reaches a colleague who has the file open, and their text can be put back', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Alpha\nBravo\nCharlie' }, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(2, ' newest')
+  await expectText([bob], 'main.typ', 'Alpha\nBravo newest\nCharlie')
+
+  const { page } = alice
+  await openHistory(alice)
+  await shown(page).getByRole('button', { name: 'Restore file main.typ' }).click()
+  await expectText([bob], 'main.typ', 'Alpha\nBravo\nCharlie')
+  await version(page, 'Saved copy of main.typ').click()
+  await shown(page).getByRole('button', { name: 'Restore file' }).click()
+  await expectText([bob], 'main.typ', 'Alpha\nBravo newest\nCharlie')
+
+  await bob.typeAtEndOf(3, ' after')
+  await expectText([bob], 'main.typ', 'Alpha\nBravo newest\nCharlie after')
+  await bob.commit('Edit')
+  expect(server.read(bob.session.repo, 'main.typ')).toBe('Alpha\nBravo newest\nCharlie after')
+})
+
+test('text typed offline is added to a version restored meanwhile', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Alpha\nBravo\nCharlie' }, 'Alice', 'Bob')
+  await alice.replace('main.typ', 'Alpha changed\nBravo\nCharlie')
+  await bob.open('main.typ')
+  await bob.goOffline()
+  await bob.typeAtEndOf(3, ' offline')
+
+  const { page } = alice
+  await openHistory(alice)
+  await shown(page).getByRole('button', { name: 'Restore file main.typ' }).click()
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha\nBravo\nCharlie')
+  await bob.goOnline()
+  await expectText([bob], 'main.typ', 'Alpha\nBravo\nCharlie offline')
+})
+
+test('a version from before a rename goes into the file under its new name', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'draft.typ': 'Bring a pencil.\nBring an eraser.\n' }, 'Alice')
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.commit('Rename the draft')
+  await alice.replace('final.typ', 'Bring a pen.\nBring an eraser.\n')
+  await alice.commit('Allow pens')
+
+  const { page } = alice
+  await openHistory(alice, '?path=final.typ')
+  await version(page, 'Change draft.typ').click()
+  await expect(shown(page)).toContainText('Bring a pencil.')
+  await shown(page).getByRole('button', { name: /^Restore file / }).click()
+  await expect(page.getByText('Restored final.typ')).toBeVisible()
+  await alice.commit('Back to pencils')
+  expect(server.list(alice.session.repo)).toEqual(['final.typ'])
+  expect(server.read(alice.session.repo, 'final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
+})
+
+test('a file that became a folder can be restored', async ({ startSession, server }) => {
+  const [alice] = await startSession({ notes: 'A file.\n' }, 'Alice')
+  await alice.remove('notes')
+  await alice.replace('notes/a.typ', 'In a folder.\n')
+  await alice.commit('Split the notes')
+
+  const { page } = alice
+  await openHistory(alice)
+  await version(page, 'Change notes').click()
+  await shown(page).getByRole('button', { name: 'Restore file notes' }).click()
+  await expect(page.getByText('Restored notes')).toBeVisible()
+  await expect(version(page, 'Saved copy of notes/a.typ')).toBeVisible()
+  await alice.commit('One file again')
+  expect(server.list(alice.session.repo)).toEqual(['notes'])
+  expect(server.read(alice.session.repo, 'notes')).toBe('A file.\n')
+})
+
+test('someone who can only view is not offered to restore', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  server.setOthersRole(alice.session.workspace, 'view')
+  const { page } = bob
+  await openHistory(bob)
+  await expect(shown(page)).toContainText('Doors open at 8.')
+  await expect(shown(page).getByRole('button', { name: 'Browse this version' })).toBeVisible()
+  await expect(shown(page).getByRole('button', { name: /Restore/ })).toHaveCount(0)
 })
 
 test('the whole workspace is restored without committing it', async ({ startSession }) => {
