@@ -20,7 +20,9 @@ const styles = stylex.create({
   text: { maxHeight: 320, overflow: 'auto', backgroundColor: color.panel },
 })
 
-const why: Record<KeptText['reason'], string> = {
+type LocalText = KeptText | UnsentText
+
+const why: Record<LocalText['reason'], string> = {
   deleted: 'The file was deleted',
   discarded: 'Editing was closed',
   'read-only': 'You could only view the workspace',
@@ -81,13 +83,9 @@ export function KeptTextsBanner({ slug }: { slug: string }) {
 export function KeptTextsButton({ slug }: { slug: string }) {
   const setAside = useKeptTexts(slug)
   const { unsent, remove } = useUnsentTexts(slug)
-  const isSetAside = (text: KeptText) => setAside.some((kept) => kept.path === text.path && kept.text === text.text)
+  const isSetAside = (text: UnsentText) => setAside.some((kept) => kept.path === text.path && kept.text === text.text)
   const kept = [...unsent.filter((text) => !isSetAside(text)), ...setAside]
-  const onDelete = (text: KeptText) => {
-    const own = unsent.find((other) => other === text)
-    if (own) remove(own)
-    else dismissKeptText(text)
-  }
+  const onDelete = (text: LocalText) => (text.reason === 'no-access' ? remove(text) : dismissKeptText(text))
   const [isOpen, setIsOpen] = useState(false)
   return (
     <>
@@ -97,8 +95,8 @@ export function KeptTextsButton({ slug }: { slug: string }) {
   )
 }
 
-function KeptTextsDialog({ kept, onDelete, ...props }: { kept: KeptText[]; onDelete: (kept: KeptText) => void; isOpen: boolean; onOpenChange: (isOpen: boolean) => void }) {
-  const [deleting, setDeleting] = useState<KeptText | null>(null)
+function KeptTextsDialog<T extends LocalText>({ kept, onDelete, ...props }: { kept: T[]; onDelete: (kept: T) => void; isOpen: boolean; onOpenChange: (isOpen: boolean) => void }) {
+  const [deleting, setDeleting] = useState<T | null>(null)
   return (
     <>
       <Dialog {...props} size="xl" title="Edits that couldn't be sent" description="Each is the whole file as you last had it. Only this browser has them.">
@@ -120,7 +118,7 @@ function KeptTextsDialog({ kept, onDelete, ...props }: { kept: KeptText[]; onDel
   )
 }
 
-function Kept({ kept, onDelete }: { kept: KeptText; onDelete: () => void }) {
+function Kept({ kept, onDelete }: { kept: LocalText; onDelete: () => void }) {
   const at = new Date(kept.at)
 
   async function copy() {

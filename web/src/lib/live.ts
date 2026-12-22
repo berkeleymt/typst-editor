@@ -56,20 +56,21 @@ export type FileState =
   /** Renamed; `movedTo` is its new path. */
   | 'moved'
 
+type TypedText = {
+  workspace: string
+  path: string
+  /** The whole file as this device last had it, unsent edits included. */
+  text: string
+  /** When it was set aside or, if it wasn't, read; in milliseconds since the epoch. */
+  at: number
+}
+
 /**
  * Text typed on this device that could not be sent: its file was deleted, its
  * session discarded, or the person may only view the workspace now. This is
  * kept so they can copy or download what they wrote.
  */
-export type KeptText = {
-  workspace: string
-  path: string
-  /** The whole file as this device last had it, unsent edits included. */
-  text: string
-  reason: 'deleted' | 'discarded' | 'read-only' | 'no-access'
-  /** When it was set aside, in milliseconds since the epoch. */
-  at: number
-}
+export type KeptText = TypedText & { reason: 'deleted' | 'discarded' | 'read-only' }
 
 /** Something the server announced to everyone in the session. */
 export type SessionNotice =
@@ -245,7 +246,7 @@ export function keepUnsentTexts(
 }
 
 /** An unsent edit still on this device, ready to be sent if its person gets access again. */
-export type UnsentText = KeptText & { sessionId: string; docId: string }
+export type UnsentText = TypedText & { reason: 'no-access'; sessionId: string; docId: string }
 
 /**
  * The files of a workspace with unsent edits, for someone who has no access to
