@@ -16,7 +16,7 @@ test('the preview comes back once text that crashed the compiler is gone', async
   await expect(alice.preview.getByText('Walrus')).toBeAttached({ timeout: 30_000 })
 })
 
-test.fail("a file with an error doesn't show the last file's pages", async ({ startSession }) => {
+test("a file with an error doesn't show the last file's pages", async ({ startSession }) => {
   const [alice] = await startSession({ 'good.typ': 'Badger', 'bad.typ': '#missing' }, 'Alice')
   await alice.open('good.typ')
   await expect(alice.preview.getByText('Badger')).toBeAttached(LOADING)
