@@ -80,6 +80,8 @@ test('a choice never moves to another conflict with the same texts', () => {
   expect(first).not.toBe(second)
   expect(keysOf('v1', clash(1), clash(5))).toEqual([first, second])
   expect(keysOf('v1', clash(1, 'changed'), clash(5))).not.toContain(first)
+  // The first is gone, and there is one with its texts elsewhere.
+  expect(keysOf('v1', clash(5))).toEqual([second])
   // Four lines more above put the first where the second was.
   expect(keysOf('v2', clash(5), clash(9))).not.toContain(second)
 })

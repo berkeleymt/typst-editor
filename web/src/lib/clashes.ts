@@ -10,22 +10,17 @@ export type Choice = { mine?: string; theirs?: string; pick?: Pick }
 export type Choices = Record<string, Choice>
 
 /**
- * Gives each clash a key made from its texts, so that a choice survives a
- * change to another part of the file. Clashes with the same texts are told
- * apart by where they are in this session's version. Their choices are dropped
- * when that version changes, as they could end up on the wrong one.
+ * Gives each clash a key made from its texts and where it is in this session's
+ * version, so that a choice survives a change to another part of the default
+ * branch's version. Choices are dropped when this session's version changes,
+ * as lines may have moved and they could end up on the wrong clash.
  */
-export function withKeys(parts: Cut[], mineVersion: string | null): Part[] {
-  const textsOf = (c: { mine: string; theirs: string }) => JSON.stringify([c.mine, c.theirs])
-  const count = new Map<string, number>()
-  for (const part of parts) if (part.kind === 'clash') count.set(textsOf(part), (count.get(textsOf(part)) ?? 0) + 1)
-  return parts.map((part) => {
+export const withKeys = (parts: Cut[], mineVersion: string | null): Part[] =>
+  parts.map((part) => {
     if (part.kind === 'agreed') return part
     const { at, ...clash } = part
-    const texts = textsOf(clash)
-    return { ...clash, key: count.get(texts)! > 1 ? `${mineVersion}:${at}:${texts}` : texts }
+    return { ...clash, key: JSON.stringify([mineVersion, at, clash.mine, clash.theirs]) }
   })
-}
 
 export const shownText = (text: string) => text.replaceAll('\r\n', '\n').replace(/\n$/, '')
 
