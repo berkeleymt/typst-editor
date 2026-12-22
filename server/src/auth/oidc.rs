@@ -1,5 +1,7 @@
 //! OpenID Connect client for id.berkeley.mt (Dex; Discord is its only login).
 
+use std::sync::RwLock;
+
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use openidconnect::{
@@ -26,8 +28,13 @@ type Client = CoreClient<
 >;
 
 pub struct Oidc {
-    client: Client,
+    /// Holds the issuer's signing keys as of the last discovery.
+    client: RwLock<Client>,
     http: reqwest::Client,
+    issuer: String,
+    client_id: String,
+    client_secret: String,
+    redirect_url: String,
 }
 
 pub struct AuthRequest {
@@ -55,28 +62,63 @@ impl Oidc {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(10))
             .build()?;
-        let metadata = CoreProviderMetadata::discover_async(
-            IssuerUrl::new(config.oidc_issuer.clone())?,
-            &http,
+        let (issuer, client_id, client_secret, redirect_url) = (
+            config.oidc_issuer.clone(),
+            config.oidc_client_id.clone(),
+            config.oidc_client_secret.clone(),
+            format!("{}/auth/callback", config.public_url),
+        );
+        let client = client(&http, &issuer, &client_id, &client_secret, &redirect_url).await?;
+        Ok(Self {
+            client: RwLock::new(client),
+            http,
+            issuer,
+            client_id,
+            client_secret,
+            redirect_url,
+        })
+    }
+
+    fn client(&self) -> Client {
+        self.client.read().expect("not poisoned").clone()
+    }
+
+    /// Reads the issuer's signing keys again. Dex replaces them every few
+    /// hours, so a token signed with a key we haven't seen is expected.
+    async fn rediscover(&self) -> Result<Client> {
+        let client = client(
+            &self.http,
+            &self.issuer,
+            &self.client_id,
+            &self.client_secret,
+            &self.redirect_url,
         )
-        .await
-        .with_context(|| format!("OIDC discovery at {}", config.oidc_issuer))?;
-        let client = CoreClient::from_provider_metadata(
-            metadata,
-            ClientId::new(config.oidc_client_id.clone()),
-            Some(ClientSecret::new(config.oidc_client_secret.clone())),
-        )
-        .set_redirect_uri(RedirectUrl::new(format!(
-            "{}/auth/callback",
-            config.public_url
-        ))?);
-        Ok(Self { client, http })
+        .await?;
+        *self.client.write().expect("not poisoned") = client.clone();
+        Ok(client)
+    }
+
+    /// Checks an ID token the issuer just handed us, fetching its keys again
+    /// if the token doesn't verify against the ones we hold.
+    async fn verify(&self, id_token: &CoreIdToken, nonce: Option<&Nonce>) -> Result<()> {
+        let check = |client: &Client| match nonce {
+            Some(nonce) => id_token
+                .claims(&client.id_token_verifier(), nonce)
+                .map(|_| ()),
+            None => id_token
+                .claims(&client.id_token_verifier(), |_: Option<&Nonce>| Ok(()))
+                .map(|_| ()),
+        };
+        if check(&self.client()).is_ok() {
+            return Ok(());
+        }
+        Ok(check(&self.rediscover().await?)?)
     }
 
     pub fn authorize(&self) -> AuthRequest {
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let (url, state, nonce) = self
-            .client
+            .client()
             .authorize_url(
                 CoreAuthenticationFlow::AuthorizationCode,
                 CsrfToken::new_random,
@@ -105,14 +147,14 @@ impl Oidc {
         nonce: String,
     ) -> Result<Tokens> {
         let response = self
-            .client
+            .client()
             .exchange_code(AuthorizationCode::new(code))?
             .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
             .request_async(&self.http)
             .await
             .context("redeeming the sign-in code")?;
         let id_token = response.id_token().ok_or_else(|| anyhow!("no ID token"))?;
-        id_token.claims(&self.client.id_token_verifier(), &Nonce::new(nonce))?;
+        self.verify(id_token, Some(&Nonce::new(nonce))).await?;
         Ok(Tokens {
             claims: user_claims(id_token)?,
             refresh_token: response.refresh_token().map(|t| t.secret().clone()),
@@ -123,7 +165,7 @@ impl Oidc {
     pub async fn refresh(&self, refresh_token: String) -> Result<Tokens, RefreshError> {
         let unknown = |e: anyhow::Error| RefreshError::Unknown(e);
         let response = self
-            .client
+            .client()
             .exchange_refresh_token(&RefreshToken::new(refresh_token))
             .map_err(|e| unknown(e.into()))?
             .request_async(&self.http)
@@ -140,9 +182,7 @@ impl Oidc {
             .id_token()
             .ok_or_else(|| unknown(anyhow!("no ID token")))?;
         // A refreshed token carries no nonce of ours to compare.
-        id_token
-            .claims(&self.client.id_token_verifier(), |_: Option<&Nonce>| Ok(()))
-            .map_err(|e| unknown(e.into()))?;
+        self.verify(id_token, None).await.map_err(unknown)?;
         Ok(Tokens {
             claims: user_claims(id_token).map_err(unknown)?,
             refresh_token: response.refresh_token().map(|t| t.secret().clone()),
@@ -151,6 +191,24 @@ impl Oidc {
 }
 
 /// Reads the claims we use from an ID token that has already been verified.
+async fn client(
+    http: &reqwest::Client,
+    issuer: &str,
+    client_id: &str,
+    client_secret: &str,
+    redirect_url: &str,
+) -> Result<Client> {
+    let metadata = CoreProviderMetadata::discover_async(IssuerUrl::new(issuer.to_owned())?, http)
+        .await
+        .with_context(|| format!("OIDC discovery at {issuer}"))?;
+    Ok(CoreClient::from_provider_metadata(
+        metadata,
+        ClientId::new(client_id.to_owned()),
+        Some(ClientSecret::new(client_secret.to_owned())),
+    )
+    .set_redirect_uri(RedirectUrl::new(redirect_url.to_owned())?))
+}
+
 fn user_claims(id_token: &CoreIdToken) -> Result<UserClaims> {
     #[derive(Deserialize)]
     struct Payload {

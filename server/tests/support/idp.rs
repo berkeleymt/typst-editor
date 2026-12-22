@@ -39,11 +39,15 @@ struct People {
     /// The one refresh token each person currently holds.
     refresh_tokens: HashMap<String, String>,
     issued: u64,
+    /// Which signing key is in use; the earlier one is no longer published.
+    key: usize,
 }
 
-fn key() -> &'static RsaPrivateKey {
-    static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
-    KEY.get_or_init(|| RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap())
+/// The issuer's signing keys: the one it starts with and the one it rotates
+/// to. Made once for all tests, since making one takes a while.
+fn key(generation: usize) -> &'static RsaPrivateKey {
+    static KEYS: [OnceLock<RsaPrivateKey>; 2] = [OnceLock::new(), OnceLock::new()];
+    KEYS[generation].get_or_init(|| RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap())
 }
 
 impl Idp {
@@ -82,7 +86,19 @@ impl Idp {
             .insert(sub.to_owned(), None);
     }
 
-    fn id_token(&self, sub: &str, groups: &[String], nonce: Option<&str>) -> String {
+    /// Starts signing with a new key and stops publishing the old one, as Dex
+    /// does every few hours (it keeps old keys a while; this is the hard case).
+    pub fn rotate_keys(&self) {
+        self.state.lock().unwrap().key = 1;
+    }
+
+    fn id_token(
+        &self,
+        generation: usize,
+        sub: &str,
+        groups: &[String],
+        nonce: Option<&str>,
+    ) -> String {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -101,8 +117,8 @@ impl Idp {
             claims["nonce"] = json!(nonce);
         }
         let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some("test".into());
-        let pem = key().to_pkcs1_pem(Default::default()).unwrap();
+        header.kid = Some(format!("key-{generation}"));
+        let pem = key(generation).to_pkcs1_pem(Default::default()).unwrap();
         let key = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
         jsonwebtoken::encode(&header, &claims, &key).unwrap()
     }
@@ -121,7 +137,7 @@ impl Idp {
             "token_type": "bearer",
             "expires_in": 3600,
             "refresh_token": refresh_token,
-            "id_token": self.id_token(sub, &groups, nonce),
+            "id_token": self.id_token(people.key, sub, &groups, nonce),
         }))
         .into_response()
     }
@@ -155,13 +171,14 @@ async fn discovery(State(idp): State<Idp>) -> Json<Value> {
     }))
 }
 
-async fn keys() -> Json<Value> {
-    let public = key().to_public_key();
+async fn keys(State(idp): State<Idp>) -> Json<Value> {
+    let generation = idp.state.lock().unwrap().key;
+    let public = key(generation).to_public_key();
     Json(json!({ "keys": [{
         "kty": "RSA",
         "use": "sig",
         "alg": "RS256",
-        "kid": "test",
+        "kid": format!("key-{generation}"),
         "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
         "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
     }] }))
