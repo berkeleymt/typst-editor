@@ -5,6 +5,8 @@ import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 export class Network {
   private readonly pairs = new Set<[Socket, Socket]>()
   private silent = false
+  /** How long everything takes in each direction, in milliseconds. */
+  delay = 0
   private readonly server = createServer((browser) => this.accept(browser))
 
   /** Starts it and returns its address, for the browser's `proxy` option. */
@@ -31,6 +33,12 @@ export class Network {
     for (const pair of this.pairs) pair.forEach((socket) => socket.destroy())
   }
 
+  private pass(from: Socket, to: Socket) {
+    const later = (run: () => void) => (this.delay ? setTimeout(run, this.delay) : run())
+    from.on('data', (data) => later(() => to.writable && to.write(data)))
+    from.on('end', () => later(() => to.end()))
+  }
+
   /** The two steps of SOCKS5 that browsers use: no password, then an address to connect to. */
   private accept(browser: Socket) {
     browser.on('error', () => {})
@@ -41,8 +49,8 @@ export class Network {
         const upstream = connect(request.readUInt16BE(request.length - 2), 'localhost')
         const pair: [Socket, Socket] = [browser, upstream]
         this.pairs.add(pair)
-        browser.pipe(upstream)
-        upstream.pipe(browser)
+        this.pass(browser, upstream)
+        this.pass(upstream, browser)
         for (const socket of pair) {
           socket.on('error', () => {})
           socket.on('close', () => {

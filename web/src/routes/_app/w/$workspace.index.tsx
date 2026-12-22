@@ -9,6 +9,7 @@ import {
   ApiError,
   commitUrl,
   deleteFile,
+  fileAtQuery,
   fileUrlAt,
   jumpToPage,
   jumpToSource,
@@ -54,7 +55,7 @@ import { color, radius } from '../../../ui/tokens.stylex'
 import { CommitDialog } from '@/workspace/commit-dialog'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
-import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
+import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen, useLoadAhead } from '@/workspace/source'
 import { movedPath, useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
@@ -168,6 +169,7 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
+  const loadAhead = useLoadAhead(socket, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
   useKeptOpen(socket, exists && !isImage(file) ? file : undefined)
 
   // The preview follows the open file unless it is kept on one.
@@ -489,6 +491,7 @@ function Workspace({ slug }: { slug: string }) {
                   people={people}
                   canEdit={sessionId !== null}
                   onSelect={show}
+                  onPoint={(path) => loadAhead(has(path) ? path : null)}
                   onKeep={tabs.keep}
                   onCreate={(path) => void createFile(path)}
                   onRename={async (from, to) => {
