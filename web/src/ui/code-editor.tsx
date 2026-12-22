@@ -1,7 +1,7 @@
 import { indentWithTab } from '@codemirror/commands'
 import { type Diagnostic, setDiagnostics } from '@codemirror/lint'
 import { Compartment, EditorState, type Extension, type Text } from '@codemirror/state'
-import { EditorView, keymap, lineNumbers } from '@codemirror/view'
+import { EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useRef } from 'react'
@@ -73,6 +73,20 @@ function toDiagnostic(doc: Text, { severity, message, endLine, endColumn, ...sta
   return { from, to, severity, message }
 }
 
+/** Popups stay between the editor's left and right edges, so they don't cover the panels beside it. */
+const popupsInside: Extension = [
+  tooltips({
+    tooltipSpace: (view) => {
+      const { left, right } = view.dom.getBoundingClientRect()
+      return { left, right, top: 0, bottom: window.innerHeight }
+    },
+  }),
+  // For `maxWidth` in the theme: popups are placed in the window, so a percentage would be of that.
+  EditorView.updateListener.of(({ geometryChanged, view }) => {
+    if (geometryChanged) view.dom.style.setProperty('--editor-width', `${view.dom.clientWidth}px`)
+  }),
+]
+
 const fromCursor = lineNumbers({
   formatNumber: (n, state) => {
     if (n > state.doc.lines) return String(n)
@@ -104,6 +118,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
   const modeChanged = useEffectEvent((mode: string) => onVimMode?.(mode))
   const start = useEffectEvent((editor: EditorView) => {
     if (autoFocus) editor.focus()
+    cursorMoved(placeOf(editor.state))
   })
   const vimAtStart = useEffectEvent(() => (vimKeys ? vim() : []))
   const comparedAtStart = useEffectEvent(() => compareWith(compareTo ?? null))
@@ -130,6 +145,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
           typstSyntax,
           typstFolding,
           codeTheme,
+          popupsInside,
           yCollab(text, awareness, { undoManager: undoManagerFor(text) }),
           language ?? [],
           EditorView.updateListener.of((update) => {

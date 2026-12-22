@@ -1,10 +1,7 @@
 // What the preview shows, and what clicking in it does.
 //
 // `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
-import { expect, test } from './support/fixtures.ts'
-
-/** The first preview in a browser waits for the compiler to load. */
-const LOADING = { timeout: 60_000 }
+import { expect, LOADING, test } from './support/fixtures.ts'
 
 test('the preview comes back once text that crashed the compiler is gone', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Badger' }, 'Alice')
