@@ -695,7 +695,7 @@ async fn a_folder_pushed_in_place_of_the_sessions_file_can_be_taken() {
 
     // The commit that records the settlement goes through, with the
     // session's file as its second parent has it.
-    session.write("other.typ", "Ada's other.\n").await.ok();
+    session.write("notes/x.typ", "Edited.\n").await.ok();
     session.commit("After taking the folder").await.ok();
     let parents = remote.parents(remote.head());
     assert_eq!(parents.len(), 2);
@@ -703,7 +703,31 @@ async fn a_folder_pushed_in_place_of_the_sessions_file_can_be_taken() {
         remote.read_at(parents[1], "notes").as_deref(),
         Some("Mine.\n")
     );
-    assert_eq!(remote.read("notes/x.typ").as_deref(), Some("Outside.\n"));
+    assert_eq!(remote.read("notes/x.typ").as_deref(), Some("Edited.\n"));
+}
+
+/// Ada turns a folder into a file. A push to something else doesn't undo it.
+#[tokio::test]
+async fn a_folder_made_into_a_file_survives_an_outside_push() {
+    let app = App::start().await;
+    let files = [("forms/waiver.typ", "Waiver.\n"), ("other.typ", "Other.\n")];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.rename("forms/waiver.typ", "waiver.typ").await.ok();
+    session.write("forms", "Now a file.\n").await.ok();
+    remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
+    let arrived =
+        support::eventually(async || session.read("other.typ").await.text() == "Main's other.\n")
+            .await;
+    assert!(arrived, "the outside change never reached the session");
+    assert_eq!(session.read("forms").await.text(), "Now a file.\n");
+
+    session.commit("Forms are a file").await.ok();
+    assert_eq!(remote.read("forms").as_deref(), Some("Now a file.\n"));
+    assert_eq!(remote.read("waiver.typ").as_deref(), Some("Waiver.\n"));
 }
 
 /// Ada decides to keep the session's version looking at one push; another

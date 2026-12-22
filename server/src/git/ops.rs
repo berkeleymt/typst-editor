@@ -463,24 +463,29 @@ pub fn squash(
     // the session had them, the settled ones from before they were settled.
     let fork = fork_point(&head, settled)?;
     let fork_tree = fork.tree()?;
-    let mut files: std::collections::BTreeMap<String, Option<(Oid, FileMode)>> = Default::default();
+    let mut files: Vec<(String, Option<(Oid, FileMode)>)> = Vec::new();
     for file in changed_files(repo, base, session)? {
+        if settled.iter().any(|s| s.path == file.path) {
+            continue;
+        }
         let entry = session_tree.get_path(Path::new(&file.path)).ok();
-        files.insert(file.path, entry.map(|e| (e.id(), file_mode(&e))));
+        files.push((file.path, entry.map(|e| (e.id(), file_mode(&e)))));
     }
+    // The settled ones go last: where one was a file and is now a folder the
+    // session has since edited in, the file is what the session's side had.
     for file in settled {
         let mode = [&session_tree, &head.tree()?, &fork_tree]
             .iter()
-            .find_map(|tree| tree.get_path(Path::new(&file.path)).ok())
             // A folder there now says nothing about the file `ours` was.
-            .filter(|e| e.kind() != Some(ObjectType::Tree))
+            .filter_map(|tree| tree.get_path(Path::new(&file.path)).ok())
+            .find(|e| e.kind() != Some(ObjectType::Tree))
             .map(|e| file_mode(&e))
             .unwrap_or(FileMode::Blob);
         let entry = match &file.ours {
             Some(content) => Some((repo.blob(content)?, mode)),
             None => None,
         };
-        files.insert(file.path.clone(), entry);
+        files.push((file.path.clone(), entry));
     }
     let mut ours_tree = fork_tree.clone();
     for (path, entry) in &files {
@@ -556,15 +561,20 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let overlay = |from: &git2::Tree| -> Result<git2::Tree> {
         let mut tree = head_tree.clone();
         for file in &changed {
+            let entry = entry_at(from, &file.path);
             for (end, _) in file.path.match_indices('/') {
                 let folder = &file.path[..end];
-                // Checked in `tree`: an earlier file of the same folder has
-                // already put the folder there.
-                if entry_at(&tree, folder).is_some() && !is_folder(&tree, folder) {
+                // Only where the session has a folder there. And checked in
+                // `tree` too: an earlier file of the same folder has already
+                // put the folder in place.
+                let in_the_way = is_folder(&tip_tree, folder)
+                    && entry_at(&tree, folder).is_some()
+                    && !is_folder(&tree, folder);
+                if in_the_way {
                     tree = with_entry(repo, &tree, folder, None)?;
                 }
             }
-            tree = with_entry(repo, &tree, &file.path, entry_at(from, &file.path))?;
+            tree = with_entry(repo, &tree, &file.path, entry)?;
         }
         Ok(tree)
     };
