@@ -1,5 +1,5 @@
 /** Several people in one session: whatever happens, everyone ends up with the same text. */
-import { expect, expectText, test } from './support/fixtures.ts'
+import { expect, expectText, Person, test } from './support/fixtures.ts'
 
 // `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
 
@@ -307,6 +307,51 @@ for (const change of ['renamed', 'deleted'] as const) {
     if (change === 'renamed') await expect.poll(() => alice.savedText('moved.typ')).toBe(text)
     // Kept on Bob's device to show him, as for text typed offline.
     else await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text }])
+  })
+}
+
+test('offline edits made in two tabs are both sent after closing them', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+  await tab.open('other.typ')
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' one')
+  await tab.typeAtEndOf(1, ' two')
+  // Long enough for the edits to be on Bob's disk.
+  await tab.page.waitForTimeout(500)
+  await tab.page.close()
+  await bob.page.goto('about:blank')
+  await bob.goOnline()
+  await bob.open('third.typ')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha one\nBravo\nCharlie')
+  await expect.poll(() => alice.savedText('other.typ')).toBe('Other two')
+})
+
+for (const change of ['sent', 'kept if the file was deleted'] as const) {
+  test(`offline edits made in a tab that was closed are ${change}, though another shows the file`, async ({
+    startSession,
+  }) => {
+    const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+    await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+    const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+    await tab.open('main.typ')
+    await bob.goOffline()
+    await tab.typeAtEndOf(1, ' closed')
+    await bob.typeAtEndOf(2, ' open')
+    // Long enough for the edits to be on Bob's disk.
+    await tab.page.waitForTimeout(500)
+    await tab.page.close()
+    const text = 'Alpha closed\nBravo open\nCharlie'
+    if (change === 'sent') {
+      await bob.goOnline()
+      await expect.poll(() => alice.savedText('main.typ')).toBe(text)
+    } else {
+      const { api } = alice.session
+      expect((await alice.page.context().request.delete(`${api}/files/main.typ`)).ok()).toBe(true)
+      await bob.goOnline()
+      await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text }])
+    }
   })
 }
 
