@@ -3,7 +3,10 @@
 
 mod support;
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use futures_util::future::join_all;
 use reqwest::StatusCode;
@@ -211,6 +214,26 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
             assert_eq!(source["column"], column, "at {x}, {y}: {source}");
         }
     }
+}
+
+/// The editor counts an emoji as two columns.
+#[tokio::test]
+async fn jumps_count_columns_as_the_editor_does() {
+    let app = App::start().await;
+    let line = "#place(dx: 100pt)[😀😀]#place(dx: 200pt)[Walrus]";
+    let text = format!("#set page(margin: 0pt)\n{line}\n");
+    app.workspace("docs", &[("main.typ", &text)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+
+    let before = &line[..line.find("Walrus").unwrap()];
+    let column = before.encode_utf16().count() + 1;
+    let click = json!({ "main": "main.typ", "page": 1, "x": 201.0, "y": 5.0 });
+    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    assert_eq!(source["column"], column);
+    let walrus = json!({ "main": "main.typ", "path": "main.typ", "line": 2, "column": column });
+    let page = ada.post("/api/w/docs/main/jump/page", walrus).await.json();
+    assert_eq!(page["x"], 200.0);
 }
 
 #[tokio::test]
@@ -857,6 +880,99 @@ async fn a_document_that_exhausts_the_compiler_takes_nothing_down() {
     }
     let pdf = ada.get("/api/w/docs/main/pdf?main=main.typ").await.ok();
     assert!(pdf.body.starts_with(b"%PDF"));
+}
+
+/// Only the first click waits for the document to compile, or none if it was
+/// prepared; an edit is still seen by the next one.
+#[tokio::test]
+async fn clicks_do_not_each_compile_the_document() {
+    let app = App::start().await;
+    let slow = "#let n = 0\n#while n < 9999 { n += 1; for i in range(200) { let _ = i } }\n";
+    let text = format!("{slow}\nBadgers\n");
+    app.workspace("docs", &[("main.typ", &text)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let jump = |to: &str| format!("{}/jump/{to}", session.path);
+    let place =
+        |line: usize| json!({ "main": "main.typ", "path": "main.typ", "line": line, "column": 1 });
+
+    let started = Instant::now();
+    let main = json!({ "main": "main.typ" });
+    let answer = ada.post(&jump("prepare"), main).await;
+    answer.expect(StatusCode::NO_CONTENT);
+    let preparing = started.elapsed();
+    let started = Instant::now();
+    let page = ada.post(&jump("page"), place(4)).await.json();
+    let click = json!({ "main": "main.typ", "page": 1, "x": page["x"], "y": page["y"] });
+    let source = ada.post(&jump("source"), click.clone()).await.json();
+    let clicking = started.elapsed();
+    assert_eq!(source["line"], 4);
+    assert!(
+        clicking < preparing / 3,
+        "compiling took {preparing:?}, then two jumps {clicking:?}"
+    );
+
+    let file = format!("{}/files/main.typ", session.path);
+    ada.put(&file, format!("// A comment\n{text}")).await.ok();
+    let source = ada.post(&jump("source"), click.clone()).await.json();
+    assert_eq!(source["line"], 5);
+
+    // An edit that ends the compiler doesn't keep later ones from working.
+    let nested = format!("#{}1{}", "(".repeat(200_000), ")".repeat(200_000));
+    ada.put(&file, nested).await.ok();
+    let refused = ada.post(&jump("source"), click.clone()).await;
+    refused.expect(StatusCode::UNPROCESSABLE_ENTITY);
+    ada.put(&file, "Badgers\n").await.ok();
+    let source = ada.post(&jump("source"), click).await.json();
+    assert_eq!(source["line"], 1);
+}
+
+/// Asking for a file that isn't in the document doesn't make later clicks look there.
+#[tokio::test]
+async fn clicks_only_lead_to_files_of_the_document() {
+    let app = App::start().await;
+    // Typst has no origin for a page number, so its text is looked for in the files.
+    let numbering = r#"numbering: "Bad" + "gers 1", number-align: top + left"#;
+    let main = format!(
+        "#set page(margin: 20pt, {numbering})
+#v(200pt)
+Hi
+"
+    );
+    let files = [("main.typ", main.as_str()), ("aside.typ", "Badgers 1\n")];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let aside = json!({ "main": "main.typ", "path": "aside.typ", "line": 1, "column": 1 });
+    let page = ada.post("/api/w/docs/main/jump/page", aside).await.json();
+    assert_eq!(page, json!(null));
+    let click = json!({ "main": "main.typ", "page": 1, "x": 30.0, "y": 10.0 });
+    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    assert_eq!(source, json!(null));
+}
+
+/// Documents stay compiled between clicks, but large ones not all at once.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn documents_kept_for_clicks_hold_limited_memory() {
+    let app = App::start().await;
+    let large = "#let x = range(8000000)\nBadgers\n";
+    let files = ["a.typ", "b.typ", "c.typ", "d.typ"].map(|file| (file, large));
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let prepare = "/api/w/docs/main/jump/prepare";
+    let mut held = Vec::new();
+    for (file, _) in files {
+        let answer = ada.post(prepare, json!({ "main": file })).await;
+        answer.expect(StatusCode::NO_CONTENT);
+        // A process that was told to end may take a moment.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        held = app.typst_processes();
+        assert!(held.iter().sum::<u64>() <= 1024, "they hold {held:?} MiB");
+    }
+    assert!((1..4).contains(&held.len()), "they hold {held:?} MiB");
 }
 
 /// A whole class pressing Edit at once neither fails nor keeps the server
