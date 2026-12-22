@@ -15,6 +15,7 @@ import { Route as UiRouteImport } from './routes/ui'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppWWorkspaceIndexRouteImport } from './routes/_app/w/$workspace.index'
 import { Route as AppWWorkspaceHistoryRouteImport } from './routes/_app/w/$workspace.history'
+import { Route as AppWWorkspaceHistoryCommitRouteImport } from './routes/_app/w/$workspace.history_.$commit'
 import { Route as AppWWorkspaceSSessionRouteImport } from './routes/_app/w/$workspace.s/$session'
 
 const AppRoute = AppRouteImport.update({
@@ -46,6 +47,12 @@ const AppWWorkspaceHistoryRoute = AppWWorkspaceHistoryRouteImport.update({
   path: '/w/$workspace/history',
   getParentRoute: () => AppRoute,
 } as any)
+const AppWWorkspaceHistoryCommitRoute =
+  AppWWorkspaceHistoryCommitRouteImport.update({
+    id: '/w/$workspace/history_/$commit',
+    path: '/w/$workspace/history/$commit',
+    getParentRoute: () => AppRoute,
+  } as any)
 const AppWWorkspaceSSessionRoute = AppWWorkspaceSSessionRouteImport.update({
   id: '/w/$workspace/s/$session',
   path: '/w/$workspace/s/$session',
@@ -58,6 +65,7 @@ export interface FileRoutesByFullPath {
   '/ui': typeof UiRoute
   '/w/$workspace/history': typeof AppWWorkspaceHistoryRoute
   '/w/$workspace/': typeof AppWWorkspaceIndexRoute
+  '/w/$workspace/history/$commit': typeof AppWWorkspaceHistoryCommitRoute
   '/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
 }
 export interface FileRoutesByTo {
@@ -66,6 +74,7 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/w/$workspace/history': typeof AppWWorkspaceHistoryRoute
   '/w/$workspace': typeof AppWWorkspaceIndexRoute
+  '/w/$workspace/history/$commit': typeof AppWWorkspaceHistoryCommitRoute
   '/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
 }
 export interface FileRoutesById {
@@ -76,6 +85,7 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/_app/w/$workspace/history': typeof AppWWorkspaceHistoryRoute
   '/_app/w/$workspace/': typeof AppWWorkspaceIndexRoute
+  '/_app/w/$workspace/history_/$commit': typeof AppWWorkspaceHistoryCommitRoute
   '/_app/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
 }
 export interface FileRouteTypes {
@@ -86,6 +96,7 @@ export interface FileRouteTypes {
     | '/ui'
     | '/w/$workspace/history'
     | '/w/$workspace/'
+    | '/w/$workspace/history/$commit'
     | '/w/$workspace/s/$session'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -94,6 +105,7 @@ export interface FileRouteTypes {
     | '/'
     | '/w/$workspace/history'
     | '/w/$workspace'
+    | '/w/$workspace/history/$commit'
     | '/w/$workspace/s/$session'
   id:
     | '__root__'
@@ -103,6 +115,7 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/_app/w/$workspace/history'
     | '/_app/w/$workspace/'
+    | '/_app/w/$workspace/history_/$commit'
     | '/_app/w/$workspace/s/$session'
   fileRoutesById: FileRoutesById
 }
@@ -156,6 +169,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppWWorkspaceHistoryRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/w/$workspace/history_/$commit': {
+      id: '/_app/w/$workspace/history_/$commit'
+      path: '/w/$workspace/history/$commit'
+      fullPath: '/w/$workspace/history/$commit'
+      preLoaderRoute: typeof AppWWorkspaceHistoryCommitRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/w/$workspace/s/$session': {
       id: '/_app/w/$workspace/s/$session'
       path: '/w/$workspace/s/$session'
@@ -170,6 +190,7 @@ interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
   AppWWorkspaceHistoryRoute: typeof AppWWorkspaceHistoryRoute
   AppWWorkspaceIndexRoute: typeof AppWWorkspaceIndexRoute
+  AppWWorkspaceHistoryCommitRoute: typeof AppWWorkspaceHistoryCommitRoute
   AppWWorkspaceSSessionRoute: typeof AppWWorkspaceSSessionRoute
 }
 
@@ -177,6 +198,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
   AppWWorkspaceHistoryRoute: AppWWorkspaceHistoryRoute,
   AppWWorkspaceIndexRoute: AppWWorkspaceIndexRoute,
+  AppWWorkspaceHistoryCommitRoute: AppWWorkspaceHistoryCommitRoute,
   AppWWorkspaceSSessionRoute: AppWWorkspaceSSessionRoute,
 }
 
