@@ -35,14 +35,22 @@ test('signing out leaves no document text in the browser', async ({ startSession
   const { page } = alice
   const kept = (of: typeof page) =>
     of.evaluate(async () => [
-      ...Object.keys(localStorage).filter((key) => /:(doc|unsent|kept|main):/.test(key)),
+      ...Object.keys(localStorage).filter((key) => /:(doc|unsent|kept|main|sending):/.test(key)),
       ...(await indexedDB.databases()).map(({ name }) => name),
     ])
   await alice.open('main.typ')
-  // A second tab with the same file open.
+  // A second tab with the same file open, which never hears that its edits arrived.
   const tab = await page.context().newPage()
+  await tab.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    server.onMessage((message) => {
+      if (message !== 'received') ws.send(message)
+    })
+  })
   await tab.goto(page.url())
-  await tab.locator('.cm-content').waitFor()
+  await tab.locator('.cm-content').click()
+  await tab.keyboard.type('More. ')
+  await expect(page.locator('.cm-content')).toContainText('More. ')
   await expect.poll(() => kept(page)).not.toEqual([])
 
   // Signing out is on the home page; the second tab keeps the file open.
@@ -53,7 +61,6 @@ test('signing out leaves no document text in the browser', async ({ startSession
   }
   // Text that hasn't reached the server is lost by signing out, so that asks
   // first, also when it is only on its way.
-  await page.evaluate(() => localStorage.setItem('typst-editor:sending:x', ''))
   page.once('dialog', (dialog) => dialog.dismiss())
   await signOut()
   await expect(page.getByRole('button', { name: /Alice/ })).toBeVisible()
