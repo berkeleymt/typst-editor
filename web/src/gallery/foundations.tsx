@@ -41,7 +41,9 @@ const colors: [string, string][] = [
   ['Selected', color.accentSoft],
   ['Added, saved', color.ok],
   ['Edited', color.changed],
-  ['Edited, as a bar', color.changedBar],
+  ['Edited, in a diff', color.diffEdited],
+  ['Added, in a diff', color.diffAdded],
+  ['Deleted, in a diff', color.diffDeleted],
   ['Warning', color.warn],
   ['Error, deleted', color.bad],
 ]

@@ -1,0 +1,326 @@
+import { foldedRanges, unfoldEffect } from '@codemirror/language'
+import { type EditorState, type Extension, type Range, RangeSet, StateEffect, StateField } from '@codemirror/state'
+import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMarker, gutterWidgetClass, lineNumberWidgetMarker, ViewPlugin, WidgetType } from '@codemirror/view'
+import { highlightTree } from '@lezer/highlight'
+import { createRoot, type Root } from 'react-dom/client'
+
+import { type Change, changeAt, changes, original, revert } from '../lib/changes'
+import { changedWords, type Span } from '../lib/diff-rows'
+import { typstSyntax } from '../lib/typst-syntax'
+import { asOwnStep } from '../lib/undo'
+import { IconButton } from './button'
+import { codeColors } from './code-theme'
+import { Undo, X } from './icons'
+import { color, font, text } from './tokens.stylex'
+
+/** In a longer change, what is different inside each line is left out. */
+const MOST_LINES_BY_WORD = 200
+
+/** Original lines shown at most; all of them are on the page at once, so many would be slow. */
+const MOST_OLD_LINES = 400
+
+/** Opening more lines than this is not animated. */
+const MOST_SLIDING = 30
+
+type Open = { at: number; change: Change; look: DecorationSet; gutter: RangeSet<GutterMarker> }
+
+const show = StateEffect.define<Change | null>()
+
+const startOf = ({ doc }: EditorState, { line }: Change) => (line <= doc.lines ? doc.line(line).from : doc.length)
+
+class LineClass extends GutterMarker {
+  elementClass: string
+  constructor(name: string) {
+    super()
+    this.elementClass = name
+  }
+}
+const oldLineGutter = new LineClass('cm-oldLineGutter')
+const newLineGutter = new LineClass('cm-newLineGutter')
+/** Its mark for deleted lines is not needed while those lines are showing. */
+const shownAbove = new LineClass('cm-shownAbove')
+const shownBelow = new LineClass('cm-shownBelow')
+
+const newLine = Decoration.line({ class: 'cm-newLine' })
+const newLineBesideActions = Decoration.line({ class: 'cm-newLine cm-besideActions' })
+const newText = Decoration.mark({ class: 'cm-newText' })
+
+/** `slides` when it was just opened, not when it follows an edit. */
+function openAt(state: EditorState, change: Change, slides: boolean): Open {
+  const { doc } = state
+  const { count, before, lineBefore } = change
+  const at = startOf(state, change)
+  const words = count + before.length > MOST_LINES_BY_WORD ? [] : before.map((line, i) => (i < count ? changedWords(line, doc.line(change.line + i).text) : null))
+  const shown = before.slice(0, MOST_OLD_LINES).map((line, i): Span[] => words[i]?.before ?? [{ text: line, changed: false }])
+  const place = { block: true, side: change.line > doc.lines ? 1 : -1 }
+  const slide = slides && shown.length <= MOST_SLIDING
+  const widgets: WidgetType[] = [
+    new Actions(!state.readOnly),
+  ]
+  if (before.length > 0) widgets.push(new OldLines(lineBefore + 1, colored(state.facet(original) ?? '', lineBefore, shown), before.length - shown.length, count > 0, slide))
+  const look: Range<Decoration>[] = widgets.map((widget) => Decoration.widget({ widget, ...place }).range(at))
+  const gutter: Range<GutterMarker>[] = []
+  for (let i = 0; i < count; i++) {
+    let from = doc.line(change.line + i).from
+    look.push((i === 0 && before.length === 0 ? newLineBesideActions : newLine).range(from))
+    gutter.push(newLineGutter.range(from))
+    for (const span of words[i]?.after ?? []) {
+      if (span.changed) look.push(newText.range(from, from + span.text.length))
+      from += span.text.length
+    }
+  }
+  if (before.length > count) {
+    const next = change.line + count
+    gutter.push(next <= doc.lines ? shownAbove.range(doc.line(next).from) : shownBelow.range(doc.line(doc.lines).from))
+  }
+  return { at, change, look: Decoration.set(look, true), gutter: RangeSet.of(gutter) }
+}
+
+const field = StateField.define<Open | null>({
+  create: () => null,
+  update(open, tr) {
+    for (const effect of tr.effects) if (effect.is(show)) return effect.value && openAt(tr.state, effect.value, true)
+    if (!open || tr.startState.field(changes) === tr.state.field(changes)) return open
+    // Follows the change while people type in it, and closes once nothing is different.
+    const isBelow = open.change.line > tr.startState.doc.lines
+    const change = changeAt(tr.state, tr.state.doc.lineAt(tr.changes.mapPos(open.at, -1)).number, isBelow)
+    return change ? openAt(tr.state, change, false) : null
+  },
+  provide: (self) => [
+    EditorView.decorations.from(self, (open) => open?.look ?? Decoration.none),
+    gutterLineClass.from(self, (open) => open?.gutter ?? RangeSet.empty),
+  ],
+})
+
+/** Shows a change in place, or puts it away if it is the one showing. */
+export function toggleChange(view: EditorView, change: Change) {
+  const { state } = view
+  const from = startOf(state, change)
+  if (state.field(field)?.change === change) return closeChange(view)
+  const to = change.count > 0 ? state.doc.line(change.line + change.count - 1).to : from
+  const effects: StateEffect<unknown>[] = [show.of(change)]
+  foldedRanges(state).between(from, to, (start, end) => {
+    if (start < from) effects.push(unfoldEffect.of({ from: start, to: end }))
+  })
+  view.dispatch({ effects })
+}
+
+export const closeChange = (view: EditorView) => view.dispatch({ effects: show.of(null) })
+
+function revertOpen(view: EditorView) {
+  const open = view.state.field(field)
+  if (!open) return
+  asOwnStep(view, () => view.dispatch({ changes: revert(view.state, open.change), effects: show.of(null), userEvent: 'revert' }))
+}
+
+/** Takes no room of its own: lies over the end of the first line of the change. */
+class Actions extends WidgetType {
+  private readonly canRevert: boolean
+
+  constructor(canRevert: boolean) {
+    super()
+    this.canRevert = canRevert
+  }
+
+  eq(other: Actions) {
+    return other.canRevert === this.canRevert
+  }
+
+  toDOM(view: EditorView) {
+    const dom = element('div', 'cm-changeActions')
+    dom.setAttribute('role', 'group')
+    dom.setAttribute('aria-label', 'Change')
+    const then = (act: (view: EditorView) => void) => () => {
+      act(view)
+      view.focus()
+    }
+    const root = createRoot(dom)
+    roots.set(dom, root)
+    root.render(
+      <>
+        {this.canRevert && (
+          <IconButton label="Revert" size="xs" onPress={then(revertOpen)}>
+            <Undo />
+          </IconButton>
+        )}
+        <IconButton label="Close" size="xs" onPress={then(closeChange)}>
+          <X />
+        </IconButton>
+      </>,
+    )
+    return dom
+  }
+
+  destroy(dom: HTMLElement) {
+    // Later, as React may be the one that is drawing now.
+    queueMicrotask(() => roots.get(dom)?.unmount())
+  }
+}
+
+const roots = new WeakMap<HTMLElement, Root>()
+
+type Piece = { text: string; classes: string; changed: boolean }
+
+/** The lines as they were. One widget for all, as a selection can't reach from one widget into another. */
+class OldLines extends WidgetType {
+  readonly first: number
+  readonly lines: Piece[][]
+  /** How many more there are than are shown. */
+  private readonly more: number
+  /** There are new lines in their place. */
+  readonly isEdited: boolean
+  private slides: boolean
+
+  constructor(first: number, lines: Piece[][], more: number, isEdited: boolean, slides: boolean) {
+    super()
+    this.first = first
+    this.lines = lines
+    this.more = more
+    this.isEdited = isEdited
+    this.slides = slides
+  }
+
+  eq(other: OldLines) {
+    return other.first === this.first && other.more === this.more && other.isEdited === this.isEdited && JSON.stringify(other.lines) === JSON.stringify(this.lines)
+  }
+
+  toDOM(view: EditorView) {
+    const dom = element('div', 'cm-oldLines')
+    for (const pieces of this.lines) {
+      const line = dom.appendChild(element('div', 'cm-oldLine'))
+      for (const { text, classes, changed } of pieces) {
+        const parent = changed ? line.appendChild(element('span', 'cm-oldText')) : line
+        parent.append(classes ? element('span', classes, text) : text)
+      }
+      if (!line.hasChildNodes()) line.append(document.createElement('br'))
+    }
+    dom.firstElementChild!.classList.add('cm-besideActions')
+    if (this.more > 0) dom.append(element('div', 'cm-moreOldLines', `${this.more} more deleted ${this.more === 1 ? 'line' : 'lines'}`))
+    if (this.slides) slideOpen(view, dom)
+    // Not again when it is scrolled out of sight and back.
+    this.slides = false
+    return dom
+  }
+}
+
+export const isOldLines = (widget: WidgetType): widget is OldLines => widget instanceof OldLines
+
+function slideOpen(view: EditorView, dom: HTMLElement) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  view.requestMeasure({
+    key: dom,
+    read: () => dom.offsetHeight,
+    write(height) {
+      const sliding = dom.animate([{ height: '0', overflow: 'hidden' }, { height: `${height}px`, overflow: 'hidden' }], { duration: 120, easing: 'ease-out' })
+      // The gutters are beside the lines only after the editor has measured them.
+      const follow = () => {
+        view.requestMeasure()
+        if (sliding.playState === 'running') requestAnimationFrame(follow)
+      }
+      follow()
+    },
+  })
+}
+
+class OldNumbers extends GutterMarker {
+  private readonly first: number
+  private readonly count: number
+
+  constructor(first: number, count: number) {
+    super()
+    this.first = first
+    this.count = count
+  }
+
+  eq(other: OldNumbers) {
+    return other.first === this.first && other.count === this.count
+  }
+
+  toDOM() {
+    const dom = element('div', 'cm-oldNumbers')
+    for (let i = 0; i < this.count; i++) dom.append(element('div', '', String(this.first + i)))
+    return dom
+  }
+}
+
+/** Keeps each old number beside its line, which may wrap. */
+const besideLines = ViewPlugin.define((view) => {
+  const measure = {
+    read: () => [...view.contentDOM.querySelectorAll('.cm-oldLine')].map((line) => line.getBoundingClientRect().height / view.scaleY),
+    write(heights: number[]) {
+      view.dom.querySelectorAll<HTMLElement>('.cm-oldNumbers > div').forEach((number, i) => (number.style.height = `${heights[i]}px`))
+    },
+  }
+  return {
+    update({ docChanged, geometryChanged, startState, state }) {
+      if (state.field(field) && (docChanged || geometryChanged || startState.field(field) !== state.field(field))) view.requestMeasure(measure)
+    },
+  }
+})
+
+function element(tag: string, className: string, content = '') {
+  const dom = document.createElement(tag)
+  dom.className = className
+  dom.textContent = content
+  return dom
+}
+
+let parsed: { text: string; tree: ReturnType<typeof typstSyntax.parser.parse> } | null = null
+
+/** Kept for the next key typed in the open change, as the original stays the same. */
+function syntaxOf(text: string) {
+  if (parsed?.text !== text) parsed = { text, tree: typstSyntax.parser.parse(text) }
+  return parsed.tree
+}
+
+/** Lines of `whole`, the first being line `start` counting from 0, in the colors of the editor. */
+function colored(whole: string, start: number, lines: Span[][]): Piece[][] {
+  if (lines.length === 0) return []
+  let at = 0
+  for (let i = 0; i < start; i++) at = whole.indexOf('\n', at) + 1
+  const end = at + lines.reduce((n, spans) => n + spans.reduce((m, span) => m + span.text.length, 1), 0)
+  const colors: { from: number; to: number; classes: string }[] = []
+  highlightTree(syntaxOf(whole), codeColors, (from, to, classes) => colors.push({ from, to, classes }), at, end)
+  let next = 0
+  return lines.map((spans) => {
+    const pieces: Piece[] = []
+    for (const { text, changed } of spans) {
+      const to = at + text.length
+      while (at < to) {
+        while (next < colors.length && colors[next].to <= at) next++
+        const color = colors[next]
+        const isColored = color !== undefined && color.from <= at
+        const until = Math.min(to, isColored ? color.to : (color?.from ?? to))
+        pieces.push({ text: whole.slice(at, until), classes: isColored ? color.classes : '', changed })
+        at = until
+      }
+    }
+    at++
+    return pieces
+  })
+}
+
+const look = EditorView.theme({
+  '.cm-changeActions': { position: 'relative', zIndex: '2', height: '0', display: 'flex', justifyContent: 'flex-end', gap: '4px', paddingRight: '8px', fontFamily: font.ui },
+  // In the middle of the first line.
+  '.cm-changeActions > button': { marginTop: `calc((1.65 * ${text.code} - 20px) / 2)` },
+  '.cm-line.cm-besideActions, .cm-oldLine.cm-besideActions': { paddingRight: '60px' },
+  '.cm-oldLines': { backgroundColor: color.diffDeletedLine, cursor: 'text', userSelect: 'text' },
+  '.cm-oldLine, .cm-moreOldLines': { paddingInline: '4px 20px' },
+  '.cm-moreOldLines': { color: color.ink2, fontFamily: font.ui },
+  '.cm-newLine': { backgroundColor: color.diffAddedLine },
+  '.cm-oldText': { backgroundColor: color.diffDeletedWord },
+  '.cm-newText': { backgroundColor: color.diffAddedWord },
+  '.cm-oldLineGutter': { overflow: 'hidden', backgroundColor: color.diffDeletedNumber, color: color.diffDeleted },
+  '.cm-newLineGutter': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
+  '.cm-foldGutter .cm-oldLineGutter, .cm-foldGutter .cm-newLineGutter': { borderRight: `2px solid ${color.panel}` },
+})
+
+/** A change, opened from its mark in the gutter: what was there before, and a way to put it back. */
+export const openChange: Extension = [
+  field,
+  besideLines,
+  look,
+  gutterWidgetClass.of((_, widget) => (isOldLines(widget) ? oldLineGutter : null)),
+  lineNumberWidgetMarker.of((_, widget) => (isOldLines(widget) ? new OldNumbers(widget.first, widget.lines.length) : null)),
+]

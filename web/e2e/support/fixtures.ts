@@ -96,7 +96,7 @@ export class Person {
       const copy = content.cloneNode(true) as HTMLElement
       copy.querySelectorAll('.cm-ySelectionCaret').forEach((caret) => caret.remove())
       const texts = (selector: string) => [...copy.querySelectorAll(selector)].map((line) => line.textContent)
-      return { before: texts('.cm-before-line'), after: texts('.cm-newLine') }
+      return { before: texts('.cm-oldLine'), after: texts('.cm-newLine') }
     })
   }
 

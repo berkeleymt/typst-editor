@@ -44,7 +44,7 @@ const styles = stylex.create({
   icon: { color: color.ink3 },
   deleted: { textDecorationLine: 'line-through', color: color.ink3 },
   mark: { fontSize: text.micro, fontWeight: 600, width: 10, textAlign: 'center', flexShrink: 0 },
-  inside: { width: 6, height: 6, marginInline: 2, borderRadius: radius.full, backgroundColor: color.changedBar, flexShrink: 0 },
+  inside: { width: 6, height: 6, marginInline: 2, borderRadius: radius.full, backgroundColor: color.diffEdited, flexShrink: 0 },
   errorInside: { backgroundColor: color.bad },
   error: { display: 'grid', flexShrink: 0, color: color.bad },
   added: { color: color.ok },

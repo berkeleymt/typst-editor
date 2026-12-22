@@ -60,8 +60,7 @@ test('clicking a mark shows the change, and reverting it leaves the others', asy
   const original = 'One\nTwo\nThree\nFour\nFive\nSix'
   const [alice, bob] = await startSession({ 'main.typ': original }, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  const change = alice.page.getByRole('group', { name: 'Change' })
-  const revert = change.getByRole('button', { name: 'Revert' })
+  const revert = alice.page.getByRole('group', { name: 'Change' }).getByRole('button', { name: 'Revert' })
   await alice.typeAtEndOf(1, ' more')
   await alice.typeAtEndOf(2, '\nNew')
   await alice.deleteLastCharacters(5, '\nFour'.length)
@@ -72,19 +71,19 @@ test('clicking a mark shows the change, and reverting it leaves the others', asy
   expect(await alice.openedChange()).toEqual({ before: ['One'], after: ['One more'] })
   await expect(alice.page.locator('.cm-newText')).toHaveText(' more')
   await alice.clickMark(1)
-  await expect(change).toBeHidden()
+  await expect(revert).toBeHidden()
 
   // Follows what others type in it, and closes when that puts it back.
   await alice.clickMark(1)
   await bob.typeAtEndOf(1, '!')
   await expect.poll(() => alice.openedChange()).toEqual({ before: ['One'], after: ['One more!'] })
   await bob.deleteLastCharacters(1, ' more!'.length)
-  await expect(change).toBeHidden()
+  await expect(revert).toBeHidden()
 
   await alice.clickMark(1)
   expect(await alice.openedChange()).toEqual({ before: [], after: ['New'] })
   await revert.click()
-  await expect(change).toBeHidden()
+  await expect(revert).toBeHidden()
   await expect.poll(() => bob.text()).toBe('One\nTwo\nThree\nFive')
   await alice.undo()
   await expect.poll(() => bob.text()).toBe('One\nTwo\nNew\nThree\nFive')
@@ -109,4 +108,31 @@ test('reverting the last change puts the final newline back too', async ({ start
   await alice.clickMark(1)
   await alice.page.getByRole('button', { name: 'Revert' }).click()
   await expect.poll(() => alice.savedText('main.typ')).toBe('One\nTwo\n')
+})
+
+test('the original lines in an open change can be selected and copied', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\n' }, 'Alice')
+  const { page } = alice
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await alice.open('main.typ')
+  await alice.deleteLastCharacters(3, '\nTwo\nThree'.length)
+  await alice.clickMark(1)
+  const old = page.locator('.cm-oldLine')
+  await expect(old).toHaveText(['Two', 'Three'])
+  const edge = async (n: number, side: 'left' | 'right') => {
+    const box = await old.nth(n).evaluate((line) => {
+      const range = document.createRange()
+      range.selectNodeContents(line)
+      const { left, right, top, height } = range.getBoundingClientRect()
+      return { left, right, y: top + height / 2 }
+    })
+    return [box[side], box.y] as const
+  }
+  await page.waitForTimeout(300)
+  await page.mouse.move(...(await edge(0, 'left')))
+  await page.mouse.down()
+  await page.mouse.move(...(await edge(1, 'right')), { steps: 5 })
+  await page.mouse.up()
+  await page.keyboard.press('ControlOrMeta+c')
+  expect((await page.evaluate(() => navigator.clipboard.readText())).trim()).toBe('Two\nThree')
 })

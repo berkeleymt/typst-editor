@@ -3,10 +3,10 @@ import { type EditorState, type Extension, type Range, RangeSet, StateField } fr
 import { type BlockInfo, EditorView, gutter, GutterMarker } from '@codemirror/view'
 
 import { changeAt, changes } from '../lib/changes'
-import { openChange, toggleChange } from './open-change'
-import { color } from './tokens.stylex'
+import { closeChange, isOldLines, openChange, toggleChange } from './open-change'
+import { color, motion } from './tokens.stylex'
 
-type Kind = 'added' | 'changed' | 'removed' | 'removedBelow'
+type Kind = 'added' | 'changed' | 'removed' | 'removedBelow' | 'oldEdited' | 'oldDeleted'
 
 class Bar extends GutterMarker {
   readonly kind: Kind
@@ -19,7 +19,7 @@ class Bar extends GutterMarker {
   }
   toDOM() {
     const bar = document.createElement('div')
-    bar.className = `cm-change cm-change-${this.kind}`
+    bar.className = this.kind === 'oldEdited' || this.kind === 'oldDeleted' ? `cm-oldBar cm-${this.kind}` : `cm-change cm-change-${this.kind}`
     return bar
   }
 }
@@ -31,6 +31,10 @@ const bars = {
   removed: new Bar('removed'),
   /** Lines are gone from the end of the file, after this one. */
   removedBelow: new Bar('removedBelow'),
+  /** Beside the original lines of an open change, which others replaced. */
+  oldEdited: new Bar('oldEdited'),
+  /** The same, with nothing in their place. */
+  oldDeleted: new Bar('oldDeleted'),
 }
 
 function mark(state: EditorState): RangeSet<GutterMarker> {
@@ -50,25 +54,42 @@ const marks = StateField.define<RangeSet<GutterMarker>>({
   update: (shown, tr) => (tr.startState.field(changes) === tr.state.field(changes) ? shown : mark(tr.state)),
 })
 
-const triangle = { content: '""', position: 'absolute', inset: '0', backgroundColor: color.bad, clipPath: 'polygon(0 0, 100% 50%, 0 100%)' }
+const bar = { position: 'absolute', insetBlock: '0', left: '0', width: '4px', zIndex: '1' }
 
 const look = EditorView.theme({
   // As wide with nothing to show, so the text doesn't move when something changes.
-  // A triangle above the first line reaches past the gutter.
-  '.cm-changeGutter': { width: '8px', overflow: 'visible' },
+  // The mark for deleted lines reaches past the gutter.
+  '.cm-changeGutter': { width: '6px', overflow: 'visible' },
   '.cm-changeGutter .cm-gutterElement': { position: 'relative' },
-  '.cm-change': { position: 'absolute', insetBlock: '0', left: '0', width: '6px', zIndex: '1' },
-  '.cm-change:hover': { width: '8px' },
+  '.cm-change': { ...bar, transition: `width ${motion.quick}` },
+  '.cm-change-near': { width: '6px' },
   // Easier to hit than the mark itself: reaches over the space left of the line numbers.
   '.cm-change::after': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '14px' },
-  '.cm-change-added': { backgroundColor: color.ok },
-  '.cm-change-changed': { backgroundColor: color.changedBar },
-  '.cm-change-removed, .cm-change-removedBelow': { width: '8px', height: '10px' },
-  '.cm-change-removed:hover, .cm-change-removedBelow:hover': { width: '10px' },
-  '.cm-change-removed::before, .cm-change-removedBelow::before': triangle,
-  '.cm-change-removed': { insetBlock: '-5px auto' },
+  '.cm-change-added': { backgroundColor: color.diffAdded },
+  '.cm-change-changed': { backgroundColor: color.diffEdited },
+  '.cm-change-removed, .cm-change-removedBelow': { width: '10px', height: '4px', backgroundColor: color.diffDeleted },
+  '.cm-change-removed.cm-change-near, .cm-change-removedBelow.cm-change-near': { width: '14px' },
+  '.cm-change-removed::after, .cm-change-removedBelow::after': { insetBlock: '-5px' },
+  '.cm-change-removed': { insetBlock: '-2px auto' },
   '.cm-change-removedBelow': { insetBlock: 'auto 0' },
+  '.cm-shownAbove .cm-change-removed, .cm-shownBelow .cm-change-removedBelow': { display: 'none' },
+  '.cm-oldBar': bar,
+  '.cm-oldEdited': { backgroundColor: color.diffEdited },
+  '.cm-oldDeleted': { backgroundImage: `linear-gradient(0deg, transparent 50%, ${color.diffDeleted} 50%)`, backgroundSize: '2px 2px' },
 })
+
+/** Widens the marks of the whole change under the pointer. */
+function near(gutter: Element, target: Element | null) {
+  for (const mark of gutter.querySelectorAll('.cm-change-near')) mark.classList.remove('cm-change-near')
+  const mark = target?.closest('.cm-change')
+  if (!mark) return
+  mark.classList.add('cm-change-near')
+  if (!mark.matches('.cm-change-added, .cm-change-changed')) return
+  for (const step of ['previousElementSibling', 'nextElementSibling'] as const) {
+    let line = mark.parentElement![step]
+    for (let next; (next = line?.querySelector('.cm-change-added, .cm-change-changed')); line = line![step]) next.classList.add('cm-change-near')
+  }
+}
 
 /** A bar for a folded line that has changes hidden in it, unless it has one of its own. */
 function hiddenChange({ state }: EditorView, line: BlockInfo, shown: readonly GutterMarker[]): GutterMarker | null {
@@ -100,14 +121,28 @@ export const changeGutter: Extension = [
     class: 'cm-changeGutter',
     markers: (view) => view.state.field(marks),
     lineMarker: hiddenChange,
+    widgetMarker: (_, widget) => (isOldLines(widget) ? (widget.isEdited ? bars.oldEdited : bars.oldDeleted) : null),
     lineMarkerChange: ({ startState, state }) => foldedRanges(startState) !== foldedRanges(state),
     domEventHandlers: {
       mousedown(view, _, event) {
-        const mark = (event.target as Element).closest('.cm-change')
+        const target = event.target as Element
+        if (target.closest('.cm-oldBar')) {
+          closeChange(view)
+          return true
+        }
+        const mark = target.closest('.cm-change')
         const change = mark && (event as MouseEvent).button === 0 && clicked(view, mark)
         if (change) toggleChange(view, change)
         // Leaves the cursor and the focus where they are.
         return !!change
+      },
+      mouseover(view, _, event) {
+        near(view.dom.querySelector('.cm-changeGutter')!, event.target as Element)
+        return false
+      },
+      mouseout(view) {
+        near(view.dom.querySelector('.cm-changeGutter')!, null)
+        return false
       },
     },
   }),
