@@ -204,3 +204,29 @@ test('image names complete, from the folder of the file or of the workspace', as
   await relative.click()
   await expect.poll(() => person.text()).toContain('#image("../images/diagram.pngalt: "Chart")')
 })
+
+test('F12 opens definitions here and in other files', async ({ startSession }) => {
+  const [person] = await startSession(
+    {
+      'main.typ': '#import "lib/style.typ": title\n#let answer-line = [Answer]\n#title[Hi]\n#answer-line\n',
+      'lib/style.typ': '// Styles\n#let title(body) = strong(body)\n',
+    },
+    'Alice',
+  )
+  const { page } = person
+  const cursorLine = page.locator('.cm-activeLine')
+  await person.open('main.typ')
+  // Once the language server is up.
+  await expect(async () => {
+    await person.goToEndOf(4)
+    await page.keyboard.press('F12')
+    await expect(cursorLine).toContainText('#let answer-line', { timeout: 2000 })
+  }).toPass(FIRST)
+
+  await person.goToEndOf(3)
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('F12')
+  await expect(cursorLine).toContainText('#let title(body)')
+})

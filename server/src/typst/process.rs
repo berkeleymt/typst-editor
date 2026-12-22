@@ -3,16 +3,28 @@
 //! forever, and Typst can't be stopped from inside; a process can be, and
 //! takes nothing else down with it.
 
-use std::{ffi::OsString, io::Write, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    ffi::OsString,
+    io::{BufRead, Write},
+    path::PathBuf,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
+use git2::Oid;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use tokio::sync::Semaphore;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Semaphore,
+};
 
 use super::{
     PackageCache,
-    export::{self, ExportError, PagePlace, SourcePlace},
+    export::{self, Compiled, ExportError, PagePlace, SourcePlace},
 };
 
 /// The server's first argument when it is started to compile one document.
@@ -22,6 +34,12 @@ const MEMORY_LIMIT: u64 = 1 << 30;
 /// Set here so that how deeply a document may nest doesn't depend on the machine.
 const STACK: usize = 64 << 20;
 const AT_ONCE: usize = 2;
+/// How many processes stay with their document compiled, so that the next jump
+/// in it is instant, how much memory they may hold together, and for how long
+/// they stay after the last one.
+const KEPT: usize = 4;
+const KEPT_MEMORY: u64 = 1 << 30;
+const KEEP_FOR: Duration = Duration::from_secs(5 * 60);
 /// What fetching packages may need from the environment. The rest, which
 /// holds the server's secrets, stays out of the process.
 const ENVIRONMENT: [&str; 10] = [
@@ -40,6 +58,8 @@ const ENVIRONMENT: [&str; 10] = [
 #[derive(Serialize, Deserialize)]
 pub enum Task {
     Pdf,
+    /// Only compiles, so that the jumps that follow don't have to.
+    Prepare,
     SourceAt(PagePlace),
     PageOf(SourcePlace),
 }
@@ -80,53 +100,198 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
     }
 }
 
-/// What the task found, and the PDF if it was to make one.
-pub async fn run<T: DeserializeOwned>(
-    request: &Request,
-    timeout: Duration,
-) -> Result<(T, Vec<u8>), Failure> {
-    static RUNNING: Semaphore = Semaphore::const_new(AT_ONCE);
-    let _running = RUNNING.acquire().await?;
+/// A running Typst process, which does one job after another.
+struct Process {
+    child: Child,
+    jobs: ChildStdin,
+    replies: BufReader<ChildStdout>,
+}
 
-    let child = tokio::process::Command::new(std::env::current_exe()?)
-        .arg(COMMAND)
-        .arg(&request.repo)
-        .arg(&request.packages)
-        .arg(serde_json::to_string(&request.job)?)
-        .env_clear()
-        .envs(
-            ENVIRONMENT
-                .iter()
-                .filter_map(|k| Some((k, std::env::var_os(k)?))),
-        )
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("starting the Typst process")?;
-    let Ok(output) = tokio::time::timeout(timeout, child.wait_with_output()).await else {
-        return Err(Failure::Limit("the document takes too long to compile"));
-    };
-    let mut output = output?;
-    if !output.status.success() {
-        tracing::warn!(main = %request.job.main, "the Typst process ended with {}", output.status);
-        return Err(Failure::Limit(
-            "the document is nested too deeply or needs too much memory to compile",
-        ));
+impl Process {
+    fn start(request: &Request) -> Result<Self> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg(COMMAND)
+            .arg(&request.repo)
+            .arg(&request.packages)
+            .env_clear()
+            .envs(
+                ENVIRONMENT
+                    .iter()
+                    .filter_map(|k| Some((k, std::env::var_os(k)?))),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("starting the Typst process")?;
+        Ok(Self {
+            jobs: child.stdin.take().context("no stdin")?,
+            replies: BufReader::new(child.stdout.take().context("no stdout")?),
+            child,
+        })
     }
 
-    let end = output.stdout.iter().position(|b| *b == b'\n');
-    let end = end.context("the Typst process gave no answer")?;
-    let rest = output.stdout.split_off(end + 1);
-    match serde_json::from_slice(&output.stdout)? {
-        Reply::Done(value) => Ok((serde_json::from_value(value)?, rest)),
-        Reply::Document(diagnostics) => Err(Failure::Document(diagnostics)),
-        Reply::Failed(message) => Err(Failure::Other(anyhow::anyhow!(message))),
+    /// How many bytes of memory it holds; where that can't be read, the most it could.
+    fn memory(&self) -> u64 {
+        let read = || {
+            let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id()?));
+            let status = status.ok()?;
+            let held = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+            let kib: u64 = held.trim().strip_suffix("kB")?.trim().parse().ok()?;
+            Some(kib * 1024)
+        };
+        read().unwrap_or(MEMORY_LIMIT)
+    }
+
+    /// The reply to one job, or `None` if the process ended instead.
+    async fn ask(&mut self, job: &Job) -> Result<Option<Reply>> {
+        let mut line = serde_json::to_vec(job)?;
+        line.push(b'\n');
+        // When this fails the process has ended, and so has its output.
+        let _ = self.jobs.write_all(&line).await;
+        let mut reply = Vec::new();
+        self.replies.read_until(b'\n', &mut reply).await?;
+        if reply.last() != Some(&b'\n') {
+            let status = self.child.wait().await?;
+            tracing::warn!(main = %job.main, "the Typst process ended with {status}");
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_slice(&reply)?))
     }
 }
 
-/// The process's side: does what the arguments after `COMMAND` ask and writes
-/// the answer to stdout.
+async fn within<T>(timeout: Duration, work: impl Future<Output = Result<T>>) -> Result<T, Failure> {
+    match tokio::time::timeout(timeout, work).await {
+        Ok(done) => Ok(done?),
+        Err(_) => Err(Failure::Limit("the document takes too long to compile")),
+    }
+}
+
+fn answer<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failure> {
+    match reply {
+        Some(Reply::Done(value)) => Ok(serde_json::from_value(value)?),
+        Some(Reply::Document(diagnostics)) => Err(Failure::Document(diagnostics)),
+        Some(Reply::Failed(message)) => Err(Failure::Other(anyhow::anyhow!(message))),
+        None => Err(Failure::Limit(
+            "the document is nested too deeply or needs too much memory to compile",
+        )),
+    }
+}
+
+static RUNNING: Semaphore = Semaphore::const_new(AT_ONCE);
+
+/// Compiles to PDF, in a process that ends with it.
+pub async fn pdf(request: &Request, timeout: Duration) -> Result<Vec<u8>, Failure> {
+    let _running = RUNNING.acquire().await?;
+    let mut process = Process::start(request)?;
+    within(timeout, async {
+        let reply = process.ask(&request.job).await?;
+        let mut pdf = Vec::new();
+        if let Some(Reply::Done(_)) = reply {
+            // The PDF goes on until the process ends, which it does without more jobs.
+            process.jobs.shutdown().await?;
+            drop(process.jobs);
+            process.replies.read_to_end(&mut pdf).await?;
+            // Ended early, it left only part of the PDF.
+            let status = process.child.wait().await?;
+            if !status.success() {
+                tracing::warn!(main = %request.job.main, "the Typst process ended with {status}");
+                return Ok((None, pdf));
+            }
+        }
+        Ok((reply, pdf))
+    })
+    .await
+    .and_then(|(reply, pdf)| answer::<Value>(reply).map(|_| pdf))
+}
+
+/// The process that has a document compiled. Jobs for the same one take turns,
+/// so a click made while it is being prepared waits for that.
+struct Kept {
+    repo: PathBuf,
+    main: String,
+    used: Instant,
+    /// What the process held after its last job, in bytes.
+    memory: u64,
+    process: Arc<tokio::sync::Mutex<Option<Process>>>,
+}
+
+static ALL_KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Option<Process>>> {
+    let mut all = ALL_KEPT.lock().unwrap();
+    let known = all
+        .iter()
+        .position(|k| k.repo == request.repo && k.main == request.job.main);
+    let mut found = match known {
+        Some(i) => all.remove(i),
+        None => Kept {
+            repo: request.repo.clone(),
+            main: request.job.main.clone(),
+            used: Instant::now(),
+            memory: 0,
+            process: Arc::default(),
+        },
+    };
+    found.used = Instant::now();
+    let process = found.process.clone();
+    // The last one used is at the end.
+    all.push(found);
+    if all.len() > KEPT {
+        all.remove(0);
+    }
+    process
+}
+
+/// Notes what a process holds after a job, and ends the ones used longest ago
+/// when all of them together hold too much.
+fn measured(process: &Arc<tokio::sync::Mutex<Option<Process>>>, memory: u64) {
+    let mut all = ALL_KEPT.lock().unwrap();
+    if let Some(kept) = all.iter_mut().find(|k| Arc::ptr_eq(&k.process, process)) {
+        kept.memory = memory;
+    }
+    let mut held: u64 = all.iter().map(|k| k.memory).sum();
+    while held > KEPT_MEMORY {
+        held -= all.remove(0).memory;
+    }
+}
+
+/// What the task found, from a process that stays for the next one.
+pub async fn ask<T: DeserializeOwned>(request: &Request, timeout: Duration) -> Result<T, Failure> {
+    let kept = kept(request);
+    let mut slot = kept.lock().await;
+    let _running = RUNNING.acquire().await?;
+    let reply = within(timeout, async {
+        // Out of its slot meanwhile: one that is given up on must not get another job.
+        if let Some(mut process) = slot.take()
+            && let Some(reply) = process.ask(&request.job).await?
+        {
+            return Ok(Some((process, reply)));
+        }
+        // It may have ended because of the jobs before this one.
+        let mut process = Process::start(request)?;
+        let reply = process.ask(&request.job).await?;
+        Ok(reply.map(|reply| (process, reply)))
+    })
+    .await?;
+    let reply = reply.map(|(process, reply)| {
+        let memory = process.memory();
+        *slot = Some(process);
+        measured(&kept, memory);
+        reply
+    });
+    tokio::spawn(async {
+        tokio::time::sleep(KEEP_FOR).await;
+        ALL_KEPT
+            .lock()
+            .unwrap()
+            .retain(|k| k.used.elapsed() < KEEP_FOR);
+    });
+    answer(reply)
+}
+
+/// The process's side: does the jobs that come in on stdin, one per line, for
+/// the repository its arguments name, and writes the answers to stdout.
 pub fn main(args: std::env::ArgsOs) -> Result<()> {
     limit(libc::RLIMIT_DATA, MEMORY_LIMIT)?;
     limit(libc::RLIMIT_CORE, 0)?;
@@ -142,42 +307,66 @@ fn work(args: Vec<OsString>) -> Result<()> {
     let mut args = args.into_iter();
     let mut next = || args.next().context("missing argument");
     let (repo, packages) = (PathBuf::from(next()?), PathBuf::from(next()?));
-    let request: Job = serde_json::from_slice(next()?.as_encoded_bytes())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()?;
     let packages = PackageCache::new(packages);
-    let job = export::Job {
-        repo: &repo,
-        commit: request.commit.parse()?,
-        main: &request.main,
-        utc_offset: request.utc_offset,
-        packages: &packages,
-        runtime: runtime.handle(),
-    };
-    let mut pdf = Vec::new();
-    let done = match &request.task {
-        Task::Pdf => export::pdf(&job).map(|bytes| {
-            pdf = bytes;
-            Value::Null
-        }),
-        Task::SourceAt(place) => {
-            export::source_at(&job, place).map(|found| serde_json::json!(found))
-        }
-        Task::PageOf(place) => export::page_of(&job, place).map(|found| serde_json::json!(found)),
-    };
-    let reply = match done {
-        Ok(value) => Reply::Done(value),
-        Err(ExportError::Document(diagnostics)) => Reply::Document(serde_json::json!(diagnostics)),
-        Err(ExportError::Other(e)) => Reply::Failed(format!("{e:#}")),
-    };
-    let mut out = std::io::stdout().lock();
-    serde_json::to_writer(&mut out, &reply)?;
-    out.write_all(b"\n")?;
-    out.write_all(&pdf)?;
-    out.flush()?;
+    let mut compiled = None;
+    for line in std::io::stdin().lock().lines() {
+        let request: Job = serde_json::from_str(&line?)?;
+        let job = export::Job {
+            repo: &repo,
+            commit: request.commit.parse()?,
+            main: request.main,
+            utc_offset: request.utc_offset,
+            packages: &packages,
+            runtime: runtime.handle(),
+        };
+        let mut pdf = Vec::new();
+        let reply = match answer_to(&job, &request.task, &mut compiled, &mut pdf) {
+            Ok(value) => Reply::Done(value),
+            Err(ExportError::Document(diagnostics)) => {
+                Reply::Document(serde_json::json!(diagnostics))
+            }
+            Err(ExportError::Other(e)) => Reply::Failed(format!("{e:#}")),
+        };
+        let mut out = std::io::stdout().lock();
+        serde_json::to_writer(&mut out, &reply)?;
+        out.write_all(b"\n")?;
+        out.write_all(&pdf)?;
+        out.flush()?;
+    }
     Ok(())
+}
+
+/// The last document compiled, and what it was compiled from.
+type Last<'a> = Option<((Oid, String, i16), Compiled<'a>)>;
+
+fn answer_to<'a>(
+    job: &export::Job<'a>,
+    task: &Task,
+    last: &mut Last<'a>,
+    pdf: &mut Vec<u8>,
+) -> Result<Value, ExportError> {
+    let of = (job.commit, job.main.clone(), job.utc_offset);
+    let compiled = match last.take() {
+        Some((from, compiled)) if from == of => compiled,
+        old => {
+            drop(old);
+            job.compile()?
+        }
+    };
+    let (_, compiled) = last.insert((of, compiled));
+    Ok(match task {
+        Task::Pdf => {
+            *pdf = export::pdf(compiled)?;
+            Value::Null
+        }
+        Task::Prepare => Value::Null,
+        Task::SourceAt(place) => serde_json::json!(export::source_at(compiled, place)),
+        Task::PageOf(place) => serde_json::json!(export::page_of(compiled, place)),
+    })
 }
 
 /// Lowers a limit to `value`; one that is lower already stays.
