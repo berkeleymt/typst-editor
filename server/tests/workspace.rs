@@ -732,6 +732,49 @@ async fn a_crowd_pressing_edit_at_once_all_get_in() {
     app.anonymous().get("/readyz").await.ok();
 }
 
+/// Once a renamed file is deleted, a new file of that name has nothing to do
+/// with the old one: discarding it doesn't bring that back.
+#[tokio::test]
+async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let discard = format!("{}/discard", session.path);
+    let start = remote.head().to_string();
+    let added_and_deleted = json!([
+        { "path": "journal.typ", "kind": "added", "from": null },
+        { "path": "notes.typ", "kind": "deleted", "from": null },
+    ]);
+
+    // Deleted on its own, then by going back to before it was there.
+    for restored in [false, true] {
+        session.rename("notes.typ", "journal.typ").await.ok();
+        if restored {
+            let all = format!("{}/restore-all", session.path);
+            ada.post(&all, json!({ "commit": start })).await.ok();
+            ada.delete(&format!("{}/files/notes.typ", session.path))
+                .await
+                .ok();
+        } else {
+            ada.delete(&format!("{}/files/journal.typ", session.path))
+                .await
+                .ok();
+        }
+        session.write("journal.typ", "New.\n").await.ok();
+        assert_eq!(session.view().await["changes"], added_and_deleted);
+
+        ada.post(&discard, json!({ "path": "journal.typ" }))
+            .await
+            .ok();
+        assert_eq!(session.files().await, ["lib/style.typ", "main.typ"]);
+        ada.post(&discard, json!({ "path": "notes.typ" }))
+            .await
+            .ok();
+    }
+}
+
 #[tokio::test]
 async fn a_folder_cannot_be_moved_into_itself() {
     let app = App::start().await;

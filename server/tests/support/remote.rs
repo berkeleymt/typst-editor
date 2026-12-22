@@ -137,6 +137,13 @@ impl Remote {
         self.repo().refname_to_id("refs/heads/main").unwrap()
     }
 
+    /// Someone else force-pushes `main` to `commit`.
+    pub fn force(&self, commit: Oid) {
+        self.repo()
+            .reference("refs/heads/main", commit, true, "force-push")
+            .unwrap();
+    }
+
     /// Someone else makes a branch or tag (a full ref name) at `main`.
     pub fn create_ref(&self, name: &str) {
         self.repo()
