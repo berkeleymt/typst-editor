@@ -33,6 +33,11 @@ type Props = {
   files: string[]
   commands: Command[]
   onOpenFile: (path: string) => void
+  /** Lines in files that have the typed text, listed below the files. */
+  lines?: { path: string; line: number; text: string }[]
+  onOpenLine?: (path: string, line: number) => void
+  /** The typed text changed, for looking up `lines`. */
+  onType?: (typed: string) => void
   /** Offers to create the typed path when no file has it. */
   onCreateFile?: (path: string) => void
   onClose: () => void
@@ -49,7 +54,7 @@ export function Palette({ mode, onClose, ...props }: Props) {
   )
 }
 
-function Contents({ start, files, commands, onOpenFile, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string }) {
+function Contents({ start, files, commands, lines = [], onOpenFile, onOpenLine, onType, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string }) {
   const [input, setInput] = useState(start)
 
   let rows: Row[]
@@ -73,6 +78,17 @@ function Contents({ start, files, commands, onOpenFile, onCreateFile, onClose }:
         icon: <FileText size={15} />,
         run: () => onOpenFile(path),
       }))
+    if (typed.length > 1 && onOpenLine) {
+      rows.push(
+        ...lines.slice(0, 50).map(({ path, line, text }) => ({
+          id: `${path}:${line}`,
+          label: text.trim(),
+          folder: `${path}:${line}`,
+          icon: <Search size={15} />,
+          run: () => onOpenLine(path, line),
+        })),
+      )
+    }
     if (onCreateFile && typed && !files.includes(typed)) {
       rows.push({ id: '\0create', label: `Create ${typed}`, icon: <FilePlus size={15} />, run: () => onCreateFile(typed) })
     }
@@ -85,7 +101,13 @@ function Contents({ start, files, commands, onOpenFile, onCreateFile, onClose }:
   }
 
   return (
-    <Autocomplete inputValue={input} onInputChange={setInput}>
+    <Autocomplete 
+      inputValue={input}
+      onInputChange={(text) => {
+        setInput(text)
+        onType?.(text.startsWith('>') ? '' : text)
+      }}
+    >
       <SearchField aria-label="Go to file, or type > for commands" autoFocus className={cls(styles.search)}>
         <Search size={16} />
         <PaletteInput onEnter={() => choose(rows[0]?.id)} onEscape={onClose} />

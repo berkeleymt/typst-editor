@@ -37,9 +37,16 @@ export class Person {
     this.vim = true
   }
 
-  /** Loads the session's page with this file open. */
+  /** Turns vim keys on or off while a file is open. */
+  async toggleVim() {
+    await this.page.getByRole('button', { name: 'Editor settings' }).click()
+    await this.page.getByText('Vim keys').click()
+    await this.page.keyboard.press('Escape')
+  }
+
+  /** Loads the workspace with this file open for editing. */
   async open(path: string) {
-    await this.page.goto(this.session.page(path))
+    await this.page.goto(this.session.link(path))
     await this.content.waitFor()
   }
 
@@ -135,7 +142,7 @@ export class Person {
 
   /** Finds the newest version in the open file's history that shows `text`, and restores it. */
   async restoreVersionWith(text: string) {
-    await this.page.getByRole('button', { name: 'History' }).click()
+    await this.page.getByRole('button', { name: 'File history' }).click()
     const history = this.page.getByRole('dialog')
     const versions = history.getByRole('listitem').getByRole('button')
     await versions.first().waitFor()
@@ -173,16 +180,24 @@ export class Person {
 export class Session {
   readonly api: string
   readonly repo: string
+  private readonly id: string
   private readonly path: string
 
   constructor(workspace: string, repo: string, id: string) {
     this.repo = repo
     this.api = `/api/w/${workspace}/sessions/${id}`
-    this.path = `/w/${workspace}/s/${id}`
+    this.id = id
+    this.path = `/w/${workspace}`
   }
 
+  /** The workspace with this file open, for reading or editing as before. */
   page(file: string) {
     return `${this.path}?file=${encodeURIComponent(file)}`
+  }
+
+  /** Opens the file for editing, whatever this browser did before. */
+  link(file: string) {
+    return `${this.path}/s/${this.id}?file=${encodeURIComponent(file)}`
   }
 }
 

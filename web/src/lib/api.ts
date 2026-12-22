@@ -5,6 +5,7 @@ export type { ChangedFile } from './generated/ChangedFile'
 export type { Conflict } from './generated/Conflict'
 export type { EditSession } from './generated/EditSession'
 export type { HistoryEntry } from './generated/HistoryEntry'
+export type { MainView } from './generated/MainView'
 export type { PagePlace } from './generated/PagePlace'
 export type { Role } from './generated/Role'
 export type { SearchHit } from './generated/SearchHit'
@@ -17,6 +18,7 @@ export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 import type { DraftedDescription } from './generated/DraftedDescription'
 import type { HistoryEntry } from './generated/HistoryEntry'
+import type { MainView } from './generated/MainView'
 import type { PagePlace } from './generated/PagePlace'
 import type { SearchHit } from './generated/SearchHit'
 import type { SessionView } from './generated/SessionView'
@@ -86,7 +88,12 @@ export const workspaceQuery = (slug: string) =>
 export const changeWorkspaceSettings = (slug: string, settings: { draft_descriptions: boolean }) =>
   json<void>(`/api/w/${slug}`, { ...post(settings), method: 'PATCH' })
 
-const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
+/*
+ * A session and a commit answer the same reading calls. What takes `at` works
+ * on either: pass `sessionUrl` or `commitUrl`.
+ */
+export const commitUrl = (slug: string, commit: string) => `/api/w/${slug}/history/${commit}`
+export const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
 
 /** Each path segment encoded, slashes kept. */
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
@@ -95,13 +102,23 @@ const encodePath = (path: string) => path.split('/').map(encodeURIComponent).joi
 export const filesUrl = (slug: string, session: string) => `${sessionUrl(slug, session)}/files`
 
 /** Where the preview reads the files of a commit from. */
-export const filesAtUrl = (slug: string, commit: string) => `/api/w/${slug}/history/${commit}/files`
+export const filesAtUrl = (slug: string, commit: string) => `${commitUrl(slug, commit)}/files`
 
 export const fileUrl = (slug: string, session: string, path: string) => `${filesUrl(slug, session)}/${encodePath(path)}`
 
-/** The session as it is now, compiled to PDF by the server. */
-export const pdfUrl = (slug: string, session: string, main: string) =>
-  `${sessionUrl(slug, session)}/pdf?main=${encodeURIComponent(main)}`
+export const fileUrlAt = (at: string, path: string) => `${at}/files/${encodePath(path)}`
+
+/** Compiled to PDF by the server. */
+export const pdfUrl = (at: string, main: string) => `${at}/pdf?main=${encodeURIComponent(main)}`
+
+/** The default branch as it is now. */
+export const mainQuery = (slug: string) =>
+  queryOptions({
+    queryKey: ['main', slug],
+    queryFn: () => json<MainView>(`/api/w/${slug}/main`),
+    // Pushes from elsewhere show up while reading.
+    refetchInterval: 30_000,
+  })
 
 export const startSession = (slug: string, title?: string) =>
   json<{ id: string }>(`/api/w/${slug}/sessions`, post({ title }))
@@ -112,8 +129,9 @@ export const sessionQuery = (slug: string, session: string) =>
     queryFn: () => json<SessionView>(sessionUrl(slug, session)),
   })
 
-export const discardSession = (slug: string, session: string) =>
-  json<void>(sessionUrl(slug, session), { method: 'DELETE' })
+/** Puts one file back to what the default branch has. */
+export const discardFile = (slug: string, session: string, path: string) =>
+  json<unknown>(`${sessionUrl(slug, session)}/discard`, post({ path }))
 
 export const readFile = (slug: string, session: string, path: string) =>
   request(fileUrl(slug, session, path)).then((r) => r.arrayBuffer())
@@ -131,8 +149,8 @@ export const renamePath = (slug: string, session: string, from: string, to: stri
 export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
   json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ paths }), signal })
 
-export const commitSession = (slug: string, session: string, message: string) =>
-  json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message }))
+export const commitSession = (slug: string, session: string, message: string, paths: string[]) =>
+  json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, paths }))
 
 export const resolveConflict = (slug: string, session: string, path: string, keep: 'mine' | 'theirs') =>
   json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, keep }))
@@ -161,18 +179,18 @@ export const fileAtQuery = (slug: string, commit: string, path: string) =>
   })
 
 
-export const searchQuery = (slug: string, session: string, q: string) =>
+export const searchQuery = (at: string, q: string) =>
   queryOptions({
-    queryKey: ['search', slug, session, q],
-    queryFn: () => json<SearchHit[]>(`${sessionUrl(slug, session)}/search?q=${encodeURIComponent(q)}`),
+    queryKey: ['search', at, q],
+    queryFn: () => json<SearchHit[]>(`${at}/search?q=${encodeURIComponent(q)}`),
     enabled: q.trim().length > 1,
   })
 
 
 /** The source behind a spot in the preview, or null (a package, a gap, a document with errors). */
-export const jumpToSource = (slug: string, session: string, main: string, place: PagePlace) =>
-  json<SourcePlace | null>(`${sessionUrl(slug, session)}/jump/source`, post({ main, ...place })).catch(() => null)
+export const jumpToSource = (at: string, main: string, place: PagePlace) =>
+  json<SourcePlace | null>(`${at}/jump/source`, post({ main, ...place })).catch(() => null)
 
 /** Where a spot in the source lands on the pages, or null. */
-export const jumpToPage = (slug: string, session: string, main: string, place: SourcePlace) =>
-  json<PagePlace | null>(`${sessionUrl(slug, session)}/jump/page`, post({ main, ...place })).catch(() => null)
+export const jumpToPage = (at: string, main: string, place: SourcePlace) =>
+  json<PagePlace | null>(`${at}/jump/page`, post({ main, ...place })).catch(() => null)

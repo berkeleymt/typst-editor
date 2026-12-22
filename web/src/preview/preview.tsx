@@ -1,9 +1,15 @@
 import { createTypstRenderer, type TypstRenderer } from '@myriaddreamin/typst.ts/renderer'
 import rendererWasm from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import * as stylex from '@stylexjs/stylex'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
-import type { FileEntry, PagePlace } from '@/lib/api'
+import type { FileEntry, PagePlace, SourcePlace } from '@/lib/api'
+
+import { Spinner } from '../ui/feedback'
+import { PaneHeader } from '../ui/pane'
+import { cls, shared } from '../ui/styles'
+import { color, radius, text } from '../ui/tokens.stylex'
 
 import type { Diagnostic, FromWorker, ToWorker } from './protocol'
 import { sanitizedPages } from './sanitize'
@@ -41,14 +47,44 @@ type Props = {
   onClickPage?: (place: PagePlace) => void
   /** Scroll to this spot and mark it; a new object each time. */
   reveal?: PagePlace | null
+  /** An error or warning was chosen. */
+  onOpenProblem?: (place: SourcePlace) => void
+  /** Called when the number of errors changes. */
+  onErrors?: (count: number) => void
+  zoom?: number
+  /** Buttons at the end of the header. */
+  actions?: ReactNode
 }
 
 /** How long one compile may take before the worker is taken to be stuck; as long as the server gives a PDF. */
 const COMPILE_LIMIT_MS = 30_000
 
+const styles = stylex.create({
+  root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+  scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
+  pages: (zoom: number) => ({ width: 'fit-content', maxWidth: zoom > 1 ? 'none' : '100%', marginInline: 'auto', zoom }),
+  marker: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    translate: '-50% -50%',
+    borderRadius: radius.full,
+    backgroundColor: color.accentText,
+    boxShadow: `0 0 0 4px ${color.accentSoft}`,
+    opacity: 0,
+    pointerEvents: 'none',
+  },
+  note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
+  bad: { color: color.bad },
+  warn: { color: color.warn },
+  problems: { flexShrink: 0, maxHeight: 160, overflow: 'auto', padding: 4, borderTopWidth: 1, borderColor: color.line, fontSize: text.small },
+  problem: { display: 'block', width: '100%', paddingBlock: 3, paddingInline: 8, borderRadius: radius.inner, textAlign: 'start', backgroundColor: { default: 'transparent', ':hover': color.hover } },
+  place: { color: color.ink3 },
+})
+
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Props) {
+export function Preview({ filesUrl, files, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -107,7 +143,8 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
             // Skip pages that a newer compile has already replaced.
             if (id !== latest.current || !container.current) return
             const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
-            if (container.current) shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
+            if (!container.current) return
+            shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
           })
           .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
       }
@@ -216,36 +253,44 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     marker.current.animate([{ opacity: 1 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], { duration: 1600 })
   }, [reveal])
 
-  const errors = diagnostics.filter((d) => d.severity === 'error')
+  const errors = diagnostics.filter((d) => d.severity === 'error').length
+  useEffect(() => onErrors?.(errors), [onErrors, errors])
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-muted">
-      <div className="flex h-9 shrink-0 items-center justify-between border-b bg-background px-3 text-xs text-muted-foreground">
-        <span className="truncate">Preview of {main}</span>
-        <span>
-          {status.state === 'starting' && 'Starting Typst…'}
-          {status.state === 'failed' && <span className="text-destructive">Preview failed: {status.message}</span>}
-          {status.state === 'ok' && (errors.length > 0 ? `${errors.length} error${errors.length > 1 ? 's' : ''}` : `${Math.round(status.ms)} ms`)}
-        </span>
-      </div>
-      <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto p-4">
+    <div {...stylex.props(styles.root)}>
+      <PaneHeader flush tinted title={main}>
+        {status.state === 'starting' && (
+          <span role="status" {...stylex.props(styles.note)}>
+            <Spinner size={11} />
+            Starting…
+          </span>
+        )}
+        {actions}
+      </PaneHeader>
+      <div ref={scroller} {...stylex.props(styles.scroller)}>
         <div
           ref={container}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
-          className="typst-pages mx-auto w-fit max-w-full"
+          className={`typst-pages ${cls(styles.pages(zoom))}`}
         />
-        <div
-          ref={marker}
-          aria-hidden
-          className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500/70 opacity-0 ring-4 ring-blue-500/30"
-        />
+        <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
       </div>
-      {diagnostics.length > 0 && (
-        <ul className="max-h-40 shrink-0 overflow-auto border-t bg-background p-2 font-mono text-xs">
+      {(diagnostics.length > 0 || status.state === 'failed') && (
+        <ul aria-label="Problems" {...stylex.props(styles.problems)}>
+          {status.state === 'failed' && <li {...stylex.props(styles.problem, styles.bad)}>The preview failed: {status.message}</li>}
           {diagnostics.map((d, i) => (
-            <li key={i} className={d.severity === 'error' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'}>
-              {d.path}:{d.line}:{d.column}: {d.message}
+            <li key={i}>
+              <button
+                type="button"
+                onClick={() => onOpenProblem?.({ path: d.path, line: d.line, column: d.column })}
+                {...stylex.props(styles.problem, d.severity === 'error' ? styles.bad : styles.warn)}
+              >
+                <span {...stylex.props(shared.inlineCode, styles.place)}>
+                  {d.path}:{d.line}
+                </span>{' '}
+                {d.message}
+              </button>
             </li>
           ))}
         </ul>

@@ -32,6 +32,7 @@ const styles = stylex.create({
   hovered: { color: color.ink },
   // Open at the bottom, so the tab and the text below it are one surface.
   selected: { color: color.ink, backgroundColor: color.panel, borderBottomColor: 'transparent' },
+  selectedToRead: { backgroundColor: color.window },
   passing: { fontStyle: 'italic' },
   folder: { color: color.ink3 },
   close: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 18, height: 18, borderRadius: radius.inner, color: 'inherit' },
@@ -43,6 +44,8 @@ const styles = stylex.create({
 type Props = {
   paths: string[]
   selected?: string
+  /** The text below is gray, being only to read. */
+  readOnly?: boolean
   /** Files with changes that aren't committed; their close button is a dot until pointed at. */
   changed?: Set<string>
   /** The one tab that the next file you look at takes over. */
@@ -54,7 +57,7 @@ type Props = {
 }
 
 /** The files that are open, as a code editor shows them: joined to the text below. */
-export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose }: Props) {
+export function FileTabs({ paths, selected, readOnly, changed, passing, onKeep, onSelect, onClose }: Props) {
   const names = paths.map((path) => path.split('/').at(-1)!)
   return (
     <div
@@ -75,7 +78,7 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
             return (
               <Tab
                 className={(s) =>
-                  cls(styles.tab, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isFocusVisible && shared.focusInset)
+                  cls(styles.tab, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && readOnly && styles.selectedToRead, s.isFocusVisible && shared.focusInset)
                 }
               >
                 {(s) => (

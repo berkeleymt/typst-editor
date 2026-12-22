@@ -1,82 +1,531 @@
-import { useMutation, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { Plus } from 'lucide-react'
+import * as stylex from '@stylexjs/stylex'
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type * as Y from 'yjs'
 
-import { Button } from '@/components/ui/button'
-import { startSession, workspaceQuery } from '@/lib/api'
-import { timeAgo } from '@/lib/utils'
+import { HistoryDialog } from '@/components/history-dialog'
+import { ResolveDialog } from '@/components/resolve-dialog'
+import {
+  commitUrl,
+  deleteFile,
+  fileUrlAt,
+  jumpToPage,
+  jumpToSource,
+  mainQuery,
+  type PagePlace,
+  pdfUrl,
+  renamePath,
+  searchQuery,
+  sessionQuery,
+  sessionUrl,
+  type SourcePlace,
+  startSession,
+  workspaceQuery,
+  writeFile,
+} from '@/lib/api'
+import { type Command, useCommands } from '@/lib/commands'
+import { rememberEditing, wasEditing } from '@/lib/editing'
+import { SessionSocket } from '@/lib/live'
+import { useResource } from '@/lib/use-resource'
+import { useStoredSwitch } from '@/lib/use-stored-switch'
+import { filesChanged } from '@/lsp/client'
+import { Preview } from '@/preview/preview'
+import { Button, IconButton, IconToggle } from '@/ui/button'
+import { Switch } from '@/ui/choice'
+import { ConfirmDialog } from '@/ui/dialog'
+import { Banner, EmptyState, Spinner } from '@/ui/feedback'
+import { FileTabs } from '@/ui/file-tabs'
+import { type ChangeKind, FileTree } from '@/ui/file-tree'
+import { Frame, Where } from '@/ui/frame'
+import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, ZoomIn, ZoomOut } from '@/ui/icons'
+import { Menu } from '@/ui/menu'
+import { Palette } from '@/ui/palette'
+import { Pane, ResizeHandle } from '@/ui/pane'
+import { Popover } from '@/ui/popover'
+import { Problems, StatusBar, StatusItem, StatusSpace, SyncStatus, VimMode } from '@/ui/status-bar'
+import { toast } from '@/ui/toast'
+import { color, radius } from '../../../ui/tokens.stylex'
+import { CommitDialog } from '@/workspace/commit-dialog'
+import { Cursor } from '@/workspace/cursor'
+import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
+import { useFileTabs } from '@/workspace/use-file-tabs'
+
+const styles = stylex.create({
+  tabRow: { display: 'flex', height: 38, flexShrink: 0, backgroundColor: color.strip },
+  tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
+  rule: { width: 1, height: 16, marginInline: 4, backgroundColor: color.line },
+  source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
+  sourceToRead: { backgroundColor: color.window },
+  readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, marginInline: 6, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
+  settings: { display: 'flex', flexDirection: 'column', gap: 10 },
+  loading: { display: 'grid', placeItems: 'center', flexGrow: 1, color: color.ink3 },
+})
 
 export const Route = createFileRoute('/_app/w/$workspace/')({
-  loader: ({ context, params }) => context.queryClient.ensureQueryData(workspaceQuery(params.workspace)),
+  validateSearch: (search: Record<string, unknown>): { file?: string } => ({
+    file: typeof search.file === 'string' ? search.file : undefined,
+  }),
+  loader: async ({ context: { queryClient }, params: { workspace: slug } }) => {
+    const workspace = await queryClient.ensureQueryData(workspaceQuery(slug))
+    const session = wasEditing(slug) && workspace.role !== 'view' ? workspace.sessions[0] : undefined
+    await (session ? queryClient.ensureQueryData(sessionQuery(slug, session.id)) : queryClient.ensureQueryData(mainQuery(slug)))
+  },
   component: WorkspacePage,
 })
 
+const nameOf = (path: string) => path.split('/').at(-1)!
+const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
+const never = () => () => {}
+
+/** The workspace's files: the default branch, read only, until Edit joins the session everyone edits in. */
 function WorkspacePage() {
   const { workspace: slug } = Route.useParams()
+  // Nothing that is open in one workspace carries over to another.
+  return <Workspace key={slug} slug={slug} />
+}
+
+function Workspace({ slug }: { slug: string }) {
+  const { file } = Route.useSearch()
+  const navigate = useNavigate({ from: Route.fullPath })
+  const queryClient = useQueryClient()
   const { data: workspace } = useSuspenseQuery(workspaceQuery(slug))
-  const navigate = useNavigate()
+  const branch = workspace.default_branch
   const canEdit = workspace.role !== 'view'
 
-  const start = useMutation({
-    mutationFn: () => startSession(slug),
-    onSuccess: ({ id }) => navigate({ to: '/w/$workspace/s/$session', params: { workspace: slug, session: id } }),
+  const [isEditing, setIsEditing] = useState(() => wasEditing(slug))
+  const sessionId = (canEdit && isEditing && workspace.sessions[0]?.id) || null
+  const { data: session } = useQuery({ ...sessionQuery(slug, sessionId ?? ''), enabled: sessionId !== null })
+  const { data: main } = useQuery({ ...mainQuery(slug), enabled: sessionId === null })
+  const files = (sessionId ? session : main)?.files
+  const at = sessionId ? sessionUrl(slug, sessionId) : main && commitUrl(slug, main.commit)
+
+  const refresh = useCallback(() => {
+    if (sessionId) void queryClient.invalidateQueries(sessionQuery(slug, sessionId))
+  }, [queryClient, slug, sessionId])
+  const socket = useResource(
+    () => (sessionId ? new SessionSocket(slug, sessionId, refresh) : null),
+    (socket) => socket?.close(),
+    [slug, sessionId, refresh],
+  )
+  const connection = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.connection ?? 'connecting')
+  const isUnsaved = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.unsaved ?? false)
+
+  const [cursor] = useState(() => new Cursor())
+  const [goTo, setGoTo] = useState<SourcePlace | null>(null)
+  const [reveal, setReveal] = useState<PagePlace | null>(null)
+  const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
+
+  const [isTreeShown, setIsTreeShown] = useState(true)
+  const [treeWidth, setTreeWidth] = useState(232)
+  const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
+  const [view, setView] = useState<'write' | 'split' | 'read'>('split')
+  const [zoom, setZoom] = useState(1)
+  const [errors, setErrors] = useState(0)
+
+  const [vim, setVim] = useStoredSwitch('typst-editor:vim')
+  const [relative, setRelative] = useStoredSwitch('typst-editor:relative-numbers')
+  const [vimMode, setVimMode] = useState('normal')
+
+  const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
+  const [typed, setTyped] = useState('')
+  const { data: hits } = useQuery({ ...searchQuery(at ?? '', typed), enabled: !!at && palette !== null && typed.trim().length > 1 })
+  const [isCommitting, setIsCommitting] = useState(false)
+  const [isResolving, setIsResolving] = useState(false)
+  const [isShowingHistory, setIsShowingHistory] = useState(false)
+  const [deleting, setDeleting] = useState<string | null>(null)
+
+  const show = (path: string | undefined) => {
+    // A jump is for one visit; opening another file by hand forgets it.
+    setGoTo((jump) => (jump?.path === path ? jump : null))
+    void navigate({ search: { file: path }, replace: !file })
+  }
+  const tabs = useFileTabs(file, show)
+
+  const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
+  const exists = has(file)
+  useKeptOpen(socket, exists && !isImage(file) ? file : undefined)
+
+  // The preview follows the open file unless it is kept on one.
+  const pinKey = `typst-editor:main:${slug}`
+  const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey))
+  const compiled = (has(pinned) && pinned) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+  function togglePin() {
+    const next = pinned ? null : compiled
+    if (next) localStorage.setItem(pinKey, next)
+    else localStorage.removeItem(pinKey)
+    setPinned(next)
+  }
+
+  // Files that changed other than by typing here (a collaborator, an outside push) are re-read by tinymist.
+  const blobs = useRef(new Map<string, string>())
+  useEffect(() => {
+    if (!sessionId || !session) return
+    const changed = session.files.filter((f) => blobs.current.has(f.path) && blobs.current.get(f.path) !== f.blob)
+    blobs.current = new Map(session.files.map((f) => [f.path, f.blob]))
+    filesChanged(slug, sessionId, changed.map((f) => f.path).filter((path) => path !== file))
+  }, [session, slug, sessionId, file])
+
+  function switchTo(editing: boolean) {
+    rememberEditing(slug, editing)
+    setIsEditing(editing)
+    // The same place as before, now that the editor is a new one.
+    if (file) setGoTo({ path: file, ...cursor.get() })
+  }
+  const edit = useMutation({
+    mutationFn: async () => {
+      const { id } = await startSession(slug)
+      await Promise.all([queryClient.fetchQuery(sessionQuery(slug, id)), queryClient.invalidateQueries(workspaceQuery(slug))])
+    },
+    onSuccess: () => switchTo(true),
+    onError: (e) => failed("Couldn't start editing", e),
   })
 
-  return (
-    <main className="mx-auto w-full max-w-3xl flex-1 p-6">
-      <Link to="/" className="mb-4 inline-block text-xs text-muted-foreground hover:text-foreground">
-        Workspaces
-      </Link>
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-lg font-semibold">{workspace.name}</h1>
-          <p className="font-mono text-xs text-muted-foreground">
-            {workspace.repo} · {workspace.default_branch}
-          </p>
-        </div>
-        {canEdit && (
-          <Button size="sm" onClick={() => start.mutate()} disabled={start.isPending}>
-            <Plus />
-            New session
-          </Button>
-        )}
-      </div>
-      {start.error && (
-        <p role="alert" className="mt-4 text-sm text-destructive">
-          Couldn't start a session: {start.error.message}
-        </p>
-      )}
+  const ended = useEffectEvent(() => {
+    switchTo(false)
+    void queryClient.invalidateQueries(workspaceQuery(slug))
+    toast({ tone: 'bad', title: 'Editing was closed', detail: `Someone discarded everything that was not committed. This is ${branch}.` })
+  })
+  useEffect(() => {
+    if (connection === 'ended') ended()
+  }, [connection])
 
-      <h2 className="mt-8 text-sm font-medium text-muted-foreground">Open sessions</h2>
-      {workspace.sessions.length === 0 ? (
-        <p className="mt-2 text-sm text-muted-foreground">
-          None. A session is where you edit; its changes reach {workspace.default_branch} when you commit.
-        </p>
+  /** Runs a file operation, then reloads the tree. Says whether it worked. */
+  async function change(title: string, operation: (session: string) => Promise<unknown>) {
+    if (!sessionId) return false
+    let isDone = true
+    try {
+      await operation(sessionId)
+    } catch (e) {
+      isDone = false
+      failed(title, e)
+    }
+    await queryClient.invalidateQueries(sessionQuery(slug, sessionId))
+    return isDone
+  }
+  async function createFile(path: string) {
+    if (await change(`Couldn't create ${path}`, (id) => writeFile(slug, id, path, ''))) tabs.openToStay(path)
+  }
+
+  async function showInSource(place: PagePlace) {
+    if (!compiled || !at) return
+    const found = await jumpToSource(at, compiled, place)
+    if (found) openAt(found)
+  }
+  function openAt(place: SourcePlace) {
+    if (view === 'read') setView('split')
+    setGoTo({ ...place })
+    if (place.path !== file) void navigate({ search: { file: place.path } })
+  }
+  async function showInPreview() {
+    if (!compiled || !file || !at) return
+    if (view === 'write') setView('split')
+    const found = await jumpToPage(at, compiled, { path: file, ...cursor.get() })
+    if (found) setReveal(found)
+  }
+  const exportPdf = () => at && compiled && window.open(pdfUrl(at, compiled), '_blank', 'noreferrer')
+
+  const conflicts = useMemo(() => (sessionId ? (session?.conflicts ?? []) : []), [sessionId, session])
+  const changes = useMemo(() => {
+    const kinds = new Map<string, ChangeKind>()
+    if (!sessionId || !session) return kinds
+    for (const { path, kind } of session.changes) kinds.set(path, kind)
+    for (const { path } of session.conflicts) kinds.set(path, 'conflict')
+    return kinds
+  }, [sessionId, session])
+  const renames = useMemo(
+    () => new Map(session?.changes.flatMap(({ path, from }) => (from ? [[path, from] as const] : []))),
+    [session],
+  )
+  // A deleted file stays in the tree, crossed out, until that is committed.
+  const treeFiles = useMemo(
+    () => [...new Set([...(files ?? []).map((f) => f.path), ...[...changes].filter(([, kind]) => kind === 'deleted').map(([path]) => path)])],
+    [files, changes],
+  )
+  const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
+  const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
+
+  const commands: Command[] = [
+    { id: 'open', title: 'Go to file', shortcut: 'mod+p', ex: ['open'], run: () => setPalette('files') },
+    { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => setPalette('commands') },
+    { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
+    { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: () => setIsCommitting(true) },
+    { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
+    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => setIsShowingHistory(true) },
+    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists, run: () => void showInPreview() },
+    { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!compiled, run: () => void exportPdf() },
+    { id: 'pin', title: pinned ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
+    { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
+    { id: 'close', title: 'Close this file', ex: ['q', 'quit', 'wq', 'x'], enabled: !!file, run: () => file && tabs.close(file) },
+    { id: 'vim', title: vim ? 'Turn vim keys off' : 'Turn vim keys on', run: () => setVim(!vim) },
+    { id: 'stop', title: 'Stop editing', enabled: !!sessionId, run: () => switchTo(false) },
+  ]
+  useCommands(commands)
+
+  const editorOptions = {
+    vimKeys: vim,
+    relativeNumbers: relative,
+    goTo: goTo?.path === file ? goTo : null,
+    onCursor: cursor.set,
+    onVimMode: setVimMode,
+  }
+
+  function source() {
+    if (!file) {
+      return (
+        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => setPalette('files')}>Find a file</Button>}>
+          Pick one on the left.
+        </EmptyState>
+      )
+    }
+    if (!exists || !at) {
+      return (
+        <EmptyState icon={<FileText size={20} />} title={changes.get(file) === 'deleted' ? 'This file was deleted' : 'No such file'}>
+          {changes.get(file) === 'deleted' ? `${file} goes from ${branch} when that is committed.` : `${file} isn't in this workspace.`}
+        </EmptyState>
+      )
+    }
+    if (isImage(file)) return <ImageView src={fileUrlAt(at, file)} path={file} />
+    if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
+    return (
+      socket && (
+        <LiveSource
+          key={file}
+          {...editorOptions}
+          socket={socket}
+          path={file}
+          onLiveText={setLiveText}
+          onEdit={() => tabs.keep(file)}
+          onMoved={(to) => void queryClient.invalidateQueries(sessionQuery(slug, sessionId)).then(() => tabs.moved(file, to))}
+        />
+      )
+    )
+  }
+
+  const bar = (
+    <>
+      <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
+        <PanelLeft size={15} />
+      </IconToggle>
+      <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
+      <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => setPalette('files')}>
+        <Search size={15} />
+      </IconButton>
+      <Popover
+        label="Editor settings"
+        content={
+          <div {...stylex.props(styles.settings)}>
+            <Switch isSelected={vim} onChange={setVim}>
+              Vim keys
+            </Switch>
+            <Switch isSelected={relative} onChange={setRelative}>
+              Relative line numbers
+            </Switch>
+          </div>
+        }
+      >
+        <IconButton label="Editor settings" size="sm">
+          <Settings size={15} />
+        </IconButton>
+      </Popover>
+      <Menu
+        label="More"
+        align="end"
+        entries={[
+          { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
+          ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
+        ]}
+      >
+        <IconButton label="More" size="sm">
+          <MoreHorizontal size={15} />
+        </IconButton>
+      </Menu>
+      {sessionId ? (
+        <Button variant="primary" size="sm" isDisabled={!canCommit} onPress={() => setIsCommitting(true)}>
+          <GitCommitHorizontal size={14} />
+          Commit{changedCount > 0 && ` ${changedCount}`}
+        </Button>
       ) : (
-        <ul className="mt-2 divide-y rounded-lg border">
-          {workspace.sessions.map((s) => (
-            <li key={s.id}>
-              <Link
-                to="/w/$workspace/s/$session"
-                params={{ workspace: slug, session: s.id }}
-                className="flex items-baseline justify-between gap-4 px-4 py-3 hover:bg-accent"
-              >
-                <span className="min-w-0">
-                  <span className="block font-medium">{s.title}</span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {s.changed.length === 0
-                      ? 'No changes yet'
-                      : `Changes ${s.changed.slice(0, 3).join(', ')}${s.changed.length > 3 ? ` and ${s.changed.length - 3} more` : ''}`}
-                  </span>
-                </span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  started {timeAgo(s.created_at)}, active {timeAgo(s.last_activity_at)}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <>
+          <span {...stylex.props(styles.readOnly)}>
+            <Lock size={13} />
+            Read only
+          </span>
+          {canEdit && (
+            <Button variant="primary" isPending={edit.isPending} onPress={() => edit.mutate()}>
+              <Pencil size={15} weight="bold" />
+              Edit
+            </Button>
+          )}
+        </>
       )}
-    </main>
+    </>
+  )
+
+  if (!files || !at) {
+    return (
+      <Frame bar={bar}>
+        <div {...stylex.props(styles.loading)}>
+          <Spinner size={18} />
+        </div>
+      </Frame>
+    )
+  }
+
+  const isPreviewShown = view !== 'write' && compiled !== null
+  const isSourceShown = view !== 'read' || compiled === null
+  return (
+    <>
+      <Frame
+        bar={bar}
+        side={
+          isTreeShown && (
+            <>
+              <Pane width={treeWidth}>
+                <FileTree
+                  title="Files"
+                  tight
+                  bare
+                  files={treeFiles}
+                  selected={file}
+                  changes={sessionId ? changes : undefined}
+                  renames={renames}
+                  canEdit={sessionId !== null}
+                  onSelect={show}
+                  onKeep={tabs.keep}
+                  onCreate={(path) => void createFile(path)}
+                  onRename={async (from, to) => {
+                    if (await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to))) tabs.moved(from, to)
+                  }}
+                  onDelete={setDeleting}
+                  onUpload={(dir, uploads) =>
+                    void change("Couldn't upload", (id) =>
+                      Promise.all(uploads.map((f) => writeFile(slug, id, dir ? `${dir}/${f.name}` : f.name, f))),
+                    )
+                  }
+                />
+              </Pane>
+              <ResizeHandle label="Resize files" side="left" width={treeWidth} min={150} max={420} onResize={setTreeWidth} />
+            </>
+          )
+        }
+        status={
+          <StatusBar flush bare>
+            {vim && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
+            {sessionId ? (
+              <SyncStatus state={connection === 'offline' ? 'offline' : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
+            ) : (
+              <StatusItem>The latest {branch}</StatusItem>
+            )}
+            {isPreviewShown && <Problems count={errors} onPress={() => setView('split')} />}
+            <StatusSpace />
+            {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
+          </StatusBar>
+        }
+      >
+        {isSourceShown && (
+          <Pane>
+            <div {...stylex.props(styles.tabRow)}>
+              <FileTabs readOnly={!sessionId} paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={tabs.close} />
+              <div {...stylex.props(styles.tabActions)}>
+                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => setIsShowingHistory(true)}>
+                  <History size={15} />
+                </IconButton>
+                <span {...stylex.props(styles.rule)} />
+                <IconToggle plain label={view === 'split' ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!compiled} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
+                  <PanelRight size={15} />
+                </IconToggle>
+              </div>
+            </div>
+            {conflicts.length > 0 && (
+              <Banner
+                tone="warn"
+                action={
+                  <Button size="sm" onPress={() => setIsResolving(true)}>
+                    Resolve
+                  </Button>
+                }
+              >
+                {conflicts.length === 1 ? `${nameOf(conflicts[0].path)} was` : `${conflicts.length} files were`} also changed on {branch}. Settle{' '}
+                {conflicts.length === 1 ? 'it' : 'them'} before committing.
+              </Banner>
+            )}
+            <div {...stylex.props(styles.source, !sessionId && styles.sourceToRead)}>{source()}</div>
+          </Pane>
+        )}
+        {isPreviewShown && (
+          <>
+            {isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
+            <Pane width={isSourceShown ? previewWidth : undefined}>
+              <Preview
+                filesUrl={`${at}/files`}
+                files={files}
+                main={compiled}
+                live={sessionId ? liveText : null}
+                onClickPage={(place) => void showInSource(place)}
+                reveal={reveal}
+                onOpenProblem={openAt}
+                onErrors={setErrors}
+                zoom={zoom}
+                actions={
+                  <>
+                    <IconToggle label="Keep previewing this file" size="sm" isSelected={!!pinned} onChange={togglePin}>
+                      <Pin size={14} />
+                    </IconToggle>
+                    <IconButton label="Zoom out" size="sm" onPress={() => setZoom(Math.max(0.5, zoom - 0.1))}>
+                      <ZoomOut size={15} />
+                    </IconButton>
+                    <IconButton label="Zoom in" size="sm" onPress={() => setZoom(Math.min(2, zoom + 0.1))}>
+                      <ZoomIn size={15} />
+                    </IconButton>
+                    <IconButton label={view === 'read' ? 'Show the source again' : 'Show only the preview'} size="sm" onPress={() => setView(view === 'read' ? 'split' : 'read')}>
+                      {view === 'read' ? <Collapse size={15} /> : <Expand size={15} />}
+                    </IconButton>
+                  </>
+                }
+              />
+            </Pane>
+          </>
+        )}
+      </Frame>
+
+      <Palette
+        mode={palette}
+        files={files.map((f) => f.path)}
+        commands={commands}
+        lines={hits}
+        onType={setTyped}
+        onOpenFile={show}
+        onOpenLine={(path, line) => openAt({ path, line, column: 1 })}
+        onCreateFile={sessionId ? (path) => void createFile(path) : undefined}
+        onClose={() => setPalette(null)}
+      />
+      {isCommitting && sessionId && session && <CommitDialog slug={slug} session={session} branch={branch} onClose={() => setIsCommitting(false)} />}
+      {isResolving && sessionId && (
+        <ResolveDialog slug={slug} session={sessionId} branch={branch} conflicts={conflicts} onClose={() => setIsResolving(false)} />
+      )}
+      {isShowingHistory && file && (
+        <HistoryDialog slug={slug} session={sessionId ?? ''} branch={branch} path={file} canEdit={sessionId !== null} onClose={() => setIsShowingHistory(false)} />
+      )}
+      <ConfirmDialog
+        isOpen={deleting !== null}
+        onOpenChange={(isOpen) => !isOpen && setDeleting(null)}
+        title={`Delete ${nameOf(deleting ?? '')}?`}
+        description={`It goes for everyone editing now, and from ${branch} when you commit.`}
+        confirm="Delete file"
+        onConfirm={async () => {
+          if (deleting && (await change(`Couldn't delete ${deleting}`, (id) => deleteFile(slug, id, deleting)))) tabs.close(deleting)
+        }}
+      />
+    </>
+  )
+}
+
+function CursorPlace({ cursor }: { cursor: Cursor }) {
+  const { line, column } = useSyncExternalStore(cursor.subscribe, cursor.get)
+  return (
+    <StatusItem>
+      Ln {line}, Col {column}
+    </StatusItem>
   )
 }

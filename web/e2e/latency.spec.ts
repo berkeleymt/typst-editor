@@ -28,9 +28,9 @@ test('quick open, keystroke to preview, and a warm second visit stay within budg
 
   // Quick open: results are filtered in the browser, so this is nearly instant.
   await page.keyboard.press('Control+p')
-  const box = page.getByRole('combobox')
+  const box = page.getByRole('searchbox')
   await box.waitFor()
-  const found = page.getByRole('option', { name: 'handbook/welcome.typ' })
+  const found = page.getByRole('menuitem', { name: 'welcome.typ' }).first()
   const tries: number[] = []
   for (let i = 0; i < 5; i++) {
     await box.fill('main')
