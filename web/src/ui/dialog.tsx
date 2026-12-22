@@ -40,7 +40,7 @@ const styles = stylex.create({
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
   header: { display: 'flex', alignItems: 'flex-start', gap: 16, paddingTop: 14, paddingInline: 16, paddingBottom: 12 },
   heading: { flexGrow: 1, minWidth: 0 },
-  title: { fontSize: text.heading, lineHeight: '22px', fontWeight: 600, letterSpacing: '-0.01em' },
+  title: { fontSize: text.heading, lineHeight: '24px', fontWeight: 600, letterSpacing: '-0.01em' },
   description: { marginTop: 2, color: color.ink2, textWrap: 'pretty' },
   body: { flexGrow: 1, minHeight: 0, overflow: 'auto', paddingInline: 16, paddingBottom: 16 },
   footer: {

@@ -1,4 +1,5 @@
 /** What a document or another person can make the editor do or show. */
+/** What a document or a link can make the editor do to whoever opens it. */
 import { expect, test } from './support/fixtures.ts'
 
 // Covers the whole page, so any click on the preview lands on it.
@@ -44,4 +45,12 @@ test("a cursor carries its person's name, whatever their browser says", async ({
   await expect(label).toHaveCount(1)
   const name = ((await (await bob.page.context().request.get('/api/me')).json()) as { name: string }).name
   await expect(label).toHaveText(name)
+})
+
+test('signing in never sends anyone to another site', async ({ signIn, baseURL }) => {
+  const { page } = await signIn('Alice')
+  for (const path of ['//example.org/', '/\\example.org/', '/\t/example.org/', '/\n/example.org/']) {
+    await page.goto(`/auth/login?return_to=${encodeURIComponent(path)}`)
+    expect(new URL(page.url()).origin, JSON.stringify(path)).toBe(new URL(baseURL!).origin)
+  }
 })
