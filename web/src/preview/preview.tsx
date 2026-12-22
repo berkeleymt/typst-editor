@@ -123,8 +123,11 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
   const pressed = useRef({ x: 0, y: 0 })
 
   function onClick(event: React.MouseEvent) {
-    if (!onClickPage) return
-    // Dragging to select text isn't a click. The page can't see selections inside a shadow root.
+    if (!onClickPage || event.shiftKey) return
+    // Selecting text in the preview isn't a click. Chrome only shows a shadow root's selection through the root.
+    const root = container.current?.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null | undefined
+    const selection = root?.getSelection?.() ?? window.getSelection()
+    if (selection && !selection.isCollapsed) return
     if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 4) return
     for (const [index, page] of pages().entries()) {
       const matrix = page.getScreenCTM()?.inverse()

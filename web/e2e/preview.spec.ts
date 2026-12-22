@@ -30,6 +30,12 @@ test("the preview's own styles stay inside it, and its pages can still be clicke
   await page.mouse.up()
   expect(jumps).toEqual([])
 
+  // So does extending a selection with Shift held.
+  await text.click({ modifiers: ['Shift'] })
+  expect(jumps).toEqual([])
+
+  // A click inside a selection keeps it, so clear it first.
+  await page.locator('.cm-content').click()
   await text.click()
   await expect.poll(() => alice.text()).toContain('Sixteen badgers.')
   expect(jumps).toHaveLength(1)
