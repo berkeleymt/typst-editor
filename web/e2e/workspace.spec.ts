@@ -418,7 +418,7 @@ test('a line shows under the title of the files while they are scrolled', async 
   const [alice] = await startSession({ 'main.typ': 'Main', ...files }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  const header = page.getByRole('radiogroup', { name: 'Sidebar' }).locator('..')
+  const header = page.getByRole('radiogroup', { name: 'Sidebar' }).locator('../..')
   const tree = page.getByRole('treegrid', { name: 'Files' })
   await expect(tree.getByRole('row', { name: 'part-10.typ' })).toBeVisible()
   await expect(header).toHaveCSS('box-shadow', 'none')
