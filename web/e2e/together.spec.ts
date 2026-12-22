@@ -369,6 +369,34 @@ for (const change of ['sent', 'kept if the file was deleted'] as const) {
   })
 }
 
+test('offline text from a deleted file is not lost when the browser has no room to keep it', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' offline')
+  await bob.page.evaluate(() => {
+    for (let size = 4_000_000; size >= 1; size = Math.floor(size / 2)) {
+      try {
+        for (let i = 0; ; i++) localStorage.setItem(`filler-${size}-${i}`, 'x'.repeat(size))
+      } catch {
+        // Full for this size; fill the rest with smaller ones.
+      }
+    }
+  })
+  const file = `${alice.session.api}/files/main.typ`
+  expect((await alice.page.context().request.delete(file)).ok()).toBe(true)
+  const refused = bob.page.waitForEvent('pageerror')
+  await bob.goOnline()
+  await refused
+  await bob.page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) if (key.startsWith('filler')) localStorage.removeItem(key)
+  })
+  await bob.open('other.typ')
+  await expect
+    .poll(() => bob.keptTexts())
+    .toEqual([{ path: 'main.typ', text: 'Alpha offline\nBravo\nCharlie' }])
+})
+
 test('text from a file deleted twice is kept both times', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
   await bob.open('main.typ')

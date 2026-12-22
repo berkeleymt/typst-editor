@@ -72,8 +72,12 @@ async fn losing_access_ends_an_open_editor() {
     let mut reader = demoted.session("w", &kept.id).live().await;
     assert_eq!(reader.open("main.typ").await, "hello\n");
     reader.append("main.typ", "from a viewer").await;
+    // Their browser mustn't take the edit for saved and forget it.
+    reader.ask_received().await;
 
     // Whoever still has access was never interrupted.
     graces.append("main.typ", "from grace").await;
     kept.saved("main.typ", "hello\nfrom grace").await;
+    reader.listen(std::time::Duration::from_secs(1)).await;
+    assert_eq!(reader.received, 0);
 }

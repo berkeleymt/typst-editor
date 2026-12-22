@@ -141,8 +141,8 @@ export function dismissKeptText(sessionId: string, dismissed: KeptText) {
 
 /** Keeps a text beside earlier ones of the same file, which may have been deleted more than once. */
 function keep(sessionId: string, kept: KeptText) {
-  dismissKeptText(sessionId, kept)
-  writeList(keptKey(sessionId), [...keptTexts(sessionId), kept])
+  const others = keptTexts(sessionId).filter((other) => other.path !== kept.path || other.text !== kept.text)
+  writeList(keptKey(sessionId), [...others, kept])
 }
 
 /**
@@ -263,7 +263,10 @@ export class LiveFile extends Emitter {
       return
     }
     // Opened from the same saved copy, which may not have had the last edits yet.
-    if (this.docId === copy.docId) Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(copy.doc))
+    if (this.docId === copy.docId) {
+      // Named as coming from elsewhere, so undo here doesn't take back what others typed.
+      Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(copy.doc), copy.stored)
+    }
     localStorage.setItem(this.cacheKey, copy.docId)
     void copy.stored.destroy()
     copy.awareness.destroy()
@@ -446,7 +449,7 @@ export class SessionSocket extends Emitter {
    */
   private unsent: Set<string>
   /** Tells this tab's marks in localStorage from other tabs'. */
-  readonly tab = crypto.randomUUID()
+  readonly tab = Math.random().toString(36).slice(2)
   private edits = 0
   private kept: KeptText[]
   private notices: SessionNotice[] = []
@@ -679,11 +682,14 @@ export class SessionSocket extends Emitter {
   /** `docId` can't be sent any more; if it had edits that may not have arrived, `text` is kept for the person. */
   noteUnsendable(docId: string, path: string, text: string, reason: KeptText['reason']) {
     const marks = this.unsentIn(docId)
-    this.unmark(marks)
-    const unsent = this.unsent.delete(docId)
-    if (!this.forgetSent(docId) && !unsent && marks.length === 0) return
+    const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((docIds) => docIds?.has(docId))
+    if (!mayBeLost && marks.length === 0) return
+    // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
     keep(this.sessionId, { path, text, reason, at: Date.now() })
     this.kept = keptTexts(this.sessionId)
+    this.unmark(marks)
+    this.unsent.delete(docId)
+    this.forgetSent(docId)
     this.letGoIfDone(docId)
   }
 
