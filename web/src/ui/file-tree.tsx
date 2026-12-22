@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { type MouseEvent, useMemo, useRef, useState } from 'react'
-import { Button, Collection, ListLayout, Tree, TreeItem, TreeItemContent, Virtualizer } from 'react-aria-components'
+import { Button, Collection, ListLayout, Rect, Tree, TreeItem, TreeItemContent, Virtualizer } from 'react-aria-components'
 
 import { Avatar } from './avatar'
 import { ChevronRight, CircleAlert, FilePlus, FileText, Folder, FolderOpen, Image, Pencil, Trash2, Undo, Upload } from './icons'
@@ -13,10 +13,13 @@ import { cls, shared } from './styles'
 import { toast } from './toast'
 import { color, motion, radius, text } from './tokens.stylex'
 
+const TOP = 6
+
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   tree: { flexGrow: 1, minHeight: 0, paddingInline: 6 },
   rows: { height: '100%', overflow: 'auto', paddingBottom: 12 },
+  tightRows: { paddingTop: TOP },
   row: {
     display: 'flex',
     alignItems: 'center',
@@ -32,7 +35,7 @@ const styles = stylex.create({
   bare: { borderRadius: radius.control },
   person: { display: 'grid', flexShrink: 0 },
   bareTree: { paddingInlineStart: 8, paddingInlineEnd: 2 },
-  tightTree: { paddingInline: 0, paddingTop: 6 },
+  tightTree: { paddingInline: 0 },
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
@@ -68,6 +71,13 @@ const styles = stylex.create({
 
 const ROW = { rowSize: 28 }
 
+/** Counts the space above the first row, which the list doesn't know of, as in sight. */
+class RowLayout<T> extends ListLayout<T> {
+  getVisibleLayoutInfos(rect: Rect) {
+    return super.getVisibleLayoutInfos(new Rect(rect.x, rect.y - TOP, rect.width, rect.height + TOP))
+  }
+}
+
 export type ChangeKind = 'added' | 'modified' | 'deleted' | 'renamed' | 'conflict'
 const marks = {
   added: { letter: 'A', name: 'added', style: styles.added },
@@ -94,7 +104,7 @@ type Props = {
   canEdit: boolean
   /** Low rows with a line down each open folder. */
   tight?: boolean
-  /** Straight on the window, with no line under the title. */
+  /** Straight on the window, with no line under the title until the list is scrolled. */
   bare?: boolean
   onSelect: (path: string) => void
   /** The mouse is over this file now, or over none. */
@@ -123,6 +133,7 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
 export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onPoint, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
+  const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
   const pointed = useRef<string | null>(null)
@@ -288,7 +299,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={title} flush={tight} bare={bare}>
+      <PaneHeader title={title} flush={tight} bare={bare} scrolled={scrolled}>
         {canEdit && (
           <>
             <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
@@ -324,10 +335,11 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
         }}
       >
         {/* Only the rows in sight exist: drawing all of a big workspace takes seconds, and every click does it. */}
-        <Virtualizer layout={ListLayout} layoutOptions={ROW}>
+        <Virtualizer layout={RowLayout} layoutOptions={ROW}>
           <Tree
             aria-label={title}
-            className={cls(styles.rows)}
+            className={cls(styles.rows, tight && styles.tightRows)}
+            onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
             items={nodes}
             dependencies={[files, changes, renames, errors, people, naming]}
             selectionMode="single"

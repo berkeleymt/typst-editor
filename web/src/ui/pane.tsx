@@ -20,6 +20,8 @@ const styles = stylex.create({
   flush: { height: 38, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.window },
   tinted: { backgroundColor: color.strip },
   bare: { borderBottomWidth: 0 },
+  // A shadow takes no room, so the title stays put.
+  scrolled: { boxShadow: `inset 0 -1px 0 ${color.line}` },
   title: { flexGrow: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: text.small, fontWeight: 550, color: color.ink2 },
   handle: {
     position: 'relative',
@@ -61,10 +63,14 @@ export function Pane({ raised, width, hidden, children }: PaneProps) {
   )
 }
 
-/** `flush` is the height of the open files, so headers side by side make one row. */
-export function PaneHeader({ title, lined, flush, tinted, bare, children }: { title: ReactNode; lined?: boolean; flush?: boolean; tinted?: boolean; bare?: boolean; children?: ReactNode }) {
+/**
+ * `flush` is the height of the open files, so headers side by side make one row.
+ * `scrolled` draws a line where what is below goes under a header that has none.
+ */
+export function PaneHeader({ title, lined, flush, tinted, bare, scrolled, children }: { title: ReactNode; lined?: boolean; flush?: boolean; tinted?: boolean; bare?: boolean; scrolled?: boolean; children?: ReactNode }) {
+  const hasLine = (lined || flush) && !bare
   return (
-    <div {...stylex.props(styles.header, lined && styles.lined, flush && styles.flush, tinted && styles.tinted, bare && styles.bare)}>
+    <div {...stylex.props(styles.header, lined && styles.lined, flush && styles.flush, tinted && styles.tinted, bare && styles.bare, scrolled && !hasLine && styles.scrolled)}>
       <div {...stylex.props(styles.title)}>{title}</div>
       {children}
     </div>
