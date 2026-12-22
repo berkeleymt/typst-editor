@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useContext, useEffect, useState } from 'react'
-import { Autocomplete, AutocompleteStateContext, Dialog, Input, Menu, MenuItem, SearchField } from 'react-aria-components'
+import { Autocomplete, AutocompleteStateContext, Collection, Dialog, Header, Input, Menu, MenuItem, MenuSection, SearchField } from 'react-aria-components'
 
 import { FilePlus, Search } from './icons'
 import type { Command } from '../lib/commands'
@@ -17,6 +17,7 @@ const styles = stylex.create({
   search: { display: 'flex', alignItems: 'center', gap: 10, height: 50, flexShrink: 0, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
   input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink, '::-webkit-search-cancel-button': { display: 'none' } },
   list: { height: 348, minHeight: 0, overflow: 'auto', padding: 6 },
+  heading: { paddingInline: 10, paddingBlock: 6, fontSize: text.small, color: color.ink3 },
   row: { display: 'flex', alignItems: 'center', gap: 10, height: 36, paddingInline: 10, borderRadius: radius.control, cursor: 'default' },
   active: { backgroundColor: color.pressed },
   icon: { display: 'grid', color: color.ink3 },
@@ -27,7 +28,8 @@ const styles = stylex.create({
   hint: { display: 'inline-flex', gap: 6 },
 })
 
-type Row = { id: string; label: string; folder?: string; icon?: ReactNode; keys?: string; ex?: string; run: () => void }
+/** `section` is the heading the row is listed under. */
+type Row = { section?: string; id: string; label: string; folder?: string; icon?: ReactNode; keys?: string; ex?: string; run: () => void }
 
 type Props = {
   /** Starts listing commands (`>` typed for you) or files; null is closed. */
@@ -51,7 +53,7 @@ type Props = {
 export function Palette({ mode, onClose, ...props }: Props) {
   return (
     <Overlay isOpen={mode !== null} onOpenChange={(open) => !open && onClose()} size="palette">
-      <Dialog aria-label="Go to a file or run a command" className={cls(styles.dialog)}>
+      <Dialog aria-label="Search, or run a command" className={cls(styles.dialog)}>
         <Contents {...props} start={mode === 'commands' ? '>' : ''} onClose={onClose} />
       </Dialog>
     </Overlay>
@@ -78,6 +80,7 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
       .slice(0, 50)
       .map((path) => ({
         id: path,
+        section: 'Files',
         label: path.split('/').at(-1)!,
         folder: path.split('/').slice(0, -1).join('/'),
         icon: <FileIcon name={path} />,
@@ -87,6 +90,7 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
       rows.push(
         ...lines.slice(0, 50).map(({ path, line, column, text }) => ({
           id: `${path}:${line}`,
+          section: 'Text in files',
           label: text.trim(),
           folder: `${path}:${line}`,
           icon: <Search size={15} />,
@@ -96,7 +100,7 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
     }
     // Offered only once there is no better match, so that Enter can't create a file by accident.
     if (onCreateFile && !isSearching && typed && !files.includes(typed)) {
-      rows.push({ id: '\0create', label: `Create ${typed}`, icon: <FilePlus size={15} />, run: () => onCreateFile(typed) })
+      rows.push({ id: '\0create', section: 'New file', label: `Create ${typed}`, icon: <FilePlus size={15} />, run: () => onCreateFile(typed) })
     }
   }
 
@@ -115,7 +119,7 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
         onType?.(text.startsWith('>') ? '' : text)
       }}
     >
-      <SearchField aria-label="Go to file, or type > for commands" autoFocus className={cls(styles.search)}>
+      <SearchField aria-label="Search files and text, or type > for commands" autoFocus className={cls(styles.search)}>
         <Search size={16} />
         <PaletteInput onEnter={() => choose(rows[0]?.id)} onEscape={onClose} />
       </SearchField>
@@ -137,7 +141,7 @@ function PaletteInput({ onEnter, onEscape }: { onEnter: () => void; onEscape: ()
   const focused = useContext(AutocompleteStateContext)?.focusedNodeId
   return (
     <Input
-      placeholder="Go to file, or type > for commands"
+      placeholder="Search files and text, or type > for commands"
       onKeyDownCapture={(e) => {
         if (e.nativeEvent.isComposing) return
         // One Escape closes, instead of clearing the box first.
@@ -158,29 +162,43 @@ function PaletteInput({ onEnter, onEscape }: { onEnter: () => void; onEscape: ()
 
 function Rows({ rows, isSearching, onChoose }: { rows: Row[]; isSearching: boolean; onChoose: (id: unknown) => void }) {
   const focused = useContext(AutocompleteStateContext)?.focusedNodeId
+  const item = (row: Row) => (
+    <MenuItem
+      textValue={row.label}
+      className={(s) => cls(styles.row, (s.isFocused || (!focused && row === rows[0])) && styles.active)}
+    >
+      {row.icon && <span {...stylex.props(styles.icon)}>{row.icon}</span>}
+      <span {...stylex.props(shared.grow, shared.truncate)}>
+        {row.label}
+        {row.folder && <span {...stylex.props(styles.folder)}>{row.folder}</span>}
+      </span>
+      {row.ex && <span {...stylex.props(styles.ex)}>:{row.ex}</span>}
+      {row.keys && <Kbd keys={row.keys} />}
+    </MenuItem>
+  )
+  const sections = [...new Set(rows.map((row) => row.section))]
   return (
     <Menu
       aria-label="Results"
-      items={rows}
-      dependencies={[focused, rows]}
       onAction={onChoose}
       renderEmptyState={() => <p {...stylex.props(styles.none)}>{isSearching ? 'Searching…' : 'Nothing matches.'}</p>}
       className={cls(styles.list)}
     >
-      {(row) => (
-        <MenuItem
-          textValue={row.label}
-          className={(s) => cls(styles.row, (s.isFocused || (!focused && row === rows[0])) && styles.active)}
-        >
-          {row.icon && <span {...stylex.props(styles.icon)}>{row.icon}</span>}
-          <span {...stylex.props(shared.grow, shared.truncate)}>
-            {row.label}
-            {row.folder && <span {...stylex.props(styles.folder)}>{row.folder}</span>}
-          </span>
-          {row.ex && <span {...stylex.props(styles.ex)}>:{row.ex}</span>}
-          {row.keys && <Kbd keys={row.keys} />}
-        </MenuItem>
-      )}
+      {sections.map((section) => {
+        const inside = rows.filter((row) => row.section === section)
+        const items = (
+          <Collection key={section} items={inside} dependencies={[focused, rows]}>
+            {item}
+          </Collection>
+        )
+        if (!section) return items
+        return (
+          <MenuSection key={section} id={`\0${section}`}>
+            <Header className={cls(styles.heading)}>{section}</Header>
+            {items}
+          </MenuSection>
+        )
+      })}
     </Menu>
   )
 }
