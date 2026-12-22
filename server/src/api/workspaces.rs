@@ -1689,7 +1689,7 @@ async fn commit(
     let outcome = state
         .collab
         .exclusive(&ctx, move || async move {
-            let outcome: anyhow::Result<Option<Squash>> = async {
+            let outcome: anyhow::Result<Option<(Squash, bool)>> = async {
                 // Read after the flush: it records who edited, and a sync may have moved the base.
                 let session = db::open_session(&db, workspace_id, session_id)
                     .await?
@@ -1799,13 +1799,13 @@ async fn commit(
                 } else if let Some(new_base) = moved {
                     db::set_session_base(&db, session.id, &new_base.to_string()).await?;
                 }
-                Ok(Some(outcome))
+                Ok(Some((outcome, committed.is_some() || moved.is_some())))
             }
             .await;
-            // The commit may have merged in changes from outside the session.
-            let reset =
-                matches!(outcome, Ok(Some(Squash::Committed(_)))).then_some(Reset::Reconcile);
-            (outcome, reset)
+            // Changes from outside the session may have come in, even if there
+            // was nothing to commit.
+            let reset = matches!(outcome, Ok(Some((_, true)))).then_some(Reset::Reconcile);
+            (outcome.map(|done| done.map(|(outcome, _)| outcome)), reset)
         })
         .await??;
     let Some(outcome) = outcome else {
