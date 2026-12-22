@@ -9,7 +9,8 @@ const styles = stylex.create({
   window: { display: 'flex', flexDirection: 'column', height: '100%', backgroundColor: color.window },
   bar: { display: 'flex', alignItems: 'center', gap: 12, height: 46, flexShrink: 0, paddingInline: 10 },
   group: { display: 'flex', alignItems: 'center', gap: 4 },
-  grow: { flexGrow: 1, minWidth: 0 },
+  // No narrower than its buttons: only the `Where` in it gives up room.
+  grow: { flexGrow: 1, minWidth: 'min-content' },
   body: { display: 'flex', flexGrow: 1, minHeight: 0 },
   sheet: {
     display: 'flex',
@@ -26,7 +27,7 @@ const styles = stylex.create({
   alone: { marginLeft: 8 },
   last: { marginBottom: 8 },
 
-  where: { display: 'flex', alignItems: 'baseline', gap: 6, flexGrow: 1, paddingInline: 4, minWidth: 0, whiteSpace: 'nowrap' },
+  where: { display: 'flex', alignItems: 'baseline', gap: 6, flexGrow: 1, width: 0, paddingInline: 4, minWidth: 0, whiteSpace: 'nowrap' },
   slash: { color: color.ink3 },
   parent: {
     borderRadius: radius.inner,

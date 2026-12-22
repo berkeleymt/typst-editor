@@ -173,6 +173,17 @@ test('you see who else is here, and which file each has open', async ({ startSes
   await expect(here).toHaveCount(0)
 })
 
+test('a narrow title bar with many people in it keeps the file tree button clickable', async ({ startSession }) => {
+  const people = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob', 'Carol', 'Dan', 'Erin', 'Frank')
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  const { page } = people[0]
+  await expect(page.getByRole('group', { name: 'People here' }).getByRole('img', { name: 'Bob' }).first()).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 600 })
+  await page.getByRole('button', { name: 'Hide files' }).click()
+  await expect(page.getByRole('treegrid', { name: 'Files' })).toBeHidden()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
 test('closing the history brings back the open files', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
