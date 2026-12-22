@@ -29,7 +29,7 @@ export function WorkspaceSettings({ workspace, isOpen, onOpenChange }: Props) {
       <Switch
         aria-describedby={hint}
         isSelected={change.isPending ? change.variables : workspace.draft_descriptions}
-        isDisabled={change.isPending}
+        isReadOnly={change.isPending}
         onChange={(on) => change.mutate(on)}
       >
         Draft commit descriptions

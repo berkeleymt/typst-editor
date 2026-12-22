@@ -47,7 +47,8 @@ test('the history lists every commit and shows what each one changed', async ({ 
 
   const { page } = alice
   await page.goto(alice.session.workspacePage)
-  await page.getByRole('link', { name: 'History' }).click()
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'History' }).click()
   await expect(versions(page).getByRole('option')).toHaveCount(4)
   await expect(versions(page)).toContainText('Today')
 
@@ -221,7 +222,7 @@ test('the whole workspace is restored without committing it', async ({ startSess
   // Nothing was committed.
   await expect(versions(page).getByRole('option', { name: 'Rewrite' })).toHaveCount(1)
   await page.getByRole('button', { name: 'Open workspace' }).click()
-  await expect(page).toHaveURL(/\/s\//)
+  await expect(page).toHaveURL((url) => url.pathname === alice.session.workspacePage)
 })
 
 test("others' edits are not replaced unasked when their times can't be read", async ({ startSession }) => {
@@ -348,7 +349,7 @@ test("an old file that doesn't compile doesn't show another file's pages", async
   const preview = page.locator('.typst-pages')
   await expect(preview).toContainText('badgers', { timeout: 60_000 })
   await page.getByRole('row', { name: 'broken.typ' }).click()
-  await expect(page.getByText('1 error')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('list', { name: 'Problems' })).toBeVisible({ timeout: 60_000 })
   await expect(preview).not.toContainText('badgers')
 })
 

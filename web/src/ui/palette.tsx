@@ -33,6 +33,13 @@ type Props = {
   files: string[]
   commands: Command[]
   onOpenFile: (path: string) => void
+  /** Lines in files that have the typed text, listed below the files. */
+  lines?: { path: string; line: number; column: number; text: string }[]
+  onOpenLine?: (path: string, line: number, column: number) => void
+  /** `lines` for the typed text are still on their way. */
+  isSearching?: boolean
+  /** The typed text changed, for looking up `lines`. */
+  onType?: (typed: string) => void
   /** Offers to create the typed path when no file has it. */
   onCreateFile?: (path: string) => void
   onClose: () => void
@@ -49,7 +56,7 @@ export function Palette({ mode, onClose, ...props }: Props) {
   )
 }
 
-function Contents({ start, files, commands, onOpenFile, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string }) {
+function Contents({ start, files, commands, lines = [], isSearching = false, onOpenFile, onOpenLine, onType, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string }) {
   const [input, setInput] = useState(start)
 
   let rows: Row[]
@@ -73,24 +80,43 @@ function Contents({ start, files, commands, onOpenFile, onCreateFile, onClose }:
         icon: <FileText size={15} />,
         run: () => onOpenFile(path),
       }))
-    if (onCreateFile && typed && !files.includes(typed)) {
+    if (typed.length > 1 && onOpenLine) {
+      rows.push(
+        ...lines.slice(0, 50).map(({ path, line, column, text }) => ({
+          id: `${path}:${line}`,
+          label: text.trim(),
+          folder: `${path}:${line}`,
+          icon: <Search size={15} />,
+          run: () => onOpenLine(path, line, column),
+        })),
+      )
+    }
+    // Offered only once there is no better match, so that Enter can't create a file by accident.
+    if (onCreateFile && !isSearching && typed && !files.includes(typed)) {
       rows.push({ id: '\0create', label: `Create ${typed}`, icon: <FilePlus size={15} />, run: () => onCreateFile(typed) })
     }
   }
 
   function choose(id: unknown) {
     const row = rows.find((r) => r.id === id)
+    if (!row) return
     onClose()
-    row?.run()
+    row.run()
   }
 
   return (
-    <Autocomplete inputValue={input} onInputChange={setInput}>
+    <Autocomplete 
+      inputValue={input}
+      onInputChange={(text) => {
+        setInput(text)
+        onType?.(text.startsWith('>') ? '' : text)
+      }}
+    >
       <SearchField aria-label="Go to file, or type > for commands" autoFocus className={cls(styles.search)}>
         <Search size={16} />
         <PaletteInput onEnter={() => choose(rows[0]?.id)} onEscape={onClose} />
       </SearchField>
-      <Rows rows={rows} onChoose={choose} />
+      <Rows rows={rows} isSearching={isSearching} onChoose={choose} />
       <div {...stylex.props(styles.footer)}>
         <span {...stylex.props(styles.hint)}>
           <Kbd keys="enter" /> to open
@@ -127,7 +153,7 @@ function PaletteInput({ onEnter, onEscape }: { onEnter: () => void; onEscape: ()
   )
 }
 
-function Rows({ rows, onChoose }: { rows: Row[]; onChoose: (id: unknown) => void }) {
+function Rows({ rows, isSearching, onChoose }: { rows: Row[]; isSearching: boolean; onChoose: (id: unknown) => void }) {
   const focused = useContext(AutocompleteStateContext)?.focusedNodeId
   return (
     <Menu
@@ -135,7 +161,7 @@ function Rows({ rows, onChoose }: { rows: Row[]; onChoose: (id: unknown) => void
       items={rows}
       dependencies={[focused, rows]}
       onAction={onChoose}
-      renderEmptyState={() => <p {...stylex.props(styles.none)}>Nothing matches.</p>}
+      renderEmptyState={() => <p {...stylex.props(styles.none)}>{isSearching ? 'Searching…' : 'Nothing matches.'}</p>}
       className={cls(styles.list)}
     >
       {(row) => (
