@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 #[repr(u8)]
 pub enum Kind {
     /// Client: start following a document, optionally naming the `doc_id` its
-    /// saved copy belongs to. Server: the document's `doc_id` (16 bytes).
+    /// saved copy belongs to. Server: the document's `doc_id` (16 bytes),
+    /// followed by an `Update` with all of it if the client named none.
     Open = 0,
     /// A state vector: "send me what I'm missing".
     StateVector = 1,
