@@ -62,6 +62,7 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
     setCameFrom(main ? { main, to: place.path } : null)
     onOpen(place.path)
   }
+  const openProblem = ({ place }: Problem) => place && openAt(place)
   async function showSource(place: PagePlace) {
     if (!main) return
     const found = await jumpToSourceAt(slug, commit, main, place)
@@ -125,6 +126,8 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
                 onClickPage={showSource}
                 onEnterPages={() => void prepareJumps(commitUrl(slug, commit), main)}
                 onProblems={setProblems}
+                open={open}
+                onOpenProblem={openProblem}
               />
             </div>
           )}
@@ -132,7 +135,7 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
       )}
       {problems.length > 0 && (
         <StatusBar>
-          <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
+          <Problems problems={problems} file={open} onOpen={openProblem} />
         </StatusBar>
       )}
     </section>
