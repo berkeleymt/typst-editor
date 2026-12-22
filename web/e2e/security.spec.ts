@@ -1,4 +1,4 @@
-/** What a document or a link can make the editor do to whoever opens it. */
+/** What a document or another person can make the editor do or show. */
 import { expect, test } from './support/fixtures.ts'
 
 // Covers the whole page, so any click on the preview lands on it.
@@ -63,6 +63,22 @@ test('signing out leaves no document text in the browser', async ({ startSession
   await page.waitForURL('**/login*')
   await tab.waitForURL('**/login*')
   await expect.poll(() => kept(page)).toEqual([])
+})
+
+test("a cursor carries its person's name, whatever their browser says", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Hello\n' }, 'Alice', 'Bob')
+  await bob.page.route('**/api/me', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...(await response.json()), name: 'Oliver' } })
+  })
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  await expect(bob.page.getByText('Oliver').first()).toBeVisible()
+  await bob.goToEndOf(1)
+  const label = alice.page.locator('.cm-ySelectionInfo')
+  await expect(label).toHaveCount(1)
+  const name = ((await (await bob.page.context().request.get('/api/me')).json()) as { name: string }).name
+  await expect(label).toHaveText(name)
 })
 
 test('signing in never sends anyone to another site', async ({ signIn, baseURL }) => {
