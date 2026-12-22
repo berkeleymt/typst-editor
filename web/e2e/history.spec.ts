@@ -429,7 +429,7 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await location.getByRole('link', { name: 'History' }).click()
   await expect(shown(page)).toHaveAccessibleName('Change main.typ, part.typ')
   await location.getByRole('link').last().click()
-  await expect(page).toHaveURL(new RegExp(`${alice.session.workspacePage}$`))
+  await expect(page).toHaveURL((url) => url.pathname === alice.session.workspacePage)
 })
 
 test("an old file that doesn't compile doesn't show another file's pages", async ({ startSession }) => {
@@ -459,7 +459,8 @@ test('following a problem in an old version keeps previewing the file it came fr
   await openHistory(alice)
   await shown(page).getByRole('button', { name: 'Browse this version' }).click()
   await page.getByRole('row', { name: 'guide.typ' }).click()
-  const problems = await alice.openProblems({ timeout: 60_000 })
+  await expect(page.getByText('1 error in this version')).toBeVisible({ timeout: 60_000 })
+  const problems = await alice.openProblems()
   await problems.getByRole('button', { name: 'part.typ' }).click()
   await expect(page.locator('.cm-content')).toContainText('#let broken')
   await page.waitForTimeout(2000)

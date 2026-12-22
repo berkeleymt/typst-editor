@@ -7,9 +7,11 @@
  */
 import * as decoding from 'lib0/decoding'
 import * as encoding from 'lib0/encoding'
-import { IndexeddbPersistence } from 'y-indexeddb'
+import { clearDocument, IndexeddbPersistence } from 'y-indexeddb'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import * as Y from 'yjs'
+
+import { WORKSPACE_CACHE } from './kept'
 
 const Kind = { Open: 0, StateVector: 1, Update: 2, Awareness: 3, Close: 4, Moved: 5 } as const
 type KindValue = (typeof Kind)[keyof typeof Kind]
@@ -47,28 +49,22 @@ export type Connection =
   | 'signed-out'
   /** The session was discarded; nothing more can be sent to it. */
   | 'ended'
-export type FileState =
-  /** Waiting for the document. */
-  | 'loading'
-  | 'ready'
-  /** Deleted, or not a text file. */
-  | 'gone'
-  /** Renamed; `movedTo` is its new path. */
-  | 'moved'
+
+type TypedText = {
+  workspace: string
+  path: string
+  /** The whole file as this device last had it, unsent edits included. */
+  text: string
+  /** When it was set aside or, if it wasn't, read; in milliseconds since the epoch. */
+  at: number
+}
 
 /**
  * Text typed on this device that could not be sent: its file was deleted, its
  * session discarded, or the person may only view the workspace now. This is
  * kept so they can copy or download what they wrote.
  */
-export type KeptText = {
-  path: string
-  /** The whole file as this device last had it, unsent edits included. */
-  text: string
-  reason: 'deleted' | 'discarded' | 'read-only'
-  /** When it was set aside, in milliseconds since the epoch. */
-  at: number
-}
+export type KeptText = TypedText & { reason: 'deleted' | 'discarded' | 'read-only' }
 
 /** Something the server announced to everyone in the session. */
 export type SessionNotice =
@@ -110,6 +106,8 @@ export type Present = {
 /** How often to send a heartbeat, and how long the server may stay silent. */
 const HEARTBEAT_MS = 5_000
 const SILENCE_MS = 15_000
+/** How long a request for a file waits for what was typed in it to arrive. */
+const ARRIVAL_MS = 10_000
 
 function readList<T>(key: string): T[] {
   try {
@@ -132,9 +130,14 @@ function writeList(key: string, list: unknown[]) {
  * left. Each edit renews its tab's mark: removing a mark that was read before
  * the saved copy never drops an edit made after it.
  */
-type Unsent = { docId: string; path: string; tab: string; edit: number }
+type Unsent = { workspace: string; docId: string; path: string; tab: string; edit: number }
 
-const unsentMarks = (sessionId: string) => readList<Unsent>(unsentKey(sessionId))
+/** Marks from before they had a `docId` get the one last known at their path. */
+const unsentMarks = (sessionId: string): Unsent[] =>
+  readList<Omit<Unsent, 'docId'> & { docId?: string }>(unsentKey(sessionId)).flatMap((mark) => {
+    const docId = mark.docId ?? localStorage.getItem(docKey(sessionId, mark.path))
+    return docId ? [{ ...mark, docId }] : []
+  })
 const sameMark = (a: Unsent, b: Unsent) => a.docId === b.docId && a.path === b.path && a.tab === b.tab && a.edit === b.edit
 
 /** The texts kept for a session, also once the session itself is gone. */
@@ -142,18 +145,49 @@ export function keptTexts(sessionId: string): KeptText[] {
   return readList<KeptText>(keptKey(sessionId))
 }
 
+/** Fired here when the kept texts change; other tabs get a `storage` event. */
+const KEPT_CHANGED = 'typst-editor:kept-changed'
+
+function writeKept(sessionId: string, texts: KeptText[]) {
+  writeList(keptKey(sessionId), texts)
+  window.dispatchEvent(new Event(KEPT_CHANGED))
+}
+
+export function onKeptChange(listener: () => void) {
+  window.addEventListener(KEPT_CHANGED, listener)
+  window.addEventListener('storage', listener)
+  return () => {
+    window.removeEventListener(KEPT_CHANGED, listener)
+    window.removeEventListener('storage', listener)
+  }
+}
+
+/** Someone without access may have come by an address in another capitalization, and the server won't say which is right. */
+const isSameWorkspace = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase()
+
+/** The texts kept from every session of a workspace, newest first. */
+export function keptInWorkspace(workspace: string): KeptText[] {
+  return Object.keys(localStorage)
+    .filter((key) => key.startsWith(keptKey('')))
+    .flatMap((key) => readList<KeptText>(key))
+    .filter((kept) => isSameWorkspace(kept.workspace, workspace))
+    .sort((a, b) => b.at - a.at)
+}
+
 /** Forgets a kept text, once the person has it or doesn't want it. */
-export function dismissKeptText(sessionId: string, dismissed: KeptText) {
-  writeList(
-    keptKey(sessionId),
-    keptTexts(sessionId).filter((kept) => kept.path !== dismissed.path || kept.text !== dismissed.text),
-  )
+export function dismissKeptText(dismissed: KeptText) {
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(keptKey(''))) continue
+    const texts = readList<KeptText>(key)
+    const left = texts.filter((kept) => kept.workspace !== dismissed.workspace || kept.path !== dismissed.path || kept.text !== dismissed.text)
+    if (left.length < texts.length) writeKept(key.slice(keptKey('').length), left)
+  }
 }
 
 /** Keeps a text beside earlier ones of the same file, which may have been deleted more than once. */
 function keep(sessionId: string, kept: KeptText) {
   const others = keptTexts(sessionId).filter((other) => other.path !== kept.path || other.text !== kept.text)
-  writeList(keptKey(sessionId), [...others, kept])
+  writeKept(sessionId, [...others, kept])
 }
 
 /** Whether this device has edits of a session that may not have reached the server. */
@@ -166,6 +200,14 @@ function withOpenLock<T>(sessionId: string, mode: LockMode, run: () => Promise<T
   return locks ? locks.request(`typst-editor:open:${sessionId}`, { mode }, run) : run()
 }
 
+/** Removes the saved copy of a document, and its marks. */
+async function clearUnsent(sessionId: string, docId: string, path: string) {
+  await clearDocument(storeName(sessionId, docId))
+  const marks = unsentMarks(sessionId).filter((mark) => mark.docId !== docId)
+  if (localStorage.getItem(docKey(sessionId, path)) === docId) localStorage.removeItem(docKey(sessionId, path))
+  writeList(unsentKey(sessionId), marks)
+}
+
 /**
  * Sets aside every unsent edit of a session that can't take them any more, as
  * soon as no tab has it open, and returns all its kept texts. For a page that
@@ -173,7 +215,11 @@ function withOpenLock<T>(sessionId: string, mode: LockMode, run: () => Promise<T
  * itself when it finds out, and for one whose person may only view the
  * workspace now.
  */
-export function keepUnsentTexts(sessionId: string, reason: KeptText['reason'] = 'discarded'): Promise<KeptText[]> {
+export function keepUnsentTexts(
+  workspace: string,
+  sessionId: string,
+  reason: KeptText['reason'] = 'discarded',
+): Promise<KeptText[]> {
   return withOpenLock(sessionId, 'exclusive', async () => {
     for (const [docId, path] of new Map(unsentMarks(sessionId).map((mark) => [mark.docId, mark.path]))) {
       const doc = new Y.Doc()
@@ -182,22 +228,48 @@ export function keepUnsentTexts(sessionId: string, reason: KeptText['reason'] = 
       try {
         // A copy with nothing in it, not even deleted text, was already set aside by another tab.
         if (doc.store.clients.size)
-          keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
+          keep(sessionId, { workspace, path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
       } catch {
         // No room for it: the saved copy and its marks stay.
         doc.destroy()
         continue
       }
-      await stored.clearData()
       doc.destroy()
-      if (localStorage.getItem(docKey(sessionId, path)) === docId) localStorage.removeItem(docKey(sessionId, path))
-      writeList(
-        unsentKey(sessionId),
-        unsentMarks(sessionId).filter((mark) => mark.docId !== docId),
-      )
+      await clearUnsent(sessionId, docId, path)
     }
     return keptTexts(sessionId)
   })
+}
+
+/** An unsent edit still on this device, ready to be sent if its person gets access again. */
+export type UnsentText = TypedText & { reason: 'no-access'; sessionId: string; docId: string }
+
+/**
+ * The files of a workspace with unsent edits, for someone who has no access to
+ * it now. It only looks: nothing says that the sessions are gone.
+ */
+export async function unsentInWorkspace(workspace: string): Promise<UnsentText[]> {
+  const found: UnsentText[] = []
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(unsentKey(''))) continue
+    const sessionId = key.slice(unsentKey('').length)
+    const marks = unsentMarks(sessionId)
+    if (!marks.some((mark) => isSameWorkspace(mark.workspace, workspace))) continue
+    for (const [docId, path] of new Map(marks.map((mark) => [mark.docId, mark.path]))) {
+      const doc = new Y.Doc()
+      const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
+      await stored.whenSynced
+      if (doc.store.clients.size)
+        found.push({ workspace, sessionId, docId, path, text: doc.getText(TEXT).toString(), reason: 'no-access', at: Date.now() })
+      doc.destroy()
+    }
+  }
+  return found
+}
+
+/** Deletes an unsent edit from this device, once no tab has its session open. */
+export function deleteUnsent({ sessionId, docId, path }: UnsentText): Promise<void> {
+  return withOpenLock(sessionId, 'exclusive', () => clearUnsent(sessionId, docId, path))
 }
 
 /** Heard by every tab, the signing-out one included: a document open in any would otherwise stay. */
@@ -224,6 +296,7 @@ export async function forgetDocuments() {
   for (const { name } of await indexedDB.databases()) {
     if (name?.startsWith('typst-editor:')) indexedDB.deleteDatabase(name)
   }
+  await globalThis.caches?.delete(WORKSPACE_CACHE).catch(() => false)
 }
 
 /**
@@ -262,18 +335,26 @@ type Copy = {
   stored: IndexeddbPersistence
 }
 
+type FileStatus =
+  /** Waiting for the document, or for its text. */
+  | { state: 'loading'; copy: Copy | null }
+  | { state: 'ready'; copy: Copy }
+  /** Deleted, or not a text file. */
+  | { state: 'gone' }
+  /** Renamed; `to` is its new path. */
+  | { state: 'moved'; to: string }
+
+const textOf = (copy: Copy) => copy.doc.getText(TEXT)
+
+function destroy({ doc, awareness, stored }: Copy) {
+  void stored.destroy()
+  awareness.destroy()
+  doc.destroy()
+}
+
 export class LiveFile extends Emitter {
-  state: FileState = 'loading'
-  /** The file's new path, once `state` is `'moved'`. */
-  movedTo: string | null = null
-  doc: Y.Doc | null = null
-  awareness: Awareness | null = null
-  /** Which document on the server `doc` is a copy of. */
-  docId: string | null = null
-  private stored: IndexeddbPersistence | null = null
-  /** Settles once this device's saved copy is in `doc`. */
-  private loaded: Promise<unknown> = Promise.resolve()
-  /** The server got everything in `doc` on this connection, and gets each edit as it is made. */
+  private status: FileStatus = { state: 'loading', copy: null }
+  /** The server got everything in the copy on this connection, and gets each edit as it is made. */
   private synced = false
   /** The server said the document was renamed, so this path is free for another. */
   leaving = false
@@ -288,7 +369,6 @@ export class LiveFile extends Emitter {
     this.cacheKey = docKey(socket.sessionId, path)
     if (copy) {
       this.adopt(copy)
-      if (this.text?.length) this.state = 'ready'
       return
     }
     // Opened before on this device: show the saved copy without waiting for the server.
@@ -296,11 +376,30 @@ export class LiveFile extends Emitter {
     if (known) void this.use(known)
   }
 
-  get text(): Y.Text | null {
-    return this.doc?.getText(TEXT) ?? null
+  get state() {
+    return this.status.state
   }
 
-  getState = () => this.state
+  /** The file's new path, once it was renamed. */
+  get movedTo(): string | null {
+    return this.status.state === 'moved' ? this.status.to : null
+  }
+
+  private get copy(): Copy | null {
+    return 'copy' in this.status ? this.status.copy : null
+  }
+
+  get docId(): string | null {
+    return this.copy?.docId ?? null
+  }
+
+  get awareness(): Awareness | null {
+    return this.copy?.awareness ?? null
+  }
+
+  get text(): Y.Text | null {
+    return this.copy && textOf(this.copy)
+  }
 
   /** Switches to the document `docId`, loading this device's saved copy of it. */
   private async use(docId: string) {
@@ -309,63 +408,55 @@ export class LiveFile extends Emitter {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
     const stored = new IndexeddbPersistence(storeName(this.socket.sessionId, docId), doc)
-    this.adopt({ doc, awareness, docId, stored })
+    const copy = { doc, awareness, docId, stored }
+    this.adopt(copy)
 
     await stored.whenSynced
-    if (this.doc !== doc) return
+    if (this.copy !== copy) return
     // A saved copy with content can be edited right away; an empty one waits for the server.
-    if (doc.getText(TEXT).length > 0) this.setState('ready')
+    if (textOf(copy).length > 0) this.become({ state: 'ready', copy })
     this.sync()
   }
 
   /** Makes this the document shown for the file, and sends what is typed in it from here. */
-  private adopt({ doc, awareness, docId, stored }: Copy) {
-    this.doc = doc
-    this.awareness = awareness
-    this.docId = docId
-    this.stored = stored
-    this.loaded = stored.whenSynced
-    localStorage.setItem(this.cacheKey, docId)
-    doc.on('update', this.edited)
-    awareness.on('update', this.announced)
-    this.emit()
+  private adopt(copy: Copy) {
+    localStorage.setItem(this.cacheKey, copy.docId)
+    copy.doc.on('update', this.edited)
+    copy.awareness.on('update', this.announced)
+    this.become({ state: textOf(copy).length > 0 ? 'ready' : 'loading', copy })
   }
 
   /** Takes over a document that was renamed to this path, which someone here had already opened. */
   join(copy: Copy) {
-    if (!this.doc) {
-      this.adopt(copy)
-      if (this.text?.length) this.setState('ready')
-      return
-    }
+    if (!this.copy) return this.adopt(copy)
     // Opened from the same saved copy, which may not have had the last edits yet.
-    if (this.docId === copy.docId) {
+    if (this.copy.docId === copy.docId) {
       // Named as coming from elsewhere, so undo here doesn't take back what others typed.
-      Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(copy.doc), copy.stored)
+      Y.applyUpdate(this.copy.doc, Y.encodeStateAsUpdate(copy.doc), copy.stored)
     }
     localStorage.setItem(this.cacheKey, copy.docId)
-    void copy.stored.destroy()
-    copy.awareness.destroy()
-    copy.doc.destroy()
+    destroy(copy)
   }
 
-  /** Gives up the document, to go on as another file. */
-  private handOver(): Copy | null {
-    const { doc, awareness, docId, stored } = this
-    if (!doc || !awareness || !docId || !stored) return null
-    // Whoever follows to the new name announces their cursor again there.
-    this.disconnected()
-    doc.off('update', this.edited)
-    awareness.off('update', this.announced)
-    this.doc = this.awareness = this.docId = this.stored = null
-    return { doc, awareness, docId, stored }
+  /** Gives up the document, to go on as the file `to`. */
+  private handOver(to: string): Copy | null {
+    const { copy } = this
+    if (copy) {
+      // Whoever follows to the new name announces their cursor again there.
+      this.disconnected()
+      copy.doc.off('update', this.edited)
+      copy.awareness.off('update', this.announced)
+    }
+    // Not announced yet: those who follow must find the document at its new path.
+    this.status = { state: 'moved', to }
+    return copy
   }
 
   private edited = (update: Uint8Array, origin: unknown) => {
-    if (origin === this.socket || origin === this.stored) return
+    if (!this.copy || origin === this.socket || origin === this.copy.stored) return
     // Until then the server may not be listening; its `StateVector` is answered with these edits too.
     const sent = this.synced && this.socket.send(frame(Kind.Update, this.path, update))
-    if (this.docId) this.socket.noteLocalEdit(this.docId, this.path, sent)
+    this.socket.noteLocalEdit(this.copy.docId, this.path, sent)
   }
 
   private announced = ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
@@ -376,10 +467,11 @@ export class LiveFile extends Emitter {
 
   /** Asks the server for what this copy is missing; it asks back for the reverse. */
   private sync() {
-    if (!this.doc || !this.awareness) return
-    this.socket.send(frame(Kind.StateVector, this.path, Y.encodeStateVector(this.doc)))
-    if (this.awareness.getLocalState() !== null) {
-      const update = encodeAwarenessUpdate(this.awareness, [this.doc.clientID])
+    if (!this.copy) return
+    const { doc, awareness } = this.copy
+    this.socket.send(frame(Kind.StateVector, this.path, Y.encodeStateVector(doc)))
+    if (awareness.getLocalState() !== null) {
+      const update = encodeAwarenessUpdate(awareness, [doc.clientID])
       this.socket.send(frame(Kind.Awareness, this.path, update))
     }
   }
@@ -394,11 +486,12 @@ export class LiveFile extends Emitter {
   /** The socket dropped: other people's cursors are stale here, and this person's are gone there. */
   disconnected() {
     this.synced = false
-    if (!this.awareness || !this.doc) return
-    const { meta } = this.awareness
-    const own = this.doc.clientID
-    const others = [...this.awareness.getStates().keys()].filter((id) => id !== own)
-    removeAwarenessStates(this.awareness, others, this.socket)
+    if (!this.copy) return
+    const { doc, awareness } = this.copy
+    const { meta } = awareness
+    const own = doc.clientID
+    const others = [...awareness.getStates().keys()].filter((id) => id !== own)
+    removeAwarenessStates(awareness, others, this.socket)
     // An announcement counts only with a newer clock than the last one, and on
     // reconnecting the same ones are made again. So forget the others' clocks,
     // and move this one past the removal, for which the server added 1.
@@ -426,30 +519,29 @@ export class LiveFile extends Emitter {
         const to = new TextDecoder().decode(payload)
         this.leaving = true
         this.emit()
-        await this.loaded
+        await this.copy?.stored.whenSynced
         await this.socket.vacated(to, this.docId)
-        this.movedTo = to
-        const docId = this.docId
-        this.socket.noteMoved(this, to, this.handOver())
-        this.setState('moved')
-        if (docId) this.socket.letGoIfDone(docId)
+        const copy = this.handOver(to)
+        this.socket.noteMoved(this, to, copy)
+        this.emit()
+        if (copy) this.socket.letGoIfDone(copy.docId)
         break
       }
       case Kind.Update:
-        if (!this.doc) break
-        Y.applyUpdate(this.doc, payload, this.socket)
-        this.setState('ready')
+        if (!this.copy) break
+        Y.applyUpdate(this.copy.doc, payload, this.socket)
+        this.become({ state: 'ready', copy: this.copy })
         break
       case Kind.StateVector: {
         // Until the saved copy is in, what was typed offline is missing from `doc`.
-        const doc = this.doc
-        await this.loaded
+        const { copy } = this
+        await copy?.stored.whenSynced
         const marks = await this.readOtherTabs()
-        if (!doc || this.doc !== doc) break
+        if (!copy || this.copy !== copy) break
         // Everything the server lacks, including what was typed offline.
-        if (this.socket.send(frame(Kind.Update, this.path, Y.encodeStateAsUpdate(doc, payload)))) {
+        if (this.socket.send(frame(Kind.Update, this.path, Y.encodeStateAsUpdate(copy.doc, payload)))) {
           this.synced = true
-          if (this.docId) this.socket.noteResent(this.docId, marks)
+          this.socket.noteResent(copy.docId, marks)
         }
         break
       }
@@ -460,7 +552,7 @@ export class LiveFile extends Emitter {
         await this.setAside('deleted')
         this.discard()
         localStorage.removeItem(this.cacheKey)
-        this.setState('gone')
+        this.become({ state: 'gone' })
         break
     }
   }
@@ -470,14 +562,14 @@ export class LiveFile extends Emitter {
    * now. Returns the marks of all edits that `doc` then has.
    */
   private async readOtherTabs(): Promise<Unsent[]> {
-    const { doc, docId, socket } = this
-    if (!doc || !docId) return []
-    const marks = socket.unsentIn(docId)
+    const { copy, socket } = this
+    if (!copy) return []
+    const marks = socket.unsentIn(copy.docId)
     if (marks.every((mark) => mark.tab === socket.tab)) return marks
     const saved = new Y.Doc()
-    const stored = new IndexeddbPersistence(storeName(socket.sessionId, docId), saved)
+    const stored = new IndexeddbPersistence(storeName(socket.sessionId, copy.docId), saved)
     await stored.whenSynced
-    if (this.doc === doc) Y.applyUpdate(doc, Y.encodeStateAsUpdate(saved), this.stored)
+    if (this.copy === copy) Y.applyUpdate(copy.doc, Y.encodeStateAsUpdate(saved), copy.stored)
     await stored.destroy()
     saved.destroy()
     return marks
@@ -488,37 +580,34 @@ export class LiveFile extends Emitter {
    * keeps its text for the person before the copy is thrown away.
    */
   async setAside(reason: KeptText['reason']) {
-    await this.loaded
+    await this.copy?.stored.whenSynced
     await this.readOtherTabs()
-    if (this.doc && this.docId) {
-      this.socket.noteUnsendable(this.docId, this.path, this.doc.getText(TEXT).toString(), reason)
-    }
+    if (this.copy) this.socket.noteUnsendable(this.copy.docId, this.path, textOf(this.copy).toString(), reason)
   }
 
   /** Stops following the file. */
   close() {
     this.socket.send(frame(Kind.Close, this.path))
-    void this.stored?.destroy()
-    this.awareness?.destroy()
-    this.doc?.destroy()
-    this.doc = this.awareness = this.stored = this.docId = null
-    this.emit()
+    if (!this.copy) return
+    destroy(this.copy)
+    this.become({ state: 'loading', copy: null })
   }
 
   private discard() {
-    // The saved copy belongs to a document that no longer exists.
-    void this.stored?.clearData()
-    this.awareness?.destroy()
-    this.doc?.destroy()
-    this.doc = this.awareness = this.stored = this.docId = null
     this.synced = false
-    if (this.state === 'ready') this.setState('loading')
+    if (!this.copy) return
+    const { doc, awareness, stored } = this.copy
+    // The saved copy belongs to a document that no longer exists.
+    void stored.clearData()
+    awareness.destroy()
+    doc.destroy()
+    this.become({ state: 'loading', copy: null })
   }
 
-  private setState(state: FileState) {
-    if (this.state === state) return
-    this.state = state
-    this.emit()
+  private become(next: FileStatus) {
+    const { state, copy } = this
+    this.status = next
+    if (this.state !== state || this.copy !== copy) this.emit()
   }
 }
 
@@ -535,7 +624,6 @@ export class SessionSocket extends Emitter {
   /** Tells this tab's marks in localStorage from other tabs'. */
   readonly tab = Math.random().toString(36).slice(2)
   private edits = 0
-  private kept: KeptText[]
   private notices: SessionNotice[] = []
   private people: Present[] = []
   private lookingAt: string | null = null
@@ -566,7 +654,6 @@ export class SessionSocket extends Emitter {
     const released = new Promise<void>((resolve) => (this.releaseLock = resolve))
     void withOpenLock(sessionId, 'shared', () => released)
     this.unsent = new Set(unsentMarks(sessionId).map((mark) => mark.docId))
-    this.kept = keptTexts(sessionId)
     this.followUnsent()
     this.connect()
     window.addEventListener('online', this.reconnectNow)
@@ -579,15 +666,6 @@ export class SessionSocket extends Emitter {
   get unsaved() {
     return this.getUnsaved()
   }
-  /** Texts set aside because their file or the session went away while this device was offline. */
-  getKept = () => this.kept
-
-  dismissKept(kept: KeptText) {
-    dismissKeptText(this.sessionId, kept)
-    this.kept = keptTexts(this.sessionId)
-    this.emit()
-  }
-
   /** Everyone in the session, this person included; as last known while offline. */
   getPeople = () => this.people
 
@@ -638,6 +716,7 @@ export class SessionSocket extends Emitter {
           resent?.forEach((marks, docId) => this.noteCaughtUp(docId, marks))
           this.askReceived()
           this.storeSending()
+          this.emit()
           return
         }
         const message = JSON.parse(event.data)
@@ -711,6 +790,31 @@ export class SessionSocket extends Emitter {
     this.inFlight = new Map()
     this.resent = new Map()
     this.ws.send('received?')
+  }
+
+  /**
+   * Settles once the server has everything typed here in the file at `path`.
+   * Requests don't go through the socket and can overtake what was just typed,
+   * so one that needs the file's current text waits for this first.
+   */
+  async arrived(path: string): Promise<void> {
+    // Also known for a file that is no longer open, whose last edits can still be on their way.
+    const docId = localStorage.getItem(docKey(this.sessionId, path))
+    if (!docId) return
+    const isOnItsWay = () => [this.unsent, this.inFlight, this.asked?.inFlight].some((docIds) => docIds?.has(docId))
+    if (!isOnItsWay()) return
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        stop()
+        reject(new Error("What you typed last hasn't reached the server yet."))
+      }, ARRIVAL_MS)
+      const stop = this.subscribe(() => {
+        if (isOnItsWay()) return
+        window.clearTimeout(timer)
+        stop()
+        resolve()
+      })
+    })
   }
 
   /** The socket is gone: edits that may not have arrived count as unsent. */
@@ -812,8 +916,7 @@ export class SessionSocket extends Emitter {
     const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((docIds) => docIds?.has(docId))
     if (!mayBeLost && marks.length === 0) return
     // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
-    keep(this.sessionId, { path: marks[0]?.path ?? path, text, reason, at: Date.now() })
-    this.kept = keptTexts(this.sessionId)
+    keep(this.sessionId, { workspace: this.workspace, path: marks[0]?.path ?? path, text, reason, at: Date.now() })
     this.unmark(marks)
     this.unsent.delete(docId)
     this.forgetSent(docId)
@@ -873,7 +976,7 @@ export class SessionSocket extends Emitter {
     this.files.clear()
     for (const { file } of files) file.close()
     this.releaseLock()
-    this.kept = await keepUnsentTexts(this.sessionId)
+    await keepUnsentTexts(this.workspace, this.sessionId)
     this.unsent.clear()
     this.emit()
   }
@@ -887,7 +990,7 @@ export class SessionSocket extends Emitter {
   private markUnsent(docId: string, path: string) {
     this.unsent.add(docId)
     const others = unsentMarks(this.sessionId).filter((mark) => mark.docId !== docId || mark.tab !== this.tab)
-    writeList(unsentKey(this.sessionId), [...others, { docId, path, tab: this.tab, edit: ++this.edits }])
+    writeList(unsentKey(this.sessionId), [...others, { workspace: this.workspace, docId, path, tab: this.tab, edit: ++this.edits }])
   }
 
   private unmark(marks: Unsent[]) {

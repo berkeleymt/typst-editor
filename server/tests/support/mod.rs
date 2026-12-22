@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+pub mod daemon;
 pub mod idp;
 pub mod live;
 pub mod model;
@@ -212,6 +213,12 @@ impl App {
         person
     }
 
+    /// Adds a member of staff and signs them in.
+    pub async fn staff(&self, sub: &str) -> Person {
+        self.idp.person(sub, &[STAFF]);
+        self.sign_in(sub).await
+    }
+
     /// A workspace over a new remote `bmt/<name>` with `files`, made by a director.
     pub async fn workspace(&self, name: &str, files: &[(&str, &str)]) -> Remote {
         let repo = format!("bmt/{name}");
@@ -232,6 +239,22 @@ impl App {
             sqlx::query(query).execute(&mut conn).await.unwrap();
         }
         HeldSessions(conn)
+    }
+
+    /// Makes Postgres refuse to log edits, until `accept_edits`.
+    pub async fn refuse_edits(&self) {
+        self.run_sql("ALTER TABLE live_doc_updates RENAME TO away")
+            .await;
+    }
+
+    pub async fn accept_edits(&self) {
+        self.run_sql("ALTER TABLE away RENAME TO live_doc_updates")
+            .await;
+    }
+
+    async fn run_sql(&self, sql: &'static str) {
+        let mut conn = PgConnection::connect(&self.db).await.unwrap();
+        sqlx::query(sql).execute(&mut conn).await.unwrap();
     }
 
     /// Changes a person's role on a workspace directly, which has no API yet.
@@ -345,6 +368,12 @@ impl Answer {
         self
     }
 
+    /// The JSON that comes with a refusal.
+    #[track_caller]
+    pub fn refused(self, status: StatusCode) -> Value {
+        serde_json::from_slice(&self.expect(status).body).expect("a JSON answer")
+    }
+
     #[track_caller]
     pub fn json(self) -> Value {
         let answer = self.ok();
@@ -414,6 +443,26 @@ impl Person {
         self.session(slug, created["id"].as_str().expect("the session's id"))
     }
 
+    /// Where the default branch is read without a session: the address of its latest commit.
+    pub async fn browse(&self, slug: &str) -> String {
+        let main = self.get(&format!("/api/w/{slug}/main")).await.json();
+        let commit = main["commit"].as_str().unwrap();
+        format!("/api/w/{slug}/history/{commit}")
+    }
+
+    /// The entries of one kind (`commit` or `saved`) in the workspace's history, newest first.
+    pub async fn log(&self, slug: &str, kind: &str, query: &str) -> Vec<Value> {
+        let page = self.get(&format!("/api/w/{slug}/log?{query}")).await.json();
+        let entries = page["entries"].as_array().unwrap().iter();
+        entries.filter(|e| e["kind"] == kind).cloned().collect()
+    }
+
+    /// What was kept as the saved version `id`.
+    pub async fn saved(&self, slug: &str, id: &Value) -> String {
+        let id = id.as_str().unwrap();
+        self.get(&format!("/api/w/{slug}/saved/{id}")).await.text()
+    }
+
     /// A session someone else started.
     pub fn session(&self, slug: &str, id: &str) -> Session<'_> {
         Session {
@@ -450,53 +499,70 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// Asks for something under the session's address, such as `saved`.
+    pub async fn get(&self, what: &str) -> Answer {
+        self.person.get(&format!("{}/{what}", self.path)).await
+    }
+
+    pub async fn post(&self, what: &str, body: Value) -> Answer {
+        let path = format!("{}/{what}", self.path);
+        self.person.post(&path, body).await
+    }
+
     pub async fn view(&self) -> Value {
         self.person.get(&self.path).await.json()
     }
 
     pub async fn read(&self, file: &str) -> Answer {
-        self.person
-            .get(&format!("{}/files/{file}", self.path))
-            .await
+        self.get(&format!("files/{file}")).await
     }
 
     pub async fn write(&self, file: &str, content: impl Into<Vec<u8>>) -> Answer {
-        self.person
-            .put(&format!("{}/files/{file}", self.path), content)
-            .await
+        let path = format!("{}/files/{file}", self.path);
+        self.person.put(&path, content).await
     }
 
     pub async fn remove(&self, file: &str) -> Answer {
-        self.person
-            .delete(&format!("{}/files/{file}", self.path))
-            .await
+        let path = format!("{}/files/{file}", self.path);
+        self.person.delete(&path).await
     }
 
     pub async fn rename(&self, from: &str, to: &str) -> Answer {
-        self.person
-            .post(
-                &format!("{}/rename", self.path),
-                json!({ "from": from, "to": to }),
-            )
-            .await
+        self.post("rename", json!({ "from": from, "to": to })).await
     }
 
     pub async fn commit(&self, message: &str) -> Answer {
-        self.person
-            .post(
-                &format!("{}/commit", self.path),
-                json!({ "message": message }),
-            )
-            .await
+        self.post("commit", json!({ "message": message })).await
+    }
+
+    /// Commits these files and leaves the others changed.
+    pub async fn commit_only(&self, message: &str, paths: &[&str]) -> Answer {
+        let body = json!({ "message": message, "paths": paths });
+        self.post("commit", body).await
     }
 
     pub async fn resolve(&self, file: &str, keep: &str) -> Answer {
-        self.person
-            .post(
-                &format!("{}/resolve", self.path),
-                json!({ "path": file, "keep": keep }),
-            )
+        self.post("resolve", json!({ "path": file, "keep": keep }))
             .await
+    }
+
+    /// The names of the files changed since the last commit.
+    pub async fn changes(&self) -> Vec<String> {
+        names(&self.view().await["changes"])
+    }
+
+    /// Waits for the session to show a conflict on `path`.
+    pub async fn conflict(&self, path: &str) -> Value {
+        let mut found = None;
+        let reached = eventually(async || {
+            let view = self.view().await;
+            let mut conflicts = view["conflicts"].as_array().unwrap().iter();
+            found = conflicts.find(|c| c["path"] == path).cloned();
+            found.is_some()
+        })
+        .await;
+        assert!(reached, "{path} never showed up as a conflict");
+        found.unwrap()
     }
 
     /// The names of the session's files.
