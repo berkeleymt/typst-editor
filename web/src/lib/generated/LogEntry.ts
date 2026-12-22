@@ -16,6 +16,11 @@ id: string,
  */
 parent: string | null, 
 /**
+ * The listed commit its line in the graph leads to, if that isn't its
+ * parent: one that a merge brought in is not listed.
+ */
+joins: string | null, 
+/**
  * Seconds since the Unix epoch.
  */
 time: number, author: LogAuthor, summary: string, files: Array<ChangedFile>, resolved: ResolvedConflict | null, 

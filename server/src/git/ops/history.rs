@@ -359,6 +359,23 @@ pub fn log(
     Ok((commits, names))
 }
 
+/// The nearest commit in `listed`, from this one back along first parents.
+pub fn first_listed(
+    repo: &Repository,
+    from: &str,
+    listed: &HashSet<&str>,
+) -> Result<Option<String>> {
+    let mut next = Some(repo.find_commit(Oid::from_str(from)?)?);
+    while let Some(commit) = next {
+        let id = commit.id().to_string();
+        if listed.contains(id.as_str()) {
+            return Ok(Some(id));
+        }
+        next = commit.parent(0).ok();
+    }
+    Ok(None)
+}
+
 /// Each other branch's own commits, newest first: from its newest back to one
 /// that is on `main` or that a branch before it already has.
 pub fn branch_logs(

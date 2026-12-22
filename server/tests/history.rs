@@ -670,6 +670,35 @@ async fn the_history_shows_other_branches() {
     ada.get(&file).await.refused(StatusCode::NOT_FOUND);
 }
 
+/// A branch that starts from a commit a merge brought in, which isn't listed,
+/// joins the graph where that one's own branch started.
+#[tokio::test]
+async fn a_branch_from_a_merged_one_joins_where_that_one_started() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let start = remote.head();
+    let draft = remote.push("Draft", &[("main.typ", "= Draft\n")]);
+    remote.push("Revise", &[("main.typ", "= Revised\n")]);
+    let revision = remote.push("Revise again", &[("main.typ", "= Final\n")]);
+    remote.branch("revision", revision);
+    remote.force(start);
+    remote.push("On main", &[("notes.typ", "Notes.\n")]);
+    remote.merge("Merge draft", draft);
+
+    let page = ada.get("/api/w/docs/log").await.json();
+    let of = |summary: &str| {
+        let entries = page["entries"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["summary"] == summary);
+        entry.unwrap().clone()
+    };
+    assert_eq!(page["entries"].as_array().unwrap().len(), 5);
+    assert_eq!(of("Revise")["parent"], draft.to_string());
+    assert_eq!(of("Revise")["joins"], start.to_string());
+    assert_eq!(of("Revise again")["joins"], Value::Null);
+    assert_eq!(of("Merge draft")["joins"], Value::Null);
+}
+
 /// A path that was a file is a folder now, and the other way round: restoring
 /// one file or everything puts back what was there, and saves what goes.
 #[tokio::test]

@@ -52,6 +52,9 @@ enum LogEntry {
         id: String,
         /// The commit before it, to compare against; `null` for the first.
         parent: Option<String>,
+        /// The listed commit its line in the graph leads to, if that isn't its
+        /// parent: one that a merge brought in is not listed.
+        joins: Option<String>,
         /// Seconds since the Unix epoch.
         #[ts(type = "number")]
         time: i64,
@@ -61,7 +64,7 @@ enum LogEntry {
         #[serde(skip)]
         message: String,
         files: Vec<ChangedFile>,
-        resolved: Option<ops::ResolvedConflict>,
+        resolved: Option<Box<ops::ResolvedConflict>>,
         /// The other branches whose newest commit this is.
         branches: Vec<String>,
         /// Whether it is only on other branches, not on the default one.
@@ -160,11 +163,12 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         },
         id: commit.commit,
         parent: commit.parent,
+        joins: None,
         time: commit.time,
         summary: commit.summary,
         message: commit.message,
         files: commit.files,
-        resolved: commit.resolved,
+        resolved: commit.resolved.map(Box::new),
         branches: Vec::new(),
         aside: false,
     }
@@ -239,7 +243,21 @@ async fn log(
             if !has_branches {
                 return Ok((commits, names, Vec::new(), Vec::new()));
             }
-            let asides = ops::branch_logs(r, changes, head, LOG_DEPTH)?;
+            let logs = ops::branch_logs(r, changes, head, LOG_DEPTH)?;
+            let listed: HashSet<&str> = commits
+                .iter()
+                .chain(logs.iter().flatten())
+                .map(|c| c.commit.as_str())
+                .collect();
+            let joins = logs.iter().map(|log| {
+                let first = log.last().and_then(|first| first.parent.as_deref());
+                first
+                    .map(|from| ops::first_listed(r, from, &listed))
+                    .transpose()
+                    .map(Option::flatten)
+            });
+            let joins = joins.collect::<Result<Vec<_>, _>>()?;
+            let asides: Vec<_> = logs.into_iter().zip(joins).collect();
             Ok((commits, names, asides, ops::other_branches(r)?))
         })
         .await?;
@@ -263,8 +281,7 @@ async fn log(
     }
     entries.reverse();
     // A branch's commits count as made after the one it starts from, and go before it.
-    for aside in asides {
-        let from = aside.last().and_then(|first| first.parent.clone());
+    for (aside, from) in asides {
         let mut at = entries
             .iter()
             .find(|(_, entry)| matches!(entry, LogEntry::Commit { id, .. } if Some(id) == from.as_ref()))
@@ -273,8 +290,17 @@ async fn log(
         for commit in aside.into_iter().rev() {
             at = at.max(commit.time);
             let mut entry = commit_entry(commit, &ids);
-            if let LogEntry::Commit { aside, .. } = &mut entry {
+            if let LogEntry::Commit {
+                parent,
+                joins,
+                aside,
+                ..
+            } = &mut entry
+            {
                 *aside = true;
+                if own.is_empty() && from != *parent {
+                    *joins = from.clone();
+                }
             }
             own.push((at, entry));
         }

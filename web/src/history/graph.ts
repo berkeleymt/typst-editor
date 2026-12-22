@@ -38,7 +38,7 @@ export function layOut(entries: LogEntry[], working: string | undefined, hasMore
     const lane = entry.aside ? (waiting.find((at) => at > 0) ?? free()) : 0
     const joining = waiting.filter((at) => at !== lane)
     for (const at of joining) lanes[at] = undefined
-    lanes[lane] = entry.parent ?? undefined
+    lanes[lane] = entry.joins ?? entry.parent ?? undefined
     return { lane, above: above.filter((at) => !joining.includes(at)), below: isLast ? [] : taken(), joining, free: free() }
   })
   return { rows, start, hasLine: isKnown }
