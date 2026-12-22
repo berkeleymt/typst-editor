@@ -582,7 +582,12 @@ test("an old file that doesn't compile doesn't show another file's pages", async
   await expect(page.getByRole('row', { name: 'broken.typ' }).getByRole('img', { name: 'Has errors' })).toBeVisible()
   await expect(page.locator('.cm-lintRange-error')).toHaveText('"gone.typ"')
   await expect(preview).not.toContainText('badgers')
+  // The preview stays on the broken file beside one without pages, and so does its error.
   await page.getByRole('row', { name: 'notes.md' }).click()
+  await expect(page.locator('.cm-content')).toContainText('Notes')
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  await page.getByRole('row', { name: 'good.typ' }).click()
+  await expect(preview).toContainText('badgers')
   await expect(page.getByText('1 error', { exact: true })).toBeHidden()
   await expect(page.getByRole('img', { name: 'Has errors' })).toHaveCount(0)
 })
