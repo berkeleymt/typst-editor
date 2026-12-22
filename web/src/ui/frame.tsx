@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { Link, type LinkProps } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 
 import { shared } from './styles'
 import { color, motion, radius } from './tokens.stylex'
@@ -75,16 +75,15 @@ type WhereProps = { parents?: { label: string; link: LinkProps }[]; here: string
 export function Where({ parents = [], here }: WhereProps) {
   return (
     <nav aria-label="Location" {...stylex.props(styles.where)}>
-      {parents.map(({ label, link }) => (
-        <span key={label}>
-          <Link {...link} {...stylex.props(styles.parent)}>
+      {parents.map(({ label, link }, i) => (
+        <Fragment key={i}>
+          <Link {...link} {...stylex.props(styles.parent, shared.truncate)}>
             {label}
           </Link>
           <span aria-hidden {...stylex.props(styles.slash)}>
-            {' '}
             /
           </span>
-        </span>
+        </Fragment>
       ))}
       <span aria-current="page" {...stylex.props(styles.here, shared.truncate)}>
         {here}

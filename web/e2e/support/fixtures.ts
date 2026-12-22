@@ -4,12 +4,22 @@
  * Everything that depends on how the screens look is in `Person`, so a change
  * to them is a change here and not in every test.
  */
-import { type BrowserContext, expect, type Locator, type Page, test as base } from '@playwright/test'
+import { type APIResponse, type BrowserContext, expect, type Locator, type Page, test as base } from '@playwright/test'
 
 import { Network } from './network.ts'
 import { Server } from './server.ts'
 
 export { expect }
+
+/** The first preview in a browser waits for the compiler to load, and the first completion for the language server. */
+export const LOADING = { timeout: 90_000 }
+
+/** Fails with what the server said unless it answered that all is well. */
+async function ok(answer: Promise<APIResponse>): Promise<APIResponse> {
+  const response = await answer
+  expect(response.ok(), await response.text()).toBe(true)
+  return response
+}
 
 export class Person {
   readonly name: string
@@ -27,8 +37,31 @@ export class Person {
     this.session = session
   }
 
-  private get content() {
+  /** The text of the open file. */
+  get content() {
     return this.page.locator('.cm-content')
+  }
+
+  /** A second tab in the same browser. */
+  async openTab() {
+    return new Person(this.name, { page: await this.context.newPage(), network: this.network }, this.session)
+  }
+
+  /** A file or folder in the file tree. */
+  fileRow(name: string) {
+    return this.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name })
+  }
+
+  /** Picks something from the menu of a file or folder in the tree. */
+  async chooseForFile(name: string, action: string) {
+    await this.fileRow(name).click({ button: 'right' })
+    await this.page.getByRole('menuitem', { name: action, exact: true }).click()
+  }
+
+  /** Picks something from the title bar's menu. */
+  async chooseFromMore(action: string) {
+    await this.page.getByRole('button', { name: 'More', exact: true }).click()
+    await this.page.getByRole('menuitem', { name: action }).click()
   }
 
   /** Uses vim keys from the next `open` on. */
@@ -108,6 +141,11 @@ export class Person {
   async replaceText(text: string) {
     await this.content.click()
     await this.page.keyboard.press('Control+a')
+    await this.paste(text)
+  }
+
+  /** Pastes this over whatever is selected. */
+  async paste(text: string) {
     await this.content.evaluate((content, pasted) => {
       const clipboardData = new DataTransfer()
       clipboardData.setData('text/plain', pasted)
@@ -137,14 +175,18 @@ export class Person {
     await this.context.setOffline(false)
   }
 
+  /** Waits long enough for what was typed offline to be on this browser's disk. */
+  async editsReachDisk() {
+    await this.page.waitForTimeout(500)
+  }
+
   async seesOffline(timeout?: number) {
     await this.page.getByText('Offline').waitFor({ timeout })
   }
 
   /** Signs out as another tab would, leaving this page as it is. */
   async signOutElsewhere() {
-    const response = await this.context.request.post('/auth/logout')
-    expect(response.ok(), await response.text()).toBe(true)
+    await ok(this.context.request.post('/auth/logout'))
   }
 
   /** Waits until the page says that everything typed here is saved. */
@@ -181,8 +223,7 @@ export class Person {
 
   /** Commits every change through the API, and gives null when the default branch already has all of it. */
   async commitIfChanged(message: string): Promise<string | null> {
-    const response = await this.context.request.post(`${this.session.api}/commit`, { data: { message } })
-    expect(response.ok(), await response.text()).toBe(true)
+    const response = await ok(this.context.request.post(`${this.session.api}/commit`, { data: { message } }))
     return (await response.json()).commit
   }
 
@@ -195,31 +236,22 @@ export class Person {
         return session.conflicts.map((conflict: { path: string }) => conflict.path)
       })
       .toContain(path)
-    const response = await request.post(`${this.session.api}/resolve`, { data: { path, keep } })
-    expect(response.ok(), await response.text()).toBe(true)
-  }
-
-  async delete(path: string) {
-    const response = await this.context.request.delete(`${this.session.api}/files/${path}`)
-    expect(response.ok(), await response.text()).toBe(true)
+    await ok(request.post(`${this.session.api}/resolve`, { data: { path, keep } }))
   }
 
   /** Replaces the whole file through the API, as an upload does. */
   async replace(path: string, content: string | Buffer) {
-    const response = await this.context.request.put(`${this.session.api}/files/${path}`, { data: content })
-    expect(response.ok(), await response.text()).toBe(true)
+    await ok(this.context.request.put(`${this.session.api}/files/${path}`, { data: content }))
   }
 
   /** Discards the session through the API, so that nobody is editing the workspace. */
   async discardSession() {
-    const response = await this.context.request.delete(this.session.api)
-    expect(response.ok(), await response.text()).toBe(true)
+    await ok(this.context.request.delete(this.session.api))
   }
 
   /** The workspace's open sessions. */
   async sessionIds(): Promise<string[]> {
-    const response = await this.context.request.get(this.session.workspaceApi)
-    expect(response.ok(), await response.text()).toBe(true)
+    const response = await ok(this.context.request.get(this.session.workspaceApi))
     return (await response.json()).sessions.map(({ id }: { id: string }) => id)
   }
 
@@ -235,26 +267,21 @@ export class Person {
   }
 
   async rename(from: string, to: string) {
-    const response = await this.context.request.post(`${this.session.api}/rename`, { data: { from, to } })
-    expect(response.ok(), await response.text()).toBe(true)
+    await ok(this.context.request.post(`${this.session.api}/rename`, { data: { from, to } }))
   }
 
   /** Drops the session's changes to a file, whoever made them. */
   async discard(path: string) {
-    const response = await this.context.request.post(`${this.session.api}/discard`, { data: { path } })
-    expect(response.ok(), await response.text()).toBe(true)
+    await ok(this.context.request.post(`${this.session.api}/discard`, { data: { path } }))
   }
 
   async remove(path: string) {
-    const response = await this.context.request.delete(`${this.session.api}/files/${path}`)
-    expect(response.ok(), await response.text()).toBe(true)
+    await ok(this.context.request.delete(`${this.session.api}/files/${path}`))
   }
 
   /** The file as the server has saved it to the session's git ref. */
   async savedText(path: string): Promise<string> {
-    const response = await this.context.request.get(`${this.session.api}/files/${path}`)
-    expect(response.ok(), await response.text()).toBe(true)
-    return response.text()
+    return (await ok(this.context.request.get(`${this.session.api}/files/${path}`))).text()
   }
 
   /** Texts this browser kept because their file went away before they could be sent. */
@@ -365,10 +392,8 @@ export const test = base.extend<Fixtures, { server: Server }>({
       const browsers: Browser[] = []
       for (const name of names) browsers.push(await signIn(name))
       const { request } = browsers[0].page.context()
-      const created = await request.post('/api/workspaces', { data: { repo } })
-      expect(created.ok(), await created.text()).toBe(true)
-      const started = await request.post(`/api/w/${workspace}/sessions`, { data: {} })
-      expect(started.ok(), await started.text()).toBe(true)
+      await ok(request.post('/api/workspaces', { data: { repo } }))
+      const started = await ok(request.post(`/api/w/${workspace}/sessions`, { data: {} }))
 
       const session = new Session(workspace, repo, (await started.json()).id)
       return browsers.map((browser, i) => new Person(names[i], browser, session))

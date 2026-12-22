@@ -125,7 +125,7 @@ async fn serve() -> Result<()> {
                         .then(|| HeaderValue::from_static("public, max-age=31536000, immutable"))
                 },
             ))
-            .service(ServeDir::new(dir.join("assets")));
+            .service(ServeDir::new(dir.join("assets")).precompressed_br());
         let rest = tower::ServiceBuilder::new()
             .layer(SetResponseHeaderLayer::overriding(
                 header::CACHE_CONTROL,
