@@ -20,6 +20,11 @@ declare module '@tanstack/react-router' {
   }
 }
 
+// Keeps the compiler, fonts and packages in the browser so a second visit doesn't download them again.
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  void navigator.serviceWorker.register('/sw.js')
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>

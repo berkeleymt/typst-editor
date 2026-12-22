@@ -18,22 +18,27 @@ const FOREVER: (header::HeaderName, &str) = (
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/typst/fonts", get(font_count))
-        .route("/api/typst/fonts/{index}", get(font))
+        .route("/api/typst/fonts", get(font_names))
+        .route("/api/typst/fonts/{name}", get(font))
         .route("/api/typst/packages/preview/{archive}", get(package))
 }
 
-/// How many fonts there are; the browser then fetches each by index.
-async fn font_count(_: CurrentUser) -> Json<usize> {
-    Json(typst::fonts().len())
+/// The names of the fonts; the browser then fetches each by name.
+async fn font_names(_: CurrentUser) -> Json<Vec<&'static str>> {
+    Json(
+        typst::named_fonts()
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect(),
+    )
 }
 
-async fn font(_: CurrentUser, Path(index): Path<usize>) -> Result<Response, ApiError> {
-    let font = typst::fonts()
-        .get(index)
-        .copied()
+async fn font(_: CurrentUser, Path(name): Path<String>) -> Result<Response, ApiError> {
+    let (_, font) = typst::named_fonts()
+        .iter()
+        .find(|(n, _)| *n == name)
         .ok_or(ApiError::NotFound)?;
-    Ok(([FOREVER, (header::CONTENT_TYPE, "font/otf")], font).into_response())
+    Ok(([FOREVER, (header::CONTENT_TYPE, "font/otf")], *font).into_response())
 }
 
 /// A Typst Universe package, fetched once and then served from disk.

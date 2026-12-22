@@ -98,11 +98,9 @@ const shadowed = new Set<string>()
 async function init(workspace: string, session: string) {
   filesUrl = `/api/w/${workspace}/sessions/${session}/files`
   // The same font files the server's PDF export uses.
-  const count: number = await fetch('/api/typst/fonts').then((r) => r.json())
+  const names: string[] = await fetch('/api/typst/fonts').then((r) => r.json())
   const fonts = await Promise.all(
-    Array.from({ length: count }, (_, i) =>
-      fetch(`/api/typst/fonts/${i}`).then(async (r) => new Uint8Array(await r.arrayBuffer())),
-    ),
+    names.map((name) => fetch(`/api/typst/fonts/${name}`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
   )
   const files = new SessionFiles()
   const created = createTypstCompiler()

@@ -11,9 +11,11 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::Router;
+use axum::http::{HeaderValue, header};
 use sqlx::PgPool;
 use tower_http::{
     services::{ServeDir, ServeFile},
+    set_header::SetResponseHeaderLayer,
     trace::TraceLayer,
 };
 
@@ -90,7 +92,27 @@ async fn main() -> Result<()> {
     if let Some(dir) = &config.static_dir {
         // Client-side routes all load the app shell.
         let shell = ServeFile::new(dir.join("index.html"));
-        app = app.fallback_service(ServeDir::new(dir).fallback(shell));
+        // Files under /assets have their contents' hash in the name; everything
+        // else (the shell, the service worker) is checked with the server each time.
+        let assets = tower::ServiceBuilder::new()
+            .layer(SetResponseHeaderLayer::overriding(
+                header::CACHE_CONTROL,
+                |response: &axum::http::Response<_>| {
+                    // A missing file must not be remembered as missing.
+                    response
+                        .status()
+                        .is_success()
+                        .then(|| HeaderValue::from_static("public, max-age=31536000, immutable"))
+                },
+            ))
+            .service(ServeDir::new(dir.join("assets")));
+        let rest = tower::ServiceBuilder::new()
+            .layer(SetResponseHeaderLayer::overriding(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache"),
+            ))
+            .service(ServeDir::new(dir).fallback(shell));
+        app = app.nest_service("/assets", assets).fallback_service(rest);
     }
     let app = app.layer(TraceLayer::new_for_http()).with_state(state);
 

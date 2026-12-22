@@ -46,6 +46,40 @@ jobs:
       - run: pnpm lint
       - run: pnpm build
 
+  # The whole app in a real browser: the latency budgets and the warm-visit cache.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: docker compose up -d --wait
+      - run: dev/seed.sh
+      - run: pnpm install --frozen-lockfile && pnpm build && pnpm exec playwright install --with-deps chromium
+        working-directory: web
+      - run: cargo build --locked
+        working-directory: server
+      - name: Start the server
+        working-directory: server
+        run: |
+          set -a && . ../.env.example && set +a
+          PUBLIC_URL=http://localhost:3000 STATIC_DIR=../web/dist ./target/debug/typst-editor > ../server.log 2>&1 &
+          timeout 60 sh -c 'until curl -sf localhost:3000/healthz; do sleep 1; done'
+      - run: pnpm e2e
+        working-directory: web
+      - if: failure()
+        run: cat server.log
+
   image:
     runs-on: ubuntu-latest
     permissions:

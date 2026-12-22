@@ -14,6 +14,19 @@ pub fn fonts() -> Vec<&'static [u8]> {
     typst_assets::fonts().collect()
 }
 
+/// The same fonts, each under a name made from its contents, so a browser can
+/// keep one forever and still get the new file when the fonts change.
+pub fn named_fonts() -> &'static [(String, &'static [u8])] {
+    use sha2::{Digest, Sha256};
+    static FONTS: std::sync::OnceLock<Vec<(String, &'static [u8])>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        fonts()
+            .into_iter()
+            .map(|font| (hex::encode(&Sha256::digest(font)[..12]), font))
+            .collect()
+    })
+}
+
 /// Typst Universe packages, downloaded once and kept on disk.
 pub struct PackageCache {
     dir: PathBuf,

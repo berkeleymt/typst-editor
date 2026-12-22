@@ -51,6 +51,8 @@ Checks, as CI runs them:
 ```sh
 (cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 (cd web && pnpm lint && pnpm build)
+# Browser test of the latency budgets, against the running app on :3000 serving web/dist:
+(cd web && pnpm e2e)
 ```
 
 ## Configuration
