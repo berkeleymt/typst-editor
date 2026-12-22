@@ -19,7 +19,7 @@ const styles = stylex.create({
   active: { backgroundColor: color.pressed },
   icon: { display: 'grid', color: color.ink3 },
   folder: { color: color.ink3, marginLeft: 8, fontSize: text.small },
-  ex: { fontFamily: font.code, fontSize: text.micro, color: color.ink3 },
+  ex: { fontFamily: font.inline, fontSize: text.micro, color: color.ink3 },
   none: { padding: 32, textAlign: 'center', color: color.ink3 },
   footer: { display: 'flex', flexShrink: 0, gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
   hint: { display: 'inline-flex', gap: 6 },
