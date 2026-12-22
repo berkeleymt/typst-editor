@@ -228,6 +228,15 @@ impl App {
         remote
     }
 
+    /// Stops the server from changing the rows of the open sessions for now.
+    pub async fn hold_sessions(&self) -> HeldSessions {
+        let mut conn = PgConnection::connect(&self.db).await.unwrap();
+        for query in ["BEGIN", "SELECT id FROM edit_sessions FOR UPDATE"] {
+            sqlx::query(query).execute(&mut conn).await.unwrap();
+        }
+        HeldSessions(conn)
+    }
+
     /// Changes a person's role on a workspace directly, which has no API yet.
     pub async fn set_role(&self, slug: &str, subject_type: &str, subject: &str, role: &str) {
         let mut conn = PgConnection::connect(&self.db).await.unwrap();
@@ -244,6 +253,10 @@ impl App {
         .unwrap();
     }
 }
+
+/// Holds off whatever the server next writes about the sessions themselves,
+/// until it is dropped.
+pub struct HeldSessions(PgConnection);
 
 impl Drop for App {
     fn drop(&mut self) {

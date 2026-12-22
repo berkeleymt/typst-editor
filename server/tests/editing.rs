@@ -258,6 +258,57 @@ async fn text_typed_offline_survives_a_restart_and_someone_elses_commit() {
         .await;
 }
 
+/// Grace types while disconnected, Ada renames the file, and the server crashes
+/// as soon as the rename is confirmed. Grace's text still follows the file.
+#[tokio::test]
+async fn text_typed_offline_follows_a_rename_confirmed_just_before_a_crash() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
+    let mut offline = g.take("main.typ");
+    g.vanish();
+    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+
+    // Postgres is slow to move the document, so that a crash can come first.
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::raw_sql("BEGIN; LOCK TABLE live_docs IN SHARE MODE")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let mut rename = std::pin::pin!(session.rename("main.typ", "moved.typ"));
+    let confirmed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut rename)
+        .await
+        .ok();
+    if confirmed.is_none() {
+        sqlx::raw_sql("COMMIT").execute(&mut db).await.unwrap();
+        rename.await.ok();
+    }
+    app.crash();
+    drop(db);
+    app.restart().await;
+
+    let mut g = graces.live().await;
+    g.reopen("main.typ", offline, &doc_id).await;
+    assert_eq!(
+        g.moved.get("main.typ").map(String::as_str),
+        Some("moved.typ"),
+        "her browser wasn't told where the file went"
+    );
+    let offline = g.take("main.typ");
+    let text = "= Title\n\nFirst line.\nTyped on the train.\n";
+    assert_eq!(g.open_with("moved.typ", offline).await, text);
+    graces.saved("moved.typ", text).await;
+}
+
 /// While Grace is offline, someone pushes a change to the file she is typing
 /// in. Nobody has it open on the server at that moment. When she reconnects
 /// she gets their change and keeps her own.

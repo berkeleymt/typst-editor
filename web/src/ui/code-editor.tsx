@@ -10,6 +10,7 @@ import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
 import { typstSyntax } from '../lib/typst-syntax'
+import { changeGutter, compareWith } from './change-gutter'
 import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from './read-only'
@@ -34,6 +35,8 @@ type Props = {
   relativeNumbers?: boolean
   /** Language support for this file (completion, hover), if it has any. */
   language?: Extension
+  /** Marks the lines that differ from this text; null until it is known. Leave out to mark nothing. */
+  compareTo?: string | null
   autoFocus?: boolean
   /** Put the cursor here and scroll to it; a new object each time, even for the same place. */
   goTo?: Place | null
@@ -86,11 +89,12 @@ function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   )
 }
 
-export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
+export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const keys = useRef(new Compartment())
   const numbers = useRef(new Compartment())
+  const comparison = useRef(new Compartment())
   const isRelative = useRef(relativeNumbers)
 
   const cursorMoved = useEffectEvent((place: Place) => onCursor?.(place))
@@ -100,6 +104,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
     if (autoFocus) editor.focus()
   })
   const vimAtStart = useEffectEvent(() => (vimKeys ? vim() : []))
+  const comparedAtStart = useEffectEvent(() => compareWith(compareTo ?? null))
 
   useEffect(() => {
     const editor = new EditorView({
@@ -112,6 +117,10 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
           keys.current.of(vimAtStart()),
           keyRepeat,
           sharedUndo(text),
+          // Before the line numbers, so it is left of them. There with nothing to compare too,
+          // so the text doesn't move when Edit is pressed.
+          changeGutter,
+          comparison.current.of(comparedAtStart()),
           numbers.current.of(isRelative.current ? fromCursor : []),
           editorSetup,
           keymap.of([indentWithTab]),
@@ -158,6 +167,10 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
     isRelative.current = relativeNumbers
     view.current?.dispatch({ effects: numbers.current.reconfigure(relativeNumbers ? fromCursor : []) })
   }, [relativeNumbers])
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: comparison.current.reconfigure(compareWith(compareTo ?? null)) })
+  }, [compareTo])
 
   useEffect(() => {
     const editor = view.current

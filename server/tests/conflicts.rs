@@ -1155,6 +1155,44 @@ async fn a_conflict_with_a_file_main_renamed_is_listed_once() {
     assert_eq!(remote.read("moved.typ").unwrap(), text("Theirs."));
 }
 
+/// Loading the session while it is half way through following main shows the
+/// same as right after: only its own changes, and only what really conflicts.
+#[tokio::test]
+async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
+    let app = App::start().await;
+    let text = |line: &str| format!("= Title\n\nOne.\n\nTwo.\n\n{line}\n\nThree.\n\nFour.\n");
+    let started = text("Start.");
+    let remote = app.workspace("docs", &[("a.typ", &started)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("a.typ", text("Mine.")).await.ok();
+
+    // The session's files move first, and what they are compared with after that.
+    let held = app.hold_sessions().await;
+    remote.rename("a.typ", "moved.typ", &text("Theirs."));
+    let mut during = Value::Null;
+    let moved = support::eventually(async || {
+        during = session.view().await;
+        support::names(&during["files"]).contains(&"moved.typ".to_owned())
+    })
+    .await;
+    assert!(moved, "the session never got main's file");
+    assert_eq!(support::names(&during["conflicts"]), ["a.typ"]);
+    assert_eq!(support::names(&during["changes"]), ["a.typ"]);
+
+    let list = async || ada.get("/api/w/docs").await.json()["sessions"][0]["changed"].clone();
+    assert_eq!(list().await, json!(["a.typ"]));
+
+    drop(held);
+    let done = support::eventually(async || app.log().contains("session followed"));
+    assert!(done.await, "the session never finished following main");
+    let after = session.view().await;
+    for part in ["base_commit", "files", "conflicts", "changes"] {
+        assert_eq!(after[part], during[part], "{part}");
+    }
+}
+
 /// The session's folder is kept over a file main has by that name. Committing
 /// only one file of the folder replaces main's file and records the conflict.
 #[tokio::test]

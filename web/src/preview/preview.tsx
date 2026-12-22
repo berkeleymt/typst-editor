@@ -4,10 +4,10 @@ import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace } from '@/lib/api'
 
+import { IconButton } from '../ui/button'
 import { EmptyState, Spinner } from '../ui/feedback'
-import { CircleAlert } from '../ui/icons'
+import { CircleAlert, FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
 import { PaneHeader } from '../ui/pane'
-import { cls } from '../ui/styles'
 import { color, motion, radius, text } from '../ui/tokens.stylex'
 
 import { type Problem, toProblem } from './problems'
@@ -17,9 +17,11 @@ import { previewStarting } from './starting'
 
 const STYLE = `
   :host > .shared { position: absolute; width: 0; height: 0; }
+  .pages { display: flex; flex-direction: column; align-items: center; gap: 16px; }
   .sheet {
-    max-width: 100%;
-    margin-inline: auto;
+    flex-shrink: 0;
+    /* Without a --point, the widest page fills the width there is. */
+    width: calc(var(--width) * var(--point, 100% / var(--widest)));
     background: white;
     box-shadow: 0 0 0 1px rgb(0 0 0 / 11%);
     /* Pages out of sight aren't laid out until they are scrolled to. */
@@ -41,7 +43,7 @@ const STYLE = `
 class Sheets {
   /** The glyphs and clips every page points at. */
   private shared = document.createElement('div')
-  private sheets = new Map<number, HTMLElement>()
+  private sheets = new Map<string, HTMLElement>()
   private pages = document.createElement('div')
 
   constructor(host: HTMLElement) {
@@ -49,6 +51,7 @@ class Sheets {
     const style = document.createElement('style')
     style.textContent = STYLE
     this.shared.className = 'shared'
+    this.pages.className = 'pages'
     root.replaceChildren(style, this.shared, this.pages)
   }
 
@@ -56,10 +59,12 @@ class Sheets {
   show({ order, added, shared }: Pages) {
     const unused = shared === null ? [] : this.share(sanitizedPages(shared))
     for (const { key, svg, width, height } of added) {
+      if (this.sheets.has(key)) continue
       const sheet = document.createElement('div')
       sheet.className = 'sheet'
       Object.assign(sheet.dataset, { width, height })
-      Object.assign(sheet.style, { width: `${width}px`, aspectRatio: `${width} / ${height}` })
+      sheet.style.setProperty('--width', String(width))
+      sheet.style.aspectRatio = `${width} / ${height}`
       sheet.append(sanitizedPages(svg))
       this.sheets.set(key, sheet)
     }
@@ -73,6 +78,7 @@ class Sheets {
       const sheet = this.sheets.get(key)!
       if (this.pages.children[i] !== sheet) this.pages.insertBefore(sheet, this.pages.children[i] ?? null)
     })
+    this.pages.style.setProperty('--widest', String(Math.max(...this.all().map((sheet) => Number(sheet.dataset.width)))))
     // Only now that the pages that used them are gone.
     for (const def of unused) def.remove()
   }
@@ -126,18 +132,26 @@ type Props = {
   reveal?: PagePlace | null
   /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
   onProblems?: (problems: Problem[]) => void
-  zoom?: number
   /** Buttons at the end of the header. */
   actions?: ReactNode
 }
 
 /** How long one compile may take before the worker is taken to be stuck; as long as the server gives a PDF. */
 const COMPILE_LIMIT_MS = 30_000
+/** How long after the last change a new worker is started to replace a bloated one. */
+const REPLACE_AFTER_MS = 1000
+
+const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+
+const ZOOM_STEP = 1.2
+const MIN_ZOOM = 0.25
+const MAX_ZOOM = 6
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
-  pages: (zoom: number) => ({ width: 'fit-content', maxWidth: zoom > 1 ? 'none' : '100%', marginInline: 'auto', zoom, transitionProperty: 'opacity', transitionDuration: motion.move }),
+  pages: { transitionProperty: 'opacity', transitionDuration: motion.move },
+  zoomed: (zoom: number) => ({ width: 'max-content', minWidth: '100%', '--point': `${zoom}px` }),
   marker: {
     position: 'absolute',
     width: 12,
@@ -157,7 +171,7 @@ const styles = stylex.create({
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, zoom = 1, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -186,10 +200,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   useEffect(() => (isStarting ? previewStarting() : undefined), [isStarting])
 
   useEffect(() => {
-    const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
-    worker.current = created
-    let drawn: Sheets | undefined
-    const send = (message: ToWorker) => created.postMessage(message)
+    sheets.current ??= new Sheets(container.current!)
+    let created = startWorker()
     let compiling = latest.current
     let timer: number | undefined
     // Without new pages the last good ones stay, but only those of the same document.
@@ -198,8 +210,45 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
       if (!isSame) sheets.current?.clear()
       setPagesShown(isSame ? 'stale' : 'none')
     }
+    // A new worker for the same document, which takes over once it has compiled it.
+    let next: Worker | undefined
+    let nextTimer: number | undefined
+    const dropNext = () => {
+      window.clearTimeout(nextTimer)
+      next?.terminate()
+      next = undefined
+    }
+    const startNext = () => {
+      const starting = (next = startWorker())
+      const send = (message: ToWorker) => starting.postMessage(message)
+      const sendTree = () => send({ type: 'tree', filesUrl: source.current.filesUrl, files: source.current.files.map(({ path, blob }) => ({ path, blob })) })
+      starting.onerror = dropNext
+      starting.onmessage = (event: MessageEvent<FromWorker>) => {
+        const { data } = event
+        if (data.type === 'ready') {
+          const { main, live } = source.current
+          sendTree()
+          if (live) send({ type: 'text', path: live.path, text: live.text.toString() })
+          send({ type: 'compile', id: latest.current, main })
+        } else if (data.type === 'failed') {
+          dropNext()
+        } else if (data.type === 'compiled') {
+          // Something changed meanwhile, or couldn't be read again: the current one knows better.
+          if (data.id !== latest.current || !data.pages) return dropNext()
+          next = undefined
+          created.terminate()
+          created = starting
+          listen()
+          // An autosave since then came without a compile.
+          sendTree()
+          receive(event)
+        }
+      }
+      send({ type: 'init' })
+    }
     const stop = (message: string) => {
       window.clearTimeout(timer)
+      dropNext()
       created.terminate()
       worker.current = null
       stopped.current = true
@@ -209,10 +258,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
       // What stopped it has been changed since.
       if (latest.current > compiling) revive.current()
     }
-    created.onerror = (event) => stop(event.message || "the compiler didn't load")
-    created.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+    const receive = ({ data }: MessageEvent<FromWorker>) => {
       if (data.type === 'ready') return setReady(true)
       if (data.type === 'failed') return stop(data.message)
+      dropNext()
       if (data.type === 'compiling') {
         compiling = data.id
         timer = window.setTimeout(() => stop('the document takes too long to compile'), COMPILE_LIMIT_MS)
@@ -224,20 +273,26 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
         setDiagnostics(data.diagnostics)
         setStatus({ state: 'ok', ms: data.ms })
       }
-      // A new worker starts over with all the pages.
       if (data.pages) {
-        drawn ??= sheets.current = new Sheets(container.current!)
         // The worker counts on these being known here, even if newer ones are on their way.
-        drawn.show(data.pages)
+        sheets.current?.show(data.pages)
         shown.current = data.id
         setPagesShown('current')
       } else if (current) {
         keepLast()
       }
+      if (data.bloated) nextTimer = window.setTimeout(startNext, REPLACE_AFTER_MS)
     }
-    send({ type: 'init' })
+    const listen = () => {
+      worker.current = created
+      created.onerror = (event) => stop(event.message || "the compiler didn't load")
+      created.onmessage = receive
+    }
+    listen()
+    created.postMessage({ type: 'init' } satisfies ToWorker)
     return () => {
       window.clearTimeout(timer)
+      dropNext()
       created.terminate()
       worker.current = null
       setReady(false)
@@ -246,7 +301,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
 
   // Compiles once after everything that changed together has been sent: a new
   // worker must not compile the saved text before it has the live text.
-  const source = useRef({ main, version })
+  const source = useRef({ filesUrl, files, main, version, live })
   const scheduled = useRef(false)
   const compile = useRef(() => {
     if (scheduled.current) return
@@ -263,8 +318,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     })
   })
   useEffect(() => {
-    source.current = { main, version }
-  }, [main, version])
+    source.current = { filesUrl, files, main, version, live }
+  }, [filesUrl, files, main, version, live])
 
   // What a compile reads besides the live text. Saving the open file only catches
   // up with that text, so it changes nothing here.
@@ -305,6 +360,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     }
   }, [ready, live])
 
+  /** Pixels per point, or null to fit the pages to the width. */
+  const [zoom, setZoom] = useState<number | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const marker = useRef<HTMLDivElement>(null)
   /** Where a page is on screen, and how many pixels a point on it takes. */
@@ -312,6 +369,64 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     const box = sheet.getBoundingClientRect()
     return { box, scale: box.width / Number(sheet.dataset.width) }
   }
+
+  /** Pixels per point on screen now; 0 while the preview is hidden, null without pages. */
+  function scaleNow() {
+    const first = sheets.current?.all()[0]
+    return first ? measure(first).scale : null
+  }
+
+  function zoomBy(factor: number) {
+    const now = scaleNow()
+    if (!now) return
+    // Fitted pages can be past the limits already; zooming in must not shrink them, nor zooming out grow them.
+    const next = factor > 1 ? Math.max(now, Math.min(MAX_ZOOM, now * factor)) : Math.min(now, Math.max(MIN_ZOOM, now * factor))
+    if (next !== now) setZoom(next)
+  }
+
+  // Whether zoomed or fitted to a new width, the middle of the view stays on the same spot, and the top stays the top.
+  useEffect(() => {
+    const [view, content] = [scroller.current, container.current]
+    if (!view || !content) return
+    // The spot is noted before the size changes: by the time the change is
+    // seen, a shorter document may have moved the scroll position.
+    let spot: { scale: number; page: number; x: number; y: number; atTop: boolean } | null = null
+    const middle = () => {
+      const box = view.getBoundingClientRect()
+      return { x: box.left + view.clientWidth / 2, y: box.top + view.clientHeight / 2 }
+    }
+    const resized = (scale: number) => spot !== null && Math.abs(scale / spot.scale - 1) > 0.001
+    const note = () => {
+      const scale = scaleNow()
+      if (scale === null) spot = null
+      if (!scale || resized(scale)) return
+      const { x, y } = middle()
+      const boxes = sheets.current!.all().map((sheet) => sheet.getBoundingClientRect())
+      const page = Math.max(0, boxes.findLastIndex((box) => box.top <= y))
+      const box = boxes[page]
+      spot = { scale, page, x: (x - box.left) / box.width, y: (y - box.top) / box.height, atTop: view.scrollTop === 0 }
+    }
+    const observer = new ResizeObserver(() => {
+      const scale = scaleNow()
+      const sheet = spot && sheets.current?.all()[spot.page]
+      if (scale && spot && sheet && resized(scale)) {
+        const { x, y } = middle()
+        const box = sheet.getBoundingClientRect()
+        view.scrollBy({
+          left: box.left + spot.x * box.width - x,
+          top: spot.atTop ? -view.scrollTop : box.top + spot.y * box.height - y,
+        })
+      }
+      if (scale) spot = null
+      note()
+    })
+    observer.observe(content)
+    view.addEventListener('scroll', note, { passive: true })
+    return () => {
+      observer.disconnect()
+      view.removeEventListener('scroll', note)
+    }
+  }, [])
 
   const pressed = useRef({ x: 0, y: 0 })
 
@@ -363,6 +478,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   useEffect(() => () => onProblems?.([]), [onProblems])
   const isBlank = pagesShown === 'none' && problems.some((p) => p.severity === 'error')
 
+  const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), pagesShown === 'stale' && styles.stale)
+
   return (
     <div {...stylex.props(styles.root)}>
       <PaneHeader flush tinted title={main}>
@@ -372,6 +489,17 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
             Starting…
           </span>
         )}
+        {zoom !== null && (
+          <IconButton label="Fit to width" size="sm" onPress={() => setZoom(null)}>
+            <FitWidth size={15} />
+          </IconButton>
+        )}
+        <IconButton label="Zoom out" size="sm" onPress={() => zoomBy(1 / ZOOM_STEP)}>
+          <ZoomOut size={15} />
+        </IconButton>
+        <IconButton label="Zoom in" size="sm" onPress={() => zoomBy(ZOOM_STEP)}>
+          <ZoomIn size={15} />
+        </IconButton>
         {actions}
       </PaneHeader>
       <div ref={scroller} {...stylex.props(styles.scroller)}>
@@ -380,7 +508,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           onPointerEnter={onEnterPages}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
-          className={`typst-pages ${cls(styles.pages(zoom), pagesShown === 'stale' && styles.stale)}`}
+          {...pages}
+          className={`typst-pages ${pages.className}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
         {isBlank && (
