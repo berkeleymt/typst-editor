@@ -52,6 +52,23 @@ function build(files: BufferFile[], isCollapsed: (path: string) => boolean): Bui
   return { sections, text: all.join('\n') }
 }
 
+const endOf = ({ lines, from }: Section) => from + lines.reduce((sum, { text }) => sum + text.length + 1, 0) - 1
+
+/** The files that look the same in both, as pairs of indexes in order. */
+function kept(old: Section[], next: Section[]) {
+  const isSame = (a: Section, b: Section) =>
+    a.file.path === b.file.path && a.lines.length === b.lines.length && a.lines.every(({ kind, text }, n) => kind === b.lines[n].kind && text === b.lines[n].text)
+  const pairs: [number, number][] = []
+  let last = -1
+  next.forEach((section, j) => {
+    const i = old.findIndex((other, i) => i > last && isSame(other, section))
+    if (i < 0) return
+    pairs.push([i, j])
+    last = i
+  })
+  return pairs
+}
+
 class NumberMarker extends GutterMarker {
   readonly line: BufferLine
   constructor(line: BufferLine) {
@@ -274,11 +291,14 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
 
   function reveal(editor: EditorView) {
     const section = isHeld.current && editor.state.field(drawn)?.sections.find((s) => s.file.path === jump?.path)
-    if (section) editor.dispatch({ effects: EditorView.scrollIntoView(section.from, { y: 'start', yMargin: HEADER }) })
+    if (section) editor.dispatch({ effects: EditorView.scrollIntoView(section.from, { y: 'start', yMargin: 0 }) })
   }
 
   const extensions = useEffectEvent((): Extension => [
     readOnlyText(readOnly),
+    // Or it would drop the carriage returns that the positions here count.
+    EditorState.lineSeparator.of('\n'),
+    EditorView.scrollMargins.of(() => ({ top: HEADER })),
     vimMode.of(vimKeys ? vim() : []),
     drawn,
     numbers,
@@ -318,16 +338,22 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
   const show = useEffectEvent((editor: EditorView) => {
     const old = editor.state.field(drawn)?.sections ?? []
     const built = build(files, (path) => collapsed.has(path))
-    const textOf = ({ lines }: Section) => lines.map((l) => l.text).join('\n')
-    const isSameList = old.length === built.sections.length && old.every((s, i) => s.file.path === built.sections[i].file.path)
-    const changed = isSameList ? built.sections.filter((s, i) => textOf(s) !== textOf(old[i])) : built.sections
-    // File by file, so that the cursor and what was unfolded stay where they are in the others.
-    const changes = isSameList
-      ? built.sections.flatMap((s, i) => {
-          const [before, after] = [textOf(old[i]), textOf(s)]
-          return before === after ? [] : [{ from: old[i].from, to: old[i].from + before.length, insert: after }]
-        })
-      : [{ from: 0, to: editor.state.doc.length, insert: built.text }]
+    const keep = kept(old, built.sections)
+    // Only what lies between the files that are the same, so that the cursor, the selection
+    // and what was unfolded stay as they are in those.
+    const changes: { from: number; to: number; insert: string }[] = []
+    let [i, j] = [-1, -1]
+    for (const [nextI, nextJ] of [...keep, [old.length, built.sections.length]]) {
+      const isGap = nextI > i + 1 || nextJ > j + 1
+      if (isGap) {
+        const [from, to] = [i < 0 ? 0 : endOf(old[i]), old[nextI]?.from ?? editor.state.doc.length]
+        const insert = built.text.slice(j < 0 ? 0 : endOf(built.sections[j]), built.sections[nextJ]?.from)
+        changes.push({ from, to, insert })
+      }
+      ;[i, j] = [nextI, nextJ]
+    }
+    const same = new Set(keep.map(([, j]) => j))
+    const changed = built.sections.filter((_, j) => !same.has(j))
     editor.dispatch({ changes, effects: [setDrawn.of(draw(built, headerOf)), ...foldsOf(changed)] })
     reveal(editor)
     stick(editor)
