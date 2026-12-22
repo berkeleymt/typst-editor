@@ -6,6 +6,7 @@ import { Avatar } from './avatar'
 import { ChevronRight, CircleAlert, FilePlus, FileText, Folder, FolderOpen, Image, Pencil, Trash2, Undo, Upload } from './icons'
 import { buildTree, type TreeNode } from '../lib/tree'
 import { IconButton } from './button'
+import { Checkbox } from './choice'
 import { type MenuEntry, useContextMenu } from './menu'
 import { PaneHeader } from './pane'
 import type { Person } from './person'
@@ -42,13 +43,17 @@ const styles = stylex.create({
   open: { rotate: '90deg' },
   spacer: { width: 14, flexShrink: 0 },
   icon: { color: color.ink3 },
+  // In line with a checkbox in the header.
+  ticked: { paddingRight: 4 },
+  tick: { display: 'grid', placeItems: 'center', width: 16, height: 16, flexShrink: 0 },
   deleted: { textDecorationLine: 'line-through', color: color.ink3 },
   mark: { fontSize: text.micro, fontWeight: 600, width: 10, textAlign: 'center', flexShrink: 0 },
   inside: { width: 6, height: 6, marginInline: 2, borderRadius: radius.full, backgroundColor: color.accentText, flexShrink: 0 },
   errorInside: { backgroundColor: color.bad },
   error: { display: 'grid', flexShrink: 0, color: color.bad },
   added: { color: color.ok },
-  modified: { color: color.accentText },
+  modified: { color: color.warn },
+  renamed: { color: color.accentText },
   removed: { color: color.bad },
   conflict: { color: color.warn },
   input: {
@@ -70,8 +75,15 @@ const marks = {
   added: { letter: 'A', name: 'added', style: styles.added },
   modified: { letter: 'M', name: 'changed', style: styles.modified },
   deleted: { letter: 'D', name: 'deleted', style: styles.removed },
-  renamed: { letter: 'R', name: 'renamed', style: styles.modified },
+  renamed: { letter: 'R', name: 'renamed', style: styles.renamed },
   conflict: { letter: '!', name: 'also changed on the main branch', style: styles.conflict },
+}
+
+/** Checkboxes on the files, and on folders for all the files in them. */
+export type Ticks = {
+  ticked: Set<string>
+  disabled: Set<string>
+  onChange: (paths: string[], isTicked: boolean) => void
 }
 
 const NEW = '\0new'
@@ -81,6 +93,8 @@ type Props = {
   /** Names the tree, and heads it unless there is a `heading`. */
   title: string
   heading?: ReactNode
+  /** At the right of the header. */
+  actions?: ReactNode
   files: string[]
   selected?: string
   changes?: Map<string, ChangeKind>
@@ -90,19 +104,24 @@ type Props = {
   errors?: Set<string>
   /** Who has each file open. */
   people?: Map<string, Person[]>
-  canEdit: boolean
+  ticks?: Ticks
+  /** Shown at the end of a file's row, before its change. */
+  details?: (path: string) => ReactNode
+  /** Shown when the pointer rests on a file. */
+  notes?: Map<string, string>
+  canEdit?: boolean
   /** Low rows with a line down each open folder. */
   tight?: boolean
-  /** Straight on the window, with no line under the title. */
+  /** Straight on the window, with no line under the title until the list is scrolled. */
   bare?: boolean
   onSelect: (path: string) => void
   /** A file was double-clicked. */
   onKeep?: (path: string) => void
-  onCreate: (path: string) => void
-  onRename: (from: string, to: string) => void
-  onDelete: (path: string) => void
+  onCreate?: (path: string) => void
+  onRename?: (from: string, to: string) => void
+  onDelete?: (path: string) => void
   onDiscard?: (path: string) => void
-  onUpload: (dir: string, files: File[]) => void
+  onUpload?: (dir: string, files: File[]) => void
 }
 
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
@@ -117,9 +136,16 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
   return at === dir ? [{ name: '', path: NEW }, ...mapped] : mapped
 }
 
-export function FileTree({ title, heading, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
+function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
+  if (!from) return marks[change].name
+  const isMove = change === 'renamed' && from.split('/').at(-1) === name
+  return `${isMove ? 'moved' : marks[change].name} from ${from}`
+}
+
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
+  const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
   const context = useContextMenu('File actions')
@@ -166,8 +192,8 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
     if (to === from) return
     if (from !== null && to.startsWith(`${from}/`)) return void toast({ tone: 'bad', title: `${from} can't go inside itself` })
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
-    if (from === null) onCreate(to)
-    else onRename(from, to)
+    if (from === null) onCreate?.(to)
+    else onRename?.(from, to)
   }
 
   function openMenu(event: MouseEvent) {
@@ -186,7 +212,7 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
         { label: 'Rename', icon: <Pencil size={14} />, run: () => setNaming({ kind: 'rename', path }) },
         { label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ kind: 'move', path }) },
       )
-      if (isFile) more.push({ label: 'Delete', icon: <Trash2 size={14} />, danger: true, run: () => onDelete(path) })
+      if (isFile) more.push({ label: 'Delete', icon: <Trash2 size={14} />, danger: true, run: () => onDelete?.(path) })
     }
     if (isFile && onDiscard && changes?.has(path)) {
       more.push({ label: 'Discard changes', icon: <Undo size={14} />, danger: true, run: () => onDiscard(path) })
@@ -214,9 +240,27 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
     />
   )
 
+  function tickOf(node: TreeNode, { ticked, disabled, onChange }: Ticks) {
+    const inside = node.children ? files.filter((path) => path.startsWith(`${node.path}/`)) : [node.path]
+    const allowed = inside.filter((path) => !disabled.has(path))
+    const count = allowed.filter((path) => ticked.has(path)).length
+    return (
+      <span {...stylex.props(styles.tick)}>
+        <Checkbox
+          slot={null}
+          aria-label={node.path}
+          isSelected={count > 0 && count === allowed.length}
+          isIndeterminate={count > 0 && count < allowed.length}
+          isDisabled={allowed.length === 0}
+          onChange={(isOn) => onChange(allowed, isOn)}
+        />
+      </span>
+    )
+  }
+
   const item = (node: TreeNode) => {
     const change = changes?.get(node.path)
-    const changeName = change && (renames?.has(node.path) ? `${marks[change].name} from ${renames.get(node.path)}` : marks[change].name)
+    const changeName = change && nameOfChange(change, node, renames?.get(node.path))
     const here = people?.get(node.path) ?? []
     const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path)
     const changedInside = node.children && changes && [...changes.keys()].some((path) => path.startsWith(`${node.path}/`))
@@ -234,7 +278,7 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
           {({ level, isExpanded }) => {
             const Icon = node.children ? (isExpanded ? FolderOpen : Folder) : /\.(png|jpe?g|svg|gif|webp|pdf)$/i.test(node.name) ? Image : FileText
             return (
-              <div {...stylex.props(styles.content, styles.indent(level, tight ? 6 : 4))}>
+              <div title={notes?.get(node.path)} {...stylex.props(styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4))}>
                 {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
                 {node.children ? (
                   <Button slot="chevron" className={cls(styles.chevron)}>
@@ -259,6 +303,7 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
                     <CircleAlert size={14} />
                   </span>
                 )}
+                {!node.children && details?.(node.path)}
                 {change && (
                   <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, marks[change].style)}>
                     {marks[change].letter}
@@ -266,6 +311,7 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
                 )}
                 {errorInside && !isExpanded && <span role="img" aria-label="Has errors" {...stylex.props(styles.inside, styles.errorInside)} />}
                 {changedInside && !isExpanded && <span role="img" aria-label="Has changes" {...stylex.props(styles.inside)} />}
+                {ticks && tickOf(node, ticks)}
               </div>
             )
           }}
@@ -277,7 +323,8 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={heading ?? title} flush={tight} bare={bare}>
+      <PaneHeader title={heading ?? title} flush={tight} bare={bare} scrolled={scrolled}>
+        {actions}
         {canEdit && (
           <>
             <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
@@ -291,6 +338,7 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
       </PaneHeader>
       <div
         {...stylex.props(styles.tree, tight && styles.tightTree, bare && styles.bareTree)}
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         onContextMenu={openMenu}
         onDoubleClick={(e) => {
           const path = (e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key
@@ -313,7 +361,7 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
         <Tree
           aria-label={title}
           items={nodes.map((n) => ({ ...n, id: n.path }))}
-          dependencies={[changes, renames, errors, people, naming]}
+          dependencies={[changes, renames, errors, people, naming, ticks, details, notes]}
           selectionMode="single"
           selectedKeys={folder !== null ? [folder] : selected ? [selected] : []}
           onSelectionChange={(keys) => {
@@ -341,7 +389,7 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
         multiple
         hidden
         onChange={(e) => {
-          onUpload(uploadDir.current, [...(e.target.files ?? [])])
+          onUpload?.(uploadDir.current, [...(e.target.files ?? [])])
           e.target.value = ''
         }}
       />

@@ -106,6 +106,7 @@ function ChangedFile({ slug, session, path, startsOpen, jump, onEdit }: FileProp
     if (error) return <Note>Couldn't load this file: {error.message}</Note>
     if (before === undefined || after === undefined) return <Loading />
     if (before === after) return <Note>{change.from ? 'Moved without other changes.' : 'This file is empty.'}</Note>
+    if (!counts) return <Note>Too much changed in this file to show here.</Note>
     return <Diff before={before} after={after} />
   }
 

@@ -1,5 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
+import { encodePath } from '@/typst/files'
 import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, post, request, sessionUrl } from './api'
 import { encodePath } from '@/typst/files'
 import type { ChangedFile } from './generated/ChangedFile'
