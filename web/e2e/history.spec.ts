@@ -84,7 +84,7 @@ test('the history can be narrowed to a file, a folder or a person', async ({ sta
   await expect(version(page, 'Edit both')).toBeVisible()
   // The files asked about are open, the others only listed.
   await expect(shown(page)).toContainText('Sixteen rooms.')
-  await expect(shown(page).getByRole('button', { name: 'main.typ' })).toHaveAttribute('aria-expanded', 'false')
+  await expect(shown(page).getByRole('button', { name: 'main.typ', exact: true })).toHaveAttribute('aria-expanded', 'false')
 
   await choose(page, 'Files', 'main.typ')
   await expect(options).toHaveCount(3)
@@ -169,4 +169,91 @@ test('older versions load as the list is scrolled', async ({ startSession, serve
   }).toPass()
   await first.click()
   await expect(shown(page)).toContainText('Fifteen rooms.')
+})
+
+test('a file is restored from the history, and what it replaced is kept', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await alice.replace('main.typ', '= New\n')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  await alice.commit('Rewrite')
+
+  const { page } = alice
+  await openHistory(alice)
+  await version(page, 'Change main.typ, chapters/rooms.typ').click()
+  const restore = shown(page).getByRole('button', { name: 'Restore file main.typ' })
+  await expect(restore).toBeEnabled()
+
+  // Someone edits the file while this version is being looked at.
+  await bob.replace('main.typ', "Bob's draft.\n")
+  await restore.click()
+  const warning = page.getByRole('alertdialog', { name: 'Replace newer edits?' })
+  await expect(warning).toContainText('Bob edited main.typ')
+  await warning.getByRole('button', { name: 'Cancel' }).click()
+  expect(await alice.savedText('main.typ')).toBe("Bob's draft.\n")
+
+  await restore.click()
+  await warning.getByRole('button', { name: 'Restore file' }).click()
+  await expect(page.getByText('Restored main.typ')).toBeVisible()
+  expect(await alice.savedText('main.typ')).toBe(FILES['main.typ'])
+  expect(await alice.savedText('chapters/rooms.typ')).toBe('Sixteen rooms.\n')
+
+  // Bob's text is in the list, and can be put back the same way.
+  await version(page, 'Saved copy of main.typ').click()
+  await expect(shown(page)).toContainText("Bob's draft.")
+  await shown(page).getByRole('button', { name: 'Restore file' }).click()
+  await expect.poll(() => alice.savedText('main.typ')).toBe("Bob's draft.\n")
+})
+
+test('the whole workspace is restored without committing it', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('main.typ', '= New\n')
+  await alice.replace('extra.typ', 'Extra.\n')
+  await alice.commit('Rewrite')
+
+  const { page } = alice
+  await openHistory(alice)
+  await version(page, 'Change main.typ, chapters/rooms.typ').click()
+  await shown(page).getByRole('button', { name: 'Restore whole workspace' }).click()
+  await page.getByRole('alertdialog', { name: 'Restore the whole workspace?' }).getByRole('button', { name: 'Restore workspace' }).click()
+  await expect(page.getByText('Restored the whole workspace')).toBeVisible()
+  expect(await alice.savedText('main.typ')).toBe(FILES['main.typ'])
+  await expect(version(page, 'Saved copy of extra.typ')).toBeVisible()
+  // Nothing was committed.
+  await expect(versions(page).getByRole('option', { name: 'Rewrite' })).toHaveCount(1)
+  await page.getByRole('button', { name: 'Open workspace' }).click()
+  await expect(page).toHaveURL(/\/s\//)
+})
+
+test("others' edits are not replaced unasked when their times can't be read", async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await bob.replace('main.typ', "Bob's draft.\n")
+
+  const { page } = alice
+  await page.route('**/edits?*', (route) => route.fulfill({ status: 500, json: { error: 'Broken' } }))
+  await openHistory(alice)
+  const restore = shown(page).getByRole('button', { name: 'Restore file main.typ' })
+  await expect(restore).toBeEnabled()
+  await restore.click()
+  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('Bob edited main.typ')
+  expect(await alice.savedText('main.typ')).toBe("Bob's draft.\n")
+})
+
+test('restoring one file still warns about newer edits to the others', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await alice.replace('main.typ', '= New\n')
+  await alice.commit('Rewrite')
+
+  const { page } = alice
+  await openHistory(alice)
+  await version(page, 'Change main.typ, chapters/rooms.typ').click()
+  const restore = (file: string) => shown(page).getByRole('button', { name: `Restore file ${file}` })
+  await expect(restore('main.typ')).toBeEnabled()
+  await bob.replace('chapters/rooms.typ', "Bob's rooms.\n")
+
+  await restore('main.typ').click()
+  await expect(page.getByText('Restored main.typ')).toBeVisible()
+  await expect(version(page, 'Saved copy of main.typ')).toBeVisible()
+  await restore('chapters/rooms.typ').click()
+  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('Bob edited chapters/rooms.typ')
+  expect(await alice.savedText('chapters/rooms.typ')).toBe("Bob's rooms.\n")
 })
