@@ -50,6 +50,7 @@ import { CommitDialog } from '@/workspace/commit-dialog'
 import { Cursor } from '@/workspace/cursor'
 import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
 import { useFileTabs } from '@/workspace/use-file-tabs'
+import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
   tabRow: { display: 'flex', height: 38, flexShrink: 0, backgroundColor: color.strip },
@@ -146,6 +147,7 @@ function Workspace({ slug }: { slug: string }) {
   const [isCommitting, setIsCommitting] = useState(false)
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingHistory, setIsShowingHistory] = useState(false)
+  const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
 
   const show = (path: string | undefined) => {
@@ -347,6 +349,9 @@ function Workspace({ slug }: { slug: string }) {
         entries={[
           { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
           ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
+          ...(workspace.role === 'admin'
+            ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
+            : []),
         ]}
       >
         <IconButton label="More" size="sm">
@@ -515,6 +520,7 @@ function Workspace({ slug }: { slug: string }) {
         onCreateFile={sessionId ? (path) => void createFile(path) : undefined}
         onClose={() => setPalette(null)}
       />
+      <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
       {isCommitting && sessionId && session && <CommitDialog slug={slug} session={session} branch={branch} onClose={() => setIsCommitting(false)} />}
       {isResolving && sessionId && (
         <ResolveDialog slug={slug} session={sessionId} branch={branch} conflicts={conflicts} onClose={() => setIsResolving(false)} />

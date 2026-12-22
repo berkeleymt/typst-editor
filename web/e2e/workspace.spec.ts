@@ -93,13 +93,32 @@ test('the commit window fills in a drafted description, and keeps what you type 
 
   // Another choice of files gets its own draft, and committing never waits for it.
   held = new Promise((resolve) => (answer = resolve))
-  await dialog.getByText('other.typ').click()
+  await dialog.getByLabel('Files to commit').getByText('other.typ').click()
   await expect(field).toHaveValue('')
   await expect(dialog.getByRole('button', { name: 'Commit 1 file' })).toBeEnabled()
 
   await field.fill('Mine')
   answer()
-  await dialog.getByText('other.typ').click()
+  await dialog.getByLabel('Files to commit').getByText('other.typ').click()
   await page.waitForTimeout(500)
   await expect(field).toHaveValue('Mine')
+})
+
+test("an admin turns drafted descriptions off in the workspace's settings", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const openSettings = async () => {
+    await page.getByRole('button', { name: 'More', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Workspace settings…' }).click()
+    return page.getByRole('dialog', { name: 'Workspace settings' }).getByRole('switch', { name: 'Draft commit descriptions' })
+  }
+  const drafts = await openSettings()
+  await expect(drafts).toBeChecked()
+  await drafts.click({ force: true })
+  await expect(drafts).not.toBeChecked()
+  await expect(drafts).toBeEnabled()
+
+  await page.reload()
+  await expect(await openSettings()).not.toBeChecked()
 })
