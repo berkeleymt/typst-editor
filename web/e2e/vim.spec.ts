@@ -92,7 +92,7 @@ test('read only text shows the cursor only with vim keys on', async ({ startSess
 
 test(':e opens files, and alone asks which', async ({ startSession }) => {
   const [alice] = await startSession(
-    { 'main.typ': 'the main file', 'chapters/one.typ': 'chapter one', 'chapters/two.typ': 'chapter two', 'lib/style.typ': 'the styles' },
+    { 'main.typ': 'the main file', 'chapters/one.typ': 'chapter one', 'chapters/two.typ': 'chapter two', 'chapters/main.typ': 'main of chapters', 'chapters/deep/three.typ': 'chapter three', 'lib/style.typ': 'the styles' },
     'Alice',
   )
   const { page } = alice
@@ -110,6 +110,10 @@ test(':e opens files, and alone asks which', async ({ startSession }) => {
   // From the open file's folder.
   await run(':e two.typ')
   await expect(content).toHaveText('chapter two')
+  await run(':e deep/three.typ')
+  await expect(content).toHaveText('chapter three')
+  await run(':e ../main.typ')
+  await expect(content).toHaveText('main of chapters')
   await run(':edit ../main.typ')
   await expect(content).toHaveText('the main file')
   await run(':open style.typ')
@@ -143,10 +147,17 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   }).toPass({ timeout: 60_000 })
   await page.keyboard.press('Control+o')
   await expect(cursorLine).toHaveText('#answer-line')
+  await page.keyboard.press('F12')
+  await expect(cursorLine).toContainText('#let answer-line')
+  await page.keyboard.press('Control+o')
+  await expect(cursorLine).toHaveText('#answer-line')
 
   await alice.goToEndOf(3)
   await page.keyboard.type('0lgd')
   await expect(cursorLine).toContainText('#let title(body)')
+  await page.keyboard.press('Control+o')
+  await page.keyboard.press('x')
+  await expect(cursorLine).toHaveText('#let itle(body) = strong(body)')
 })
 
 test('vim messages are red only for problems', async ({ startSession }) => {
@@ -186,4 +197,17 @@ test('vim messages are red only for problems', async ({ startSession }) => {
   await run(':nonsense')
   await expect(message).toHaveText('Not an editor command ":nonsense"')
   expect(await color()).not.toBe(plain)
+})
+
+test('replacing in read only text says it is read only', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'cat cat' }, 'Alice')
+  const { page } = alice
+  await alice.discardSession()
+  await alice.useVim()
+  await page.goto(alice.session.page('main.typ'))
+  await page.locator('.cm-content').click()
+  await page.keyboard.type(':%s/cat/cow/')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.cm-vim-problem')).toHaveText('This file is read only')
+  expect(await alice.text()).toBe('cat cat')
 })

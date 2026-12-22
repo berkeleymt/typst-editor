@@ -44,7 +44,9 @@ CodeMirror.prototype.openNotification = function (template, options) {
     if (/^(Found \d+ matches|No matches found) for pattern: /.test(text)) {
       const done = replaced.get(this)
       replaced.delete(this)
-      message.textContent = done ? `${count(done.times, 'substitution')} on ${count(done.lines, 'line')}` : 'Nothing replaced'
+      const { readOnly } = this.cm6.state
+      message.classList.toggle('cm-vim-problem', readOnly)
+      message.textContent = readOnly ? 'This file is read only' : done ? `${count(done.times, 'substitution')} on ${count(done.lines, 'line')}` : 'Nothing replaced'
     } else {
       message.textContent = text.replace(/ \(set nopcre to use vim regexps\)$/, '')
       message.classList.toggle('cm-vim-problem', PROBLEM.test(text))
@@ -53,15 +55,27 @@ CodeMirror.prototype.openNotification = function (template, options) {
   return openNotification.call(this, template, options)
 }
 
+// All editors share the list of jumps, and a position in one file means nothing in another.
+const { jumpList } = Vim.getVimGlobalState_()
+const { move } = jumpList
+jumpList.move = (cm, offset) => {
+  const mark = move(cm, offset)
+  return mark?.cm === cm ? mark : undefined
+}
+
+/** The editor a definition was last asked for in. */
+let askedIn: EditorView | undefined
+
 Vim.defineAction('goToDefinition', (cm: CodeMirror) => {
+  askedIn = cm.cm6
   if (!jumpToDefinition(cm.cm6)) vimProblem(cm, 'Definitions can be opened only in Typst files that are being edited')
 })
-Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
+for (const keys of ['gd', '<F12>']) Vim.mapCommand(keys, 'action', 'goToDefinition', {}, { context: 'normal' })
 
-/** Lets Ctrl+O go back from a definition. */
+/** Lets Ctrl+O go back from a definition in the same file. In another file, there is nothing of this one to go back to. */
 export const definitionJumps = EditorView.updateListener.of(({ view, startState, state, transactions }) => {
   const cm = getCM(view)
-  if (!cm || !transactions.some((transaction) => transaction.isUserEvent('select.definition'))) return
+  if (!cm || view !== askedIn || !transactions.some((transaction) => transaction.isUserEvent('select.definition'))) return
   const [from, to] = [startState, state].map((at) => cm.posFromIndex(at.selection.main.head))
-  Vim.getVimGlobalState_().jumpList.add(cm, from, to)
+  jumpList.add(cm, from, to)
 })
