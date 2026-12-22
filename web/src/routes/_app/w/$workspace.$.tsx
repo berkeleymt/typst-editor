@@ -18,7 +18,7 @@ export const Route = createFileRoute('/_app/w/$workspace/$')({
     }
     // Each session had an address of its own once.
     if (screen === 's') rememberEditing(name, true)
-    throw redirect({ to: '/$owner/$repo/$', params: { ...params, _splat: typeof file === 'string' ? file : undefined }, replace: true })
+    throw redirect({ to: '/$owner/$repo/$', params: { ...params, _splat: typeof file === 'string' ? file : undefined }, search: { changes: search.changes as string | undefined }, replace: true })
   },
   errorComponent: RefusedPage,
 })
