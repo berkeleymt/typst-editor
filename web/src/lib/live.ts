@@ -140,8 +140,8 @@ export function dismissKeptText(sessionId: string, dismissed: KeptText) {
 
 /** Keeps a text beside earlier ones of the same file, which may have been deleted more than once. */
 function keep(sessionId: string, kept: KeptText) {
-  dismissKeptText(sessionId, kept)
-  writeList(keptKey(sessionId), [...keptTexts(sessionId), kept])
+  const others = keptTexts(sessionId).filter((other) => other.path !== kept.path || other.text !== kept.text)
+  writeList(keptKey(sessionId), [...others, kept])
 }
 
 /**
@@ -620,11 +620,14 @@ export class SessionSocket extends Emitter {
 
   /** `path` can't be sent any more; if it had edits that may not have arrived, `text` is kept for the person. */
   noteUnsendable(path: string, text: string | null, reason: KeptText['reason']) {
-    if (!this.forget(path)) return
+    const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((paths) => paths?.has(path))
+    if (!mayBeLost) return
+    // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
     if (text !== null) {
       keep(this.sessionId, { path, text, reason, at: Date.now() })
       this.kept = keptTexts(this.sessionId)
     }
+    this.forget(path)
     this.letGo(path)
   }
 
