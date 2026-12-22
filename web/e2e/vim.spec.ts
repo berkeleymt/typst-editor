@@ -122,3 +122,24 @@ test('the letter under the cursor stays put while a command waits for more keys'
     await expect.poll(heightOf).toBe(height)
   }
 })
+
+test('the block cursor is as wide on a space as on a letter', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'a b' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('0')
+  const block = page.locator('.cm-fat-cursor')
+  const widthOf = () => block.evaluate((cursor) => cursor.getBoundingClientRect().width)
+  await expect(block).toHaveText('a')
+  const width = await widthOf()
+  expect(width).toBeGreaterThan(0)
+
+  await page.keyboard.press('l')
+  await expect.poll(() => block.evaluate((cursor) => cursor.textContent)).toBe(' ')
+  expect(await widthOf()).toBeCloseTo(width, 1)
+  await page.keyboard.press('c')
+  await expect.poll(() => block.evaluate((cursor) => getComputedStyle(cursor).clipPath)).not.toBe('none')
+  expect(await widthOf()).toBeCloseTo(width, 1)
+})

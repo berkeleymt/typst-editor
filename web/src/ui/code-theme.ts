@@ -51,6 +51,7 @@ const look = EditorView.theme({
   '&.cm-focused .cm-fat-cursor, .cm-fat-cursor': {
     display: 'flex',
     alignItems: 'flex-end',
+    minWidth: '1ch', // A flex box leaves out text that is only a space.
     lineHeight: 'normal !important',
     background: 'none !important',
     color: `${color.panel} !important`,
