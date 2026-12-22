@@ -11,6 +11,8 @@ import { IndexeddbPersistence } from 'y-indexeddb'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
+import { WORKSPACE_CACHE } from './kept'
+
 const Kind = { Open: 0, StateVector: 1, Update: 2, Awareness: 3, Close: 4, Moved: 5 } as const
 type KindValue = (typeof Kind)[keyof typeof Kind]
 
@@ -224,6 +226,7 @@ export async function forgetDocuments() {
   for (const { name } of await indexedDB.databases()) {
     if (name?.startsWith('typst-editor:')) indexedDB.deleteDatabase(name)
   }
+  await globalThis.caches?.delete(WORKSPACE_CACHE).catch(() => false)
 }
 
 /**

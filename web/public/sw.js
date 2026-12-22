@@ -2,8 +2,9 @@
 // name, fonts named by their contents, published package versions) so later
 // visits don't download the compiler again, and keeps the last app shell so
 // the editor still opens offline. Everything else goes to the network.
-// src/lib/kept.ts uses the same one.
+// src/lib/kept.ts uses the same one, and another for workspaces' own files.
 const CACHE = 'typst-editor-v1'
+const KEEP = [CACHE, 'typst-editor-workspaces']
 const FOREVER = [/^\/assets\//, /^\/api\/typst\/fonts\/./, /^\/api\/typst\/packages\//]
 
 self.addEventListener('install', () => self.skipWaiting())
@@ -11,7 +12,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((names) => Promise.all(names.filter((name) => name !== CACHE).map((name) => caches.delete(name))))
+      .then((names) => Promise.all(names.filter((name) => !KEEP.includes(name)).map((name) => caches.delete(name))))
       .then(() => self.clients.claim()),
   )
 })

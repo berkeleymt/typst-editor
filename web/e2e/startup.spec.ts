@@ -104,9 +104,15 @@ test("a workspace's fonts are read together, and kept for the next visit", async
   expect(asked).toBe(count)
   expect(most).toBeGreaterThan(1)
 
-  const kept = () => page.evaluate(async () => (await (await caches.open('typst-editor-v1')).keys()).filter(({ url }) => url.includes('/kept/')).length)
+  const kept = () => page.evaluate(async () => (await (await caches.open('typst-editor-workspaces')).keys()).length)
   await expect.poll(kept).toBe(count)
   await page.reload()
   await expect(person.preview).toContainText('Demo')
   expect(asked, 'asked for again on a second visit').toBe(count)
+
+  await page.goto('/')
+  await page.getByRole('button', { name: /Alice/ }).click()
+  await page.getByRole('menuitem', { name: 'Sign out' }).click()
+  await page.waitForURL('**/login*')
+  await expect.poll(kept).toBe(0)
 })

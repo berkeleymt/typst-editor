@@ -1,5 +1,7 @@
 /** The cache that `sw.js` answers from, so nothing is stored twice. */
 const CACHE = 'typst-editor-v1'
+/** Workspaces' own files, which signing out removes. */
+export const WORKSPACE_CACHE = 'typst-editor-workspaces'
 
 /**
  * Fetches something that never changes under its URL and keeps it for later
@@ -19,7 +21,7 @@ export async function fetchKept(url: string): Promise<Response> {
 
 /** The same for a workspace file, by its blob id: its URL gives whatever version is current. */
 export async function fetchBlob(url: string, blob: string): Promise<Uint8Array<ArrayBuffer>> {
-  const cache = await globalThis.caches?.open(CACHE).catch(() => undefined)
+  const cache = await globalThis.caches?.open(WORKSPACE_CACHE).catch(() => undefined)
   const name = `/kept/${blob}`
   const hit = await cache?.match(name).catch(() => undefined)
   if (hit) return new Uint8Array(await hit.arrayBuffer())
