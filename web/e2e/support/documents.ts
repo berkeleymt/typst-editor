@@ -24,3 +24,16 @@ export function packageArchive(files: Record<string, string>): Buffer {
   })
   return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
 }
+
+/** The same font under another name of the same length, so it isn't one that comes with Typst. */
+export function renamedFont(font: Buffer, from: string, to: string): Buffer {
+  const renamed = Buffer.from(font)
+  const wide = (text: string) => Buffer.from(text, 'utf16le').swap16()
+  for (const [old, now] of [
+    [Buffer.from(from), Buffer.from(to)],
+    [wide(from), wide(to)],
+  ]) {
+    for (let at = renamed.indexOf(old); at >= 0; at = renamed.indexOf(old, at + 1)) now.copy(renamed, at)
+  }
+  return renamed
+}
