@@ -39,7 +39,7 @@ const TEXT: &str = "content";
 const AUTOSAVE_QUIET: Duration = Duration::from_secs(2);
 /// …but at least this often while edits keep coming.
 const AUTOSAVE_MAX: Duration = Duration::from_secs(10);
-/// Fold the update log into the snapshot once it is this long.
+/// Autosave early, which folds the update log into the snapshot, once it is this long.
 const COMPACT_AFTER: usize = 200;
 
 pub type ConnId = u64;
@@ -487,11 +487,7 @@ impl Session {
                     .copied()
                     .filter(|c| *c != conn)
                     .collect();
-                if doc.logged >= COMPACT_AFTER {
-                    let snapshot = doc.snapshot();
-                    db::compact_live_doc(&self.db, self.ctx.id, path, &snapshot).await?;
-                    doc.logged = 0;
-                }
+                let save_now = doc.logged >= COMPACT_AFTER;
                 for other in others {
                     self.send(other, bytes.to_vec());
                 }
@@ -501,6 +497,10 @@ impl Session {
                 let now = Instant::now();
                 let first = self.autosave.map_or(now, |(_, first)| first);
                 self.autosave = Some(((now + AUTOSAVE_QUIET).min(first + AUTOSAVE_MAX), first));
+                // Not compacting alone: an empty log tells `load` the document is no newer than git.
+                if save_now {
+                    self.flush().await?;
+                }
             }
             Kind::Awareness => {
                 let Some(doc) = self

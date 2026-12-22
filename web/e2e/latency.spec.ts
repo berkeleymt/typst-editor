@@ -30,10 +30,18 @@ test('quick open, keystroke to preview, and a warm second visit stay within budg
   await page.keyboard.press('Control+p')
   const box = page.getByRole('combobox')
   await box.waitFor()
-  let started = performance.now()
-  await box.fill('welc')
-  await page.getByRole('option', { name: 'handbook/welcome.typ' }).waitFor()
-  const quickOpen = performance.now() - started
+  const found = page.getByRole('option', { name: 'handbook/welcome.typ' })
+  const tries: number[] = []
+  for (let i = 0; i < 5; i++) {
+    await box.fill('main')
+    await found.waitFor({ state: 'detached' })
+    const started = performance.now()
+    await box.fill('welc')
+    await found.waitFor()
+    tries.push(performance.now() - started)
+  }
+  // The middle one, since a single try can land on a pause of the machine's.
+  const quickOpen = tries.sort((a, b) => a - b)[2]
   await page.keyboard.press('Escape')
 
   // Keystroke to preview, with the compiler already loaded.
@@ -45,7 +53,7 @@ test('quick open, keystroke to preview, and a warm second visit stay within budg
   await page.keyboard.press('Control+End')
   await page.keyboard.type('\n\nFirst')
   await expect(page.locator('.typst-pages')).toContainText('First')
-  started = performance.now()
+  let started = performance.now()
   await page.keyboard.type(' zebra')
   await expect(page.locator('.typst-pages')).toContainText('zebra', { timeout: 30_000 })
   const keystroke = performance.now() - started
