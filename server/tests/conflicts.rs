@@ -215,10 +215,7 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
     let ada = app.staff("ada").await;
     let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
-    let saved = async |id: &Value| {
-        let path = format!("{}/saved/{}", session.path, id.as_str().unwrap());
-        ada.get(&path).await.text()
-    };
+    let saved = async |id: &Value| ada.saved("docs", id).await;
 
     let mut g = grace.session("docs", &session.id).live().await;
     g.open("other.typ").await;
@@ -421,9 +418,9 @@ async fn shared_changes_next_to_other_ones_are_recognized() {
     session.commit("Mine").await.ok();
     assert_eq!(remote.read("a.typ").unwrap(), theirs);
     assert_eq!(remote.read("b.typ").unwrap(), mine);
-    let history = ada.get("/api/w/docs/history?path=b.typ").await.json();
+    let history = ada.log("docs", "commit", "path=b.typ").await;
     let resolved = &history[0]["resolved"];
-    assert_eq!(resolved["theirs_by"], json!(["Outsider"]), "{history}");
+    assert_eq!(resolved["theirs_by"], json!(["Outsider"]), "{history:?}");
 }
 
 /// Committing right after a push takes the push in before the background sync
@@ -468,7 +465,7 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     session.write("logo.png", "a new picture").await.ok();
     session.commit("New picture").await.ok();
     assert_eq!(remote.log()[0].parents, 1);
-    let history = ada.get("/api/w/docs/history?path=logo.png").await.json();
+    let history = ada.log("docs", "commit", "path=logo.png").await;
     assert_eq!(history[0]["resolved"], Value::Null);
 
     // Grace writes in main.typ, Ada in other.typ; someone outside changes both.
@@ -542,10 +539,10 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_ne!(started, fork);
 
     // The file's history shows it, with both originals and the names on each side.
-    let history = ada.get("/api/w/docs/history?path=main.typ").await.json();
+    let history = ada.log("docs", "commit", "path=main.typ").await;
     let entry = &history[0];
     assert_eq!(entry["summary"], "Take the rewrite");
-    assert_eq!(entry["commit"], remote.head().to_string());
+    assert_eq!(entry["id"], remote.head().to_string());
     let resolved = &entry["resolved"];
     assert_eq!(resolved["ours"], merge[1].to_string());
     assert_eq!(resolved["theirs"], theirs.to_string());
@@ -575,10 +572,7 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
         "= Rewritten\n"
     );
     // It isn't part of another file's history.
-    let other = ada
-        .get("/api/w/docs/history?path=unrelated.typ")
-        .await
-        .json();
+    let other = ada.log("docs", "commit", "path=unrelated.typ").await;
     assert_eq!(other[0]["summary"], "Unrelated");
 
     // The wrong choice is undone by restoring our side from that commit.
@@ -600,7 +594,7 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     );
     assert_eq!(remote.read("main.typ").unwrap(), graces);
     assert_eq!(remote.read("new.typ").unwrap(), "New.\n");
-    let history = ada.get("/api/w/docs/history?path=other.typ").await.json();
+    let history = ada.log("docs", "commit", "path=other.typ").await;
     let resolved = &history[0]["resolved"];
     assert_eq!(resolved["paths"], json!(["other.typ"]));
     assert_eq!(resolved["ours_by"], json!(["Ada"]));
@@ -612,13 +606,8 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(session.view().await["settled"], json!([]));
     assert_eq!(session.view().await["changes"], json!([]));
     // The whole workspace's history lists each press of Commit once.
-    let all = ada.get("/api/w/docs/history").await.json();
-    let summaries: Vec<&str> = all
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["summary"].as_str().unwrap())
-        .collect();
+    let all = ada.log("docs", "commit", "").await;
+    let summaries: Vec<&str> = all.iter().map(|e| e["summary"].as_str().unwrap()).collect();
     assert_eq!(
         summaries[..4],
         ["The rest", "Take the rewrite", "Rewrite", "Unrelated"]
@@ -665,9 +654,9 @@ async fn a_file_pushed_where_the_session_has_a_folder_can_be_settled() {
         .expect(StatusCode::NOT_FOUND);
 
     // The folder's files are saved, as anything a settlement replaces is.
-    let saved = session.get("saved").await.json();
-    let mut saved = support::names(&saved);
-    saved.sort();
+    let saved = ada.log("docs", "saved", "folder=forms").await;
+    let mut saved: Vec<_> = saved.iter().map(|e| &e["files"][0]["path"]).collect();
+    saved.sort_by_key(|path| path.as_str());
     assert_eq!(saved, ["forms/consent.typ", "forms/waiver.typ"]);
 }
 
@@ -1051,7 +1040,7 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
 
     // Only one of them, chosen by its new name: the commit still records both sides.
     assert!(session.commit_only("Mine", &["b2.typ"]).await.json()["commit"].is_string());
-    let history = ada.get("/api/w/docs/history?path=b2.typ").await.json();
+    let history = ada.log("docs", "commit", "path=b2.typ").await;
     let resolved = &history[0]["resolved"];
     assert_eq!(resolved["paths"], json!(["b2.typ"]));
     assert_eq!(resolved["theirs_by"], json!(["Outsider"]));

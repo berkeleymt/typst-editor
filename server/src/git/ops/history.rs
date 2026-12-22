@@ -13,20 +13,6 @@ use super::{
     list_files,
 };
 
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export)]
-pub struct HistoryEntry {
-    pub commit: String,
-    pub author: String,
-    /// Seconds since the Unix epoch.
-    #[ts(type = "number")]
-    pub time: i64,
-    /// The first line of the message.
-    pub summary: String,
-    /// Set if this commit settled a conflict (in the file asked about, if one was).
-    pub resolved: Option<ResolvedConflict>,
-}
-
 /// A conflict settled by a commit. Either original can be read at its commit
 /// and restored from it.
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -415,51 +401,6 @@ pub fn paths(
     Ok(paths)
 }
 
-/// The commits leading up to `from`, newest first; with `path`, only those
-/// that changed that file. Follows first parents, so a merge counts once.
-pub fn history(
-    repo: &Repository,
-    from: Oid,
-    path: Option<&str>,
-    limit: usize,
-) -> Result<Vec<HistoryEntry>> {
-    let blob_at = |commit: &git2::Commit| -> Option<Oid> {
-        let entry = commit.tree().ok()?.get_path(Path::new(path?)).ok()?;
-        Some(entry.id())
-    };
-    let mut entries = Vec::new();
-    let mut next = Some(repo.find_commit(from)?);
-    while let Some(commit) = next {
-        if entries.len() >= limit {
-            break;
-        }
-        let parent = commit.parent(0).ok();
-        // A settled conflict is part of the file's history even if the file
-        // came out as the branch already had it.
-        let resolved = resolved_conflict(repo, &commit, path);
-        let changed = path.is_none()
-            || resolved.is_some()
-            || blob_at(&commit) != parent.as_ref().and_then(blob_at);
-        if changed {
-            let author = commit.author();
-            entries.push(HistoryEntry {
-                commit: commit.id().to_string(),
-                author: author.name().unwrap_or("Unknown").to_owned(),
-                time: commit.time().seconds(),
-                summary: commit
-                    .summary()
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default()
-                    .to_owned(),
-                resolved,
-            });
-        }
-        next = parent;
-    }
-    Ok(entries)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::{
@@ -467,42 +408,6 @@ mod tests {
         *,
     };
     use super::*;
-
-    #[test]
-    fn history_of_a_file_lists_only_commits_that_changed_it() {
-        let (_dir, _remote, repo) = fixture();
-        let main = "refs/heads/main";
-        commit_changes(
-            &repo,
-            main,
-            &[put("main.typ", "= Two\n")],
-            &author(),
-            "Edit main\n\nBody",
-        )
-        .unwrap();
-        commit_changes(
-            &repo,
-            main,
-            &[put("lib/util.typ", "#let x = 3\n")],
-            &author(),
-            "Edit util",
-        )
-        .unwrap();
-        let head = branch_head(&repo, "main").unwrap();
-
-        let summaries = |path| -> Vec<String> {
-            history(&repo, head, path, 50)
-                .unwrap()
-                .into_iter()
-                .map(|e| e.summary)
-                .collect()
-        };
-        assert_eq!(summaries(None), ["Edit util", "Edit main", "Initial"]);
-        assert_eq!(summaries(Some("main.typ")), ["Edit main", "Initial"]);
-        assert_eq!(summaries(Some("lib/util.typ")), ["Edit util", "Initial"]);
-        assert!(summaries(Some("missing.typ")).is_empty());
-        assert_eq!(history(&repo, head, None, 2).unwrap().len(), 2);
-    }
 
     #[test]
     fn commits_elsewhere_dont_use_up_the_look_back_of_a_files_history() {

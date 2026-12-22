@@ -1,5 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
+import { encodePath } from '@/typst/files'
 import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
 import type { FileEdits } from './generated/FileEdits'
@@ -66,24 +67,33 @@ export type Source = { commit: string } | { saved: string }
 
 export type Content = { kind: 'text'; text: string } | { kind: 'binary'; bytes: ArrayBuffer } | { kind: 'missing' }
 
+async function readContent(url: string): Promise<Content> {
+  let bytes: ArrayBuffer
+  try {
+    bytes = await (await request(url)).arrayBuffer()
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return { kind: 'missing' }
+    throw e
+  }
+  try {
+    return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+  } catch {
+    return { kind: 'binary', bytes }
+  }
+}
+
 export const contentQuery = (slug: string, source: Source, path: string) =>
   queryOptions({
     queryKey: ['content', slug, source, path],
-    queryFn: async (): Promise<Content> => {
-      const url = 'saved' in source ? `/api/w/${slug}/saved/${source.saved}` : fileUrlAt(commitUrl(slug, source.commit), path)
-      let bytes: ArrayBuffer
-      try {
-        bytes = await (await request(url)).arrayBuffer()
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 404) return { kind: 'missing' }
-        throw e
-      }
-      try {
-        return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-      } catch {
-        return { kind: 'binary', bytes }
-      }
-    },
+    queryFn: () => readContent('saved' in source ? `/api/w/${slug}/saved/${source.saved}` : fileUrlAt(commitUrl(slug, source.commit), path)),
+    staleTime: Infinity,
+  })
+
+/** A session's file: as it is now (`version` is its blob), or before the session changed it (`version` is the session's base commit). */
+export const sessionContentQuery = (slug: string, session: string, side: 'files' | 'base', path: string, version: string) =>
+  queryOptions({
+    queryKey: ['session-content', slug, session, side, path, version],
+    queryFn: () => readContent(`${sessionUrl(slug, session)}/${side}/${encodePath(path)}`),
     staleTime: Infinity,
   })
 
