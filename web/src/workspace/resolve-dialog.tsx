@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useEffectEvent, useMemo, useState } from 're
 import { Button as AriaButton } from 'react-aria-components'
 
 import { ApiError, type Conflict, resolveConflict, sessionQuery } from '../lib/api'
-import { type Choice, type Choices, type Clash, type Pick, partsOf, settledText, shownText } from '../lib/clashes'
+import { type Choice, type Choices, type Clash, type Pick, settledText, shownText, withKeys } from '../lib/clashes'
 import { Button } from '../ui/button'
 import { ClashText } from '../ui/clash-text'
 import { Dialog } from '../ui/dialog'
@@ -80,10 +80,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
     if (isSettled) finish()
   }, [isSettled])
 
-  const parts = useMemo(
-    () => (isOpen && conflict && conflict.mine !== null && conflict.theirs !== null ? partsOf(conflict.base, conflict.mine, conflict.theirs) : null),
-    [isOpen, conflict],
-  )
+  const parts = useMemo(() => (conflict?.parts ? withKeys(conflict.parts, conflict.mine_version) : null), [conflict])
 
   const settle = useMutation({
     mutationFn: ({ conflict, ...choice }: { conflict: FileConflict } & ({ keep: 'mine' | 'theirs' } | { text: string })) =>

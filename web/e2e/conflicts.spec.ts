@@ -1,5 +1,5 @@
 /** Settling a file that changed both here and on main. */
-import { partsOf, settledText } from '../src/lib/clashes.ts'
+import { withKeys } from '../src/lib/clashes.ts'
 import { expect, expectText, test } from './support/fixtures.ts'
 
 const lines = (...changed: [number, string][]) => {
@@ -73,54 +73,15 @@ test('a file deleted here and changed on main is settled by picking a side', asy
   await expect.poll(() => alice.savedText('other.typ')).toBe('Other pushed')
 })
 
-const clashesIn = (base: string, mine: string, theirs: string) => partsOf(base, mine, theirs).filter((p) => p.kind === 'clash')
-
-test('a line only one side changed is kept, though it touches a conflict', () => {
-  const parts = partsOf('Heading\nCaption\n', 'My heading\nCaption\n', 'Their heading\nNew caption\n')
-  const [clash, ...others] = parts.filter((p) => p.kind === 'clash')
-  expect(others).toEqual([])
-  expect(settledText(parts, { [clash.key]: { pick: 'mine' } })).toBe('My heading\nNew caption\n')
-  expect(settledText(parts, { [clash.key]: { pick: 'theirs' } })).toBe('Their heading\nNew caption\n')
-})
-
-test('lines that cannot be paired up stay in the conflict', () => {
-  const parts = partsOf('A\nB\n', 'X\nB\n', 'C\n')
-  const [clash] = parts.filter((p) => p.kind === 'clash')
-  expect(settledText(parts, { [clash.key]: { pick: 'mine' } })).toBe('X\nB\n')
-  expect(settledText(parts, { [clash.key]: { pick: 'theirs' } })).toBe('C\n')
-})
-
-test('lines added and removed in equal number are not taken for the same lines', () => {
-  const parts = partsOf('A\nB\nC\n', 'A\nM\nC\n', 'X\nM\nB\n')
-  const clashes = parts.filter((p) => p.kind === 'clash')
-  expect(clashes).not.toEqual([])
-  const pick = (pick: 'mine' | 'theirs') => settledText(parts, Object.fromEntries(clashes.map((c) => [c.key, { pick }])))
-  expect(pick('mine')).toBe('A\nM\nC\n')
-  expect(pick('theirs')).toBe('X\nM\nB\n')
-})
-
 test('a choice never moves to another conflict with the same texts', () => {
-  const file = (first: string, second: string, above = '') => `${above}a\n${first}\nb\nc\nd\n${second}\ne\n`
-  const base = file('old', 'old')
-  const mine = file('mine', 'mine')
-  const [first, second] = clashesIn(base, mine, file('theirs', 'theirs'))
-  expect(first.key).not.toBe(second.key)
-  const keysOf = (mine: string, theirs: string) => clashesIn(base, mine, theirs).map((c) => c.key)
-  expect(keysOf(mine, file('changed', 'theirs'))).not.toContain(first.key)
-  // Four lines more above puts the first where the second was.
-  expect(keysOf(mine, file('theirs', 'theirs', '1\n2\n3\n4\n'))).toEqual([first.key, second.key])
-  expect(keysOf(file('mine', 'mine', '1\n2\n3\n4\n'), file('theirs', 'theirs'))).not.toContain(second.key)
-})
-
-test('a long file with many repeated rows is cut up quickly, and part by part', () => {
-  const file = (heading: string, caption: string) => `${heading}\n${'missing,0\n'.repeat(3000)}${caption}\n`
-  const start = performance.now()
-  const parts = partsOf(file('Heading', 'Caption'), file('My heading', 'Caption'), file('Their heading', 'New caption'))
-  expect(performance.now() - start).toBeLessThan(500)
-  expect(parts).toEqual([
-    { kind: 'clash', key: expect.any(String), mine: 'My heading\n', theirs: 'Their heading\n' },
-    { kind: 'agreed', text: file('', 'New caption').slice(1) },
-  ])
+  const clash = (at: number, theirs = 'theirs') => ({ kind: 'clash' as const, mine: 'mine', theirs, at })
+  const keysOf = (version: string, ...clashes: ReturnType<typeof clash>[]) => withKeys(clashes, version).map((p) => p.kind === 'clash' && p.key)
+  const [first, second] = keysOf('v1', clash(1), clash(5))
+  expect(first).not.toBe(second)
+  expect(keysOf('v1', clash(1), clash(5))).toEqual([first, second])
+  expect(keysOf('v1', clash(1, 'changed'), clash(5))).not.toContain(first)
+  // Four lines more above put the first where the second was.
+  expect(keysOf('v2', clash(5), clash(9))).not.toContain(second)
 })
 
 test('a file named like a built-in property can be settled', async ({ startSession, server }) => {
