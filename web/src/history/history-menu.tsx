@@ -156,7 +156,7 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
     const counts = Object.entries(lines).flatMap(([file, count]) => (count && (isAbout(file) || names.includes(file)) ? [count] : []))
     return { added: sum(counts.map((count) => count.added)), removed: sum(counts.map((count) => count.removed)) }
   }
-  const top = working && !q && (!about || uncommittedPaths(working.session).some(isAbout)) ? working : null
+  const top = working && !q && (!about || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
   const graph = !q && !about ? layOut(entries, top?.session.base_commit, log.hasNextPage) : undefined
   const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))
