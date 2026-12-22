@@ -145,7 +145,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
         if (!vector) {
           // On an error keep showing the last good pages, but only of the same document.
           drawing.current = drawing.current.then(() => {
-            if (id === latest.current && drawn.current !== from) container.current?.replaceChildren()
+            if (id === latest.current && drawn.current !== from) container.current?.shadowRoot?.replaceChildren()
           })
           return
         }
