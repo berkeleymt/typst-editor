@@ -283,3 +283,23 @@ test('a line shows under the title of the files while they are scrolled', async 
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
 })
+
+test('arriving without a file opens the one in the preview, and closing it leaves none open', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes.typ': 'Notes' }, 'Alice')
+  const { page } = alice
+  const tab = (name: string) => page.getByRole('tab', { name })
+  await page.goto(alice.session.link())
+  await expect(page.locator('.cm-content')).toHaveText('Main')
+  await expect(tab('main.typ')).toHaveAttribute('aria-selected', 'true')
+
+  await page.getByRole('button', { name: 'Close main.typ' }).click()
+  await expect(page.getByText('No file open')).toBeVisible()
+  await expect(alice.preview).toContainText('Main', { timeout: 60_000 })
+  await expect(page.getByText('No file open')).toBeVisible()
+
+  // A file the preview is kept on comes first.
+  await alice.open('notes.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await page.goto(alice.session.link())
+  await expect(page.locator('.cm-content')).toHaveText('Notes')
+})
