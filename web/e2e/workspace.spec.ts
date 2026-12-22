@@ -516,6 +516,13 @@ test('an open image keeps its shape, and is never larger than it is or than fits
   expect(Math.abs(height / width - 4)).toBeLessThan(0.1)
 })
 
+test('an open image has a checkered background, which shows where it is transparent', async ({ startSession }) => {
+  const circle = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle cx="100" cy="100" r="60"/></svg>'
+  const [{ page, session }] = await startSession({ 'main.typ': '', 'circle.svg': circle }, 'Alice')
+  await page.goto(session.page('circle.svg'))
+  await expect(page.getByRole('img', { name: 'circle.svg' })).toHaveCSS('background-image', /conic-gradient/)
+})
+
 test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
   const branch = (person: typeof alice) => person.page.getByRole('button', { name: /, history$/ })
