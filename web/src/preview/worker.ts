@@ -146,7 +146,8 @@ async function bloated() {
   // A new worker wouldn't know what was typed last in a closed file that isn't saved yet.
   return [...closed.keys()].every((path) => {
     const saved = files.readAll(`/${path}`)
-    return saved && new TextDecoder().decode(saved) === live.get(path)
+    // The editor has `\n` for every line ending.
+    return saved && new TextDecoder().decode(saved).replace(/\r\n?/g, '\n') === live.get(path)
   })
 }
 

@@ -44,11 +44,16 @@ test('a link to another place in the document scrolls there', async ({ startSess
 test('a new compiler takes over from one that has grown large, without redrawing the pages', async ({ startSession }) => {
   // The compiler keeps the list made for each text there has been.
   const [alice] = await startSession(
-    { 'main.typ': '#let x = "walrus"\nBadger\n#pagebreak()\n#let list(x) = range(1000000)\n#x #list(x).len()\n' },
+    {
+      'main.typ': '#let x = "walrus"\nBadger\n#pagebreak()\n#let list(x) = range(1000000)\n#x #list(x).len()\n',
+      'closed.typ': 'Otter\r\nwith Windows line endings\r\n',
+    },
     'Alice',
   )
   const { page } = alice
-  await alice.open('main.typ')
+  await alice.open('closed.typ')
+  await expect(alice.preview.getByText('Otter')).toBeAttached(LOADING)
+  await alice.switchTo('main.typ')
   const badger = alice.preview.getByText('Badger')
   await expect(badger).toBeAttached(LOADING)
   await page.waitForLoadState('networkidle')
