@@ -141,6 +141,30 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
     );
 }
 
+/// Such a mark in front of `= Title` would make it plain text instead of a heading.
+#[tokio::test]
+async fn a_byte_order_mark_is_not_part_of_the_document() {
+    let app = App::start().await;
+    let check = "#context assert.eq(query(heading).len(), 1)\n";
+    let marked = format!("\u{feff}= Title\n{check}");
+    let including = format!("#include \"part.typ\"\n{check}");
+    let files = [
+        ("main.typ", marked.as_str()),
+        ("part.typ", "\u{feff}= Part\n"),
+        ("including.typ", &including),
+    ];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for main in ["main.typ", "including.typ"] {
+        let pdf = ada
+            .get(&format!("/api/w/docs/main/pdf?main={main}"))
+            .await
+            .ok();
+        assert!(pdf.body.starts_with(b"%PDF"), "{main}");
+    }
+}
+
 #[tokio::test]
 async fn main_can_be_browsed_without_a_session() {
     let app = App::start().await;

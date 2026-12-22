@@ -330,6 +330,8 @@ impl World for SessionWorld<'_> {
     fn source(&self, id: FileId) -> FileResult<Source> {
         let bytes = self.file(id)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
+        // Some Windows editors start a file with a byte order mark, which isn't text.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         Ok(Source::new(id, text.to_owned()))
     }
 
