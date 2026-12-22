@@ -78,8 +78,11 @@ test('undo still works after a colleague renames the file', async ({ startSessio
   await bob.typeAtEndOf(2, ' yours')
   await expectText([alice, bob], 'main.typ', 'Alpha mine\nBravo yours\nCharlie')
   await bob.rename('main.typ', 'moved.typ')
-  await alice.switchTo('moved.typ')
-  await bob.switchTo('moved.typ')
+  for (const { page } of [alice, bob]) {
+    await expect(page).toHaveURL(/moved\.typ/)
+    await expect(page.getByRole('tab', { name: /moved\.typ/ })).toBeVisible()
+    await expect(page.locator('.cm-content')).toBeVisible()
+  }
   await alice.undo()
   await expectText([alice, bob], 'moved.typ', 'Alpha\nBravo yours\nCharlie')
   await alice.redo()
