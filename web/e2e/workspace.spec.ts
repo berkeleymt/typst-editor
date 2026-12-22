@@ -23,7 +23,7 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await alice.page.getByLabel('New path').fill('end.typ')
   await alice.page.keyboard.press('Enter')
   // Reading it before it has moved fails rather than giving another text.
-  await expect(async () => expect(await alice.savedText('end.typ')).toBe('End')).toPass({ timeout: 20_000 })
+  await expect.poll(() => alice.savedText('end.typ')).toBe('End')
   expect(await alice.savedText('chapters/intro.typ')).toBe('Intro')
 
   // Until the move is committed, the branch still has the file under its old name.
@@ -658,7 +658,7 @@ test('a deleted folder has no actions for the file that took its name', async ({
   await expect(page.getByLabel('New name')).toHaveCount(1)
   await page.getByLabel('New name').fill('moved.typ')
   await page.keyboard.press('Enter')
-  await expect(async () => expect(await alice.savedText('moved.typ')).toBe('New notes')).toPass({ timeout: 20_000 })
+  await expect.poll(() => alice.savedText('moved.typ')).toBe('New notes')
 })
 
 test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {
