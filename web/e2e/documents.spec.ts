@@ -1,4 +1,4 @@
-/** Documents made of several files: the preview follows every change to any of them. */
+/** Writing documents made of several files: what the preview shows, and what the editor knows about them. */
 import type { Page } from '@playwright/test'
 
 import { packageArchive, picture, renamedFont } from './support/documents.ts'
@@ -72,7 +72,7 @@ test('the preview notices files added, renamed and deleted after it first asked 
   await expect(page.getByText('1 error', { exact: true })).toBeVisible()
 })
 
-test('a package whose download failed is tried again', async ({ startSession }) => {
+test('a package whose download failed is tried again, and is known to completion', async ({ startSession }) => {
   const [person] = await startSession({ 'main.typ': '#import "@preview/banner:0.1.0"\n#banner.canvas[Hello]\n' }, 'Alice')
   const { page } = person
   let working = false
@@ -93,6 +93,10 @@ test('a package whose download failed is tried again', async ({ startSession }) 
   working = true
   await person.typeAtEndOf(2, ' World')
   await expect(pages(page)).toContainText('Banner: Hello')
+
+  await person.typeAtEndOf(2, ' #banner.can')
+  await page.keyboard.press('Control+Space')
+  await expect(page.getByRole('option', { name: /^canvas/ })).toBeVisible(FIRST)
 })
 
 test('a font uploaded to the workspace is used, and a missing one gives a warning', async ({ startSession }) => {
@@ -166,4 +170,38 @@ test('several missing files are each named where they are used', async ({ startS
   await expect(page.getByText("couldn't download @preview/banner:0.1.0")).toHaveCount(1)
   await expect(page.getByText("couldn't download @preview/inner:1.0.0")).toHaveCount(1)
   await expect(page.getByText('7 errors', { exact: true })).toBeVisible()
+})
+
+test('image names complete, from the folder of the file or of the workspace', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'chapters/one.typ': '#image("")\n#image(\n  "old.png")\n#image(alt: "Chart")\n', 'images/diagram.png': '' },
+    'Alice',
+  )
+  const { page } = person
+  const relative = page.getByRole('option', { name: '../images/diagram.png', exact: true })
+  const cursorBefore = async (line: number, end: string) => {
+    await person.goToEndOf(line)
+    for (let i = 0; i < end.length; i++) await page.keyboard.press('ArrowLeft')
+  }
+  await person.open('chapters/one.typ')
+  await cursorBefore(1, '")')
+  await page.keyboard.press('Control+Space')
+  await expect(relative).toBeVisible()
+  await page.keyboard.type('/')
+  await page.getByRole('option', { name: '/images/diagram.png', exact: true }).click()
+  await expect.poll(() => person.text()).toContain('#image("/images/diagram.png")')
+
+  // Picking a name replaces the old one, also what is after the cursor.
+  await cursorBefore(3, 'old.png")')
+  await page.keyboard.press('Control+Space')
+  await relative.click()
+  await expect.poll(() => person.text()).toContain('"../images/diagram.png")')
+  expect(await person.text()).not.toContain('old.png')
+
+  // A name that has no closing quote yet doesn't reach into the next string.
+  await cursorBefore(4, 'alt: "Chart")')
+  await page.keyboard.type('"')
+  await page.keyboard.press('Control+Space')
+  await relative.click()
+  await expect.poll(() => person.text()).toContain('#image("../images/diagram.pngalt: "Chart")')
 })

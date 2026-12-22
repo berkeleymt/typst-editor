@@ -6,15 +6,20 @@
 import init, { TinymistLanguageServer } from 'tinymist-web'
 import wasmUrl from 'tinymist-web/pkg/tinymist_bg.wasm?url'
 
+import { encodePath, fileUri, localPackage, type Spec } from '@/typst/files'
+
+import { LanguagePackages } from './packages'
+
 /** Sent once, before any JSON-RPC: where the session's files are. */
 export type Setup = { setup: { filesUrl: string } }
 /** Files that changed outside the editor; tinymist gets their new content. */
-export type Refresh = { refresh: string[] }
+export type Refresh = { refresh: string[]; files: string[] }
 
 const ROOT = 'file:///w/'
 type Rpc = { jsonrpc: '2.0'; id?: number | string; method?: string; params?: unknown; result?: unknown; error?: unknown }
 
 let filesUrl = ''
+let workspaceFiles = new Set<string>()
 let server: TinymistLanguageServer
 const watched = new Set<string>()
 const pendingEvents: number[] = []
@@ -31,13 +36,19 @@ const isError = (value: unknown): value is { code: number; message: string } =>
   typeof (value as { code?: unknown }).code === 'number' &&
   typeof (value as { message?: unknown }).message === 'string'
 
+/** The path of a file URI from the root, as we name it. */
+const pathOf = (uri: string) => decodeURIComponent(new URL(uri).pathname)
+
 async function read(uri: string) {
-  const path = uri.startsWith(ROOT) ? uri.slice(ROOT.length) : null
+  const path = pathOf(uri)
   try {
-    if (path === null) throw new Error('outside the workspace')
-    const response = await fetch(`${filesUrl}/${path}`)
-    if (!response.ok) throw new Error(`${response.status}`)
-    const bytes = new Uint8Array(await response.arrayBuffer())
+    let bytes = packages.files.get(path)
+    if (!bytes) {
+      if (!path.startsWith('/w/')) throw new Error('outside the workspace')
+      const response = await fetch(`${filesUrl}/${encodePath(path.slice(3))}`)
+      if (!response.ok) throw new Error(`${response.status}`)
+      bytes = new Uint8Array(await response.arrayBuffer())
+    }
     let binary = ''
     for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
     return { uri, content: { type: 'ok', content: btoa(binary) } }
@@ -52,6 +63,18 @@ async function sendFiles(uris: string[], isSync: boolean) {
   await server.on_request('tinymist/fsChange', { inserts, removes: [], isSync })
   pump()
 }
+
+const packages = new LanguagePackages((paths) =>
+  sendFiles(paths.filter((path) => /\.(typ|toml)$/.test(path)).map(fileUri), false),
+)
+
+function resolvePackage(spec: Spec): string | undefined {
+  if (spec.namespace === 'local') return `/w/${localPackage(spec, (path) => workspaceFiles.has(path))}`
+  return spec.namespace === 'preview' ? packages.resolve(spec) : undefined
+}
+
+/** What the answer to these depends on may be in a package that is still downloading. */
+const NEEDS_PACKAGES = new Set(['textDocument/completion', 'textDocument/definition', 'textDocument/hover', 'textDocument/signatureHelp'])
 
 /** Requests tinymist makes of its client. */
 function fromServer({ id, method, params }: { id: number; method: string; params: any }) {
@@ -78,13 +101,21 @@ async function fromPage(message: Rpc) {
     pump()
     return
   }
-  let result: unknown
-  try {
-    result = await server.on_request(message.method, message.params ?? {})
-  } catch (error) {
-    result = { code: -32603, message: String(error) }
+  const ask = async () => {
+    let result: unknown
+    try {
+      result = await server.on_request(message.method!, message.params ?? {})
+    } catch (error) {
+      result = { code: -32603, message: String(error) }
+    }
+    pump()
+    return result
   }
-  pump()
+  const waits = NEEDS_PACKAGES.has(message.method)
+  if (waits) await packages.settled()
+  let result = await ask()
+  // Asking may have been what started a download.
+  if (waits && (await packages.settled())) result = await ask()
   post(isError(result) ? { jsonrpc: '2.0', id: message.id, error: result } : { jsonrpc: '2.0', id: message.id, result })
 }
 
@@ -96,7 +127,9 @@ self.onmessage = (event: MessageEvent<string | Setup | Refresh>) => {
     .then(async () => {
       if (typeof data === 'string') return fromPage(JSON.parse(data))
       if ('refresh' in data) {
-        return sendFiles(data.refresh.map((path) => ROOT + path).filter((uri) => watched.has(uri)), false)
+        workspaceFiles = new Set(data.files)
+        const changed = new Set(data.refresh)
+        return sendFiles([...watched].filter((uri) => uri.startsWith(ROOT) && changed.has(pathOf(uri).slice(3))), false)
       }
       filesUrl = data.setup.filesUrl
       await init({ module_or_path: wasmUrl })
@@ -110,8 +143,7 @@ self.onmessage = (event: MessageEvent<string | Setup | Refresh>) => {
           // Its log is noisy and its diagnostics duplicate the preview's.
           if (method !== 'tmLog') post({ jsonrpc: '2.0', method, params })
         },
-        // Packages aren't given to tinymist yet, so names imported from them are unknown to it.
-        resolveFn: () => undefined,
+        resolveFn: resolvePackage,
       })
     })
     .catch((error) => console.error('tinymist', error))
