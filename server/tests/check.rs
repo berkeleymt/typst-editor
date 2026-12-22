@@ -216,3 +216,20 @@ async fn a_change_the_default_branch_made_too_is_no_conflict() {
     let checked = check(&session, &["style.typ"]).await;
     assert_eq!(broken(&checked), ["poster.typ"]);
 }
+
+#[tokio::test]
+async fn a_rename_the_default_branch_half_has_is_checked() {
+    let app = App::start().await;
+    let style = "#let gold = orange\n";
+    let poster = "#import \"style.typ\": gold\n#text(gold)[Owls]\n";
+    let files = [("style.typ", style), ("poster.typ", poster)];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("style.typ", "theme.typ").await.ok();
+
+    remote.push("Copy", &[("theme.typ", style)]);
+    ada.get("/api/w/docs/main").await.ok();
+    let checked = check(&session, &["theme.typ"]).await;
+    assert_eq!(broken(&checked), ["poster.typ"]);
+}
