@@ -232,7 +232,9 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     if (reveal) show(reveal)
   }, [reveal])
 
-  const errors = diagnostics.filter((d) => d.severity === 'error')
+  const errors = diagnostics.filter((d) => d.severity === 'error').length
+  const warnings = diagnostics.length - errors
+  const count = (n: number, what: string) => `${n} ${what}${n > 1 ? 's' : ''}`
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-muted">
@@ -241,7 +243,8 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
         <span>
           {status.state === 'starting' && 'Starting Typst…'}
           {status.state === 'failed' && <span className="text-destructive">Preview failed: {status.message}</span>}
-          {status.state === 'ok' && (errors.length > 0 ? `${errors.length} error${errors.length > 1 ? 's' : ''}` : `${Math.round(status.ms)} ms`)}
+          {status.state === 'ok' &&
+            (errors > 0 ? count(errors, 'error') : warnings > 0 ? count(warnings, 'warning') : `${Math.round(status.ms)} ms`)}
         </span>
       </div>
       <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto p-4">

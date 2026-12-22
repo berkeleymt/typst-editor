@@ -5,7 +5,7 @@
  * come from the editor's live text instead.
  */
 import type { FsAccessModel, PackageRegistry, PackageResolveContext, PackageSpec } from '@myriaddreamin/typst.ts/internal.types'
-import { CompileFormatEnum, createTypstCompiler, type TypstCompiler } from '@myriaddreamin/typst.ts/compiler'
+import { createTypstCompiler, createTypstFontBuilder, type TypstCompiler } from '@myriaddreamin/typst.ts/compiler'
 import { loadFonts, withAccessModel, withPackageRegistry } from '@myriaddreamin/typst.ts/options.init'
 import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url'
 
@@ -93,16 +93,40 @@ function setTree(next: typeof tree) {
   for (const path of cache.keys()) if (!next.has(path.slice(1))) cache.delete(path)
 }
 
+/** The font files Typst has now, by blob id: the bundled ones and the workspace's. */
+let bundledFonts: Uint8Array[] = []
+let loadedFonts = ''
+const isFont = (path: string) => /\.(ttf|otf|ttc|otc)$/i.test(path)
+
+async function loadWorkspaceFonts() {
+  const paths = [...tree.keys()].filter(isFont)
+  const wanted = paths.map((path) => tree.get(path)).join()
+  if (!compiler || wanted === loadedFonts) return
+  const builder = createTypstFontBuilder()
+  await builder.init({ getModule: () => compilerWasm })
+  let complete = true
+  for (const path of paths) {
+    const data = files.readAll(`/${path}`)
+    if (data) await builder.addFontData(data)
+    else complete = false
+  }
+  // Of two that match equally well Typst takes the first, so the workspace's come first.
+  for (const font of bundledFonts) await builder.addFontData(font)
+  await builder.build(async (fonts) => compiler?.setFonts(fonts))
+  // One that couldn't be read is tried again with the next compile.
+  if (complete) loadedFonts = wanted
+}
+
 async function init() {
   // The same font files the server's PDF export uses.
   const names: string[] = await fetch('/api/typst/fonts').then((r) => r.json())
-  const fonts = await Promise.all(
+  bundledFonts = await Promise.all(
     names.map((name) => fetch(`/api/typst/fonts/${name}`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
   )
   const created = createTypstCompiler()
   await created.init({
     getModule: () => compilerWasm,
-    beforeBuild: [loadFonts(fonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages())],
+    beforeBuild: [loadFonts(bundledFonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages())],
   })
   compiler = created
 }
@@ -196,18 +220,21 @@ async function compile(id: number, main: string) {
   if (!compiler) return
   post({ type: 'compiling', id })
   const started = performance.now()
+  await loadWorkspaceFonts()
   // Look again for what wasn't there: a file that failed to load, a package that failed to download.
   for (const path of files.missing) if (!live.has(path.slice(1))) compiler.unmapShadow(path)
   files.missing.clear()
-  const { result, diagnostics } = await compiler.compile({
-    mainFilePath: `/${main}`,
-    root: '/',
-    format: CompileFormatEnum.vector,
-    diagnostics: 'full',
+  const { vector, diagnostics } = await compiler.runWithWorld({ mainFilePath: `/${main}`, root: '/' }, async (world) => {
+    // Asked for separately: with the pages alone, the compiler leaves out warnings.
+    const { diagnostics, hasError } = (await world.compile({ diagnostics: 'full' })) as {
+      diagnostics?: RawDiagnostic[]
+      hasError?: boolean
+    }
+    const vector = hasError ? undefined : (await world.vector({ diagnostics: 'full' })).result
+    return { vector, diagnostics: diagnostics ?? [] }
   })
-  const vector = result ?? null
   post(
-    { type: 'compiled', id, vector, diagnostics: toDiagnostics(diagnostics ?? []), ms: performance.now() - started },
+    { type: 'compiled', id, vector: vector ?? null, diagnostics: toDiagnostics(diagnostics), ms: performance.now() - started },
     vector ? [vector.buffer] : [],
   )
 }
