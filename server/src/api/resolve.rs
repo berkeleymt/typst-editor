@@ -26,34 +26,14 @@ pub fn routes() -> Router<AppState> {
     )
 }
 
-/// Either `keep` (one whole side) or `text` with `theirs_version` (the two
-/// put together, against the version of the default branch's copy that the
-/// conflict was shown with).
 #[derive(Deserialize)]
 struct Resolve {
     path: String,
-    keep: Option<KeepSide>,
-    text: Option<String>,
-    /// The default branch's version the choice was made on (`theirs_version`
-    /// of the conflict, `null` when the file is deleted there). Required with
-    /// `text`; with `keep` it is checked if the field is sent at all.
-    #[serde(default, deserialize_with = "sent")]
-    theirs_version: Option<Option<String>>,
-    /// The session's version the choice was made on (`mine_version` of the
-    /// conflict). Required with `text`; with `keep` it is checked if sent.
-    mine_version: Option<String>,
-}
-
-/// Tells a field sent as `null` from one left out.
-fn sent<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(de).map(Some)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum KeepSide {
-    Mine,
-    Theirs,
+    /// The versions the choice was made on, as the conflict was shown with.
+    mine_version: String,
+    theirs_version: String,
+    #[serde(flatten)]
+    keep: ops::Keep,
 }
 
 /// Settles a file changed both in the session and on the default branch.
@@ -72,23 +52,12 @@ async fn resolve(
         workspace.id,
         workspace.default_branch.clone(),
     );
-    let mine_version = request.mine_version;
-    let theirs_seen = request.theirs_version.clone();
-    let keep = match (request.keep, request.text, request.theirs_version) {
-        (Some(KeepSide::Mine), None, _) => ops::Keep::Mine,
-        (Some(KeepSide::Theirs), None, _) => ops::Keep::Theirs,
-        (None, Some(text), Some(Some(theirs_version))) if mine_version.is_some() => {
-            ops::Keep::Merged {
-                text,
-                theirs_version,
-            }
-        }
-        _ => {
-            return Err(bad(
-                "send either `keep`, or `text` with `theirs_version` and `mine_version`",
-            ));
-        }
-    };
+    let Resolve {
+        keep,
+        mine_version,
+        theirs_version,
+        ..
+    } = request;
     // Whoever puts the two sides together wrote the result.
     let wrote = matches!(keep, ops::Keep::Merged { .. });
     // Keeping the session's version replaces nothing in it.
@@ -122,8 +91,8 @@ async fn resolve(
                         let before = ops::read_file(r, tip, &file)?;
                         let mode = ops::mode_at(r, tip, &file)?;
                         let seen = ops::Seen {
-                            mine: mine_version.as_deref(),
-                            theirs: theirs_seen.as_ref().map(|seen| seen.as_deref()),
+                            mine: &mine_version,
+                            theirs: &theirs_version,
                         };
                         let resolved = ops::resolve(
                             r,
@@ -133,7 +102,7 @@ async fn resolve(
                             &file,
                             &name_before,
                             keep,
-                            seen,
+                            Some(seen),
                         )?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         Ok((resolved, before, mode, after, started_from, folder))
