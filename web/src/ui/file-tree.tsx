@@ -1,11 +1,12 @@
 import * as stylex from '@stylexjs/stylex'
 import { type MouseEvent, type ReactNode, useMemo, useRef, useState } from 'react'
-import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
+import { Button, Collection, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, Virtualizer } from 'react-aria-components'
 
 import { Avatar } from './avatar'
-import { ChevronRight, CircleAlert, Copy, Download, FilePlus, Folder, History, Link, Pencil, Trash2, Undo, Upload } from './icons'
+import { ChevronRight, CircleAlert, Copy, Download, FilePlus, Folder, FolderPlus, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
 import { isMac, matches } from '../lib/commands'
-import { buildTree, type TreeNode } from '../lib/tree'
+import { buildTree, folderId, isValidPath, movedPath, type TreeNode } from '../lib/tree'
+import { IMAGE } from '../lsp/files'
 import { IconButton } from './button'
 import { Checkbox } from './choice'
 import { FileIcon, FolderIcon } from './file-icon'
@@ -16,9 +17,13 @@ import { cls, shared } from './styles'
 import { toast } from './toast'
 import { color, motion, radius, text } from './tokens.stylex'
 
+const TOP = 6
+
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
-  tree: { flexGrow: 1, minHeight: 0, overflow: 'auto', paddingInline: 6, paddingBottom: 12 },
+  tree: { flexGrow: 1, minHeight: 0, paddingInline: 6 },
+  rows: { height: '100%', overflow: 'auto', paddingBottom: 12 },
+  tightRows: { paddingTop: TOP, scrollPaddingTop: TOP },
   row: {
     display: 'flex',
     alignItems: 'center',
@@ -34,7 +39,7 @@ const styles = stylex.create({
   bare: { borderRadius: radius.control },
   person: { display: 'grid', flexShrink: 0 },
   bareTree: { paddingInlineStart: 8, paddingInlineEnd: 2 },
-  tightTree: { paddingInline: 0, paddingTop: 6 },
+  tightTree: { paddingInline: 0 },
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
@@ -78,6 +83,31 @@ const styles = stylex.create({
   },
 })
 
+const ROW_HEIGHT = 28
+
+type RowOptions = ListLayoutOptions & { naming: string | null }
+
+/** Also draws the row being named when out of sight, so its field can be scrolled to and keeps what was typed. */
+class RowLayout<T> extends ListLayout<T, RowOptions> {
+  private naming: string | null = null
+
+  shouldInvalidateLayoutOptions(now: RowOptions, before: RowOptions) {
+    return now.naming !== before.naming || super.shouldInvalidateLayoutOptions(now, before)
+  }
+
+  update(context: Parameters<ListLayout<T, RowOptions>['update']>[0]) {
+    this.naming = context.layoutOptions?.naming ?? null
+    super.update(context)
+  }
+
+  getVisibleLayoutInfos(rect: Rect) {
+    const named = this.naming !== null && this.virtualizer?.collection.getItem(this.naming) ? this.getLayoutInfo(this.naming) : null
+    // The list doesn't know of the space above its first row.
+    const rows = super.getVisibleLayoutInfos(new Rect(rect.x, rect.y - TOP, rect.width, rect.height + TOP))
+    return named && !rows.some((row) => row.key === named.key) ? [...rows, named] : rows
+  }
+}
+
 export type ChangeKind = 'added' | 'modified' | 'deleted' | 'renamed' | 'conflict'
 const marks = {
   added: { letter: 'A', name: 'added', style: styles.added },
@@ -98,7 +128,7 @@ const RENAME_KEYS = 'f2'
 const DELETE_KEYS = isMac ? 'mod+backspace' : 'delete'
 
 const NEW = '\0new'
-type Naming = { kind: 'new'; dir: string } | { kind: 'rename' | 'move'; path: string }
+type Naming = { kind: 'new' | 'new-folder'; dir: string } | { kind: 'rename' | 'move'; path: string }
 
 type Props = {
   /** Names the tree, and heads it unless there is a `heading`. */
@@ -126,17 +156,27 @@ type Props = {
   /** Straight on the window, with no line under the title until the list is scrolled. */
   bare?: boolean
   onSelect: (path: string) => void
+  /** The mouse is over this file now, or over none. */
+  onPoint?: (path: string | null) => void
   /** A file was double-clicked. */
   onKeep?: (path: string) => void
   onCreate?: (path: string) => void
-  onRename?: (from: string, to: string) => void
+  /** Says whether it worked, if it can. */
+  onRename?: (from: string, to: string) => void | Promise<boolean>
   onDuplicate?: (path: string) => void
   onDownload?: (path: string) => void
   onHistory?: (path: string, isFolder: boolean) => void
   onDelete?: (path: string) => void
   onDiscard?: (path: string) => void
   onUpload?: (dir: string, files: File[]) => void
+  /** Folders with no file in them yet. */
+  emptyFolders?: string[]
+  onCreateFolder?: (path: string) => void
+  /** Puts an image in the open document, whose name is `name`. */
+  insertImage?: { name: string; run: (path: string) => void }
 }
+
+const none: string[] = []
 
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 const idAt = (target: EventTarget) => (target as Element).closest<HTMLElement>('[data-key]')?.dataset.key ?? ''
@@ -152,18 +192,15 @@ async function copyPath(path: string) {
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name)
 
-/** A deleted file can have the name of a folder that took its place, so folders end in a slash. */
-const folderId = (path: string) => `${path}/`
-const idOf = (node: TreeNode) => (node.children ? folderId(node.path) : node.path)
 const pathOf = (id: string) => id.replace(/\/$/, '')
 
 function foldersIn(nodes: TreeNode[]): string[] {
   return nodes.flatMap((n) => (n.children ? [n.path, ...foldersIn(n.children)] : []))
 }
 
-function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
-  const mapped = nodes.map((n) => (n.children ? { ...n, children: withNew(n.children, dir, n.path) } : n))
-  return at === dir ? [{ name: '', path: NEW }, ...mapped] : mapped
+function withNew(nodes: TreeNode[], dir: string, isFolder: boolean, at = ''): TreeNode[] {
+  const mapped = nodes.map((n) => (n.children ? { ...n, children: withNew(n.children, dir, isFolder, n.path) } : n))
+  return at === dir ? [{ id: isFolder ? folderId(NEW) : NEW, name: '', path: NEW, children: isFolder ? [] : undefined }, ...mapped] : mapped
 }
 
 function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
@@ -172,12 +209,13 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, onSelect, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
   const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
+  const pointed = useRef<string | null>(null)
   const context = useContextMenu('File actions')
   const [menuId, setMenuId] = useState('')
   const menuRow = context.isOpen ? menuId : null
@@ -185,14 +223,21 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   // A folder clicked since the open file last changed: where new files go.
   const [clicked, setClicked] = useState<{ folder: string; file?: string } | null>(null)
 
-  const base = useMemo(() => buildTree(files), [files])
+  const base = useMemo(() => buildTree(files, emptyFolders), [files, emptyFolders])
   const folders = useMemo(() => foldersIn(base), [base])
-  const nodes = naming?.kind === 'new' ? withNew(base, naming.dir) : base
+  // The tree reads again only the rows whose object is new, so these must stay the same between renders.
+  const nodes = useMemo(() => (naming && 'dir' in naming ? withNew(base, naming.dir, naming.kind === 'new-folder') : base), [base, naming])
   const folder = clicked && clicked.file === selected && folders.includes(clicked.folder) ? clicked.folder : null
   // The open file's folder is gone once its last file is.
   const beside = selected ? parentOf(selected) : ''
   const target = folder ?? (folders.includes(beside) ? beside : '')
   const expanded = folders.filter((path) => !closed.has(path))
+
+  function point(path: string | null) {
+    if (path === pointed.current) return
+    pointed.current = path
+    onPoint?.(path !== null && files.includes(path) ? path : null)
+  }
 
   function toggle(path: string) {
     setClosed((old) => {
@@ -202,9 +247,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     })
   }
 
-  function startNew(dir: string) {
+  function startNew(dir: string, kind: 'new' | 'new-folder' = 'new') {
     setClosed((old) => new Set([...old].filter((path) => path !== dir && !dir.startsWith(`${path}/`))))
-    setNaming({ kind: 'new', dir })
+    setNaming({ kind, dir })
   }
 
   function startUpload(dir: string) {
@@ -212,34 +257,56 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     picker.current?.click()
   }
 
+  const isEmptyFolder = (path: string) => folders.includes(path) && !files.some((other) => other.startsWith(`${path}/`))
+
   const isTaken = (path: string) =>
-    files.some((other) => (other === path || other.startsWith(`${path}/`)) && changes?.get(other) !== 'deleted')
+    files.some((other) => (other === path || other.startsWith(`${path}/`)) && changes?.get(other) !== 'deleted') ||
+    emptyFolders.some((other) => other === path || other.startsWith(`${path}/`))
+
+  /** Renames, and the folder that new files go in stays the same one. */
+  async function follow(from: string, to: string) {
+    if (!(await onRename?.(from, to))) return
+    setClicked((old) => old && { folder: movedPath(old.folder, from, to), file: old.file && movedPath(old.file, from, to) })
+  }
 
   const isGone = (id: string) =>
-    !files.some((other) => (other === id || (id.endsWith('/') && other.startsWith(id))) && changes?.get(other) !== 'deleted')
+    !files.some((other) => (other === id || (id.endsWith('/') && other.startsWith(id))) && changes?.get(other) !== 'deleted') &&
+    !(id.endsWith('/') && isEmptyFolder(pathOf(id)))
+
+  const beingNamed = naming && ('dir' in naming ? (naming.kind === 'new-folder' ? folderId(NEW) : NEW) : isGone(naming.path) ? folderId(naming.path) : naming.path)
+  const layoutOptions = useMemo(() => ({ rowSize: ROW_HEIGHT, naming: beingNamed }), [beingNamed])
 
   function finish(value: string) {
     const name = value.trim().replace(/^\/+|\/+$/g, '')
     setNaming(null)
     if (!name || !naming) return
-    const from = naming.kind === 'new' ? null : naming.path
-    const to = naming.kind === 'move' ? name : join(naming.kind === 'new' ? naming.dir : parentOf(naming.path), name)
+    const from = 'dir' in naming ? null : naming.path
+    const to = naming.kind === 'move' ? name : join('dir' in naming ? naming.dir : parentOf(naming.path), name)
     if (to === from) return
+    if (!isValidPath(to)) return void toast({ tone: 'bad', title: `${to} can't be used as a name` })
     if (from !== null && to.startsWith(`${from}/`)) return void toast({ tone: 'bad', title: `${from} can't go inside itself` })
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
-    if (from === null) onCreate?.(to)
-    else onRename?.(from, to)
+    if (naming.kind === 'new-folder') {
+      onCreateFolder?.(to)
+      // The next new file or upload goes in it.
+      setClicked({ folder: to, file: selected })
+    } else if (from === null) onCreate?.(to)
+    else void follow(from, to)
   }
 
   function openMenu(event: MouseEvent) {
     const id = idAt(event.target)
-    if (id === NEW || (!id && !canEdit)) return
+    if (pathOf(id) === NEW || (!id && !canEdit)) return
     const path = pathOf(id)
     const isFile = id !== '' && id === path
     const isLive = !isGone(id)
+    const isEmpty = !isFile && isEmptyFolder(path)
     const dir = isFile ? parentOf(path) : path
     const groups: MenuEntry[][] = [[], [], [], []]
     const [edit, take, add, remove] = groups
+    if (canEdit && isFile && isLive && insertImage && IMAGE.test(path)) {
+      edit.push({ label: `Insert in ${insertImage.name}`, icon: <Image size={14} />, run: () => insertImage.run(path) })
+    }
     if (canEdit && path && isLive) {
       edit.push({ label: 'Rename', icon: <Pencil size={14} />, keys: RENAME_KEYS, run: () => setNaming({ kind: 'rename', path }) })
       if (isFile && onDuplicate) edit.push({ label: 'Duplicate', icon: <Copy size={14} />, run: () => onDuplicate(path) })
@@ -251,14 +318,15 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     if (path) {
       take.push({ label: 'Copy path', icon: <Link size={14} />, run: () => void copyPath(path) })
       if (isFile && isLive && onDownload) take.push({ label: 'Download', icon: <Download size={14} />, run: () => onDownload(path) })
-      if (onHistory) take.push({ label: isFile ? 'File history' : 'Folder history', icon: <History size={14} />, run: () => onHistory(path, !isFile) })
+      if (onHistory && !isEmpty) take.push({ label: isFile ? 'File history' : 'Folder history', icon: <History size={14} />, run: () => onHistory(path, !isFile) })
     }
     if (canEdit) {
       add.push(
         { label: 'New file', icon: <FilePlus size={14} />, run: () => startNew(dir) },
+        ...(onCreateFolder ? [{ label: 'New folder', icon: <FolderPlus size={14} />, run: () => startNew(dir, 'new-folder') }] : []),
         { label: 'Upload files', icon: <Upload size={14} />, run: () => startUpload(dir) },
       )
-      if (isFile && isLive) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete?.(path) })
+      if (path && isLive && (isFile || isEmpty)) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete?.(path) })
     }
     const entries = groups.filter((group) => group.length > 0).flatMap((group, i) => (i > 0 ? ['separator' as const, ...group] : group))
     setMenuId(id)
@@ -270,9 +338,12 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       // The field appears because the person asked to type a name.
       autoFocus
       defaultValue={initial}
-      aria-label={naming?.kind === 'move' ? 'New path' : naming?.kind === 'rename' ? 'New name' : 'File name'}
-      placeholder="name.typ"
+      aria-label={naming?.kind === 'move' ? 'New path' : naming?.kind === 'rename' ? 'New name' : naming?.kind === 'new-folder' ? 'Folder name' : 'File name'}
+      placeholder={naming?.kind === 'new-folder' ? 'Folder name' : 'name.typ'}
       onFocus={(e) => {
+        // The list places its rows after this, so the browser can't scroll to the field yet.
+        const field = e.target
+        requestAnimationFrame(() => field.scrollIntoView({ block: 'nearest' }))
         if (naming?.kind === 'move') return e.target.setSelectionRange(0, parentOf(initial).length)
         // Select the name without its ending, which rarely changes.
         const dot = initial.lastIndexOf('.')
@@ -307,16 +378,16 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     const change = node.children ? undefined : changes?.get(node.path)
     const changeName = change && nameOfChange(change, node, renames?.get(node.path))
     const here = people?.get(node.path) ?? []
-    const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path && !isGone(idOf(node)))
+    const isNaming = node.path === NEW || (naming !== null && 'path' in naming && naming.path === node.path && !isGone(node.id))
     const changedInside = node.children && changes && [...changes.keys()].some((path) => path.startsWith(`${node.path}/`))
     const errorInside = node.children && errors && [...errors].some((path) => path.startsWith(`${node.path}/`))
     return (
       <TreeItem
-        key={idOf(node)}
-        id={idOf(node)}
-        textValue={node.name || 'New file'}
+        key={node.id}
+        id={node.id}
+        textValue={node.name || (node.children ? 'New folder' : 'New file')}
         className={(s) =>
-          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow, idOf(node) === menuRow && styles.menuOpen)
+          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow, node.id === menuRow && styles.menuOpen)
         }
       >
         <TreeItemContent>
@@ -360,7 +431,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             )
           }}
         </TreeItemContent>
-        {node.children && <Collection items={node.children.map((n) => ({ ...n, id: idOf(n) }))}>{item}</Collection>}
+        {node.children && <Collection items={node.children}>{item}</Collection>}
       </TreeItem>
     )
   }
@@ -374,7 +445,12 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
               <FilePlus size={15} />
             </IconButton>
-            <IconButton label="Upload files" size="sm" onPress={() => startUpload(target)}>
+            {onCreateFolder && (
+              <IconButton label="New folder" size="sm" onPress={() => startNew(target, 'new-folder')}>
+                <FolderPlus size={15} />
+              </IconButton>
+            )}
+            <IconButton label={target ? `Upload files to ${target}` : 'Upload files'} size="sm" onPress={() => startUpload(target)}>
               <Upload size={15} />
             </IconButton>
           </>
@@ -382,8 +458,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       </PaneHeader>
       <div
         {...stylex.props(styles.tree, tight && styles.tightTree, bare && styles.bareTree)}
-        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         onContextMenu={openMenu}
+        onPointerOver={(e) => point(idAt(e.target) || null)}
+        onPointerLeave={() => point(null)}
         onDoubleClick={(e) => {
           const path = idAt(e.target)
           if ( files.includes(path)) onKeep?.(path)
@@ -394,7 +471,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             if (!canEdit || isGone(id)) return
             const path = pathOf(id)
             if (matches(e, RENAME_KEYS)) setNaming({ kind: 'rename', path })
-            else if (matches(e, DELETE_KEYS) && id === path) onDelete?.(path)
+            else if (matches(e, DELETE_KEYS) && (id === path || isEmptyFolder(path))) onDelete?.(path)
             else return
             e.preventDefault()
             e.stopPropagation()
@@ -412,30 +489,35 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
           if (e.key === 'Escape') setNaming(null)
         }}
       >
-        <Tree
-          aria-label={title}
-          items={nodes.map((n) => ({ ...n, id: idOf(n) }))}
-          dependencies={[changes, renames, errors, people, naming, ticks, details, notes, menuRow]}
-          selectionMode="single"
-          selectedKeys={folder !== null ? [folderId(folder)] : selected ? [selected] : []}
-          onSelectionChange={(keys) => {
-            // Pressing the selected row again reports nothing selected.
-            const id = ([...keys] as string[])[0] ?? (folder === null ? selected : folderId(folder))
-            if (!id || id === NEW) return
-            const path = pathOf(id)
-            if (id !== path) {
-              setClicked({ folder: path, file: selected })
-              toggle(path)
-            } else {
-              setClicked(null)
-              onSelect(path)
-            }
-          }}
-          expandedKeys={expanded.map(folderId)}
-          onExpandedChange={(keys) => setClosed(new Set(folders.filter((path) => !keys.has(folderId(path)))))}
-        >
-          {item}
-        </Tree>
+        {/* Only the rows in sight exist: drawing all of a big workspace takes seconds, and every click does it. */}
+        <Virtualizer layout={RowLayout} layoutOptions={layoutOptions}>
+          <Tree
+            aria-label={title}
+            className={cls(styles.rows, tight && styles.tightRows)}
+            onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+            items={nodes}
+            dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow]}
+            selectionMode="single"
+            selectedKeys={folder !== null ? [folderId(folder)] : selected ? [selected] : []}
+            onSelectionChange={(keys) => {
+              // Pressing the selected row again reports nothing selected.
+              const id = ([...keys] as string[])[0] ?? (folder === null ? selected : folderId(folder))
+              if (!id || pathOf(id) === NEW) return
+              const path = pathOf(id)
+              if (id !== path) {
+                setClicked({ folder: path, file: selected })
+                toggle(path)
+              } else {
+                setClicked(null)
+                onSelect(path)
+              }
+            }}
+            expandedKeys={expanded.map(folderId)}
+            onExpandedChange={(keys) => setClosed(new Set(folders.filter((path) => !keys.has(folderId(path)))))}
+          >
+            {item}
+          </Tree>
+        </Virtualizer>
       </div>
       {context.menu}
       <input
@@ -444,7 +526,8 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         multiple
         hidden
         onChange={(e) => {
-          onUpload?.(uploadDir.current, [...(e.target.files ?? [])])
+          const picked = [...(e.target.files ?? [])]
+          if (picked.length > 0) onUpload?.(uploadDir.current, picked)
           e.target.value = ''
         }}
       />
