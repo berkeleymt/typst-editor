@@ -22,5 +22,7 @@ export type ToWorker =
 
 export type FromWorker =
   | { type: 'ready' }
+  /** Sent before each compile, since the worker can't say anything during one. */
+  | { type: 'compiling'; id: number }
   | { type: 'failed'; message: string }
   | { type: 'compiled'; id: number; vector: Uint8Array | null; diagnostics: Diagnostic[]; ms: number }
