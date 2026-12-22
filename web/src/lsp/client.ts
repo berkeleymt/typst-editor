@@ -4,7 +4,6 @@
  * time a Typst file is opened and kept while the tab stays on that session.
  */
 import {
-  hoverTooltips,
   jumpToDefinitionKeymap,
   LSPClient,
   LSPPlugin,
@@ -19,8 +18,11 @@ import { type EditorView, keymap } from '@codemirror/view'
 
 import { fileUri } from '@/typst/files'
 
+import { typstCode, typstSyntax } from '../lib/typst-syntax'
+import { sanitizedPages } from '../preview/sanitize'
 import { previewStarted } from '../preview/starting'
 import { completeFiles } from './files'
+import { hoverDocs } from './hover'
 import type { Closed, Refresh, Setup } from './worker'
 
 const ROOT = 'file:///w/'
@@ -30,6 +32,13 @@ const PREVIEW_MOUNT_MS = 500
 const PREVIEW_START_MS = 10_000
 
 const after = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/** Documentation is written by whoever wrote the file, so it is cleaned as pages are. */
+function safeHTML(html: string) {
+  const holder = document.createElement('div')
+  holder.append(sanitizedPages(html))
+  return holder.innerHTML
+}
 
 const uriOf = (path: string) => fileUri(`/w/${path}`)
 const pathOf = (uri: string) => decodeURIComponent(uri.slice(ROOT.length))
@@ -132,7 +141,9 @@ function start(key: string, filesUrl: string): Server {
     // preview; later requests are quick.
     timeout: PREVIEW_START_MS + 60_000,
     initializationOptions: { delegateFsRequests: true },
-    extensions: [serverCompletion(), hoverTooltips(), signatureHelp(), keymap.of(jumpToDefinitionKeymap)],
+    extensions: [serverCompletion(), hoverDocs(), signatureHelp(), keymap.of(jumpToDefinitionKeymap)],
+    highlightLanguage: (name) => (name === 'typc' ? typstCode : name === 'typ' ? typstSyntax : null),
+    sanitizeHTML: safeHTML,
     // Diagnostics come from the preview's compile, which also knows the packages.
     unhandledNotification: () => {},
   }).connect(transport)
