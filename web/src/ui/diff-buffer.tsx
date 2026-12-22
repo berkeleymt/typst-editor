@@ -12,7 +12,7 @@ import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'rea
 import { createPortal } from 'react-dom'
 import * as Y from 'yjs'
 
-import { applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
+import { afterEdits, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
 import { sharedUndo, UndoAcross } from '@/lib/undo'
@@ -247,6 +247,10 @@ const latest = (file: BufferFile): BufferFile => ('live' in file && file.live ? 
 
 const isRedrawn = Annotation.define<boolean>()
 
+/** Where a place is after whole lines changed: at the start of a line, it stays with that line when others come above it. */
+const keepLine = (state: EditorState, changes: ChangeSet, pos: number) =>
+  changes.mapPos(pos, pos < state.doc.length && pos === state.doc.lineAt(pos).from ? 1 : -1)
+
 /** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes. */
 function redraw(state: EditorState, files: BufferFile[], source: Source, move: (pos: number) => Place | null, selection = state.selection): TransactionSpec {
   const old = state.field(drawn)?.sections ?? []
@@ -258,7 +262,7 @@ function redraw(state: EditorState, files: BufferFile[], source: Source, move: (
   const isIn = (some: Fold[], { from, to }: Fold) => some.some((f) => f.from === from && f.to === to)
   const to = (pos: number) => {
     const place = move(pos)
-    return (place && positionOf(next, place)) ?? changes.mapPos(Math.min(pos, state.doc.length))
+    return (place && positionOf(next, place)) ?? keepLine(state, changes, Math.min(pos, state.doc.length))
   }
   const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(to(anchor), to(head)))
   const { head } = ranges[selection.mainIndex]
@@ -292,7 +296,8 @@ const typed = StateEffect.define<Typed[]>()
 const NOT_HERE = "Removed lines can't be changed"
 
 /** Turns what is typed in the buffer into edits of the files it shows. */
-const editing = EditorState.transactionFilter.of((tr) => {
+const editing = EditorState.transactionFilter.of(asEdits)
+function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] {
   const shown = tr.startState.field(drawn)
   if (!tr.docChanged || tr.annotation(isRedrawn) || !shown) return tr
   const { sections, source } = shown
@@ -300,6 +305,7 @@ const editing = EditorState.transactionFilter.of((tr) => {
 
   const changes: { from: number; to: number; insert: string; start: number; end: number; edits: { path: string; edit: Edit }[] }[] = []
   let isBetweenFiles = false
+  let isClipped = false
   tr.changes.iterChanges((from, to, start, end, inserted) => {
     // The line break before a file's first line isn't in either file.
     if (to === from + 1 && head === to && sections.some((s) => s.from === to)) isBetweenFiles = true
@@ -308,18 +314,29 @@ const editing = EditorState.transactionFilter.of((tr) => {
     const edits: { path: string; edit: Edit }[] = []
     sections.forEach((section, i) => {
       if (section.from > to || endOf(section) < from || !('live' in section.file && section.file.live)) return
-      const edit = editIn(section, from, to, left, i === sections.length - 1)
+      const { path } = section.file
+      const whole = editIn(section, from, to, left, i === sections.length - 1)
+      // On both sides of a removed line is the same line break.
+      const edit = whole && afterEdits(whole, changes.flatMap((c) => c.edits.filter((e) => e.path === path).map((e) => e.edit)))
+      if (edit !== whole) isClipped = true
       if (!edit) return
-      edits.push({ path: section.file.path, edit })
+      edits.push({ path, edit })
       left = ''
     })
     changes.push({ from, to, insert, start, end, edits: left ? [] : edits })
   }, true)
   if (isBetweenFiles) return []
-  if (changes.some((c) => c.edits.length === 0 && c.insert) || changes.every((c) => c.edits.length === 0)) {
+  const possible = changes.filter((c) => c.edits.length > 0)
+  if (tr.isUserEvent('input.replace.all') && possible.length > 0 && possible.length < changes.length) {
+    const spec = { changes: possible.map(({ from, to, insert }) => ({ from, to, insert })), userEvent: 'input.replace.all' }
+    return asEdits(tr.startState.update({ ...spec, filter: false }))
+  }
+  if (changes.some((c) => c.edits.length === 0 && c.insert) || possible.length === 0) {
     const section = sections.findLast((s) => s.from <= head)
     const canEdit = section && 'live' in section.file && section.file.live
-    return { effects: sayAtCursor(canEdit ? NOT_HERE : section?.file.canEdit ? 'Press Edit file to change this' : "This can't be changed") }
+    const effects = sayAtCursor(canEdit ? NOT_HERE : section?.file.canEdit ? 'Press Edit file to change this' : "This can't be changed")
+    // Replace goes on to the next match.
+    return tr.isUserEvent('input.replace') ? { effects, selection: tr.newSelection.map(tr.changes.invertedDesc), scrollIntoView: true } : { effects }
   }
 
   // From the end on, so that each edit's place still counts for the ones after it.
@@ -328,7 +345,7 @@ const editing = EditorState.transactionFilter.of((tr) => {
   const textNow = (section: Section) => (byFile.get(section.file.path) ?? []).reduce(applyEdit, section.source ?? '')
   const effect = typed.of([...byFile].map(([path, edits]) => ({ path, edits })))
 
-  let inPlace: Section[] | null = sections
+  let inPlace: Section[] | null = isClipped ? null : sections
   for (const { from, to, insert, edits } of changes.toReversed()) {
     const section = edits.length === 1 && sections.find((s) => s.file.path === edits[0].path)
     inPlace = section && inPlace ? editInPlace(inPlace, from, to, insert, textNow(section)) : null
@@ -353,7 +370,7 @@ const editing = EditorState.transactionFilter.of((tr) => {
   const { effects, ...rest } = redraw(tr.startState, files, source, move, tr.newSelection)
   const event = tr.annotation(Transaction.userEvent)
   return { ...rest, effects: [...(effects as StateEffect<unknown>[]), effect], scrollIntoView: tr.scrollIntoView, userEvent: event }
-})
+}
 
 /** Vim opens a line above by going to the end of the one before, which at the top of a file is in another file. */
 const openAtTop = Prec.highest(
@@ -443,8 +460,8 @@ type Props = {
   jump?: { path: string }
   collapsed?: Set<string>
   vimKeys?: boolean
-  /** Someone here changed a file. */
-  onEdit?: (path: string) => void
+  /** Someone here changed these files. */
+  onEdit?: (paths: string[]) => void
   onVimMode?: (mode: string) => void
   header: (file: BufferFile) => ReactNode
   /** Shown between a file's header and its text. */
@@ -532,7 +549,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
         })
       }
     })
-    onEdit?.(all.at(-1)!.path)
+    onEdit?.(all.map(({ path }) => path))
   })
 
   /** Compares the files again after typing. */

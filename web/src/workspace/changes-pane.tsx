@@ -40,32 +40,39 @@ type Loaded = Map<string, BufferFile>
 /** Everything that isn't committed, as one text in the editor's place. */
 export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onOpen, onLiveText }: Props) {
   const [loaded, setLoaded] = useState<Loaded>(new Map())
-  // It stays until the next commit even if it has no changes any more, so that it doesn't go away while someone types in it.
-  const [edited, setEdited] = useState<{ path: string; base: string } | null>(null)
-  const kept = edited?.base === session.base_commit && session.files.some((f) => f.path === edited.path) ? edited.path : null
+  // The files edited here, the last one at the end. They stay until the next commit even without changes, so that none goes away while someone types in it or can still undo.
+  const [edited, setEdited] = useState<{ paths: string[]; base: string }>({ paths: [], base: '' })
+  const kept = edited.base === session.base_commit ? edited.paths.filter((path) => session.files.some((f) => f.path === path)) : []
+  const last = kept.at(-1)
   const uncommitted = uncommittedPaths(session)
-  const list = inTreeOrder(kept !== null && !uncommitted.includes(kept) ? [...uncommitted, kept] : uncommitted).join('\n')
+  const list = inTreeOrder([...new Set([...uncommitted, ...kept])]).join('\n')
   const paths = useMemo(() => (list ? list.split('\n') : []), [list])
   const files = useMemo(() => paths.map((path) => loaded.get(path) ?? { path, note: 'Loading…' }), [paths, loaded])
 
-  // Undo still works after leaving and coming back.
-  useKeptOpen(socket, edited?.path)
-  const editedFile = files.find((f) => f.path === kept)
+  const editedFile = files.find((f) => f.path === last)
   const text = editedFile && 'live' in editedFile ? editedFile.live : undefined
   useEffect(() => {
-    if (!text || kept === null) return
-    onLiveText({ path: kept, text })
+    if (!text || last === undefined) return
+    onLiveText({ path: last, text })
     return () => onLiveText(null)
-  }, [onLiveText, kept, text])
+  }, [onLiveText, last, text])
 
   const base = session.base_commit
-  const onEdit = useCallback((path: string) => setEdited((old) => (old?.path === path && old.base === base ? old : { path, base })), [base])
+  const onEdit = useCallback(
+    (paths: string[]) =>
+      setEdited((old) => {
+        const before = old.base === base ? old.paths : []
+        const isSame = before.length > 0 && paths.length === 1 && before.at(-1) === paths[0]
+        return isSame ? old : { paths: [...before.filter((path) => !paths.includes(path)), ...paths], base }
+      }),
+    [base],
+  )
 
   if (paths.length === 0) return <EmptyState title="No changes">Nothing here is waiting to be committed.</EmptyState>
   return (
     <>
       {paths.map((path) => (
-        <LoadedFile key={path} slug={slug} session={session} socket={socket} path={path} isKept={path === kept} onLoaded={setLoaded} />
+        <LoadedFile key={path} slug={slug} session={session} socket={socket} path={path} isKept={kept.includes(path)} onLoaded={setLoaded} />
       ))}
       <DiffBuffer
         label="Uncommitted changes"
@@ -108,6 +115,8 @@ const ignore = () => {}
 /** Reads one file for the text; draws nothing itself. */
 function LoadedFile({ slug, session, socket, path, isKept, onLoaded }: FileProps) {
   const { change, before: savedBefore, after: savedAfter, counts, isBinary, error } = useFileChange(slug, session, path)
+  // Undo still works after leaving and coming back.
+  useKeptOpen(socket, isKept ? path : undefined)
   // The editor and the shared text have no carriage returns.
   const [before, after] = [unixLines(savedBefore), unixLines(savedAfter)]
   const isSameButEndings = before === after && savedBefore !== savedAfter

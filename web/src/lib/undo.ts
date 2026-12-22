@@ -10,18 +10,20 @@ const managers = new WeakMap<Y.Text, Y.UndoManager>()
 
 /** Counts the edits, so that undo can go back through several files in the order they were made. */
 let edits = 0
-let isGrouped = false
+let grouped: Y.Text[] | null = null
 const EDIT = 'edit'
+/** The texts changed in the same step, which are undone together even if some aren't shown any more. */
+const TEXTS = 'texts'
 const editOf = (stack: Y.UndoManager['undoStack']) => (stack.at(-1)?.meta.get(EDIT) as number | undefined) ?? 0
 
 /** Makes everything `change` does, in any number of files, one step. */
-function asOneEdit(change: () => void) {
+function asOneEdit(texts: Y.Text[], change: () => void) {
   edits++
-  isGrouped = true
+  grouped = texts
   try {
     change()
   } finally {
-    isGrouped = false
+    grouped = null
   }
 }
 
@@ -30,7 +32,10 @@ export function undoManagerFor(text: Y.Text) {
   let manager = managers.get(text)
   if (!manager) {
     managers.set(text, (manager = new Y.UndoManager(text)))
-    const stamp = ({ stackItem }: { stackItem: Y.UndoManager['undoStack'][number] }) => stackItem.meta.set(EDIT, isGrouped ? edits : ++edits)
+    const stamp = ({ stackItem }: { stackItem: Y.UndoManager['undoStack'][number] }) => {
+      stackItem.meta.set(EDIT, grouped ? edits : ++edits)
+      stackItem.meta.set(TEXTS, grouped ?? [text])
+    }
     manager.on('stack-item-added', stamp)
     manager.on('stack-item-updated', stamp)
   }
@@ -45,12 +50,12 @@ export class UndoAcross {
   }
 
   private step(direction: 'undo' | 'redo') {
-    const all = this.texts().map(undoManagerFor)
-    const last = (manager: Y.UndoManager) => editOf(direction === 'undo' ? manager.undoStack : manager.redoStack)
-    const newest = Math.max(0, ...all.map(last))
-    if (newest === 0) return
-    const those = all.filter((manager) => last(manager) === newest)
-    asOneEdit(() => those.forEach((manager) => manager[direction]()))
+    const stackOf = (text: Y.Text) => undoManagerFor(text)[direction === 'undo' ? 'undoStack' : 'redoStack']
+    const last = (text: Y.Text) => editOf(stackOf(text))
+    const [newest] = this.texts().toSorted((a, b) => last(b) - last(a))
+    if (!newest || last(newest) === 0) return
+    const together = (stackOf(newest).at(-1)!.meta.get(TEXTS) as Y.Text[]).filter((text) => last(text) === last(newest))
+    asOneEdit(together, () => together.forEach((text) => undoManagerFor(text)[direction]()))
   }
   undo() {
     this.step('undo')
@@ -67,7 +72,7 @@ export class UndoAcross {
     // A manager only knows of edits made after it was.
     changed.forEach(undoManagerFor)
     if (changed.length > 1) this.stopCapturing()
-    asOneEdit(change)
+    asOneEdit(changed, change)
     if (changed.length > 1) this.stopCapturing()
     // As in one text, there is nothing to redo after a new edit.
     for (const text of this.texts()) if (!changed.includes(text)) undoManagerFor(text).clear(false, true)

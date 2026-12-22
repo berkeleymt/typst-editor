@@ -18,6 +18,14 @@ export type Edit = {
   lead?: number
 }
 
+/** The edit without what the ones before it in the same text already replaced; null if nothing is left of it. */
+export function afterEdits(edit: Edit, before: Edit[]): Edit | null {
+  const from = Math.max(edit.at, ...before.map(({ at, remove }) => at + remove))
+  if (from === edit.at) return edit
+  const remove = Math.max(edit.at + edit.remove - from, 0)
+  return remove > 0 || edit.insert ? { ...edit, at: from, remove } : null
+}
+
 export const applyEdit = (text: string, { at, remove, insert }: Edit) => text.slice(0, at) + insert + text.slice(at + remove)
 
 /** What was replaced to get from one text to the other. */
@@ -133,12 +141,16 @@ export function editIn(section: Section, from: number, to: number, insert: strin
     else if (begin > 0) begin--
     if (text && !text.endsWith('\n') && !isAtEnd(last)) text += '\n'
     else if (text && isAtEnd(last)) {
-      text = text.replace(/\n$/, '')
-      if (end > last.at + last.to - last.from) text += '\n'
+      const hasBreak = end > last.at + last.to - last.from
+      // Past the last line, the line break only keeps the next file apart.
+      if (hasBreak || to > last.to) text = text.replace(/\n$/, '')
+      const isClosed = text.endsWith('\n')
+      if (hasBreak) text += '\n'
       else if (begin < first.at) {
         text = `\n${text}`
         lead = 1
       }
+      if (isClosed && to === last.to) return { at: begin, remove: end - begin, insert: text, lead }
     }
   }
   if (begin === end && !(from >= first.from && from <= first.to)) return null

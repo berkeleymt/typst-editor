@@ -52,7 +52,8 @@ for (const keys of ['normal', 'vim']) {
     await expect.poll(() => shown(page)).toEqual([' One', '-Two', '-Three', '+Two new', '+Three more', '-Beta', '+Beta new'])
     await press('ControlOrMeta+z', 'u')
     await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new', ' Three', '-Beta', '+Beta new'])
-    await press('ControlOrMeta+Shift+z', 'Control+r')
+    await expect.poll(() => alice.savedText('a.typ')).toBe('One\nTwo new\nThree\n')
+    await press('ControlOrMeta+Shift+Z', 'Control+r')
     await expect.poll(() => alice.savedText('a.typ')).toBe('One\nTwo new\nThree more\n')
     await expect.poll(() => alice.savedText('b.typ')).toBe('Beta new\n')
   })
@@ -173,3 +174,95 @@ test('Windows line endings, pasted lines and a rename keep working', async ({ st
   await page.keyboard.type('!')
   await expect(async () => expect(await alice.savedText('c.typ')).toBe('Beta new!\n')).toPass({ timeout: 20_000 })
 })
+
+test('deleting on both sides of a removed line joins the lines once', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\nTwo\nThree\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'One\nTwo new\nThree\n' })
+  await page.locator('.cm-line').getByText('One', { exact: true }).click()
+  await page.keyboard.press('End')
+  await line(page, 'Two', 'removed').click({ modifiers: ['ControlOrMeta'], position: { x: 300, y: 8 } })
+  await expect(page.locator('.cm-cursor')).toHaveCount(2)
+  await page.keyboard.press('Delete')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('OneTwo new\nThree\n')
+})
+
+test('undo brings back every file an edit changed, with or without changes left', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\n', 'b.typ': 'Beta\n', 'c.typ': 'Gamma\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'One\nTwo\n', 'b.typ': 'New\nBeta\n', 'c.typ': 'Gamma new\n' })
+  const saved = async (a: string, b: string, c: string) => {
+    await expect.poll(async () => [await alice.savedText('a.typ'), await alice.savedText('b.typ'), await alice.savedText('c.typ')]).toEqual([a, b, c])
+  }
+  // Leaves both files as they were committed.
+  await line(page, 'Two').click()
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Delete')
+  await saved('One\n', 'Beta\n', 'Gamma new\n')
+  await line(page, 'Gamma new').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('!')
+  await saved('One\n', 'Beta\n', 'Gamma new!\n')
+  await expect(page.getByRole('button', { name: 'Edit file' })).toHaveCount(3)
+  await page.keyboard.press('ControlOrMeta+z')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('One\nTwo\n', 'New\nBeta\n', 'Gamma new\n')
+  await page.keyboard.press('ControlOrMeta+Shift+Z')
+  await saved('One\n', 'Beta\n', 'Gamma new\n')
+})
+
+for (const keys of ['normal', 'vim']) {
+  test(`replacing everywhere leaves removed lines as they are, with ${keys} keys`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'title = Old\nEnd\n', 'b.typ': 'title = B\n' }, 'Alice')
+    const { page } = alice
+    if (keys === 'vim') await alice.useVim()
+    await alice.open('a.typ')
+    await openChanges(alice, { 'a.typ': 'title = New\nEnd\n', 'b.typ': 'title = B new\n' })
+    await line(page, 'title = New').click()
+    if (keys === 'vim') {
+      await page.keyboard.type(':%s/title/heading/g')
+      await page.keyboard.press('Enter')
+    } else {
+      await page.keyboard.press('ControlOrMeta+f')
+      await page.getByRole('textbox', { name: 'Find' }).fill('title')
+      await page.getByRole('textbox', { name: 'Replace' }).fill('heading')
+      await page.getByRole('button', { name: 'replace all' }).click()
+    }
+    await expect.poll(() => alice.savedText('a.typ')).toBe('heading = New\nEnd\n')
+    await expect.poll(() => alice.savedText('b.typ')).toBe('heading = B new\n')
+    await expect.poll(() => shown(page)).toEqual(['-title = Old', '+heading = New', ' End', '-title = B', '+heading = B new'])
+  })
+}
+
+test('replacing one by one skips removed lines', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'title = Old\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'title = New\n' })
+  await line(page, 'title = Old', 'removed').click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.getByRole('textbox', { name: 'Find' }).fill('title')
+  await page.getByRole('textbox', { name: 'Replace' }).fill('heading')
+  const replace = page.getByRole('button', { name: 'replace', exact: true })
+  for (let i = 0; i < 3; i++) await replace.click()
+  await expect.poll(() => alice.savedText('a.typ')).toBe('heading = New\n')
+})
+
+for (const end of ['', '\n']) {
+  test(`a paste over the end keeps its line break, in a file ${end ? 'with' : 'without'} one`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': `Old${end}` }, 'Alice')
+    const { page } = alice
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await alice.open('a.typ')
+    await openChanges(alice, { 'a.typ': `New${end}` })
+    await line(page, 'New').click()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.evaluate(() => navigator.clipboard.writeText('Pasted\n'))
+    await page.keyboard.press('ControlOrMeta+v')
+    await expect.poll(() => alice.savedText('a.typ')).toBe('Pasted\n')
+  })
+}
