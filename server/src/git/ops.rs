@@ -1381,6 +1381,45 @@ pub struct LogFilter {
     pub author: Option<String>,
 }
 
+/// The name the session renamed `path` from, if it did.
+pub fn renamed_from<'a>(
+    changed: &[ChangedFile],
+    renames: &'a [(String, String)],
+    path: &str,
+) -> Option<&'a str> {
+    let current = current_renames(changed, renames);
+    let (from, _) = current.iter().find(|(_, to)| to == path)?;
+    Some(from)
+}
+
+/// What the file called `path` at `head` was called at `commit`, an earlier
+/// commit on the branch. `None` if it wasn't there yet.
+pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<Option<String>> {
+    let has = |commit: &git2::Commit, name: &str| -> Result<bool> {
+        Ok(commit.tree()?.get_path(Path::new(name)).is_ok())
+    };
+    let mut name = path.to_owned();
+    let mut at = repo.find_commit(head)?;
+    while at.id() != commit {
+        let Ok(parent) = at.parent(0) else {
+            return Ok(None);
+        };
+        if has(&at, &name)? && !has(&parent, &name)? {
+            let changes = commit_changes_of(repo, &at)?;
+            let Some(from) = changes
+                .into_iter()
+                .find(|file| file.path == name)
+                .and_then(|file| file.from)
+            else {
+                return Ok(None);
+            };
+            name = from;
+        }
+        at = parent;
+    }
+    Ok(Some(name))
+}
+
 /// What `commit` changed relative to the commit before it on the branch. A
 /// file moved without much editing is one renamed file.
 pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec<ChangedFile>> {
