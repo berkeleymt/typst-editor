@@ -20,7 +20,7 @@ export function diffRows(before: string, after: string): DiffRow[] {
   const parts = diffLines(old, next, { timeout: 1000 }) ?? [
     { added: false, removed: true, value: old },
     { added: true, removed: false, value: next },
-  ]
+  ].filter((part) => part.value)
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]
     if (!part.added && !part.removed) {
@@ -44,6 +44,8 @@ export function diffRows(before: string, after: string): DiffRow[] {
 
 /** How many lines were added and removed, or null if that takes too long to work out. */
 export function countLines(before: string, after: string): { added: number; removed: number } | null {
+  // A whole file has nothing to be compared with, so it's counted however long that takes.
+  if (!before || !after) return { added: after ? lines(after).length : 0, removed: before ? lines(before).length : 0 }
   const parts = diffLines(endWithNewline(before), endWithNewline(after), { timeout: 200 })
   if (!parts) return null
   const sum = (some: typeof parts) => some.reduce((n, part) => n + part.count, 0)
