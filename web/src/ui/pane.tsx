@@ -17,9 +17,7 @@ const styles = stylex.create({
   fixed: (width: number) => ({ width, flexShrink: 0 }),
   header: { display: 'flex', alignItems: 'center', gap: 4, height: 38, paddingInlineStart: 12, paddingInlineEnd: 6, flexShrink: 0 },
   lined: { height: 41, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.strip },
-  flush: { height: 38, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.window },
-  tinted: { backgroundColor: color.strip },
-  bare: { borderBottomWidth: 0, backgroundColor: color.panel },
+  flush: { height: 38, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.strip },
   // A shadow takes no room, so the title stays put.
   scrolled: { boxShadow: `inset 0 -1px 0 ${color.line}` },
   title: { flexGrow: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: text.small, fontWeight: 550, color: color.ink2 },
@@ -65,10 +63,9 @@ export function Pane({ raised, width, hidden, children }: PaneProps) {
  * `flush` is the height of the open files, so headers side by side make one row.
  * `scrolled` draws a line where what is below goes under a header that has none.
  */
-export function PaneHeader({ title, lined, flush, tinted, bare, scrolled, children }: { title: ReactNode; lined?: boolean; flush?: boolean; tinted?: boolean; bare?: boolean; scrolled?: boolean; children?: ReactNode }) {
-  const hasLine = (lined || flush) && !bare
+export function PaneHeader({ title, lined, flush, scrolled, children }: { title: ReactNode; lined?: boolean; flush?: boolean; scrolled?: boolean; children?: ReactNode }) {
   return (
-    <div {...stylex.props(styles.header, lined && styles.lined, flush && styles.flush, tinted && styles.tinted, bare && styles.bare, scrolled && !hasLine && styles.scrolled)}>
+    <div {...stylex.props(styles.header, lined && styles.lined, flush && styles.flush, scrolled && !lined && !flush && styles.scrolled)}>
       <div {...stylex.props(styles.title)}>{title}</div>
       {children}
     </div>

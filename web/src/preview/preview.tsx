@@ -482,7 +482,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader flush tinted title={main}>
+      <PaneHeader flush title={main}>
         {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />

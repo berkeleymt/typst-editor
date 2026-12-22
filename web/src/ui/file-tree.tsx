@@ -91,7 +91,7 @@ type Props = {
   canEdit: boolean
   /** Low rows with a line down each open folder. */
   tight?: boolean
-  /** Straight on the window, with no line under the title until the list is scrolled. */
+  /** Rounded rows, with room on both sides. */
   bare?: boolean
   onSelect: (path: string) => void
   /** A file was double-clicked. */
@@ -276,7 +276,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={title} flush={tight} bare={bare} scrolled={scrolled}>
+      <PaneHeader title={title} flush={tight} scrolled={scrolled}>
         {canEdit && (
           <>
             <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
