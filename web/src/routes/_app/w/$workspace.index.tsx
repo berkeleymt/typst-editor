@@ -335,7 +335,8 @@ function Workspace({ slug }: { slug: string }) {
     // A folder's deleted files stay where they were.
     const deleted = new Set(session?.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
     setCommitForm((old) => ({ ...old, left: new Set([...old.left].map((path) => (deleted.has(path) ? path : movedPath(path, from, to)))) }))
-    const path = pinned.find(has)
+    // The file list can have the new name already.
+    const path = pinned.find((path) => path === from || has(path))
     const next = path && movedPath(path, from, to)
     if (next && next !== path) pin([...new Set([next, ...pinned])])
   }

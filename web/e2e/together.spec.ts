@@ -1,5 +1,5 @@
 /** Several people in one session: whatever happens, everyone ends up with the same text. */
-import { expect, expectText, type Person, test } from './support/fixtures.ts'
+import { expect, expectText, LOADING, type Person, test } from './support/fixtures.ts'
 
 // `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
 
@@ -386,6 +386,7 @@ test('a renamed file stays open when the file list is the first to say so', asyn
   await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
   await bob.typeAtEndOf(1, ' mine')
   await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha mine\nBravo\nCharlie')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
   await alice.rename('main.typ', 'moved.typ')
   await expect(page.getByText("main.typ isn't in this workspace.")).toBeVisible()
   expect(held).toHaveLength(1)
@@ -395,6 +396,12 @@ test('a renamed file stays open when the file list is the first to say so', asyn
   await expect(page.locator('.cm-content')).toBeVisible()
   await bob.undo()
   await expectText([bob], 'moved.typ', FILES['main.typ'])
+
+  // The pinned preview follows too.
+  await bob.switchTo('other.typ')
+  await alice.switchTo('moved.typ')
+  await alice.typeAtEndOf(1, ' pinned')
+  await expect(bob.preview).toContainText('pinned', LOADING)
 })
 
 for (const place of ['a commit is open', 'only the preview is shown']) {
