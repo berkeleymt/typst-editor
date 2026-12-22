@@ -59,7 +59,6 @@ const styles = stylex.create({
   tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
   rule: { width: 1, height: 16, marginInline: 4, backgroundColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
-  sourceToRead: { backgroundColor: color.window },
   readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, marginInline: 6, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
   settings: { display: 'flex', flexDirection: 'column', gap: 10 },
   loading: { display: 'grid', placeItems: 'center', flexGrow: 1, color: color.ink3 },
@@ -496,7 +495,7 @@ function Workspace({ slug }: { slug: string }) {
         {isSourceShown && (
           <Pane>
             <div {...stylex.props(styles.tabRow)}>
-              <FileTabs readOnly={!sessionId} paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={tabs.close} />
+              <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={tabs.close} />
               <div {...stylex.props(styles.tabActions)}>
                 <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => setIsShowingHistory(true)}>
                   <History size={15} />
@@ -520,7 +519,7 @@ function Workspace({ slug }: { slug: string }) {
                 {conflicts.length === 1 ? 'it' : 'them'} before committing.
               </Banner>
             )}
-            <div {...stylex.props(styles.source, !sessionId && styles.sourceToRead)}>{source()}</div>
+            <div {...stylex.props(styles.source)}>{source()}</div>
           </Pane>
         )}
         {compiled && (
