@@ -418,20 +418,27 @@ async fn discard_session(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     let (ctx, db, session_id) = (ctx(&session, &repo), state.db.clone(), session.id);
-    // Not while a commit is under way, which needs the session until it is done.
-    state
-        .collab
-        .exclusive(&ctx, move || async move {
-            let closed: anyhow::Result<()> = async {
-                db::close_session(&db, session_id).await?;
-                repo.run(move |r| ops::delete_ref(r, &session.branch)).await
-            }
+    // In a task of its own, so that it is seen through even if the request is
+    // dropped: a closed session with people still in it would lose their edits.
+    tokio::spawn(async move {
+        // Not while a commit is under way, which needs the session until it is done.
+        let closed = state
+            .collab
+            .exclusive(&ctx, move || async move {
+                let closed: anyhow::Result<()> = async {
+                    db::close_session(&db, session_id).await?;
+                    repo.run(move |r| ops::delete_ref(r, &session.branch)).await
+                }
+                .await;
+                (closed, None)
+            })
             .await;
-            (closed, None)
-        })
-        .await??;
-    // Cuts off whoever is connected; their browsers find the session gone.
-    state.collab.close(session_id).await;
+        // Cuts off whoever is connected; their browsers find the session gone.
+        state.collab.close(session_id).await;
+        closed?
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     Ok(StatusCode::NO_CONTENT)
 }
 
