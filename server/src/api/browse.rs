@@ -31,11 +31,13 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/main", get(main_files))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
         .route("/api/w/{workspace}/history/{commit}/search", get(search))
+        .route("/api/w/{workspace}/history/{commit}/uses", get(uses))
         .route(
             "/api/w/{workspace}/history/{commit}/files/{*path}",
             get(read_file_at),
         )
         .route("/api/w/{workspace}/sessions/{session}/search", get(search))
+        .route("/api/w/{workspace}/sessions/{session}/uses", get(uses))
 }
 
 /// The default branch, for browsing without a session.
@@ -216,4 +218,14 @@ async fn search(
         .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
+}
+
+/// Which files each Typst file uses.
+async fn uses(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path(version): Path<Version>,
+) -> Result<Json<ops::Uses>, ApiError> {
+    let (repo, commit) = version.files(&state, &access.workspace).await?;
+    Ok(Json(repo.run(move |r| ops::uses(r, commit)).await?))
 }

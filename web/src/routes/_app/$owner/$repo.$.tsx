@@ -27,6 +27,7 @@ import {
   sessionUrl,
   type SourcePlace,
   startSession,
+  usesQuery,
   workspaceQuery,
   writeFile,
 } from '@/lib/api'
@@ -42,6 +43,7 @@ import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { DraftAhead } from '@/lib/use-drafted-description'
+import { documentsAmong, usersOf } from '@/lib/uses'
 import { updateLanguage } from '@/lsp/client'
 import { IMAGE } from '@/lsp/files'
 import { Preview } from '@/preview/preview'
@@ -60,7 +62,8 @@ import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
-import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, VimMode } from '@/ui/status-bar'
+import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, UsedBy, VimMode } from '@/ui/status-bar'
+import { shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
 import { color, radius } from '../../../ui/tokens.stylex'
 import { BranchButton, CommitButton } from '@/workspace/branch-button'
@@ -371,6 +374,9 @@ function Workspace({ slug }: { slug: string }) {
     moved(from, to)
     void queryClient.invalidateQueries(query)
   }
+  const { data: uses } = useQuery({ ...usesQuery(at ?? '', files ?? []), enabled: !!at && !!files })
+  const users = useMemo(() => (uses && file ? usersOf(uses, file) : []), [uses, file])
+  const previewable = useMemo(() => (uses && compiled ? documentsAmong(uses, usersOf(uses, compiled)).slice(0, 3) : []), [uses, compiled])
   function togglePin() {
     const previewed = opened.main ?? compiled
     pin(pinned.length > 0 || !previewed ? [] : [previewed])
@@ -518,6 +524,11 @@ function Workspace({ slug }: { slug: string }) {
     // It is in the commit's files, not in the ones here now.
     setGoTo({ ...place })
     void navigate({ params: fileAt(place.path), search: { at: opened.version.commit } })
+  }
+  function openUser(path: string) {
+    // A pinned preview doesn't follow the file, which would stay out of sight.
+    if (view === 'read' && pinned.some(has)) setView('split')
+    show(path)
   }
   async function showInPreview() {
     if (!compiled || !file || !at) return
@@ -727,6 +738,11 @@ function Workspace({ slug }: { slug: string }) {
                 if (compared) closeChanges()
                 else setIsCommitOpen(false)
               }}
+              onHeld={() => setIsCommitOpen(true)}
+              onOpenAt={(path, line) => {
+                openAt({ path, line: line ?? 1, column: 1 })
+                if (path === file && !compared && !openCommit) setIsCommitOpen(false)
+              }}
             />
             {isStuck && (
               <Button variant="primary" size="sm" onPress={() => setIsResolving(true)}>
@@ -849,6 +865,7 @@ function Workspace({ slug }: { slug: string }) {
             {vim && !compared && !openCommit && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
+            {!compared && !openCommit && <UsedBy users={users} onOpen={openUser} />}
             {sessionId && !compared && !openCommit && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
         }
@@ -916,6 +933,22 @@ function Workspace({ slug }: { slug: string }) {
                     })}
                 reveal={reveal}
                 onProblems={setProblems}
+                whenEmpty={
+                  !hasCommitPages && compiled && previewable.length > 0 && (
+                    <EmptyState
+                      icon={<FileText size={20} />}
+                      title={`${nameOf(compiled)} has no pages of its own`}
+                      action={previewable.map((path) => (
+                        <Button key={path} size="sm" onPress={() => pin([path])}>
+                          <Pin size={14} />
+                          <span {...stylex.props(shared.truncate)}>Preview {path}</span>
+                        </Button>
+                      ))}
+                    >
+                      Keep the preview on a document that uses it to see your changes there.
+                    </EmptyState>
+                  )
+                }
                 open={file}
                 onOpenProblem={openProblem}
                 isAlone={!isSourceShown}

@@ -49,7 +49,7 @@ const styles = stylex.create({
   emptyIcon: { color: color.ink3, marginBottom: 6 },
   emptyTitle: { fontWeight: 550 },
   emptyText: { color: color.ink3 },
-  emptyActions: { display: 'flex', gap: 8, marginTop: 12 },
+  emptyActions: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, maxWidth: '100%', marginTop: 12 },
 })
 
 const soft = stylex.create({
