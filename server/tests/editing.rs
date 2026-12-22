@@ -67,7 +67,11 @@ async fn a_duplicate_has_what_was_just_typed_and_replaces_nothing() {
 
     let mut live = session.live().await;
     live.open("notes/a.typ").await;
+    let mut theirs = graces.live().await;
+    theirs.open("notes/a.typ").await;
     live.append("notes/a.typ", "typed\n").await;
+    // Once Grace has it, the server does too.
+    theirs.shows("notes/a.typ", "A\ntyped\n").await;
     let url = format!("{}/duplicate", session.path);
     let body = serde_json::json!({ "path": "notes/a.typ" });
     let (first, second) =

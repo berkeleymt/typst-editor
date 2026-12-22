@@ -3,8 +3,10 @@ import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query'
 import { type ReactNode, useDeferredValue, useMemo, useRef } from 'react'
 import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, Input, SearchField } from 'react-aria-components'
 
+import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
 import { type LogEntry, logQuery } from '@/lib/history'
+import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
 import { Button, IconButton } from '@/ui/button'
 import { EmptyState, Spinner } from '@/ui/feedback'
@@ -12,6 +14,8 @@ import { FolderOpen, Search, X } from '@/ui/icons'
 import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
+import { type CommitForm, picksOf } from '@/workspace/changes-panel'
+import { uncommittedPaths } from '@/workspace/use-file-change'
 import { personOf } from './person'
 
 const styles = stylex.create({
@@ -26,7 +30,7 @@ const styles = stylex.create({
   graph: { flexShrink: 0, color: color.ink3 },
   when: { flexShrink: 0, width: 58, textAlign: 'end', fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
   working: { color: color.accentText },
-  clean: { color: color.ink3 },
+  quiet: { color: color.ink3 },
   count: { flexShrink: 0, fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums' },
   browse: { display: 'flex' },
   away: { opacity: 0 },
@@ -49,9 +53,29 @@ function Graph({ entry, isFirst, isLast, isWhole }: { entry: LogEntry; isFirst: 
 
 /** The edits on top of the branch, not committed yet. */
 export type WorkingCopy = {
-  /** The commit they are made on. */
-  base: string
-  paths: string[]
+  session: SessionView
+  /** How they are about to be committed. */
+  form: CommitForm
+}
+
+/** What the next commit would be called: what was typed, or a draft of it. */
+function useDescription(slug: string, { session, form }: WorkingCopy) {
+  const renames = new Map(session.changes.flatMap(({ path, from }) => (from ? [[path, from] as const] : [])))
+  const { picked, version } = picksOf(session, renames, form.left)
+  const typed = firstLine(form.typed)
+  const { text } = useDraftedDescription({ slug, session: session.id, paths: typed ? [] : picked, version })
+  return { typed, draft: firstLine(text) }
+}
+
+const firstLine = (text: string | null) => text?.trim().split('\n')[0] ?? ''
+
+function WorkingTitle({ slug, working }: { slug: string; working: WorkingCopy }) {
+  const { typed, draft } = useDescription(slug, working)
+  return (
+    <span title={typed || draft || undefined} {...stylex.props(shared.grow, shared.truncate, !typed && !!draft && styles.quiet)}>
+      {typed || draft || 'Uncommitted changes'}
+    </span>
+  )
 }
 
 const WORKING_COPY = 'working-copy'
@@ -110,14 +134,15 @@ function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, s
   // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
   const about = path ?? folder
   const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
-  const top = working && !q && (!about || working.paths.some(isAbout)) ? working : null
-  const isOnNewest = top?.base === entries.find((entry) => entry.kind === 'commit')?.id
+  const top = working && !q && (!about || uncommittedPaths(working.session).some(isAbout)) ? working : null
+  const isOnNewest = top?.session.base_commit === entries.find((entry) => entry.kind === 'commit')?.id
   const openWorking = () => {
     onClose()
     onOpenWorking(path)
   }
 
-  function workingRow({ paths }: WorkingCopy) {
+  function workingRow(working: WorkingCopy) {
+    const paths = uncommittedPaths(working.session)
     const title = paths.length > 0 ? 'Uncommitted changes' : 'No changes'
     return (
       <GridListItem
@@ -130,7 +155,7 @@ function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, s
           {isOnNewest && !about && <path d="M10 19V30" />}
           <circle cx={10} cy={15} r={4} />
         </svg>
-        <span {...stylex.props(shared.grow, shared.truncate, paths.length === 0 && styles.clean)}>{title}</span>
+        {paths.length > 0 ? <WorkingTitle slug={slug} working={working} /> : <span {...stylex.props(shared.grow, shared.truncate, styles.quiet)}>{title}</span>}
         {paths.length > 0 && !about && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
       </GridListItem>
     )

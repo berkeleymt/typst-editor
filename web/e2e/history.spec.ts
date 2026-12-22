@@ -189,6 +189,23 @@ test('the uncommitted edits are above the commits and open the changes', async (
   await expect(working(page)).toBeHidden()
 })
 
+test('the uncommitted edits are listed by their drafted description, or the one typed', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  await page.route('**/draft', (route) => route.fulfill({ json: { text: 'Shorten the handbook\n\nDrop the door times.' } }))
+  await alice.open('main.typ')
+  await alice.replace('main.typ', '= Handbook\n')
+  await openList(page)
+  const top = versions(page).getByRole('row').first()
+  await expect(top).toHaveText('Shorten the handbook1 file')
+
+  await top.click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  await panel.getByLabel('What changed').fill('Keep only the title')
+  await openList(page)
+  await expect(top).toHaveText('Keep only the title1 file')
+})
+
 test('a link to an old saved copy opens it', async ({ startSession, server }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await bob.replace('main.typ', "Bob's draft.\n")

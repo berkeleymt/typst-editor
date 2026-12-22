@@ -751,7 +751,7 @@ function Workspace({ slug }: { slug: string }) {
               onAbout={setHistoryAbout}
               query={historyQuery}
               onQuery={setHistoryQuery}
-              working={joinedId && joined ? { base: joined.base_commit, paths: [...new Set([...joined.changes.map(({ path }) => path), ...joined.settled])] } : null}
+              working={joinedId && joined ? { session: joined, form: commitForm } : null}
               onOpenWorking={showChanges}
               selected={openCommit}
               onOpen={({ id }, names) => {
