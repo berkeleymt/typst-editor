@@ -1931,17 +1931,19 @@ async fn draft_description(
             let tip = ops::ref_head(r, &live.branch)?;
             let changed = ops::changed_files(r, base, tip)?;
             let paths = ops::with_both_sides(request.paths, &changed, &renames);
+            // Settled by taking the default branch's version, so there is no change to show.
+            let taken: Vec<String> = settled
+                .into_iter()
+                .map(|f| f.path)
+                .filter(|p| paths.contains(p) && !changed.iter().any(|f| f.path == *p))
+                .collect();
             let mut chosen = ops::with_renames(changed, &renames);
             chosen.retain(|f| paths.contains(&f.path));
             let mut text = ops::describe_changes(r, base, tip, &chosen, MAX_DRAFT_BYTES)?;
-            // Settled by taking the default branch's version, so there is no change to show.
-            for file in settled.iter().filter(|f| paths.contains(&f.path)) {
-                if !chosen.iter().any(|f| f.path == file.path) {
-                    text.push_str(&format!(
-                        "Settled a conflict in {} by keeping the default branch's version\n",
-                        file.path
-                    ));
-                }
+            for path in taken {
+                text.push_str(&format!(
+                    "Settled a conflict in {path} by keeping the default branch's version\n"
+                ));
             }
             Ok(text)
         })

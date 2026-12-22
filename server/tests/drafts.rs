@@ -36,6 +36,13 @@ async fn draft(session: &Session<'_>, paths: &[&str]) -> Value {
     answer.json()["text"].clone()
 }
 
+async fn conflicted(session: &Session<'_>, path: &str) {
+    let reached =
+        support::eventually(async || support::names(&session.view().await["conflicts"]) == [path])
+            .await;
+    assert!(reached, "{path} never showed up as a conflict");
+}
+
 fn sent(request: &Value) -> &str {
     request["messages"][1]["content"].as_str().unwrap()
 }
@@ -144,17 +151,38 @@ async fn a_conflict_settled_with_mains_version_can_be_described() {
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
     remote.push("Rewrite", &[("snacks.typ", "Cake.\n")]);
-    let conflicted = support::eventually(async || {
-        support::names(&session.view().await["conflicts"]) == ["snacks.typ"]
-    })
-    .await;
-    assert!(conflicted);
+    conflicted(&session, "snacks.typ").await;
     session.resolve("snacks.typ", "theirs").await.ok();
 
     model.says("Keep main's snacks");
     assert_eq!(draft(&session, &["snacks.typ"]).await, "Keep main's snacks");
     let asked = model.asked();
     assert!(sent(&asked[0]).contains("Settled a conflict in snacks.typ"));
+}
+
+#[tokio::test]
+async fn a_conflict_settled_with_your_version_is_not_called_mains_after_a_rename() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+    remote.push("Rewrite", &[("snacks.typ", "Cake.\n")]);
+    conflicted(&session, "snacks.typ").await;
+    session.resolve("snacks.typ", "mine").await.ok();
+    session.rename("snacks.typ", "lunch.typ").await.ok();
+
+    model.says("Offer fruit for lunch");
+    draft(&session, &["lunch.typ"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(
+        changes.contains("Renamed snacks.typ to lunch.typ"),
+        "{changes}"
+    );
+    assert!(changes.contains("+Fruit."), "{changes}");
+    assert!(!changes.contains("Settled"), "{changes}");
 }
 
 #[tokio::test]
