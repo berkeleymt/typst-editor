@@ -216,7 +216,7 @@ function Workspace({ slug }: { slug: string }) {
   const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(null)
   const [historyQuery, setHistoryQuery] = useState('')
   /** The commit last opened from one file's history, which shows that file first. */
-  const [openedFor, setOpenedFor] = useState<{ commit: string; path: string } | null>(null)
+  const [openedFor, setOpenedFor] = useState<{ commit: string; names: string[] } | null>(null)
   function showHistory(path?: string) {
     setHistoryQuery('')
     setHistoryAbout({ path })
@@ -254,9 +254,10 @@ function Workspace({ slug }: { slug: string }) {
   // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
   const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
   const compiled = pinned.find(has) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
-  const isPreviewShown = view !== 'write' && compiled !== null
-  const isSourceShown = view !== 'read' || compiled === null
   const opened = useCommit(slug, openCommit, pinned)
+  const hasPages = compiled !== null || !!opened.main
+  const isPreviewShown = view !== 'write' && hasPages
+  const isSourceShown = view !== 'read' || !hasPages
   const shownHere = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
   const shown = browsed || openCommit ? null : shownHere
   useEffect(() => socket?.lookAt(shown), [socket, shown])
@@ -393,11 +394,13 @@ function Workspace({ slug }: { slug: string }) {
     () => new Map(session?.changes.flatMap(({ path, from }) => (from ? [[path, from] as const] : []))),
     [session],
   )
-  // A deleted file stays in the tree, crossed out, until that is committed.
-  const treeFiles = useMemo(
-    () => [...new Set([...(files ?? []).map((f) => f.path), ...[...changes].filter(([, kind]) => kind === 'deleted').map(([path]) => path)])],
-    [files, changes],
-  )
+  // A deleted file stays in the tree, crossed out, until that is committed, unless its name is a folder's now or the other way around.
+  const treeFiles = useMemo(() => {
+    const paths = (files ?? []).map((f) => f.path)
+    const isTaken = (path: string) => paths.some((other) => other === path || other.startsWith(`${path}/`) || path.startsWith(`${other}/`))
+    const deleted = [...changes].filter(([path, kind]) => kind === 'deleted' && !isTaken(path)).map(([path]) => path)
+    return [...paths, ...deleted]
+  }, [files, changes])
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
@@ -496,13 +499,13 @@ function Workspace({ slug }: { slug: string }) {
   function commitPane() {
     if (opened.error) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{opened.error.message}</EmptyState>
     if (opened.entry?.id !== openCommit || !opened.entry) return <Loading />
-    const about = openedFor?.commit === openCommit ? openedFor?.path : undefined
+    const about = openedFor?.commit === openCommit ? openedFor?.names : undefined
     return (
       <Entry
         key={openCommit}
         slug={slug}
         entry={opened.entry}
-        isAbout={about ? (changed) => changed.path === about || changed.from === about : undefined}
+        isAbout={about ? (changed) => about.includes(changed.path) || (!!changed.from && about.includes(changed.from)) : undefined}
         onShowFile={showHistory}
         onEdit={editNow}
         onBrowse={(commit) => void browseAt(commit)}
@@ -694,8 +697,8 @@ function Workspace({ slug }: { slug: string }) {
               query={historyQuery}
               onQuery={setHistoryQuery}
               selected={openCommit}
-              onOpen={({ id }) => {
-                setOpenedFor(historyAbout?.path ? { commit: id, path: historyAbout.path } : null)
+              onOpen={({ id }, names) => {
+                setOpenedFor(names.length > 0 ? { commit: id, names } : null)
                 showCommit(id)
               }}
               onBrowse={(commit) => void browseAt(commit)}
@@ -715,7 +718,7 @@ function Workspace({ slug }: { slug: string }) {
                   <History size={15} />
                 </IconButton>
                 <span {...stylex.props(styles.rule)} />
-                <IconToggle plain label={view === 'split' ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!compiled} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
+                <IconToggle plain label={view === 'split' ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!hasPages} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
                   <PanelRight size={15} />
                 </IconToggle>
               </div>
@@ -744,7 +747,7 @@ function Workspace({ slug }: { slug: string }) {
             </div>
           </Pane>
         )}
-        {compiled && (
+        {hasPages && (
           <>
             {isPreviewShown && isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
             <Pane width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
@@ -755,11 +758,11 @@ function Workspace({ slug }: { slug: string }) {
                       filesUrl: `${at}/files`,
                       version: sessionId ?? browsed ?? 'committed',
                       files,
-                      main: compiled,
+                      main: compiled ?? '',
                       at: browsed?.slice(0, 7),
                       live: sessionId ? liveText : null,
                       onClickPage: (place) => void showInSource(place),
-                      onEnterPages: () => void prepareJumps(at, compiled),
+                      onEnterPages: () => void (compiled && prepareJumps(at, compiled)),
                     })}
                 reveal={reveal}
                 onProblems={setProblems}

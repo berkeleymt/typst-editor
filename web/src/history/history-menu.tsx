@@ -57,7 +57,8 @@ type Props = {
   onQuery: (query: string) => void
   /** The entry open in a tab. */
   selected?: string
-  onOpen: (entry: LogEntry) => void
+  /** With every name the file has had, if these are a file's. */
+  onOpen: (entry: LogEntry, names: string[]) => void
   /** Shows the whole workspace as it was at a commit. */
   onBrowse: (commit: string) => void
 }
@@ -89,7 +90,7 @@ function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen,
   const list = useRef<HTMLDivElement>(null)
   const open = (entry: LogEntry) => {
     onClose()
-    onOpen(entry)
+    onOpen(entry, log.data?.pages[0].names ?? [])
   }
 
   function row(entry: LogEntry, i: number) {

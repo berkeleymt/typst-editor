@@ -17,7 +17,7 @@ const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   header: { display: 'flex', alignItems: 'center', gap: 8, height: 38, flexShrink: 0, paddingInlineStart: 12, paddingInlineEnd: 6, borderBottomWidth: 1, borderColor: color.line },
   title: { fontWeight: 600 },
-  by: { flexShrink: 0, color: color.ink3, fontSize: text.small },
+  by: { flexShrink: 3, color: color.ink3, fontSize: text.small },
   space: { flexGrow: 1 },
   files: { flexGrow: 1, minHeight: 0, overflow: 'auto' },
   none: { padding: 16, color: color.ink3 },
@@ -51,21 +51,21 @@ export function Entry({ slug, entry, isAbout, onShowFile, onEdit, onBrowse }: Pr
         <h2 title={entry.summary} className={cls(styles.title, shared.truncate)}>
           {entry.summary}
         </h2>
-        <span {...stylex.props(styles.by)}>
+        <span className={cls(styles.by, shared.truncate)}>
           {entry.kind === 'saved' ? `Replaced by ${entry.author.name}` : entry.author.name}, {dayName(at)} at {timeOfDay(at)}
           {entry.kind === 'commit' && ` · ${entry.id.slice(0, 7)}`}
         </span>
         <span {...stylex.props(styles.space)} />
         {entry.kind === 'commit' && (
           <Menu
-            label="Commit actions"
+            label="More actions"
             align="end"
             entries={[
               { label: 'Browse at this commit', icon: <FolderOpen size={14} />, run: () => onBrowse(entry.id) },
               ...(restore ? [{ label: 'Restore whole workspace…', icon: <Undo size={14} />, disabled: isRestoring, run: () => restore({ commit: entry.id }) }] : []),
             ]}
           >
-            <IconButton label="Commit actions" size="sm">
+            <IconButton label="More actions" size="sm">
               <MoreHorizontal size={15} />
             </IconButton>
           </Menu>
