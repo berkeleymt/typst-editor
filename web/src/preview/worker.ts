@@ -15,7 +15,7 @@ import { quiet } from '@/lib/quiet'
 import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
 import { PageDrawer } from './pages'
-import type { Diagnostic, DiagnosticPlace, FromWorker, ToWorker } from './protocol'
+import type { Diagnostic, DiagnosticPlace, FromWorker, Target, ToWorker } from './protocol'
 
 const post = (message: FromWorker) => self.postMessage(message)
 
@@ -323,8 +323,9 @@ function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   return list
 }
 
-async function compile(id: number, main: string) {
+async function compile(id: number, target: Target) {
   if (!compiler) return
+  const { main } = target
   post({ type: 'compiling', id })
   const started = performance.now()
   await loadFilesOf(main)
@@ -343,7 +344,7 @@ async function compile(id: number, main: string) {
   })
   const pages = vector ? await drawer.draw(vector) : null
   const ms = performance.now() - started
-  post({ type: 'compiled', id, pages, diagnostics: toDiagnostics(diagnostics), ms, bloated: pages !== null && (await bloated()) })
+  post({ type: 'compiled', id, target, pages, diagnostics: toDiagnostics(diagnostics), ms, bloated: pages !== null && (await bloated()) })
 }
 
 let latest = 0
@@ -375,7 +376,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
         case 'compile':
           // Let in what was typed during the last compile, and only compile the newest.
           await new Promise((resolve) => setTimeout(resolve))
-          if (message.id === latest) await compile(message.id, message.main)
+          if (message.id === latest) await compile(message.id, message.target)
           break
       }
     })
