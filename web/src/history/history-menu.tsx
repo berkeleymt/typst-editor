@@ -15,6 +15,7 @@ import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
 import { type CommitForm, picksOf } from '@/workspace/changes-panel'
+import { LineCounts } from '@/workspace/line-counts'
 import { uncommittedPaths } from '@/workspace/use-file-change'
 import { type GraphRow, layOut } from './graph'
 import { personOf } from './person'
@@ -75,6 +76,10 @@ function useDescription(slug: string, { session, form }: WorkingCopy) {
   const { text } = useDraftedDescription({ slug, session: session.id, paths: typed ? [] : picked, version })
   return { typed, draft: firstLine(text) }
 }
+
+type LogCommit = Extract<LogEntry, { kind: 'commit' }>
+
+const sum = (counts: number[]) => counts.reduce((total, n) => total + n, 0)
 
 const firstLine = (text: string | null) => text?.trim().split('\n')[0] ?? ''
 
@@ -139,12 +144,18 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
   const list = useRef<HTMLDivElement>(null)
   const open = (entry: LogEntry) => {
     onClose()
-    onOpen(entry, log.data?.pages[0].names ?? [])
+    onOpen(entry, names)
   }
 
   // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
   const about = path ?? folder
   const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
+  const names = log.data?.pages[0].names ?? []
+  /** What a commit did to what the history is of, summed. */
+  const linesOf = (lines: LogCommit['lines']) => {
+    const counts = Object.entries(lines).flatMap(([file, count]) => (count && (isAbout(file) || names.includes(file)) ? [count] : []))
+    return { added: sum(counts.map((count) => count.added)), removed: sum(counts.map((count) => count.removed)) }
+  }
   const top = working && !q && (!about || uncommittedPaths(working.session).some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
   const graph = !q && !about ? layOut(entries, top?.session.base_commit, log.hasNextPage) : undefined
@@ -178,7 +189,7 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
 
   function row(entry: LogEntry, i: number) {
     const at = new Date(entry.time * 1000)
-    const names = entry.kind === 'commit' ? [...(entry.id === newest ? [branch] : []), ...entry.branches] : []
+    const labels = entry.kind === 'commit' ? [...(entry.id === newest ? [branch] : []), ...entry.branches] : []
     return (
       <GridListItem
         key={entry.id}
@@ -191,7 +202,7 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
           <>
             <Graph entry={entry} row={graph?.rows[i]} width={width} />
             <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
-            {names.map((name) => (
+            {labels.map((name) => (
               <span key={name} title={name} {...stylex.props(styles.branch)}>
                 <GitBranch size={11} {...stylex.props(styles.icon)} />
                 <span {...stylex.props(shared.truncate)}>{name}</span>
@@ -211,6 +222,7 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
                 </IconButton>
               </span>
             )}
+            {entry.kind === 'commit' && <LineCounts {...linesOf(entry.lines)} />}
             <Avatar person={personOf(entry.author)} size={16} />
             <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
               {shortTime(at)}

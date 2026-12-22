@@ -10,6 +10,7 @@ import { Diff, PlainText } from '@/ui/diff'
 import { ChevronRight, History } from '@/ui/icons'
 import { cls, shared } from '@/ui/styles'
 import { color, motion, text } from '@/ui/tokens.stylex'
+import { LineCounts } from '@/workspace/line-counts'
 import { Loading, Note } from './notes'
 import type { Target } from './restore'
 import { SettledConflict } from './settled-conflict'
@@ -64,6 +65,7 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
   const result = useQuery({ ...contentQuery(slug, { commit: entry.id }, file.path), enabled: isSettled })
   const version = isSettled && result.data?.kind !== 'text' && result.data?.kind !== 'binary' ? null : versionIn(entry, file)
   const kind = isSettled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
+  const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
   return (
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
       <div {...stylex.props(styles.header)}>
@@ -71,7 +73,8 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
           <Button slot="trigger" className={(s) => cls(styles.toggle, s.isFocusVisible && shared.focusInset)}>
             <ChevronRight size={12} {...stylex.props(styles.chevron, open && styles.open)} />
             <span {...stylex.props(shared.truncate)}>{file.path}</span>
-            <span {...stylex.props(styles.kind, file.kind === 'added' && styles.added, file.kind === 'deleted' && styles.deleted)}>{kind}</span>
+            {kind && <span {...stylex.props(styles.kind, file.kind === 'added' && styles.added, file.kind === 'deleted' && styles.deleted)}>{kind}</span>}
+            {lines && <LineCounts {...lines} />}
           </Button>
         </Heading>
         <IconButton label="Show only this file's history" size="sm" side="left" onPress={() => onShowFile(file.path)}>
