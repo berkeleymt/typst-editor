@@ -15,6 +15,7 @@ export type { User } from './generated/User'
 export type { WorkspaceSummary } from './generated/WorkspaceSummary'
 export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
+import type { DraftedDescription } from './generated/DraftedDescription'
 import type { HistoryEntry } from './generated/HistoryEntry'
 import type { PagePlace } from './generated/PagePlace'
 import type { SearchHit } from './generated/SearchHit'
@@ -121,6 +122,10 @@ export const deleteFile = (slug: string, session: string, path: string) =>
 
 export const renamePath = (slug: string, session: string, from: string, to: string) =>
   json<void>(`${sessionUrl(slug, session)}/rename`, post({ from, to }))
+
+/** A description of a commit of `paths`, drafted by a model; null if there is none. */
+export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
+  json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ paths }), signal })
 
 export const commitSession = (slug: string, session: string, message: string) =>
   json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message }))

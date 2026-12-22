@@ -35,6 +35,9 @@ pub struct Config {
     pub git_timeout: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
     pub github_webhook_secret: Option<String>,
+    /// Drafts commit descriptions with a language model; without it there are no drafts.
+    pub openrouter_api_key: Option<String>,
+    pub openrouter_url: String,
     /// The built web app. Unset in development, where Vite serves it.
     pub static_dir: Option<PathBuf>,
 }
@@ -101,6 +104,11 @@ impl Config {
             github_webhook_secret: env::var("GITHUB_WEBHOOK_SECRET")
                 .ok()
                 .filter(|s| !s.is_empty()),
+            openrouter_api_key: env::var("OPENROUTER_API_KEY")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            openrouter_url: env::var("OPENROUTER_URL")
+                .unwrap_or_else(|_| "https://openrouter.ai/api/v1".into()),
             static_dir: env::var_os("STATIC_DIR").map(PathBuf::from),
         })
     }

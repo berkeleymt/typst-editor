@@ -6,6 +6,7 @@
 
 pub mod idp;
 pub mod live;
+pub mod model;
 pub mod remote;
 
 use std::{
