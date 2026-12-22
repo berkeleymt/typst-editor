@@ -1,5 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -64,6 +65,8 @@ fn current_renames<'a>(
     for rename in renames {
         let (from, to) = rename;
         if is(from, ChangeKind::Deleted)
+            // A link replaced by a file counts as deleted and added.
+            && !is(from, ChangeKind::Added)
             && is(to, ChangeKind::Added)
             && !current.iter().any(|(taken, _)| taken == from)
         {
@@ -1883,6 +1886,31 @@ pub struct SearchHit {
     pub text: String,
 }
 
+/// The text of a file, or None if it isn't a text file. Excel also saves CSV
+/// files as UTF-16, which starts with a byte order mark, and as Windows-1252,
+/// which nothing marks.
+fn readable(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1252};
+    if let Some((encoding, mark)) = encoding_rs::Encoding::for_bom(bytes)
+        && (encoding == UTF_16LE || encoding == UTF_16BE)
+    {
+        return encoding.decode_without_bom_handling_and_without_replacement(&bytes[mark..]);
+    }
+    // A PDF can look like text, but what it says isn't written there as such.
+    if bytes.contains(&0) || bytes.starts_with(b"%PDF-") {
+        return None;
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Some(text.into());
+    }
+    // Any bytes can be read as Windows-1252, but only text has no control characters.
+    let is_text = |b: &u8| !b.is_ascii_control() || b.is_ascii_whitespace();
+    bytes
+        .iter()
+        .all(is_text)
+        .then(|| WINDOWS_1252.decode_without_bom_handling(bytes).0)
+}
+
 /// Where `query`, in lower case, first is in `line`, ignoring case.
 fn find_ignoring_case(line: &str, query: &str) -> Option<usize> {
     let at = line.to_lowercase().find(query)?;
@@ -1917,10 +1945,7 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
     let mut hits = Vec::new();
     for file in list_files(repo, commit)? {
         let blob = repo.find_blob(Oid::from_str(&file.blob)?)?;
-        if blob.is_binary() {
-            continue;
-        }
-        let Ok(text) = std::str::from_utf8(blob.content()) else {
+        let Some(text) = readable(blob.content()) else {
             continue;
         };
         for (index, line) in text.lines().enumerate() {
@@ -2014,6 +2039,22 @@ mod tests {
             assert_eq!(signature.name().unwrap(), kept);
         }
         assert!(signature(&Author::new("Ada", "<>")).is_ok());
+    }
+
+    #[test]
+    fn a_file_that_took_a_renamed_links_place_is_kept() {
+        let change = |path: &str, kind| ChangedFile {
+            path: path.into(),
+            kind,
+            from: None,
+        };
+        let changed = vec![
+            change("moved.typ", ChangeKind::Added),
+            change("style.typ", ChangeKind::Deleted),
+            change("style.typ", ChangeKind::Added),
+        ];
+        let renames = [("style.typ".to_owned(), "moved.typ".to_owned())];
+        assert_eq!(with_renames(changed.clone(), &renames), changed);
     }
 
     fn put(path: &str, content: &str) -> Change {
