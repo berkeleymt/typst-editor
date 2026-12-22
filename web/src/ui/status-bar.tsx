@@ -33,9 +33,6 @@ const styles = stylex.create({
   problemIcon: { flexShrink: 0, marginTop: 2 },
   words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
   where: { color: color.ink3, fontSize: text.small },
-  mode: { fontSize: text.micro, fontWeight: 600, letterSpacing: '0.03em', backgroundColor: color.pressed, color: color.ink2 },
-  insert: { backgroundColor: color.okSoft, color: color.ok },
-  visual: { backgroundColor: color.accentSoft, color: color.accentText },
 })
 
 export const StatusBar = ({ flush, bare, children }: { flush?: boolean; bare?: boolean; children: ReactNode }) => <footer {...stylex.props(styles.bar, flush && styles.flush, bare && styles.bare)}>{children}</footer>
@@ -134,10 +131,4 @@ export function Problems<P extends Problem>({ problems, onOpen }: { problems: P[
 }
 
 /** Vim's mode, as `CodeEditor` reports it. */
-export function VimMode({ mode }: { mode: string }) {
-  return (
-    <span {...stylex.props(styles.item, styles.mode, mode === 'insert' && styles.insert, mode.startsWith('visual') && styles.visual)}>
-      {mode.toUpperCase()}
-    </span>
-  )
-}
+export const VimMode = ({ mode }: { mode: string }) => <StatusItem>{mode.toUpperCase()}</StatusItem>
