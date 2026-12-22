@@ -26,6 +26,8 @@ test('the compiler and fonts are sent compressed, and kept even where the servic
   // Keeping them finishes a moment after the preview starts.
   const kept = () => page.evaluate(async () => (await (await caches.open('typst-editor-v1')).keys()).map(({ url }) => url))
   await expect.poll(async () => (await kept()).filter(isLarge).length).toBeGreaterThanOrEqual(encodings.size)
+  // The language server starts after the preview, so its download may not have been counted yet.
+  await expect.poll(async () => (await kept()).some((url) => url.includes('tinymist')), { timeout: 60_000 }).toBe(true)
   const asked: string[] = []
   page.on('request', (request) => {
     if (isLarge(request.url())) asked.push(request.url())
