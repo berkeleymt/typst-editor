@@ -10,6 +10,7 @@ import type * as Y from 'yjs'
 
 import { typstSyntax } from '../lib/typst-syntax'
 import { codeTheme } from './code-theme'
+import { keyRepeat, setVimMode } from './key-repeat'
 import { readOnlyText } from './read-only'
 import { editorSetup } from '../lib/editor-setup'
 import { sharedUndo, undoManagerFor } from '../lib/undo'
@@ -55,11 +56,13 @@ const fromCursor = lineNumbers({
 
 function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   const cm = getCM(editor)
+  setVimMode(editor, cm ? 'normal' : null)
   if (!cm) return
   onMode('normal')
-  cm.on('vim-mode-change', ({ mode, subMode }: { mode: string; subMode?: string }) =>
-    onMode(subMode === 'linewise' ? 'visual line' : subMode === 'blockwise' ? 'visual block' : mode),
-  )
+  cm.on('vim-mode-change', ({ mode, subMode }: { mode: string; subMode?: string }) => {
+    setVimMode(editor, mode)
+    onMode(subMode === 'linewise' ? 'visual line' : subMode === 'blockwise' ? 'visual block' : mode)
+  })
 }
 
 export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, autoFocus = true, goTo, onEdit, onCursor, onVimMode }: Props) {
@@ -86,6 +89,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
           // Before editorSetup, so vim's keys win over the default keymap.
           readOnly === undefined ? [] : readOnlyText(readOnly),
           keys.current.of(vimAtStart()),
+          keyRepeat,
           sharedUndo(text),
           numbers.current.of(isRelative.current ? fromCursor : []),
           editorSetup,
