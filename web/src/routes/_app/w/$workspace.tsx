@@ -1,0 +1,13 @@
+import { createFileRoute, redirect } from '@tanstack/react-router'
+
+import { workspaceQuery } from '@/lib/api'
+
+export const Route = createFileRoute('/_app/w/$workspace')({
+  // The server ignores case in a workspace's name, but what this browser keeps for one is stored under its exact name.
+  beforeLoad: async ({ context, params, location }) => {
+    const { name } = await context.queryClient.ensureQueryData(workspaceQuery(params.workspace))
+    if (name !== params.workspace) {
+      throw redirect({ href: location.href.replace(/^\/w\/[^/?#]+/, `/w/${name}`), replace: true })
+    }
+  },
+})
