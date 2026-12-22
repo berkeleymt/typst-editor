@@ -520,7 +520,7 @@ test('looking at a commit keeps the open files, and shows its changes and its pa
   await expect(page.locator('.cm-content')).toContainText('Sixteen badgers.')
   await expect(page.locator('.cm-content')).toHaveAttribute('aria-readonly', 'true')
 
-  await page.getByRole('tab', { name: /other\.typ/ }).click()
+  await page.getByRole('tab', { name: /^other\.typ/ }).click()
   await expect(page.locator('.cm-content')).toHaveText('Other text')
   await expect(versions(page)).toBeHidden()
   await page.goBack()

@@ -47,7 +47,7 @@ export function Filters({ slug, filter, onChange }: Props) {
   const places = useMemo(() => placeOptions(paths.data ?? [], { path, folder }), [paths.data, path, folder])
   const everyone = useMemo<SearchOption[]>(
     () => [
-      { value: ALL, label: 'Everyone', icon: <Users size={14} /> },
+      { value: ALL, label: 'Anyone', icon: <Users size={14} /> },
       ...(people.data ?? []).map((who) => ({ value: keyOf(who), label: who.name, icon: <Avatar person={personOf(who)} size={16} /> })),
     ],
     [people.data],

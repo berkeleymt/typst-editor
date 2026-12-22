@@ -80,9 +80,8 @@ export function useHistory({ slug, place, head, pinned, file, onChange }: Option
   const [cameFrom, setCameFrom] = useState<{ main: string; to: string } | null>(null)
   const followed = old && cameFrom?.to === old ? cameFrom.main : undefined
   const changed = entry ? filesOf(entry).map((file) => file.path) : []
-  const main = [...pinned, old ? undefined : filter.path, 'main.typ', followed, old, ...changed, file, ...paths].find(
-    (path) => !!path && path.endsWith('.typ') && paths.includes(path),
-  )
+  const likely = old ? ['main.typ', followed, old] : [filter.path, 'main.typ', ...changed, file, ...paths]
+  const main = [...pinned, ...likely].find((path) => !!path && path.endsWith('.typ') && paths.includes(path))
 
   const change = (next: Partial<HistoryPlace>) => onChange({ ...place, ...next })
   const open = (path: string) => {

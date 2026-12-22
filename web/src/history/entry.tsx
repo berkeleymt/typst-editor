@@ -13,12 +13,14 @@ import { useRestore } from './restore'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+  // The heading leaves with the changes, for more room in a short window.
+  scrolling: { display: 'block', overflow: 'auto' },
   header: { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: 8, rowGap: 10, paddingBlock: 12, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, flexShrink: 0 },
   what: { flexGrow: 1, flexBasis: 220, minWidth: 0 },
   title: { fontSize: text.heading, lineHeight: '22px', fontWeight: 600, letterSpacing: '-0.01em', overflowWrap: 'anywhere' },
   by: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, color: color.ink2 },
   hash: { color: color.ink3 },
-  files: { flexGrow: 1, minHeight: 0, overflow: 'auto' },
+  oldFile: { flexGrow: 1, minHeight: 0 },
   hidden: { display: 'none' },
   none: { padding: 16, color: color.ink3 },
 })
@@ -49,7 +51,7 @@ export function Entry({ slug, entry, isAbout, oldFile, onShowFile, onRestored, o
   const files = isAbout ? aboutFirst(all, isAbout) : all
   const about = isAbout && files.some(isAbout) ? isAbout : undefined
   return (
-    <article aria-label={entry.summary} {...stylex.props(styles.root)}>
+    <article aria-label={entry.summary} {...stylex.props(styles.root, !oldFile && styles.scrolling)}>
       <header {...stylex.props(styles.header)}>
         <div {...stylex.props(styles.what)}>
           <h2 {...stylex.props(styles.title)}>{entry.summary}</h2>
@@ -77,8 +79,8 @@ export function Entry({ slug, entry, isAbout, oldFile, onShowFile, onRestored, o
           </Button>
         )}
       </header>
-      {oldFile && <div {...stylex.props(styles.files)}>{oldFile}</div>}
-      <div hidden={!!oldFile} {...stylex.props(styles.files, !!oldFile && styles.hidden)}>
+      {oldFile && <div {...stylex.props(styles.oldFile)}>{oldFile}</div>}
+      <div {...stylex.props(!!oldFile && styles.hidden)}>
         {files.length === 0 && <p {...stylex.props(styles.none)}>This commit changed no files.</p>}
         {files.map((file, i) => (
           <FileChange
