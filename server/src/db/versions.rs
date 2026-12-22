@@ -26,6 +26,26 @@ pub async fn record_file_edits(
     Ok(())
 }
 
+/// Credits the editors of `from` with `to` as well, and forgets `from`.
+pub async fn merge_file_edits(db: &PgPool, session_id: Uuid, from: &str, to: &str) -> Result<()> {
+    sqlx::query(
+        "WITH moved AS (
+             DELETE FROM file_edits WHERE session_id = $1 AND path = $2
+             RETURNING user_id, last_edit_at
+         )
+         INSERT INTO file_edits (session_id, path, user_id, last_edit_at)
+         SELECT $1, $3, user_id, last_edit_at FROM moved
+         ON CONFLICT (session_id, path, user_id)
+         DO UPDATE SET last_edit_at = EXCLUDED.last_edit_at",
+    )
+    .bind(session_id)
+    .bind(from)
+    .bind(to)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// `(id, name, email)` of the people who edited these files since they were
 /// last committed, earliest in the alphabet first. All files, if `paths` is `None`.
 pub async fn editors_of(

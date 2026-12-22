@@ -99,6 +99,15 @@ async fn renaming_and_deleting_earn_credit() {
     assert_eq!(remote.read("moved.typ"), None);
     graces.rename("moved.typ", "a.typ").await.ok();
 
+    // Renamed and then deleted, it is the old name that goes: still Grace's.
+    graces.rename("renamed.typ", "draft.typ").await.ok();
+    let draft = format!("{}/files/draft.typ", graces.path);
+    grace.delete(&draft).await.ok();
+    let gone = json!({ "message": "Gone", "paths": ["renamed.typ"] });
+    ada.post(&commit, gone).await.ok();
+    assert_eq!(remote.read("renamed.typ"), None);
+    assert!(credits_grace(&remote.log()[0].message));
+
     let delete = format!("{}/files/b.typ", graces.path);
     grace.delete(&delete).await.ok();
     session.commit("Delete").await.ok();

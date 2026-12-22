@@ -461,7 +461,23 @@ async fn delete_file(
     Path((_, session_id, path)): Path<(String, Uuid, String)>,
 ) -> Result<StatusCode, ApiError> {
     let path = clean_path(&path)?;
-    autosave(&state, &access, session_id, Change::Delete { path }).await
+    let change = Change::Delete { path: path.clone() };
+    let done = autosave(&state, &access, session_id, change).await?;
+    // A file deleted after being renamed in the session shows up as its old
+    // name deleted, so that is where its editors are credited. Not if the old
+    // name is a file again: that one is someone else's.
+    let renames = db::session_renames(&state.db, session_id).await?;
+    if let Some((from, _)) = renames.into_iter().find(|(_, to)| *to == path) {
+        let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+        let (refname, old_name) = (session.branch.clone(), from.clone());
+        let old_name_free = repo
+            .run(move |r| Ok(ops::read_file(r, ops::ref_head(r, &refname)?, &old_name)?.is_none()))
+            .await?;
+        if old_name_free {
+            db::merge_file_edits(&state.db, session_id, &path, &from).await?;
+        }
+    }
+    Ok(done)
 }
 
 #[derive(Deserialize)]
