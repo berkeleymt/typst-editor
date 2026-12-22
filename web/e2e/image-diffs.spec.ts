@@ -96,6 +96,10 @@ test('uncommitted images are shown in the changes, and make room for themselves'
 
   await alice.replace('logo.svg', tall.replace('width="40"', 'width="60"'))
   await expectDrawn(page, 'logo.svg, after', 60)
+
+  await alice.delete('logo.svg')
+  await expectDrawn(page, 'logo.svg', 40)
+  await expect(image(page, 'logo.svg, after')).toHaveCount(0)
 })
 
 test("an image's scripts can't run as this site, and only names with an ending are images", async ({ startSession }) => {

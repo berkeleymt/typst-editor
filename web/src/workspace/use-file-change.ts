@@ -29,13 +29,16 @@ export function useFileChange(slug: string, session: SessionView, path: string, 
     enabled: isRead && change.kind !== 'deleted',
     placeholderData: keepPreviousData,
   })
-  const before = change?.kind === 'added' ? '' : textOf(base.data)
-  const after = change?.kind === 'deleted' ? '' : textOf(current.data)
+  // A query keeps its last data also once there is no such side any more.
+  const old = change?.kind === 'added' ? undefined : base.data
+  const now = change?.kind === 'deleted' ? undefined : current.data
+  const before = change?.kind === 'added' ? '' : textOf(old)
+  const after = change?.kind === 'deleted' ? '' : textOf(now)
   const images = useMemo(() => {
-    const [before, after] = [imageOf(base.data, oldPath), imageOf(current.data, path)]
+    const [before, after] = [imageOf(old, oldPath), imageOf(now, path)]
     const isWhole = (change?.kind === 'added' || before) && (change?.kind === 'deleted' || after)
     return isWhole && (before || after) ? { before, after } : undefined
-  }, [base.data, current.data, change?.kind, oldPath, path])
+  }, [old, now, change?.kind, oldPath, path])
   const counts = useMemo(() => (before === undefined || after === undefined || isImage(path) ? null : countLines(before, after)), [before, after, path])
   return {
     change,
@@ -43,8 +46,8 @@ export function useFileChange(slug: string, session: SessionView, path: string, 
     after,
     counts,
     images,
-    isUnchanged: useMemo(() => isSame(base.data, current.data), [base.data, current.data]),
-    isBinary: (isImage(path) && !withImages) || base.data?.kind === 'binary' || current.data?.kind === 'binary',
+    isUnchanged: useMemo(() => isSame(old, now), [old, now]),
+    isBinary: (isImage(path) && !withImages) || old?.kind === 'binary' || now?.kind === 'binary',
     error: base.error ?? current.error,
   }
 }
