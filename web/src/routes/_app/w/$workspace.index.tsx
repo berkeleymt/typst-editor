@@ -32,6 +32,7 @@ import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
+import { isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
 import { IMAGE } from '@/lsp/files'
@@ -59,7 +60,7 @@ import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
 import { CommittedSource, ImageView, isImage, LiveSource, type LiveSourceHandle, useKeptOpen } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
-import { movedPath, useFileTabs } from '@/workspace/use-file-tabs'
+import { useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
@@ -288,6 +289,7 @@ function Workspace({ slug }: { slug: string }) {
     return isDone
   }
   async function createFile(path: string) {
+    if (!isValidPath(path)) return void toast({ tone: 'bad', title: `${path} can't be used as a name` })
     if (await change(`Couldn't create ${path}`, (id) => writeFile(slug, id, path, ''))) tabs.openToStay(path)
   }
 
@@ -302,9 +304,10 @@ function Workspace({ slug }: { slug: string }) {
   const inFolder = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`)
   async function rename(from: string, to: string) {
     const isEmptyFolder = !treeFiles.some((path) => inFolder(path, from))
-    if (!isEmptyFolder && !(await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to)))) return
+    if (!isEmptyFolder && !(await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to)))) return false
     setNewFolders((old) => old.map((path) => movedPath(path, from, to)))
     moved(from, to)
+    return true
   }
   function remove(path: string) {
     if (treeFiles.some((other) => inFolder(other, path))) setDeleting(path)
@@ -558,7 +561,7 @@ function Workspace({ slug }: { slug: string }) {
                   onCreate={(path) => void createFile(path)}
                   emptyFolders={emptyFolders}
                   onCreateFolder={(path) => setNewFolders((old) => [...old, path])}
-                  onRename={(from, to) => void rename(from, to)}
+                  onRename={rename}
                   onDuplicate={(path) => void duplicate(path)}
                   onDownload={(path) => void downloadFile(path)}
                   onHistory={(path, isFolder) => (isFolder ? void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { folder: path } }) : showHistory(path))}

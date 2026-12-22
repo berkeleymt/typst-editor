@@ -356,6 +356,15 @@ test('a new folder takes an uploaded image, which goes into the open document', 
   await row('map.png').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Insert in main.typ' }).click()
   await expect.poll(() => alice.text()).toBe('= Venue\n#image("../pictures/map.png")\n#image("../pictures/map.png")\n\nRooms')
+
+  // Inside code, where `#` is an error, it goes below that code.
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('#let cover() = {\n  1\n}\nEnd')
+  await page.locator('.cm-line', { hasText: '1' }).click()
+  await row('map.png').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Insert in main.typ' }).click()
+  await expect.poll(() => alice.text()).toBe('#let cover() = {\n  1\n}\n#image("../pictures/map.png")\nEnd')
 })
 
 test('a folder with nothing in it can be renamed and deleted', async ({ startSession }) => {
@@ -368,6 +377,13 @@ test('a folder with nothing in it can be renamed and deleted', async ({ startSes
     await row(name).click({ button: 'right' })
     await page.getByRole('menuitem', { name: action }).click()
   }
+  // A browser would turn `drafts/../main.typ` into `main.typ`, and empty that file.
+  await page.getByRole('button', { name: 'New folder' }).click()
+  await page.getByLabel('Folder name').fill('drafts/..')
+  await page.keyboard.press('Enter')
+  await expect(page.getByText("drafts/.. can't be used as a name")).toBeVisible()
+  await expect(row('drafts')).toHaveCount(0)
+
   await page.getByRole('button', { name: 'New folder' }).click()
   await page.getByLabel('Folder name').fill('drafts')
   await page.keyboard.press('Enter')
@@ -376,7 +392,8 @@ test('a folder with nothing in it can be renamed and deleted', async ({ startSes
   await page.keyboard.press('Enter')
   await expect(row('drafts')).toHaveCount(0)
 
-  await choose('sponsors', 'New file')
+  await expect(page.getByRole('button', { name: 'Upload files to sponsors' })).toBeVisible()
+  await page.getByRole('button', { name: 'New file' }).click()
   await page.getByLabel('File name').fill('handout.typ')
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/sponsors(\/|%2F)handout\.typ/)

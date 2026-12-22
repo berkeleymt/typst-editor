@@ -10,7 +10,7 @@ import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
 import { typstFolding } from '../lib/typst-folding'
-import { typstSyntax } from '../lib/typst-syntax'
+import { lineEndingInText, typstSyntax } from '../lib/typst-syntax'
 import { changeGutter, compareWith } from './change-gutter'
 import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
@@ -25,7 +25,7 @@ export type Place = { line: number; column: number }
 export type Mark = Place & { endLine: number; endColumn: number; severity: 'error' | 'warning'; message: string }
 
 export type EditorHandle = {
-  /** Puts text on a line of its own: the cursor's if that is blank, else a new one below it. */
+  /** Puts Typst markup on a line of its own: the cursor's if that is blank, else a new one below it and any code around it. */
   insertLine: (line: string) => void
 }
 
@@ -108,7 +108,8 @@ export function CodeEditor({ handle, text, awareness, readOnly, vimKeys = false,
     insertLine: (added) => {
       const editor = view.current
       if (!editor) return
-      const line = editor.state.doc.lineAt(editor.state.selection.main.head)
+      const { doc, selection } = editor.state
+      const line = lineEndingInText(doc, doc.lineAt(selection.main.head).number)
       const insert = line.text.trim() ? `\n${added}` : added
       editor.dispatch({ changes: { from: line.to, insert }, selection: { anchor: line.to + insert.length }, scrollIntoView: true })
       editor.focus()

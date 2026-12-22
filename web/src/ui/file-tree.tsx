@@ -5,7 +5,7 @@ import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-
 import { Avatar } from './avatar'
 import { ChevronRight, CircleAlert, Copy, Download, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
 import { isMac, matches } from '../lib/commands'
-import { buildTree, type TreeNode } from '../lib/tree'
+import { buildTree, isValidPath, movedPath, type TreeNode } from '../lib/tree'
 import { IMAGE } from '../lsp/files'
 import { IconButton } from './button'
 import { type MenuEntry, useContextMenu } from './menu'
@@ -102,7 +102,8 @@ type Props = {
   /** A file was double-clicked. */
   onKeep?: (path: string) => void
   onCreate: (path: string) => void
-  onRename: (from: string, to: string) => void
+  /** Says whether it worked, if it can. */
+  onRename: (from: string, to: string) => void | Promise<boolean>
   onDuplicate?: (path: string) => void
   onDownload?: (path: string) => void
   onHistory?: (path: string, isFolder: boolean) => void
@@ -185,6 +186,12 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
     files.some((other) => (other === path || other.startsWith(`${path}/`)) && changes?.get(other) !== 'deleted') ||
     emptyFolders.some((other) => other === path || other.startsWith(`${path}/`))
 
+  /** Renames, and the folder that new files go in stays the same one. */
+  async function follow(from: string, to: string) {
+    if (!(await onRename(from, to))) return
+    setClicked((old) => old && { folder: movedPath(old.folder, from, to), file: old.file && movedPath(old.file, from, to) })
+  }
+
   function finish(value: string) {
     const name = value.trim().replace(/^\/+|\/+$/g, '')
     setNaming(null)
@@ -192,6 +199,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
     const from = 'dir' in naming ? null : naming.path
     const to = naming.kind === 'move' ? name : join('dir' in naming ? naming.dir : parentOf(naming.path), name)
     if (to === from) return
+    if (!isValidPath(to)) return void toast({ tone: 'bad', title: `${to} can't be used as a name` })
     if (from !== null && to.startsWith(`${from}/`)) return void toast({ tone: 'bad', title: `${from} can't go inside itself` })
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
     if (naming.kind === 'new-folder') {
@@ -199,7 +207,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
       // The next new file or upload goes in it.
       setClicked({ folder: to, file: selected })
     } else if (from === null) onCreate(to)
-    else onRename(from, to)
+    else void follow(from, to)
   }
 
   function openMenu(event: MouseEvent) {

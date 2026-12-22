@@ -25,3 +25,11 @@ export function buildTree(paths: string[], emptyFolders: string[] = []): TreeNod
   sort(root.children!)
   return root.children!
 }
+
+/** Where `path` is after `from`, itself or a folder it is in, has moved to `to`. */
+export const movedPath = (path: string, from: string, to: string) =>
+  path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
+
+/** Whether the server takes it, and a browser leaves it as it is: `a/../b` in an address turns into `b`. */
+export const isValidPath = (path: string) =>
+  !path.includes('\\') && path.split('/').every((part) => !['', '.', '..', '.git'].includes(part.toLowerCase()))
