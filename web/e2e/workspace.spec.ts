@@ -292,6 +292,45 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(panel).toContainText('No changes')
 })
 
+test('what was unfolded in the changes stays so while others edit, and nothing new is hidden', async ({ startSession }) => {
+  const lines = Array.from({ length: 40 }, (_, i) => `Row ${i + 1}.`)
+  const [alice] = await startSession({ 'a.typ': 'Alpha', 'b.typ': lines.join('\r\n'), 'c.typ': 'Gamma old' }, 'Alice')
+  const { page, session } = alice
+  const save = async (path: string, data: string) =>
+    expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
+  lines[1] = 'Row 2 edited.'
+  await save('b.typ', lines.join('\r\n'))
+  await save('c.typ', 'Gamma new')
+  await alice.open('c.typ')
+  await page.setViewportSize({ width: 1400, height: 400 })
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  await page.getByRole('region', { name: 'Changes', exact: true }).getByRole('row', { name: 'b.typ', exact: true }).click()
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+  await expect(buffer.getByText('35 unchanged lines')).toBeVisible()
+  await expect(page.locator('.cm-line.cm-diff-added', { hasText: 'Gamma new' })).toBeVisible()
+
+  await save('b.typ', lines.filter((line) => line !== 'Row 20.').join('\r\n'))
+  await expect(page.locator('.cm-line.cm-diff-removed', { hasText: 'Row 20.' })).toBeVisible()
+
+  await buffer.getByText('17 unchanged lines').click()
+  await expect(buffer.getByText('Row 30.')).toBeAttached()
+  await save('a.typ', 'Alpha edited')
+  await expect(page.getByRole('region', { name: 'Changes', exact: true }).getByRole('row', { name: 'a.typ', exact: true })).toBeVisible()
+  await buffer.getByText('Row 40.').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.keyboard.type('Row 23.')
+  await page.keyboard.press('Shift+Enter')
+  const match = page.locator('.cm-searchMatch-selected')
+  await expect(match).toHaveText('Row 23.')
+  const header = await page.getByRole('button', { name: 'Edit file b.typ' }).boundingBox()
+  expect((await match.boundingBox())!.y).toBeGreaterThan(header!.y + header!.height)
+  await page.keyboard.press('ControlOrMeta+Home')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ControlOrMeta+Home')
+  await expect(buffer).toContainText('Alpha edited')
+  await expect(buffer.getByText('17 unchanged lines')).toHaveCount(0)
+})
+
 for (const keys of ['normal', 'vim']) {
   test(`the cursor, selection and search run through every changed file, with ${keys} keys`, async ({ startSession }) => {
     const [alice] = await startSession({ 'a.typ': 'Alpha old', 'b.typ': 'Beta old' }, 'Alice')
