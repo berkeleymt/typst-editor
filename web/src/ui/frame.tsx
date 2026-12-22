@@ -77,7 +77,7 @@ export function Where({ parents = [], here }: WhereProps) {
     <nav aria-label="Location" {...stylex.props(styles.where)}>
       {parents.map(({ label, link }, i) => (
         <Fragment key={i}>
-          <Link {...link} {...stylex.props(styles.parent)}>
+          <Link {...link} {...stylex.props(styles.parent, shared.truncate)}>
             {label}
           </Link>
           <span aria-hidden {...stylex.props(styles.slash)}>
