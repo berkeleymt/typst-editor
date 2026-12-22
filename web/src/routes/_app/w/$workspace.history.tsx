@@ -38,8 +38,7 @@ function HistoryPage() {
         <>
           <Where
             parents={[
-              { label: 'BMT Typst', link: { to: '/' } },
-              { label: repoOwner(data.repo) },
+              { label: repoOwner(data.repo), link: { to: '/' } },
               { label: data.name, link: { to: '/w/$workspace', params: { workspace }, search: { file: lastShown(workspace) } } },
             ]}
             here="History"
