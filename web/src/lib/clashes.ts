@@ -1,5 +1,5 @@
+import { type Change, diff } from '@codemirror/merge'
 import { diffLines } from 'diff'
-import { diff3Merge, diffIndices } from 'node-diff3'
 
 export type Pick = 'mine' | 'theirs' | 'both'
 /** A piece of a file changed in two places: text there is no doubt about, or two versions of the same lines. */
@@ -12,22 +12,25 @@ export type Choices = Record<string, Choice>
 
 const linesOf = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/g) ?? []
 
-/** Past this many pairs of equal lines to weigh, a three-way merge can hold up the page for a second or more. */
-const MAX_PAIRS = 400_000
-
-/** How many pairs of equal lines a diff of `a` against `b` weighs: a lot for files with many repeated rows. */
-function pairsIn(a: string[], b: string[]) {
-  const counts = new Map<string, number>()
-  for (const line of a) counts.set(line, (counts.get(line) ?? 0) + 1)
-  let pairs = 0
-  for (const line of b) pairs += counts.get(line) ?? 0
-  return pairs
+/**
+ * Where `side` differs from `base`, in lines. Each line is compared as one
+ * character, by a diff that stays quick with many repeated rows, which
+ * line-based ones don't. Null if there are more different lines than characters.
+ */
+function changesIn(base: string[], side: string[]): readonly Change[] | null {
+  const ids = new Map<string, number>()
+  for (const line of base) if (!ids.has(line)) ids.set(line, ids.size + 1)
+  if (ids.size > 0xffff) return null
+  // Lines that aren't in `base` match nothing there, so they can share a character.
+  const coded = (lines: string[]) => lines.map((line) => String.fromCharCode(ids.get(line) ?? 0)).join('')
+  return diff(coded(base), coded(side), { scanLimit: 1000 })
 }
 
 type Piece = { kind: 'agreed'; text: string } | { kind: 'clash'; mine: string; theirs: string; at: number }
 
 /** Whether every change replaces lines with as many others. The same length isn't enough: added and removed lines can cancel out. */
-const keepsLines = (base: string[], side: string[]) => diffIndices(base, side).every((c) => c.buffer1[1] === c.buffer2[1])
+const keepsLines = (base: string[], side: string[]) =>
+  changesIn(base, side)?.every((c) => c.toA - c.fromA === c.toB - c.fromB) ?? false
 
 /**
  * Takes the lines at either end of a clash that only one side changed, or
@@ -63,6 +66,46 @@ function narrowed(mine: string[], base: string[], theirs: string[], at: number):
   ]
 }
 
+/** Merges two sides changed from `base`. Changes that overlap or touch are one clash, unless both sides made the same. */
+function merged(mine: string[], base: string[], theirs: string[], at: number): Piece[] {
+  const [ours, others] = [changesIn(base, mine), changesIn(base, theirs)]
+  if (!ours || !others) return [{ kind: 'clash', mine: mine.join(''), theirs: theirs.join(''), at }]
+  const pieces: Piece[] = []
+  const agree = (lines: string[]) => pieces.push({ kind: 'agreed', text: lines.join('') })
+  // How far each version is done, and the next change of each side.
+  let [m, o, t] = [0, 0, 0]
+  let [i, j] = [0, 0]
+  while (i < ours.length || j < others.length) {
+    const from = Math.min(ours[i]?.fromA ?? Infinity, others[j]?.fromA ?? Infinity)
+    agree(base.slice(o, from))
+    m += from - o
+    t += from - o
+    let to = from
+    const [firstOurs, firstOthers] = [i, j]
+    // How many lines longer each side is than `base` here.
+    let [mineGrowth, theirsGrowth] = [0, 0]
+    for (;;) {
+      if (i < ours.length && ours[i].fromA <= to) {
+        const change = ours[i++]
+        mineGrowth += change.toB - change.fromB - (change.toA - change.fromA)
+        to = Math.max(to, change.toA)
+      } else if (j < others.length && others[j].fromA <= to) {
+        const change = others[j++]
+        theirsGrowth += change.toB - change.fromB - (change.toA - change.fromA)
+        to = Math.max(to, change.toA)
+      } else break
+    }
+    const [mineTo, theirsTo] = [m + to - from + mineGrowth, t + to - from + theirsGrowth]
+    const [a, b] = [mine.slice(m, mineTo), theirs.slice(t, theirsTo)]
+    if (i === firstOurs) agree(b)
+    else if (j === firstOthers || a.join('') === b.join('')) agree(a)
+    else pieces.push(...narrowed(a, base.slice(from, to), b, at + m))
+    ;[m, o, t] = [mineTo, to, theirsTo]
+  }
+  agree(base.slice(o))
+  return pieces
+}
+
 function piecesOf(base: string | null, mine: string, theirs: string): Piece[] {
   if (base === null) {
     const pieces: Piece[] = []
@@ -78,28 +121,7 @@ function piecesOf(base: string | null, mine: string, theirs: string): Piece[] {
     }
     return pieces
   }
-  let [a, o, b] = [linesOf(mine), linesOf(base), linesOf(theirs)]
-  // Lines the same at the start or end of all three are left out of the merge, which is slow on long files.
-  let start = 0
-  while (start < a.length && start < o.length && start < b.length && a[start] === o[start] && o[start] === b[start]) start++
-  let end = 0
-  while (
-    end < a.length - start && end < o.length - start && end < b.length - start &&
-    a.at(-1 - end) === o.at(-1 - end) && o.at(-1 - end) === b.at(-1 - end)
-  )
-    end++
-  const head = { kind: 'agreed', text: a.slice(0, start).join('') } as const
-  const tail = { kind: 'agreed', text: a.slice(a.length - end).join('') } as const
-  ;[a, o, b] = [a.slice(start, a.length - end), o.slice(start, o.length - end), b.slice(start, b.length - end)]
-  // Too slow to work out part by part: what changed is settled in one piece.
-  if (pairsIn(a, o) + pairsIn(b, o) > MAX_PAIRS) return [head, { kind: 'clash', mine: a.join(''), theirs: b.join(''), at: start }, tail]
-  return [
-    head,
-    ...diff3Merge(a, o, b).flatMap(({ ok, conflict }): Piece[] =>
-      conflict ? narrowed(conflict.a, conflict.o, conflict.b, start + conflict.aIndex) : [{ kind: 'agreed', text: (ok ?? []).join('') }],
-    ),
-    tail,
-  ]
+  return merged(linesOf(mine), linesOf(base), linesOf(theirs), 0)
 }
 
 /** Cuts a file into what merges by itself and what clashes. Without `base`, every difference is a clash. */

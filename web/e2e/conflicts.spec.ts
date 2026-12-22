@@ -112,11 +112,15 @@ test('a choice never moves to another conflict with the same texts', () => {
   expect(keysOf(file('mine', 'mine', '1\n2\n3\n4\n'), file('theirs', 'theirs'))).not.toContain(second.key)
 })
 
-test('a long file with many repeated rows is cut up quickly', () => {
-  const rows = 'missing,0\n'.repeat(3000)
+test('a long file with many repeated rows is cut up quickly, and part by part', () => {
+  const file = (heading: string, caption: string) => `${heading}\n${'missing,0\n'.repeat(3000)}${caption}\n`
   const start = performance.now()
-  expect(clashesIn(`top\n${rows}end\n`, `my top\n${rows}my end\n`, `their top\n${rows}their end\n`)).toHaveLength(1)
+  const parts = partsOf(file('Heading', 'Caption'), file('My heading', 'Caption'), file('Their heading', 'New caption'))
   expect(performance.now() - start).toBeLessThan(500)
+  expect(parts).toEqual([
+    { kind: 'clash', key: expect.any(String), mine: 'My heading\n', theirs: 'Their heading\n' },
+    { kind: 'agreed', text: file('', 'New caption').slice(1) },
+  ])
 })
 
 test('a file named like a built-in property can be settled', async ({ startSession, server }) => {
