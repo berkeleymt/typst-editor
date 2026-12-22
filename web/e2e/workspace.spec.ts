@@ -357,6 +357,24 @@ test("a folder's checkbox takes every changed file in it", async ({ startSession
   expect(server.read(session.repo, 'guides/a.typ')).toBe('A')
 })
 
+test('a deleted file and the folder that took its name each have a row', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', notes: 'Old notes' }, 'Alice')
+  const { page, session: { api } } = alice
+  const request = page.context().request
+  expect((await request.delete(`${api}/files/notes`)).ok()).toBe(true)
+  expect((await request.put(`${api}/files/notes/a.typ`, { data: 'New notes' })).ok()).toBe(true)
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const rows = panel.getByRole('row', { name: 'notes', exact: true })
+  await expect(rows).toHaveCount(2)
+  await rows.last().click()
+  await expect(page).toHaveURL(/changes=notes(&|$)/)
+  await expect(panel.getByRole('row', { name: 'a.typ', exact: true })).toBeVisible()
+  await rows.first().click()
+  await expect(panel.getByRole('row', { name: 'a.typ', exact: true })).toBeHidden()
+})
+
 test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'guides/a.typ': 'A', 'guides/gone.typ': 'Gone' }, 'Alice')
   const { page } = alice
