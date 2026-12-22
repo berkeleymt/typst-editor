@@ -460,16 +460,35 @@ fn outlined_at(document: &PagedDocument, source: &Source, span: Span) -> Option<
         .map(|(_, location)| location)
 }
 
+/// The line a byte is on in a data file, counted from 0. Lines end in `\n`,
+/// `\r\n` or `\r`; the CSV reader puts the start of a row after `\r\n` on its `\n`.
+fn line_of(bytes: &[u8], at: usize) -> usize {
+    let before = &bytes[..at.min(bytes.len())];
+    let ends_line = |&(i, &byte): &(usize, &u8)| {
+        byte == b'\n' || (byte == b'\r' && before.get(i + 1) != Some(&b'\n'))
+    };
+    before.iter().enumerate().filter(ends_line).count()
+}
+
 fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
     let location = d.span.id().and_then(|id| {
-        let source = world.source(id).ok()?;
-        let line = source.lines().byte_to_line(source.range(d.span)?.start)?;
+        let line = match d.span.range() {
+            // An error in a data file, like a missing comma in JSON, is a place in its bytes.
+            Some(range) => world
+                .file(id)
+                .ok()
+                .map(|bytes| line_of(&bytes, range.start)),
+            None => {
+                let source = world.source(id).ok()?;
+                source.lines().byte_to_line(source.range(d.span)?.start)
+            }
+        };
         let path = id.vpath().as_rootless_path().to_string_lossy().into_owned();
         let path = match id.package() {
             Some(package) => format!("{package}: {path}"),
             None => path,
         };
-        Some((path, line + 1))
+        Some((path, line.map(|line| line + 1)))
     });
     Diagnostic {
         severity: match d.severity {
@@ -477,7 +496,7 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
             Severity::Warning => "warning",
         },
         path: location.as_ref().map(|(p, _)| p.clone()),
-        line: location.map(|(_, l)| l),
+        line: location.and_then(|(_, l)| l),
         message: d.message.to_string(),
         hints: d.hints.iter().map(|h| h.to_string()).collect(),
     }
