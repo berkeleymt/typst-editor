@@ -153,6 +153,10 @@ export function editIn(section: Section, from: number, to: number, insert: strin
       if (isClosed && to === last.to) return { at: begin, remove: end - begin, insert: text, lead }
     }
   }
+  // All of the file, with its last line break, which isn't shown.
+  if (from === first.from && first.index === 0 && to === last.to && last.index === rows.length - 1 && /[^\n]\n$/.test(insert)) {
+    return { at: 0, remove: source.length, insert }
+  }
   if (begin === end && !(from >= first.from && from <= first.to)) return null
   return closed(source, { at: begin, remove: end - begin, insert: text, lead }, isAtEnd(last))
 }
