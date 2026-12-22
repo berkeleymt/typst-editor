@@ -37,18 +37,30 @@ export class Person {
     this.vim = true
   }
 
-  /** Loads the session's page with this file open. */
+  /** Turns vim keys on or off while a file is open. */
+  async toggleVim() {
+    await this.page.getByRole('button', { name: 'Editor settings' }).click()
+    await this.page.getByText('Vim keys').click()
+    await this.page.keyboard.press('Escape')
+  }
+
+  /** Loads the workspace with this file open for editing. */
   async open(path: string) {
-    await this.page.goto(this.session.page(path))
+    await this.page.goto(this.session.link(path))
     await this.content.waitFor()
   }
 
   /** Moves to another file without loading the page again, so it works offline. */
   async switchTo(path: string) {
-    // None if the open file was renamed or deleted.
+    // None if the open file was deleted.
     const before = await this.page.$('.cm-content')
-    await this.page.evaluate((url) => window.history.pushState({}, '', url), this.session.page(path))
-    await before?.waitForElementState('hidden')
+    const isThere = await this.page.evaluate((url) => {
+      // A page whose file was renamed goes to the new name by itself.
+      if (new URL(url, location.href).searchParams.get('file') === new URL(location.href).searchParams.get('file')) return true
+      window.history.pushState({}, '', url)
+      return false
+    }, this.session.page(path))
+    if (!isThere) await before?.waitForElementState('hidden')
     await this.content.waitFor()
   }
 
@@ -205,21 +217,27 @@ export class Person {
 export class Session {
   readonly api: string
   readonly repo: string
+  private readonly id: string
   readonly workspace: string
   /** The workspace's own page. */
   readonly workspacePage: string
-  private readonly path: string
 
   constructor(workspace: string, repo: string, id: string) {
     this.repo = repo
     this.workspace = workspace
     this.api = `/api/w/${workspace}/sessions/${id}`
+    this.id = id
     this.workspacePage = `/w/${workspace}`
-    this.path = `${this.workspacePage}/s/${id}`
   }
 
+  /** The workspace with this file open, for reading or editing as before. */
   page(file: string) {
-    return `${this.path}?file=${encodeURIComponent(file)}`
+    return `${this.workspacePage}?file=${encodeURIComponent(file)}`
+  }
+
+  /** Opens the file for editing, whatever this browser did before. */
+  link(file: string) {
+    return `${this.workspacePage}/s/${this.id}?file=${encodeURIComponent(file)}`
   }
 }
 

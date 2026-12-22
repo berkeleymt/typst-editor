@@ -32,9 +32,9 @@ test('quick open, keystroke to preview, and a warm second visit stay within budg
 
   // Quick open: results are filtered in the browser, so this is nearly instant.
   await page.keyboard.press('Control+p')
-  const box = page.getByRole('combobox')
+  const box = page.getByRole('searchbox')
   await box.waitFor()
-  const found = page.getByRole('option', { name: 'handbook/welcome.typ' })
+  const found = page.getByRole('menuitem', { name: 'welcome.typ' }).first()
   const tries: number[] = []
   for (let i = 0; i < 5; i++) {
     await box.fill('main')
@@ -89,7 +89,7 @@ for (const count of [12, 52] as const) {
     const [person] = await startSession(handbook(count), 'Alice')
     const { page } = person
     await person.open('main.typ')
-    await page.getByRole('button', { name: 'Pin preview' }).click()
+    await page.getByRole('button', { name: 'Keep previewing this file' }).click()
     await expect(page.locator('.typst-page')).toHaveCount(count, { timeout: 90_000 })
     await person.switchTo('chapters/02.typ')
     await person.typeAtEndOf(1, ' ')

@@ -1,7 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import * as stylex from '@stylexjs/stylex'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
-import type { FileEntry, PagePlace } from '@/lib/api'
+import type { FileEntry, PagePlace, SourcePlace } from '@/lib/api'
+
+import { Spinner } from '../ui/feedback'
+import { PaneHeader } from '../ui/pane'
+import { cls, shared } from '../ui/styles'
+import { color, radius, text } from '../ui/tokens.stylex'
 
 import type { Diagnostic, FromWorker, Pages, ToWorker } from './protocol'
 import { linkedPlace, sanitizedPages } from './sanitize'
@@ -98,6 +104,8 @@ type Props = {
   /** Where the files are read from: a session's or a commit's. */
   filesUrl: string
   files: FileEntry[]
+  /** Whose files they are, such as a session's id. Pages of one version are never left showing for another. */
+  version: string
   /** The file to compile. */
   main: string
   /** The open file's live text, when it is being edited. */
@@ -106,19 +114,54 @@ type Props = {
   onClickPage?: (place: PagePlace) => void
   /** Scroll to this spot and mark it; a new object each time. */
   reveal?: PagePlace | null
+  /** An error or warning was chosen. */
+  onOpenProblem?: (place: SourcePlace) => void
+  /** Called when the number of errors changes. */
+  onErrors?: (count: number) => void
+  zoom?: number
+  /** Buttons at the end of the header. */
+  actions?: ReactNode
 }
 
 /** How long one compile may take before the worker is taken to be stuck; as long as the server gives a PDF. */
 const COMPILE_LIMIT_MS = 30_000
 
+const styles = stylex.create({
+  root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+  scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
+  pages: (zoom: number) => ({ width: 'fit-content', maxWidth: zoom > 1 ? 'none' : '100%', marginInline: 'auto', zoom }),
+  marker: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    translate: '-50% -50%',
+    borderRadius: radius.full,
+    backgroundColor: color.accentText,
+    boxShadow: `0 0 0 4px ${color.accentSoft}`,
+    opacity: 0,
+    pointerEvents: 'none',
+  },
+  note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
+  bad: { color: color.bad },
+  warn: { color: color.warn },
+  problems: { flexShrink: 0, maxHeight: 160, overflow: 'auto', padding: 4, borderTopWidth: 1, borderColor: color.line, fontSize: text.small },
+  problem: { display: 'block', width: '100%', paddingBlock: 3, paddingInline: 8, borderRadius: radius.inner, textAlign: 'start', backgroundColor: { default: 'transparent', ':hover': color.hover } },
+  still: { backgroundColor: 'transparent' },
+  place: { color: color.ink3 },
+  trace: { display: 'block', paddingInlineStart: 16, color: color.ink3 },
+})
+
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
-  // The first compile of the file being previewed; pages from before it are another file's.
+  // The version and file being compiled, and the first compile of them.
+  const asked = useRef('')
   const first = useRef(0)
+  // The compile whose pages are on screen.
+  const shown = useRef(0)
   const sheets = useRef<Sheets>(null)
   const [ready, setReady] = useState(false)
   // A crash leaves the compiler unusable, and a compile can't be interrupted, so
@@ -142,6 +185,10 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     const send = (message: ToWorker) => created.postMessage(message)
     let compiling = latest.current
     let timer: number | undefined
+    // Without new pages the last good ones stay, but only those of the same document.
+    const clearOthers = () => {
+      if (shown.current < first.current) sheets.current?.clear()
+    }
     const stop = (message: string) => {
       window.clearTimeout(timer)
       created.terminate()
@@ -149,6 +196,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
       stopped.current = true
       setReady(false)
       setStatus({ state: 'failed', message })
+      clearOthers()
       // What stopped it has been changed since.
       if (latest.current > compiling) revive.current()
     }
@@ -167,12 +215,14 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
         setDiagnostics(data.diagnostics)
         setStatus({ state: 'ok', ms: data.ms })
       }
-      // On an error keep showing the last good pages; a new worker starts over with all of them.
+      // A new worker starts over with all the pages.
       if (data.pages) {
         drawn ??= sheets.current = new Sheets(container.current!)
+        // The worker counts on these being known here, even if newer ones are on their way.
         drawn.show(data.pages)
-        // The worker counts on these being known here, even if they aren't to be seen.
-        if (!current) drawn.clear()
+        shown.current = data.id
+      } else if (current) {
+        clearOthers()
       }
     }
     send({ type: 'init' })
@@ -184,14 +234,9 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     }
   }, [run])
 
-  useEffect(() => {
-    first.current = latest.current + 1
-    sheets.current?.clear()
-  }, [filesUrl, main])
-
   // Compiles once after everything that changed together has been sent: a new
   // worker must not compile the saved text before it has the live text.
-  const mainPath = useRef(main)
+  const source = useRef({ main, version })
   const scheduled = useRef(false)
   const compile = useRef(() => {
     if (scheduled.current) return
@@ -199,12 +244,17 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     queueMicrotask(() => {
       scheduled.current = false
       if (stopped.current) return revive.current()
-      worker.current?.postMessage({ type: 'compile', id: ++latest.current, main: mainPath.current } satisfies ToWorker)
+      const { main, version } = source.current
+      latest.current++
+      const asking = `${version}:${main}`
+      if (asking !== asked.current) first.current = latest.current
+      asked.current = asking
+      worker.current?.postMessage({ type: 'compile', id: latest.current, main } satisfies ToWorker)
     })
   })
   useEffect(() => {
-    mainPath.current = main
-  }, [main])
+    source.current = { main, version }
+  }, [main, version])
 
   // What a compile reads besides the live text. Saving the open file only catches
   // up with that text, so it changes nothing here.
@@ -222,7 +272,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
   }, [ready, filesUrl, files])
   useEffect(() => {
     if (ready) compile.current()
-  }, [ready, filesUrl, saved, main])
+  }, [ready, filesUrl, saved, version, main])
 
   // The open file: recompile on every edit, ahead of the autosave.
   useEffect(() => {
@@ -294,45 +344,61 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
   }, [reveal])
 
   const errors = diagnostics.filter((d) => d.severity === 'error').length
-  const warnings = diagnostics.length - errors
-  const count = (n: number, what: string) => `${n} ${what}${n > 1 ? 's' : ''}`
+  useEffect(() => onErrors?.(errors), [onErrors, errors])
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-muted">
-      <div className="flex h-9 shrink-0 items-center justify-between border-b bg-background px-3 text-xs text-muted-foreground">
-        <span className="truncate">Preview of {main}</span>
-        <span>
-          {status.state === 'starting' && 'Starting Typst…'}
-          {status.state === 'failed' && <span className="text-destructive">Preview failed: {status.message}</span>}
-          {status.state === 'ok' &&
-            (errors > 0 ? count(errors, 'error') : warnings > 0 ? count(warnings, 'warning') : `${Math.round(status.ms)} ms`)}
-        </span>
-      </div>
-      <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto p-4">
+    <div {...stylex.props(styles.root)}>
+      <PaneHeader flush tinted title={main}>
+        {status.state === 'starting' && (
+          <span role="status" {...stylex.props(styles.note)}>
+            <Spinner size={11} />
+            Starting…
+          </span>
+        )}
+        {actions}
+      </PaneHeader>
+      <div ref={scroller} {...stylex.props(styles.scroller)}>
         <div
           ref={container}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
-          className="typst-pages mx-auto w-fit max-w-full"
+          className={`typst-pages ${cls(styles.pages(zoom))}`}
         />
-        <div
-          ref={marker}
-          aria-hidden
-          className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500/70 opacity-0 ring-4 ring-blue-500/30"
-        />
+        <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
       </div>
-      {diagnostics.length > 0 && (
-        <ul className="max-h-40 shrink-0 overflow-auto border-t bg-background p-2 font-mono text-xs">
-          {diagnostics.map((d, i) => (
-            <li key={i} className={d.severity === 'error' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'}>
-              {d.path}:{d.line}:{d.column}: {d.message}
-              {d.trace.map((t, j) => (
-                <div key={j} className="pl-4 text-muted-foreground">
-                  from {t.path}:{t.line}:{t.column} ({t.message})
-                </div>
-              ))}
-            </li>
-          ))}
+      {(diagnostics.length > 0 || status.state === 'failed') && (
+        <ul aria-label="Problems" {...stylex.props(styles.problems)}>
+          {status.state === 'failed' && <li {...stylex.props(styles.problem, styles.bad)}>The preview failed: {status.message}</li>}
+          {diagnostics.map((d, i) => {
+            const text = (
+              <>
+                <span {...stylex.props(shared.inlineCode, styles.place)}>
+                  {d.package && `${d.package}: `}
+                  {d.path}:{d.line}
+                </span>{' '}
+                {d.message}
+                {d.trace.map((t, j) => (
+                  <span key={j} {...stylex.props(styles.trace)}>
+                    from {t.package && `${t.package}: `}
+                    {t.path}:{t.line} ({t.message})
+                  </span>
+                ))}
+              </>
+            )
+            const look = [styles.problem, d.severity === 'error' ? styles.bad : styles.warn]
+            return (
+              <li key={i}>
+                {/* A package's files can't be opened here. */}
+                {d.package ? (
+                  <div {...stylex.props(look, styles.still)}>{text}</div>
+                ) : (
+                  <button type="button" onClick={() => onOpenProblem?.({ path: d.path, line: d.line, column: d.column })} {...stylex.props(look)}>
+                    {text}
+                  </button>
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>

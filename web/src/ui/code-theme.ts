@@ -84,6 +84,8 @@ const look = EditorView.theme({
     color: color.panel,
     opacity: '1',
   },
+  // Above the first line it would be cut off.
+  '.cm-line:first-child .cm-ySelectionInfo': { top: '100%', borderRadius: '0 4px 4px 4px' },
   '.cm-ySelectionCaretDot': { display: 'none' },
 })
 

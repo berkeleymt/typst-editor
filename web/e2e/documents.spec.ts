@@ -19,7 +19,7 @@ test('an edit to a chapter stays in the pinned preview after leaving the chapter
   )
   const { page } = person
   await person.open('main.typ')
-  await page.getByRole('button', { name: 'Pin preview' }).click()
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
   await expect(pages(page)).toContainText('Welcome.', FIRST)
 
   await person.switchTo('handbook/welcome.typ')
@@ -54,22 +54,22 @@ test('the preview notices files added, renamed and deleted after it first asked 
   const [person] = await startSession({ 'main.typ': '#include "part.typ"\n' }, 'Alice')
   const { page } = person
   await person.open('main.typ')
-  await expect(page.getByText('1 error', { exact: true })).toBeVisible(FIRST)
+  await expect(page.getByText('1 problem', { exact: true })).toBeVisible(FIRST)
 
   await person.replace('part.typ', 'Sixteen badgers.\n')
   await expect(pages(page)).toContainText('Sixteen badgers.')
-  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
+  await expect(page.getByText('1 problem', { exact: true })).toBeHidden()
 
   await person.rename('part.typ', 'other.typ')
-  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
   await person.rename('other.typ', 'part.typ')
-  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
+  await expect(page.getByText('1 problem', { exact: true })).toBeHidden()
 
   // Also while it is open.
-  await page.getByRole('button', { name: 'Pin preview' }).click()
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
   await person.switchTo('part.typ')
   await person.remove('part.typ')
-  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
 })
 
 test('a package whose download failed is tried again, and is known to completion', async ({ startSession }) => {
@@ -103,8 +103,7 @@ test('a font uploaded to the workspace is used, and a missing one gives a warnin
   const [person] = await startSession({ 'main.typ': '#set text(font: "Handbk Sans Mono")\nHello\n' }, 'Alice')
   const { page } = person
   await person.open('main.typ')
-  await expect(page.getByText('1 warning')).toBeVisible(FIRST)
-  await expect(page.getByText('unknown font family: handbk sans mono')).toBeVisible()
+  await expect(page.getByText('unknown font family: handbk sans mono')).toBeVisible(FIRST)
   const before = await drawn(page)
 
   const { request } = page.context()
@@ -127,12 +126,12 @@ test('errors name the missing file, and one in an included file counts once', as
   const { page } = person
   await person.open('main.typ')
   await expect(page.getByText('file not found (searched at chapters/missing-north-desk.png)')).toBeVisible(FIRST)
-  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
 
   await person.replace('chapters/one.typ', '#text(size: 11)[Event check in]\n')
   await expect(page.getByText('expected length, found integer')).toBeVisible()
-  await expect(page.getByText('from main.typ:1:')).toBeVisible()
-  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  await expect(page.getByText('from main.typ:1')).toBeVisible()
+  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
 })
 
 test('several missing files are each named where they are used', async ({ startSession }) => {
@@ -169,7 +168,7 @@ test('several missing files are each named where they are used', async ({ startS
   // Only the imports are blamed on the downloads.
   await expect(page.getByText("couldn't download @preview/banner:0.1.0")).toHaveCount(1)
   await expect(page.getByText("couldn't download @preview/inner:1.0.0")).toHaveCount(1)
-  await expect(page.getByText('7 errors', { exact: true })).toBeVisible()
+  await expect(page.getByText('7 problems', { exact: true })).toBeVisible()
 })
 
 test('image names complete, from the folder of the file or of the workspace', async ({ startSession }) => {

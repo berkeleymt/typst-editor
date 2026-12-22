@@ -1,0 +1,162 @@
+/** The workspace screen: its files, its palette and what the preview shows. */
+import { expect, test } from './support/fixtures.ts'
+
+test('files and whole folders can be moved', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'drafts/end.typ': 'End' }, 'Alice')
+  await alice.open('drafts/intro.typ')
+  const files = alice.page.getByRole('treegrid', { name: 'Files' })
+  const choose = async (row: string, action: string) => {
+    await files.getByRole('row', { name: row }).click({ button: 'right' })
+    await alice.page.getByRole('menuitem', { name: action, exact: true }).click()
+  }
+
+  const keep = alice.page.getByRole('button', { name: 'Keep previewing this file' })
+  await keep.click()
+  await choose('drafts', 'Rename')
+  await alice.page.getByLabel('New name').fill('chapters')
+  await alice.page.keyboard.press('Enter')
+  await expect(alice.page).toHaveURL(/chapters(\/|%2F)intro\.typ/)
+
+  // The pinned preview follows too.
+  await alice.open('main.typ')
+  await expect(keep).toHaveAttribute('aria-pressed', 'true')
+  await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
+
+  await choose('end.typ', 'Move')
+  await alice.page.getByLabel('New path').fill('end.typ')
+  await alice.page.keyboard.press('Enter')
+  // Reading it before it has moved fails rather than giving another text.
+  await expect(async () => expect(await alice.savedText('end.typ')).toBe('End')).toPass({ timeout: 20_000 })
+  expect(await alice.savedText('chapters/intro.typ')).toBe('Intro')
+
+  // Until the move is committed, the branch still has the file under its old name.
+  await alice.page.getByRole('button', { name: 'More', exact: true }).click()
+  await alice.page.getByRole('menuitem', { name: 'Stop editing' }).click()
+  await expect(files.getByRole('row', { name: 'drafts' })).toBeVisible()
+  await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
+})
+
+test('Enter does not create a file while the search is still running', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Project overview' }, 'Alice')
+  await alice.open('main.typ')
+  let answer = () => {}
+  const held = new Promise<void>((resolve) => (answer = resolve))
+  await alice.page.route('**/search?*', async (route) => {
+    await held
+    await route.continue()
+  })
+  await alice.page.keyboard.press('Control+p')
+  const palette = alice.page.getByRole('dialog')
+  await alice.page.keyboard.type('Project overview')
+  await expect(palette.getByText('Searching…')).toBeVisible()
+  await alice.page.keyboard.press('Enter')
+  answer()
+  await expect(palette.getByText('other.typ:1')).toBeVisible()
+  await alice.page.keyboard.press('Enter')
+  await expect(alice.page).toHaveURL(/other\.typ/)
+})
+
+test("pages of a draft go away with it when the branch's file has errors", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '#missing' }, 'Alice')
+  await alice.open('main.typ')
+  const problems = alice.page.getByRole('list', { name: 'Problems' })
+  const pages = alice.page.locator('.typst-pages .sheet')
+  await expect(problems).toBeVisible()
+  await alice.deleteLastCharacters(1, '#missing'.length)
+  await alice.type('Fixed')
+  await expect(pages).toHaveCount(1)
+  await expect(problems).toHaveCount(0)
+
+  await alice.page.keyboard.press('Control+Shift+p')
+  await alice.page.keyboard.type('Stop editing')
+  await alice.page.keyboard.press('Enter')
+  await expect(problems).toBeVisible()
+  await expect(pages).toHaveCount(0)
+})
+
+test("a colleague's name can be read on the first line", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Alpha' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await alice.typeAtEndOf(1, '!')
+  const name = bob.page.locator('.cm-ySelectionInfo')
+  await expect(name).toHaveText('Alice')
+  const top = (await bob.page.locator('.cm-scroller').boundingBox())!.y
+  expect((await name.boundingBox())!.y).toBeGreaterThanOrEqual(top)
+})
+
+test('the commit window fills in a drafted description, and keeps what you type instead', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  const { page } = alice
+  let drafts = 0
+  let answer = () => {}
+  let held = Promise.resolve()
+  await page.route('**/draft', async (route) => {
+    drafts++
+    await held
+    const { paths } = route.request().postDataJSON() as { paths: string[] }
+    await route.fulfill({ json: { text: `Draft for ${paths.join(' and ')}` } })
+  })
+  for (const path of ['main.typ', 'other.typ']) {
+    await alice.open(path)
+    await alice.typeAtEndOf(1, ' more')
+    await expect.poll(() => alice.savedText(path)).toMatch(/ more$/)
+  }
+
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const dialog = page.getByRole('dialog')
+  const field = dialog.getByLabel('What changed')
+  await expect(field).toHaveValue('Draft for main.typ and other.typ')
+
+  // Someone else's later change to a chosen file is drafted too.
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(1, ' again')
+  await expect.poll(() => drafts).toBeGreaterThan(1)
+  await expect(field).toHaveValue(/^Draft /)
+
+  // Another choice of files gets its own draft, and committing never waits for it.
+  held = new Promise((resolve) => (answer = resolve))
+  await dialog.getByLabel('Files to commit').getByText('other.typ').click()
+  await expect(field).toHaveValue('')
+  await expect(dialog.getByRole('button', { name: 'Commit 1 file' })).toBeEnabled()
+
+  await field.fill('Mine')
+  answer()
+  await dialog.getByLabel('Files to commit').getByText('other.typ').click()
+  await page.waitForTimeout(500)
+  await expect(field).toHaveValue('Mine')
+})
+
+test("an admin turns drafted descriptions off in the workspace's settings", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const openSettings = async () => {
+    await page.getByRole('button', { name: 'More', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Workspace settings…' }).click()
+    return page.getByRole('dialog', { name: 'Workspace settings' }).getByRole('switch', { name: 'Draft commit descriptions' })
+  }
+  const drafts = await openSettings()
+  await expect(drafts).toBeChecked()
+  await drafts.click({ force: true })
+  await expect(drafts).not.toBeChecked()
+  // Saving doesn't take the focus away, so the keyboard still closes the window.
+  await expect(drafts).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(drafts).toBeHidden()
+
+  await page.reload()
+  await expect(await openSettings()).not.toBeChecked()
+})
+
+test('closing the history brings back the open files', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('other.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'History' }).click()
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').last().click()
+  await expect(page.locator('.cm-content')).toContainText('Main')
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
+})

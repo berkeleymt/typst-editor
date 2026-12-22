@@ -24,9 +24,10 @@ for (const how of ['removed', 'demoted', 'signed out'] as const) {
     await ended
 
     // Whether the page still lets him type is up to the page; it must not reach anyone.
-    await bob.typeAtEndOf(2, ' after')
+    if (how === 'removed') await expect(bob.page.getByText('You no longer have access')).toBeVisible()
+    if (how === 'demoted') await expect(bob.page.getByText('Read only', { exact: true })).toBeVisible()
+    if (how !== 'removed') await bob.typeAtEndOf(2, ' after')
     await alice.typeAtEndOf(3, ' from Alice')
-    if (how === 'demoted') await expect.poll(() => bob.text()).toContain('Charlie from Alice')
     await expectText([alice], 'main.typ', 'Alpha before\nBravo\nCharlie from Alice')
     await alice.commit('Edit')
     expect(server.read(repo, 'main.typ')).toBe('Alpha before\nBravo\nCharlie from Alice')
