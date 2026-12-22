@@ -71,6 +71,21 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test('undo still works after a colleague renames the file', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await alice.typeAtEndOf(1, ' mine')
+  await bob.typeAtEndOf(2, ' yours')
+  await expectText([alice, bob], 'main.typ', 'Alpha mine\nBravo yours\nCharlie')
+  await bob.rename('main.typ', 'moved.typ')
+  await alice.switchTo('moved.typ')
+  await bob.switchTo('moved.typ')
+  await alice.undo()
+  await expectText([alice, bob], 'moved.typ', 'Alpha\nBravo yours\nCharlie')
+  await alice.redo()
+  await expectText([alice, bob], 'moved.typ', 'Alpha mine\nBravo yours\nCharlie')
+})
+
 test('leaving a file takes your cursor out of it', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
@@ -267,13 +282,8 @@ for (const change of ['renamed', 'deleted'] as const) {
     await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
     bob.network.goSilent()
     await bob.typeAtEndOf(1, ' late')
-    const { request } = alice.page.context()
-    const { api } = alice.session
-    const response =
-      change === 'renamed'
-        ? await request.post(`${api}/rename`, { data: { from: 'main.typ', to: 'moved.typ' } })
-        : await request.delete(`${api}/files/main.typ`)
-    expect(response.ok()).toBe(true)
+    if (change === 'renamed') await alice.rename('main.typ', 'moved.typ')
+    else await alice.delete('main.typ')
     bob.network.recover()
     const text = 'Alpha late\nBravo\nCharlie'
     if (change === 'renamed') await expect.poll(() => alice.savedText('moved.typ')).toBe(text)
