@@ -17,6 +17,7 @@ export const shared = stylex.create({
   truncate: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   grow: { flexGrow: 1, minWidth: 0 },
   code: { fontFamily: font.code },
+  inlineCode: { fontFamily: font.inline },
   /** The one you're looking at, among tabs or views: raised off a gray strip. Rows in a list fill with gray instead. */
   current: { color: color.ink, backgroundColor: color.thumb, boxShadow: `0 0 0 1px ${color.line}` },
   field: {
