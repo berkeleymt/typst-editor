@@ -61,6 +61,9 @@ pub enum Out {
 /// The file tree may have changed; reload it.
 const TREE_CHANGED: &str = r#"{"type":"tree"}"#;
 
+/// The answer to `Cmd::Received`.
+const RECEIVED: &str = "received";
+
 pub enum Reset {
     /// These files or folders were deleted, moved or overwritten in git.
     Paths(Vec<String>),
@@ -83,6 +86,10 @@ enum Cmd {
     Frame {
         conn: ConnId,
         bytes: Vec<u8>,
+    },
+    /// A browser asks to hear when everything it sent before this is stored.
+    Received {
+        conn: ConnId,
     },
     Flush {
         done: oneshot::Sender<Result<()>>,
@@ -144,6 +151,11 @@ impl FrameSender {
                 bytes,
             })
             .await;
+    }
+
+    /// Answers once every edit sent before this is stored.
+    pub async fn confirm(&self) {
+        let _ = self.session.send(Cmd::Received { conn: self.conn }).await;
     }
 }
 
@@ -293,6 +305,8 @@ struct Session {
     editors: Vec<User>,
     /// When the pending autosave is due, and when its first edit arrived.
     autosave: Option<(Instant, Instant)>,
+    /// Browsers to answer once no edit is missing from the log.
+    asking: HashSet<ConnId>,
 }
 
 impl Session {
@@ -304,6 +318,7 @@ impl Session {
             docs: HashMap::new(),
             editors: Vec::new(),
             autosave: None,
+            asking: HashSet::new(),
         }
     }
 
@@ -326,6 +341,11 @@ impl Session {
                         let now = Instant::now();
                         self.autosave = Some((now + AUTOSAVE_MAX, now));
                     }
+                }
+            }
+            if !self.docs.values().any(|d| d.log_incomplete) {
+                for conn in std::mem::take(&mut self.asking) {
+                    self.deliver(conn, Out::Text(RECEIVED.into()));
                 }
             }
         }
@@ -369,6 +389,9 @@ impl Session {
                 if let Err(e) = self.frame(conn, &bytes).await {
                     tracing::warn!(session = %self.ctx.id, "bad frame: {e:#}");
                 }
+            }
+            Cmd::Received { conn } => {
+                self.asking.insert(conn);
             }
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);

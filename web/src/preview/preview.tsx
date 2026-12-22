@@ -117,6 +117,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
     const send = (message: ToWorker) => created.postMessage(message)
     let compiling = latest.current
     let timer: number | undefined
+    // Without new pages the last good ones stay, but only those of the same document.
+    const clearOthers = () => {
+      if (drawn.current !== asked.current) container.current?.shadowRoot?.replaceChildren()
+    }
     const stop = (message: string) => {
       window.clearTimeout(timer)
       created.terminate()
@@ -124,6 +128,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
       stopped.current = true
       setReady(false)
       setStatus({ state: 'failed', message })
+      drawing.current = drawing.current.then(clearOthers)
       // What stopped it has been changed since.
       if (latest.current > compiling) revive.current()
     }
@@ -143,9 +148,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
         const { id, vector } = data
         const from = asked.current
         if (!vector) {
-          // On an error keep showing the last good pages, but only of the same document.
           drawing.current = drawing.current.then(() => {
-            if (id === latest.current && drawn.current !== from) container.current?.shadowRoot?.replaceChildren()
+            if (id === latest.current) clearOthers()
           })
           return
         }

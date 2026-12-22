@@ -154,6 +154,37 @@ async fn an_autosave_while_edits_can_not_be_logged_neither_undoes_nor_repeats_th
     }
 }
 
+/// A browser stops keeping an edit safe once it hears that the server has it,
+/// so it doesn't hear that while Postgres refuses to store the edit.
+#[tokio::test]
+async fn an_edit_is_confirmed_only_once_it_is_stored() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.append("main.typ", "Stored. ").await;
+    a.ask_received().await;
+    assert!(a.until(|a| a.received == 1).await);
+
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    a.append("main.typ", "Refused. ").await;
+    a.ask_received().await;
+    a.listen(std::time::Duration::from_secs(1)).await;
+    assert_eq!(a.received, 1);
+    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    assert!(a.until(|a| a.received == 2).await);
+}
+
 /// Grace types while disconnected, the server restarts, and Ada commits a
 /// different file. Grace's text must still be hers when she reconnects.
 #[tokio::test]

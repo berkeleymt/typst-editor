@@ -125,6 +125,18 @@ export function Diff({ before, after, layout = 'unified' }: Props) {
   )
 }
 
+/** A text on its own, with nothing to compare it to. */
+export function PlainText({ text }: { text: string }) {
+  const lines = useMemo(() => text.replace(/\n$/, '').split('\n'), [text])
+  return (
+    <div {...stylex.props(styles.diff)}>
+      {lines.map((line, i) => (
+        <CodeLine key={i} line={{ number: i + 1, spans: [{ text: line, changed: false }] }} tone="plain" />
+      ))}
+    </div>
+  )
+}
+
 function splitRows({ rows, start }: Block) {
   return rows.map((row, i) => (
     <Fragment key={start + i}>
