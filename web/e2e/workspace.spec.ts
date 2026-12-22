@@ -1,7 +1,7 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
 import { readFileSync } from 'node:fs'
 
-import { png } from './support/documents.ts'
+import { picture, png } from './support/documents.ts'
 import { expect, expectText, LOADING, test, tick } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
@@ -800,6 +800,17 @@ test('an open image keeps its shape, and is never larger than it is or than fits
   const [width, height] = await size('tall.png')
   expect(height).toBeLessThan(400)
   expect(Math.abs(height / width - 4)).toBeLessThan(0.1)
+})
+
+test('an open SVG is drawn, and its scripts never run as the site', async ({ startSession }) => {
+  const script = `<script>localStorage.setItem('ran', 'yes')</script>`
+  const [{ page, session }] = await startSession({ 'main.typ': '', 'logo.svg': picture('red').replace('</svg>', `${script}</svg>`) }, 'Alice')
+  await page.goto(session.page('logo.svg'))
+  const image = page.getByRole('img', { name: 'logo.svg' })
+  await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(40)
+  // An image itself never runs scripts, but one opened in a tab of its own does, as the site its address is on.
+  await expect(image).toHaveAttribute('src', /^data:image\/svg\+xml/)
+  expect(await page.evaluate(() => localStorage.getItem('ran'))).toBeNull()
 })
 
 test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {

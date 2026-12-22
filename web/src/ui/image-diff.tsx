@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
+import { useDataUrl } from '../lib/use-data-url'
 import { shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
 
@@ -24,18 +25,6 @@ const SIZE = new Intl.NumberFormat('en', { maximumSignificantDigits: 3 })
 const sizeOf = (bytes: number) => (bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${SIZE.format(bytes / 1000)} KB` : `${SIZE.format(bytes / 1e6)} MB`)
 
 type FigureProps = { image: Blob; alt: string; label?: string }
-
-/** The image as a data URL. A `blob:` one would run an SVG's scripts as this site when it is opened in a tab of its own. */
-function useDataUrl(image: Blob) {
-  const [url, setUrl] = useState<string | null>(null)
-  useEffect(() => {
-    const reader = new FileReader()
-    reader.onload = () => setUrl(reader.result as string)
-    reader.readAsDataURL(image)
-    return () => reader.abort()
-  }, [image])
-  return url
-}
 
 function Figure({ image, alt, label }: FigureProps) {
   const src = useDataUrl(image)
