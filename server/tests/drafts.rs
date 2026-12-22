@@ -101,8 +101,8 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
     assert_eq!(
         asked[0]["provider"],
         json!({
-            "only": ["friendli", "coreweave", "digitalocean"],
-            "order": ["friendli", "coreweave", "digitalocean"],
+            "only": ["google-vertex", "amazon-bedrock"],
+            "order": ["google-vertex", "amazon-bedrock"],
             "zdr": true,
             "data_collection": "deny"
         })

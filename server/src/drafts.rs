@@ -18,12 +18,12 @@ use serde_json::json;
 use tokio::{sync::watch, time::Instant};
 use uuid::Uuid;
 
-const MODEL: &str = "z-ai/glm-5.3";
+const MODEL: &str = "anthropic/claude-sonnet-5.6";
 /// The only providers changes are sent to, the first that is up. `zdr` alone
 /// isn't enough: depending on the account's settings, OpenRouter also counts
 /// providers that keep text to look for abuse. These have `safety_retention`
 /// off in its `/endpoints/zdr` list.
-const PROVIDERS: [&str; 3] = ["friendli", "coreweave", "digitalocean"];
+const PROVIDERS: [&str; 2] = ["google-vertex", "amazon-bedrock"];
 const TIMEOUT: Duration = Duration::from_secs(4);
 /// Longer than this isn't a one-line description.
 const MAX_CHARS: usize = 120;
