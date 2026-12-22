@@ -1,5 +1,4 @@
 // Changes made to the repository outside the editor, while people have it open.
-//
 import { expect, expectText, test } from './support/fixtures.ts'
 
 const FILES = {
