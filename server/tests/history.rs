@@ -564,7 +564,8 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
         .expect(StatusCode::NOT_FOUND);
 }
 
-/// Discarding everything keeps a copy of each file that had uncommitted edits.
+/// Discarding everything keeps a copy of each file that had uncommitted edits,
+/// a renamed one under the name it goes back to.
 #[tokio::test]
 async fn discarding_a_session_keeps_copies_of_its_edits() {
     let app = App::start().await;
@@ -572,7 +573,8 @@ async fn discarding_a_session_keeps_copies_of_its_edits() {
     app.idp.person("ada", &[STAFF]);
     let ada = app.sign_in("ada").await;
     let session = ada.start_session("docs").await;
-    session.write("main.typ", "= Mine\n").await.ok();
+    session.rename("main.typ", "renamed.typ").await.ok();
+    session.write("renamed.typ", "= Mine\n").await.ok();
     session.write("new.typ", "New.\n").await.ok();
     ada.delete(&session.path)
         .await

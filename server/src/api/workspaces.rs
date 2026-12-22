@@ -454,14 +454,17 @@ async fn discard_session(
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                     let base = Oid::from_str(&session.base_commit)?;
+                    let renames = db::session_renames(&db, session_id).await?;
                     let refname = session.branch.clone();
                     let dropped = repo
                         .run(move |r| {
                             let tip = ops::ref_head(r, &refname)?;
                             let mut dropped = Vec::new();
-                            for file in ops::changed_files(r, base, tip)? {
+                            let changed = ops::changed_files(r, base, tip)?;
+                            for file in ops::with_renames(changed, &renames) {
                                 if let Some(content) = ops::read_file(r, tip, &file.path)? {
-                                    dropped.push((file.path, content));
+                                    // A renamed file goes back to its old name.
+                                    dropped.push((file.from.unwrap_or(file.path), content));
                                 }
                             }
                             Ok(dropped)
