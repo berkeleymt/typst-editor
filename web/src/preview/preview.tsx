@@ -122,6 +122,8 @@ type Props = {
   version: string
   /** The file to compile. */
   main: string
+  /** Said after the file's name when these aren't the latest pages, such as which commit they are of. */
+  at?: string
   /** The open file's live text, when it is being edited. */
   live: { path: string; text: Y.Text } | null
   /** A spot on a page was clicked. */
@@ -171,7 +173,7 @@ const styles = stylex.create({
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, at, live, onClickPage, onEnterPages, reveal, onProblems, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -482,7 +484,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader flush tinted title={main}>
+      <PaneHeader flush tinted title={at ? `${main} at ${at}` : main}>
         {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />

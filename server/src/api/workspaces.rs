@@ -1756,6 +1756,34 @@ impl LogEntry {
             LogEntry::Commit { time, .. } | LogEntry::Saved { time, .. } => *time,
         }
     }
+
+    /// Whether each word, in lowercase, is somewhere in the entry.
+    fn matches(&self, words: &[String]) -> bool {
+        let (id, summary, author, files) = match self {
+            LogEntry::Commit {
+                id,
+                summary,
+                author,
+                files,
+                ..
+            } => (id.clone(), summary, author, files),
+            LogEntry::Saved {
+                id,
+                summary,
+                author,
+                files,
+                ..
+            } => (id.to_string(), summary, author, files),
+        };
+        let mut texts = vec![summary.to_lowercase(), author.name.to_lowercase()];
+        for file in files {
+            texts.push(file.path.to_lowercase());
+            texts.extend(file.from.as_ref().map(|from| from.to_lowercase()));
+        }
+        words
+            .iter()
+            .all(|word| id.starts_with(word) || texts.iter().any(|text| text.contains(word)))
+    }
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -1779,6 +1807,9 @@ struct LogQuery {
     person: Option<String>,
     /// Only what the author with this name did, for people who commit from outside.
     author: Option<String>,
+    /// Only entries with each of these words in the description, the author's
+    /// name, a changed file's path or the start of the id.
+    q: Option<String>,
     #[serde(default)]
     offset: usize,
     limit: Option<usize>,
@@ -1890,6 +1921,14 @@ async fn log(
     }));
     // Stable, so commits made in the same second stay in the branch's order.
     entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+
+    let words: Vec<String> = query
+        .q
+        .iter()
+        .flat_map(|q| q.split_whitespace())
+        .map(str::to_lowercase)
+        .collect();
+    entries.retain(|(_, entry)| entry.matches(&words));
 
     let total = entries.len();
     let entries: Vec<LogEntry> = entries

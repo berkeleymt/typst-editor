@@ -24,6 +24,7 @@ const styles = stylex.create({
   bare: { borderTopWidth: 0 },
   item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap' },
   hovered: { backgroundColor: color.hover, color: color.ink },
+  notice: { minWidth: 0, backgroundColor: color.accentSoft, color: color.accentText },
   space: { flexGrow: 1 },
   bad: { color: color.bad },
   warn: { color: color.warn },
@@ -39,6 +40,12 @@ const styles = stylex.create({
 })
 
 export const StatusBar = ({ flush, bare, children }: { flush?: boolean; bare?: boolean; children: ReactNode }) => <footer {...stylex.props(styles.bar, flush && styles.flush, bare && styles.bare)}>{children}</footer>
+/** What the whole screen is showing, when that isn't the usual. */
+export const StatusNotice = ({ children }: { children: ReactNode }) => (
+  <span role="status" {...stylex.props(styles.item, styles.notice)}>
+    {children}
+  </span>
+)
 export const StatusSpace = () => <span {...stylex.props(styles.space)} />
 
 export function StatusItem({ onPress, children }: { onPress?: () => void; children: ReactNode }) {
@@ -49,6 +56,11 @@ export function StatusItem({ onPress, children }: { onPress?: () => void; childr
     </Button>
   )
 }
+
+/** One that opens something, inside a `DialogTrigger`. */
+export const StatusButton = ({ children }: { children: ReactNode }) => (
+  <Button className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>{children}</Button>
+)
 
 export type Sync = 'saved' | 'saving' | 'connecting' | 'offline' | 'signed-out'
 

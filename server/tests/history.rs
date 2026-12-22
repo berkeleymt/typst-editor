@@ -295,6 +295,14 @@ async fn the_workspace_has_one_history() {
         summaries(&log("?path=notes.typ").await["entries"]),
         ["Rename notes", "Add chapters"]
     );
+    // By words, in what an entry says, who made it, its files or its id.
+    assert_eq!(
+        summaries(&log("?q=NOTES%20ada").await["entries"]),
+        ["Rename notes"]
+    );
+    let by_id = format!("?q={}", &title["id"].as_str().unwrap()[..8]);
+    assert_eq!(summaries(&log(&by_id).await["entries"]), ["Title"]);
+    assert_eq!(log("?q=nowhere").await["entries"], json!([]));
     // One folder, saved versions included.
     let chapters = log("?folder=chapters").await;
     assert_eq!(summaries(&chapters["entries"]), ["Add chapters"]);

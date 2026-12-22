@@ -10,14 +10,11 @@ import type { MainView } from './generated/MainView'
 
 export type { LogAuthor, LogEntry }
 
-/** Which part of the workspace's history to list; everything given has to match. */
+/** Which part of the workspace's history to list. */
 export type HistoryFilter = {
   path?: string
-  folder?: string
-  /** A person's id. */
-  person?: string
-  /** The name of someone who only commits from outside, and has no id. */
-  author?: string
+  /** Words to find in the description, the author's name, the files or the id. */
+  q?: string
 }
 
 export const logQuery = (slug: string, filter: HistoryFilter) =>
@@ -38,19 +35,6 @@ export const logEntryQuery = (slug: string, id: string) =>
     queryKey: ['log-entry', slug, id],
     queryFn: () => json<LogEntry>(`/api/w/${slug}/log/${encodeURIComponent(id)}`),
     staleTime: Infinity,
-  })
-
-export const logPeopleQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['log-people', slug],
-    queryFn: () => json<LogAuthor[]>(`/api/w/${slug}/log/people`),
-  })
-
-/** Every file that has been in the workspace, deleted ones too. */
-export const logPathsQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['log-paths', slug],
-    queryFn: () => json<string[]>(`/api/w/${slug}/log/paths`),
   })
 
 /** Every file in the workspace at a commit. */

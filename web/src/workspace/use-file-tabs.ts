@@ -19,13 +19,10 @@ function withFile(tabs: Tabs, path: string): Tabs {
   return { ...tabs, paths: isReplacing ? paths.map((p) => (p === passing ? path : p)) : [...paths, path], passing: path }
 }
 
-// Kept for this browser tab, so that they are still there after a look at the history.
+// Kept for this browser tab, so that they are still there after a reload.
 const storageKey = (workspace: string) => `typst-editor:tabs:${workspace}`
 const none: Tabs = { paths: [], passing: null, shown: undefined }
 const remembered = (workspace: string): Tabs => JSON.parse(sessionStorage.getItem(storageKey(workspace)) ?? 'null') ?? none
-
-/** The file that was showing when this browser tab last had the workspace open. */
-export const lastShown = (workspace: string) => remembered(workspace).shown
 
 /** The open files. The address says which one is showing; `show` changes it. */
 export function useFileTabs(workspace: string, file: string | undefined, show: (path: string | undefined) => void) {

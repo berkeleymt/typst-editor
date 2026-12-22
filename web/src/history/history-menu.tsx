@@ -1,0 +1,212 @@
+import * as stylex from '@stylexjs/stylex'
+import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query'
+import { useDeferredValue, useMemo, useRef } from 'react'
+import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, Input, SearchField } from 'react-aria-components'
+
+import { dayName, timeOfDay } from '@/lib/dates'
+import { type LogEntry, logQuery } from '@/lib/history'
+import { Avatar } from '@/ui/avatar'
+import { Button, IconButton } from '@/ui/button'
+import { EmptyState, Spinner } from '@/ui/feedback'
+import { FolderOpen, History, Search, X } from '@/ui/icons'
+import { Floating } from '@/ui/menu'
+import { StatusButton } from '@/ui/status-bar'
+import { cls, shared } from '@/ui/styles'
+import { color, radius, text } from '@/ui/tokens.stylex'
+import { personOf } from './person'
+
+const styles = stylex.create({
+  box: { display: 'flex', flexDirection: 'column', width: 520, maxWidth: '92vw', height: 420, maxHeight: 'inherit', outline: 'none' },
+  search: { display: 'flex', alignItems: 'center', gap: 8, height: 40, flexShrink: 0, paddingInline: 12, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
+  input: { flexGrow: 1, minWidth: 0, height: '100%', color: color.ink, outline: 'none', '::-webkit-search-cancel-button': { display: 'none' } },
+  only: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, maxWidth: 220, height: 24, paddingInlineStart: 8, borderRadius: radius.inner, backgroundColor: color.pressed, color: color.ink2, fontSize: text.small },
+  list: { flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 4, outline: 'none' },
+  row: { display: 'flex', alignItems: 'center', gap: 8, height: 30, paddingInlineEnd: 8, borderRadius: radius.control, cursor: 'default', userSelect: 'none', outline: 'none' },
+  hovered: { backgroundColor: color.hover },
+  selected: { backgroundColor: color.pressed },
+  graph: { flexShrink: 0, color: color.ink3 },
+  when: { flexShrink: 0, width: 58, textAlign: 'end', fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
+  browse: { display: 'flex' },
+  away: { opacity: 0 },
+  center: { display: 'grid', placeItems: 'center', flexGrow: 1, minHeight: 0, color: color.ink3 },
+  more: { display: 'grid', placeItems: 'center', height: 30, color: color.ink3 },
+})
+
+/** One row of the graph: the branch, with a line joining it where a conflict was settled. Saved texts sit beside it. */
+function Graph({ entry, isFirst, isLast, isWhole }: { entry: LogEntry; isFirst: boolean; isLast: boolean; isWhole: boolean }) {
+  const isCommit = entry.kind === 'commit'
+  return (
+    <svg aria-hidden width={26} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph)}>
+      {/* What is left out between the found ones would make the line untrue. */}
+      {isWhole && <path d={`M10 ${isFirst ? 15 : 0}V${isLast ? 15 : 30}`} />}
+      {isWhole && isCommit && entry.resolved && <path d="M10 15C17 15 20 19 20 27" />}
+      {isCommit ? <circle cx={10} cy={15} r={3.5} fill="currentColor" stroke="none" /> : <circle cx={20} cy={15} r={3} />}
+    </svg>
+  )
+}
+
+/** Which commits to list: every one, or a file's. */
+export type HistoryAbout = { path?: string }
+
+type Props = {
+  slug: string
+  /** Null while it is closed. */
+  about: HistoryAbout | null
+  onAbout: (about: HistoryAbout | null) => void
+  query: string
+  onQuery: (query: string) => void
+  /** The entry open in a tab. */
+  selected?: string
+  onOpen: (entry: LogEntry) => void
+  /** Shows the whole workspace as it was at a commit. */
+  onBrowse: (commit: string) => void
+}
+
+/** The History button of the bottom bar, and the commits it opens. */
+export function HistoryMenu({ about, onAbout, ...list }: Props) {
+  return (
+    <DialogTrigger isOpen={about !== null} onOpenChange={(isOpen) => onAbout(isOpen ? {} : null)}>
+      <StatusButton>
+        <History size={13} />
+        History
+      </StatusButton>
+      <Floating placement="top start">
+        <Dialog aria-label="History" className={cls(styles.box)}>
+          <Commits {...list} path={about?.path} onAll={() => onAbout({})} onClose={() => onAbout(null)} />
+        </Dialog>
+      </Floating>
+    </DialogTrigger>
+  )
+}
+
+type CommitsProps = Omit<Props, 'about' | 'onAbout'> & { path?: string; onAll: () => void; onClose: () => void }
+
+function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
+  const q = useDeferredValue(query.trim())
+  const log = useInfiniteQuery({ ...logQuery(slug, { path, q }), placeholderData: keepPreviousData })
+  // Something new shifts the pages after it, which can repeat an entry.
+  const entries = useMemo(() => [...new Map(log.data?.pages.flatMap((page) => page.entries).map((entry) => [entry.id, entry])).values()], [log.data])
+  const list = useRef<HTMLDivElement>(null)
+  const open = (entry: LogEntry) => {
+    onClose()
+    onOpen(entry)
+  }
+
+  function row(entry: LogEntry, i: number) {
+    const at = new Date(entry.time * 1000)
+    return (
+      <GridListItem
+        key={entry.id}
+        id={entry.id}
+        textValue={entry.summary}
+        onAction={() => open(entry)}
+        className={(s) => cls(styles.row, s.isHovered && styles.hovered, entry.id === selected && styles.selected, s.isFocusVisible && shared.focusRow)}
+      >
+        {(s) => (
+          <>
+            <Graph entry={entry} isFirst={i === 0} isLast={i === entries.length - 1 && !log.hasNextPage} isWhole={!q && !path} />
+            <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
+            {entry.kind === 'commit' && (
+              <span {...stylex.props(styles.browse, !s.isHovered && !s.isFocusVisible && !s.isFocusVisibleWithin && styles.away)}>
+                <IconButton
+                  label="Browse at this commit"
+                  size="sm"
+                  onPress={() => {
+                    onClose()
+                    onBrowse(entry.id)
+                  }}
+                >
+                  <FolderOpen size={14} />
+                </IconButton>
+              </span>
+            )}
+            <Avatar person={personOf(entry.author)} size={16} />
+            <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
+              {shortTime(at)}
+            </span>
+          </>
+        )}
+      </GridListItem>
+    )
+  }
+
+  function found() {
+    if (log.isPending) {
+      return (
+        <div role="status" aria-label="Loading" {...stylex.props(styles.center)}>
+          <Spinner />
+        </div>
+      )
+    }
+    if (log.isError) {
+      return (
+        <div {...stylex.props(styles.center)}>
+          <EmptyState title="Couldn't load the history" action={<Button onPress={() => void log.refetch()}>Try again</Button>}>
+            {log.error.message}
+          </EmptyState>
+        </div>
+      )
+    }
+    if (entries.length === 0) {
+      return (
+        <div {...stylex.props(styles.center)}>
+          <EmptyState title="Nothing matches">Try other words.</EmptyState>
+        </div>
+      )
+    }
+    return (
+      <GridList ref={list} aria-label="Commits" className={cls(styles.list)}>
+        {entries.map(row)}
+        {log.hasNextPage && (
+          <GridListLoadMoreItem
+            onLoadMore={() => {
+              if (!log.isFetching) void log.fetchNextPage()
+            }}
+            isLoading={log.isFetchingNextPage}
+            className={cls(styles.more)}
+          >
+            <Spinner />
+          </GridListLoadMoreItem>
+        )}
+      </GridList>
+    )
+  }
+
+  return (
+    <>
+      <SearchField
+        aria-label="Find a commit"
+        autoFocus
+        value={query}
+        onChange={onQuery}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') list.current?.querySelector<HTMLElement>('[role=row]')?.focus()
+          else if (e.key === 'Enter' && entries[0] && !log.isPlaceholderData) open(entries[0])
+          // React Aria's own Escape would only empty the box.
+          else if (e.key === 'Escape') onClose()
+        }}
+        className={cls(styles.search)}
+      >
+        <Search size={15} />
+        {path && (
+          <span {...stylex.props(styles.only)}>
+            <span title={path} {...stylex.props(shared.truncate)}>
+              {path.split('/').at(-1)}
+            </span>
+            <IconButton slot={null} label="Show every commit" size="sm" onPress={onAll}>
+              <X size={11} />
+            </IconButton>
+          </span>
+        )}
+        <Input placeholder="Find by words, person, file or commit" className={cls(styles.input)} />
+      </SearchField>
+      {found()}
+    </>
+  )
+}
+
+function shortTime(at: Date) {
+  if (dayName(at) === 'Today') return timeOfDay(at)
+  const isThisYear = at.getFullYear() === new Date().getFullYear()
+  return at.toLocaleDateString(undefined, { month: 'short', day: isThisYear ? 'numeric' : undefined, year: isThisYear ? undefined : 'numeric' })
+}

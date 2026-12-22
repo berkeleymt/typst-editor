@@ -9,12 +9,11 @@ import { CodeEditor } from '../ui/code-editor'
 import { Diff } from '../ui/diff'
 import { FileTabs } from '../ui/file-tabs'
 import { FileTree } from '../ui/file-tree'
-import { VersionList } from '../ui/history'
 import { Palette } from '../ui/palette'
 import { Pane, ResizeHandle } from '../ui/pane'
 import { Problems, StatusBar, StatusItem, StatusSpace, type Sync, SyncStatus, VimMode } from '../ui/status-bar'
 import { toast } from '../ui/toast'
-import { changes, files, mineText, olderText, people, priya, theo, versions } from './data'
+import { changes, files, mineText, olderText, people, priya, theo } from './data'
 import { Panel, Row, Section } from './frame'
 import { sampleDoc } from './sample-doc'
 
@@ -43,7 +42,6 @@ export function Pieces() {
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
   const [sync, setSync] = useState<Sync>('saved')
   const [layout, setLayout] = useState<'unified' | 'split'>('unified')
-  const [version, setVersion] = useState('1')
   const doc = useResource(
     () => sampleDoc(mineText, { person: theo, after: 'pick up' }),
     (doc) => doc.dispose(),
@@ -155,12 +153,6 @@ export function Pieces() {
           <div {...stylex.props(styles.tall)}>
             <Diff before={olderText} after={mineText} layout={layout} />
           </div>
-        </Panel>
-      </Section>
-
-      <Section title="Versions" note="The arrow keys move through them.">
-        <Panel>
-          <VersionList versions={versions} selected={version} onSelect={setVersion} />
         </Panel>
       </Section>
     </>
