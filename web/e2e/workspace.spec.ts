@@ -328,3 +328,19 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await openMenu('intro.typ')
   await expect(page.getByRole('menuitem')).toHaveText(['Copy path', 'Download', 'File history'])
 })
+
+test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {
+  const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
+  const [alice] = await startSession({ 'main.typ': 'Main', ...files }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const header = page.getByText('Files', { exact: true }).locator('..')
+  const tree = page.getByRole('treegrid', { name: 'Files' })
+  await expect(tree.getByRole('row', { name: 'part-10.typ' })).toBeVisible()
+  await expect(header).toHaveCSS('box-shadow', 'none')
+  await tree.hover()
+  await page.mouse.wheel(0, 45)
+  await expect(header).not.toHaveCSS('box-shadow', 'none')
+  await page.mouse.wheel(0, -100)
+  await expect(header).toHaveCSS('box-shadow', 'none')
+})
