@@ -1,5 +1,5 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
-import { expect, test } from './support/fixtures.ts'
+import { expect, expectText, test } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'drafts/end.typ': 'End' }, 'Alice')
@@ -185,4 +185,48 @@ test("a new workspace takes its repository's name, also in its address", async (
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
   await page.goto(`/W/${name.toLowerCase()}/history`)
   await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
+})
+
+test('committing one of two changed files leaves the other uncommitted', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  const { repo } = alice.session
+  await Promise.all([alice.open('main.typ'), bob.open('other.typ')])
+  await alice.typeAtEndOf(1, ' from Alice')
+  await bob.typeAtEndOf(1, ' from Bob')
+  await expectText([alice], 'main.typ', 'Main from Alice')
+  await expectText([bob], 'other.typ', 'Other from Bob')
+  await expect(alice.page.getByRole('button', { name: 'Commit 2' })).toBeVisible()
+
+  await alice.commit('Change main', 'main.typ')
+  expect(server.read(repo, 'main.typ')).toBe('Main from Alice')
+  expect(server.read(repo, 'other.typ')).toBe('Other')
+  expect(server.newestMessage(repo)).toMatch(/^Change main\n/)
+  await expectText([bob], 'other.typ', 'Other from Bob')
+
+  await expect(bob.page.getByRole('button', { name: 'Commit 1' })).toBeVisible()
+  await bob.commit('Change other')
+  expect(server.read(repo, 'main.typ')).toBe('Main from Alice')
+  expect(server.read(repo, 'other.typ')).toBe('Other from Bob')
+})
+
+test('a workspace is read only until Edit, and pressing it together starts one session', async ({ startSession, server }) => {
+  const people = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const [alice, bob] = people
+  await alice.discardSession()
+  for (const { page, session } of people) {
+    await page.goto(session.page('main.typ'))
+    await page.locator('.cm-content').click()
+    await page.keyboard.type('Ignored')
+    await expect(page.getByText('Press Edit to make changes')).toBeVisible()
+  }
+  expect(await alice.sessionIds()).toEqual([])
+
+  await Promise.all(people.map(({ page }) => page.getByRole('button', { name: 'Edit', exact: true }).click()))
+  for (const { page } of people) await expect(page.getByRole('button', { name: /^Commit/ })).toBeVisible()
+  expect(await alice.sessionIds()).toHaveLength(1)
+
+  await alice.typeAtEndOf(1, ' together')
+  await expect.poll(() => bob.text()).toBe('Main together')
+  await bob.commit('Edit together')
+  expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
 })
