@@ -89,11 +89,15 @@ export class Server {
     this.push(repo, files)
   }
 
-  /** Pushes these files to the repository from outside the editor. */
-  push(repo: string, files: Record<string, string>) {
+  /** Pushes these files to the repository from outside the editor; `null` deletes one. */
+  push(repo: string, files: Record<string, string | null>) {
     const work = this.workTree(repo)
     if (git(work, 'ls-remote', 'origin', 'main').length > 0) git(work, 'pull', '-q', 'origin', 'main')
     for (const [path, content] of Object.entries(files)) {
+      if (content === null) {
+        rmSync(join(work, path))
+        continue
+      }
       mkdirSync(dirname(join(work, path)), { recursive: true })
       writeFileSync(join(work, path), content)
     }
