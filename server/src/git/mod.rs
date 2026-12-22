@@ -153,6 +153,16 @@ impl Repos {
         })
     }
 
+    /// Whether `repo` can be a workspace with `branch` as its default branch.
+    pub async fn check(&self, repo: &str, branch: &str) -> Result<ops::Remote> {
+        let token = match &self.github {
+            Some(app) => Some(app.token(repo).await?),
+            None => None,
+        };
+        let (url, branch) = (format!("{}{repo}", self.remote_base), branch.to_owned());
+        tokio::task::spawn_blocking(move || ops::check_remote(&url, &branch, &token)).await?
+    }
+
     pub async fn get(&self, workspace_id: Uuid, repo: &str) -> Result<RepoHandle> {
         if let Some(handle) = self.open.lock().unwrap().get(&workspace_id) {
             return Ok(handle.clone());
@@ -174,5 +184,38 @@ impl Repos {
             .entry(workspace_id)
             .or_insert_with(|| RepoHandle::spawn(local, remote, github))
             .clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The history is still being read when the other work is asked for, and
+    /// only finishes once that is done.
+    #[tokio::test]
+    async fn reading_history_holds_up_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Repository::init_bare(dir.path()).unwrap();
+        let remote = Repository::open_bare(dir.path()).unwrap();
+        let repo = RepoHandle::spawn(local, remote, None);
+
+        let (reading, started) = oneshot::channel();
+        let (finish, finished) = mpsc::channel();
+        let history = tokio::spawn({
+            let repo = repo.clone();
+            async move {
+                repo.read_history(move |_, _| {
+                    let _ = reading.send(());
+                    Ok(finished.recv_timeout(std::time::Duration::from_secs(20))?)
+                })
+                .await
+            }
+        });
+        started.await.unwrap();
+        repo.run(|_| Ok(())).await.unwrap();
+        repo.run_remote(|_| Ok(())).await.unwrap();
+        let _ = finish.send(());
+        history.await.unwrap().unwrap();
     }
 }
