@@ -16,6 +16,7 @@ export type { WorkspaceSummary } from './generated/WorkspaceSummary'
 export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 import type { DraftedDescription } from './generated/DraftedDescription'
+import type { FileEditor } from './generated/FileEditor'
 import type { HistoryEntry } from './generated/HistoryEntry'
 import type { PagePlace } from './generated/PagePlace'
 import type { SearchHit } from './generated/SearchHit'
@@ -28,7 +29,13 @@ import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 export class ApiError extends Error {
   status: number
-  body: { error?: string; conflicts?: string[] } | null
+  body: {
+    error?: string
+    conflicts?: string[]
+    /** Why a restore was refused: others edited the file, or these files. */
+    edited_by?: FileEditor[]
+    edited?: { path: string; edited_by: FileEditor[] }[]
+  } | null
 
   constructor(status: number, body: ApiError['body'], fallback: string) {
     super(body?.error ?? fallback)
@@ -50,7 +57,7 @@ export async function json<T>(path: string, init?: RequestInit): Promise<T> {
   return response.status === 204 || response.status === 201 ? (undefined as T) : response.json()
 }
 
-const post = (body: unknown): RequestInit => ({
+export const post = (body: unknown): RequestInit => ({
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
@@ -86,7 +93,7 @@ export const workspaceQuery = (slug: string) =>
 export const changeWorkspaceSettings = (slug: string, settings: { draft_descriptions: boolean }) =>
   json<void>(`/api/w/${slug}`, { ...post(settings), method: 'PATCH' })
 
-const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
+export const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
 
 /** Each path segment encoded, slashes kept. */
 export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
@@ -99,9 +106,9 @@ export const filesAtUrl = (slug: string, commit: string) => `/api/w/${slug}/hist
 
 export const fileUrl = (slug: string, session: string, path: string) => `${filesUrl(slug, session)}/${encodePath(path)}`
 
-/** The session as it is now, compiled to PDF by the server. */
+/** The session as it is now, compiled to PDF by the server, with today's date as it is here. */
 export const pdfUrl = (slug: string, session: string, main: string) =>
-  `${sessionUrl(slug, session)}/pdf?main=${encodeURIComponent(main)}`
+  `${sessionUrl(slug, session)}/pdf?main=${encodeURIComponent(main)}&utc_offset=${-new Date().getTimezoneOffset()}`
 
 export const startSession = (slug: string, title?: string) =>
   json<{ id: string }>(`/api/w/${slug}/sessions`, post({ title }))
