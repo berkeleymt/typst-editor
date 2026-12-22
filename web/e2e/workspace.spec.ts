@@ -959,6 +959,37 @@ test('a folder with nothing in it can be renamed and deleted', async ({ startSes
   await expect(row('handout.typ')).toBeVisible()
 })
 
+test('a file that opens late leaves the focus in the name being typed', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    server.onMessage(async (message) => {
+      if (typeof message !== 'string' && message.includes('late.typ')) await released
+      ws.send(message)
+    })
+  })
+  await page.reload()
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'New file' }).click()
+  await page.getByLabel('File name').fill('late.typ')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/late\.typ/)
+
+  await page.getByRole('button', { name: 'New folder' }).click()
+  const name = page.getByLabel('Folder name')
+  await name.pressSequentially('spon')
+  release()
+  await expect(page.locator('.cm-content')).toBeVisible()
+  await page.keyboard.type('sors')
+  await expect(name).toHaveValue('sponsors')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('row', { name: 'sponsors', exact: true })).toBeVisible()
+  expect(await alice.text()).toBe('')
+})
+
 test('the row a menu was opened on is outlined until the menu closes', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
   const { page } = alice
