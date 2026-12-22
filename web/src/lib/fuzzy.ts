@@ -23,12 +23,14 @@ export function fuzzyScore(query: string, text: string): number | null {
   return score - text.length / 1000
 }
 
-/** The items matching `query`, best first; all of them, in order, when it is empty. */
+/** The items matching every word of `query`, in any order, best first; all of them, as they are, when it is empty. */
 export function fuzzyFilter<T>(items: T[], query: string, text: (item: T) => string): T[] {
-  if (!query) return items
+  const words = query.split(/\s+/).filter(Boolean)
+  if (words.length === 0) return items
   return items
-    .map((item) => ({ item, score: fuzzyScore(query, text(item)) }))
-    .filter((scored): scored is { item: T; score: number } => scored.score !== null)
+    .map((item) => ({ item, scores: words.map((word) => fuzzyScore(word, text(item))) }))
+    .filter((scored): scored is { item: T; scores: number[] } => !scored.scores.includes(null))
+    .map(({ item, scores }) => ({ item, score: scores.reduce((sum, score) => sum + score, 0) }))
     .sort((a, b) => b.score - a.score)
     .map(({ item }) => item)
 }
