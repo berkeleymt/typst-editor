@@ -56,7 +56,8 @@ for (const vim of [false, true]) {
       await expect(changes).toBeHidden()
 
       // With nothing to commit it can still be open, from the history.
-      await alice.deleteLastCharacters(1, ' day'.length)
+      if (vim) await alice.undo()
+      else await alice.deleteLastCharacters(1, ' day'.length)
       await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeHidden()
       await page.getByRole('button', { name: /, history$/ }).click()
       await page.getByRole('row', { name: 'No changes' }).click()
