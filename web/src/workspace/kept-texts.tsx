@@ -85,7 +85,11 @@ export function KeptTextsButton({ slug }: { slug: string }) {
   const { unsent, remove } = useUnsentTexts(slug)
   const isSetAside = (text: UnsentText) => setAside.some((kept) => kept.path === text.path && kept.text === text.text)
   const kept = [...unsent.filter((text) => !isSetAside(text)), ...setAside]
-  const onDelete = (text: LocalText) => (text.reason === 'no-access' ? remove(text) : dismissKeptText(text))
+  const onDelete = (text: LocalText) => {
+    if (text.reason !== 'no-access') dismissKeptText(text)
+    // Once read again, it can have edits that weren't there when the person chose to delete it.
+    else if (unsent.includes(text)) remove(text)
+  }
   const [isOpen, setIsOpen] = useState(false)
   return (
     <>
