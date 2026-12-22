@@ -86,15 +86,7 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
     () => (path.endsWith('.typ') ? typstLanguage(socket.workspace, socket.sessionId, path) : undefined),
     [socket, path],
   )
-  const file = useResource(
-    () => socket.open(path),
-    (file) => socket.release(file),
-    [socket, path],
-  )
-  const state = useSyncExternalStore(
-    file?.subscribe ?? (() => () => {}),
-    () => file?.state ?? 'loading',
-  )
+  const { file, state } = useLiveFile(socket, path, onMoved)
   const text = state === 'ready' ? file?.text : null
   const awareness = state === 'ready' ? file?.awareness : null
 
@@ -116,13 +108,31 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
     return () => onLiveText(null)
   }, [onLiveText, path, text])
 
+  if (state === 'gone') return <NotText path={path} />
+  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+}
+
+function useLiveFile(socket: SessionSocket, path: string, onMoved: (to: string) => void) {
+  const file = useResource(
+    () => socket.open(path),
+    (file) => socket.release(file),
+    [socket, path],
+  )
+  const state = useSyncExternalStore(
+    file?.subscribe ?? (() => () => {}),
+    () => file?.state ?? 'loading',
+  )
   const moved = useEffectEvent((to: string) => onMoved(to))
   useEffect(() => {
     if (state === 'moved' && file?.movedTo) moved(file.movedTo)
   }, [state, file])
+  return { file, state }
+}
 
-  if (state === 'gone') return <NotText path={path} />
-  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+/** Notices that a file is renamed while something else is in the editor's place. */
+export function FollowRename({ socket, path, onMoved }: { socket: SessionSocket; path: string; onMoved: (to: string) => void }) {
+  useLiveFile(socket, path, onMoved)
+  return null
 }
 
 const keptOpen = new WeakMap<SessionSocket, Map<string, LiveFile>>()
