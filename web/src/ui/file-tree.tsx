@@ -136,6 +136,8 @@ const DELETE_KEYS = isMac ? 'mod+backspace' : 'delete'
 
 const NEW = '\0new'
 const DRAG_TYPE = 'application/x-typst-editor-path'
+/** How near the edge of the list React Aria scrolls it. */
+const SCROLL_EDGE = 20
 type Naming = { kind: 'new' | 'new-folder'; dir: string } | { kind: 'rename' | 'move'; path: string }
 
 type Props = {
@@ -293,14 +295,25 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const dragged = useRef<string | null>(null)
   /** The folder under the pointer. Null while the keyboard is dragging. */
   const pointedDir = useRef<string | null>(null)
+  const isAtEdge = useRef(false)
   const isDropping = useRef(false)
-  const scrolledAt = useRef(0)
 
   const canDropIn = (dir: string) => {
     const id = dragged.current
     if (id === null) return false
     const from = pathOf(id)
     return dir !== parentOf(from) && !(id !== from && (dir === from || dir.startsWith(`${from}/`)))
+  }
+
+  /** The folder at this height in the window. Over a file is over the folder it is in. */
+  function dirAt(y: number) {
+    // Not elementFromPoint: rows ignore the pointer while the list scrolls.
+    const under = [...rows.current!.querySelectorAll<HTMLElement>('[data-key]')].find((row) => {
+      const box = row.getBoundingClientRect()
+      return box.top <= y && y < box.bottom
+    })
+    const id = under?.dataset.key ?? ''
+    return id.endsWith('/') ? pathOf(id) : parentOf(id)
   }
 
   async function dropIn(dir: string) {
@@ -321,22 +334,18 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     getItems: (keys) => [...keys].map((key) => ({ [DRAG_TYPE]: String(key) })),
     acceptedDragTypes: [DRAG_TYPE],
     getDropOperation: (target) => {
+      // In Safari, React Aria scrolls the list, and only over what takes the drop. dropIn still refuses it.
+      if (isAtEdge.current) return 'move'
       // React Aria tries the top when a folder refuses, but the pointer isn't there.
       if (target.type === 'root') return !pointedDir.current && canDropIn('') ? 'move' : 'cancel'
       const id = String(target.key)
       return target.dropPosition === 'on' && id.endsWith('/') && canDropIn(pathOf(id)) ? 'move' : 'cancel'
     },
     dropTargetDelegate: {
-      // Over a file is over the folder it is in.
       getDropTargetFromPoint: (_x, y) => {
-        // Not elementFromPoint: rows ignore the pointer while the list scrolls.
-        const top = rows.current!.getBoundingClientRect().y + y
-        const under = [...rows.current!.querySelectorAll<HTMLElement>('[data-key]')].find((row) => {
-          const box = row.getBoundingClientRect()
-          return box.top <= top && top < box.bottom
-        })
-        const id = under?.dataset.key ?? ''
-        const dir = id.endsWith('/') ? pathOf(id) : parentOf(id)
+        const list = rows.current!.getBoundingClientRect()
+        const dir = dirAt(list.y + y)
+        isAtEdge.current = y < SCROLL_EDGE || y > list.height - SCROLL_EDGE
         pointedDir.current = dir
         return dir ? { type: 'item', key: folderId(dir), dropPosition: 'on' } : { type: 'root' }
       },
@@ -347,12 +356,16 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       // The focused row stays when it scrolls out of sight. Any other goes away, which ends the drag.
       rows.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
       pointedDir.current = null
+      isAtEdge.current = false
     },
     onDragEnd: () => {
       dragged.current = null
       setDropDir(null)
     },
-    onDropEnter: ({ target }) => setDropDir(target.type === 'root' ? '' : pathOf(String(target.key))),
+    onDropEnter: ({ target }) => {
+      const dir = target.type === 'root' ? '' : pathOf(String(target.key))
+      setDropDir(canDropIn(dir) ? dir : null)
+    },
     onDropExit: () => setDropDir(null),
     // Not onRootDrop, which React Aria ignores for a tree's own rows.
     onDrop: ({ target }) => void dropIn(target.type === 'root' ? '' : pathOf(String(target.key))),
@@ -561,9 +574,8 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
           if (naming || !id || isGone(id)) e.preventDefault()
         }}
         onDragOverCapture={(e) => {
-          // React Aria looks again only when the pointer moves, but scrolling puts another row under it,
-          // which may take a moment to be drawn.
-          if (!e.nativeEvent.isTrusted || performance.now() - scrolledAt.current > 300) return
+          // React Aria looks again only when the pointer moves, but scrolling puts another row under it.
+          if (!e.nativeEvent.isTrusted || dragged.current === null || dirAt(e.clientY) === pointedDir.current) return
           const { clientX, clientY, dataTransfer } = e
           e.target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: clientX + 1, clientY, dataTransfer }))
         }}
@@ -605,10 +617,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             // Without a way to rename, nothing can move.
             dragAndDropHooks={onRename && dragAndDropHooks}
             className={cls(styles.rows, tight && styles.tightRows, dropDir === '' && styles.dropTop)}
-            onScroll={(e) => {
-              scrolledAt.current = performance.now()
-              setScrolled(e.currentTarget.scrollTop > 0)
-            }}
+            onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
             items={nodes}
             dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow, dropDir, canEdit]}
             selectionMode="single"
