@@ -84,6 +84,23 @@ test('leaving a file takes your cursor out of it', async ({ startSession }) => {
   await expect(cursors).toHaveCount(1)
 })
 
+test('everyone sees each other\'s cursors again right after a reconnect', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await alice.goToEndOf(1)
+  await bob.goToEndOf(2)
+  const seenBy = (person: typeof alice) => person.page.locator('.cm-ySelectionCaret')
+  await expect(seenBy(alice)).toHaveCount(1)
+  await expect(seenBy(bob)).toHaveCount(1)
+  await bob.goOffline()
+  await expect(seenBy(alice)).toHaveCount(0)
+  await expect(seenBy(bob)).toHaveCount(0)
+  await bob.goOnline()
+  // Nobody moves. Cursors are also announced every 15 seconds or so, which is too late.
+  await expect(seenBy(bob)).toHaveCount(1, { timeout: 5_000 })
+  await expect(seenBy(alice)).toHaveCount(1, { timeout: 5_000 })
+})
+
 test('switching vim keys on or off keeps one undo history', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.open('main.typ')
