@@ -68,8 +68,10 @@ export function HistoryScreen({ slug, filter, selected, back, onFilter, onSelect
 
   const listed = selected ? entries.find((e) => e.id === selected) : entries[0]
   const isElsewhere = log.isSuccess && !listed && !!selected
-  const linked = useQuery({ ...logEntryQuery(slug, selected ?? ''), enabled: isElsewhere })
-  const entry = listed ?? linked.data
+  // Filtered to a file, the list only tells how that file's conflict was settled, not the commit's others.
+  const isPartial = !!filter.path && listed?.kind === 'commit' && !!listed.resolved
+  const linked = useQuery({ ...logEntryQuery(slug, listed?.id ?? selected ?? ''), enabled: isElsewhere || isPartial })
+  const entry = isPartial ? (linked.data ?? (linked.isError ? listed : undefined)) : (listed ?? linked.data)
   const isAbout = useIsAbout(filter, data?.pages[0]?.names)
 
   const more = useCallback(() => {
@@ -90,7 +92,7 @@ export function HistoryScreen({ slug, filter, selected, back, onFilter, onSelect
           ) : versions.length > 0 ? (
             <VersionList
               versions={versions}
-              selected={entry?.id}
+              selected={listed?.id ?? entry?.id}
               onSelect={onSelect}
               onMore={hasNextPage ? more : undefined}
               isLoadingMore={log.isFetchingNextPage}

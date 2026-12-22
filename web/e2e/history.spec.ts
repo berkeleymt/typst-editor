@@ -257,3 +257,49 @@ test('restoring one file still warns about newer edits to the others', async ({ 
   await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('Bob edited chapters/rooms.typ')
   expect(await alice.savedText('chapters/rooms.typ')).toBe("Bob's rooms.\n")
 })
+
+test('a settled conflict keeps both originals, and either can be restored', async ({ startSession, server }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
+  server.push(alice.session.repo, { 'main.typ': '= Handbook\n\nDoors open at 9.\n' })
+  await alice.settle('main.typ', 'theirs')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  await alice.commit('Settle the time')
+
+  const { page } = alice
+  await openHistory(alice)
+  await version(page, 'Settle the time').click()
+  const ours = shown(page).getByRole('group', { name: 'Alice' })
+  const theirs = shown(page).getByRole('group', { name: 'Outsider' })
+  await expect(shown(page)).toContainText('Doors open at 7.')
+  await expect(shown(page).getByText('Doors open at 9.')).toHaveCount(2)
+  await expect(shown(page)).toContainText('Committed result')
+
+  await ours.getByRole('button', { name: 'Restore this' }).click()
+  await expect.poll(() => alice.savedText('main.typ')).toContain('Doors open at 7.')
+  await theirs.getByRole('button', { name: 'Restore this' }).click()
+  await expect.poll(() => alice.savedText('main.typ')).toContain('Doors open at 9.')
+})
+
+test("every conflict a commit settled is shown when filtered to one file, also where main's deletion was kept", async ({ startSession, server }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  server.push(alice.session.repo, { 'main.typ': '= Handbook\n\nDoors open at 9.\n', 'chapters/rooms.typ': null })
+  await alice.settle('main.typ', 'mine')
+  await alice.settle('chapters/rooms.typ', 'theirs')
+  await alice.commit('Settle both')
+
+  const { page } = alice
+  await openHistory(alice)
+  await choose(page, 'Files', 'main.typ')
+  await version(page, 'Settle both').click()
+  await expect(shown(page).getByRole('button', { name: 'Restore file main.typ' })).toBeEnabled()
+  await shown(page).getByRole('button', { name: 'chapters/rooms.typ Resolved a conflict' }).click()
+  const ours = shown(page).getByRole('group', { name: 'Alice' }).last()
+  await expect(ours).toBeVisible()
+  await expect(shown(page).getByRole('button', { name: 'Restore file chapters/rooms.typ' })).toHaveCount(0)
+  await ours.getByRole('button', { name: 'Restore this' }).click()
+  await expect(page.getByText('Restored chapters/rooms.typ')).toBeVisible()
+  expect(await alice.savedText('chapters/rooms.typ')).toBe('Sixteen rooms.\n')
+})
