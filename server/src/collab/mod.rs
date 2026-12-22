@@ -106,8 +106,10 @@ enum Cmd {
 }
 
 /// Runs once the session's live edits are in git (or with why they aren't),
-/// and says how git changed underneath the live documents.
-type Job = Box<dyn FnOnce(Result<()>) -> BoxFuture<'static, Option<Reset>> + Send>;
+/// and says how git changed underneath the live documents. What it gives
+/// besides is called once they match.
+type Job = Box<dyn FnOnce(Result<()>) -> BoxFuture<'static, (Option<Reset>, Answer)> + Send>;
+type Answer = Box<dyn FnOnce() + Send>;
 
 pub struct Collab {
     db: PgPool,
@@ -232,8 +234,10 @@ impl Collab {
                     }
                     Err(e) => (Err(e), None),
                 };
-                let _ = done.send(value);
-                reset
+                let answer: Answer = Box::new(move || {
+                    let _ = done.send(value);
+                });
+                (reset, answer)
             })
         });
         let sent = self.session(ctx).send(Cmd::Exclusive { job }).await;
@@ -435,12 +439,16 @@ impl Session {
             Cmd::Close => unreachable!("handled by `run`"),
             Cmd::Exclusive { job } => {
                 let flushed = self.flush().await;
-                if let Some(reset) = job(flushed).await {
+                let (reset, answer) = job(flushed).await;
+                if let Some(reset) = reset {
                     if let Err(e) = self.reset(reset).await {
                         tracing::error!(session = %self.ctx.id, "resetting live documents: {e:#}");
                     }
                     self.broadcast_all(TREE_CHANGED);
                 }
+                // Only now: were the server to die between a rename's answer
+                // and its document moving along, offline edits couldn't follow.
+                answer();
             }
         }
     }
