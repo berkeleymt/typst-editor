@@ -661,9 +661,9 @@ impl Session {
         // The edit is in the document now, so whatever happens to the
         // log, everyone else gets it and an autosave is due.
         let logged = if doc.log_incomplete {
-            db::append_live_update(&db, session_id, path, &doc.snapshot()).await
+            db::append_live_update(&db, doc.doc_id, &doc.snapshot()).await
         } else {
-            db::append_live_update(&db, session_id, path, update).await
+            db::append_live_update(&db, doc.doc_id, update).await
         };
         doc.log_incomplete = logged.is_err();
         if let Err(e) = logged {
@@ -742,13 +742,12 @@ impl Session {
                 if stored.updates.is_empty() {
                     match self.read_from_git(path).await? {
                         None => {
-                            db::delete_live_doc(&self.db, self.ctx.id, path).await?;
+                            db::delete_live_doc(&self.db, stored.doc_id).await?;
                             return Ok(false);
                         }
                         Some(text) => {
                             if set_text(&doc, &text)? {
-                                db::compact_live_doc(&self.db, self.ctx.id, path, &whole(&doc))
-                                    .await?;
+                                db::compact_live_doc(&self.db, stored.doc_id, &whole(&doc)).await?;
                             }
                         }
                     }
@@ -798,9 +797,9 @@ impl Session {
         // Postgres comes before git: after a crash, documents are put together
         // from what is there, and one that lacks edits git has would undo or
         // repeat them.
-        for (path, doc) in &mut self.docs {
+        for doc in self.docs.values_mut() {
             if doc.log_incomplete {
-                db::append_live_update(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
+                db::append_live_update(&self.db, doc.doc_id, &doc.snapshot()).await?;
                 doc.log_incomplete = false;
             }
         }
@@ -851,7 +850,7 @@ impl Session {
         }
         for (path, doc) in self.docs.iter_mut().filter(|(_, d)| d.dirty) {
             // Everything logged is in git now; the snapshot alone is enough to resume.
-            db::compact_live_doc(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
+            db::compact_live_doc(&self.db, doc.doc_id, &doc.snapshot()).await?;
             doc.logged = 0;
             doc.dirty = false;
             let editors = std::mem::take(&mut doc.editors);
@@ -924,10 +923,10 @@ impl Session {
             return Ok(());
         }
         let update = doc.doc.transact().encode_diff_v1(&before);
-        let snapshot = doc.snapshot();
+        let (doc_id, snapshot) = (doc.doc_id, doc.snapshot());
         let subscribers = doc.subscribers.clone();
         doc.logged = 0;
-        db::compact_live_doc(&self.db, self.ctx.id, path, &snapshot).await?;
+        db::compact_live_doc(&self.db, doc_id, &snapshot).await?;
         let frame = wire::encode(Kind::Update, path, &update);
         for conn in subscribers {
             self.send(conn, frame.clone());

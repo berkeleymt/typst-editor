@@ -38,11 +38,11 @@ async function timeToOpen(page: Page, name: string): Promise<number> {
 
 for (const mode of ['reading', 'editing'] as const) {
   test(`a file in a big workspace opens within budget while ${mode}`, async ({ startSession }) => {
-    const [{ page, network, session }] = await startSession({ 'main.typ': '= Main\n', ...opened, ...others }, 'Alice')
+    const [{ page, content, preview, network, session }] = await startSession({ 'main.typ': '= Main\n', ...opened, ...others }, 'Alice')
     await page.goto(mode === 'editing' ? session.link('main.typ') : session.page('main.typ'))
-    await expect(page.locator('.cm-content')).toContainText('Main')
-    await expect(page.locator('.typst-pages')).toContainText('Main', { timeout: 90_000 })
-    network.delay = ROUND_TRIP_MS / 2
+    await expect(content).toContainText('Main')
+    await expect(preview).toContainText('Main', { timeout: 90_000 })
+    network.slowDown({ megabitsPerSecond: 100, delayMs: ROUND_TRIP_MS })
 
     const tries: number[] = []
     for (const name of names) tries.push(await timeToOpen(page, name))
@@ -56,7 +56,6 @@ test('files only pointed at are not kept open, and one deleted meanwhile can be 
   await alice.open('main.typ')
   await bob.open('main.typ')
   const frames: string[] = []
-  const files = alice.page.getByRole('treegrid', { name: 'Files' })
   alice.page.on('websocket', (ws) =>
     ws.on('framesent', ({ payload }) => {
       if (typeof payload === 'string' || (payload[0] !== 0 && payload[0] !== 4)) return
@@ -64,10 +63,10 @@ test('files only pointed at are not kept open, and one deleted meanwhile can be 
     }),
   )
   await alice.page.reload()
-  await alice.page.locator('.cm-content').waitFor()
-  await files.getByRole('row', { name: 'a.typ' }).hover()
+  await alice.content.waitFor()
+  await alice.fileRow('a.typ').hover()
   await expect.poll(() => frames).toContain('open a.typ')
-  await files.getByRole('row', { name: 'b.typ' }).hover()
+  await alice.fileRow('b.typ').hover()
   await expect.poll(() => frames).toContain('open b.typ')
   await expect.poll(() => frames).toContain('close a.typ')
 
@@ -75,17 +74,17 @@ test('files only pointed at are not kept open, and one deleted meanwhile can be 
   const { request } = bob.page.context()
   const url = `${bob.session.api}/files/b.typ`
   expect((await request.delete(url)).ok()).toBe(true)
-  await expect(files.getByRole('row', { name: 'b.typ' }).getByRole('img', { name: 'deleted' })).toBeVisible()
+  await expect(alice.fileRow('b.typ').getByRole('img', { name: 'deleted' })).toBeVisible()
   expect((await request.put(url, { data: 'Third' })).ok()).toBe(true)
-  await expect(files.getByRole('row', { name: 'b.typ' }).getByRole('img', { name: 'deleted' })).toBeHidden()
-  await files.getByRole('row', { name: 'b.typ' }).click()
-  await expect(alice.page.locator('.cm-content')).toHaveText('Third')
+  await expect(alice.fileRow('b.typ').getByRole('img', { name: 'deleted' })).toBeHidden()
+  await alice.fileRow('b.typ').click()
+  await expect(alice.content).toHaveText('Third')
 })
 
 test('Home and End reach both ends of a list longer than the screen', async ({ startSession }) => {
-  const [{ page, session }] = await startSession({ 'main.typ': '= Main\n', ...others }, 'Alice')
+  const [{ page, content, session }] = await startSession({ 'main.typ': '= Main\n', ...others }, 'Alice')
   await page.goto(session.link('main.typ'))
-  await expect(page.locator('.cm-content')).toContainText('Main')
+  await expect(content).toContainText('Main')
   const list = page.getByRole('treegrid', { name: 'Files' })
   await list.getByRole('row', { name: 'note-0.typ' }).focus()
   await page.keyboard.press('End')
@@ -97,9 +96,9 @@ test('Home and End reach both ends of a list longer than the screen', async ({ s
 })
 
 test('the name of a new file can be typed when its folder is out of sight', async ({ startSession }) => {
-  const [{ page, session }] = await startSession({ 'main.typ': '= Main\n', ...others }, 'Alice')
+  const [{ page, content, session }] = await startSession({ 'main.typ': '= Main\n', ...others }, 'Alice')
   await page.goto(session.link('docs/9/note-9.typ'))
-  await expect(page.locator('.cm-content')).toContainText('Note 9')
+  await expect(content).toContainText('Note 9')
   const list = page.getByRole('treegrid', { name: 'Files' })
   await expect.poll(() => list.evaluate((e) => e.scrollTop)).toBe(0)
   await page.getByRole('button', { name: 'New file' }).click()

@@ -31,6 +31,9 @@ export type Pages = {
   shared: string | null
 }
 
+/** What a preview is of: a file, and whose copy of it, such as a session's id. */
+export type Target = { main: string; version: string }
+
 export type ToWorker =
   | { type: 'init' }
   /** Every file there is, with the blob id that changes when its content does. Each is read from `filesUrl/{path}`. */
@@ -39,7 +42,7 @@ export type ToWorker =
   | { type: 'text'; path: string; text: string }
   /** The file is no longer open; its text stands until the saved content changes. */
   | { type: 'close'; path: string }
-  | { type: 'compile'; id: number; main: string }
+  | { type: 'compile'; id: number; target: Target }
 
 export type FromWorker =
   | { type: 'ready' }
@@ -50,4 +53,4 @@ export type FromWorker =
    * Each one builds on the one before, so none may be skipped. `pages` is null
    * when there are errors. `bloated` asks for a new worker to take over.
    */
-  | { type: 'compiled'; id: number; pages: Pages | null; diagnostics: Diagnostic[]; ms: number; bloated: boolean }
+  | { type: 'compiled'; id: number; target: Target; pages: Pages | null; diagnostics: Diagnostic[]; ms: number; bloated: boolean }
