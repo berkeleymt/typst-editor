@@ -30,6 +30,18 @@ async fn conflict(session: &Session<'_>, path: &str) -> Value {
     found
 }
 
+/// Waits for the conflict on `path` to show a newer version of main's side than `before` did.
+async fn conflict_after(session: &Session<'_>, path: &str, before: &Value) -> Value {
+    let mut found = Value::Null;
+    let reached = support::eventually(async || {
+        found = conflict(session, path).await;
+        found["theirs_version"] != before["theirs_version"]
+    })
+    .await;
+    assert!(reached, "the conflict on {path} never showed the new push");
+    found
+}
+
 /// Settles `path` with merged text, made from the session's text as it is now.
 async fn merged(
     session: &Session<'_>,
@@ -553,9 +565,109 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(remote.parents(remote.head()).len(), 1);
 }
 
+/// Ada decides to keep the session's version looking at one push; another
+/// push to the file lands before she clicks. Her choice would overwrite a
+/// version she never saw, so it is refused until she has looked again.
+#[tokio::test]
+async fn keeping_one_side_is_refused_when_main_moved_since_it_was_shown() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let resolve = format!("{}/resolve", session.path);
+    let stale = async |body: Value| {
+        let refused = ada.post(&resolve, body).await.expect(StatusCode::CONFLICT);
+        let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(refused["stale"], true);
+    };
+
+    session.write("other.typ", "Ada's other.\n").await.ok();
+    remote.push("First push", &[("other.typ", "Main's other.\n")]);
+    let seen = conflict(&session, "other.typ").await;
+    remote.push("Second push", &[("other.typ", "Main's newer other.\n")]);
+    let newer = conflict_after(&session, "other.typ", &seen).await;
+
+    for side in ["mine", "theirs"] {
+        let choice = json!({
+            "path": "other.typ",
+            "keep": side,
+            "mine_version": seen["mine_version"],
+            "theirs_version": seen["theirs_version"],
+        });
+        stale(choice).await;
+    }
+    assert_eq!(session.read("other.typ").await.text(), "Ada's other.\n");
+    assert_eq!(conflict(&session, "other.typ").await, newer);
+
+    // The file is then deleted outside: a choice made before that is refused
+    // too, and one made knowing it (`theirs_version: null`) goes through.
+    remote.delete("Remove it", "other.typ");
+    let deleted = conflict_after(&session, "other.typ", &newer).await;
+    assert_eq!(deleted["theirs_version"], Value::Null);
+    let mut choice = json!({
+        "path": "other.typ",
+        "keep": "mine",
+        "mine_version": newer["mine_version"],
+        "theirs_version": newer["theirs_version"],
+    });
+    stale(choice.clone()).await;
+    choice["theirs_version"] = Value::Null;
+    ada.post(&resolve, choice).await.ok();
+    session.commit("Keep ours").await.ok();
+    assert_eq!(remote.read("other.typ").unwrap(), "Ada's other.\n");
+}
+
+/// Only a conflict can be settled. Where the session's and main's changes to
+/// a file merge cleanly, "keep mine" would silently drop main's.
+#[tokio::test]
+async fn a_file_without_a_conflict_cannot_be_settled() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    let started = session.view().await["base_commit"].clone();
+
+    // Different lines of main.typ: no conflict.
+    session
+        .write("main.typ", "= Ada's title\n\nOne.\n\nTwo.\n")
+        .await
+        .ok();
+    let pushed = remote.push(
+        "Outside",
+        &[("main.typ", "= Title\n\nOne.\n\nMain's two.\n")],
+    );
+    // Seen by the server once the session is compared against something newer.
+    let followed =
+        support::eventually(async || session.view().await["base_commit"] != started).await;
+    assert!(followed, "the session never took the push");
+    assert_eq!(session.view().await["conflicts"], json!([]));
+
+    for file in ["main.typ", "other.typ", "nope.typ"] {
+        for side in ["mine", "theirs"] {
+            let refused = session
+                .resolve(file, side)
+                .await
+                .expect(StatusCode::CONFLICT);
+            let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+            assert_eq!(refused["stale"], true, "{side} of {file}");
+        }
+    }
+    assert_eq!(session.view().await["settled"], json!([]));
+    session.commit("Both").await.ok();
+    assert_eq!(
+        remote.read("main.typ").unwrap(),
+        "= Ada's title\n\nOne.\n\nMain's two.\n"
+    );
+    assert_eq!(remote.parents(remote.head()), [pushed]);
+}
+
 /// The session renames a file and edits it while main edits the same line
 /// under the old name: one conflict, with all three versions, that can be
-/// settled every way there is, and that the history records.
+/// settled every way there is, and that the history records. A file main deleted
+/// stays under its new name.
 #[tokio::test]
 async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
     let app = App::start().await;
@@ -587,24 +699,22 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
         "Theirs",
         &[("a.typ", &theirs), ("b.typ", &theirs), ("c.typ", &theirs)],
     );
-    remote.delete("gone.typ", None);
+    remote.delete("Delete", "gone.typ");
 
-    conflict(&session, "gone2.typ").await;
+    conflict(&session, "c2.typ").await;
     let view = session.view().await;
-    let renamed = ["a2.typ", "b2.typ", "c2.typ", "gone2.typ"];
+    let renamed = ["a2.typ", "b2.typ", "c2.typ"];
     assert_eq!(support::names(&view["conflicts"]), renamed);
     let found = &view["conflicts"][0];
     assert_eq!(found["base"], started);
     assert_eq!(found["mine"], mine);
     assert_eq!(found["theirs"], theirs);
-    assert_eq!(view["conflicts"][3]["theirs"], Value::Null);
 
     session.resolve("a2.typ", "theirs").await.ok();
     session.resolve("b2.typ", "mine").await.ok();
     let both = text("Both.");
     let version = &view["conflicts"][2]["theirs_version"];
     merged(&session, "c2.typ", &both, version).await.ok();
-    session.resolve("gone2.typ", "mine").await.ok();
     assert_eq!(session.view().await["conflicts"], json!([]));
 
     // Only one of them, chosen by its new name: the commit still records both sides.
@@ -640,7 +750,7 @@ async fn a_conflict_with_a_file_main_renamed_is_listed_once() {
     let session = ada.start_session("docs").await;
 
     session.write("a.typ", text("Mine.")).await.ok();
-    remote.delete("a.typ", Some(("moved.typ", &text("Theirs."))));
+    remote.rename("a.typ", "moved.typ", &text("Theirs."));
 
     let found = conflict(&session, "a.typ").await;
     assert_eq!(found["theirs"], Value::Null);

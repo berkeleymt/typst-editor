@@ -311,6 +311,17 @@ async fn the_workspace_has_one_history() {
         ["Add chapters"]
     );
 
+    // Who the list can be filtered by: Grace only has a saved version.
+    assert_eq!(
+        reader.get("/api/w/docs/log/people").await.json(),
+        json!([
+            { "id": ada_id, "name": "Ada" },
+            { "id": grace_id, "name": "Grace" },
+            { "id": null, "name": "Outsider" },
+            { "id": null, "name": "Someone Else" },
+        ])
+    );
+
     // What one commit changed, file by file.
     let one = reader.get(&format!("/api/w/docs/log/{added}")).await.json();
     assert_eq!(one["summary"], "Add chapters");
