@@ -314,7 +314,6 @@ pub fn commit_changes(
     Ok(repo.commit(Some(refname), &sig, &sig, message, &tree, &[&parent])?)
 }
 
-/// Identifies the content of `path` at `commit`; `None` if it isn't there.
 /// The files in the folder `path` at `commit`, with their content; none if
 /// `path` isn't a folder there.
 pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
@@ -334,6 +333,7 @@ pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(S
     Ok(files)
 }
 
+/// Identifies the content of `path` at `commit`; `None` if it isn't there.
 pub fn file_version(repo: &Repository, commit: Oid, path: &str) -> Result<Option<String>> {
     let tree = repo.find_commit(commit)?.tree()?;
     Ok(tree
