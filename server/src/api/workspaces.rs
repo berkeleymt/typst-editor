@@ -757,6 +757,7 @@ async fn restore(
                 let version = match source {
                     Ok(commit) => {
                         let file = file.clone();
+                        let renames = db::session_renames(&db, session_id).await?;
                         repo.run(move |r| {
                             // Only history, as in `read_file_at`.
                             let head = ops::branch_head(r, &branch)?;
@@ -765,7 +766,15 @@ async fn restore(
                             {
                                 return Ok(None);
                             }
-                            ops::file_entry(r, commit, &file)
+                            if let Some(entry) = ops::file_entry(r, commit, &file)? {
+                                return Ok(Some(entry));
+                            }
+                            let renamed = renames.iter().find(|(_, to)| *to == file);
+                            let name = renamed.map_or(&file, |(from, _)| from);
+                            match ops::name_at(r, head, commit, name)? {
+                                Some(name) => ops::file_entry(r, commit, &name),
+                                None => Ok(None),
+                            }
                         })
                         .await?
                     }
