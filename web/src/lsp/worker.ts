@@ -29,7 +29,6 @@ const watched = new Set<string>()
 /** Files whose text came from an editor that closed. tinymist may use them without asking to watch them. */
 const given = new Set<string>()
 const pendingEvents: number[] = []
-/** Our own ids for requests tinymist sends to the page, so they can't clash with the page's. */
 const post = (message: Rpc) => self.postMessage(JSON.stringify(message))
 
 function pump() {
