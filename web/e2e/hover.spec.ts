@@ -1,5 +1,5 @@
 /** What shows when the pointer rests on a name in the editor. */
-import { expect, test } from './support/fixtures.ts'
+import { expect, LOADING, test } from './support/fixtures.ts'
 
 const LIB = `#let plain(body, subtitle: none, title: "", total: 1 + 2) = body
 
@@ -23,7 +23,7 @@ test("a function's signature shows, and only the parameters that are explained",
     await line(2).hover()
     await line(4).getByText('plain').hover()
     await expect(docs).toHaveText('plain(  body,  subtitle: none = none,  title: str = "",  total = 1 + 2,)', { timeout: 5_000 })
-  }).toPass({ timeout: 90_000 })
+  }).toPass(LOADING)
   const color = (text: string) => docs.getByText(text, { exact: true }).first().evaluate((node) => getComputedStyle(node).color)
   expect(await color('plain')).toBe(await line(4).getByText('plain').evaluate((node) => getComputedStyle(node).color))
   expect(await color('none')).not.toBe(await color('plain'))

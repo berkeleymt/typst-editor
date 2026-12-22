@@ -37,7 +37,19 @@ export function diffRows(before: string, after: string): DiffRow[] {
   return rows
 }
 
+/** How many lines were added and removed, or null if that takes too long to work out. */
+export function countLines(before: string, after: string): { added: number; removed: number } | null {
+  const parts = diffLines(endWithNewline(before), endWithNewline(after), { timeout: 200 })
+  if (!parts) return null
+  const sum = (some: typeof parts) => some.reduce((n, part) => n + part.count, 0)
+  return { added: sum(parts.filter((p) => p.added)), removed: sum(parts.filter((p) => p.removed)) }
+}
+
+/** Longer lines take too long to compare word by word. */
+const MAX_WORDS_LENGTH = 5000
+
 function markWords(before: Line, after: Line, oldText: string, newText: string) {
+  if (oldText.length + newText.length > MAX_WORDS_LENGTH) return
   const words = diffWordsWithSpace(oldText, newText)
   const kept = words.filter((w) => !w.added && !w.removed).reduce((n, w) => n + w.value.trim().length, 0)
   // Lines with little in common are a replacement; marking scraps of them only adds noise.
