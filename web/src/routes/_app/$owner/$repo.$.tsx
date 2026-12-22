@@ -286,7 +286,7 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
-  const loadAhead = useLoadAhead(socket, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
+  const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
   useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, (from, to) => jumps.moved((path) => movedPath(path, from, to)))
 
   // The preview follows the open file unless it is kept on one.
@@ -298,6 +298,8 @@ function Workspace({ slug }: { slug: string }) {
   const hasPages = compiled !== null || !!opened.main
   const isPreviewShown = view !== 'write' && hasPages
   const isSourceShown = view !== 'read' || !hasPages
+  // The new file list can come before word of where the file went, so a file missing from it is still followed.
+  const isFileInEditor = isSourceShown && exists && !compared && !openCommit
   const shownHere = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
   const shown = browsed || openCommit ? null : shownHere
   // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
@@ -324,7 +326,8 @@ function Workspace({ slug }: { slug: string }) {
     // A folder's deleted files stay where they were.
     const deleted = new Set(session?.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
     setCommitForm((old) => ({ ...old, left: new Set([...old.left].map((path) => (deleted.has(path) ? path : movedPath(path, from, to)))) }))
-    const path = pinned.find(has)
+    // The file list can have the new name already.
+    const path = pinned.find((path) => path === from || has(path))
     const next = path && movedPath(path, from, to)
     if (next && next !== path) pin([...new Set([next, ...pinned])])
   }
@@ -776,7 +779,7 @@ function Workspace({ slug }: { slug: string }) {
                     onPoint={(path) => loadAhead(has(path) ? path : null)}
                     onKeep={tabs.keep}
                     onCreate={(path) => void createFile(path)}
-                    emptyFolders={emptyFolders}
+                    emptyFolders={browsed ? undefined : emptyFolders}
                     onCreateFolder={(path) => setNewFolders((old) => [...old, path])}
                     onRename={rename}
                     onDuplicate={(path) => void duplicate(path)}
@@ -830,6 +833,9 @@ function Workspace({ slug }: { slug: string }) {
           </StatusBar>
         }
       >
+        {socket && session && file && !isImage(file) && !isFileInEditor && (
+          <FollowRename key={`${file} ${exists}`} socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />
+        )}
         {isSourceShown && (
           <Pane>
             <div {...stylex.props(styles.tabRow)}>
@@ -861,10 +867,7 @@ function Workspace({ slug }: { slug: string }) {
               {openCommit ? (
                 commitPane()
               ) : compared && session ? (
-                <>
-                  {socket && file && exists && !isImage(file) && <FollowRename socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />}
-                  <ChangesPane slug={slug} session={session} jump={openJump} onEdit={show} />
-                </>
+                <ChangesPane slug={slug} session={session} jump={openJump} onEdit={show} />
               ) : (
                 source()
               )}

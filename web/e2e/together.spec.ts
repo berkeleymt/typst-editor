@@ -1,5 +1,5 @@
 /** Several people in one session: whatever happens, everyone ends up with the same text. */
-import { expect, expectText, type Person, test } from './support/fixtures.ts'
+import { expect, expectText, LOADING, type Person, test } from './support/fixtures.ts'
 
 // `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
 
@@ -55,7 +55,7 @@ for (const keys of ['normal', 'vim']) {
     const [alice, bob] = people
     if (keys === 'vim') await alice.useVim()
     await Promise.all(people.map((p) => p.open('main.typ')))
-    await Promise.all([alice.typeAtEndOf(1, ' one'), bob.typeAtEndOf(3, ' two')])
+    await Promise.all([alice.insertAtEndOf(1, ' one'), bob.typeAtEndOf(3, ' two')])
     await expectText(people, 'main.typ', 'Alpha one\nBravo\nCharlie two')
     await alice.undo()
     await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie two')
@@ -72,7 +72,7 @@ for (const keys of ['normal', 'vim']) {
     const [alice, bob] = people
     if (keys === 'vim') await alice.useVim()
     await Promise.all(people.map((p) => p.open('main.typ')))
-    await alice.typeAtEndOf(1, ' one')
+    await alice.insertAtEndOf(1, ' one')
     await expect.poll(() => bob.text()).toBe('Alpha one\nBravo\nCharlie')
     await alice.switchTo('other.typ')
     await bob.typeAtEndOf(3, ' two')
@@ -88,7 +88,7 @@ for (const keys of ['normal', 'vim']) {
 test("undo still works after a look at the file's history", async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.open('main.typ')
-  await alice.typeAtEndOf(2, ' typed')
+  await alice.insertAtEndOf(2, ' typed')
   await expectText([alice], 'main.typ', 'Alpha\nBravo typed\nCharlie')
   await alice.page.getByRole('button', { name: 'File history' }).click()
   const commit = alice.page.getByRole('row', { name: 'Change main.typ, other.typ' })
@@ -103,7 +103,7 @@ test("undo still works after a look at the file's history", async ({ startSessio
 test('undo still works after a colleague renames the file', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  await alice.typeAtEndOf(1, ' mine')
+  await alice.insertAtEndOf(1, ' mine')
   await bob.typeAtEndOf(2, ' yours')
   await expectText([alice, bob], 'main.typ', 'Alpha mine\nBravo yours\nCharlie')
   await bob.rename('main.typ', 'moved.typ')
@@ -162,11 +162,11 @@ test('everyone sees each other\'s cursors again right after a reconnect', async 
 test('switching vim keys on or off keeps one undo history', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.open('main.typ')
-  await alice.typeAtEndOf(1, ' one')
+  await alice.insertAtEndOf(1, ' one')
   await alice.toggleVim()
   await alice.goToEndOf(1)
   await alice.page.keyboard.press('A')
-  await alice.type(' two')
+  await alice.page.keyboard.insertText(' two')
   await alice.page.keyboard.press('Escape')
   await alice.toggleVim()
   await alice.undo()
@@ -344,9 +344,9 @@ test('offline edits in two files follow them when a colleague swaps their names'
   await Promise.all([alice.open('third.typ'), bob.open('other.typ')])
   await bob.switchTo('main.typ')
   await bob.goOffline()
-  await bob.typeAtEndOf(1, ' one')
+  await bob.insertAtEndOf(1, ' one')
   await bob.switchTo('other.typ')
-  await bob.typeAtEndOf(1, ' two')
+  await bob.insertAtEndOf(1, ' two')
   await alice.rename('main.typ', 'swap.typ')
   await alice.rename('other.typ', 'main.typ')
   await alice.rename('swap.typ', 'other.typ')
@@ -370,6 +370,56 @@ test('a renamed file stays open and editable while the file list is still loadin
   await bob.typeAtEndOf(1, ' still here')
   await expect.poll(() => alice.savedText('moved.typ')).toBe('Alpha still here\nBravo\nCharlie')
 })
+
+test('a renamed file stays open when the file list is the first to say so', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  const { page } = bob
+  const held: (() => void)[] = []
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    server.onMessage((message) => {
+      // 5 says where a file went.
+      if (typeof message !== 'string' && message[0] === 5) held.push(() => ws.send(message))
+      else ws.send(message)
+    })
+  })
+  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+  await bob.typeAtEndOf(1, ' mine')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha mine\nBravo\nCharlie')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await alice.rename('main.typ', 'moved.typ')
+  await expect(page.getByText("main.typ isn't in this workspace.")).toBeVisible()
+  expect(held).toHaveLength(1)
+  held[0]()
+  await expect(page).toHaveURL(/moved\.typ/)
+  await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
+  await expect(page.locator('.cm-content')).toBeVisible()
+  await bob.undo()
+  await expectText([bob], 'moved.typ', FILES['main.typ'])
+
+  // The pinned preview follows too.
+  await bob.switchTo('other.typ')
+  await alice.switchTo('moved.typ')
+  await alice.typeAtEndOf(1, ' pinned')
+  await expect(bob.preview).toContainText('pinned', LOADING)
+})
+
+for (const place of ['a commit is open', 'only the preview is shown']) {
+  test(`a file renamed while ${place} is there under its new name afterwards`, async ({ startSession }) => {
+    const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+    const { page } = bob
+    await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+    if (place === 'a commit is open') {
+      await page.getByRole('button', { name: 'File history' }).click()
+      await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+    } else {
+      await page.getByRole('button', { name: 'Show only the preview' }).click()
+    }
+    await expect(page.locator('.cm-content')).toBeHidden()
+    await alice.rename('main.typ', 'moved.typ')
+    await expect(page).toHaveURL(/moved\.typ/)
+  })
+}
 
 test('offline edits are all sent after a swap that only one of two tabs saw', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
