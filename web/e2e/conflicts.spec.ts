@@ -90,6 +90,15 @@ test('lines that cannot be paired up stay in the conflict', () => {
   expect(settledText(parts, { [clash.key]: { pick: 'theirs' } })).toBe('C\n')
 })
 
+test('lines added and removed in equal number are not taken for the same lines', () => {
+  const parts = partsOf('A\nB\nC\n', 'A\nM\nC\n', 'X\nM\nB\n')
+  const clashes = parts.filter((p) => p.kind === 'clash')
+  expect(clashes).not.toEqual([])
+  const pick = (pick: 'mine' | 'theirs') => settledText(parts, Object.fromEntries(clashes.map((c) => [c.key, { pick }])))
+  expect(pick('mine')).toBe('A\nM\nC\n')
+  expect(pick('theirs')).toBe('X\nM\nB\n')
+})
+
 test('a choice never moves to another conflict with the same texts', () => {
   const file = (first: string, second: string, above = '') => `${above}a\n${first}\nb\nc\nd\n${second}\ne\n`
   const base = file('old', 'old')

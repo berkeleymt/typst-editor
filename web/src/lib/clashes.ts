@@ -1,5 +1,5 @@
 import { diffLines } from 'diff'
-import { diff3Merge } from 'node-diff3'
+import { diff3Merge, diffIndices } from 'node-diff3'
 
 export type Pick = 'mine' | 'theirs' | 'both'
 /** A piece of a file changed in two places: text there is no doubt about, or two versions of the same lines. */
@@ -26,11 +26,14 @@ function pairsIn(a: string[], b: string[]) {
 
 type Piece = { kind: 'agreed'; text: string } | { kind: 'clash'; mine: string; theirs: string; at: number }
 
+/** Whether every change replaces lines with as many others. The same length isn't enough: added and removed lines can cancel out. */
+const keepsLines = (base: string[], side: string[]) => diffIndices(base, side).every((c) => c.buffer1[1] === c.buffer2[1])
+
 /**
  * Takes the lines at either end of a clash that only one side changed, or
  * both the same way: they aren't in doubt, though they touch lines that are.
- * Only if all three have as many lines, as otherwise there's no telling which
- * line became which. `at` is the clash's first line in this session's version.
+ * Only if neither side added or removed lines, as otherwise there's no telling
+ * which line became which. `at` is the clash's first line in this session's version.
  */
 function narrowed(mine: string[], base: string[], theirs: string[], at: number): Piece[] {
   const settled = (m: string, o: string, t: string) => (m === t || o === m ? t : o === t ? m : null)
@@ -38,7 +41,7 @@ function narrowed(mine: string[], base: string[], theirs: string[], at: number):
   let end = mine.length
   const before: string[] = []
   const after: string[] = []
-  if (mine.length === base.length && base.length === theirs.length) {
+  if (keepsLines(base, mine) && keepsLines(base, theirs)) {
     for (; start < end; start++) {
       const line = settled(mine[start], base[start], theirs[start])
       if (line === null) break
@@ -89,7 +92,7 @@ function piecesOf(base: string | null, mine: string, theirs: string): Piece[] {
   const tail = { kind: 'agreed', text: a.slice(a.length - end).join('') } as const
   ;[a, o, b] = [a.slice(start, a.length - end), o.slice(start, o.length - end), b.slice(start, b.length - end)]
   // Too slow to work out part by part: what changed is settled in one piece.
-  if (pairsIn(a, o) + pairsIn(b, o) > MAX_PAIRS) return [head, ...narrowed(a, o, b, start), tail]
+  if (pairsIn(a, o) + pairsIn(b, o) > MAX_PAIRS) return [head, { kind: 'clash', mine: a.join(''), theirs: b.join(''), at: start }, tail]
   return [
     head,
     ...diff3Merge(a, o, b).flatMap(({ ok, conflict }): Piece[] =>
