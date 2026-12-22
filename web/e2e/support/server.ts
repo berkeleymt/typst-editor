@@ -9,9 +9,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const ROOT = fileURLToPath(new URL('../../..', import.meta.url)).replace(/\/$/, '')
-export const APP_URL = 'http://localhost:3100'
 export const OIDC_URL = 'http://localhost:5557'
-const DATABASE = 'typst_e2e'
 
 export async function until(url: string, stopped = () => false) {
   const deadline = Date.now() + 30_000
@@ -54,7 +52,11 @@ function psql(database: string, ...commands: string[]) {
   )
 }
 
+/** One for each of Playwright's workers, `index` counting from 0; `dev/dex-e2e.yaml` lists their addresses. */
 export class Server {
+  readonly url: string
+  private readonly port: number
+  private readonly database: string
   private readonly dir = mkdtempSync(join(tmpdir(), 'typst-e2e-'))
   readonly log = join(this.dir, 'server.log')
   private readonly secretKey = randomBytes(32).toString('base64')
@@ -62,12 +64,15 @@ export class Server {
   private readonly remotesUrl = `${this.dir}/remotes/`
   private daemon: ChildProcess | null = null
 
-  constructor() {
-    psql('postgres', `DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`, `CREATE DATABASE ${DATABASE}`)
+  constructor(index: number) {
+    this.port = 3100 + index
+    this.url = `http://localhost:${this.port}`
+    this.database = `typst_e2e_${index}`
+    psql('postgres', `DROP DATABASE IF EXISTS ${this.database} WITH (FORCE)`, `CREATE DATABASE ${this.database}`)
   }
 
   async start() {
-    if (await fetch(APP_URL).then(() => true, () => false)) throw new Error(`something is already running on ${APP_URL}`)
+    if (await fetch(this.url).then(() => true, () => false)) throw new Error(`something is already running on ${this.url}`)
     this.daemon ??= await this.takePushes()
     const log = openSync(this.log, 'a')
     const child = spawn(join(ROOT, 'server/target/debug/typst-editor'), {
@@ -75,10 +80,10 @@ export class Server {
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
-        BIND: '[::]:3100',
-        PUBLIC_URL: APP_URL,
+        BIND: `[::]:${this.port}`,
+        PUBLIC_URL: this.url,
         STATIC_DIR: join(ROOT, 'web/dist'),
-        DATABASE_URL: `postgres://typst:typst@localhost:5432/${DATABASE}`,
+        DATABASE_URL: `postgres://typst:typst@localhost:5432/${this.database}`,
         OIDC_ISSUER: OIDC_URL,
         OIDC_CLIENT_ID: 'typst',
         OIDC_CLIENT_SECRET: 'dev-secret',
@@ -93,7 +98,7 @@ export class Server {
     })
     closeSync(log)
     this.process = child
-    await until(`${APP_URL}/healthz`, () => child.exitCode !== null)
+    await until(`${this.url}/healthz`, () => child.exitCode !== null)
   }
 
   /**
@@ -165,7 +170,7 @@ export class Server {
     const theirs = `subject_type = 'group' AND workspace_id = (SELECT id FROM workspaces WHERE name = '${workspace}')`
     // Without a role, theirs goes to a group nobody is in, so that it can be given back.
     const change = role ? `role = '${role}', subject = replace(subject, 'was:', '')` : "subject = 'was:' || subject"
-    psql(DATABASE, `UPDATE workspace_roles SET ${change} WHERE ${theirs}`)
+    psql(this.database, `UPDATE workspace_roles SET ${change} WHERE ${theirs}`)
   }
 
   /** Makes a branch at the head of `main`, outside the editor. */
