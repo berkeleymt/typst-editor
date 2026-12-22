@@ -54,6 +54,23 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
         .await;
 }
 
+/// A file with Windows line endings is edited as `\n` lines, as the editor
+/// shows it, and saved with its `\r\n` endings, the edit where it was made.
+#[tokio::test]
+async fn a_file_with_windows_line_endings_keeps_them_and_edits_land_in_place() {
+    let app = App::start().await;
+    app.workspace("docs", &[("main.typ", "one\r\ntwo\r\nthree\r\n")])
+        .await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    assert_eq!(a.open("main.typ").await, "one\ntwo\nthree\n");
+    // At the end of "two", by the offset the editor has.
+    a.insert("main.typ", 7, "!").await;
+    session.saved("main.typ", "one\r\ntwo!\r\nthree\r\n").await;
+}
+
 /// Postgres refuses to log one edit. Everyone still gets it, and with the next
 /// edit it is logged after all: a crash before the autosave loses neither.
 #[tokio::test]
