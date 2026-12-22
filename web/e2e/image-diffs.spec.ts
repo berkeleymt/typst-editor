@@ -26,7 +26,7 @@ test('a commit shows the images it added, and old and new of those it changed', 
   await alice.replace('logo.svg', picture('blue').replace('width="40"', 'width="60"'))
   await alice.replace('new.png', PIXEL)
   await alice.replace('broken.png', Buffer.from([0xff, 0xfe, 0x00]))
-  await alice.delete('old.svg')
+  await alice.remove('old.svg')
   await alice.commit('Change the pictures')
 
   await openNewest(alice)
