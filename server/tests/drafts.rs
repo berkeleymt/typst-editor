@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
-    ADMINS, App, Body, STAFF, Session,
+    ADMINS, App, Body, Session,
     model::{Behaviour, Model},
 };
 
@@ -25,22 +25,13 @@ async fn app(model: &Model) -> App {
         ("OPENROUTER_API_KEY", "test-key"),
         ("OPENROUTER_URL", model.url.as_str()),
     ];
-    let app = App::start_with(&settings).await;
-    app.idp.person("ada", &[STAFF]);
-    app
+    App::start_with(&settings).await
 }
 
 async fn draft(session: &Session<'_>, paths: &[&str]) -> Value {
     let url = format!("{}/draft", session.path);
     let answer = session.person.post(&url, json!({ "paths": paths })).await;
     answer.json()["text"].clone()
-}
-
-async fn conflicted(session: &Session<'_>, path: &str) {
-    let reached =
-        support::eventually(async || support::names(&session.view().await["conflicts"]) == [path])
-            .await;
-    assert!(reached, "{path} never showed up as a conflict");
 }
 
 fn sent(request: &Value) -> &str {
@@ -52,7 +43,7 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
     let model = Model::start().await;
     let app = app(&model).await;
     let remote = app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     // Still being typed when the list of changes opens.
@@ -65,9 +56,7 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
         .await
         .ok();
     let rename = json!({ "from": "parking.typ", "to": "venue/parking.typ" });
-    ada.post(&format!("{}/rename", session.path), rename)
-        .await
-        .ok();
+    session.post("rename", rename).await.ok();
 
     model.says("\"Ask for a signed waiver at check-in.\"\n");
     let text = draft(&session, &["check-in.typ", "venue/parking.typ"]).await;
@@ -99,7 +88,7 @@ async fn a_rewritten_renamed_file_is_still_one_rename() {
     let model = Model::start().await;
     let app = app(&model).await;
     app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.rename("snacks.typ", "lunch.typ").await.ok();
     session
@@ -126,7 +115,7 @@ async fn a_folder_in_a_deleted_files_place_is_not_sent_with_it() {
     let app = app(&model).await;
     app.workspace("docs", &[("notes", "Old notes.\n"), ("main.typ", "Hi.\n")])
         .await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.remove("notes").await.ok();
     session
@@ -147,11 +136,11 @@ async fn a_conflict_settled_with_mains_version_can_be_described() {
     let model = Model::start().await;
     let app = app(&model).await;
     let remote = app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
     remote.push("Rewrite", &[("snacks.typ", "Cake.\n")]);
-    conflicted(&session, "snacks.typ").await;
+    session.conflict("snacks.typ").await;
     session.resolve("snacks.typ", "theirs").await.ok();
 
     model.says("Keep main's snacks");
@@ -165,11 +154,11 @@ async fn a_conflict_settled_with_your_version_is_not_called_mains_after_a_rename
     let model = Model::start().await;
     let app = app(&model).await;
     let remote = app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
     remote.push("Rewrite", &[("snacks.typ", "Cake.\n")]);
-    conflicted(&session, "snacks.typ").await;
+    session.conflict("snacks.typ").await;
     session.resolve("snacks.typ", "mine").await.ok();
     session.rename("snacks.typ", "lunch.typ").await.ok();
 
@@ -190,7 +179,7 @@ async fn a_huge_change_is_cut_short_without_hiding_the_other_files() {
     let model = Model::start().await;
     let app = app(&model).await;
     app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session
         .write("check-in.typ", "é".repeat(500_000))
@@ -219,7 +208,7 @@ async fn without_a_usable_answer_there_is_no_draft_and_committing_still_works() 
     let model = Model::start().await;
     let app = app(&model).await;
     let remote = app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
 
@@ -249,7 +238,7 @@ async fn an_admin_can_turn_drafts_off_and_nothing_is_sent() {
     let app = app(&model).await;
     app.workspace("docs", FILES).await;
     app.idp.person("grace", &[ADMINS]);
-    let (ada, grace) = (app.sign_in("ada").await, app.sign_in("grace").await);
+    let (ada, grace) = (app.staff("ada").await, app.sign_in("grace").await);
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
     model.says("Offer fruit");
@@ -282,9 +271,8 @@ async fn an_admin_can_turn_drafts_off_and_nothing_is_sent() {
 #[tokio::test]
 async fn without_a_key_there_are_no_drafts() {
     let app = App::start().await;
-    app.idp.person("ada", &[STAFF]);
     app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
     assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);

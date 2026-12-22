@@ -1,4 +1,6 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
+import { readFileSync } from 'node:fs'
+
 import { expect, expectText, test, tick } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
@@ -200,7 +202,7 @@ test('closing the history brings back the open files', async ({ startSession }) 
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'History' }).click()
   await expect(page).toHaveURL(/\/history/)
-  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').last().click()
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link', { name: alice.session.workspace }).click()
   await expect(page.locator('.cm-content')).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
@@ -449,6 +451,65 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
 })
 
+test("a file's menu duplicates, downloads, copies its path and shows its history", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
+  const { page } = alice
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await alice.open('drafts/intro.typ')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => files.getByRole('row', { name, exact: true })
+  const openMenu = (name: string) => row(name).click({ button: 'right' })
+  const choose = async (name: string, action: string) => {
+    await openMenu(name)
+    await page.getByRole('menuitem', { name: action, exact: true }).click()
+  }
+
+  await openMenu('intro.typ')
+  await expect(page.getByRole('menuitem')).toHaveText([/^Rename/, 'Duplicate', 'Move', 'Copy path', 'Download', 'File history', 'New file', 'Upload files', /^Delete/])
+  await page.keyboard.press('Escape')
+
+  // Both take what was typed a moment ago, before it is autosaved.
+  await alice.typeAtEndOf(1, ' typed')
+  await choose('intro.typ', 'Duplicate')
+  await expect(page).toHaveURL(/intro-copy\.typ/)
+  await expect(page.locator('.cm-content')).toHaveText('Intro typed')
+  await alice.typeAtEndOf(1, ' more')
+  const download = page.waitForEvent('download')
+  await choose('intro-copy.typ', 'Download')
+  expect((await download).suggestedFilename()).toBe('intro-copy.typ')
+  expect(readFileSync(await (await download).path(), 'utf8')).toBe('Intro typed more')
+  await choose('intro.typ', 'Duplicate')
+  await expect(page).toHaveURL(/intro-copy-2\.typ/)
+
+  await choose('intro.typ', 'Copy path')
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('drafts/intro.typ')
+
+  await row('intro-copy.typ').click()
+  await row('intro-copy.typ').focus()
+  await page.keyboard.press('F2')
+  await page.getByLabel('New name').fill('renamed.typ')
+  await page.keyboard.press('Enter')
+  await row('renamed.typ').focus()
+  await page.keyboard.press('Delete')
+  await page.getByRole('button', { name: 'Delete file' }).click()
+  await expect(row('renamed.typ')).toHaveCount(0)
+
+  await choose('drafts', 'Folder history')
+  await expect(page).toHaveURL(/\/history\?folder=drafts/)
+  await expect(files).toHaveCount(0)
+  await page.goBack()
+  await choose('intro.typ', 'File history')
+  await expect(page).toHaveURL(/\/history\?path=drafts(\/|%2F)intro\.typ/)
+  await expect(files).toHaveCount(0)
+  await page.goBack()
+
+  // Without a session, only what changes nothing.
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Stop editing' }).click()
+  await openMenu('intro.typ')
+  await expect(page.getByRole('menuitem')).toHaveText(['Copy path', 'Download', 'File history'])
+})
+
 test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {
   const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
   const [alice] = await startSession({ 'main.typ': 'Main', ...files }, 'Alice')
@@ -463,4 +524,37 @@ test('a line shows under the title of the files while they are scrolled', async 
   await expect(header).not.toHaveCSS('box-shadow', 'none')
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
+})
+
+test('a right click elsewhere moves the open menu there', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('drafts/intro.typ')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const menu = page.getByRole('menu', { name: 'File actions' })
+  // By position: a menu that is open hides the rows from assistive technology.
+  const spotIn = async (name: string, left: number) => {
+    const box = (await files.getByRole('row', { name, exact: true }).boundingBox())!
+    return { x: box.x + left, y: box.y + box.height / 2 }
+  }
+  // Each is further left, as the open menu covers what is below and to the right.
+  const spots = [await spotIn('drafts', 60), await spotIn('other.typ', 40), await spotIn('drafts', 20)]
+
+  for (const [i, { x, y }] of spots.entries()) {
+    await page.mouse.click(x, y, { button: 'right' })
+    await expect(menu).toHaveCount(1)
+    await expect(menu.getByRole('menuitem', { name: 'Folder history' })).toHaveCount(i === 1 ? 0 : 1)
+    await expect.poll(async () => Math.abs((await menu.boundingBox())!.y - y)).toBeLessThan(12)
+  }
+  // It has the keyboard, and a plain click still only closes it.
+  await page.keyboard.press('ArrowDown')
+  await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeFocused()
+  const { x, y } = await spotIn('other.typ', 10)
+  await page.mouse.click(x, y)
+  await expect(menu).toHaveCount(0)
+  await expect(page).toHaveURL(/intro\.typ/)
+
+  await page.mouse.click(x, y, { button: 'right' })
+  await menu.getByRole('menuitem', { name: 'Rename' }).click()
+  await expect(page.getByLabel('New name')).toHaveValue('other.typ')
 })
