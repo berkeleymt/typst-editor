@@ -1,7 +1,31 @@
+import * as stylex from '@stylexjs/stylex'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
-import { Button } from '@/components/ui/button'
 import { meQuery } from '@/lib/api'
+
+import { LinkButton } from '../ui/button'
+import { color, radius, text } from '../ui/tokens.stylex'
+
+const styles = stylex.create({
+  screen: { display: 'grid', placeItems: 'center', minHeight: '100svh', padding: 24, backgroundColor: color.window },
+  card: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: 20,
+    width: '100%',
+    maxWidth: 360,
+    padding: 32,
+    borderRadius: radius.float,
+    borderWidth: 1,
+    borderColor: color.line,
+    backgroundColor: color.panel,
+    textAlign: 'center',
+  },
+  title: { fontSize: text.display, lineHeight: '28px', fontWeight: 600, letterSpacing: '-0.02em' },
+  about: { marginTop: 4, color: color.ink2 },
+  error: { color: color.bad },
+})
 
 type Search = { return_to?: string; error?: string }
 
@@ -20,25 +44,22 @@ export const Route = createFileRoute('/login')({
 
 function Login() {
   const { return_to, error } = Route.useSearch()
-  const href = `/auth/login?return_to=${encodeURIComponent(return_to ?? '/')}`
 
   return (
-    <main className="grid min-h-svh place-items-center p-6">
-      <div className="w-full max-w-sm space-y-6 text-center">
-        <div className="space-y-2">
-          <h1 className="text-2xl font-semibold tracking-tight">BMT Typst</h1>
-          <p className="text-sm text-muted-foreground">
-            Sign in with the Discord account you use in the BMT server.
-          </p>
+    <main {...stylex.props(styles.screen)}>
+      <div {...stylex.props(styles.card)}>
+        <div>
+          <h1 {...stylex.props(styles.title)}>BMT Typst</h1>
+          <p {...stylex.props(styles.about)}>Sign in with the Discord account you use in the BMT server.</p>
         </div>
         {error && (
-          <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">
+          <p role="alert" {...stylex.props(styles.error)}>
             Couldn't sign you in: {error}
           </p>
         )}
-        <Button asChild size="lg" className="w-full">
-          <a href={href}>Sign in with Discord</a>
-        </Button>
+        <LinkButton variant="primary" size="lg" href={`/auth/login?return_to=${encodeURIComponent(return_to ?? '/')}`}>
+          Sign in with Discord
+        </LinkButton>
       </div>
     </main>
   )
