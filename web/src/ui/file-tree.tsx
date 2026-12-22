@@ -214,7 +214,9 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
   )
 
   const item = (node: TreeNode) => {
-    const change = changes?.get(node.path)
+    const status = changes?.get(node.path)
+    // A folder in place of a deleted file isn't deleted itself.
+    const change = node.children && status === 'deleted' ? undefined : status
     const changeName = change && (renames?.has(node.path) ? `${marks[change].name} from ${renames.get(node.path)}` : marks[change].name)
     const here = people?.get(node.path) ?? []
     const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path)

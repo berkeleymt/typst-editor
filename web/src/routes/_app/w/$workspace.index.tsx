@@ -308,10 +308,13 @@ function Workspace({ slug }: { slug: string }) {
     [session],
   )
   // A deleted file stays in the tree, crossed out, until that is committed.
-  const treeFiles = useMemo(
-    () => [...new Set([...(files ?? []).map((f) => f.path), ...[...changes].filter(([, kind]) => kind === 'deleted').map(([path]) => path)])],
-    [files, changes],
-  )
+  // Not where a file and a folder would share a name: the tree shows what is there now.
+  const treeFiles = useMemo(() => {
+    const paths = new Set((files ?? []).map((f) => f.path))
+    const isReplaced = (gone: string) => [...paths].some((path) => path.startsWith(`${gone}/`) || gone.startsWith(`${path}/`))
+    const deleted = [...changes].filter(([path, kind]) => kind === 'deleted' && !isReplaced(path)).map(([path]) => path)
+    return [...new Set([...paths, ...deleted])]
+  }, [files, changes])
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 

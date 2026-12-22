@@ -100,3 +100,23 @@ test('a file named like a built-in property can be settled', async ({ startSessi
   await expect(dialog).toHaveCount(0)
   await expectText([alice], 'constructor', 'Text pushed')
 })
+
+test('a folder here can replace a file pushed under its name', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.replace('forms/waiver.typ', 'Waiver')
+  await alice.open('main.typ')
+  server.push(repo, { forms: 'A file' })
+
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  const mine = dialog.getByRole('region', { name: 'This session' })
+  await expect(mine).toContainText('A folder with this name.')
+  await expect(dialog.getByRole('region', { name: 'On main' })).toContainText('A file')
+  await mine.getByRole('button', { name: 'Use this' }).click()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await alice.commit('Keep the folder')
+  expect(server.list(repo)).toEqual(['forms/waiver.typ', 'main.typ'])
+})

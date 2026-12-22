@@ -283,3 +283,15 @@ test('a line shows under the title of the files while they are scrolled', async 
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
 })
+
+test('the file tree shows a folder in place of a deleted file, and a file in place of a deleted folder', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', forms: 'A file', 'notes/old.typ': 'Old' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.remove('forms')
+  await alice.replace('forms/waiver.typ', 'Waiver')
+  await alice.remove('notes/old.typ')
+  await alice.replace('notes', 'A file now')
+
+  const names = alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row')
+  await expect(names).toHaveText([/^forms$/, /^waiver\.typA$/, /^main\.typ$/, /^notesA$/])
+})
