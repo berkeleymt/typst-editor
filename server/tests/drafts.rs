@@ -286,7 +286,7 @@ async fn an_admin_can_turn_drafts_off_and_nothing_is_sent() {
     let app = app(&model).await;
     app.workspace("docs", FILES).await;
     app.idp.person("grace", &[ADMINS]);
-    let (ada, grace) = (app.staff("ada").await, app.staff("grace").await);
+    let (ada, grace) = (app.staff("ada").await, app.sign_in("grace").await);
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
     model.says("Offer fruit");
