@@ -473,7 +473,7 @@ async fn write_file(
         path,
         content: content.to_vec(),
     };
-    autosave(&state, &access, session_id, change).await
+    autosave(&state, &access, session_id, change, Vec::new()).await
 }
 
 async fn delete_file(
@@ -483,11 +483,11 @@ async fn delete_file(
 ) -> Result<StatusCode, ApiError> {
     let path = clean_path(&path)?;
     let change = Change::Delete { path: path.clone() };
-    let done = autosave(&state, &access, session_id, change).await?;
+    let renames = db::session_renames(&state.db, session_id).await?;
+    let done = autosave(&state, &access, session_id, change, Vec::new()).await?;
     // A file deleted after being renamed in the session shows up as its old
     // name deleted, so that is where its editors are credited. Not if the old
     // name is a file again: that one is someone else's.
-    let renames = db::session_renames(&state.db, session_id).await?;
     if let Some((from, _)) = renames.into_iter().find(|(_, to)| *to == path) {
         let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
         let (refname, old_name) = (session.branch.clone(), from.clone());
@@ -498,7 +498,6 @@ async fn delete_file(
             db::merge_file_edits(&state.db, session_id, &path, &from).await?;
         }
     }
-    db::forget_renames_to(&state.db, session_id, &path).await?;
     Ok(done)
 }
 
@@ -537,8 +536,7 @@ async fn rename(
         from: from.clone(),
         to: to.clone(),
     };
-    let done = autosave(&state, &access, session_id, change).await?;
-    db::record_renames(&state.db, session.id, &moved).await?;
+    let done = autosave(&state, &access, session_id, change, moved.clone()).await?;
     db::move_file_edits(&state.db, session.id, &from, &to).await?;
     // Moving a file is a change to it, whoever typed in it before.
     let by = std::slice::from_ref(&access.user.id);
@@ -555,6 +553,7 @@ async fn autosave(
     access: &Access<Write>,
     session_id: Uuid,
     change: Change,
+    moved: Vec<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
@@ -572,22 +571,35 @@ async fn autosave(
     };
     let author = author(&access.user);
     let refname = session.branch.clone();
+    let deleted = match &change {
+        Change::Delete { path } => Some(path.clone()),
+        _ => None,
+    };
+    let db = state.db.clone();
     // Live edits go to git first, so a move carries them along; afterwards the
     // live documents follow what git has: moved with the file, or brought in
     // line with its new content.
-    state
+    let (done, recorded) = state
         .collab
         .exclusive(&ctx, move || async move {
             let done = repo
                 .run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
                 .await;
             let reset = done.is_ok().then_some(reset);
-            (done, reset)
+            // Along with the change itself, so that a file moved to a name that
+            // just became free isn't taken for the one deleted there.
+            let recorded = match (&done, deleted) {
+                (Err(_), _) => Ok(()),
+                (Ok(_), Some(path)) => db::forget_renames_to(&db, session_id, &path).await,
+                (Ok(_), None) => db::record_renames(&db, session_id, &moved).await,
+            };
+            ((done, recorded), reset)
         })
-        .await?
-        // The only ways this fails are ones the person caused: a missing
-        // source or an existing target.
-        .map_err(|e| bad(&e.to_string()))?;
+        .await?;
+    // The only ways this fails are ones the person caused: a missing source or
+    // an existing target.
+    done.map_err(|e| bad(&e.to_string()))?;
+    recorded?;
     db::record_edit(&state.db, session.id).await?;
     if let Some(path) = put {
         let by = std::slice::from_ref(&access.user.id);
