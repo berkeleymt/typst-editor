@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
-import { ApiError, encodePath, filesAtUrl, json, post, request, sessionUrl } from './api'
+import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
 import type { FileEdits } from './generated/FileEdits'
 import type { LogAuthor } from './generated/LogAuthor'
@@ -70,7 +70,7 @@ export const contentQuery = (slug: string, source: Source, path: string) =>
   queryOptions({
     queryKey: ['content', slug, source, path],
     queryFn: async (): Promise<Content> => {
-      const url = 'saved' in source ? `/api/w/${slug}/saved/${source.saved}` : `${filesAtUrl(slug, source.commit)}/${encodePath(path)}`
+      const url = 'saved' in source ? `/api/w/${slug}/saved/${source.saved}` : fileUrlAt(commitUrl(slug, source.commit), path)
       let bytes: ArrayBuffer
       try {
         bytes = await (await request(url)).arrayBuffer()
