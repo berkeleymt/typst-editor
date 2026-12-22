@@ -16,4 +16,11 @@ test('an escaped dollar, bracket or quote gets no closing one', async ({ startSe
     await alice.type(typed)
     await expect.poll(() => alice.text()).toBe(text)
   }
+
+  // Taking one back leaves the bracket that closes the block.
+  await alice.replaceText('')
+  await alice.type('#[draft \\[')
+  await alice.page.keyboard.press('Backspace')
+  await alice.type('$')
+  await expect.poll(() => alice.text()).toBe('#[draft \\$]')
 })
