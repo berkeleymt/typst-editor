@@ -25,7 +25,8 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await choose('end.typ', 'Move')
   await alice.page.getByLabel('New path').fill('end.typ')
   await alice.page.keyboard.press('Enter')
-  await expect.poll(() => alice.savedText('end.typ')).toBe('End')
+  // Reading it before it has moved fails rather than giving another text.
+  await expect(async () => expect(await alice.savedText('end.typ')).toBe('End')).toPass({ timeout: 20_000 })
   expect(await alice.savedText('chapters/intro.typ')).toBe('Intro')
 
   // Until the move is committed, the branch still has the file under its old name.
@@ -59,7 +60,7 @@ test("pages of a draft go away with it when the branch's file has errors", async
   const [alice] = await startSession({ 'main.typ': '#missing' }, 'Alice')
   await alice.open('main.typ')
   const problems = alice.page.getByText('1 error', { exact: true })
-  const pages = alice.page.locator('.typst-pages svg')
+  const pages = alice.page.locator('.typst-pages .sheet')
   await expect(problems).toBeVisible()
   await alice.deleteLastCharacters(1, '#missing'.length)
   await alice.type('Fixed')
@@ -155,7 +156,7 @@ test('closing the history brings back the open files', async ({ startSession }) 
   await alice.open('main.typ')
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'History' }).click()
-  await page.getByRole('button', { name: 'Close history' }).click()
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').last().click()
   await expect(page.locator('.cm-content')).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })

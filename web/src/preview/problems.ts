@@ -14,6 +14,13 @@ export type Problem = {
 
 const placeName = ({ package: from, path, line }: DiagnosticPlace) => `${from ? `${from}: ` : ''}${path}:${line}`
 
+/** What to underline in one file. */
+export const marksIn = (problems: Problem[], file: string | undefined) =>
+  problems.flatMap(({ severity, message, place }) => (place && place.path === file ? [{ ...place, severity, message }] : []))
+
+export const filesWithErrors = (problems: Problem[]) =>
+  new Set(problems.flatMap(({ severity, place }) => (severity === 'error' && place ? [place.path] : [])))
+
 export function toProblem({ severity, message, trace, ...found }: Diagnostic): Problem {
   const at = { ...found, message }
   return {

@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ComponentProps, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useCallback, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import { HistoryDialog } from '@/components/history-dialog'
@@ -30,9 +30,9 @@ import { rememberEditing, wasEditing } from '@/lib/editing'
 import { SessionSocket } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
-import { filesChanged } from '@/lsp/client'
+import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
-import type { Problem } from '@/preview/problems'
+import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
 import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
 import { ConfirmDialog } from '@/ui/dialog'
@@ -184,14 +184,10 @@ function Workspace({ slug }: { slug: string }) {
     pin(pinned.length > 0 || !compiled ? [] : [compiled])
   }
 
-  // Files that changed other than by typing here (a collaborator, an outside push) are re-read by tinymist.
-  const blobs = useRef(new Map<string, string>())
+  // After every render: the server starts only once a Typst file is on screen.
   useEffect(() => {
-    if (!sessionId || !session) return
-    const changed = session.files.filter((f) => blobs.current.has(f.path) && blobs.current.get(f.path) !== f.blob)
-    blobs.current = new Map(session.files.map((f) => [f.path, f.blob]))
-    filesChanged(slug, sessionId, changed.map((f) => f.path).filter((path) => path !== file))
-  }, [session, slug, sessionId, file])
+    if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, editing: file })
+  })
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)
@@ -295,14 +291,8 @@ function Workspace({ slug }: { slug: string }) {
   useCommands(commands)
 
   const problems = compiled ? found : NO_PROBLEMS
-  const marks = useMemo(
-    () => problems.flatMap(({ severity, message, place }) => (place && place.path === file ? [{ ...place, severity, message }] : [])),
-    [problems, file],
-  )
-  const filesWithErrors = useMemo(
-    () => new Set(problems.flatMap(({ severity, place }) => (severity === 'error' && place ? [place.path] : []))),
-    [problems],
-  )
+  const marks = useMemo(() => marksIn(problems, file), [problems, file])
+  const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
 
   const editorOptions = {
     marks,
@@ -448,7 +438,7 @@ function Workspace({ slug }: { slug: string }) {
                   selected={file}
                   changes={sessionId ? changes : undefined}
                   renames={renames}
-                  errors={filesWithErrors}
+                  errors={errorFiles}
                   canEdit={sessionId !== null}
                   onSelect={show}
                   onKeep={tabs.keep}

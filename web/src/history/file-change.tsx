@@ -7,11 +7,12 @@ import type { ChangedFile } from '@/lib/api'
 import { contentQuery, type LogEntry, type Source } from '@/lib/history'
 import { Button as PushButton, IconButton } from '@/ui/button'
 import { Diff, PlainText } from '@/ui/diff'
-import { Skeleton } from '@/ui/feedback'
 import { ChevronRight, History } from '@/ui/icons'
 import { cls, shared } from '@/ui/styles'
 import { color, motion, text } from '@/ui/tokens.stylex'
+import { Loading, Note } from './notes'
 import type { Target } from './restore'
+import { SettledConflict } from './settled-conflict'
 
 const styles = stylex.create({
   file: { borderBottomWidth: 1, borderColor: color.line },
@@ -33,8 +34,6 @@ const styles = stylex.create({
   kind: { fontSize: text.small, fontWeight: 400, color: color.ink3, flexShrink: 0 },
   added: { color: color.ok },
   deleted: { color: color.bad },
-  note: { paddingBlock: 12, paddingInline: 34, color: color.ink3 },
-  loading: { display: 'flex', flexDirection: 'column', gap: 10, paddingBlock: 14, paddingInline: 34 },
 })
 
 const kinds = { added: 'Added', modified: '', deleted: 'Deleted', renamed: 'Renamed' }
@@ -60,8 +59,11 @@ function versionIn(entry: LogEntry, file: ChangedFile): Source | null {
 /** One file of an entry; its content is only read once it is open. */
 export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestore, isRestoring }: Props) {
   const [open, setOpen] = useState(startsOpen)
-  const version = versionIn(entry, file)
-  const kind = file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
+  const isSettled = entry.kind === 'commit' && !!entry.resolved?.paths.includes(file.path)
+  // Git doesn't say so when settling a conflict kept the file deleted.
+  const result = useQuery({ ...contentQuery(slug, { commit: entry.id }, file.path), enabled: isSettled })
+  const version = isSettled && result.data?.kind !== 'text' && result.data?.kind !== 'binary' ? null : versionIn(entry, file)
+  const kind = isSettled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
   return (
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
       <div {...stylex.props(styles.header)}>
@@ -81,7 +83,15 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
           </PushButton>
         )}
       </div>
-      <DisclosurePanel>{open && (entry.kind === 'saved' ? <Saved slug={slug} id={entry.id} path={file.path} /> : <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} />)}</DisclosurePanel>
+      <DisclosurePanel>
+        {!open ? null : entry.kind === 'saved' ? (
+          <Saved slug={slug} id={entry.id} path={file.path} />
+        ) : entry.resolved?.paths.includes(file.path) ? (
+          <SettledConflict slug={slug} commit={entry.id} conflict={entry.resolved} path={file.path} onRestore={onRestore} isRestoring={isRestoring} />
+        ) : (
+          <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} />
+        )}
+      </DisclosurePanel>
     </Disclosure>
   )
 }
@@ -108,12 +118,3 @@ function Change({ slug, commit, parent, file }: { slug: string; commit: string; 
   if (old === now) return <Note>{file.from ? 'Moved without other changes.' : 'This file is empty.'}</Note>
   return <Diff before={old} after={now} />
 }
-
-const Note = ({ children }: { children: React.ReactNode }) => <p {...stylex.props(styles.note)}>{children}</p>
-
-const Loading = () => (
-  <div role="status" aria-label="Loading" {...stylex.props(styles.loading)}>
-    <Skeleton width="60%" />
-    <Skeleton width="45%" />
-  </div>
-)

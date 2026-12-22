@@ -30,6 +30,48 @@ test('links in a document never run script for whoever clicks them', async ({ st
     .toBeGreaterThan(5)
 })
 
+test('signing out leaves no document text in the browser', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Secret problem\n' }, 'Alice')
+  const { page } = alice
+  const kept = (of: typeof page) =>
+    of.evaluate(async () => [
+      ...Object.keys(localStorage).filter((key) => /:(doc|unsent|kept|main|sending):/.test(key)),
+      ...(await indexedDB.databases()).map(({ name }) => name),
+    ])
+  await alice.open('main.typ')
+  // A second tab with the same file open, which never hears that its edits arrived.
+  const tab = await page.context().newPage()
+  await tab.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    server.onMessage((message) => {
+      if (message !== 'received') ws.send(message)
+    })
+  })
+  await tab.goto(page.url())
+  await tab.locator('.cm-content').click()
+  await tab.keyboard.type('More. ')
+  await expect(page.locator('.cm-content')).toContainText('More. ')
+  await expect.poll(() => kept(page)).not.toEqual([])
+
+  // Signing out is on the home page; the second tab keeps the file open.
+  await page.goto('/')
+  const signOut = async () => {
+    await page.getByRole('button', { name: /Alice/ }).click()
+    await page.getByRole('menuitem', { name: 'Sign out' }).click()
+  }
+  // Text that hasn't reached the server is lost by signing out, so that asks
+  // first, also when it is only on its way.
+  page.once('dialog', (dialog) => dialog.dismiss())
+  await signOut()
+  await expect(page.getByRole('button', { name: /Alice/ })).toBeVisible()
+  page.once('dialog', (dialog) => dialog.accept())
+  await signOut()
+
+  await page.waitForURL('**/login*')
+  await tab.waitForURL('**/login*')
+  await expect.poll(() => kept(page)).toEqual([])
+})
+
 test("a cursor carries its person's name, whatever their browser says", async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Hello\n' }, 'Alice', 'Bob')
   await bob.page.route('**/api/me', async (route) => {

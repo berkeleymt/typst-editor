@@ -1,13 +1,14 @@
-/** Documents made of several files: the preview follows every change to any of them. */
+/** Writing documents made of several files: what the preview shows, and what the editor knows about them. */
 import type { Page } from '@playwright/test'
 
-import { packageArchive, picture } from './support/documents.ts'
+import { packageArchive, picture, renamedFont } from './support/documents.ts'
 import { expect, test } from './support/fixtures.ts'
 
 // The service worker's own requests can't be answered by a test.
 test.use({ serviceWorkers: 'block' })
 
 const pages = (page: Page) => page.locator('.typst-pages')
+const drawn = (page: Page) => pages(page).evaluate((host) => (host.shadowRoot ?? host).innerHTML)
 /** The first preview waits for the compiler to load. */
 const FIRST = { timeout: 90_000 }
 
@@ -71,7 +72,7 @@ test('the preview notices files added, renamed and deleted after it first asked 
   await expect(page.getByText('1 error', { exact: true })).toBeVisible()
 })
 
-test('a package whose download failed is tried again', async ({ startSession }) => {
+test('a package whose download failed is tried again, and is known to completion', async ({ startSession }) => {
   const [person] = await startSession({ 'main.typ': '#import "@preview/banner:0.1.0"\n#banner.canvas[Hello]\n' }, 'Alice')
   const { page } = person
   let working = false
@@ -87,9 +88,122 @@ test('a package whose download failed is tried again', async ({ startSession }) 
       : route.fulfill({ status: 503 }),
   )
   await person.open('main.typ')
-  await expect(page.getByText(/^\d+ errors?$/)).toBeVisible(FIRST)
+  await expect(await person.openProblems(FIRST)).toContainText("couldn't download @preview/banner:0.1.0")
+  await page.keyboard.press('Escape')
 
   working = true
   await person.typeAtEndOf(2, ' World')
   await expect(pages(page)).toContainText('Banner: Hello')
+
+  await person.typeAtEndOf(2, ' #banner.can')
+  await page.keyboard.press('Control+Space')
+  await expect(page.getByRole('option', { name: /^canvas/ })).toBeVisible(FIRST)
+})
+
+test('a font uploaded to the workspace is used, and a missing one gives a warning', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': '#set text(font: "Handbk Sans Mono")\nHello\n' }, 'Alice')
+  const { page } = person
+  await person.open('main.typ')
+  await expect(await person.openProblems(FIRST)).toContainText('unknown font family: handbk sans mono')
+  await page.keyboard.press('Escape')
+  const before = await drawn(page)
+
+  const { request } = page.context()
+  const names: string[] = await (await request.get('/api/typst/fonts')).json()
+  for (const name of names) {
+    const font = await (await request.get(`/api/typst/fonts/${name}`)).body()
+    const renamed = renamedFont(font, 'DejaVu Sans Mono', 'Handbk Sans Mono')
+    if (!renamed.equals(font)) await person.replace(`fonts/${name}.ttf`, renamed)
+  }
+  await expect(page.getByText('1 warning', { exact: true })).toBeHidden()
+  await expect(pages(page)).toContainText('Hello')
+  await expect.poll(() => drawn(page)).not.toBe(before)
+})
+
+test('errors name the missing file, and one in an included file counts once', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'main.typ': '#include "chapters/one.typ"\n', 'chapters/one.typ': '#image("missing-north-desk.png")\n' },
+    'Alice',
+  )
+  await person.open('main.typ')
+  const problems = await person.openProblems(FIRST)
+  await expect(problems).toContainText('file not found (searched at chapters/missing-north-desk.png)')
+  await expect(problems.getByRole('listitem')).toHaveCount(1)
+
+  await person.replace('chapters/one.typ', '#text(size: 11)[Event check in]\n')
+  await expect(problems).toContainText('expected length, found integer')
+  await expect(problems).toContainText('from main.typ:1')
+  await expect(problems.getByRole('listitem')).toHaveCount(1)
+})
+
+test('several missing files are each named where they are used', async ({ startSession }) => {
+  const [person] = await startSession(
+    {
+      'main.typ':
+        '#let asset = "logo.png"\n' +
+        '#context [🦡 #image("a.png")]\n' +
+        '#context image(\n"//maps two/b.png")\n' +
+        '#context image(asset)\n' +
+        '#context image("old-a.png".replace("old-", ""))\n' +
+        '#context image("old-a.png")\n' +
+        '#context { import "@preview/banner:0.1.0": * }\n' +
+        '#import "@preview/outer:0.1.0": inner\n#context inner()\n',
+    },
+    'Alice',
+  )
+  const { page } = person
+  await page.context().route('**/api/typst/packages/**', (route) =>
+    route.request().url().includes('outer-')
+      ? route.fulfill({
+          body: packageArchive({
+            'typst.toml': '[package]\nname = "outer"\nversion = "0.1.0"\nentrypoint = "lib.typ"\n',
+            'lib.typ': '#let inner() = { import "@preview/inner:1.0.0": * }\n',
+          }),
+        })
+      : route.fulfill({ status: 503 }),
+  )
+  await person.open('main.typ')
+  const problems = await person.openProblems(FIRST)
+  await expect(problems.getByText('file not found (searched at a.png)')).toBeVisible()
+  await expect(problems.getByText('file not found (searched at maps two/b.png)')).toBeVisible()
+  // A path that is worked out isn't guessed at.
+  await expect(problems.getByText('file not found (searched at old-a.png)')).toHaveCount(1)
+  // Only the imports are blamed on the downloads.
+  await expect(problems.getByText("couldn't download @preview/banner:0.1.0")).toHaveCount(1)
+  await expect(problems.getByText("couldn't download @preview/inner:1.0.0")).toHaveCount(1)
+  await expect(problems.getByRole('listitem')).toHaveCount(7)
+})
+
+test('image names complete, from the folder of the file or of the workspace', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'chapters/one.typ': '#image("")\n#image(\n  "old.png")\n#image(alt: "Chart")\n', 'images/diagram.png': '' },
+    'Alice',
+  )
+  const { page } = person
+  const relative = page.getByRole('option', { name: '../images/diagram.png', exact: true })
+  const cursorBefore = async (line: number, end: string) => {
+    await person.goToEndOf(line)
+    for (let i = 0; i < end.length; i++) await page.keyboard.press('ArrowLeft')
+  }
+  await person.open('chapters/one.typ')
+  await cursorBefore(1, '")')
+  await page.keyboard.press('Control+Space')
+  await expect(relative).toBeVisible()
+  await page.keyboard.type('/')
+  await page.getByRole('option', { name: '/images/diagram.png', exact: true }).click()
+  await expect.poll(() => person.text()).toContain('#image("/images/diagram.png")')
+
+  // Picking a name replaces the old one, also what is after the cursor.
+  await cursorBefore(3, 'old.png")')
+  await page.keyboard.press('Control+Space')
+  await relative.click()
+  await expect.poll(() => person.text()).toContain('"../images/diagram.png")')
+  expect(await person.text()).not.toContain('old.png')
+
+  // A name that has no closing quote yet doesn't reach into the next string.
+  await cursorBefore(4, 'alt: "Chart")')
+  await page.keyboard.type('"')
+  await page.keyboard.press('Control+Space')
+  await relative.click()
+  await expect.poll(() => person.text()).toContain('#image("../images/diagram.pngalt: "Chart")')
 })
