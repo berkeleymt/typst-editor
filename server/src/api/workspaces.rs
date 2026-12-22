@@ -2491,6 +2491,9 @@ async fn check(
             let mut base = ops::session_base(r, recorded, tip)?;
             // Compared on the default branch, which can have changes the session doesn't.
             let before = ops::branch_head(r, &branch)?;
+            // Read first: the default branch can already have one side of a rename.
+            let changed = ops::changed_files(r, base, tip)?;
+            let mut paths = ops::with_needed(request.paths, &changed, &renames);
             if ops::has_settled_changes(r, base, tip, before)? {
                 // As the commit does first, but on a copy of the session.
                 let copy = format!("refs/checks/{}", Uuid::new_v4());
@@ -2500,7 +2503,6 @@ async fn check(
                 (base, tip) = followed?;
             }
             let changed = ops::changed_files(r, base, tip)?;
-            let mut paths = ops::with_needed(request.paths, &changed, &renames);
             paths.retain(|p| changed.iter().any(|f| f.path == *p));
             let Some(chosen) = ops::select(r, base, tip, &paths)? else {
                 return Ok(None);
