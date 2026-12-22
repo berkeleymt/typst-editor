@@ -7,8 +7,8 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
 use reqwest::StatusCode;
-use serde_json::Value;
-use support::{App, STAFF};
+use serde_json::{Value, json};
+use support::{ADMINS, App, Remote, STAFF};
 
 /// `git daemon` serving the app's remotes: unlike a remote that is a folder
 /// on the same disk, it runs the repository's hooks on a push.
@@ -114,4 +114,31 @@ async fn an_unreachable_repository_says_so_and_keeps_the_work() {
         ["main.typ"]
     );
     assert_eq!(session.read("main.typ").await.text(), "= Ada's title\n");
+}
+
+#[tokio::test]
+async fn a_workspace_needs_a_repository_with_its_branch() {
+    let (app, _daemon) = Daemon::start().await;
+    app.remote("bmt/docs", &[("main.typ", "= Docs\n")]);
+    Remote::create_empty(&app.path().join("remotes/bmt/empty"));
+    app.idp.person("grace", &[ADMINS]);
+    let grace = app.sign_in("grace").await;
+    let create = async |repo: &str, branch: Option<&str>| {
+        let body =
+            json!({ "slug": "docs", "name": "Docs", "repo": repo, "default_branch": branch });
+        grace.post("/api/workspaces", body).await
+    };
+
+    for (repo, branch, says) in [
+        ("bmt/dcos", None, "the repository"),
+        ("bmt/empty", None, "the repository is empty"),
+        ("bmt/docs", Some("master"), "no branch called master"),
+    ] {
+        let refused = create(repo, branch).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{repo}");
+        let error: Value = serde_json::from_slice(&refused.body).unwrap();
+        assert!(error["error"].as_str().unwrap().contains(says), "{error}");
+    }
+    // The address is still free for the right repository.
+    create("bmt/docs", None).await.expect(StatusCode::CREATED);
 }

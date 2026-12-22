@@ -195,6 +195,27 @@ async fn create(
         return Err(bad("the repository should look like owner/name"));
     }
 
+    // A mistake here would only show once someone opens the workspace.
+    match state.repos.check(&new.repo, default_branch).await {
+        Ok(ops::Remote::Ready) => {}
+        Ok(ops::Remote::Empty) => {
+            return Err(bad(
+                "the repository is empty: push a first commit to it, then try again",
+            ));
+        }
+        Ok(ops::Remote::NoSuchBranch) => {
+            return Err(bad(&format!(
+                "the repository has no branch called {default_branch}"
+            )));
+        }
+        Err(e) => {
+            let Some(reason) = e.downcast_ref::<ops::RemoteError>() else {
+                return Err(e.into());
+            };
+            return Err(bad(&reason.to_string()));
+        }
+    }
+
     // The creator keeps admin through their own row; staff get edit through the
     // configured group. Finer rules later are more rows, not more code.
     let mut roles = vec![("user", user.id.as_str(), "admin")];

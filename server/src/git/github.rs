@@ -12,6 +12,12 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use openidconnect::reqwest;
 use serde::{Deserialize, Serialize};
 
+use super::ops::RemoteError;
+
+/// GitHub answers the same for a repository that doesn't exist and for one the
+/// App isn't installed on.
+const NOT_INSTALLED: &str =
+    "the repository wasn't found, or the editor's GitHub App isn't installed on it";
 const API: &str = "https://api.github.com";
 /// Installation tokens last an hour; get a new one well before that.
 const TOKEN_LIFETIME: Duration = Duration::from_secs(50 * 60);
@@ -69,6 +75,14 @@ impl GithubApp {
                 &jwt,
             )
             .await
+            .map_err(|e| {
+                let status = e.downcast_ref::<reqwest::Error>().and_then(|e| e.status());
+                if status == Some(reqwest::StatusCode::NOT_FOUND) {
+                    e.context(RemoteError::Unreachable(NOT_INSTALLED))
+                } else {
+                    e
+                }
+            })
             .with_context(|| format!("is the GitHub App installed on {repo}?"))?;
         let url = format!("{API}/app/installations/{}/access_tokens", installation.id);
         let access: AccessToken = self.get_json(self.http.post(url), &jwt).await?;

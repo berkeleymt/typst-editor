@@ -218,6 +218,35 @@ fn remote_error(e: git2::Error, doing: &'static str) -> anyhow::Error {
     anyhow::Error::new(RemoteError::Unreachable(reason)).context(doing)
 }
 
+/// What a repository named for a new workspace turns out to be.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Remote {
+    Ready,
+    /// No commits yet, on any branch.
+    Empty,
+    NoSuchBranch,
+}
+
+/// Asks the remote at `url` whether it has `branch`, without a clone.
+pub fn check_remote(url: &str, branch: &str, token: &Token) -> Result<Remote> {
+    let mut remote = git2::Remote::create_detached(url)?;
+    let connection = remote
+        .connect_auth(git2::Direction::Fetch, Some(callbacks(token)), None)
+        .map_err(|e| remote_error(e, "looking at the remote"))?;
+    let mut branches = connection
+        .list()?
+        .iter()
+        .filter_map(|head| head.name().strip_prefix("refs/heads/"))
+        .peekable();
+    Ok(if branches.peek().is_none() {
+        Remote::Empty
+    } else if branches.any(|name| name == branch) {
+        Remote::Ready
+    } else {
+        Remote::NoSuchBranch
+    })
+}
+
 /// Brings `branch` up to date with the remote. Only that branch: a branch that
 /// was replaced on the remote by one inside it (`x` by `x/y`) can't be fetched
 /// while the old one is still here, and would fail the whole fetch. Tags likewise.
