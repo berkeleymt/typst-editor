@@ -9,8 +9,8 @@ const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 
 /** Opens the newest commit in the history. */
 async function openNewest({ page, session }: Person) {
-  const { entries } = await (await page.request.get(`/api${session.workspacePage}/log?limit=1`)).json()
-  await page.goto(`${session.workspacePage}/history?entry=${entries[0].id}`)
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await page.goto(`${session.workspacePage}/-/history?entry=${entries[0].id}`)
 }
 
 const image = (page: Page, name: string) => page.getByRole('article').getByRole('img', { name, exact: true })
@@ -26,7 +26,7 @@ test('a commit shows the images it added, and old and new of those it changed', 
   await alice.replace('logo.svg', picture('blue').replace('width="40"', 'width="60"'))
   await alice.replace('new.png', PIXEL)
   await alice.replace('broken.png', Buffer.from([0xff, 0xfe, 0x00]))
-  await alice.delete('old.svg')
+  await alice.remove('old.svg')
   await alice.commit('Change the pictures')
 
   await openNewest(alice)

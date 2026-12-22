@@ -34,6 +34,6 @@ test('the search button finds text inside files, listed apart from file names', 
   const texts = page.getByRole('group', { name: 'Text in files' }).getByRole('menuitem')
   await expect(texts).toHaveText([/Free parking after 5/])
   await texts.click()
-  await expect.poll(() => new URL(page.url()).searchParams.get('file')).toBe('guides/venue.typ')
+  await expect(page).toHaveURL(alice.session.page('guides/venue.typ'))
   await expect(page.getByText('Ln 3,')).toBeVisible()
 })
