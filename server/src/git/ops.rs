@@ -331,6 +331,9 @@ pub fn commit_changes(
                 if base.get_path(Path::new(to)).is_ok() {
                     bail!("{to} already exists");
                 }
+                if entry.kind() == Some(ObjectType::Tree) && to.starts_with(&format!("{from}/")) {
+                    bail!("{from} can't be moved into itself");
+                }
                 update.remove(from)?;
                 update.upsert(to, entry.id(), file_mode(&entry))?;
             }
@@ -342,6 +345,25 @@ pub fn commit_changes(
     }
     let sig = signature(author)?;
     Ok(repo.commit(Some(refname), &sig, &sig, message, &tree, &[&parent])?)
+}
+
+/// The files in the folder `path` at `commit`, with their content; none if
+/// `path` isn't a folder there.
+pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    if !is_folder(&tree, path) {
+        return Ok(Vec::new());
+    }
+    let inside = format!("{path}/");
+    let mut files = Vec::new();
+    for file in list_files(repo, commit)? {
+        if file.path.starts_with(&inside)
+            && let Some(content) = read_file(repo, commit, &file.path)?
+        {
+            files.push((file.path, content));
+        }
+    }
+    Ok(files)
 }
 
 /// Identifies the content of `path` at `commit`; `None` if it isn't there.
@@ -694,36 +716,35 @@ pub fn squash(
     // the session had them, the settled ones from before they were settled.
     let fork = fork_point(&head, settled)?;
     let fork_tree = fork.tree()?;
-    let mut files: std::collections::BTreeMap<String, Option<(Oid, FileMode)>> = Default::default();
+    let mut files: Vec<(String, Option<(Oid, FileMode)>)> = Vec::new();
     for file in changed_files(repo, base, session)? {
+        if settled.iter().any(|s| s.path == file.path) {
+            continue;
+        }
         let entry = session_tree.get_path(Path::new(&file.path)).ok();
-        files.insert(file.path, entry.map(|e| (e.id(), file_mode(&e))));
+        files.push((file.path, entry.map(|e| (e.id(), file_mode(&e)))));
     }
+    // The settled ones go last: where one was a file and is now a folder the
+    // session has since edited in, the file is what the session's side had.
     for file in settled {
         let mode = [&session_tree, &head.tree()?, &fork_tree]
             .iter()
-            .find_map(|tree| tree.get_path(Path::new(&file.path)).ok())
+            // A folder there now says nothing about the file `ours` was.
+            .filter_map(|tree| tree.get_path(Path::new(&file.path)).ok())
+            .find(|e| e.kind() != Some(ObjectType::Tree))
             .map(|e| file_mode(&e))
             .unwrap_or(FileMode::Blob);
         let entry = match &file.ours {
             Some(content) => Some((repo.blob(content)?, mode)),
             None => None,
         };
-        files.insert(file.path.clone(), entry);
+        files.push((file.path.clone(), entry));
     }
-    let mut ours = TreeUpdateBuilder::new();
+    let mut ours_tree = fork_tree.clone();
     for (path, entry) in &files {
-        match entry {
-            Some((id, mode)) => {
-                ours.upsert(path, *id, *mode)?;
-            }
-            None if fork_tree.get_path(Path::new(path)).is_ok() => {
-                ours.remove(path)?;
-            }
-            None => {}
-        }
+        let entry = entry.map(|(id, mode)| (id, i32::from(mode)));
+        ours_tree = with_entry(repo, &ours_tree, path, entry)?;
     }
-    let ours_tree = repo.find_tree(ours.create_updated(repo, &fork_tree)?)?;
     let summary = message.lines().next().unwrap_or_default();
     let ours_commit = repo.commit(
         None,
@@ -798,21 +819,28 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     }
 
     // `head`, with each file the session changed put back to `from`'s version.
+    // Where `head` has a file named like a folder the session's file is in,
+    // that file is left out, so the two clash at commit instead of the
+    // session's files silently replacing it.
     let overlay = |from: &git2::Tree| -> Result<git2::Tree> {
-        let mut update = TreeUpdateBuilder::new();
+        let mut tree = head_tree.clone();
         for file in &changed {
-            let path = Path::new(&file.path);
-            match from.get_path(path) {
-                Ok(entry) => {
-                    update.upsert(&file.path, entry.id(), file_mode(&entry))?;
+            let entry = entry_at(from, &file.path);
+            for (end, _) in file.path.match_indices('/') {
+                let folder = &file.path[..end];
+                // Only where the session has a folder there. And checked in
+                // `tree` too: an earlier file of the same folder has already
+                // put the folder in place.
+                let in_the_way = is_folder(&tip_tree, folder)
+                    && entry_at(&tree, folder).is_some()
+                    && !is_folder(&tree, folder);
+                if in_the_way {
+                    tree = with_entry(repo, &tree, folder, None)?;
                 }
-                Err(_) if head_tree.get_path(path).is_ok() => {
-                    update.remove(&file.path)?;
-                }
-                Err(_) => {}
             }
+            tree = with_entry(repo, &tree, &file.path, entry)?;
         }
-        Ok(repo.find_tree(update.create_updated(repo, &head_tree)?)?)
+        Ok(tree)
     };
     let new_base_tree = overlay(&base_tree)?;
     let new_tip_tree = overlay(&tip_tree)?;
@@ -866,6 +894,18 @@ pub struct Conflict {
     /// Identifies the session's version, to send back when settling so that
     /// text typed since isn't overwritten; `None` if the session deleted the file.
     pub mine_version: Option<String>,
+    /// Set when one side has a folder where the other has a file: which side
+    /// the folder is on. That side's text is `None`; taking it takes the
+    /// folder and drops the other side's file.
+    pub folder: Option<Side>,
+}
+
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Mine,
+    Theirs,
 }
 
 /// The files that committing the session onto `branch` would conflict on.
@@ -892,6 +932,13 @@ pub fn conflicts(
                     .ok()
                     .map(|entry| entry.id().to_string()),
                 mine_version: file_version(repo, session, &path)?,
+                folder: if is_folder(&head_tree, &path) {
+                    Some(Side::Theirs)
+                } else if is_folder(&repo.find_commit(session)?.tree()?, &path) {
+                    Some(Side::Mine)
+                } else {
+                    None
+                },
                 path,
             })
         })
@@ -946,6 +993,8 @@ pub enum Resolved {
     Stale,
     /// One side deleted the file or it isn't text, so there is nothing to merge into.
     NotText,
+    /// The default branch has a folder where the session's file is.
+    Folder,
 }
 
 /// The versions of a conflicting file a choice was made looking at; each is
@@ -1001,19 +1050,15 @@ pub fn resolve(
         }
     }
 
+    // Keeping a file where the default branch has a folder would delete
+    // everything in that folder.
+    if matches!(keep, Keep::Mine) && is_folder(&head_tree, path) {
+        return Ok(Resolved::Folder);
+    }
+
     // `tree` with `path` as the default branch has it now.
     let with_theirs = |tree: &git2::Tree| -> Result<git2::Tree> {
-        let mut update = TreeUpdateBuilder::new();
-        match head_tree.get_path(Path::new(path)) {
-            Ok(entry) => {
-                update.upsert(path, entry.id(), file_mode(&entry))?;
-            }
-            Err(_) if tree.get_path(Path::new(path)).is_ok() => {
-                update.remove(path)?;
-            }
-            Err(_) => {}
-        }
-        Ok(repo.find_tree(update.create_updated(repo, tree)?)?)
+        with_entry(repo, tree, path, entry_at(&head_tree, path))
     };
 
     // Comparing against the default branch's version makes the session's
@@ -1051,6 +1096,66 @@ pub fn resolve(
     )?;
     set_ref(repo, session_ref, new_tip, "resolve")?;
     Ok(Resolved::Done(new_base))
+}
+
+/// `tree` with `path` holding `entry` (an object id and its file mode), or
+/// nothing. Whatever is in the way goes: a file where a folder of `path` has
+/// to be, a folder where the file has to be. Folders left empty are dropped.
+fn with_entry<'r>(
+    repo: &'r Repository,
+    tree: &git2::Tree,
+    path: &str,
+    entry: Option<(Oid, i32)>,
+) -> Result<git2::Tree<'r>> {
+    fn set(
+        repo: &Repository,
+        tree: Option<&git2::Tree>,
+        parts: &[&str],
+        entry: Option<(Oid, i32)>,
+    ) -> Result<Option<Oid>> {
+        let mut builder = repo.treebuilder(tree)?;
+        let name = parts[0];
+        let inside = if parts.len() == 1 {
+            entry
+        } else {
+            let folder = builder
+                .get(name)?
+                .filter(|e| e.kind() == Some(ObjectType::Tree))
+                .map(|e| e.id());
+            if folder.is_none() && entry.is_none() {
+                // Nothing of `path` is here to remove.
+                return Ok(tree.map(|tree| tree.id()));
+            }
+            let folder = folder.map(|id| repo.find_tree(id)).transpose()?;
+            set(repo, folder.as_ref(), &parts[1..], entry)?
+                .map(|id| (id, i32::from(FileMode::Tree)))
+        };
+        match inside {
+            Some((id, mode)) => {
+                builder.insert(name, id, mode)?;
+            }
+            None if builder.get(name)?.is_some() => builder.remove(name)?,
+            None => {}
+        }
+        Ok((!builder.is_empty()).then(|| builder.write()).transpose()?)
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let id = match set(repo, Some(tree), &parts, entry)? {
+        Some(id) => id,
+        None => repo.treebuilder(None)?.write()?,
+    };
+    Ok(repo.find_tree(id)?)
+}
+
+/// What `tree` has at `path`, as `with_entry` takes it.
+fn entry_at(tree: &git2::Tree, path: &str) -> Option<(Oid, i32)> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    Some((entry.id(), entry.filemode()))
+}
+
+fn is_folder(tree: &git2::Tree, path: &str) -> bool {
+    let entry = tree.get_path(Path::new(path)).ok();
+    entry.is_some_and(|entry| entry.kind() == Some(ObjectType::Tree))
 }
 
 fn file_mode(entry: &git2::TreeEntry) -> FileMode {
@@ -1397,7 +1502,39 @@ pub struct SearchHit {
     /// Counted from 1.
     #[ts(type = "number")]
     pub line: usize,
+    /// Where the match starts in the line, counted from 1 in UTF-16 units as the editor does.
+    #[ts(type = "number")]
+    pub column: usize,
+    /// The line, or the part of it around the match.
     pub text: String,
+}
+
+/// Where `query`, in lower case, first is in `line`, ignoring case.
+fn find_ignoring_case(line: &str, query: &str) -> Option<usize> {
+    let at = line.to_lowercase().find(query)?;
+    // A letter's lower case can be longer or shorter than the letter.
+    let mut lower = 0;
+    line.char_indices().find_map(|(start, c)| {
+        lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        (at < lower).then_some(start)
+    })
+}
+
+/// Cuts a long line to the part around the byte `at`, so that one minified
+/// file can't flood the results.
+fn around(line: &str, at: usize) -> String {
+    const LONGEST: usize = 200;
+    const BEFORE: usize = 40;
+    let start = line.len() - line.trim_start().len();
+    let line = line.trim_end();
+    if line[start..].chars().count() <= LONGEST {
+        return line[start..].to_owned();
+    }
+    let before = line[start..at].chars().count();
+    let skipped = before.saturating_sub(BEFORE);
+    let shown: String = line[start..].chars().skip(skipped).take(LONGEST).collect();
+    let ellipsis = if skipped > 0 { "…" } else { "" };
+    format!("{ellipsis}{shown}")
 }
 
 /// Lines containing `query` (ignoring case) in the text files at `commit`.
@@ -1413,13 +1550,12 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
             continue;
         };
         for (index, line) in text.lines().enumerate() {
-            if line.to_lowercase().contains(&query) {
-                // Long lines are cut so one minified file can't flood the results.
-                let text: String = line.trim().chars().take(200).collect();
+            if let Some(at) = find_ignoring_case(line, &query) {
                 hits.push(SearchHit {
                     path: file.path.clone(),
                     line: index + 1,
-                    text,
+                    column: line[..at].encode_utf16().count() + 1,
+                    text: around(line, at),
                 });
                 if hits.len() >= limit {
                     return Ok(hits);
@@ -2031,6 +2167,7 @@ mod tests {
             [SearchHit {
                 path: "main.typ".into(),
                 line: 1,
+                column: 3,
                 text: "= Title".into()
             }]
         );

@@ -16,7 +16,7 @@ export type ToWorker =
   | { type: 'tree'; filesUrl: string; files: { path: string; blob: string }[] }
   /** The live text of an open file, which may be ahead of what is saved. */
   | { type: 'text'; path: string; text: string }
-  /** The file is no longer open; use the saved content again. */
+  /** The file is no longer open; its text stands until the saved content changes. */
   | { type: 'close'; path: string }
   | { type: 'compile'; id: number; main: string }
 

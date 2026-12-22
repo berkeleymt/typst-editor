@@ -54,6 +54,50 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
         .await;
 }
 
+#[tokio::test]
+async fn search_finds_what_was_just_typed() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    let mut g = grace.session("docs", &session.id).live().await;
+    a.open("main.typ").await;
+    g.open("main.typ").await;
+
+    a.insert("main.typ", 0, "Badger\n\n").await;
+    // Once Grace has it, so does the server.
+    g.shows("main.typ", "Badger\n\n= Title\n\nFirst line.\n")
+        .await;
+    let search = async |text: &str| {
+        ada.get(&format!("{}/search?q={text}", session.path))
+            .await
+            .json()
+    };
+    assert_eq!(search("badger").await[0]["line"], 1);
+    assert_eq!(search("title").await[0]["line"], 3);
+}
+
+/// A file with Windows line endings is edited as `\n` lines, as the editor
+/// shows it, and saved with its `\r\n` endings, the edit where it was made.
+#[tokio::test]
+async fn a_file_with_windows_line_endings_keeps_them_and_edits_land_in_place() {
+    let app = App::start().await;
+    app.workspace("docs", &[("main.typ", "one\r\ntwo\r\nthree\r\n")])
+        .await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    assert_eq!(a.open("main.typ").await, "one\ntwo\nthree\n");
+    // At the end of "two", by the offset the editor has.
+    a.insert("main.typ", 7, "!").await;
+    session.saved("main.typ", "one\r\ntwo!\r\nthree\r\n").await;
+}
+
 /// Postgres refuses to log one edit. Everyone still gets it, and with the next
 /// edit it is logged after all: a crash before the autosave loses neither.
 #[tokio::test]
@@ -135,6 +179,37 @@ async fn an_autosave_while_edits_can_not_be_logged_neither_undoes_nor_repeats_th
         assert_eq!(a.text("main.typ"), full);
         a.vanish();
     }
+}
+
+/// A browser stops keeping an edit safe once it hears that the server has it,
+/// so it doesn't hear that while Postgres refuses to store the edit.
+#[tokio::test]
+async fn an_edit_is_confirmed_only_once_it_is_stored() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.append("main.typ", "Stored. ").await;
+    a.ask_received().await;
+    assert!(a.until(|a| a.received == 1).await);
+
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    a.append("main.typ", "Refused. ").await;
+    a.ask_received().await;
+    a.listen(std::time::Duration::from_secs(1)).await;
+    assert_eq!(a.received, 1);
+    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    assert!(a.until(|a| a.received == 2).await);
 }
 
 /// Grace types while disconnected, the server restarts, and Ada commits a
@@ -454,6 +529,50 @@ async fn discarding_a_session_ends_it_for_everyone_in_it() {
     assert!(support::Live::connect(&grace, &graces.path).await.is_err());
     assert_eq!(remote.read("main.typ").unwrap(), "= Title\n\nFirst line.\n");
     assert_eq!(remote.refs(), ["refs/heads/main"]);
+}
+
+/// While Grace is disconnected, Ada's browser claims Grace's cursor. Grace's
+/// still shows up when she is back, and under her own name.
+#[tokio::test]
+async fn nobody_can_take_over_a_cursor_while_its_person_is_away() {
+    use support::live::awareness;
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.send_awareness("main.typ", &awareness(7, 1, "{}")).await;
+    assert!(a.until(|a| !a.awareness.is_empty()).await);
+    drop(g);
+    let gone = |a: &support::live::Live| a.awareness.last().unwrap().1.ends_with(b"null");
+    assert!(a.until(gone).await, "Grace's cursor stayed");
+    a.send_awareness("main.typ", &awareness(7, 9, "{}")).await;
+    a.ping().await;
+    assert!(a.until(|a| a.pongs > 0).await);
+
+    let seen = a.awareness.len();
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.send_awareness("main.typ", &awareness(7, 3, r#"{"user":{"name":"Ada"}}"#))
+        .await;
+    assert!(
+        a.until(|a| a.awareness.len() > seen).await,
+        "Grace's cursor never came back"
+    );
+    let (_, update) = a.awareness.last().unwrap();
+    let update = String::from_utf8_lossy(update).to_lowercase();
+    assert!(
+        update.contains("grace") && !update.contains("ada"),
+        "{update}"
+    );
 }
 
 /// Grace's network drops packets without closing anything. The server notices

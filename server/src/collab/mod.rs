@@ -6,7 +6,7 @@ mod wire;
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -61,6 +61,9 @@ pub enum Out {
 /// The file tree may have changed; reload it.
 const TREE_CHANGED: &str = r#"{"type":"tree"}"#;
 
+/// The answer to `Cmd::Received`.
+const RECEIVED: &str = "received";
+
 pub enum Reset {
     /// These files or folders were deleted, moved or overwritten in git.
     Paths(Vec<String>),
@@ -83,6 +86,10 @@ enum Cmd {
     Frame {
         conn: ConnId,
         bytes: Vec<u8>,
+    },
+    /// A browser asks to hear when everything it sent before this is stored.
+    Received {
+        conn: ConnId,
     },
     Flush {
         done: oneshot::Sender<Result<()>>,
@@ -144,6 +151,11 @@ impl FrameSender {
                 bytes,
             })
             .await;
+    }
+
+    /// Answers once every edit sent before this is stored.
+    pub async fn confirm(&self) {
+        let _ = self.session.send(Cmd::Received { conn: self.conn }).await;
     }
 }
 
@@ -268,9 +280,39 @@ struct LiveDoc {
     dirty: bool,
     /// The ids of the people who edited it since the last autosave.
     editors: Vec<String>,
+    /// The awareness clients each person last used, by user id. Kept after
+    /// they disconnect, since they come back with the same one.
+    cursors: HashMap<String, VecDeque<u64>>,
 }
 
+/// How many of someone's awareness clients to remember per document.
+const CURSORS_KEPT: usize = 32;
+
 impl LiveDoc {
+    /// Whether `client` is this person's to use, which it is from then on
+    /// unless someone else had it first. Ids still `in_use` are never
+    /// forgotten to make room, so nobody can push out a cursor that is shown.
+    fn claim_cursor(&mut self, user_id: &str, client: u64, in_use: &HashSet<u64>) -> bool {
+        let taken = |(owner, clients): (&String, &VecDeque<u64>)| {
+            owner != user_id && clients.contains(&client)
+        };
+        if self.cursors.iter().any(taken) {
+            return false;
+        }
+        let mine = self.cursors.entry(user_id.to_owned()).or_default();
+        if mine.contains(&client) {
+            return true;
+        }
+        if mine.len() >= CURSORS_KEPT {
+            let Some(old) = mine.iter().position(|id| !in_use.contains(id)) else {
+                return false;
+            };
+            mine.remove(old);
+        }
+        mine.push_back(client);
+        true
+    }
+
     fn text(&self) -> String {
         self.doc
             .get_or_insert_text(TEXT)
@@ -293,6 +335,8 @@ struct Session {
     editors: Vec<User>,
     /// When the pending autosave is due, and when its first edit arrived.
     autosave: Option<(Instant, Instant)>,
+    /// Browsers to answer once no edit is missing from the log.
+    asking: HashSet<ConnId>,
 }
 
 impl Session {
@@ -304,6 +348,7 @@ impl Session {
             docs: HashMap::new(),
             editors: Vec::new(),
             autosave: None,
+            asking: HashSet::new(),
         }
     }
 
@@ -326,6 +371,11 @@ impl Session {
                         let now = Instant::now();
                         self.autosave = Some((now + AUTOSAVE_MAX, now));
                     }
+                }
+            }
+            if !self.docs.values().any(|d| d.log_incomplete) {
+                for conn in std::mem::take(&mut self.asking) {
+                    self.deliver(conn, Out::Text(RECEIVED.into()));
                 }
             }
         }
@@ -369,6 +419,9 @@ impl Session {
                 if let Err(e) = self.frame(conn, &bytes).await {
                     tracing::warn!(session = %self.ctx.id, "bad frame: {e:#}");
                 }
+            }
+            Cmd::Received { conn } => {
+                self.asking.insert(conn);
             }
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);
@@ -517,27 +570,42 @@ impl Session {
                 }
             }
             Kind::Awareness => {
-                let Some(doc) = self
-                    .docs
-                    .get(path)
-                    .filter(|d| d.subscribers.contains(&conn))
-                else {
+                let Some(from) = self.conns.get(&conn) else {
                     return Ok(());
                 };
-                let clients = wire::awareness_clients(frame.payload)?;
+                let Some(cursor) = wire::cursor_as(frame.payload, &from.user.name)? else {
+                    return Ok(());
+                };
+                let user_id = from.user.id.clone();
+                let in_use: HashSet<u64> = self
+                    .conns
+                    .values()
+                    .filter_map(|c| c.awareness.get(path))
+                    .flat_map(|(clients, _)| clients.keys().copied())
+                    .collect();
+                let (Some(doc), Some(from)) = (
+                    self.docs
+                        .get_mut(path)
+                        .filter(|d| d.subscribers.contains(&conn)),
+                    self.conns.get_mut(&conn),
+                ) else {
+                    return Ok(());
+                };
+                if !doc.claim_cursor(&user_id, cursor.client, &in_use) {
+                    return Ok(());
+                }
+                let shown = wire::encode(Kind::Awareness, path, &cursor.update);
+                let entry = from.awareness.entry(path.to_owned()).or_default();
+                entry.0.insert(cursor.client, cursor.clock);
+                entry.1 = cursor.update;
                 let others: Vec<ConnId> = doc
                     .subscribers
                     .iter()
                     .copied()
                     .filter(|c| *c != conn)
                     .collect();
-                if let Some(c) = self.conns.get_mut(&conn) {
-                    let entry = c.awareness.entry(path.to_owned()).or_default();
-                    entry.0.extend(clients);
-                    entry.1 = frame.payload.to_vec();
-                }
                 for other in others {
-                    self.send(other, bytes.to_vec());
+                    self.send(other, shown.clone());
                 }
             }
             // Only the server says where a file went.
@@ -620,12 +688,15 @@ impl Session {
                 log_incomplete: false,
                 dirty: false,
                 editors: Vec::new(),
+                cursors: HashMap::new(),
             },
         );
         Ok(true)
     }
 
-    /// The file at the session's tip, if it exists and is text.
+    /// The file at the session's tip, if it exists and is text, with `\n` line
+    /// endings: the editor drops each `\r`, so its offsets would not match a
+    /// text that kept them. `flush` puts `\r\n` back.
     async fn read_from_git(&self, path: &str) -> Result<Option<String>> {
         let refname = self.ctx.refname.clone();
         let path = path.to_owned();
@@ -634,7 +705,9 @@ impl Session {
             .repo
             .run(move |r| ops::read_file(r, ops::ref_head(r, &refname)?, &path))
             .await?;
-        Ok(bytes.and_then(|b| String::from_utf8(b).ok()))
+        Ok(bytes
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|text| unix_lines(&text)))
     }
 
     /// Autosaves every edited document to the session's git ref.
@@ -648,16 +721,13 @@ impl Session {
                 doc.log_incomplete = false;
             }
         }
-        let changes: Vec<Change> = self
+        let texts: Vec<(String, String)> = self
             .docs
             .iter()
             .filter(|(_, d)| d.dirty)
-            .map(|(path, d)| Change::Put {
-                path: path.clone(),
-                content: d.text().into_bytes(),
-            })
+            .map(|(path, d)| (path.clone(), d.text()))
             .collect();
-        if changes.is_empty() {
+        if texts.is_empty() {
             self.autosave = None;
             return Ok(());
         }
@@ -673,7 +743,24 @@ impl Session {
         let refname = self.ctx.refname.clone();
         self.ctx
             .repo
-            .run(move |r| ops::commit_changes(r, &refname, &changes, &author, "Autosave"))
+            .run(move |r| {
+                let tip = ops::ref_head(r, &refname)?;
+                let mut changes = Vec::new();
+                for (path, text) in texts {
+                    let crlf = ops::read_file(r, tip, &path)?
+                        .is_some_and(|old| old.windows(2).any(|w| w == b"\r\n"));
+                    let text = if crlf {
+                        unix_lines(&text).replace('\n', "\r\n")
+                    } else {
+                        text
+                    };
+                    changes.push(Change::Put {
+                        path,
+                        content: text.into_bytes(),
+                    });
+                }
+                ops::commit_changes(r, &refname, &changes, &author, "Autosave")
+            })
             .await?;
 
         if !std::mem::take(&mut self.editors).is_empty() {
@@ -837,6 +924,10 @@ impl Session {
     }
 }
 
+fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Makes the document read `text` by replacing only the parts that differ, so
 /// that edits made elsewhere to the rest of it still land where they were
 /// typed. Says whether anything changed.
@@ -971,6 +1062,35 @@ mod tests {
     fn content(doc: &Doc) -> String {
         doc.get_or_insert_text("content")
             .get_string(&doc.transact())
+    }
+
+    #[test]
+    fn a_cursor_in_use_is_never_forgotten_to_make_room() {
+        let mut doc = LiveDoc {
+            doc_id: Uuid::nil(),
+            doc: Doc::new(),
+            subscribers: HashSet::new(),
+            logged: 0,
+            log_incomplete: false,
+            dirty: false,
+            editors: Vec::new(),
+            cursors: HashMap::new(),
+        };
+        let none = HashSet::new();
+        assert!(doc.claim_cursor("grace", 7, &none));
+        assert!(doc.claim_cursor("grace", 7, &none));
+        assert!(!doc.claim_cursor("ada", 7, &none));
+
+        let shown = HashSet::from([7]);
+        for id in 100..100 + CURSORS_KEPT as u64 {
+            assert!(doc.claim_cursor("grace", id, &shown));
+        }
+        assert!(!doc.claim_cursor("ada", 7, &none));
+        let all: HashSet<u64> = doc.cursors["grace"].iter().copied().collect();
+        assert!(
+            !doc.claim_cursor("grace", 1, &all),
+            "room made by forgetting a cursor in use"
+        );
     }
 
     #[test]
