@@ -142,6 +142,12 @@ export const discardFile = (slug: string, session: string, path: string) =>
 export const readFile = (slug: string, session: string, path: string) =>
   request(fileUrl(slug, session, path)).then((r) => r.arrayBuffer())
 
+/** The file with what was just typed in it: asking who edited it has the server save that first. */
+export async function readFileNow(slug: string, session: string, path: string) {
+  await request(`${sessionUrl(slug, session)}/edits?path=${encodeURIComponent(path)}`)
+  return readFile(slug, session, path)
+}
+
 export const writeFile = (slug: string, session: string, path: string, content: BodyInit) =>
   json<void>(fileUrl(slug, session, path), { method: 'PUT', body: content })
 

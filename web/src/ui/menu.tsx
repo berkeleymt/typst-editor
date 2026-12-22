@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { type MouseEvent, type ReactNode, useRef, useState } from 'react'
-import { Menu as AriaMenu, MenuItem, MenuTrigger, Popover as AriaPopover, type PopoverProps, Separator } from 'react-aria-components'
+import { Menu as AriaMenu, MenuItem, MenuTrigger, Popover as AriaPopover, type PopoverProps, Separator, Text } from 'react-aria-components'
 
 import { Check } from './icons'
 import { Kbd } from './kbd'
@@ -33,6 +33,7 @@ const styles = stylex.create({
   icon: { display: 'grid', color: color.ink3 },
   danger: { color: color.bad },
   separator: { height: 1, marginBlock: 4, marginInline: -4, backgroundColor: color.line },
+  compact: { gap: 7, height: 26, paddingInline: 7, fontSize: text.small },
   spot: { position: 'fixed', width: 0, height: 0 },
   at: (left: number, top: number) => ({ left, top }),
 })
@@ -74,11 +75,13 @@ function Entries({ entries, label }: { entries: MenuEntry[]; label: string }) {
             isDisabled={entry.disabled}
             onAction={entry.run}
             className={(s) =>
-              cls(floating.item, s.isFocused && floating.itemActive, entry.danger && styles.danger, s.isDisabled && shared.disabled)
+              cls(floating.item, styles.compact, s.isFocused && floating.itemActive, entry.danger && styles.danger, s.isDisabled && shared.disabled)
             }
           >
             {entry.icon && <span {...stylex.props(styles.icon, entry.danger && styles.danger)}>{entry.icon}</span>}
-            <span {...stylex.props(shared.grow)}>{entry.label}</span>
+            <Text slot="label" {...stylex.props(shared.grow)}>
+              {entry.label}
+            </Text>
             {entry.checked && <Check size={14} />}
             {entry.keys && <Kbd keys={entry.keys} />}
           </MenuItem>

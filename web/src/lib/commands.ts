@@ -17,7 +17,7 @@ export type Command = {
   run: () => void
 }
 
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 /** The shortcut as people read it: `⌘⇧P` or `Ctrl+Shift+P`. */
 export function formatShortcut(shortcut: string): string {
@@ -31,7 +31,7 @@ export function formatShortcut(shortcut: string): string {
   return [...parts.map((p) => names[p] ?? p), key].join('+')
 }
 
-function matches(event: KeyboardEvent, shortcut: string): boolean {
+export function matches(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>, shortcut: string): boolean {
   const parts = shortcut.split('+')
   const key = parts.pop()!
   return (

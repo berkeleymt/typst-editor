@@ -67,6 +67,9 @@ export function Pieces() {
                 onSelect={setFile}
                 onCreate={(path) => setList([...list, path])}
                 onRename={(from, to) => setList(list.map((p) => (p === from ? to : p)))}
+                onDuplicate={(_, to) => setList([...list, to])}
+                onDownload={() => {}}
+                onHistory={() => {}}
                 onDelete={(path) => setList(list.filter((p) => p !== path))}
                 onUpload={(dir, added) => setList([...list, ...added.map((f) => (dir ? `${dir}/${f.name}` : f.name))])}
               />
