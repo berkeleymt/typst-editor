@@ -393,7 +393,7 @@ export class SessionSocket extends Emitter {
    */
   private unsent: Set<string>
   /** Tells this tab's marks in localStorage from other tabs'. */
-  readonly tab = crypto.randomUUID()
+  readonly tab = Math.random().toString(36).slice(2)
   private edits = 0
   private kept: KeptText[]
   private notices: SessionNotice[] = []
@@ -621,7 +621,7 @@ export class SessionSocket extends Emitter {
   /** `path` can't be sent any more; if it had edits that may not have arrived, `text` is kept for the person. */
   noteUnsendable(path: string, text: string | null, reason: KeptText['reason']) {
     const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((paths) => paths?.has(path))
-    if (!mayBeLost) return
+    if (!mayBeLost && this.unsentIn(path).length === 0) return
     // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
     if (text !== null) {
       keep(this.sessionId, { path, text, reason, at: Date.now() })
