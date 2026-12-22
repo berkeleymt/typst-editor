@@ -37,7 +37,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+export async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(path, init)
   if (!response.ok) {
     throw new ApiError(response.status, await response.json().catch(() => null), response.statusText)
@@ -45,7 +45,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return response
 }
 
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
+export async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await request(path, init)
   return response.status === 204 || response.status === 201 ? (undefined as T) : response.json()
 }
@@ -85,7 +85,7 @@ export const workspaceQuery = (slug: string) =>
 const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
 
 /** Each path segment encoded, slashes kept. */
-const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
 /** Where the preview reads a session's files from. */
 export const filesUrl = (slug: string, session: string) => `${sessionUrl(slug, session)}/files`

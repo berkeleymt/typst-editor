@@ -31,12 +31,19 @@ function WorkspacePage() {
             {workspace.repo} · {workspace.default_branch}
           </p>
         </div>
-        {canEdit && (
-          <Button size="sm" onClick={() => start.mutate()} disabled={start.isPending}>
-            <Plus />
-            New session
+        <div className="flex gap-2">
+          <Button asChild variant="ghost" size="sm">
+            <Link to="/w/$workspace/history" params={{ workspace: slug }}>
+              History
+            </Link>
           </Button>
-        )}
+          {canEdit && (
+            <Button size="sm" onClick={() => start.mutate()} disabled={start.isPending}>
+              <Plus />
+              New session
+            </Button>
+          )}
+        </div>
       </div>
       {start.error && (
         <p role="alert" className="mt-4 text-sm text-destructive">
