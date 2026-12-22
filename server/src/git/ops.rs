@@ -143,13 +143,54 @@ fn callbacks(token: &Token) -> git2::RemoteCallbacks<'_> {
     callbacks
 }
 
+/// The remote repository said no or couldn't be reached. Unlike other
+/// failures, the person committing is told this reason.
+#[derive(Debug)]
+pub enum RemoteError {
+    /// The remote took the connection and refused the push (a hook, branch
+    /// protection); the text is the remote's own.
+    Refused(String),
+    /// The remote couldn't be reached or didn't let the editor in.
+    Unreachable(&'static str),
+}
+
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(reason) => write!(f, "the repository refused the push: {reason}"),
+            Self::Unreachable(reason) => write!(f, "{reason}"),
+        }
+    }
+}
+
+impl std::error::Error for RemoteError {}
+
+/// A failed fetch or push, as a `RemoteError` when the remote is the cause.
+/// The error's own text can name hosts and paths, so it only goes to the log.
+fn remote_error(e: git2::Error, doing: &'static str) -> anyhow::Error {
+    use git2::{ErrorClass, ErrorCode};
+    let reason = match (e.code(), e.class()) {
+        (ErrorCode::Auth, _) => "the editor was refused access to the repository",
+        (ErrorCode::NotFound, ErrorClass::Repository | ErrorClass::Http) => {
+            "the repository wasn't found"
+        }
+        (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Ssl | ErrorClass::Ssh) => {
+            "the repository couldn't be reached"
+        }
+        (_, ErrorClass::Os) => "the repository couldn't be reached",
+        _ => return anyhow::Error::new(e).context(doing),
+    };
+    tracing::warn!("{doing}: {e}");
+    anyhow::Error::new(RemoteError::Unreachable(reason)).context(doing)
+}
+
 /// Brings every branch up to date with the remote.
 pub fn fetch(repo: &Repository, token: &Token) -> Result<()> {
     let mut options = git2::FetchOptions::new();
     options.remote_callbacks(callbacks(token));
     repo.find_remote("origin")?
         .fetch(&[] as &[&str], Some(&mut options), None)
-        .context("fetching from the remote")
+        .map_err(|e| remote_error(e, "fetching from the remote"))
 }
 
 pub fn branch_head(repo: &Repository, branch: &str) -> Result<Oid> {
@@ -1101,11 +1142,17 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
 /// Pushes `branch`. Fails, changing nothing, if the remote has moved on.
 pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
     let mut rejected = None;
+    // What the remote prints while it decides, such as a hook's explanation.
+    let said = std::cell::RefCell::new(Vec::new());
     {
         let mut callbacks = callbacks(token);
         callbacks.push_update_reference(|_, status| {
             rejected = status.map(str::to_owned);
             Ok(())
+        });
+        callbacks.sideband_progress(|text| {
+            said.borrow_mut().extend_from_slice(text);
+            true
         });
         let mut options = git2::PushOptions::new();
         options.remote_callbacks(callbacks);
@@ -1114,12 +1161,23 @@ pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
                 &[format!("refs/heads/{branch}:refs/heads/{branch}")],
                 Some(&mut options),
             )
-            .context("pushing to the remote")?;
+            .map_err(|e| remote_error(e, "pushing to the remote"))?;
     }
-    match rejected {
-        Some(reason) => bail!("the remote rejected the push: {reason}"),
-        None => Ok(()),
-    }
+    let Some(status) = rejected else {
+        return Ok(());
+    };
+    let said = String::from_utf8_lossy(&said.into_inner()).into_owned();
+    let said: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let reason = if said.is_empty() {
+        status
+    } else {
+        format!("{status} ({})", said.join(" "))
+    };
+    Err(RemoteError::Refused(reason).into())
 }
 
 fn signature(author: &Author) -> Result<Signature<'static>> {
