@@ -35,6 +35,51 @@ async fn signing_in_keeps_working_when_the_issuer_rotates_its_keys() {
     assert!(promoted, "Ada's new group never showed up");
 }
 
+/// An open editor is let go once its person may no longer do what it was
+/// opened for, however that came about, and what it sends after is dropped.
+#[tokio::test]
+async fn losing_access_ends_an_open_editor() {
+    let app = App::start().await;
+    for sub in ["ada", "grace", "alan", "edsger"] {
+        app.idp.person(sub, &[STAFF]);
+    }
+    app.workspace("w", &[("main.typ", "hello\n")]).await;
+    app.set_role("w", "group", "readers", "view").await;
+    let grace = app.sign_in("grace").await;
+    let kept = grace.start_session("w").await;
+    let mut graces = kept.live().await;
+    graces.open("main.typ").await;
+
+    let removed = app.sign_in("ada").await;
+    let demoted = app.sign_in("alan").await;
+    let signed_out = app.sign_in("edsger").await;
+    let mut editors = Vec::new();
+    for person in [&removed, &demoted, &signed_out] {
+        let mut live = person.session("w", &kept.id).live().await;
+        live.open("main.typ").await;
+        editors.push(live);
+    }
+
+    app.idp.remove("ada");
+    app.idp.person("alan", &["readers"]);
+    signed_out.post("/auth/logout", json!({})).await.ok();
+    for (live, how) in editors.iter_mut().zip(["removed", "demoted", "signed out"]) {
+        assert!(
+            live.ended().await,
+            "the editor of someone {how} stayed open"
+        );
+    }
+
+    // Someone demoted may come back to read, but not to edit.
+    let mut reader = demoted.session("w", &kept.id).live().await;
+    assert_eq!(reader.open("main.typ").await, "hello\n");
+    reader.append("main.typ", "from a viewer").await;
+
+    // Whoever still has access was never interrupted.
+    graces.append("main.typ", "from grace").await;
+    kept.saved("main.typ", "hello\nfrom grace").await;
+}
+
 /// Rechecking someone's groups uses up their refresh token. Whatever happens
 /// to the request that started it, they stay signed in everywhere.
 #[tokio::test]

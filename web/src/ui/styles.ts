@@ -12,7 +12,7 @@ export const shared = stylex.create({
   focus: { outline: '1.5px solid var(--focus-ring)', outlineOffset: 2 },
   focusInset: { outline: '1.5px solid var(--focus-ring)', outlineOffset: -3 },
   /** Rows in a list, over whatever fill they have. */
-  focusRow: { backgroundImage: 'linear-gradient(var(--focus-row), var(--focus-row))', boxShadow: 'inset 2px 0 0 var(--focus-ring)' },
+  focusRow: { backgroundImage: 'linear-gradient(var(--focus-row), var(--focus-row))' },
   disabled: { opacity: 0.42 },
   truncate: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   grow: { flexGrow: 1, minWidth: 0 },
@@ -23,7 +23,7 @@ export const shared = stylex.create({
   field: {
     width: '100%',
     minWidth: 0,
-    height: 28,
+    height: 30,
     paddingInline: 8,
     borderRadius: radius.control,
     borderWidth: 1,
