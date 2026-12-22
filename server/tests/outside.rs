@@ -116,3 +116,35 @@ async fn a_remote_that_stops_answering_holds_up_only_commits() {
     session.commit("Mine").await.ok();
     assert_eq!(remote.read("main.typ").unwrap(), "= Mine\n");
 }
+
+/// Someone discards the session while a commit is on its way to a slow
+/// remote: the commit still succeeds, and says so.
+#[tokio::test]
+async fn discarding_the_session_during_a_commit_waits_for_the_commit() {
+    let port = support::free_port();
+    let base = format!("git://127.0.0.1:{port}/");
+    let app = App::start_with(&[("GIT_REMOTE_BASE", &base)]).await;
+    let _daemon = Daemon::start(&app, port);
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    assert!(
+        support::eventually(async || ada.get("/api/w/docs/main").await.status.is_success()).await
+    );
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+
+    let started = app.path().join("push-started");
+    remote.hook(
+        "pre-receive",
+        &format!("#!/bin/sh\ntouch '{}'\nsleep 2\n", started.display()),
+    );
+    let discard = async {
+        assert!(support::eventually(async || started.exists()).await);
+        ada.delete(&session.path).await
+    };
+    let (committed, discarded) = tokio::join!(session.commit("Mine"), discard);
+    assert!(committed.json()["commit"].is_string());
+    assert!(discarded.status.is_success());
+    assert_eq!(remote.read("main.typ").unwrap(), "= Mine\n");
+}

@@ -94,7 +94,10 @@ where
 {
     let (reply, result) = oneshot::channel();
     jobs.send(Box::new(move |repo| {
-        let _ = reply.send(f(repo));
+        // Whoever asked may have given up while this waited for its turn.
+        if !reply.is_closed() {
+            let _ = reply.send(f(repo));
+        }
     }))
     .map_err(|_| anyhow!("the repository worker stopped"))?;
     result

@@ -417,11 +417,21 @@ async fn discard_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    db::close_session(&state.db, session.id).await?;
+    let (ctx, db, session_id) = (ctx(&session, &repo), state.db.clone(), session.id);
+    // Not while a commit is under way, which needs the session until it is done.
+    state
+        .collab
+        .exclusive(&ctx, move || async move {
+            let closed: anyhow::Result<()> = async {
+                db::close_session(&db, session_id).await?;
+                repo.run(move |r| ops::delete_ref(r, &session.branch)).await
+            }
+            .await;
+            (closed, None)
+        })
+        .await??;
     // Cuts off whoever is connected; their browsers find the session gone.
-    state.collab.close(session.id).await;
-    repo.run(move |r| ops::delete_ref(r, &session.branch))
-        .await?;
+    state.collab.close(session_id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
