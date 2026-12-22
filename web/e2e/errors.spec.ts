@@ -70,3 +70,23 @@ test('an error is underlined in the right place after an emoji and an unusual li
   await person.open('main.typ')
   await expect(person.page.locator('.cm-lintRange-error')).toHaveText('missing', { timeout: 60_000 })
 })
+
+test('a price or an email address that breaks the document says what to type instead', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': 'The fee is $5,000 this year.\n' }, 'Alice')
+  await person.open('main.typ')
+  const problems = await person.openProblems({ timeout: 60_000 })
+  const price = 'If this is a price or a plain $, type \\$ instead.'
+  await expect(problems).toContainText(`unclosed delimiter. ${price}`)
+  await person.replace('main.typ', 'It costs $5 for one and $10 for two.\n')
+  await expect(problems).toContainText(`unknown variable: for. ${price}`)
+  await person.replace('main.typ', 'Write to staff@berkeley.mt today.\n')
+  await expect(problems).toContainText('in the document. If this is an email address or a plain @, type \\@ instead.')
+
+  // Mistakes in math and in code stay as Typst has them.
+  await person.replace('main.typ', 'Math with $wrong$ names.\n')
+  await expect(problems).toContainText('unknown variable: wrong, hints:')
+  await expect(problems).not.toContainText('instead')
+  await person.replace('main.typ', 'See #ref(<gone>).\n')
+  await expect(problems).toContainText('label `<gone>` does not exist')
+  await expect(problems).not.toContainText('instead')
+})

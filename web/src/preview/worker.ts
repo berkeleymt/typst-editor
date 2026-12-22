@@ -246,6 +246,21 @@ function explain(d: RawDiagnostic, lines: Line[]): string {
   return actual + d.message.slice(wrong.length)
 }
 
+/** Says what to type for a price or an email address, which Typst takes for math or a reference. */
+function withEscape(message: string, d: RawDiagnostic, lines: Line[]): string {
+  if (d.package || d.severity !== 'error') return message
+  const { start } = spanOf(d)
+  const line = lines[start.line]
+  const at = sliceOf(line, start.column, start.column + 1)
+  if (at === '@' && message.includes('does not exist')) return `${message}. If this is an email address or a plain @, type \\@ instead.`
+  const price = 'If this is a price or a plain $, type \\$ instead.'
+  if (at === '$' && message.startsWith('unclosed delimiter')) return `${message}. ${price}`
+  // In "$5 for one and $10 for two", the words between the prices are read as math. Typst's own hints are about math too.
+  const isAfterPrice = /(^|[^\\])\$\d[^$]*$/.test(sliceOf(line, 0, start.column))
+  if (isAfterPrice && message.startsWith('unknown variable')) return `${message.replace(/, hints?: .*/s, '')}. ${price}`
+  return message
+}
+
 function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   const list: Diagnostic[] = []
   // There can be thousands of errors in one file.
@@ -263,7 +278,7 @@ function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
       column: start.column,
       endLine: end.line,
       endColumn: end.column,
-      message: explain(d, lines),
+      message: withEscape(explain(d, lines), d, lines),
     }
     // After each error come the places that led to it, as hints.
     if (d.severity === 'hint') list.at(-1)?.trace.push(place)
