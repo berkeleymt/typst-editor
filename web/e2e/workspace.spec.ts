@@ -418,6 +418,47 @@ test('finding text at the end of folded lines shows it', async ({ startSession }
   await expect(page.locator('.cm-searchMatch-selected')).toHaveText('Appendix')
 })
 
+test('a copy of a changed file shows all its lines and leaves the folds of the other alone', async ({ startSession }) => {
+  const rows = Array.from({ length: 20 }, (_, i) => `Row ${i}`)
+  const [alice] = await startSession({ 'b.typ': rows.join('\n') }, 'Alice')
+  const { page, session: { api } } = alice
+  const put = async (path: string, data: string) => expect((await page.context().request.put(`${api}/files/${path}`, { data })).ok()).toBe(true)
+  const text = ['Title', ...rows].join('\n')
+  await put('b.typ', text)
+  await alice.open('b.typ')
+  await page.goto(`${new URL(page.url()).pathname}?file=b.typ&changes=b.typ`)
+  const fold = page.getByRole('button', { name: 'unchanged lines' })
+  await expect(fold).toBeVisible()
+  const words = await fold.textContent()
+  await put('a.typ', text)
+  await expect(page.getByRole('button', { name: 'Edit file a.typ' })).toBeVisible()
+  await expect(page.locator('.cm-line.cm-diff-added')).toHaveCount(22)
+  await expect(fold).toHaveText([words!])
+})
+
+test('replacing every row of a big new file does not freeze the changes', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page, session: { api } } = alice
+  const rows = (name: string) => Array.from({ length: 10_000 }, (_, i) => `${name} ${i}`).join('\n')
+  const put = async (data: string) => expect((await page.context().request.put(`${api}/files/data.csv`, { data })).ok()).toBe(true)
+  await put(rows('old'))
+  await alice.open('main.typ')
+  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=data.csv`)
+  await expect(page.locator('.cm-line').getByText('old 0', { exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    const w = window as unknown as { longest: number }
+    w.longest = 0
+    let last = performance.now()
+    setInterval(() => {
+      w.longest = Math.max(w.longest, performance.now() - last)
+      last = performance.now()
+    }, 20)
+  })
+  await put(rows('new'))
+  await expect(page.locator('.cm-line').getByText('new 0', { exact: true })).toBeVisible({ timeout: 30_000 })
+  expect(await page.evaluate(() => (window as unknown as { longest: number }).longest)).toBeLessThan(3000)
+})
+
 test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice
