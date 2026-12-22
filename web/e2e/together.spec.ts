@@ -9,20 +9,17 @@ const FILES = {
 }
 
 /** Drops everything this page sends from its next edit on. Resolves once that edit is dropped. */
-function loseEdits({ page }: Person) {
-  return page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        const { send } = WebSocket.prototype
-        let dropped = false
-        WebSocket.prototype.send = function (data) {
-          // 2 is an update: the edits. Nothing after them gets through either.
-          if (data instanceof Uint8Array && data[0] === 2) dropped = true
-          if (dropped) resolve()
-          else send.call(this, data)
-        }
-      }),
-  )
+async function loseEdits({ page }: Person) {
+  await page.evaluate(() => {
+    const { send } = WebSocket.prototype
+    WebSocket.prototype.send = function (data) {
+      // 2 is an update: the edits. Nothing after them gets through either.
+      if (data instanceof Uint8Array && data[0] === 2) document.documentElement.dataset.lostEdit = ''
+      if (document.documentElement.dataset.lostEdit === undefined) send.call(this, data)
+    }
+  })
+  // Not a promise in the page: Chrome can garbage-collect one while Playwright waits for it.
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
 }
 
 test('typing at the same time reaches everyone', async ({ startSession }) => {
@@ -94,8 +91,10 @@ test("undo still works after a look at the file's history", async ({ startSessio
   await alice.typeAtEndOf(2, ' typed')
   await expectText([alice], 'main.typ', 'Alpha\nBravo typed\nCharlie')
   await alice.page.getByRole('button', { name: 'File history' }).click()
-  await alice.page.getByRole('option', { name: 'Change main.typ, other.typ' }).waitFor()
-  await alice.page.goBack()
+  const commit = alice.page.getByRole('row', { name: 'Change main.typ, other.typ' })
+  await commit.hover()
+  await commit.getByRole('button', { name: 'Browse at this commit' }).click()
+  await alice.page.getByRole('button', { name: 'Back to now' }).click()
   await alice.goToEndOf(2)
   await alice.undo()
   await expectText([alice], 'main.typ', FILES['main.typ'])

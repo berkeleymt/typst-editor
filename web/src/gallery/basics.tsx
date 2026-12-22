@@ -220,7 +220,7 @@ export function Basics() {
         </Row>
         <Panel>
           <Banner tone="warn" action={<Button size="sm">Resolve</Button>}>
-            handbook/arrival.typ was also changed on main. Settle it before committing.
+            handbook/arrival.typ was also changed on main. Resolve it before committing.
           </Banner>
           <Banner tone="bad">Couldn't rename the file: that name is taken.</Banner>
           <Banner tone="accent">You can view this workspace but not edit it.</Banner>
