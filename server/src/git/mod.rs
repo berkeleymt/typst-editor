@@ -138,18 +138,26 @@ fn remove_stale_locks(dir: &Path) -> Result<()> {
     }
     for repo in std::fs::read_dir(dir)? {
         let repo = repo?.path();
-        for name in ["HEAD.lock", "packed-refs.lock", "config.lock"] {
-            remove_lock(&repo.join(name))?;
+        // What is wrong with one repository must not keep the others locked.
+        if let Err(e) = remove_stale_locks_in(&repo) {
+            tracing::error!("removing stale locks in {}: {e:#}", repo.display());
         }
-        let mut folders = vec![repo.join("refs")];
-        while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(folder)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    folders.push(entry.path());
-                } else if entry.path().extension().is_some_and(|e| e == "lock") {
-                    remove_lock(&entry.path())?;
-                }
+    }
+    Ok(())
+}
+
+fn remove_stale_locks_in(repo: &Path) -> Result<()> {
+    for name in ["HEAD.lock", "packed-refs.lock", "config.lock"] {
+        remove_lock(&repo.join(name))?;
+    }
+    let mut folders = vec![repo.join("refs")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else if entry.path().extension().is_some_and(|e| e == "lock") {
+                remove_lock(&entry.path())?;
             }
         }
     }

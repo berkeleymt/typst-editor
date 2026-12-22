@@ -764,6 +764,10 @@ async fn a_crash_in_the_middle_of_an_autosave_does_not_stop_saving() {
 
     app.crash();
     lock_session_refs(&app);
+    // Clones that a crash cut short, which must not get in the way either.
+    for i in 0..5 {
+        std::fs::create_dir(app.path().join(format!("data/repos/{i}.git"))).unwrap();
+    }
     app.restart().await;
     let mut a = session.live().await;
     a.open("main.typ").await;
@@ -800,6 +804,40 @@ async fn edits_from_before_a_crash_are_saved_once_git_can_be_written_again() {
     for lock in locks {
         std::fs::remove_file(lock).unwrap();
     }
+    session.saved("main.typ", typed).await;
+}
+
+/// Postgres fails when the session is first opened after a crash. What was
+/// typed before is saved once it answers, without another edit.
+#[tokio::test]
+async fn edits_from_before_a_crash_are_saved_once_postgres_can_be_read_again() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.append("main.typ", "one").await;
+    let typed = "= Title\n\nFirst line.\none";
+    // Everything has arrived: someone opening the file now sees it.
+    let mut b = session.live().await;
+    b.open("main.typ").await;
+    b.shows("main.typ", typed).await;
+
+    app.restart().await;
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let _a = session.live().await;
+    let failed = support::eventually(async || app.log().contains("recovering live edits")).await;
+    assert!(failed, "{}", app.log());
+    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
+        .execute(&mut db)
+        .await
+        .unwrap();
     session.saved("main.typ", typed).await;
 }
 

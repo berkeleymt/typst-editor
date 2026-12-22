@@ -337,6 +337,8 @@ struct Session {
     autosave: Option<(Instant, Instant)>,
     /// Browsers to answer once no edit is missing from the log.
     asking: HashSet<ConnId>,
+    /// Edits from before a restart may still have to be loaded from Postgres.
+    recovering: bool,
 }
 
 impl Session {
@@ -349,11 +351,12 @@ impl Session {
             editors: Vec::new(),
             autosave: None,
             asking: HashSet::new(),
+            recovering: true,
         }
     }
 
     async fn run(mut self, mut inbox: mpsc::Receiver<Cmd>) {
-        if let Err(e) = self.recover().await {
+        if let Err(e) = self.flush().await {
             tracing::error!(session = %self.ctx.id, "recovering live edits: {e:#}");
             // The edits are still in Postgres; try again shortly.
             let now = Instant::now();
@@ -385,7 +388,7 @@ impl Session {
         }
     }
 
-    /// After a restart: edits logged to Postgres but never autosaved to git.
+    /// After a restart: loads edits logged to Postgres but never autosaved to git.
     async fn recover(&mut self) -> Result<()> {
         for path in db::live_docs_with_updates(&self.db, self.ctx.id).await? {
             if self.load(&path).await?
@@ -394,9 +397,7 @@ impl Session {
                 doc.dirty = true;
             }
         }
-        if self.docs.values().any(|d| d.dirty) {
-            self.flush().await?;
-        }
+        self.recovering = false;
         Ok(())
     }
 
@@ -720,6 +721,9 @@ impl Session {
 
     /// Autosaves every edited document to the session's git ref.
     async fn flush(&mut self) -> Result<()> {
+        if self.recovering {
+            self.recover().await?;
+        }
         // Postgres comes before git: after a crash, documents are put together
         // from what is there, and one that lacks edits git has would undo or
         // repeat them.
@@ -915,7 +919,7 @@ impl Session {
 
     /// Tells a browser that may have missed the last autosave that everything is in git.
     fn tell_if_saved(&mut self, conn: ConnId) {
-        if !self.docs.values().any(|d| d.dirty) {
+        if !self.recovering && !self.docs.values().any(|d| d.dirty) {
             self.deliver(conn, Out::Text(TREE_CHANGED.into()));
         }
     }
