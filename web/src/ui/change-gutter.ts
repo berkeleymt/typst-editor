@@ -32,7 +32,8 @@ const bars = {
 }
 
 // Finding the smallest difference between two very different texts takes too long to do on each key.
-const MOST_EDITS = 1000
+// Up to this many lines it stays within a few milliseconds.
+const MOST_EDITS = 200
 
 const endWithNewline = (text: string) => (text === '' || text.endsWith('\n') ? text : `${text}\n`)
 
@@ -65,20 +66,26 @@ function mark(state: EditorState): RangeSet<GutterMarker> {
   const { doc } = state
   const found = []
   let line = 1
-  const parts = compare(before, doc)
-  for (let i = 0; i < parts.length; i++) {
-    const { count, added, removed } = parts[i]
-    if (removed) {
-      if (parts[i + 1]?.added) continue
-      found.push(line <= doc.lines ? bars.removed.range(doc.line(line).from) : bars.removedBelow.range(doc.line(doc.lines).from))
-      continue
-    }
-    if (added) {
-      const bar = parts[i - 1]?.removed ? bars.changed : bars.added
-      for (let n = line; n < line + count; n++) found.push(bar.range(doc.line(n).from))
-    }
-    line += count
+  // Lines of the original that are gone from here, and have no new line in their place yet.
+  let gone = 0
+  const markGone = () => {
+    if (gone > 0) found.push(line <= doc.lines ? bars.removed.range(doc.line(line).from) : bars.removedBelow.range(doc.line(doc.lines).from))
+    gone = 0
   }
+  for (const { count, added, removed } of compare(before, doc)) {
+    if (removed) {
+      gone = count
+    } else if (added) {
+      for (const end = line + count; line < end; line++) {
+        found.push((gone > 0 ? bars.changed : bars.added).range(doc.line(line).from))
+        if (gone > 0) gone--
+      }
+    } else {
+      markGone()
+      line += count
+    }
+  }
+  markGone()
   return RangeSet.of(found)
 }
 
@@ -93,7 +100,8 @@ const triangle = { width: '6px', height: '8px', backgroundColor: color.bad, clip
 
 const look = EditorView.theme({
   // As wide with nothing to show, so the text doesn't move when something changes.
-  '.cm-changeGutter': { width: '6px' },
+  // A triangle above the first line or below the last reaches past the gutter.
+  '.cm-changeGutter': { width: '6px', overflow: 'visible' },
   '.cm-changeGutter .cm-gutterElement': { position: 'relative' },
   '.cm-change': { position: 'absolute', insetBlock: '0', left: '0', width: '3px' },
   '.cm-change-added': { backgroundColor: color.ok },

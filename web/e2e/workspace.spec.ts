@@ -169,3 +169,14 @@ test('lines that differ from the default branch are marked while editing', async
   await alice.commit('Lines')
   for (const person of [alice, bob]) await expect.poll(() => person.markedLines()).toEqual([])
 })
+
+test('a changed line is told apart from lines added or removed next to it', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!\nNew')
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '2 added'])
+
+  await alice.deleteLastCharacters(5, '\nFour'.length)
+  await alice.typeAtEndOf(4, '!')
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '2 added', '4 changed', '4 removedBelow'])
+})

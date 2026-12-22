@@ -72,7 +72,6 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
   const numbers = useRef(new Compartment())
   const comparison = useRef(new Compartment())
   const isRelative = useRef(relativeNumbers)
-  const isCompared = compareTo !== undefined
 
   const cursorMoved = useEffectEvent((place: Place) => onCursor?.(place))
   const edited = useEffectEvent(() => onEdit?.())
@@ -95,8 +94,10 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
           sharedUndo(text),
           numbers.current.of(isRelative.current ? fromCursor : []),
           editorSetup,
-          // After the line numbers and fold arrows, so it is right beside the text.
-          isCompared ? [changeGutter, comparison.current.of(comparedAtStart())] : [],
+          // After the line numbers and fold arrows, so it is right beside the text. There with
+          // nothing to compare too, so the text doesn't move when Edit is pressed.
+          changeGutter,
+          comparison.current.of(comparedAtStart()),
           keymap.of([indentWithTab]),
           EditorView.lineWrapping,
           typstSyntax,
@@ -127,7 +128,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
       text.unobserve(onText)
       editor.destroy()
     }
-  }, [text, awareness, readOnly, language, isCompared])
+  }, [text, awareness, readOnly, language])
 
   useEffect(() => {
     const editor = view.current
@@ -143,7 +144,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
   }, [relativeNumbers])
 
   useEffect(() => {
-    if (compareTo !== undefined) view.current?.dispatch({ effects: comparison.current.reconfigure(compareWith(compareTo)) })
+    view.current?.dispatch({ effects: comparison.current.reconfigure(compareWith(compareTo ?? null)) })
   }, [compareTo])
 
   useEffect(() => {
