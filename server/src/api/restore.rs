@@ -116,11 +116,17 @@ enum Restored {
     Overlaps {
         path: String,
     },
+    /// Bringing a file back would remove others, made since.
+    InTheWay {
+        path: String,
+    },
     NoSuchVersion,
 }
 
 /// The name that `file`, as it was called in the version from `source` or is
 /// called now, has in the session. `file` itself if there is no telling.
+/// With `is_old` it is the one from the version, which another file may have
+/// got since.
 fn name_here(
     r: &Repository,
     branch: &str,
@@ -128,9 +134,10 @@ fn name_here(
     renames: Vec<(String, String)>,
     source: Option<Oid>,
     file: String,
+    is_old: bool,
 ) -> anyhow::Result<String> {
     let tip = ops::ref_head(r, refname)?;
-    if ops::file_entry(r, tip, &file)?.is_some() {
+    if !is_old && ops::file_entry(r, tip, &file)?.is_some() {
         return Ok(file);
     }
     let head = ops::branch_head(r, branch)?;
@@ -215,8 +222,10 @@ async fn restore(
                 } else {
                     let (branch, refname) = (branch.clone(), refname.clone());
                     let renames = renames.clone();
-                    repo.run(move |r| name_here(r, &branch, &refname, renames, source.ok(), file))
-                        .await?
+                    repo.run(move |r| {
+                        name_here(r, &branch, &refname, renames, source.ok(), file, undo)
+                    })
+                    .await?
                 };
                 let version = match source {
                     Ok(commit) if undo => {
@@ -294,6 +303,9 @@ async fn restore(
                 if current == version {
                     return Ok(Restored::Unchanged { path: file });
                 }
+                if undo && replaced.iter().any(|(path, _)| *path != file) {
+                    return Ok(Restored::InTheWay { path: file });
+                }
                 let (mut kept, mut removed) = (None, Vec::new());
                 for (path, content) in &replaced {
                     let saved = db::save_version(&db, session_id, path, content, &user_id).await?;
@@ -347,6 +359,10 @@ async fn restore(
             "error": "these lines have been edited since that commit",
             "path": path,
             "overlaps": true,
+        }))),
+        Restored::InTheWay { path } => Err(ApiError::Conflict(json!({
+            "error": format!("Newer files are where {path} was. Nothing was changed."),
+            "path": path,
         }))),
         Restored::EditedBy { path, editors } => Err(ApiError::Conflict(json!({
             "error": "someone else has edited this file since you opened that version",

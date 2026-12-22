@@ -198,6 +198,42 @@ async fn undoing_an_added_or_deleted_file() {
     assert_eq!(session.post("restore", undo).await.json()["changed"], false);
 }
 
+/// A change is undone in the file it was made to, not in one that got its name.
+#[tokio::test]
+async fn undoing_never_touches_another_file() {
+    let app = App::start().await;
+    let body = "One.\nTwo.\nThree.\n";
+    let old = format!("Guide\n{body}");
+    let files = [("draft.typ", &*old), ("notes", "Notes.\n")];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let edited = format!("Handbook\n{body}");
+    let retitle = remote.push("Retitle", &[("draft.typ", &edited)]);
+    let deleted = remote.delete("Delete notes", "notes");
+    let session = ada.start_session("docs").await;
+    let undo = async |path: &str, commit: git2::Oid| {
+        let body = json!({ "path": path, "commit": commit.to_string(), "undo": true });
+        session.post("restore", body).await
+    };
+
+    session.rename("draft.typ", "handbook.typ").await.ok();
+    session
+        .write("draft.typ", "Handbook\nAnother.\n")
+        .await
+        .ok();
+    assert_eq!(
+        undo("draft.typ", retitle).await.json()["path"],
+        "handbook.typ"
+    );
+    session.saved("handbook.typ", &old).await;
+    session.saved("draft.typ", "Handbook\nAnother.\n").await;
+
+    // A folder has the deleted file's name now.
+    session.write("notes/new.typ", "New.\n").await.ok();
+    undo("notes", deleted).await.refused(StatusCode::CONFLICT);
+    session.saved("notes/new.typ", "New.\n").await;
+}
+
 fn summaries(entries: &Value) -> Vec<String> {
     let commits = entries.as_array().unwrap().iter();
     commits
@@ -891,6 +927,21 @@ async fn restoring_only_the_executable_bit_can_be_committed() {
     session.saved("other.typ", "Other.\n").await;
     session.commit("Script again").await.ok();
     assert!(remote.is_executable_at(remote.head(), "run.sh"));
+}
+
+#[tokio::test]
+async fn undoing_a_file_undoes_its_executable_bit_beside_later_edits() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("run.sh", "echo hi\n")]).await;
+    let commit = remote.make_executable("Script", "run.sh").to_string();
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("run.sh", "echo hi\necho bye\n").await.ok();
+    let body = json!({ "path": "run.sh", "commit": commit, "undo": true });
+    session.post("restore", body).await.ok();
+    session.commit("Not a script").await.ok();
+    assert!(!remote.is_executable_at(remote.head(), "run.sh"));
+    assert_eq!(remote.read("run.sh").unwrap(), "echo hi\necho bye\n");
 }
 
 /// Main takes the session's image but not its executable bit, then goes back.

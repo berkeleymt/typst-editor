@@ -377,8 +377,13 @@ pub fn undo(
     if change.is_none() && (now == after || now == before) {
         return Ok(Some(Undone::To(before)));
     }
+    let mode = |entry: Option<Entry>| entry.map(|(_, mode)| mode);
+    let (mode_before, mode_after, mode_now) = (mode(before), mode(after), mode(now));
+    // What a link says is not text to merge with a file's.
+    let is_link = |(_, mode): &Entry| *mode == i32::from(git2::FileMode::Link);
     let text = |entry: Option<Entry>| {
-        let content = repo.find_blob(entry?.0).ok()?.content().to_vec();
+        let entry = entry.filter(|entry| !is_link(entry))?;
+        let content = repo.find_blob(entry.0).ok()?.content().to_vec();
         let text = String::from_utf8(content).ok()?;
         (!text.contains('\0')).then_some(text)
     };
@@ -395,7 +400,12 @@ pub fn undo(
     let Some(undone) = parts::also(&after, &now, &without)? else {
         return Ok(Some(Undone::Overlaps));
     };
-    let entry = content_entry(repo, tip, path, undone.as_bytes())?;
+    let mut entry = content_entry(repo, tip, path, undone.as_bytes())?;
+    if let (None, Some(mode)) = (change, mode_before)
+        && mode_now == mode_after
+    {
+        entry.1 = mode;
+    }
     Ok(Some(Undone::To(Some(entry))))
 }
 
