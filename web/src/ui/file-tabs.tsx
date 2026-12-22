@@ -144,7 +144,8 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
       }}
       {...stylex.props(styles.keys)}
     >
-      <Tabs selectedKey={showing ?? ''} onSelectionChange={(key) => select(String(key))} className={cls(styles.tabs)}>
+      {/* A new one after the last tab is closed, or it still counts as focused and takes the focus from the next file. */}
+      <Tabs key={items.length > 0 ? 'some' : 'none'} selectedKey={showing ?? ''} onSelectionChange={(key) => select(String(key))} className={cls(styles.tabs)}>
         <div ref={scroller} {...stylex.props(styles.scroller)}>
           <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, extras]} className={cls(styles.list)}>
             {({ id, name }) => {
