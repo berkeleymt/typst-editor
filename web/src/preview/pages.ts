@@ -5,6 +5,8 @@
 import { createTypstRenderer, type TypstRenderer } from '@myriaddreamin/typst.ts/renderer'
 import rendererWasm from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url'
 
+import { fetchKept } from '@/lib/kept'
+
 import type { DrawnPage, Pages } from './protocol'
 
 const PAGE = '<g class="typst-page"'
@@ -28,10 +30,11 @@ export class PageDrawer {
   private keys = new Map<string, string>()
   private shared = ''
 
-  private load() {
+  /** Loads the renderer, if it isn't yet. */
+  load() {
     this.renderer ??= (async () => {
       const renderer = createTypstRenderer()
-      await renderer.init({ getModule: () => rendererWasm })
+      await renderer.init({ getModule: () => fetchKept(rendererWasm) })
       return renderer
     })()
     return this.renderer
