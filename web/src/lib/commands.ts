@@ -53,12 +53,13 @@ export function useCommands(commands: Command[]) {
     function onKeyDown(event: KeyboardEvent) {
       const command = latest.current.find((c) => c.shortcut && c.enabled !== false && matches(event, c.shortcut))
       if (!command) return
-      // Ours win over the browser's (print, save page).
+      // Ours win over the browser's (print, save page) and the editor's.
       event.preventDefault()
+      event.stopPropagation()
       command.run()
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, { capture: true })
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
   }, [])
 
   // Vim's `:` names are registered once per name and look the command up when used.

@@ -1,4 +1,5 @@
-//! PDF export: the Typst compiler over a session's files at one commit.
+//! The Typst compiler over a session's files at one commit: PDF export, and
+//! jumping between a place in the source and a place on a page.
 
 use std::{
     collections::HashMap,
@@ -11,7 +12,7 @@ use ::typst::{
     Library, LibraryExt, World,
     diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic},
     foundations::{Bytes, Datetime},
-    layout::PagedDocument,
+    layout::{Abs, PagedDocument, Point},
     syntax::{FileId, Source, package::PackageSpec},
     text::{Font, FontBook},
     utils::LazyHash,
@@ -20,6 +21,7 @@ use git2::{Oid, Repository};
 use serde::Serialize;
 use time::OffsetDateTime;
 use tokio::runtime::Handle;
+use typst_ide::{IdeWorld, Jump};
 
 use super::PackageCache;
 use crate::git::ops;
@@ -46,35 +48,122 @@ impl<E: Into<anyhow::Error>> From<E> for ExportError {
     }
 }
 
-/// Compiles `main` as it is at `commit` and returns the PDF. Blocking.
-pub fn pdf(
-    repo: &Path,
-    commit: Oid,
-    main: &str,
-    packages: &PackageCache,
-    runtime: &Handle,
-) -> Result<Vec<u8>, ExportError> {
-    // Our own handle on the clone: reading objects doesn't need the repository's worker.
-    let repo = Repository::open_bare(repo)?;
-    let world = SessionWorld {
-        main: FileId::new(None, ::typst::syntax::VirtualPath::new(main)),
-        repo: Mutex::new(repo),
-        commit,
-        packages,
-        runtime,
-        files: Mutex::default(),
-        archives: Mutex::default(),
-    };
+/// Which session files to compile, and with what.
+pub struct Job<'a> {
+    pub repo: &'a Path,
+    pub commit: Oid,
+    pub main: &'a str,
+    pub packages: &'a PackageCache,
+    pub runtime: &'a Handle,
+}
 
-    let compiled = ::typst::compile::<PagedDocument>(&world);
-    let result = compiled
-        .output
-        .and_then(|document| typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default()));
+impl Job<'_> {
+    fn world(&self) -> Result<SessionWorld<'_>, ExportError> {
+        Ok(SessionWorld {
+            main: file_id(self.main),
+            // Our own handle on the clone: reading objects doesn't need the repository's worker.
+            repo: Mutex::new(Repository::open_bare(self.repo)?),
+            commit: self.commit,
+            packages: self.packages,
+            runtime: self.runtime,
+            files: Mutex::default(),
+            archives: Mutex::default(),
+        })
+    }
+}
+
+fn file_id(path: &str) -> FileId {
+    FileId::new(None, ::typst::syntax::VirtualPath::new(path))
+}
+
+fn compile(world: &SessionWorld) -> Result<PagedDocument, ExportError> {
+    let compiled = ::typst::compile::<PagedDocument>(world);
     // Typst memoizes across compiles; keep only what recent ones used.
     comemo::evict(10);
-    result.map_err(|errors| {
+    compiled.output.map_err(|errors| {
+        ExportError::Document(errors.iter().map(|e| diagnostic(world, e)).collect())
+    })
+}
+
+/// Compiles the document and returns the PDF. Blocking.
+pub fn pdf(job: &Job) -> Result<Vec<u8>, ExportError> {
+    let world = job.world()?;
+    let document = compile(&world)?;
+    typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default()).map_err(|errors| {
         ExportError::Document(errors.iter().map(|e| diagnostic(&world, e)).collect())
     })
+}
+
+/// A place in a source file; line and column counted from 1.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub struct SourcePlace {
+    pub path: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// A place on a page: the page counted from 1, `x` and `y` in points from its top left.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub struct PagePlace {
+    pub page: usize,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The source that produced what is at `place`, if it is in the workspace. Blocking.
+pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, ExportError> {
+    let world = job.world()?;
+    let document = compile(&world)?;
+    let Some(page) = place
+        .page
+        .checked_sub(1)
+        .and_then(|i| document.pages.get(i))
+    else {
+        return Ok(None);
+    };
+    let click = Point::new(Abs::pt(place.x), Abs::pt(place.y));
+    let Some(Jump::File(id, offset)) =
+        typst_ide::jump_from_click(&world, &document, &page.frame, click)
+    else {
+        return Ok(None);
+    };
+    // Text that comes from a package has no file to open here.
+    if id.package().is_some() {
+        return Ok(None);
+    }
+    let Ok(source) = world.source(id) else {
+        return Ok(None);
+    };
+    let Some((line, column)) = source.lines().byte_to_line_column(offset) else {
+        return Ok(None);
+    };
+    Ok(Some(SourcePlace {
+        path: id.vpath().as_rootless_path().to_string_lossy().into_owned(),
+        line: line + 1,
+        column: column + 1,
+    }))
+}
+
+/// Where the text at `place` ends up on the pages, if anywhere. Blocking.
+pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, ExportError> {
+    let world = job.world()?;
+    let document = compile(&world)?;
+    let Ok(source) = world.source(file_id(&place.path)) else {
+        return Ok(None);
+    };
+    let cursor = source
+        .lines()
+        .line_column_to_byte(place.line.saturating_sub(1), place.column.saturating_sub(1));
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    Ok(typst_ide::jump_from_cursor(&document, &source, cursor)
+        .first()
+        .map(|position| PagePlace {
+            page: position.page.get(),
+            x: position.point.x.to_pt(),
+            y: position.point.y.to_pt(),
+        }))
 }
 
 fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
@@ -209,6 +298,12 @@ impl SessionWorld<'_> {
             files.insert(path, data);
         }
         Ok(files)
+    }
+}
+
+impl IdeWorld for SessionWorld<'_> {
+    fn upcast(&self) -> &dyn World {
+        self
     }
 }
 

@@ -3,7 +3,7 @@ import rendererWasm from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer
 import { useEffect, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
-import type { FileEntry } from '@/lib/api'
+import type { FileEntry, PagePlace } from '@/lib/api'
 
 import type { Diagnostic, FromWorker, ToWorker } from './protocol'
 
@@ -25,11 +25,15 @@ type Props = {
   main: string
   /** The open file's live text, when it is being edited. */
   live: { path: string; text: Y.Text } | null
+  /** A spot on a page was clicked. */
+  onClickPage?: (place: PagePlace) => void
+  /** Scroll to this spot and mark it; a new object each time. */
+  reveal?: PagePlace | null
 }
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ workspace, session, files, main, live }: Props) {
+export function Preview({ workspace, session, files, main, live, onClickPage, reveal }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -99,6 +103,39 @@ export function Preview({ workspace, session, files, main, live }: Props) {
     }
   }, [ready, live])
 
+  const scroller = useRef<HTMLDivElement>(null)
+  const marker = useRef<HTMLDivElement>(null)
+  const pages = () => [...(container.current?.querySelectorAll<SVGGElement>('g.typst-page') ?? [])]
+
+  function onClick(event: React.MouseEvent) {
+    // Selecting text in the preview isn't a click.
+    if (!onClickPage || !window.getSelection()?.isCollapsed) return
+    for (const [index, page] of pages().entries()) {
+      const matrix = page.getScreenCTM()?.inverse()
+      if (!matrix) continue
+      // The page's own coordinates are points from its top left.
+      const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix)
+      const inside =
+        point.x >= 0 && point.y >= 0 && point.x <= Number(page.dataset.pageWidth) && point.y <= Number(page.dataset.pageHeight)
+      if (inside) return onClickPage({ page: index + 1, x: point.x, y: point.y })
+    }
+  }
+
+  useEffect(() => {
+    const page = reveal && pages()[reveal.page - 1]
+    const matrix = page?.getScreenCTM()
+    if (!reveal || !matrix || !scroller.current || !marker.current) return
+    const spot = new DOMPoint(reveal.x, reveal.y).matrixTransform(matrix)
+    const box = scroller.current.getBoundingClientRect()
+    const top = spot.y - box.top + scroller.current.scrollTop
+    const left = spot.x - box.left + scroller.current.scrollLeft
+    scroller.current.scrollTo({ top: top - box.height / 2, behavior: 'smooth' })
+    // A dot that fades out, restarted for each reveal.
+    Object.assign(marker.current.style, { top: `${top}px`, left: `${left}px` })
+    marker.current.getAnimations().forEach((a) => a.cancel())
+    marker.current.animate([{ opacity: 1 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], { duration: 1600 })
+  }, [reveal])
+
   const errors = diagnostics.filter((d) => d.severity === 'error')
 
   return (
@@ -111,8 +148,13 @@ export function Preview({ workspace, session, files, main, live }: Props) {
           {status.state === 'ok' && (errors.length > 0 ? `${errors.length} error${errors.length > 1 ? 's' : ''}` : `${Math.round(status.ms)} ms`)}
         </span>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4">
-        <div ref={container} className="typst-pages mx-auto w-fit max-w-full" />
+      <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto p-4">
+        <div ref={container} onClick={onClick} className="typst-pages mx-auto w-fit max-w-full" />
+        <div
+          ref={marker}
+          aria-hidden
+          className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500/70 opacity-0 ring-4 ring-blue-500/30"
+        />
       </div>
       {diagnostics.length > 0 && (
         <ul className="max-h-40 shrink-0 overflow-auto border-t bg-background p-2 font-mono text-xs">

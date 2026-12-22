@@ -25,9 +25,13 @@ type Props = {
   awareness: Awareness
   readOnly: boolean
   vimMode: boolean
+  /** Put the cursor here and scroll to it; a new object each time, even for the same place. */
+  goTo?: { line: number; column: number } | null
+  /** Hands out a way to read the cursor's place, while the editor exists. */
+  onCursorReader?: (read: (() => { line: number; column: number }) | null) => void
 }
 
-export function Editor({ text, awareness, readOnly, vimMode }: Props) {
+export function Editor({ text, awareness, readOnly, vimMode, goTo, onCursorReader }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const vimCompartment = useRef(new Compartment())
@@ -55,15 +59,31 @@ export function Editor({ text, awareness, readOnly, vimMode }: Props) {
     })
     view.current = editor
     editor.focus()
+    onCursorReader?.(() => {
+      const head = editor.state.selection.main.head
+      const line = editor.state.doc.lineAt(head)
+      return { line: line.number, column: head - line.from + 1 }
+    })
     return () => {
+      onCursorReader?.(null)
+      view.current = null
       editor.destroy()
       undoManager.destroy()
     }
-  }, [text, awareness, readOnly])
+  }, [text, awareness, readOnly, onCursorReader])
 
   useEffect(() => {
     view.current?.dispatch({ effects: vimCompartment.current.reconfigure(vimMode ? vim() : []) })
   }, [vimMode])
+
+  useEffect(() => {
+    const editor = view.current
+    if (!editor || !goTo) return
+    const line = editor.state.doc.line(Math.min(Math.max(goTo.line, 1), editor.state.doc.lines))
+    const anchor = Math.min(line.from + goTo.column - 1, line.to)
+    editor.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) })
+    editor.focus()
+  }, [goTo])
 
   return <div ref={parent} className="h-full overflow-hidden" />
 }

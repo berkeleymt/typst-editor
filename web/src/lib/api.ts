@@ -163,3 +163,16 @@ export const searchQuery = (slug: string, session: string, q: string) =>
     queryFn: () => json<SearchHit[]>(`${sessionUrl(slug, session)}/search?q=${encodeURIComponent(q)}`),
     enabled: q.trim().length > 1,
   })
+
+/** Line and column counted from 1. */
+export type SourcePlace = { path: string; line: number; column: number }
+/** Page counted from 1; x and y in points from its top left. */
+export type PagePlace = { page: number; x: number; y: number }
+
+/** The source behind a spot in the preview, or null (a package, a gap, a document with errors). */
+export const jumpToSource = (slug: string, session: string, main: string, place: PagePlace) =>
+  json<SourcePlace | null>(`${sessionUrl(slug, session)}/jump/source`, post({ main, ...place })).catch(() => null)
+
+/** Where a spot in the source lands on the pages, or null. */
+export const jumpToPage = (slug: string, session: string, main: string, place: SourcePlace) =>
+  json<PagePlace | null>(`${sessionUrl(slug, session)}/jump/page`, post({ main, ...place })).catch(() => null)

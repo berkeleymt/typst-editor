@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import type * as Y from 'yjs'
-import { type FormEvent, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { Editor } from '@/components/editor'
 import { FileTree } from '@/components/file-tree'
@@ -26,8 +26,12 @@ import {
   deleteFile,
   discardSession,
   fileUrl,
+  jumpToPage,
+  jumpToSource,
   meQuery,
+  type PagePlace,
   pdfUrl,
+  type SourcePlace,
   renamePath,
   sessionQuery,
   workspaceQuery,
@@ -70,6 +74,13 @@ function SessionPage() {
   const [resolving, setResolving] = useState(false)
   const [showingHistory, setShowingHistory] = useState(false)
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
+  // Jumping between the source and the preview.
+  const [goTo, setGoTo] = useState<SourcePlace | null>(null)
+  const [reveal, setReveal] = useState<PagePlace | null>(null)
+  const readCursor = useRef<(() => { line: number; column: number }) | null>(null)
+  const onCursorReader = useCallback((read: typeof readCursor.current) => {
+    readCursor.current = read
+  }, [])
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
   // The preview follows the open file unless it is pinned to one.
   const [pinned, setPinned] = useState(() => localStorage.getItem(mainKey(id)))
@@ -81,7 +92,11 @@ function SessionPage() {
     (socket) => socket.close(),
     [slug, id, refresh],
   )
-  const open = (path: string | undefined) => navigate({ search: { file: path }, replace: !file })
+  const open = (path: string | undefined) => {
+    // A jump is for one visit; opening another file by hand forgets it.
+    setGoTo((jump) => (jump?.path === path ? jump : null))
+    return navigate({ search: { file: path }, replace: !file })
+  }
 
   /** Runs a file operation, then reloads the tree; failures show above the editor. */
   async function change(operation: () => Promise<unknown>) {
@@ -122,6 +137,21 @@ function SessionPage() {
     setPinned(next)
   }
 
+  async function showInSource(place: PagePlace) {
+    if (!main) return
+    const found = await jumpToSource(slug, id, main, place)
+    if (!found) return
+    setGoTo(found)
+    if (found.path !== file) open(found.path)
+  }
+
+  async function showInPreview() {
+    const cursor = readCursor.current?.()
+    if (!main || !file || !cursor) return
+    const found = await jumpToPage(slug, id, main, { path: file, ...cursor })
+    if (found) setReveal(found)
+  }
+
   const commands: Command[] = [
     { id: 'open', title: 'Go to file…', shortcut: 'mod+p', ex: ['open'], run: () => setPalette('files') },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => setPalette('commands') },
@@ -153,6 +183,14 @@ function SessionPage() {
       ex: ['pin'],
       enabled: !!main,
       run: togglePin,
+    },
+    {
+      id: 'reveal',
+      title: 'Show the cursor in the preview',
+      shortcut: 'mod+enter',
+      ex: ['preview'],
+      enabled: !!main && !!file && exists,
+      run: () => void showInPreview(),
     },
     { id: 'vim', title: vimMode ? 'Turn vim keys off' : 'Turn vim keys on', run: toggleVim },
     {
@@ -269,6 +307,8 @@ function SessionPage() {
               readOnly={!canEdit}
               vimMode={vimMode}
               onLiveText={setLiveText}
+              goTo={goTo?.path === file ? goTo : null}
+              onCursorReader={onCursorReader}
             />
           ) : (
             <p className="m-auto text-sm text-muted-foreground">
@@ -278,7 +318,15 @@ function SessionPage() {
         </section>
         {main && (
           <section className="min-w-0 flex-1 border-l">
-            <Preview workspace={slug} session={id} files={session.files} main={main} live={liveText} />
+            <Preview
+              workspace={slug}
+              session={id}
+              files={session.files}
+              main={main}
+              live={liveText}
+              onClickPage={showInSource}
+              reveal={reveal}
+            />
           </section>
         )}
       </div>
@@ -374,9 +422,12 @@ type FilePaneProps = {
   vimMode: boolean
   /** Reports the file's live text while it is open, for the preview. */
   onLiveText: (live: { path: string; text: Y.Text } | null) => void
+  goTo: SourcePlace | null
+  onCursorReader: (read: (() => { line: number; column: number }) | null) => void
 }
 
-function FilePane({ socket, path, readOnly, vimMode, onLiveText }: FilePaneProps) {
+function FilePane(props: FilePaneProps) {
+  const { socket, path } = props
   if (IMAGE.test(path)) {
     return (
       <div className="grid flex-1 place-items-center overflow-auto p-6">
@@ -384,10 +435,10 @@ function FilePane({ socket, path, readOnly, vimMode, onLiveText }: FilePaneProps
       </div>
     )
   }
-  return <LivePane socket={socket} path={path} readOnly={readOnly} vimMode={vimMode} onLiveText={onLiveText} />
+  return <LivePane {...props} />
 }
 
-function LivePane({ socket, path, readOnly, vimMode, onLiveText }: FilePaneProps) {
+function LivePane({ socket, path, readOnly, vimMode, onLiveText, goTo, onCursorReader }: FilePaneProps) {
   const { data: me } = useSuspenseQuery(meQuery)
   const file = useResource<LiveFile>(
     () => socket.open(path),
@@ -420,7 +471,16 @@ function LivePane({ socket, path, readOnly, vimMode, onLiveText }: FilePaneProps
     return <p className="m-auto text-sm text-muted-foreground">{path} isn't a text file, so it can't be edited here.</p>
   }
   if (!text || !awareness) return null
-  return <Editor text={text} awareness={awareness} readOnly={readOnly} vimMode={vimMode} />
+  return (
+    <Editor
+      text={text}
+      awareness={awareness}
+      readOnly={readOnly}
+      vimMode={vimMode}
+      goTo={goTo}
+      onCursorReader={onCursorReader}
+    />
+  )
 }
 
 type CommitDialogProps = {

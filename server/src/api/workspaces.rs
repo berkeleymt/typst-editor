@@ -67,6 +67,14 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/sessions/{session}/ws", get(live))
         .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
         .route("/api/w/{workspace}/sessions/{session}/search", get(search))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/jump/source",
+            post(jump_to_source),
+        )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/jump/page",
+            post(jump_to_page),
+        )
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
         .route(
@@ -499,6 +507,46 @@ struct PdfQuery {
     main: String,
 }
 
+/// Runs the Typst compiler over the session as it is right now, off the async runtime.
+async fn typst_job<T: Send + 'static>(
+    state: &AppState,
+    workspace: &Workspace,
+    session_id: Uuid,
+    main: String,
+    f: impl FnOnce(&export::Job) -> Result<T, ExportError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let (session, repo, _) = session(state, workspace, session_id).await?;
+    // Include edits that haven't been autosaved yet.
+    state.collab.flush(&ctx(&session, &repo)).await?;
+    let refname = session.branch.clone();
+    let commit = repo.run(move |r| ops::ref_head(r, &refname)).await?;
+
+    let (path, packages, runtime) = (
+        repo.path().to_owned(),
+        state.packages.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    let done = tokio::task::spawn_blocking(move || {
+        f(&export::Job {
+            repo: &path,
+            commit,
+            main: &main,
+            packages: &packages,
+            runtime: &runtime,
+        })
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    match done {
+        Ok(value) => Ok(value),
+        Err(ExportError::Document(diagnostics)) => Err(ApiError::Unprocessable(json!({
+            "error": "the document has errors",
+            "diagnostics": diagnostics,
+        }))),
+        Err(ExportError::Other(e)) => Err(e.into()),
+    }
+}
+
 /// The session as it is right now, compiled to PDF by the server.
 async fn export_pdf(
     State(state): State<AppState>,
@@ -507,47 +555,75 @@ async fn export_pdf(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let main = clean_path(&query.main)?;
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    // Include edits that haven't been autosaved yet.
-    state.collab.flush(&ctx(&session, &repo)).await?;
-    let refname = session.branch.clone();
-    let commit = repo.run(move |r| ops::ref_head(r, &refname)).await?;
-
     let name = main
         .rsplit('/')
         .next()
         .unwrap_or(&main)
-        .trim_end_matches(".typ")
-        .to_owned();
-    let (path, packages, runtime) = (
-        repo.path().to_owned(),
-        state.packages.clone(),
-        tokio::runtime::Handle::current(),
-    );
-    let pdf =
-        tokio::task::spawn_blocking(move || export::pdf(&path, commit, &main, &packages, &runtime))
-            .await
-            .map_err(anyhow::Error::from)?;
-    match pdf {
-        Ok(bytes) => {
-            // Only plain characters can go in the header; the name is just a suggestion.
-            let name: String = name
-                .chars()
-                .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
-                .collect();
-            let disposition = format!("inline; filename=\"{name}.pdf\"");
-            let headers = [
-                (header::CONTENT_TYPE, "application/pdf".to_owned()),
-                (header::CONTENT_DISPOSITION, disposition),
-            ];
-            Ok((headers, bytes).into_response())
-        }
-        Err(ExportError::Document(diagnostics)) => Err(ApiError::Unprocessable(json!({
-            "error": "the document has errors",
-            "diagnostics": diagnostics,
-        }))),
-        Err(ExportError::Other(e)) => Err(e.into()),
-    }
+        .trim_end_matches(".typ");
+    // Only plain characters can go in the header; the name is just a suggestion.
+    let name: String = name
+        .chars()
+        .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
+        .collect();
+    let bytes = typst_job(&state, &access.workspace, session_id, main, |job| {
+        export::pdf(job)
+    })
+    .await?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/pdf".to_owned()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("inline; filename=\"{name}.pdf\""),
+        ),
+    ];
+    Ok((headers, bytes).into_response())
+}
+
+#[derive(Deserialize)]
+struct JumpToSource {
+    main: String,
+    #[serde(flatten)]
+    place: export::PagePlace,
+}
+
+/// A click in the preview: which source produced what is there.
+async fn jump_to_source(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<JumpToSource>,
+) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
+    let main = clean_path(&request.main)?;
+    let place = request.place;
+    let found = typst_job(&state, &access.workspace, session_id, main, move |job| {
+        export::source_at(job, &place)
+    })
+    .await?;
+    Ok(Json(found))
+}
+
+#[derive(Deserialize)]
+struct JumpToPage {
+    main: String,
+    #[serde(flatten)]
+    place: export::SourcePlace,
+}
+
+/// The cursor in the editor: where that text is on the pages.
+async fn jump_to_page(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(mut request): Json<JumpToPage>,
+) -> Result<Json<Option<export::PagePlace>>, ApiError> {
+    let main = clean_path(&request.main)?;
+    request.place.path = clean_path(&request.place.path)?;
+    let place = request.place;
+    let found = typst_job(&state, &access.workspace, session_id, main, move |job| {
+        export::page_of(job, &place)
+    })
+    .await?;
+    Ok(Json(found))
 }
 
 #[derive(Deserialize)]
