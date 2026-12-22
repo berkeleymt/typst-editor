@@ -1,5 +1,6 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
 import { readFileSync } from 'node:fs'
+import type { Locator } from '@playwright/test'
 
 import { picture, png } from './support/documents.ts'
 import { expect, expectText, LOADING, test, tick } from './support/fixtures.ts'
@@ -1159,4 +1160,172 @@ test('the file tree shows a deleted file beside the folder that took its name, a
 
   const names = alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row')
   await expect(names).toHaveText([/^forms$/, /^waiver\.typA$/, /^notes$/, /^old\.typD$/, /^formsD$/, /^main\.typ$/, /^notesA$/])
+})
+
+test('files and folders can be dragged to another folder and to the top', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes.typ': 'Notes', 'forms/waiver.typ': 'Waiver', 'forms/notes.typ': 'Other notes', 'old/2025/rooms.typ': 'Rooms' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const tree = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => tree.getByRole('row', { name, exact: true })
+
+  // Onto a folder. Dragging a file doesn't open it.
+  await row('main.typ').dragTo(row('old'))
+  await expect.poll(() => alice.savedText('old/main.typ')).toBe('Main')
+  await expect(page).toHaveURL(/old\/main\.typ/)
+
+  // Onto a file, which stands for its folder.
+  await row('2025').dragTo(row('waiver.typ'))
+  await expect.poll(() => alice.savedText('forms/2025/rooms.typ')).toBe('Rooms')
+  await expect(tree.getByRole('row')).toHaveText([/^forms/, /^2025/, /^rooms/, /^notes/, /^waiver/, /^old/, /^main/, /^notes/])
+  await expect(page).toHaveURL(/old\/main\.typ/)
+
+  // A name that is taken there stays where it is.
+  await tree.getByRole('row', { name: 'notes.typ', exact: true }).last().dragTo(row('forms'))
+  await expect(page.getByText('forms/notes.typ already exists')).toBeVisible()
+  expect(await alice.savedText('notes.typ')).toBe('Notes')
+
+  // To the empty space under the rows.
+  const box = (await tree.boundingBox())!
+  await row('rooms.typ').dragTo(tree, { targetPosition: { x: box.width / 2, y: box.height - 40 } })
+  await expect.poll(() => alice.savedText('rooms.typ')).toBe('Rooms')
+  await expect(page).toHaveURL(/old\/main\.typ/)
+})
+
+test('a file or folder dropped where it already is, or in itself, stays there', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'forms/waiver.typ': 'Waiver', 'forms/old/rooms.typ': 'Rooms' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const moves: string[] = []
+  page.on('request', (request) => void (request.url().endsWith('/rename') && moves.push(request.url())))
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+
+  await row('waiver.typ').dragTo(row('forms'))
+  await row('forms').dragTo(row('rooms.typ'))
+  await row('forms').dragTo(row('main.typ'))
+  // The last one works, so the ones before had their chance.
+  await row('rooms.typ').dragTo(row('forms'))
+  await expect.poll(() => alice.savedText('forms/rooms.typ')).toBe('Rooms')
+  expect(moves).toHaveLength(1)
+})
+
+/** Rows ignore the mouse while the list scrolls, and Playwright scrolls it more to get at them. */
+const stoppedScrolling = (row: Locator) =>
+  expect.poll(() => row.evaluate((el) => getComputedStyle(el).pointerEvents)).not.toBe('none')
+
+test('a file can be dragged to a closed folder that was scrolled out of sight', async ({ startSession }) => {
+  const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
+  const [alice] = await startSession({ ...many, 'forms/old/rooms.typ': 'Rooms' }, 'Alice')
+  const { page } = alice
+  await alice.open('part-10.typ')
+  const tree = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => tree.getByRole('row', { name, exact: true })
+  await row('forms').click()
+  await expect(row('old')).toBeHidden()
+  await tree.hover()
+  await page.mouse.wheel(0, 5000)
+  await expect(row('forms')).not.toBeInViewport()
+
+  await stoppedScrolling(row('part-69.typ'))
+  await row('part-69.typ').hover()
+  await page.mouse.down()
+  await row('part-68.typ').hover()
+  // Browsers scroll by themselves near the edge, but not dependably for a test's mouse.
+  await tree.evaluate((list) => list.scrollTo(0, 0))
+  // A hand is never still: the folder opens once the pointer has moved within it.
+  await expect(async () => {
+    for (const x of [80, 84, 88]) await row('forms').hover({ position: { x, y: 10 } })
+    await expect(row('old')).toBeVisible({ timeout: 2000 })
+  }).toPass()
+  for (const x of [80, 84]) await row('old').hover({ position: { x, y: 10 } })
+  await page.mouse.up()
+  await expect.poll(() => alice.savedText('forms/old/part-69.typ')).toBe('Part')
+})
+
+test('only someone editing can drag files', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'forms/waiver.typ': 'Waiver' }, 'Alice')
+  const { page } = alice
+  await page.goto(alice.session.page('main.typ'))
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+  await expect(row('main.typ')).toBeVisible()
+  await expect(row('main.typ')).not.toHaveAttribute('draggable', 'true')
+})
+
+test('a file can be moved to a folder by dragging it with the keyboard', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'forms/waiver.typ': 'Waiver' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ', exact: true }).click()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: 'Drop on forms' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => alice.savedText('forms/main.typ')).toBe('Main')
+})
+
+test('a file dropped on the editor changes nothing', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'forms/waiver.typ': 'Waiver' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+  const editor = page.locator('.cm-content')
+  await row('waiver.typ').dragTo(editor)
+  // The next one works, so the one before had its chance.
+  await row('waiver.typ').dragTo(row('main.typ'))
+  await expect.poll(() => alice.savedText('waiver.typ')).toBe('Waiver')
+  await expect(editor).toHaveText('Main')
+})
+
+test('a file goes to the folder that scrolled under a still pointer', async ({ startSession }) => {
+  const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
+  const [alice] = await startSession({ ...many, 'forms/waiver.typ': 'Waiver' }, 'Alice')
+  const { page } = alice
+  await alice.open('part-10.typ')
+  const tree = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => tree.getByRole('row', { name, exact: true })
+  const box = (await row('forms').boundingBox())!
+  const [x, y] = [box.x + 80, box.y + 10]
+  await tree.hover()
+  await page.mouse.wheel(0, 5000)
+  await expect(row('forms')).not.toBeInViewport()
+
+  await stoppedScrolling(row('part-69.typ'))
+  await row('part-69.typ').hover()
+  await page.mouse.down()
+  await page.mouse.move(x - 4, y)
+  await page.mouse.move(x, y)
+  await tree.evaluate((list) => list.scrollTo(0, 0))
+  await expect(row('forms')).toBeInViewport()
+  // Browsers keep reporting a drag that stays put.
+  await expect(async () => {
+    await page.mouse.move(x, y)
+    await expect(row('forms')).toHaveAttribute('data-drop-target', 'true', { timeout: 200 })
+  }).toPass()
+  await page.mouse.up()
+  await expect.poll(() => alice.savedText('forms/part-69.typ')).toBe('Part')
+})
+
+test('a folder dropped on itself at the edge of the list stays there', async ({ startSession }) => {
+  const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
+  const [alice] = await startSession({ ...many, 'forms/old/rooms.typ': 'Rooms' }, 'Alice')
+  const { page } = alice
+  await alice.open('part-10.typ')
+  const tree = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => tree.getByRole('row', { name, exact: true })
+  const distance = (await row('old').boundingBox())!.y - (await tree.boundingBox())!.y
+  await tree.evaluate((list, top) => list.scrollTo(0, top), distance)
+  await expect(row('forms')).not.toBeInViewport()
+
+  await stoppedScrolling(row('old'))
+  await row('old').hover({ position: { x: 80, y: 8 } })
+  await page.mouse.down()
+  for (const x of [84, 90, 94]) await row('old').hover({ position: { x, y: 10 } })
+  await page.mouse.up()
+  await tree.evaluate((list) => list.scrollTo(0, 0))
+  await expect(row('forms')).toBeInViewport({ ratio: 1 })
+  await stoppedScrolling(row('part-11.typ'))
+  // The next one works, so the one before had its chance.
+  await row('part-11.typ').dragTo(row('rooms.typ'))
+  await expect.poll(() => alice.savedText('forms/old/part-11.typ')).toBe('Part')
+  expect(await alice.savedText('forms/old/rooms.typ')).toBe('Rooms')
 })

@@ -22,6 +22,7 @@ export {
   Code,
   Link,
   Copy,
+  DotsSixVertical as Grip,
   DownloadSimple as Download,
   Eye,
   File,
