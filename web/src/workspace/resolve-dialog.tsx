@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Button as AriaButton } from 'react-aria-components'
 
 import { ApiError, type Conflict, resolveConflict, sessionQuery } from '../lib/api'
@@ -8,7 +8,7 @@ import { type Choice, type Choices, type Clash, type Pick, settledText, shownTex
 import { Button } from '../ui/button'
 import { ClashText } from '../ui/clash-text'
 import { Dialog } from '../ui/dialog'
-import { Check, UnfoldVertical } from '../ui/icons'
+import { Check, Pencil, UnfoldVertical } from '../ui/icons'
 import { cls, shared } from '../ui/styles'
 import { Tabs } from '../ui/tabs'
 import { toast } from '../ui/toast'
@@ -35,6 +35,9 @@ const styles = stylex.create({
   about: { paddingBlock: 10, paddingInline: 12, color: color.ink3 },
   tall: { maxHeight: '50vh', overflow: 'auto' },
   check: { color: color.ok },
+  clash: { display: 'flex', flexDirection: 'column', gap: 8 },
+  result: { borderRadius: radius.panel, borderWidth: 1, borderColor: color.line, backgroundColor: color.strip, overflow: 'hidden' },
+  resultTitle: { paddingBlock: 8, paddingInline: 12, color: color.ink3, fontSize: text.small },
   fold: {
     display: 'flex',
     alignItems: 'center',
@@ -123,7 +126,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
         <>
           <div {...stylex.props(styles.top)}>
             <p {...stylex.props(styles.note)}>
-              {clashes.length === 0 ? 'The two versions now fit together. Nothing is left to pick.' : 'Pick a version of each part. You can edit either one first.'}
+              {clashes.length === 0 ? 'The two versions now fit together. Nothing is left to pick.' : 'Pick a version of each part. You can edit either one, before or after.'}
             </p>
             {clashes.length > 1 && (
               <>
@@ -222,20 +225,29 @@ function ClashSides({ clash, number, count, branch, by, choice, onChoose }: Clas
   const theirs = choice.theirs ?? shownText(clash.theirs)
   const { pick } = choice
   const side = (own: Pick) => ({ isPicked: pick === own || pick === 'both', isDropped: !!pick && pick !== own && pick !== 'both', onPick: () => onChoose({ pick: own }) })
+  const result = pick && settledText([clash], { [clash.key]: choice })
   return (
-    <div role="group" aria-label={`Conflict ${number} of ${count}`} {...stylex.props(styles.sides)}>
-      <Side title="This session" by={by} {...side('mine')}>
-        <ClashText label="This session's version" initial={mine} against={theirs} onChange={(mine) => onChoose({ mine })} />
-      </Side>
-      <div {...stylex.props(styles.between)}>
-        <Button size="sm" aria-pressed={pick === 'both'} onPress={() => onChoose({ pick: 'both' })}>
-          {pick === 'both' && <Check size={13} />}
-          Keep both
-        </Button>
+    <div role="group" aria-label={`Conflict ${number} of ${count}`} {...stylex.props(styles.clash)}>
+      <div {...stylex.props(styles.sides)}>
+        <Side title="This session" by={by} isEditable {...side('mine')}>
+          <ClashText label="This session's version" initial={mine} against={theirs} onChange={(mine) => onChoose({ mine })} />
+        </Side>
+        <div {...stylex.props(styles.between)}>
+          <Button size="sm" aria-pressed={pick === 'both'} onPress={() => onChoose({ pick: 'both' })}>
+            {pick === 'both' && <Check size={13} />}
+            Keep both
+          </Button>
+        </div>
+        <Side title={`On ${branch}`} isEditable {...side('theirs')}>
+          <ClashText label={`${branch}'s version`} initial={theirs} against={mine} onChange={(theirs) => onChoose({ theirs })} />
+        </Side>
       </div>
-      <Side title={`On ${branch}`} {...side('theirs')}>
-        <ClashText label={`${branch}'s version`} initial={theirs} against={mine} onChange={(theirs) => onChoose({ theirs })} />
-      </Side>
+      {result !== undefined && (
+        <section aria-label="Result" {...stylex.props(styles.result)}>
+          <h3 {...stylex.props(styles.resultTitle)}>{result === '' ? 'These lines will be gone from the file.' : 'What the file will say'}</h3>
+          {result !== '' && <ClashText key={result} label="Result" initial={shownText(result)} />}
+        </section>
+      )}
     </div>
   )
 }
@@ -280,14 +292,21 @@ function WholeSides({ conflict, branch, by, picked, onPick }: WholeProps) {
   )
 }
 
-type SideProps = { title: string; by?: string; isPicked: boolean; isDropped: boolean; onPick?: () => void; children: ReactNode }
+type SideProps = { title: string; by?: string; isEditable?: boolean; isPicked: boolean; isDropped: boolean; onPick?: () => void; children: ReactNode }
 
-function Side({ title, by, isPicked, isDropped, onPick, children }: SideProps) {
+function Side({ title, by, isEditable, isPicked, isDropped, onPick, children }: SideProps) {
+  const root = useRef<HTMLElement>(null)
   return (
-    <section aria-label={title} {...stylex.props(styles.side, isPicked && styles.picked, isDropped && styles.dropped)}>
+    <section ref={root} aria-label={title} {...stylex.props(styles.side, isPicked && styles.picked, isDropped && styles.dropped)}>
       <header {...stylex.props(styles.head)}>
         <h3 {...stylex.props(styles.title)}>{title}</h3>
         <span {...stylex.props(styles.by, shared.truncate, shared.grow)}>{by}</span>
+        {isEditable && (
+          <Button size="sm" variant="ghost" onPress={() => root.current?.querySelector<HTMLElement>('[contenteditable]')?.focus()}>
+            <Pencil size={13} />
+            Edit
+          </Button>
+        )}
         {onPick && (
           <Button size="sm" aria-pressed={isPicked} onPress={onPick}>
             {isPicked && <Check size={13} {...stylex.props(styles.check)} />}
