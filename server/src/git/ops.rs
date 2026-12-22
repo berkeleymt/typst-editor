@@ -503,6 +503,49 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
     Ok(files)
 }
 
+/// `changes` between `base` and `session` as text for a person or a model to
+/// read, at most about `max_bytes` of it, shared evenly by the files.
+pub fn describe_changes(
+    repo: &Repository,
+    base: Oid,
+    session: Oid,
+    changes: &[ChangedFile],
+    max_bytes: usize,
+) -> Result<String> {
+    let share = max_bytes / changes.len().max(1);
+    let mut text = String::new();
+    for change in changes {
+        let path = &change.path;
+        let from = change.from.as_ref().unwrap_or(path);
+        let mut file = match change.kind {
+            ChangeKind::Added => format!("Added {path}\n"),
+            ChangeKind::Deleted => format!("Deleted {path}\n"),
+            ChangeKind::Renamed => format!("Renamed {from} to {path}\n"),
+            ChangeKind::Modified => format!("Changed {path}\n"),
+        };
+        let old = read_file(repo, base, from)?.unwrap_or_default();
+        let new = read_file(repo, session, path)?.unwrap_or_default();
+        let mut patch = git2::Patch::from_buffers(&old, None, &new, None, None)?;
+        let patch = patch.to_buf()?;
+        let patch = String::from_utf8_lossy(&patch);
+        // Files that aren't text have no hunks.
+        if let Some(hunks) = patch.find("\n@@") {
+            file.push_str(&patch[hunks + 1..]);
+        }
+        if file.len() > share {
+            file.truncate(file.floor_char_boundary(share));
+            file.push_str("\n[cut short]\n");
+        }
+        if text.len() + file.len() > max_bytes * 2 {
+            text.push_str("[more files]\n");
+            break;
+        }
+        text.push_str(&file);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
 /// A commit holding only the session's changes to `paths`: `base` with those
 /// files as the session has them. `None` if one of them isn't a changed file.
 pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> Result<Option<Oid>> {

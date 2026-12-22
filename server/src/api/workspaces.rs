@@ -30,7 +30,7 @@ use crate::{
     AppState,
     auth::{
         self, CurrentUser,
-        perms::{self, Access, Read, Role, Workspace, Write},
+        perms::{self, Access, Manage, Read, Role, Workspace, Write},
     },
     collab::{Connection, Out, Reset, SessionCtx},
     db::{self, EditSession, User},
@@ -46,11 +46,13 @@ use crate::{
 const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// How often a commit is retried when someone else pushes at the same moment.
 const PUSH_ATTEMPTS: usize = 3;
+/// How much of the changes a commit description is drafted from.
+const MAX_DRAFT_BYTES: usize = 24 * 1024;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/workspaces", get(list).post(create))
-        .route("/api/w/{workspace}", get(show))
+        .route("/api/w/{workspace}", get(show).patch(change_settings))
         .route("/api/w/{workspace}/main", get(main_files))
         .route("/api/w/{workspace}/main/search", get(main_search))
         .route("/api/w/{workspace}/main/pdf", get(main_pdf))
@@ -125,6 +127,10 @@ pub fn routes() -> Router<AppState> {
             get(saved_version),
         )
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/draft",
+            post(draft_description),
+        )
         .route(
             "/api/w/{workspace}/sessions/{session}/resolve",
             post(resolve),
@@ -275,6 +281,20 @@ async fn show(
         workspace: access.workspace,
         role: access.role,
     }))
+}
+
+#[derive(Deserialize)]
+struct Settings {
+    draft_descriptions: bool,
+}
+
+async fn change_settings(
+    State(state): State<AppState>,
+    access: Access<Manage>,
+    Json(settings): Json<Settings>,
+) -> Result<StatusCode, ApiError> {
+    db::set_draft_descriptions(&state.db, access.workspace.id, settings.draft_descriptions).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -1967,6 +1987,73 @@ async fn commit(
             "conflicts": paths,
         }))),
     }
+}
+
+#[derive(Deserialize)]
+struct DraftRequest {
+    /// The changed files that would be committed.
+    paths: Vec<String>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct DraftedDescription {
+    /// `null` if there is no draft: the workspace has them off, or the model
+    /// didn't answer in time.
+    text: Option<String>,
+}
+
+/// Drafts the description of a commit of the chosen files. Commits nothing.
+async fn draft_description(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<DraftRequest>,
+) -> Result<Json<DraftedDescription>, ApiError> {
+    let none = Json(DraftedDescription { text: None });
+    let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let Some(drafter) = state
+        .drafter
+        .as_ref()
+        .filter(|_| access.workspace.draft_descriptions)
+    else {
+        return Ok(none);
+    };
+
+    state.collab.flush(&ctx(&live, &repo)).await?;
+    // Read after the flush: a sync may have moved the base.
+    let (live, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let renames = db::session_renames(&state.db, live.id).await?;
+    let settled = db::settled_conflicts(&state.db, live.id).await?;
+    let changes = repo
+        .run(move |r| {
+            let tip = ops::ref_head(r, &live.branch)?;
+            let changed = ops::changed_files(r, base, tip)?;
+            let paths = ops::with_both_sides(request.paths, &changed, &renames);
+            // Settled by taking the default branch's version, so there is no change to show.
+            let taken: Vec<String> = settled
+                .into_iter()
+                .map(|f| f.path)
+                .filter(|p| paths.contains(p) && !changed.iter().any(|f| f.path == *p))
+                .collect();
+            let mut chosen = ops::with_renames(changed, &renames);
+            chosen.retain(|f| paths.contains(&f.path));
+            let mut text = ops::describe_changes(r, base, tip, &chosen, MAX_DRAFT_BYTES)?;
+            for path in taken {
+                text.push_str(&format!(
+                    "Settled a conflict in {path} by keeping the default branch's version\n"
+                ));
+            }
+            Ok(text)
+        })
+        .await?;
+    // Asked again right before sending: an admin may have turned drafts off meanwhile.
+    if changes.is_empty() || !db::draft_descriptions(&state.db, access.workspace.id).await? {
+        return Ok(none);
+    }
+    Ok(Json(DraftedDescription {
+        text: drafter.describe(&changes).await,
+    }))
 }
 
 /// Either `keep` (one whole side) or `text` with `theirs_version` (the two
