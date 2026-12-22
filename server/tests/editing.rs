@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use sqlx::{Connection, PgConnection};
 use support::{App, STAFF};
@@ -16,10 +18,8 @@ const FILES: &[(&str, &str)] = &[
 async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
 
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
@@ -55,13 +55,46 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
 }
 
 #[tokio::test]
-async fn search_finds_what_was_just_typed() {
+async fn a_duplicate_has_what_was_just_typed_and_replaces_nothing() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
     app.idp.person("ada", &[STAFF]);
     app.idp.person("grace", &[STAFF]);
     let ada = app.sign_in("ada").await;
     let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut live = session.live().await;
+    live.open("notes/a.typ").await;
+    let mut graces_live = graces.live().await;
+    graces_live.open("notes/a.typ").await;
+    live.append("notes/a.typ", "typed\n").await;
+    // Once Grace has it, so does the server.
+    graces_live.shows("notes/a.typ", "A\ntyped\n").await;
+    let url = format!("{}/duplicate", session.path);
+    let body = serde_json::json!({ "path": "notes/a.typ" });
+    let (first, second) =
+        tokio::join!(ada.post(&url, body.clone()), grace.post(&url, body.clone()));
+    let mut copies =
+        [first.ok().json(), second.ok().json()].map(|c| c.as_str().unwrap().to_owned());
+    copies.sort();
+    assert_eq!(copies, ["notes/a-copy-2.typ", "notes/a-copy.typ"]);
+    for copy in &copies {
+        assert_eq!(graces.read(copy).await.ok().text(), "A\ntyped\n");
+    }
+
+    ada.post(&url, serde_json::json!({ "path": "notes" }))
+        .await
+        .expect(StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn search_finds_what_was_just_typed() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     let mut g = grace.session("docs", &session.id).live().await;
@@ -88,8 +121,7 @@ async fn a_file_with_windows_line_endings_keeps_them_and_edits_land_in_place() {
     let app = App::start().await;
     app.workspace("docs", &[("main.typ", "one\r\ntwo\r\nthree\r\n")])
         .await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     assert_eq!(a.open("main.typ").await, "one\ntwo\nthree\n");
@@ -104,10 +136,8 @@ async fn a_file_with_windows_line_endings_keeps_them_and_edits_land_in_place() {
 async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_crash() {
     let mut app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
     let mut a = session.live().await;
@@ -115,18 +145,11 @@ async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_
     a.open("main.typ").await;
     g.open("main.typ").await;
 
-    let mut db = PgConnection::connect(&app.db).await.unwrap();
-    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
-        .execute(&mut db)
-        .await
-        .unwrap();
+    app.refuse_edits().await;
     a.append("main.typ", "During. ").await;
     let during = "= Title\n\nFirst line.\nDuring. ";
     g.shows("main.typ", during).await;
-    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
-        .execute(&mut db)
-        .await
-        .unwrap();
+    app.accept_edits().await;
     a.append("main.typ", "After.").await;
     let full = format!("{during}After.");
     g.shows("main.typ", &full).await;
@@ -146,30 +169,22 @@ async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_
 async fn an_autosave_while_edits_can_not_be_logged_neither_undoes_nor_repeats_them() {
     let mut app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let mut db = PgConnection::connect(&app.db).await.unwrap();
     for before in ["", "Before. "] {
         let mut a = session.live().await;
         let start = a.open("main.typ").await;
         let doc_id = a.doc_id("main.typ").unwrap().to_vec();
         if !before.is_empty() {
             a.append("main.typ", before).await;
-            a.listen(std::time::Duration::from_millis(500)).await;
+            a.listen(Duration::from_millis(500)).await;
         }
-        sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
-            .execute(&mut db)
-            .await
-            .unwrap();
+        app.refuse_edits().await;
         a.append("main.typ", "During. ").await;
-        a.listen(std::time::Duration::from_secs(3)).await;
+        a.listen(Duration::from_secs(3)).await;
         let held = a.take("main.typ");
         a.vanish();
-        sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
-            .execute(&mut db)
-            .await
-            .unwrap();
+        app.accept_edits().await;
         app.restart().await;
 
         let full = format!("{start}{before}During. ");
@@ -187,8 +202,7 @@ async fn an_autosave_while_edits_can_not_be_logged_neither_undoes_nor_repeats_th
 async fn an_edit_is_confirmed_only_once_it_is_stored() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     a.open("main.typ").await;
@@ -196,19 +210,12 @@ async fn an_edit_is_confirmed_only_once_it_is_stored() {
     a.ask_received().await;
     assert!(a.until(|a| a.received == 1).await);
 
-    let mut db = PgConnection::connect(&app.db).await.unwrap();
-    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
-        .execute(&mut db)
-        .await
-        .unwrap();
+    app.refuse_edits().await;
     a.append("main.typ", "Refused. ").await;
     a.ask_received().await;
-    a.listen(std::time::Duration::from_secs(1)).await;
+    a.listen(Duration::from_secs(1)).await;
     assert_eq!(a.received, 1);
-    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
-        .execute(&mut db)
-        .await
-        .unwrap();
+    app.accept_edits().await;
     assert!(a.until(|a| a.received == 2).await);
 }
 
@@ -218,20 +225,15 @@ async fn an_edit_is_confirmed_only_once_it_is_stored() {
 async fn text_typed_offline_survives_a_restart_and_someone_elses_commit() {
     let mut app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
     let mut g = graces.live().await;
     g.open("main.typ").await;
-    let before = g.doc_id("main.typ").unwrap().to_vec();
-    // Her connection drops; she keeps typing into her browser's copy.
-    let mut offline = g.take("main.typ");
-    g.vanish();
-    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+    let (before, offline) =
+        g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     app.restart().await;
 
@@ -264,19 +266,15 @@ async fn text_typed_offline_survives_a_restart_and_someone_elses_commit() {
 async fn text_typed_offline_follows_a_rename_confirmed_just_before_a_crash() {
     let mut app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
     let mut g = graces.live().await;
     g.open("main.typ").await;
-    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
-    let mut offline = g.take("main.typ");
-    g.vanish();
-    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+    let (doc_id, offline) =
+        g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     // Postgres is slow to move the document, so that a crash can come first.
     let mut db = PgConnection::connect(&app.db).await.unwrap();
@@ -285,7 +283,7 @@ async fn text_typed_offline_follows_a_rename_confirmed_just_before_a_crash() {
         .await
         .unwrap();
     let mut rename = std::pin::pin!(session.rename("main.typ", "moved.typ"));
-    let confirmed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut rename)
+    let confirmed = tokio::time::timeout(Duration::from_secs(2), &mut rename)
         .await
         .ok();
     if confirmed.is_none() {
@@ -316,16 +314,13 @@ async fn text_typed_offline_follows_a_rename_confirmed_just_before_a_crash() {
 async fn text_typed_offline_merges_with_a_push_made_meanwhile() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("grace", &[STAFF]);
-    let grace = app.sign_in("grace").await;
+    let grace = app.staff("grace").await;
     let session = grace.start_session("docs").await;
 
     let mut g = session.live().await;
     g.open("main.typ").await;
-    let before = g.doc_id("main.typ").unwrap().to_vec();
-    let mut offline = g.take("main.typ");
-    g.vanish();
-    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+    let (before, offline) =
+        g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     remote.push("Retitle", &[("main.typ", "= New title\n\nFirst line.\n")]);
     session
@@ -357,15 +352,11 @@ async fn text_typed_offline_stays_in_place_when_a_push_changes_both_ends() {
     let remote = app
         .workspace("docs", &[("main.typ", "one\ntwo\nthree\nfour\nfive\n")])
         .await;
-    app.idp.person("grace", &[STAFF]);
-    let grace = app.sign_in("grace").await;
+    let grace = app.staff("grace").await;
     let session = grace.start_session("docs").await;
     let mut g = session.live().await;
     g.open("main.typ").await;
-    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
-    let mut offline = g.take("main.typ");
-    g.vanish();
-    support::live::edit(&mut offline, |t, txn| t.insert(txn, 13, " GRACE"));
+    let (doc_id, offline) = g.leave_and_edit("main.typ", |t, txn| t.insert(txn, 13, " GRACE"));
 
     let pushed = "ONE\nadded\ntwo\nthree\nfour\nFIVE\n";
     remote.push("Both ends", &[("main.typ", pushed)]);
@@ -383,7 +374,6 @@ async fn text_typed_offline_stays_in_place_when_a_push_changes_both_ends() {
 #[tokio::test]
 async fn text_deleted_offline_goes_from_its_own_line_when_a_push_adds_or_removes_similar_ones() {
     let app = App::start().await;
-    app.idp.person("grace", &[STAFF]);
     // The file, the byte Grace deletes, what is pushed, and both together.
     let cases = [
         // A copy is added after a last line that had no newline.
@@ -404,14 +394,12 @@ async fn text_deleted_offline_goes_from_its_own_line_when_a_push_adds_or_removes
     for (i, (file, deleted, pushed, merged)) in cases.into_iter().enumerate() {
         let docs = format!("docs{i}");
         let remote = app.workspace(&docs, &[("main.typ", file)]).await;
-        let grace = app.sign_in("grace").await;
+        let grace = app.staff("grace").await;
         let session = grace.start_session(&docs).await;
         let mut g = session.live().await;
         g.open("main.typ").await;
-        let doc_id = g.doc_id("main.typ").unwrap().to_vec();
-        let mut offline = g.take("main.typ");
-        g.vanish();
-        support::live::edit(&mut offline, |t, txn| t.remove_range(txn, deleted, 1));
+        let (doc_id, offline) =
+            g.leave_and_edit("main.typ", |t, txn| t.remove_range(txn, deleted, 1));
 
         remote.push("Similar lines", &[("main.typ", pushed)]);
         session.saved("main.typ", pushed).await;
@@ -428,8 +416,7 @@ async fn text_deleted_offline_goes_from_its_own_line_when_a_push_adds_or_removes
 async fn a_push_to_the_open_file_changes_only_what_differs() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     a.open("main.typ").await;
@@ -480,10 +467,8 @@ async fn a_push_to_the_open_file_changes_only_what_differs() {
 async fn text_typed_offline_follows_a_file_renamed_meanwhile() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
@@ -491,10 +476,8 @@ async fn text_typed_offline_follows_a_file_renamed_meanwhile() {
     a.open("notes/a.typ").await;
     let mut g = graces.live().await;
     g.open("notes/a.typ").await;
-    let doc_id = g.doc_id("notes/a.typ").unwrap().to_vec();
-    let mut offline = g.take("notes/a.typ");
-    g.vanish();
-    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+    let (doc_id, offline) =
+        g.leave_and_edit("notes/a.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     // The whole folder, so the file moves without being named itself.
     session.rename("notes", "archive/2026").await.ok();
@@ -524,19 +507,15 @@ async fn text_typed_offline_follows_a_file_renamed_meanwhile() {
 async fn a_file_deleted_meanwhile_stays_deleted() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
     let mut g = graces.live().await;
     g.open("notes/a.typ").await;
-    let doc_id = g.doc_id("notes/a.typ").unwrap().to_vec();
-    let mut offline = g.take("notes/a.typ");
-    g.vanish();
-    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+    let (doc_id, offline) =
+        g.leave_and_edit("notes/a.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     session.remove("notes/a.typ").await.ok();
 
@@ -545,7 +524,7 @@ async fn a_file_deleted_meanwhile_stays_deleted() {
     assert!(g.closed.contains("notes/a.typ"));
     // Her browser still holds what she typed, to show her.
     assert_eq!(g.text("notes/a.typ"), "A\nTyped on the train.\n");
-    g.listen(std::time::Duration::from_secs(3)).await;
+    g.listen(Duration::from_secs(3)).await;
     assert_eq!(session.files().await, ["main.typ"]);
 }
 
@@ -555,10 +534,8 @@ async fn a_file_deleted_meanwhile_stays_deleted() {
 async fn discarding_a_session_ends_it_for_everyone_in_it() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
     let mut g = graces.live().await;
@@ -589,10 +566,8 @@ async fn nobody_can_take_over_a_cursor_while_its_person_is_away() {
     use support::live::awareness;
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
@@ -633,10 +608,8 @@ async fn nobody_can_take_over_a_cursor_while_its_person_is_away() {
 async fn someone_who_goes_silent_is_taken_to_be_gone() {
     let app = App::start_with(&[("LIVE_TIMEOUT_SECS", "2")]).await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
@@ -658,7 +631,7 @@ async fn someone_who_goes_silent_is_taken_to_be_gone() {
     // Grace says nothing more; Ada's browser keeps its heartbeat going.
     for _ in 0..8 {
         a.ping().await;
-        a.listen(std::time::Duration::from_millis(500)).await;
+        a.listen(Duration::from_millis(500)).await;
     }
     assert!(a.pongs >= 7, "heartbeats went unanswered");
     assert!(
@@ -685,10 +658,8 @@ async fn a_commit_that_merges_a_push_leaves_cursors_where_they_were() {
     // No polling: the push is first seen by the commit itself.
     let app = App::start_with(&[("SYNC_INTERVAL_SECS", "3600")]).await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
     let mut a = session.live().await;
@@ -723,10 +694,8 @@ async fn a_commit_that_merges_a_push_leaves_cursors_where_they_were() {
 async fn text_typed_offline_survives_everyone_leaving_and_a_commit() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
@@ -739,10 +708,8 @@ async fn text_typed_offline_survives_everyone_leaving_and_a_commit() {
             "= Title\n\nFirst line.\nSent before the train.\n",
         )
         .await;
-    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
-    let mut offline = g.take("main.typ");
-    g.vanish();
-    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+    let (doc_id, offline) =
+        g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     // Nobody is connected now. Ada comes, edits another file, commits and leaves.
     let mut a = session.live().await;
@@ -755,7 +722,7 @@ async fn text_typed_offline_survives_everyone_leaving_and_a_commit() {
         "= Title\n\nFirst line.\nSent before the train.\n"
     );
     a.vanish();
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
 
     let mut g = graces.live().await;
     g.reopen("main.typ", offline, &doc_id).await;
@@ -773,8 +740,7 @@ async fn text_typed_offline_survives_everyone_leaving_and_a_commit() {
 async fn a_crash_after_a_burst_of_typing_loses_none_of_it() {
     let mut app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     a.open("main.typ").await;
@@ -792,7 +758,7 @@ async fn a_crash_after_a_burst_of_typing_loses_none_of_it() {
     app.restart().await;
     let mut a = session.live().await;
     a.reopen("main.typ", held, &doc_id).await;
-    a.listen(std::time::Duration::from_secs(1)).await;
+    a.listen(Duration::from_secs(1)).await;
     assert_eq!(a.text("main.typ"), typed);
     session.saved("main.typ", &typed).await;
 }
@@ -803,8 +769,7 @@ async fn a_crash_after_a_burst_of_typing_loses_none_of_it() {
 async fn a_crash_in_the_middle_of_an_autosave_does_not_stop_saving() {
     let mut app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     a.open("main.typ").await;
@@ -834,8 +799,7 @@ async fn a_crash_in_the_middle_of_an_autosave_does_not_stop_saving() {
 async fn edits_from_before_a_crash_are_saved_once_git_can_be_written_again() {
     let mut app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     a.open("main.typ").await;
@@ -864,8 +828,7 @@ async fn edits_from_before_a_crash_are_saved_once_git_can_be_written_again() {
 async fn edits_from_before_a_crash_are_saved_once_postgres_can_be_read_again() {
     let mut app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     a.open("main.typ").await;
@@ -877,18 +840,11 @@ async fn edits_from_before_a_crash_are_saved_once_postgres_can_be_read_again() {
     b.shows("main.typ", typed).await;
 
     app.restart().await;
-    let mut db = PgConnection::connect(&app.db).await.unwrap();
-    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
-        .execute(&mut db)
-        .await
-        .unwrap();
+    app.refuse_edits().await;
     let _a = session.live().await;
     let failed = support::eventually(async || app.log().contains("recovering live edits")).await;
     assert!(failed, "{}", app.log());
-    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
-        .execute(&mut db)
-        .await
-        .unwrap();
+    app.accept_edits().await;
     session.saved("main.typ", typed).await;
 }
 
@@ -913,12 +869,11 @@ fn lock_session_refs(app: &App) -> Vec<std::path::PathBuf> {
 async fn a_name_git_refuses_does_not_stop_saving() {
     let app = App::start().await;
     app.idp.person("ada <3", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
     let remote = app
         .workspace("w", &[("a.typ", "a\n"), ("b.typ", "b\n")])
         .await;
     let ada = app.sign_in("ada <3").await;
-    let grace = app.sign_in("grace").await;
+    let grace = app.staff("grace").await;
     let adas = ada.start_session("w").await;
     let graces = grace.session("w", &adas.id);
 
@@ -951,10 +906,8 @@ async fn a_name_git_refuses_does_not_stop_saving() {
 async fn people_see_who_is_here_and_what_they_have_open() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     let mut g = grace.session("docs", &session.id).live().await;
