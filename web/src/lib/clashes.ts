@@ -5,7 +5,7 @@ export type Pick = 'mine' | 'theirs' | 'both'
 export type Part = Extract<Cut, { kind: 'agreed' }> | Clash
 type CutClash = Extract<Cut, { kind: 'clash' }>
 export type Clash = CutClash & { key: string }
-type Versions = { mine_version: string | null; theirs_version: string | null }
+type Versions = { mine_version: string; theirs_version: string }
 export type Keyed = Versions & { parts: Part[] }
 /** What someone decided about a clash. The texts are as shown in an editor: no final newline. */
 export type Choice = { mine?: string; theirs?: string; pick?: Pick }

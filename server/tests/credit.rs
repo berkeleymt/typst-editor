@@ -139,6 +139,7 @@ async fn settling_a_conflict_credits_whoever_wrote_the_result() {
 
     let merged = json!({
         "path": "a.typ",
+        "keep": "merged",
         "text": "Ada's and main's, by Grace.\n",
         "theirs_version": found["theirs_version"],
         "mine_version": found["mine_version"],
