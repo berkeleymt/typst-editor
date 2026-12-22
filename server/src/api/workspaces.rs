@@ -46,6 +46,8 @@ use crate::{
 const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// How often a commit is retried when someone else pushes at the same moment.
 const PUSH_ATTEMPTS: usize = 3;
+/// How long opening the default branch waits to hear from the remote.
+const BROWSE_FETCH: Duration = Duration::from_secs(5);
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -305,7 +307,7 @@ async fn start_session(
     let base = {
         let refname = refname.clone();
         let token = repo.token().await?;
-        repo.run(move |r| {
+        repo.run_remote(move |r| {
             ops::fetch(r, &branch, &token)?;
             let base = ops::branch_head(r, &branch)?;
             ops::set_ref(r, &refname, base, "start session")?;
@@ -1008,12 +1010,17 @@ async fn session_now(
 async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle, Oid), ApiError> {
     let repo = repo(state, workspace).await?;
     let branch = workspace.default_branch.clone();
+    let known = {
+        let branch = branch.clone();
+        repo.run(move |r| Ok(ops::branch_head(r, &branch).ok()))
+            .await?
+    };
+    if let Some(head) = known {
+        return Ok((repo, head));
+    }
     let token = repo.token().await?;
     let commit = repo
-        .run(move |r| {
-            if let Ok(head) = ops::branch_head(r, &branch) {
-                return Ok(head);
-            }
+        .run_remote(move |r| {
             ops::fetch(r, &branch, &token)?;
             ops::branch_head(r, &branch)
         })
@@ -1614,14 +1621,20 @@ async fn main_files(
 ) -> Result<Json<MainView>, ApiError> {
     let repo = repo(&state, &access.workspace).await?;
     let branch = access.workspace.default_branch.clone();
-    let token = repo.token().await?;
+    // Sessions are kept up to date in the background; without one, nothing
+    // else looks at the remote. What is here is shown if that takes too long.
+    let fetched = async {
+        let (branch, token) = (branch.clone(), repo.token().await?);
+        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
+            .await
+    };
+    match tokio::time::timeout(BROWSE_FETCH, fetched).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("fetching before browsing: {e:#}"),
+        Err(_) => tracing::warn!("fetching before browsing takes too long"),
+    }
     let (commit, files) = repo
         .run(move |r| {
-            // Sessions are kept up to date in the background; without one,
-            // nothing else looks at the remote.
-            if let Err(e) = ops::fetch(r, &branch, &token) {
-                tracing::warn!("fetching before browsing: {e:#}");
-            }
             let head = ops::branch_head(r, &branch)?;
             Ok((head, ops::list_files(r, head)?))
         })
@@ -1744,7 +1757,7 @@ async fn commit(
                 let renames = db::session_renames(&db, session.id).await?;
                 let mut settled = db::settled_conflicts(&db, session.id).await?;
                 let outcome = repo
-                    .run(move |r| {
+                    .run_remote(move |r| {
                         let (mut base, mut tip) = (base, ops::ref_head(r, &refname)?);
                         // Only the session's changed files can be chosen; a renamed
                         // one goes with both its old and new path.
@@ -1768,8 +1781,7 @@ async fn commit(
                         let mut moved = None;
                         let mut attempt = 1;
                         loop {
-                            // Start from what the remote has now; this also drops a
-                            // local commit whose push lost a race.
+                            // Start from what the remote has now.
                             ops::fetch(r, &branch, &token)?;
                             // Changes the default branch has made too stop being the
                             // session's, or it would undo a later revert of them.
@@ -1799,17 +1811,14 @@ async fn commit(
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(Some((outcome, None, moved, paths)));
                             };
-                            match ops::push(r, &branch, &token) {
+                            match ops::push(r, &branch, commit, &token) {
                                 Ok(()) => {
                                     // The session carries on from the new commit,
                                     // still holding what wasn't chosen.
                                     let (new_base, _) = ops::follow(r, chosen, &refname, commit)?;
                                     return Ok(Some((outcome, Some(new_base), None, paths)));
                                 }
-                                Err(e) if attempt == PUSH_ATTEMPTS => {
-                                    ops::fetch(r, &branch, &token)?;
-                                    return Err(e);
-                                }
+                                Err(e) if attempt == PUSH_ATTEMPTS => return Err(e),
                                 Err(_) => attempt += 1,
                             }
                         }

@@ -387,8 +387,8 @@ fn fork_point<'r>(head: &git2::Commit<'r>, settled: &[Settled]) -> Result<git2::
 }
 
 /// Squashes what the session changed since `base` into one commit on top of
-/// `branch`, and moves `branch` to it. Writes nothing if the branch changed
-/// the same files in a way that doesn't merge cleanly.
+/// `branch`, for `push` to move the branch to. Writes nothing if the branch
+/// changed the same files in a way that doesn't merge cleanly.
 ///
 /// If conflicts were `settled` on the way, two commits are written instead,
 /// so that a wrong choice can be seen and undone from the history: the
@@ -429,14 +429,7 @@ pub fn squash(
             // The branch already has exactly these changes.
             return Ok(Squash::NothingToCommit);
         }
-        let commit = repo.commit(
-            Some(&branch_ref),
-            &author,
-            &committer,
-            message,
-            &tree,
-            &[&head],
-        )?;
+        let commit = repo.commit(None, &author, &committer, message, &tree, &[&head])?;
         return Ok(Squash::Committed(commit));
     }
 
@@ -492,7 +485,7 @@ pub fn squash(
         })
         .collect();
     let commit = repo.commit(
-        Some(&branch_ref),
+        None,
         &author,
         &committer,
         &format!("{}\n\n{}", message.trim_end(), trailers.join("\n")),
@@ -1105,8 +1098,14 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
     Ok(hits)
 }
 
-/// Pushes `branch`. Fails, changing nothing, if the remote has moved on.
-pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
+/// What is being pushed. The local branch only moves once the remote has it,
+/// so nobody is shown a commit that then turns out not to exist.
+const OUTGOING: &str = "refs/editor/outgoing";
+
+/// Pushes `commit` as the new head of `branch`. Fails, changing nothing, if
+/// the remote has moved on.
+pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Result<()> {
+    set_ref(repo, OUTGOING, commit, "push")?;
     let mut rejected = None;
     {
         let mut callbacks = callbacks(token);
@@ -1118,14 +1117,14 @@ pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
         options.remote_callbacks(callbacks);
         repo.find_remote("origin")?
             .push(
-                &[format!("refs/heads/{branch}:refs/heads/{branch}")],
+                &[format!("{OUTGOING}:refs/heads/{branch}")],
                 Some(&mut options),
             )
             .context("pushing to the remote")?;
     }
     match rejected {
         Some(reason) => bail!("the remote rejected the push: {reason}"),
-        None => Ok(()),
+        None => set_ref(repo, &format!("refs/heads/{branch}"), commit, "push"),
     }
 }
 
@@ -1260,7 +1259,8 @@ mod tests {
         else {
             panic!("expected a commit");
         };
-        push(&repo, "main", &None).unwrap();
+        push(&repo, "main", commit, &None).unwrap();
+        assert_eq!(branch_head(&repo, "main").unwrap(), commit);
 
         // One commit on the remote's main, authored by the person.
         let pushed = remote
@@ -1405,8 +1405,13 @@ mod tests {
         )
         .unwrap();
         let tip = ref_head(&repo, &session).unwrap();
-        squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap();
-        assert!(push(&repo, "main", &None).is_err());
+        let Squash::Committed(commit) =
+            squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap()
+        else {
+            panic!("expected a commit");
+        };
+        assert!(push(&repo, "main", commit, &None).is_err());
+        assert_eq!(branch_head(&repo, "main").unwrap(), base);
     }
 
     fn read(repo: &Repository, commit: Oid, path: &str) -> Option<String> {
