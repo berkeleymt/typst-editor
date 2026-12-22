@@ -19,7 +19,7 @@ const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   tree: { flexGrow: 1, minHeight: 0, paddingInline: 6 },
   rows: { height: '100%', overflow: 'auto', paddingBottom: 12 },
-  tightRows: { paddingTop: TOP },
+  tightRows: { paddingTop: TOP, scrollPaddingTop: TOP },
   row: {
     display: 'flex',
     alignItems: 'center',

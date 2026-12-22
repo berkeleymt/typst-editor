@@ -81,3 +81,17 @@ test('files only pointed at are not kept open, and one deleted meanwhile can be 
   await files.getByRole('row', { name: 'b.typ' }).click()
   await expect(alice.page.locator('.cm-content')).toHaveText('Third')
 })
+
+test('Home and End reach both ends of a list longer than the screen', async ({ startSession }) => {
+  const [{ page, session }] = await startSession({ 'main.typ': '= Main\n', ...others }, 'Alice')
+  await page.goto(session.link('main.typ'))
+  await expect(page.locator('.cm-content')).toContainText('Main')
+  const list = page.getByRole('treegrid', { name: 'Files' })
+  await list.getByRole('row', { name: 'note-0.typ' }).focus()
+  await page.keyboard.press('End')
+  await expect(list.getByRole('row', { name: 'main.typ' })).toBeFocused()
+  await expect(list.getByRole('row', { name: 'main.typ' })).toBeInViewport()
+  await page.keyboard.press('Home')
+  await expect(list.getByRole('row', { name: 'docs' })).toBeFocused()
+  await expect.poll(() => list.evaluate((e) => e.scrollTop)).toBe(0)
+})
