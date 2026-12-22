@@ -62,7 +62,8 @@ Checks, as CI runs them:
 On a pull request, CI runs the server's checks only if the server changed and the
 web app's only if the web app changed. The browser tests run once the pull request
 has the `ready to merge` label; until then the `e2e` check fails. Add the label last,
-because every push after it runs them again. The image is built only on `main`.
+because every push after it runs them again. On `main`, both sides' checks
+always run, and the image is built only there.
 
 `cargo test` needs the Postgres from `docker compose`. Most of what it runs is
 `server/tests/`: each test starts the real server on a database of its own, with

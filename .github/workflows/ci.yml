@@ -15,8 +15,11 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # Which checks a change needs. The browser tests are in e2e.yml.
+  # Which checks a pull request needs. The browser tests are in e2e.yml.
+  # Not on main, where both always run: a push there can replace a queued run, whose
+  # changes would then never be checked.
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       server: ${{ steps.diff.outputs.server }}
@@ -27,16 +30,9 @@ jobs:
           # A pull request is checked out merged; its first parent is the base.
           fetch-depth: 2
       - id: diff
-        env:
-          BEFORE: ${{ github.event.before }}
         run: |
-          base=HEAD^1
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            git fetch --depth=1 origin "$BEFORE"
-            base=$BEFORE
-          fi
           changed() {
-            if git diff --quiet "$base" HEAD -- .github/workflows/ci.yml "$@"; then echo false; else echo true; fi
+            if git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml "$@"; then echo false; else echo true; fi
           }
           # The server's tests also check the types generated for the web app.
           echo "server=$(changed server web/src/lib/generated)" >> "$GITHUB_OUTPUT"
@@ -44,7 +40,7 @@ jobs:
 
   server:
     needs: changes
-    # Not `== 'true'`: if `changes` fails, run rather than skip, which counts as passing.
+    # Not `== 'true'`: if `changes` fails or is skipped, this still runs.
     if: ${{ !cancelled() && needs.changes.outputs.server != 'false' }}
     # The same system as e2e.yml, which restores this job's Rust cache.
     runs-on: ubuntu-24.04
