@@ -152,3 +152,24 @@ test("a colleague's typing moves neither the cursor nor what is folded", async (
   await expect(line(page, 'Row 12 edited')).toBeVisible()
   await expect(fold).toHaveCount(0)
 })
+
+test('Windows line endings, pasted lines and a rename keep working', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\r\nTwo\r\n', 'b.typ': 'Beta\n' }, 'Alice')
+  const { page, session: { api } } = alice
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'One\r\nTwo new\r\n', 'b.typ': 'Beta new\n' })
+  await line(page, 'Two new').click()
+  await page.keyboard.press('End')
+  await page.evaluate(() => navigator.clipboard.writeText(' pasted\nThree'))
+  await page.keyboard.press('ControlOrMeta+v')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('One\r\nTwo new pasted\r\nThree\r\n')
+  await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new pasted', '+Three', '-Beta', '+Beta new'])
+
+  expect((await page.context().request.post(`${api}/rename`, { data: { from: 'b.typ', to: 'c.typ' } })).ok()).toBe(true)
+  await expect(page.getByRole('button', { name: 'Edit file c.typ' })).toBeVisible()
+  await line(page, 'Beta new').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('!')
+  await expect(async () => expect(await alice.savedText('c.typ')).toBe('Beta new!\n')).toPass({ timeout: 20_000 })
+})
