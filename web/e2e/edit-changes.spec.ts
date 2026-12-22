@@ -416,3 +416,18 @@ for (const cursor of ['new', 'was']) {
     expect(await alice.savedText('a.typ')).toBe('new')
   })
 }
+
+test('vim commands work at every cursor in the changes, and undo as one step', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await openChanges(alice, { 'a.typ': 'one\ntwo\n' })
+  await line(page, 'one').click()
+  for (const key of ['0', 'Control+Alt+ArrowDown', 'x']) await page.keyboard.press(key)
+  await expect.poll(() => alice.savedText('a.typ')).toBe('ne\nwo\n')
+  await page.keyboard.press('u')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('one\ntwo\n')
+  await page.keyboard.press('Control+r')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('ne\nwo\n')
+})

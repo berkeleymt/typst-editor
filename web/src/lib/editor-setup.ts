@@ -17,6 +17,8 @@ import {
   rectangularSelection,
 } from '@codemirror/view'
 
+import { matchKeymap } from './cursors'
+
 /** Whether a character at `pos` is escaped, by an odd number of backslashes before it. */
 const isEscaped = (state: EditorState, pos: number) =>
   /\\*$/.exec(state.sliceDoc(state.doc.lineAt(pos).from, pos))![0].length % 2 === 1
@@ -57,5 +59,5 @@ export const editorSetup: Extension = [
   crosshairCursor(),
   highlightActiveLine(),
   highlightSelectionMatches(),
-  keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
+  keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...matchKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
 ]

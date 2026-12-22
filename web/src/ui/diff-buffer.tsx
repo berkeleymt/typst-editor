@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom'
 import * as Y from 'yjs'
 
 import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
+import { matchKeymap } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
 import { escapes } from '@/lib/editor-setup'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
@@ -630,7 +631,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorState.allowMultipleSelections.of(true),
-    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...foldKeymap, indentWithTab]),
+    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...matchKeymap, ...searchKeymap, ...foldKeymap, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,
