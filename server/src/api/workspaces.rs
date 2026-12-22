@@ -93,6 +93,10 @@ pub fn routes() -> Router<AppState> {
             post(restore),
         )
         .route(
+            "/api/w/{workspace}/sessions/{session}/discard",
+            post(discard_file),
+        )
+        .route(
             "/api/w/{workspace}/sessions/{session}/saved",
             get(saved_versions),
         )
@@ -612,6 +616,89 @@ async fn restore(
         }))),
         Restored::NoSuchVersion => Err(ApiError::NotFound),
     }
+}
+
+/// Drops the session's uncommitted changes to one file, putting it back to
+/// the default branch's version: an added file goes away, a deleted one comes
+/// back. What is dropped is saved first, like a restore, and everyone in the
+/// session is told.
+async fn discard_file(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<FileQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = &access.workspace;
+    let path = clean_path(&request.path)?;
+    let (session, repo, _) = session(&state, workspace, session_id).await?;
+    let ctx = ctx(&session, &repo);
+    let (db, workspace_id, branch) = (
+        state.db.clone(),
+        workspace.id,
+        workspace.default_branch.clone(),
+    );
+    let (user_id, file) = (access.user.id.clone(), path.clone());
+
+    // `None` if the session hasn't changed the file; else the id its content was saved under.
+    let discarded = state
+        .collab
+        .exclusive(&ctx, move || async move {
+            let done: anyhow::Result<Option<Option<Uuid>>> = async {
+                let session = db::open_session(&db, workspace_id, session_id)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
+                let base = Oid::from_str(&session.base_commit)?;
+                let (refname, path) = (session.branch.clone(), file.clone());
+                let current = repo
+                    .run(move |r| {
+                        let tip = ops::ref_head(r, &refname)?;
+                        if !ops::changed_files(r, base, tip)?
+                            .iter()
+                            .any(|f| f.path == path)
+                        {
+                            return Ok(None);
+                        }
+                        Ok(Some(ops::read_file(r, tip, &path)?))
+                    })
+                    .await?;
+                let Some(current) = current else {
+                    return Ok(None);
+                };
+                let kept = match current {
+                    Some(content) => {
+                        Some(db::save_version(&db, session_id, &file, &content, &user_id).await?)
+                    }
+                    // The session had deleted the file: there is nothing to keep.
+                    None => None,
+                };
+                // The same as settling a conflict in the default branch's favour.
+                let resolved = repo
+                    .run(move |r| {
+                        ops::resolve(r, &branch, base, &session.branch, &file, ops::Keep::Theirs)
+                    })
+                    .await?;
+                if let Resolved::Done(new_base) = resolved {
+                    db::set_session_base(&db, session_id, &new_base.to_string()).await?;
+                }
+                Ok(Some(kept))
+            }
+            .await;
+            let reset = matches!(done, Ok(Some(_))).then_some(Reset::Reconcile);
+            (done, reset)
+        })
+        .await??;
+
+    let Some(kept) = discarded else {
+        return Ok(Json(json!({ "discarded": false, "saved": null })));
+    };
+    let notice = json!({
+        "type": "discarded",
+        "path": path,
+        "by": { "id": access.user.id, "name": access.user.name },
+        "saved": kept,
+    });
+    state.collab.notify(session.id, notice.to_string()).await;
+    Ok(Json(json!({ "discarded": true, "saved": kept })))
 }
 
 #[derive(Deserialize)]

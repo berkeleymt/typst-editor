@@ -267,3 +267,108 @@ async fn a_conflict_in_a_file_left_out_does_not_block_the_commit() {
     ada.post(&commit, json!({ "message": "Notes" })).await.ok();
     assert_eq!(remote.read("notes.typ").unwrap(), "Ada's notes.\n");
 }
+
+/// Instead of discarding the whole shared session, people drop one file's
+/// uncommitted changes. What is dropped can be put back.
+#[tokio::test]
+async fn one_files_changes_can_be_discarded_and_recovered() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let discard = format!("{}/discard", session.path);
+
+    // An edited file (which Grace has open), an added one, a deleted one, and one left alone.
+    let mut g = graces.live().await;
+    g.open("notes.typ").await;
+    g.append("notes.typ", "Grace's draft.\n").await;
+    session.saved("notes.typ", "Notes.\nGrace's draft.\n").await;
+    session.write("new.typ", "New.\n").await.ok();
+    session.remove("lib/style.typ").await.ok();
+    session.write("main.typ", "Kept change.\n").await.ok();
+    // Main has moved on in the edited file meanwhile.
+    remote.push("Outside", &[("notes.typ", "Main's notes.\n")]);
+    assert!(support::eventually(async || session.view().await["conflicts"] != json!([])).await);
+
+    // Edited: back to main's version as it is now, for everyone, and Grace is told.
+    let answer = ada
+        .post(&discard, json!({ "path": "notes.typ" }))
+        .await
+        .json();
+    assert_eq!(answer["discarded"], true);
+    g.shows("notes.typ", "Main's notes.\n").await;
+    assert!(
+        g.until(|g| !g.notices.is_empty()).await,
+        "Grace was never told"
+    );
+    assert_eq!(g.notices[0]["type"], "discarded");
+    assert_eq!(g.notices[0]["path"], "notes.typ");
+    assert_eq!(g.notices[0]["by"]["name"], "Ada");
+    assert_eq!(g.notices[0]["saved"], answer["saved"]);
+    let saved = format!(
+        "{}/saved/{}",
+        session.path,
+        answer["saved"].as_str().unwrap()
+    );
+    assert_eq!(grace.get(&saved).await.text(), "Notes.\nGrace's draft.\n");
+
+    // Added: gone, but kept. Deleted: back, with nothing to keep.
+    let added = ada
+        .post(&discard, json!({ "path": "new.typ" }))
+        .await
+        .json();
+    assert!(added["saved"].is_string());
+    let deleted = ada
+        .post(&discard, json!({ "path": "lib/style.typ" }))
+        .await
+        .json();
+    assert_eq!(deleted, json!({ "discarded": true, "saved": null }));
+    assert_eq!(
+        session.files().await,
+        ["lib/style.typ", "main.typ", "notes.typ"]
+    );
+    assert_eq!(session.read("lib/style.typ").await.text(), FILES[1].1);
+
+    // Only the file left alone is still a change, and nothing conflicts.
+    let view = session.view().await;
+    assert_eq!(names(&view["changes"]), ["main.typ"]);
+    assert_eq!(view["conflicts"], json!([]));
+    // A file the session hasn't changed: nothing happens.
+    let untouched = ada
+        .post(&discard, json!({ "path": "notes.typ" }))
+        .await
+        .json();
+    assert_eq!(untouched, json!({ "discarded": false, "saved": null }));
+
+    // Grace gets her draft and the added file back from what was saved.
+    let restore = format!("{}/restore", graces.path);
+    grace
+        .post(
+            &restore,
+            json!({ "path": "notes.typ", "saved": answer["saved"] }),
+        )
+        .await
+        .ok();
+    grace
+        .post(
+            &restore,
+            json!({ "path": "new.typ", "saved": added["saved"] }),
+        )
+        .await
+        .ok();
+    g.shows("notes.typ", "Notes.\nGrace's draft.\n").await;
+    assert_eq!(session.read("new.typ").await.text(), "New.\n");
+
+    session.commit("Everything").await.ok();
+    assert_eq!(
+        remote.read("notes.typ").unwrap(),
+        "Notes.\nGrace's draft.\n"
+    );
+    assert_eq!(remote.read("main.typ").unwrap(), "Kept change.\n");
+    assert_eq!(remote.read("new.typ").unwrap(), "New.\n");
+    assert!(remote.read("lib/style.typ").is_some());
+}

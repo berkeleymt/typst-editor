@@ -70,11 +70,15 @@ export type KeptText = {
 
 /** Something the server announced to everyone in the session. */
 export type SessionNotice = {
-  /** Someone replaced a file with an older version; what it replaced is saved under `saved`. */
-  type: 'restored'
+  /**
+   * `restored`: someone replaced a file with an older version.
+   * `discarded`: someone dropped the file's uncommitted changes.
+   * Either way what was there before is saved under `saved`.
+   */
+  type: 'restored' | 'discarded'
   path: string
   by: { id: string; name: string }
-  /** The id under `.../saved/{id}` of the replaced content; null if there was none. */
+  /** The id under `.../saved/{id}` of the content from before; null if there was none. */
   saved: string | null
   /** When it arrived here, in milliseconds since the epoch. */
   at: number
@@ -417,7 +421,7 @@ export class SessionSocket extends Emitter {
         if (message.type === 'tree') {
           this.setUnsaved(false)
           this.onTreeChange()
-        } else if (message.type === 'restored') {
+        } else if (message.type === 'restored' || message.type === 'discarded') {
           this.notices = [...this.notices, { ...message, at: Date.now() }]
           this.emit()
         }
