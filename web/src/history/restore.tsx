@@ -35,7 +35,7 @@ type Props = {
   /** The entry being looked at, and one of its files. */
   entry: string
   path?: string
-  /** Opens the uncommitted changes, over a file if there is one. */
+  /** Opens the list of uncommitted changes, with the file behind it if there is one. */
   onOpenChanges: (path?: string) => void
 }
 

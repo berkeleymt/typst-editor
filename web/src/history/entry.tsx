@@ -33,7 +33,7 @@ type Props = {
   /** Whether a file is one the list is filtered to; those come first, and the others stay closed. */
   isAbout?: (file: ChangedFile) => boolean
   onShowFile: (path: string) => void
-  /** Opens the uncommitted changes, over a file if there is one. */
+  /** Opens the list of uncommitted changes, with a file behind it if there is one. */
   onOpenChanges: (path?: string) => void
   onBrowse: (commit: string) => void
 }
