@@ -9,7 +9,7 @@ import { SearchSelect, type SearchOption } from '@/ui/search-select'
 import { personOf } from './person'
 
 const styles = stylex.create({
-  row: { display: 'flex', gap: 6, paddingBlock: 6, paddingInlineStart: 8, paddingInlineEnd: 2, flexShrink: 0 },
+  row: { display: 'flex', gap: 6, padding: 8, flexShrink: 0 },
 })
 
 const ALL = 'all'
@@ -47,7 +47,7 @@ export function Filters({ slug, filter, onChange }: Props) {
   const places = useMemo(() => placeOptions(paths.data ?? [], { path, folder }), [paths.data, path, folder])
   const everyone = useMemo<SearchOption[]>(
     () => [
-      { value: ALL, label: 'Anyone', icon: <Users size={14} /> },
+      { value: ALL, label: 'Everyone', icon: <Users size={14} /> },
       ...(people.data ?? []).map((who) => ({ value: keyOf(who), label: who.name, icon: <Avatar person={personOf(who)} size={16} /> })),
     ],
     [people.data],

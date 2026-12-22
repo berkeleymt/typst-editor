@@ -4,7 +4,7 @@
  * Everything that depends on how the screens look is in `Person`, so a change
  * to them is a change here and not in every test.
  */
-import { type BrowserContext, expect, type Page, test as base } from '@playwright/test'
+import { type BrowserContext, expect, type Locator, type Page, test as base } from '@playwright/test'
 
 import { Network } from './network.ts'
 import { Server } from './server.ts'
@@ -152,29 +152,28 @@ export class Person {
     await this.page.getByText('Saved', { exact: true }).waitFor()
   }
 
-  /** Commits these files to the default branch, or every changed file if none are named, in the Commit window. */
+  /** Commits these files to the default branch, or every changed file if none are named, in the sidebar. */
   async commit(message: string, ...paths: string[]) {
-    const url = this.page.url()
-    if (!url.includes(`${this.session.workspacePage}?`) || url.includes('history=')) await this.page.goto(this.session.link())
+    if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
     await this.page.getByRole('button', { name: /^Commit/ }).click()
-    const dialog = this.page.getByRole('dialog', { name: 'Commit to main' })
-    const files = dialog.getByRole('group', { name: 'Files to commit' })
+    const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
+    const files = panel.getByRole('group', { name: 'Files to commit' })
     // Changes made through the API can reach the page a moment later.
     const [id] = await this.sessionIds()
     const { changes, settled } = await (await this.context.request.get(`${this.session.workspaceApi}/sessions/${id}`)).json()
     const { size } = new Set([...changes.map((change: { path: string }) => change.path), ...settled])
     await expect(files.getByText(new RegExp(`^\\d+ of ${size} files?$`))).toBeVisible()
-    await dialog.getByLabel('What changed').fill(message)
+    await panel.getByLabel('What changed').fill(message)
     if (paths.length > 0) {
       const all = files.getByRole('checkbox').first()
       await expect(all).toBeChecked()
       await files.getByText(/^\d+ of \d+ files?$/).click()
       await expect(all).not.toBeChecked()
-      for (const path of paths) await files.getByText(path, { exact: true }).click()
+      for (const path of paths) await tick(panel, path)
     }
-    await dialog.getByRole('button', { name: /^Commit \d+ files?$/ }).click()
-    await expect(dialog).toBeHidden()
+    await panel.getByRole('button', { name: /^Commit \d+ files? to main$/ }).click()
     await expect(this.page.getByText('Committed to main').last()).toBeVisible()
+    await this.page.getByRole('radiogroup', { name: 'Sidebar' }).getByText('Files', { exact: true }).click()
   }
 
   /** Commits every change through the API, and gives null when the default branch already has all of it. */
@@ -373,3 +372,12 @@ export const test = base.extend<Fixtures, { server: Server }>({
     })
   },
 })
+
+/** Ticks or unticks a file in the list of changes. */
+export async function tick(changes: Locator, path: string) {
+  const box = changes.getByRole('checkbox', { name: path, exact: true })
+  const wasOn = await box.isChecked()
+  // The input itself is hidden under the box that is drawn.
+  await box.locator('xpath=ancestor::label').click()
+  await expect(box).toBeChecked({ checked: !wasOn })
+}

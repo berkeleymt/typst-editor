@@ -55,7 +55,7 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
     let ada = app.sign_in("ada").await;
     let session = ada.start_session("docs").await;
 
-    // Still being typed when the Commit window opens.
+    // Still being typed when the list of changes opens.
     let mut live = session.live().await;
     live.open("check-in.typ").await;
     live.append("check-in.typ", "Bring a signed waiver.\n")

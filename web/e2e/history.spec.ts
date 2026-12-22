@@ -1,4 +1,4 @@
-/** The history inside the workspace's screen, against the real server. */
+/** The workspace's history screen, against the real server. */
 import type { Page } from '@playwright/test'
 
 import { expect, expectText, type Person, test } from './support/fixtures.ts'
@@ -15,12 +15,12 @@ const version = (page: Page, summary: string) => versions(page).getByRole('optio
 const shown = (page: Page) => page.getByRole('article')
 
 async function openHistory({ page, session }: Person, search = '') {
-  await page.goto(`${session.workspacePage}?history=latest${search}`)
+  await page.goto(`${session.workspacePage}/history${search}`)
   await versions(page).waitFor()
 }
 
 async function choose(page: Page, list: string, option: string) {
-  await page.getByRole('button', { name: new RegExp(`${list}$`) }).click()
+  await page.getByRole('button', { name: list }).click()
   await page.getByRole('searchbox').fill(option)
   await page.getByRole('option', { name: option, exact: true }).click()
 }
@@ -99,7 +99,7 @@ test('the history can be narrowed to a file, a folder or a person', async ({ sta
   await expect(options).toHaveCount(2)
 
   // A link to one file's history, as the clock above it makes.
-  await openHistory(alice, '&path=main.typ')
+  await openHistory(alice, '?path=main.typ')
   await expect(options).toHaveCount(3)
 })
 
@@ -248,7 +248,7 @@ test('a version from before a rename goes into the file under its new name', asy
   await alice.commit('Allow pens')
 
   const { page } = alice
-  await openHistory(alice, '&path=final.typ')
+  await openHistory(alice, '?path=final.typ')
   await version(page, 'Change draft.typ').click()
   await expect(shown(page)).toContainText('Bring a pencil.')
   await shown(page).getByRole('button', { name: /^Restore file / }).click()
@@ -293,7 +293,7 @@ test("the clock above a file opens the file's history", async ({ startSession })
 
   const { page } = alice
   await page.getByRole('button', { name: 'File history' }).click()
-  await expect(page).toHaveURL((url) => url.pathname === alice.session.workspacePage && url.searchParams.get('path') === 'main.typ')
+  await expect(page).toHaveURL((url) => url.pathname === `${alice.session.workspacePage}/history` && url.searchParams.get('path') === 'main.typ')
   await expect(version(page, 'Change main.typ, chapters/rooms.typ')).toBeVisible()
   await expect(version(page, 'Count the rooms')).toHaveCount(0)
 })
@@ -421,13 +421,14 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await expect(editor).toHaveText('Sixteen badgers.')
   expect(await alice.savedText('part.typ')).toBe('Forty otters.\n')
 
-  await page.getByRole('button', { name: 'Back to the history' }).click()
-  await expect(version(page, 'Change main.typ, part.typ')).toHaveAttribute('aria-selected', 'true')
-  await expect(shown(page)).toContainText('Sixteen badgers.')
+  await page.getByRole('button', { name: 'Back to history' }).click()
+  await expect(shown(page)).toHaveAccessibleName('Change main.typ, part.typ')
 
-  await page.getByRole('radio', { name: 'Files' }).click()
-  await expect(page.getByRole('treegrid', { name: 'Files' })).toBeVisible()
-  await expect(preview).toContainText('otters')
+  const location = page.getByRole('navigation', { name: 'Location' })
+  await shown(page).getByRole('button', { name: 'Browse this version' }).click()
+  await location.getByRole('link', { name: 'History' }).click()
+  await expect(shown(page)).toHaveAccessibleName('Change main.typ, part.typ')
+  await location.getByRole('link').last().click()
   await expect(page).toHaveURL(new RegExp(`${alice.session.workspacePage}$`))
 })
 
@@ -474,8 +475,6 @@ test('a narrow window still has room for what can be done with a version', async
   const { page } = alice
   await page.setViewportSize({ width: 390, height: 800 })
   await openHistory(alice)
-  await page.getByRole('button', { name: 'Hide files' }).click()
-  await page.getByRole('button', { name: 'Hide preview' }).click()
   for (const name of ['Browse this version', 'Restore whole workspace', 'Restore file main.typ']) {
     await expect(shown(page).getByRole('button', { name })).toBeInViewport({ ratio: 1 })
   }
@@ -496,71 +495,4 @@ test('an older version can be chosen and read in a short window', async ({ start
   await expect(shown(page).getByRole('heading', { name: 'Add the doors' })).toBeVisible()
   await shown(page).getByText('Doors open at 7.').scrollIntoViewIfNeeded()
   await expect(shown(page).getByText('Doors open at 7.')).toBeInViewport({ ratio: 1 })
-})
-
-test('looking at a commit keeps the open files, and shows its changes and its pages', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'Sixteen badgers.\n', 'other.typ': 'Other\n' }, 'Alice')
-  await alice.replace('main.typ', 'Forty otters.\n')
-  await alice.commit('Swap the animals')
-
-  const { page } = alice
-  await alice.open('other.typ')
-  await alice.typeAtEndOf(1, ' text')
-  await alice.open('main.typ')
-  await expect(alice.preview).toContainText('otters', { timeout: 60_000 })
-  await page.getByRole('radio', { name: 'History' }).click()
-  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/, 'Swap the animals'])
-  await version(page, 'Change main.typ, other.typ').click()
-  await expect(shown(page)).toContainText('Sixteen badgers.')
-  await expect(alice.preview).toContainText('badgers')
-  await expect(alice.preview).not.toContainText('otters')
-
-  // A click on the pages opens that text as it was.
-  await alice.preview.getByText('badgers').first().click()
-  await expect(page.locator('.cm-content')).toContainText('Sixteen badgers.')
-  await expect(page.locator('.cm-content')).toHaveAttribute('aria-readonly', 'true')
-
-  await page.getByRole('tab', { name: /^other\.typ/ }).click()
-  await expect(page.locator('.cm-content')).toHaveText('Other text')
-  await expect(versions(page)).toBeHidden()
-  await page.goBack()
-  await expect(alice.preview).toContainText('badgers')
-  await page.getByRole('button', { name: 'Close Change main.typ, other.typ' }).click()
-  await expect(page.locator('.cm-content')).toContainText('Forty otters.')
-  await expect(alice.preview).toContainText('otters')
-})
-
-test('a commit made while the history is open shows up in it', async ({ startSession }) => {
-  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  const { page } = alice
-  await alice.open('main.typ')
-  await page.getByRole('radio', { name: 'History' }).click()
-  await expect(versions(page).getByRole('option')).toHaveCount(1)
-  await bob.replace('main.typ', '= The handbook\n')
-  await bob.commit('Retitle')
-  await expect(version(page, 'Retitle')).toBeVisible()
-})
-
-test('a saved copy has no pages, and the ones of the next commit come back', async ({ startSession }) => {
-  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  await bob.replace('main.typ', "Bob's draft.\n")
-  await alice.discard('main.typ')
-
-  const { page } = alice
-  await openHistory(alice)
-  await version(page, 'Saved copy of main.typ').click()
-  await expect(page.getByText('No preview')).toBeVisible()
-  await expect(alice.preview).toBeHidden()
-  await version(page, 'Change main.typ, chapters/rooms.typ').click()
-  await expect(alice.preview).toContainText('Handbook', { timeout: 60_000 })
-})
-
-test('links to the old history screens still work', async ({ startSession }) => {
-  const [alice] = await startSession(FILES, 'Alice')
-  const { page } = alice
-  await page.goto(`${alice.session.workspacePage}/history?path=main.typ`)
-  await expect(shown(page)).toContainText('Doors open at 8.')
-  const [{ id }] = (await (await page.request.get(`/api${alice.session.workspacePage}/log`)).json()).entries
-  await page.goto(`${alice.session.workspacePage}/history/${id}?file=chapters/rooms.typ`)
-  await expect(page.locator('.cm-content')).toContainText('Fifteen rooms.')
 })

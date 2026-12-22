@@ -1,5 +1,5 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
-import { expect, expectText, test } from './support/fixtures.ts'
+import { expect, expectText, test, tick } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'drafts/end.typ': 'End' }, 'Alice')
@@ -84,7 +84,7 @@ test("a colleague's name can be read on the first line", async ({ startSession }
   expect((await name.boundingBox())!.y).toBeGreaterThanOrEqual(top)
 })
 
-test('the commit window fills in a drafted description, and keeps what you type instead', async ({ startSession }) => {
+test('committing starts with a drafted description, and keeps what you type instead', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice
   let drafts = 0
@@ -103,8 +103,8 @@ test('the commit window fills in a drafted description, and keeps what you type 
   }
 
   await page.getByRole('button', { name: /^Commit/ }).click()
-  const dialog = page.getByRole('dialog')
-  const field = dialog.getByLabel('What changed')
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const field = panel.getByLabel('What changed')
   await expect(field).toHaveValue('Draft for main.typ and other.typ')
 
   // Someone else's later change to a chosen file is drafted too.
@@ -115,14 +115,21 @@ test('the commit window fills in a drafted description, and keeps what you type 
 
   // Another choice of files gets its own draft, and committing never waits for it.
   held = new Promise((resolve) => (answer = resolve))
-  await dialog.getByLabel('Files to commit').getByText('other.typ').click()
+  await tick(panel, 'other.typ')
   await expect(field).toHaveValue('')
-  await expect(dialog.getByRole('button', { name: 'Commit 1 file' })).toBeEnabled()
+  await expect(panel.getByRole('button', { name: 'Commit 1 file to main' })).toBeEnabled()
 
   await field.fill('Mine')
   answer()
-  await dialog.getByLabel('Files to commit').getByText('other.typ').click()
+  await tick(panel, 'other.typ')
   await page.waitForTimeout(500)
+  await expect(field).toHaveValue('Mine')
+
+  // A look at the files keeps it.
+  const sidebar = page.getByRole('radiogroup', { name: 'Sidebar' })
+  await sidebar.getByText('Files').click()
+  await expect(field).toBeHidden()
+  await sidebar.getByText('Changes').click()
   await expect(field).toHaveValue('Mine')
 })
 
@@ -192,8 +199,8 @@ test('closing the history brings back the open files', async ({ startSession }) 
   await alice.open('main.typ')
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'History' }).click()
-  await expect(page).toHaveURL(/history=latest/)
-  await page.getByRole('radio', { name: 'Files' }).click()
+  await expect(page).toHaveURL(/\/history/)
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').last().click()
   await expect(page.locator('.cm-content')).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
@@ -221,7 +228,67 @@ test("a new workspace takes its repository's name, also in its address", async (
   await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
   await page.goto(`/W/${name.toLowerCase()}/history`)
-  await expect(page).toHaveURL(new RegExp(`/w/${name}\\?.*history=latest`))
+  await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
+})
+
+test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
+  const long = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n')
+  const [alice, bob] = await startSession({ 'main.typ': long, 'old.typ': 'One\nTwo', 'dir/moved.typ': 'Same' }, 'Alice', 'Bob')
+  const { page, session } = alice
+  const { api } = session
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(2, ' edited')
+  await expect.poll(() => alice.savedText('main.typ')).toContain('Line 2 edited')
+  const { request } = page.context()
+  expect((await request.delete(`${api}/files/old.typ`)).ok()).toBe(true)
+  expect((await request.put(`${api}/files/new.typ`, { data: 'A\nB\nC\n' })).ok()).toBe(true)
+  expect((await request.put(`${api}/files/data.bin`, { data: Buffer.from([0xff, 0xfe, 0x00]) })).ok()).toBe(true)
+  expect((await request.post(`${api}/rename`, { data: { from: 'dir/moved.typ', to: 'moved.typ' } })).ok()).toBe(true)
+
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const file = (name: string) => panel.getByRole('button', { name })
+  await expect(panel.getByLabel('What changed')).toBeFocused()
+  await expect(file('main.typ')).toHaveAccessibleName(/1 added, 1 removed/)
+  await expect(file('old.typ')).toHaveAccessibleName(/0 added, 2 removed/)
+  await expect(file('new.typ')).toHaveAccessibleName(/3 added, 0 removed/)
+  await expect(file('moved.typ')).not.toHaveAccessibleName(/added,/)
+  await expect(file('moved.typ')).toContainText('moved from dir')
+  await expect(file('data.bin')).not.toHaveAccessibleName(/added,/)
+
+  // All of them open in one tab, at the file that was clicked, and it stays ticked.
+  const changesIn = (path: string) => page.getByRole('region', { name: `Changes in ${path}` })
+  await file('main.typ').click()
+  await expect(changesIn('main.typ')).toContainText('Line 2 edited')
+  await expect(changesIn('main.typ')).toContainText('15 unchanged lines')
+  await expect(changesIn('moved.typ')).toContainText('Moved without other changes.')
+  await expect(changesIn('data.bin')).toContainText("This isn't a text file")
+  await expect(changesIn('old.typ')).toContainText('Two')
+  await expect(changesIn('old.typ').getByRole('button', { name: /^Edit file/ })).toBeHidden()
+  await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeChecked()
+
+  await page.setViewportSize({ width: 1400, height: 400 })
+  await file('old.typ').click()
+  await expect(changesIn('old.typ').getByText('Two')).toBeInViewport()
+  await expect(changesIn('data.bin').getByText("This isn't a text file")).not.toBeInViewport()
+  await file('data.bin').click()
+  await expect(changesIn('data.bin').getByText("This isn't a text file")).toBeInViewport()
+  await page.setViewportSize({ width: 1400, height: 850 })
+
+  // They follow what others type meanwhile.
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(3, ' by Bob')
+  await expect(changesIn('main.typ')).toContainText('Line 3 by Bob')
+  await expect(file('main.typ')).toHaveAccessibleName(/2 added, 2 removed/)
+
+  // Editing the file leaves the list open.
+  await page.getByRole('button', { name: 'Edit file main.typ' }).click()
+  await expect(changesIn('main.typ')).toBeHidden()
+  await expect(page.locator('.cm-content')).toContainText('Line 2 edited')
+  await expect(file('main.typ')).toBeVisible()
+
+  await panel.getByRole('button', { name: 'Commit 5 files to main' }).click()
+  await expect(panel).toContainText('No changes')
 })
 
 test('committing one of two changed files leaves the other uncommitted', async ({ startSession, server }) => {

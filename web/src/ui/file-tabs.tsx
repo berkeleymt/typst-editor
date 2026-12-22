@@ -1,7 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
+import type { ReactNode } from 'react'
 import { Button, Tab, TabList, Tabs } from 'react-aria-components'
 
-import { History, X } from './icons'
+import { X } from './icons'
 import { cls, shared } from './styles'
 import { color, motion, radius } from './tokens.stylex'
 
@@ -33,7 +34,7 @@ const styles = stylex.create({
   // Open at the bottom, so the tab and the text below it are one surface.
   selected: { color: color.ink, backgroundColor: color.panel, borderBottomColor: 'transparent' },
   passing: { fontStyle: 'italic' },
-  icon: { flexShrink: 0 },
+  icon: { display: 'flex', flexShrink: 0 },
   folder: { color: color.ink3 },
   close: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 18, height: 18, borderRadius: radius.inner, color: 'inherit' },
   closeHovered: { backgroundColor: color.pressed, color: color.ink },
@@ -41,8 +42,8 @@ const styles = stylex.create({
   dot: { width: 6, height: 6, borderRadius: radius.full, backgroundColor: color.ink3 },
 })
 
-/** The old version's tab, among paths. */
-const VERSION = '\0version'
+/** The tab that isn't a file's, among paths. */
+const EXTRA = '\0extra'
 
 type Props = {
   paths: string[]
@@ -55,16 +56,16 @@ type Props = {
   onKeep?: (path: string) => void
   onSelect: (path: string) => void
   onClose: (path: string) => void
-  /** An old version of the workspace, open in a tab of its own after the files. It is the selected one. */
-  version?: { name: string; onClose: () => void }
+  /** Something other than a file, open in a tab after the files. It is the selected one. */
+  extra?: { name: string; icon: ReactNode; onClose: () => void }
 }
 
 /** The files that are open, as a code editor shows them: joined to the text below. */
-export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose, version }: Props) {
+export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose, extra }: Props) {
   const names = paths.map((path) => path.split('/').at(-1)!)
   const items = paths.map((id, i) => ({ id, name: names[i] }))
-  if (version) items.push({ id: VERSION, name: version.name })
-  const close = (id: string) => (id === VERSION ? version?.onClose() : onClose(id))
+  if (extra) items.push({ id: EXTRA, name: extra.name })
+  const close = (id: string) => (id === EXTRA ? extra?.onClose() : onClose(id))
   return (
     <div
       onKeyDownCapture={(e) => {
@@ -77,8 +78,8 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
       }}
       {...stylex.props(styles.keys)}
     >
-      <Tabs selectedKey={version ? VERSION : (selected ?? '')} onSelectionChange={(key) => key !== VERSION && onSelect(String(key))} className={cls(styles.tabs)}>
-        <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, version]} className={cls(styles.list)}>
+      <Tabs selectedKey={extra ? EXTRA : (selected ?? '')} onSelectionChange={(key) => key !== EXTRA && onSelect(String(key))} className={cls(styles.tabs)}>
+        <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, extra]} className={cls(styles.list)}>
           {({ id, name }) => {
             const isChanged = !!changed?.has(id)
             return (
@@ -89,15 +90,15 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
               >
                 {(s) => (
                   <>
-                    {id === VERSION && <History size={14} {...stylex.props(styles.icon)} />}
+                    {id === EXTRA && <span {...stylex.props(styles.icon)}>{extra?.icon}</span>}
                     <span
                       {...stylex.props(shared.truncate, id === passing && styles.passing)}
                       onAuxClick={(e) => e.button === 1 && close(id)}
-                      onDoubleClick={() => id !== VERSION && onKeep?.(id)}
+                      onDoubleClick={() => id !== EXTRA && onKeep?.(id)}
                     >
                       {name}
                       {/* Two files of the same name are told apart by their folder. */}
-                      {id !== VERSION && names.filter((n) => n === name).length > 1 && (
+                      {id !== EXTRA && names.filter((n) => n === name).length > 1 && (
                         <span {...stylex.props(styles.folder)}> {id.split('/').slice(0, -1).join('/') || '/'}</span>
                       )}
                     </span>
