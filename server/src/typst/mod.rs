@@ -3,6 +3,7 @@
 //! preview matches the PDF.
 
 pub mod export;
+pub mod process;
 
 use std::path::{Path, PathBuf};
 
@@ -39,6 +40,10 @@ impl PackageCache {
             dir,
             http: reqwest::Client::new(),
         }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The `.tar.gz` of a `@preview` package, or `None` if Universe has no such package.
