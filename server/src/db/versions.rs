@@ -132,18 +132,71 @@ pub async fn saved_versions(
     .await?)
 }
 
+/// A saved version's content, from any session of the workspace.
 pub async fn saved_version_content(
     db: &PgPool,
-    session_id: Uuid,
+    workspace_id: Uuid,
     id: Uuid,
 ) -> Result<Option<Vec<u8>>> {
-    Ok(
-        sqlx::query_scalar("SELECT content FROM saved_versions WHERE session_id = $1 AND id = $2")
-            .bind(session_id)
-            .bind(id)
-            .fetch_optional(db)
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT v.content FROM saved_versions v JOIN edit_sessions s ON s.id = v.session_id
+         WHERE s.workspace_id = $1 AND v.id = $2",
     )
+    .bind(workspace_id)
+    .bind(id)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// A saved version as the workspace's history lists it.
+#[derive(Debug, sqlx::FromRow)]
+pub struct SavedEntry {
+    pub id: Uuid,
+    pub session_id: Uuid,
+    pub path: String,
+    pub user_id: String,
+    pub user_name: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// The workspace's saved versions, from every session it has had, newest
+/// first: of the files named `paths` if given, inside `folder` if given, and
+/// replaced by the person with this id or name if given.
+pub async fn workspace_saved_versions(
+    db: &PgPool,
+    workspace_id: Uuid,
+    paths: Option<&[String]>,
+    folder: Option<&str>,
+    person: Option<&str>,
+    name: Option<&str>,
+) -> Result<Vec<SavedEntry>> {
+    Ok(sqlx::query_as(
+        "SELECT v.id, v.session_id, v.path, u.id AS user_id, u.name AS user_name, v.created_at
+         FROM saved_versions v
+         JOIN edit_sessions s ON s.id = v.session_id
+         JOIN users u ON u.id = v.replaced_by
+         WHERE s.workspace_id = $1
+           AND ($2::text[] IS NULL OR v.path = ANY($2))
+           AND ($3::text IS NULL OR starts_with(v.path, $3 || '/'))
+           AND ($4::text IS NULL OR u.id = $4)
+           AND ($5::text IS NULL OR u.name = $5)
+         ORDER BY v.created_at DESC
+         LIMIT 2000",
+    )
+    .bind(workspace_id)
+    .bind(paths)
+    .bind(folder)
+    .bind(person)
+    .bind(name)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Everyone's id, name and email, to put ids to the names in git.
+pub async fn people(db: &PgPool) -> Result<Vec<(String, String, Option<String>)>> {
+    Ok(sqlx::query_as("SELECT id, name, email FROM users")
+        .fetch_all(db)
+        .await?)
 }
 
 /// Notes that these files were renamed, as `(from, to)`. A file renamed twice

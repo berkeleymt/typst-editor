@@ -157,3 +157,374 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
         .expect(StatusCode::FORBIDDEN);
     viewer.get(&format!("{}/saved", session.path)).await.ok();
 }
+
+fn summaries(entries: &Value) -> Vec<String> {
+    let commits = entries.as_array().unwrap().iter();
+    commits
+        .filter(|e| e["kind"] == "commit")
+        .map(|e| e["summary"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The history of the whole workspace: main's commits and saved versions in
+/// one list, in pages, narrowed to a file, a folder or a person.
+#[tokio::test]
+async fn the_workspace_has_one_history() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    app.idp.person("reader", &[]);
+    app.set_role("docs", "user", "reader", "view").await;
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let reader = app.sign_in("reader").await;
+    let ada_id = ada.get("/api/me").await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let grace_id = grace.get("/api/me").await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let log = async |query: &str| reader.get(&format!("/api/w/docs/log{query}")).await.json();
+
+    let files = [
+        ("chapters/one.typ", "One.\n"),
+        ("notes.typ", "Some notes to keep.\nMore notes.\n"),
+    ];
+    let added = remote.push_as("Outsider", "Add chapters", &files);
+    let session = ada.start_session("docs").await;
+    session.rename("notes.typ", "journal.typ").await.ok();
+    session.commit("Rename notes").await.ok();
+    session.write("journal.typ", "A journal now.\n").await.ok();
+    session.commit("Edit journal").await.ok();
+    let edited = remote.head();
+    // Grace drafts in a chapter and drops it: the draft is kept as a saved version.
+    let graces = grace.session("docs", &session.id);
+    graces
+        .write("chapters/one.typ", "Grace's draft.\n")
+        .await
+        .ok();
+    let discard = format!("{}/discard", graces.path);
+    let dropped = grace
+        .post(&discard, json!({ "path": "chapters/one.typ" }))
+        .await
+        .json();
+    session.write("main.typ", "= New title\n").await.ok();
+    session.commit("Title").await.ok();
+
+    // Everything, newest first.
+    let all = log("").await;
+    let entries = &all["entries"];
+    assert_eq!(all["next"], Value::Null);
+    assert_eq!(
+        summaries(entries),
+        [
+            "Title",
+            "Edit journal",
+            "Rename notes",
+            "Add chapters",
+            "Initial files"
+        ]
+    );
+    let title = &entries[0];
+    assert_eq!(title["id"], remote.head().to_string());
+    assert_eq!(title["parent"], edited.to_string());
+    assert_eq!(title["author"], json!({ "id": ada_id, "name": "Ada" }));
+    assert_eq!(
+        title["files"],
+        json!([{ "path": "main.typ", "kind": "modified", "from": null }])
+    );
+    assert_eq!(title["resolved"], Value::Null);
+    let find = |summary: &str| {
+        let found = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["summary"] == summary);
+        found.unwrap().clone()
+    };
+    assert_eq!(
+        find("Rename notes")["files"],
+        json!([{ "path": "journal.typ", "kind": "renamed", "from": "notes.typ" }])
+    );
+    assert_eq!(
+        find("Add chapters")["author"],
+        json!({ "id": null, "name": "Outsider" })
+    );
+    assert_eq!(find("Initial files")["parent"], Value::Null);
+    let saved: Vec<&Value> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "saved")
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["id"], dropped["saved"]);
+    assert_eq!(
+        saved[0]["author"],
+        json!({ "id": grace_id, "name": "Grace" })
+    );
+    assert_eq!(saved[0]["files"][0]["path"], "chapters/one.typ");
+    assert_eq!(saved[0]["session"], session.id);
+
+    // In pages.
+    let mut paged = Vec::new();
+    let mut offset = json!(0);
+    while !offset.is_null() {
+        let page = log(&format!("?limit=4&offset={offset}")).await;
+        assert!(page["entries"].as_array().unwrap().len() <= 4);
+        paged.extend(page["entries"].as_array().unwrap().clone());
+        offset = page["next"].clone();
+    }
+    assert_eq!(&Value::Array(paged), entries);
+    assert_eq!(log("?limit=4").await["next"], 4);
+
+    // One file, followed back through its rename.
+    let journal = log("?path=journal.typ").await;
+    assert_eq!(
+        summaries(&journal["entries"]),
+        ["Edit journal", "Rename notes", "Add chapters"]
+    );
+    assert_eq!(journal["entries"].as_array().unwrap().len(), 3);
+    // One folder, saved versions included.
+    let chapters = log("?folder=chapters").await;
+    assert_eq!(summaries(&chapters["entries"]), ["Add chapters"]);
+    assert_eq!(chapters["entries"].as_array().unwrap().len(), 2);
+    // One person: by id for people here, by name for those who commit from outside.
+    let adas = log(&format!("?person={ada_id}")).await;
+    assert_eq!(
+        summaries(&adas["entries"]),
+        ["Title", "Edit journal", "Rename notes"]
+    );
+    assert_eq!(adas["entries"].as_array().unwrap().len(), 3);
+    let graces_log = log(&format!("?person={grace_id}")).await;
+    assert_eq!(graces_log["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(graces_log["entries"][0]["kind"], "saved");
+    assert_eq!(
+        summaries(&log("?author=Outsider").await["entries"]),
+        ["Add chapters"]
+    );
+    assert_eq!(
+        summaries(&log("?path=journal.typ&author=Outsider").await["entries"]),
+        ["Add chapters"]
+    );
+
+    // What one commit changed, file by file.
+    let one = reader.get(&format!("/api/w/docs/log/{added}")).await.json();
+    assert_eq!(one["summary"], "Add chapters");
+    assert_eq!(
+        one["files"],
+        json!([
+            { "path": "chapters/one.typ", "kind": "added", "from": null },
+            { "path": "notes.typ", "kind": "added", "from": null },
+        ])
+    );
+    let unknown = "/api/w/docs/log/0123456789012345678901234567890123456789";
+    reader.get(unknown).await.expect(StatusCode::NOT_FOUND);
+
+    // Saved text can be read by someone who can only view, and outlives its session.
+    let saved_text = format!("/api/w/docs/saved/{}", dropped["saved"].as_str().unwrap());
+    assert_eq!(reader.get(&saved_text).await.text(), "Grace's draft.\n");
+    ada.delete(&session.path)
+        .await
+        .expect(StatusCode::NO_CONTENT);
+    assert_eq!(reader.get(&saved_text).await.text(), "Grace's draft.\n");
+    assert_eq!(
+        log("?folder=chapters").await["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    // And it can be put back in a later session.
+    let later = grace.start_session("docs").await;
+    let restore = format!("{}/restore", later.path);
+    grace
+        .post(
+            &restore,
+            json!({ "path": "chapters/one.typ", "saved": dropped["saved"] }),
+        )
+        .await
+        .ok();
+    assert_eq!(
+        later.read("chapters/one.typ").await.text(),
+        "Grace's draft.\n"
+    );
+
+    app.anonymous()
+        .get("/api/w/docs/log")
+        .await
+        .expect(StatusCode::UNAUTHORIZED);
+}
+
+/// Any commit can be browsed read only, like main.
+#[tokio::test]
+async fn the_workspace_can_be_browsed_at_any_commit() {
+    let app = App::start().await;
+    let files = [
+        ("main.typ", "= Then\n\nAs it was.\n"),
+        ("old.typ", "Only back then.\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("reader", &[]);
+    app.set_role("docs", "user", "reader", "view").await;
+    let reader = app.sign_in("reader").await;
+    let then = remote.head();
+    remote.push("Move on", &[("main.typ", "= Now\n"), ("new.typ", "New.\n")]);
+    let at = format!("/api/w/docs/history/{then}");
+
+    let view = reader.get(&format!("{at}/files")).await.json();
+    assert_eq!(view["commit"], then.to_string());
+    assert_eq!(support::names(&view["files"]), ["main.typ", "old.typ"]);
+    assert_eq!(
+        reader.get(&format!("{at}/files/main.typ")).await.text(),
+        "= Then\n\nAs it was.\n"
+    );
+    let hits = reader.get(&format!("{at}/search?q=as it was")).await.json();
+    assert_eq!(hits[0]["path"], "main.typ");
+    assert_eq!(hits[0]["line"], 3);
+    // What was only added later isn't there.
+    assert_eq!(
+        reader.get(&format!("{at}/search?q=new.")).await.json(),
+        json!([])
+    );
+    let pdf = reader.get(&format!("{at}/pdf?main=main.typ")).await.ok();
+    assert!(pdf.body.starts_with(b"%PDF"));
+    let place = json!({ "main": "main.typ", "path": "main.typ", "line": 3, "column": 1 });
+    let page = reader.post(&format!("{at}/jump/page"), place).await.json();
+    assert_eq!(page["page"], 1);
+
+    // Only commits of the branch's history.
+    let unknown = "/api/w/docs/history/0123456789012345678901234567890123456789";
+    for rest in ["/files", "/search?q=a", "/pdf?main=main.typ"] {
+        reader
+            .get(&format!("{unknown}{rest}"))
+            .await
+            .expect(StatusCode::NOT_FOUND);
+    }
+}
+
+/// The whole workspace goes back to an earlier commit, as uncommitted edits:
+/// deleted files return, added ones go, and nothing typed since is lost.
+#[tokio::test]
+async fn the_whole_workspace_can_be_restored_to_a_commit() {
+    let app = App::start().await;
+    let files = [
+        ("main.typ", "= Title\n"),
+        ("other.typ", "Other.\n"),
+        ("same.typ", "Same.\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    app.idp.person("reader", &[]);
+    app.set_role("docs", "user", "reader", "view").await;
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let then = remote.head().to_string();
+    let restore = format!("{}/restore-all", session.path);
+    let saved = async |id: &Value| {
+        ada.get(&format!("/api/w/docs/saved/{}", id.as_str().unwrap()))
+            .await
+            .text()
+    };
+
+    // Committed since: an edit, a new file and a deleted one.
+    session.write("main.typ", "= Changed title\n").await.ok();
+    session.write("new.typ", "New.\n").await.ok();
+    session.remove("other.typ").await.ok();
+    session.commit("Changes").await.ok();
+    // Not committed: Ada adds a file, and Grace is typing in main.typ.
+    session.write("extra.typ", "Extra.\n").await.ok();
+    let opened = ada
+        .get(&format!("{}/edits?path=main.typ", session.path))
+        .await
+        .json();
+    let mut g = grace.session("docs", &session.id).live().await;
+    g.open("main.typ").await;
+    g.append("main.typ", "Grace is typing.\n").await;
+    let graces = "= Changed title\nGrace is typing.\n";
+    session.saved("main.typ", graces).await;
+
+    // Ada is warned about the files others edited since she opened that version.
+    let body = json!({ "commit": then, "as_of": opened["as_of"] });
+    let warned = ada
+        .post(&restore, body.clone())
+        .await
+        .expect(StatusCode::CONFLICT);
+    let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+    assert_eq!(warned["edited"].as_array().unwrap().len(), 1);
+    assert_eq!(warned["edited"][0]["path"], "main.typ");
+    assert_eq!(warned["edited"][0]["edited_by"][0]["name"], "Grace");
+    assert_eq!(
+        session.files().await,
+        ["extra.typ", "main.typ", "new.typ", "same.typ"]
+    );
+    assert_eq!(g.text("main.typ"), graces);
+
+    // She goes ahead.
+    let mut forced = body.clone();
+    forced["force"] = json!(true);
+    let done = ada.post(&restore, forced).await.json();
+    let restored = |path: &str| {
+        let files = done["files"].as_array().unwrap().iter();
+        files.clone().find(|f| f["path"] == path).unwrap()["saved"].clone()
+    };
+    assert_eq!(
+        support::names(&done["files"]),
+        ["extra.typ", "main.typ", "new.typ", "other.typ"]
+    );
+    assert_eq!(session.files().await, ["main.typ", "other.typ", "same.typ"]);
+    assert_eq!(session.read("other.typ").await.text(), "Other.\n");
+    g.shows("main.typ", "= Title\n").await;
+    // What it replaced is kept: Grace's typing, and the files that went.
+    assert_eq!(saved(&restored("main.typ")).await, graces);
+    assert_eq!(saved(&restored("new.typ")).await, "New.\n");
+    assert_eq!(saved(&restored("extra.typ")).await, "Extra.\n");
+    assert_eq!(restored("other.typ"), Value::Null);
+    // Grace is told who did it.
+    assert!(
+        g.until(|g| !g.notices.is_empty()).await,
+        "Grace was never told"
+    );
+    assert_eq!(g.notices[0]["type"], "restored_all");
+    assert_eq!(g.notices[0]["commit"], then);
+    assert_eq!(g.notices[0]["by"]["name"], "Ada");
+    assert_eq!(g.notices[0]["files"], done["files"]);
+
+    // They are uncommitted edits; committing them puts main back as it was.
+    assert_eq!(
+        session.view().await["changes"],
+        json!([
+            { "path": "main.typ", "kind": "modified", "from": null },
+            { "path": "new.typ", "kind": "deleted", "from": null },
+            { "path": "other.typ", "kind": "added", "from": null },
+        ])
+    );
+    assert_eq!(remote.read("main.typ").unwrap(), "= Changed title\n");
+    session.commit("Back to the start").await.ok();
+    for (path, text) in files {
+        assert_eq!(remote.read(path).unwrap(), text);
+    }
+    assert_eq!(remote.read("new.typ"), None);
+    assert_eq!(remote.read("extra.typ"), None);
+
+    // Nothing differs now, so nothing happens.
+    assert_eq!(
+        ada.post(&restore, json!({ "commit": then })).await.json(),
+        json!({ "files": [] })
+    );
+    // Not for people who can only view, and only to a commit of the history.
+    let reader = app.sign_in("reader").await;
+    reader
+        .post(&restore, json!({ "commit": then }))
+        .await
+        .expect(StatusCode::FORBIDDEN);
+    let unknown = json!({ "commit": "0123456789012345678901234567890123456789" });
+    ada.post(&restore, unknown)
+        .await
+        .expect(StatusCode::NOT_FOUND);
+}

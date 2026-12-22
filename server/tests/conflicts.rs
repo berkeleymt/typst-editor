@@ -472,6 +472,15 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(resolved["theirs_by"], json!(["Outsider"]));
     assert_eq!(history[1]["summary"], "Rewrite");
     assert_eq!(history[1]["resolved"], Value::Null);
+    // So does the workspace's history, as one entry; our side's commit isn't listed.
+    let log = ada.get("/api/w/docs/log").await.json();
+    let listed = &log["entries"][0];
+    assert_eq!(listed["id"], remote.head().to_string());
+    assert_eq!(listed["parent"], theirs.to_string());
+    assert_eq!(&listed["resolved"], resolved);
+    let ours = merge[1].to_string();
+    let entries = log["entries"].as_array().unwrap();
+    assert!(entries.iter().all(|e| e["id"] != ours.as_str()));
     let file = |commit: &Value| {
         format!(
             "/api/w/docs/history/{}/files/main.typ",

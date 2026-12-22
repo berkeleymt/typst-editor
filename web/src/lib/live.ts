@@ -69,22 +69,32 @@ export type KeptText = {
 }
 
 /** Something the server announced to everyone in the session. */
-export type SessionNotice = {
-  /**
-   * `restored`: someone replaced a file with an older version.
-   * `discarded`: someone dropped the file's uncommitted changes.
-   * Either way what was there before is saved under `saved`.
-   */
-  type: 'restored' | 'discarded'
-  path: string
-  /** For `discarded`: the name the file went back to if that undid a rename. */
-  from?: string | null
-  by: { id: string; name: string }
-  /** The id under `.../saved/{id}` of the content from before; null if there was none. */
-  saved: string | null
-  /** When it arrived here, in milliseconds since the epoch. */
-  at: number
-}
+export type SessionNotice =
+  | {
+      /**
+       * `restored`: someone replaced a file with an older version.
+       * `discarded`: someone dropped the file's uncommitted changes.
+       * Either way what was there before is saved under `saved`.
+       */
+      type: 'restored' | 'discarded'
+      path: string
+      /** For `discarded`: the name the file went back to if that undid a rename. */
+      from?: string | null
+      by: { id: string; name: string }
+      /** The id under `.../saved/{id}` of the content from before; null if there was none. */
+      saved: string | null
+      /** When it arrived here, in milliseconds since the epoch. */
+      at: number
+    }
+  | {
+      /** Someone put the whole workspace back to how it was at `commit`. */
+      type: 'restored_all'
+      commit: string
+      by: { id: string; name: string }
+      /** Each file that changed, with the id its content from before is saved under. */
+      files: { path: string; saved: string | null }[]
+      at: number
+    }
 
 /** How often to send a heartbeat, and how long the server may stay silent. */
 const HEARTBEAT_MS = 5_000
@@ -423,7 +433,7 @@ export class SessionSocket extends Emitter {
         if (message.type === 'tree') {
           this.setUnsaved(false)
           this.onTreeChange()
-        } else if (message.type === 'restored' || message.type === 'discarded') {
+        } else if (message.type === 'restored' || message.type === 'discarded' || message.type === 'restored_all') {
           this.notices = [...this.notices, { ...message, at: Date.now() }]
           this.emit()
         }

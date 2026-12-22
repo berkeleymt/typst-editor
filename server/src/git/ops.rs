@@ -855,6 +855,142 @@ fn resolved_conflict(
     })
 }
 
+/// One commit on the default branch and what it changed.
+#[derive(Debug)]
+pub struct LogCommit {
+    pub commit: String,
+    /// The commit before it on the branch; `None` for the first one.
+    pub parent: Option<String>,
+    pub author: String,
+    pub email: String,
+    /// Seconds since the Unix epoch.
+    pub time: i64,
+    pub summary: String,
+    pub files: Vec<ChangedFile>,
+    pub resolved: Option<ResolvedConflict>,
+}
+
+/// Which commits `log` keeps.
+#[derive(Debug, Default)]
+pub struct LogFilter {
+    /// Only commits that changed this file, followed back through renames.
+    pub path: Option<String>,
+    /// Only commits that changed something in this folder.
+    pub folder: Option<String>,
+    /// Only commits by an author with one of these email addresses or this name.
+    pub emails: Option<Vec<String>>,
+    pub author: Option<String>,
+}
+
+/// What `commit` changed relative to the commit before it on the branch. A
+/// file moved without much editing is one renamed file.
+pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec<ChangedFile>> {
+    let old = match commit.parent(0) {
+        Ok(parent) => Some(parent.tree()?),
+        Err(_) => None,
+    };
+    let mut diff = repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
+    diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
+    let mut files = Vec::new();
+    for delta in diff.deltas() {
+        let name = |file: git2::DiffFile| file.path().and_then(Path::to_str).map(str::to_owned);
+        let (path, kind, from) = match delta.status() {
+            git2::Delta::Added => (name(delta.new_file()), ChangeKind::Added, None),
+            git2::Delta::Deleted => (name(delta.old_file()), ChangeKind::Deleted, None),
+            git2::Delta::Renamed => (
+                name(delta.new_file()),
+                ChangeKind::Renamed,
+                name(delta.old_file()),
+            ),
+            _ => (name(delta.new_file()), ChangeKind::Modified, None),
+        };
+        if let Some(path) = path {
+            files.push(ChangedFile { path, kind, from });
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+fn log_commit(repo: &Repository, commit: &git2::Commit, path: Option<&str>) -> Result<LogCommit> {
+    let author = commit.author();
+    Ok(LogCommit {
+        commit: commit.id().to_string(),
+        parent: commit.parent_id(0).ok().map(|id| id.to_string()),
+        author: author.name().unwrap_or("Unknown").to_owned(),
+        email: author.email().unwrap_or_default().to_owned(),
+        time: commit.time().seconds(),
+        summary: commit
+            .summary()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .to_owned(),
+        files: commit_changes_of(repo, commit)?,
+        resolved: resolved_conflict(repo, commit, path),
+    })
+}
+
+/// One commit of the branch's history with what it changed.
+pub fn commit_details(repo: &Repository, commit: Oid) -> Result<LogCommit> {
+    log_commit(repo, &repo.find_commit(commit)?, None)
+}
+
+/// The branch's commits leading up to `from` that pass `filter`, newest
+/// first, looking at no more than `limit` commits. Also returns every name
+/// the file asked about has had.
+pub fn log(
+    repo: &Repository,
+    from: Oid,
+    filter: &LogFilter,
+    limit: usize,
+) -> Result<(Vec<LogCommit>, Vec<String>)> {
+    let mut following = filter.path.clone();
+    let mut names: Vec<String> = following.iter().cloned().collect();
+    let folder = filter.folder.as_ref().map(|folder| format!("{folder}/"));
+    let mut commits = Vec::new();
+    let mut next = Some(repo.find_commit(from)?);
+    let mut seen = 0;
+    while let Some(commit) = next {
+        if seen == limit {
+            break;
+        }
+        seen += 1;
+        next = commit.parent(0).ok();
+        let entry = log_commit(repo, &commit, following.as_deref())?;
+
+        let mut keep = true;
+        if let Some(path) = &following {
+            let touched = entry.files.iter().find(|f| f.path == *path);
+            keep = touched.is_some() || entry.resolved.is_some();
+            // Before this commit the file had another name.
+            if let Some(from) = touched.and_then(|f| f.from.clone()) {
+                names.push(from.clone());
+                following = Some(from);
+            }
+        }
+        if let Some(folder) = &folder {
+            let inside = |path: &str| path.starts_with(folder.as_str());
+            keep &= entry
+                .files
+                .iter()
+                .any(|f| inside(&f.path) || f.from.as_deref().is_some_and(inside));
+        }
+        if filter.emails.is_some() || filter.author.is_some() {
+            let by_email = filter
+                .emails
+                .as_ref()
+                .is_some_and(|emails| emails.contains(&entry.email));
+            let by_name = filter.author.as_ref() == Some(&entry.author);
+            keep &= by_email || by_name;
+        }
+        if keep {
+            commits.push(entry);
+        }
+    }
+    Ok((commits, names))
+}
+
 /// The commits leading up to `from`, newest first; with `path`, only those
 /// that changed that file. Follows first parents, so a merge counts once.
 pub fn history(

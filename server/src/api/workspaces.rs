@@ -4,6 +4,7 @@
 //! autosave commits. Committing squashes them onto the default branch as one
 //! commit by the person, and pushes it.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::{
@@ -59,6 +60,24 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/w/{workspace}/main/jump/page", post(main_jump_to_page))
         .route("/api/w/{workspace}/history", get(history))
+        .route("/api/w/{workspace}/log", get(log))
+        .route("/api/w/{workspace}/log/{commit}", get(log_commit))
+        .route("/api/w/{workspace}/saved/{version}", get(workspace_saved))
+        .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
+        .route("/api/w/{workspace}/history/{commit}/search", get(search_at))
+        .route("/api/w/{workspace}/history/{commit}/pdf", get(pdf_at))
+        .route(
+            "/api/w/{workspace}/history/{commit}/jump/source",
+            post(jump_to_source_at),
+        )
+        .route(
+            "/api/w/{workspace}/history/{commit}/jump/page",
+            post(jump_to_page_at),
+        )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/restore-all",
+            post(restore_all),
+        )
         .route(
             "/api/w/{workspace}/history/{commit}/files/{*path}",
             get(read_file_at),
@@ -611,6 +630,7 @@ async fn restore(
         session.branch.clone(),
     );
     let (user_id, file) = (access.user.id.clone(), path.clone());
+    let workspace_id = workspace.id;
 
     let restored = state
         .collab
@@ -638,7 +658,7 @@ async fn restore(
                         })
                         .await?
                     }
-                    Err(saved) => db::saved_version_content(&db, session_id, saved).await?,
+                    Err(saved) => db::saved_version_content(&db, workspace_id, saved).await?,
                 };
                 let Some(content) = content else {
                     return Ok(Restored::NoSuchVersion);
@@ -824,8 +844,8 @@ async fn saved_version(
     access: Access<Read>,
     Path((_, session_id, version)): Path<(String, Uuid, Uuid)>,
 ) -> Result<Response, ApiError> {
-    let (session, _, _) = session(&state, &access.workspace, session_id).await?;
-    let content = db::saved_version_content(&state.db, session.id, version)
+    session(&state, &access.workspace, session_id).await?;
+    let content = db::saved_version_content(&state.db, access.workspace.id, version)
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok((
@@ -914,10 +934,9 @@ async fn history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<Vec<ops::HistoryEntry>>, ApiError> {
     let path = query.path.as_deref().map(clean_path).transpose()?;
-    let repo = repo(&state, &access.workspace).await?;
-    let branch = access.workspace.default_branch.clone();
+    let (repo, head) = main_now(&state, &access.workspace).await?;
     let entries = repo
-        .run(move |r| ops::history(r, ops::branch_head(r, &branch)?, path.as_deref(), 200))
+        .run(move |r| ops::history(r, head, path.as_deref(), 200))
         .await?;
     Ok(Json(entries))
 }
@@ -929,18 +948,9 @@ async fn read_file_at(
     Path((_, commit, path)): Path<(String, String, String)>,
 ) -> Result<Response, ApiError> {
     let path = clean_path(&path)?;
-    let commit = Oid::from_str(&commit).map_err(|_| ApiError::NotFound)?;
-    let repo = repo(&state, &access.workspace).await?;
-    let branch = access.workspace.default_branch.clone();
+    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
     let content = repo
-        .run(move |r| {
-            // Only history, not whatever else the clone holds (other sessions' autosaves).
-            let head = ops::branch_head(r, &branch)?;
-            if commit != head && !r.graph_descendant_of(head, commit).unwrap_or(false) {
-                return Ok(None);
-            }
-            ops::read_file(r, commit, &path)
-        })
+        .run(move |r| ops::read_file(r, commit, &path))
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok((
@@ -992,11 +1002,21 @@ async fn session_now(
     Ok((repo, commit))
 }
 
-/// The default branch as this server last saw it.
+/// The default branch as this server last saw it; fetched first if this
+/// server has never seen it.
 async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle, Oid), ApiError> {
     let repo = repo(state, workspace).await?;
     let branch = workspace.default_branch.clone();
-    let commit = repo.run(move |r| ops::branch_head(r, &branch)).await?;
+    let token = repo.token().await?;
+    let commit = repo
+        .run(move |r| {
+            if let Ok(head) = ops::branch_head(r, &branch) {
+                return Ok(head);
+            }
+            ops::fetch(r, &token)?;
+            ops::branch_head(r, &branch)
+        })
+        .await?;
     Ok((repo, commit))
 }
 
@@ -1124,6 +1144,430 @@ async fn page_place(
     let place = request.place;
     let found = typst_job(state, at, main, move |job| export::page_of(job, &place)).await?;
     Ok(Json(found))
+}
+
+/// A commit of the default branch's history, by its id.
+async fn commit_now(
+    state: &AppState,
+    workspace: &Workspace,
+    commit: &str,
+) -> Result<(RepoHandle, Oid), ApiError> {
+    let commit = Oid::from_str(commit).map_err(|_| ApiError::NotFound)?;
+    let (repo, head) = main_now(state, workspace).await?;
+    // Only history, not whatever else the clone holds (sessions' autosaves).
+    let known = repo
+        .run(move |r| Ok(commit == head || r.graph_descendant_of(head, commit).unwrap_or(false)))
+        .await?;
+    if !known {
+        return Err(ApiError::NotFound);
+    }
+    Ok((repo, commit))
+}
+
+/// The workspace as it was at a commit: the same as `main_files`, back then.
+async fn files_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+) -> Result<Json<MainView>, ApiError> {
+    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    let files = repo.run(move |r| ops::list_files(r, commit)).await?;
+    Ok(Json(MainView {
+        commit: commit.to_string(),
+        files,
+    }))
+}
+
+async fn search_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<Vec<ops::SearchHit>>, ApiError> {
+    let needle = query.q.trim().to_owned();
+    if needle.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    let hits = repo
+        .run(move |r| ops::search(r, commit, &needle, 200))
+        .await?;
+    Ok(Json(hits))
+}
+
+async fn pdf_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+    Query(query): Query<PdfQuery>,
+) -> Result<Response, ApiError> {
+    let at = commit_now(&state, &access.workspace, &commit).await?;
+    pdf(&state, at, &query.main).await
+}
+
+async fn jump_to_source_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+    Json(request): Json<JumpToSource>,
+) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
+    let at = commit_now(&state, &access.workspace, &commit).await?;
+    source_place(&state, at, request).await
+}
+
+async fn jump_to_page_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+    Json(request): Json<JumpToPage>,
+) -> Result<Json<Option<export::PagePlace>>, ApiError> {
+    let at = commit_now(&state, &access.workspace, &commit).await?;
+    page_place(&state, at, request).await
+}
+
+/// Who did something in the workspace's history. `id` is set when the name
+/// in git belongs to someone who has signed in here.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct LogAuthor {
+    id: Option<String>,
+    name: String,
+}
+
+/// One thing that happened in the workspace, as its history lists it.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum LogEntry {
+    /// A commit on the default branch. One that settled a conflict has `resolved` set.
+    Commit {
+        /// The commit's id.
+        id: String,
+        /// The commit before it, to compare against; `null` for the first.
+        parent: Option<String>,
+        /// Seconds since the Unix epoch.
+        #[ts(type = "number")]
+        time: i64,
+        author: LogAuthor,
+        summary: String,
+        files: Vec<ChangedFile>,
+        resolved: Option<ops::ResolvedConflict>,
+    },
+    /// A file's content kept from just before a restore, a discard or the
+    /// settling of a conflict replaced it. Read it at `saved/{id}`.
+    Saved {
+        id: Uuid,
+        #[ts(type = "number")]
+        time: i64,
+        /// Whose action replaced the content.
+        author: LogAuthor,
+        summary: String,
+        files: Vec<ChangedFile>,
+        /// The session it was saved in.
+        session: Uuid,
+    },
+}
+
+impl LogEntry {
+    fn time(&self) -> i64 {
+        match self {
+            LogEntry::Commit { time, .. } | LogEntry::Saved { time, .. } => *time,
+        }
+    }
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct LogPage {
+    entries: Vec<LogEntry>,
+    /// The `offset` of the next page; `null` if this was the last.
+    #[ts(type = "number | null")]
+    next: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    /// Only what touched this file, followed back through renames.
+    path: Option<String>,
+    /// Only what touched something in this folder.
+    folder: Option<String>,
+    /// Only what this person did, by their id.
+    person: Option<String>,
+    /// Only what the author with this name did, for people who commit from outside.
+    author: Option<String>,
+    #[serde(default)]
+    offset: usize,
+    limit: Option<usize>,
+}
+
+/// How many commits back the history looks.
+const LOG_DEPTH: usize = 5000;
+
+fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEntry {
+    LogEntry::Commit {
+        author: LogAuthor {
+            id: ids.get(&commit.email.to_lowercase()).cloned(),
+            name: commit.author,
+        },
+        id: commit.commit,
+        parent: commit.parent,
+        time: commit.time,
+        summary: commit.summary,
+        files: commit.files,
+        resolved: commit.resolved,
+    }
+}
+
+/// The email addresses each person commits under here, to their id.
+async fn author_ids(state: &AppState) -> Result<HashMap<String, String>, ApiError> {
+    let mut ids = HashMap::new();
+    for (id, _, email) in db::people(&state.db).await? {
+        ids.insert(email_or_placeholder(&id, None).to_lowercase(), id.clone());
+        if let Some(email) = email {
+            ids.insert(email.to_lowercase(), id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Everything that happened in the workspace, newest first, in pages: the
+/// default branch's commits and the saved versions of every session.
+async fn log(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Query(query): Query<LogQuery>,
+) -> Result<Json<LogPage>, ApiError> {
+    let path = query.path.as_deref().map(clean_path).transpose()?;
+    let folder = query.folder.as_deref().map(clean_path).transpose()?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let ids = author_ids(&state).await?;
+    let emails = query.person.as_ref().map(|person| {
+        ids.iter()
+            .filter(|(_, id)| *id == person)
+            .map(|(email, _)| email.clone())
+            .collect::<Vec<_>>()
+    });
+
+    let filter = ops::LogFilter {
+        path: path.clone(),
+        folder: folder.clone(),
+        emails,
+        author: query.author.clone(),
+    };
+    let (repo, head) = main_now(&state, &access.workspace).await?;
+    let (commits, names) = repo
+        .run(move |r| ops::log(r, head, &filter, LOG_DEPTH))
+        .await?;
+    let saved = db::workspace_saved_versions(
+        &state.db,
+        access.workspace.id,
+        path.is_some().then_some(names.as_slice()),
+        folder.as_deref(),
+        query.person.as_deref(),
+        query.author.as_deref(),
+    )
+    .await?;
+
+    let mut entries: Vec<LogEntry> = commits
+        .into_iter()
+        .map(|commit| commit_entry(commit, &ids))
+        .collect();
+    entries.extend(saved.into_iter().map(|saved| LogEntry::Saved {
+        id: saved.id,
+        time: saved.created_at.unix_timestamp(),
+        summary: format!("Saved copy of {}", saved.path),
+        files: vec![ChangedFile {
+            path: saved.path,
+            kind: ops::ChangeKind::Modified,
+            from: None,
+        }],
+        author: LogAuthor {
+            id: Some(saved.user_id),
+            name: saved.user_name,
+        },
+        session: saved.session_id,
+    }));
+    // Stable, so commits made in the same second stay in the branch's order.
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.time()));
+
+    let total = entries.len();
+    let entries: Vec<LogEntry> = entries.into_iter().skip(query.offset).take(limit).collect();
+    let end = query.offset + entries.len();
+    Ok(Json(LogPage {
+        entries,
+        next: (end < total).then_some(end),
+    }))
+}
+
+/// One commit of the default branch's history and what it changed, file by file.
+async fn log_commit(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+) -> Result<Json<LogEntry>, ApiError> {
+    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    let details = repo.run(move |r| ops::commit_details(r, commit)).await?;
+    Ok(Json(commit_entry(details, &author_ids(&state).await?)))
+}
+
+/// A saved version's content, from any session the workspace has had.
+async fn workspace_saved(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, version)): Path<(String, Uuid)>,
+) -> Result<Response, ApiError> {
+    let content = db::saved_version_content(&state.db, access.workspace.id, version)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        content,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct RestoreAll {
+    commit: String,
+    /// When the person opened that version, as in `Restore`.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    as_of: Option<OffsetDateTime>,
+    #[serde(default)]
+    force: bool,
+}
+
+/// A file a whole-workspace restore would replace that others have edited since.
+#[derive(Serialize)]
+struct EditedFile {
+    path: String,
+    edited_by: Vec<db::FileEditor>,
+}
+
+enum RestoredAll {
+    /// Each file that changed, with the id its content was saved under
+    /// (`None` for a file that wasn't there).
+    Done(Vec<(String, Option<Uuid>)>),
+    Edited(Vec<EditedFile>),
+}
+
+/// Puts every file in the session back to how the workspace was at a commit,
+/// as uncommitted edits: changed files go back, deleted ones return, ones
+/// added since are removed. What it replaces is saved first, and everyone in
+/// the session is told.
+async fn restore_all(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<RestoreAll>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = &access.workspace;
+    let (_, commit) = commit_now(&state, workspace, &request.commit).await?;
+    let (session, repo, _) = session(&state, workspace, session_id).await?;
+    let ctx = ctx(&session, &repo);
+    let author = author(&access.user);
+    let (db, refname, user_id) = (
+        state.db.clone(),
+        session.branch.clone(),
+        access.user.id.clone(),
+    );
+
+    let restored = state
+        .collab
+        .exclusive(&ctx, move || async move {
+            let done: anyhow::Result<RestoredAll> = async {
+                // Each file that differs: what the session has, and what the commit had.
+                type Differing = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+                let differing: Vec<Differing> = {
+                    let refname = refname.clone();
+                    repo.run(move |r| {
+                        let tip = ops::ref_head(r, &refname)?;
+                        ops::changed_files(r, tip, commit)?
+                            .into_iter()
+                            .map(|file| {
+                                let now = ops::read_file(r, tip, &file.path)?;
+                                let then = ops::read_file(r, commit, &file.path)?;
+                                Ok((file.path, now, then))
+                            })
+                            .collect()
+                    })
+                    .await?
+                };
+                if let (Some(as_of), false) = (request.as_of, request.force) {
+                    let mut edited = Vec::new();
+                    for (path, ..) in &differing {
+                        let edited_by =
+                            db::file_editors_since(&db, session_id, path, as_of, &user_id).await?;
+                        if !edited_by.is_empty() {
+                            edited.push(EditedFile {
+                                path: path.clone(),
+                                edited_by,
+                            });
+                        }
+                    }
+                    if !edited.is_empty() {
+                        return Ok(RestoredAll::Edited(edited));
+                    }
+                }
+
+                let mut files = Vec::new();
+                let mut changes = Vec::new();
+                for (path, now, then) in differing {
+                    let kept = match now {
+                        Some(now) => {
+                            Some(db::save_version(&db, session_id, &path, &now, &user_id).await?)
+                        }
+                        None => None,
+                    };
+                    changes.push(match then {
+                        Some(content) => Change::Put {
+                            path: path.clone(),
+                            content,
+                        },
+                        None => Change::Delete { path: path.clone() },
+                    });
+                    files.push((path, kept));
+                }
+                if !changes.is_empty() {
+                    repo.run(move |r| {
+                        ops::commit_changes(r, &refname, &changes, &author, "Autosave")
+                    })
+                    .await?;
+                }
+                Ok(RestoredAll::Done(files))
+            }
+            .await;
+            let changed = matches!(&done, Ok(RestoredAll::Done(files)) if !files.is_empty());
+            (done, changed.then_some(Reset::Reconcile))
+        })
+        .await??;
+
+    match restored {
+        RestoredAll::Done(files) => {
+            let by = std::slice::from_ref(&access.user.id);
+            for (path, _) in &files {
+                db::record_file_edits(&state.db, session.id, path, by).await?;
+            }
+            let files: Vec<serde_json::Value> = files
+                .into_iter()
+                .map(|(path, saved)| json!({ "path": path, "saved": saved }))
+                .collect();
+            if !files.is_empty() {
+                db::record_edit(&state.db, session.id, &access.user.id).await?;
+                let notice = json!({
+                    "type": "restored_all",
+                    "commit": request.commit,
+                    "by": { "id": access.user.id, "name": access.user.name },
+                    "files": files,
+                });
+                state.collab.notify(session.id, notice.to_string()).await;
+            }
+            Ok(Json(json!({ "files": files })))
+        }
+        RestoredAll::Edited(edited) => Err(ApiError::Conflict(json!({
+            "error": "others have edited these files since you opened that version",
+            "edited": edited,
+        }))),
+    }
 }
 
 /// The default branch, for browsing without a session.
