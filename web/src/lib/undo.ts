@@ -74,8 +74,12 @@ export class UndoAcross {
     if (changed.length > 1) this.stopCapturing()
     asOneEdit(changed, change)
     if (changed.length > 1) this.stopCapturing()
-    // As in one text, there is nothing to redo after a new edit.
-    for (const text of this.texts()) if (!changed.includes(text)) undoManagerFor(text).clear(false, true)
+    for (const text of this.texts()) {
+      if (changed.includes(text)) continue
+      // As in one text, there is nothing to redo after a new edit. The next edit there is a new step, as this one comes before it.
+      undoManagerFor(text).clear(false, true)
+      undoManagerFor(text).stopCapturing()
+    }
   }
 }
 
