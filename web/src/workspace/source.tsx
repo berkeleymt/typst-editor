@@ -44,15 +44,20 @@ export function CommittedSource({ workspace, commit, path, ...editor }: Committe
     // When the branch moves, the old text stays until the new one is here.
     placeholderData: (old, query) => (query?.queryKey[3] === path ? old : undefined),
   })
-  const shared = useMemo(() => {
-    if (typeof text !== 'string') return null
-    const doc = new Y.Doc()
-    doc.getText('content').insert(0, text)
-    return { text: doc.getText('content'), awareness: new Awareness(doc) }
-  }, [text])
+  const shared = useResource(
+    () => {
+      if (typeof text !== 'string') return null
+      const doc = new Y.Doc()
+      doc.getText('content').insert(0, text)
+      return { doc, awareness: new Awareness(doc) }
+    },
+    // This stops the awareness's timer too.
+    (shared) => shared?.doc.destroy(),
+    [text],
+  )
 
   if (text === null) return <NotText path={path} />
-  return shared && <CodeEditor {...editor} {...shared} />
+  return shared && <CodeEditor {...editor} text={shared.doc.getText('content')} awareness={shared.awareness} />
 }
 
 type LiveProps = EditorOptions & {

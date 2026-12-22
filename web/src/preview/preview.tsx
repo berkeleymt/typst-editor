@@ -39,6 +39,8 @@ type Props = {
   /** Where the files are read from: a session's or a commit's. */
   filesUrl: string
   files: FileEntry[]
+  /** Whose files they are, such as a session's id. Pages of one version are never left showing for another. */
+  version: string
   /** The file to compile. */
   main: string
   /** The open file's live text, when it is being edited. */
@@ -79,17 +81,21 @@ const styles = stylex.create({
   warn: { color: color.warn },
   problems: { flexShrink: 0, maxHeight: 160, overflow: 'auto', padding: 4, borderTopWidth: 1, borderColor: color.line, fontSize: text.small },
   problem: { display: 'block', width: '100%', paddingBlock: 3, paddingInline: 8, borderRadius: radius.inner, textAlign: 'start', backgroundColor: { default: 'transparent', ':hover': color.hover } },
+  still: { backgroundColor: 'transparent' },
   place: { color: color.ink3 },
 })
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
   // The renderer can only draw one document at a time; newer pages wait their turn.
   const drawing = useRef<Promise<unknown>>(Promise.resolve())
+  // The version and file being compiled, and those of the pages on screen.
+  const asked = useRef('')
+  const drawn = useRef('')
   const [ready, setReady] = useState(false)
   // A crash leaves the compiler unusable, and a compile can't be interrupted, so
   // either ends the worker. The next change starts another: trying the same
@@ -134,9 +140,15 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal, onOp
       if (data.id === latest.current) {
         setDiagnostics(data.diagnostics)
         setStatus({ state: 'ok', ms: data.ms })
-        // On an error keep showing the last good pages.
         const { id, vector } = data
-        if (!vector) return
+        const from = asked.current
+        if (!vector) {
+          // On an error keep showing the last good pages, but only of the same document.
+          drawing.current = drawing.current.then(() => {
+            if (id === latest.current && drawn.current !== from) container.current?.replaceChildren()
+          })
+          return
+        }
         drawing.current = drawing.current
           .then(async () => {
             const renderer = await getRenderer()
@@ -145,6 +157,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal, onOp
             const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
             if (!container.current) return
             shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
+            drawn.current = from
           })
           .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
       }
@@ -160,7 +173,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal, onOp
 
   // Compiles once after everything that changed together has been sent: a new
   // worker must not compile the saved text before it has the live text.
-  const mainPath = useRef(main)
+  const source = useRef({ main, version })
   const scheduled = useRef(false)
   const compile = useRef(() => {
     if (scheduled.current) return
@@ -168,12 +181,14 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal, onOp
     queueMicrotask(() => {
       scheduled.current = false
       if (stopped.current) return revive.current()
-      worker.current?.postMessage({ type: 'compile', id: ++latest.current, main: mainPath.current } satisfies ToWorker)
+      const { main, version } = source.current
+      asked.current = `${version}:${main}`
+      worker.current?.postMessage({ type: 'compile', id: ++latest.current, main } satisfies ToWorker)
     })
   })
   useEffect(() => {
-    mainPath.current = main
-  }, [main])
+    source.current = { main, version }
+  }, [main, version])
 
   // What a compile reads besides the live text. Saving the open file only catches
   // up with that text, so it changes nothing here.
@@ -191,7 +206,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal, onOp
   }, [ready, filesUrl, files])
   useEffect(() => {
     if (ready) compile.current()
-  }, [ready, filesUrl, saved, main])
+  }, [ready, filesUrl, saved, version, main])
 
   // The open file: recompile on every edit, ahead of the autosave.
   useEffect(() => {
@@ -279,20 +294,30 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal, onOp
       {(diagnostics.length > 0 || status.state === 'failed') && (
         <ul aria-label="Problems" {...stylex.props(styles.problems)}>
           {status.state === 'failed' && <li {...stylex.props(styles.problem, styles.bad)}>The preview failed: {status.message}</li>}
-          {diagnostics.map((d, i) => (
-            <li key={i}>
-              <button
-                type="button"
-                onClick={() => onOpenProblem?.({ path: d.path, line: d.line, column: d.column })}
-                {...stylex.props(styles.problem, d.severity === 'error' ? styles.bad : styles.warn)}
-              >
+          {diagnostics.map((d, i) => {
+            const text = (
+              <>
                 <span {...stylex.props(shared.inlineCode, styles.place)}>
+                  {d.package && `${d.package}: `}
                   {d.path}:{d.line}
                 </span>{' '}
                 {d.message}
-              </button>
-            </li>
-          ))}
+              </>
+            )
+            const look = [styles.problem, d.severity === 'error' ? styles.bad : styles.warn]
+            return (
+              <li key={i}>
+                {/* A package's files can't be opened here. */}
+                {d.package ? (
+                  <div {...stylex.props(look, styles.still)}>{text}</div>
+                ) : (
+                  <button type="button" onClick={() => onOpenProblem?.({ path: d.path, line: d.line, column: d.column })} {...stylex.props(look)}>
+                    {text}
+                  </button>
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>

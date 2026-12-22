@@ -131,7 +131,8 @@ async function compile(id: number, main: string) {
         const [line, column] = d.range.split('-')[0].split(':').map(Number)
         return {
           severity: d.severity.toLowerCase().includes('warn') ? 'warning' : 'error',
-          path: d.package ? `${d.package}: ${d.path}` : d.path.replace(/^\//, ''),
+          path: d.path.replace(/^\//, ''),
+          package: d.package || undefined,
           line: (line || 0) + 1,
           column: (column || 0) + 1,
           message: d.message,

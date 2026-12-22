@@ -129,7 +129,7 @@ function Workspace({ slug }: { slug: string }) {
 
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
   const [typed, setTyped] = useState('')
-  const { data: hits } = useQuery({ ...searchQuery(at ?? '', typed), enabled: !!at && palette !== null && typed.trim().length > 1 })
+  const { data: hits, isFetching: isSearching } = useQuery({ ...searchQuery(at ?? '', typed), enabled: !!at && palette !== null && typed.trim().length > 1 })
   const [isCommitting, setIsCommitting] = useState(false)
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingHistory, setIsShowingHistory] = useState(false)
@@ -459,6 +459,7 @@ function Workspace({ slug }: { slug: string }) {
             <Pane width={isSourceShown ? previewWidth : undefined}>
               <Preview
                 filesUrl={`${at}/files`}
+                version={sessionId ?? 'committed'}
                 files={files}
                 main={compiled}
                 live={sessionId ? liveText : null}
@@ -494,6 +495,7 @@ function Workspace({ slug }: { slug: string }) {
         files={files.map((f) => f.path)}
         commands={commands}
         lines={hits}
+        isSearching={isSearching}
         onType={setTyped}
         onOpenFile={show}
         onOpenLine={(path, line) => openAt({ path, line, column: 1 })}
