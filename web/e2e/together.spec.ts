@@ -1,11 +1,28 @@
 /** Several people in one session: whatever happens, everyone ends up with the same text. */
-import { expect, expectText, Person, test } from './support/fixtures.ts'
+import { expect, expectText, type Person, test } from './support/fixtures.ts'
 
 // `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
 
 const FILES = {
   'main.typ': 'Alpha\nBravo\nCharlie',
   'other.typ': 'Other',
+}
+
+/** Drops everything this page sends from its next edit on. Resolves once that edit is dropped. */
+function loseEdits({ page }: Person) {
+  return page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const { send } = WebSocket.prototype
+        let dropped = false
+        WebSocket.prototype.send = function (data) {
+          // 2 is an update: the edits. Nothing after them gets through either.
+          if (data instanceof Uint8Array && data[0] === 2) dropped = true
+          if (dropped) resolve()
+          else send.call(this, data)
+        }
+      }),
+  )
 }
 
 test('typing at the same time reaches everyone', async ({ startSession }) => {
@@ -156,7 +173,7 @@ test('switching vim keys on or off keeps one undo history', async ({ startSessio
   await alice.undo()
   await expectText([alice], 'main.typ', 'Alpha one\nBravo\nCharlie')
   await alice.toggleVim()
-  await alice.page.locator('.cm-content').press('u')
+  await alice.content.press('u')
   await expectText([alice], 'main.typ', 'Alpha\nBravo\nCharlie')
 })
 
@@ -276,8 +293,7 @@ test('offline edits are sent after a reload even when the saved copy is slow to 
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await bob.goOffline()
   await bob.typeAtEndOf(1, ' offline')
-  // Long enough for the edit to be on Bob's disk.
-  await bob.page.waitForTimeout(500)
+  await bob.editsReachDisk()
   await bob.page.goto('about:blank')
   await bob.goOnline()
   await bob.page.addInitScript(() => {
@@ -301,19 +317,7 @@ test('offline edits are sent again when the connection drops while they are bein
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await bob.goOffline()
   await bob.typeAtEndOf(1, ' offline')
-  const lost = bob.page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        const send = WebSocket.prototype.send
-        let dropped = false
-        WebSocket.prototype.send = function (data) {
-          // 2 is an update: the edits. Nothing after them gets through either.
-          if (data instanceof Uint8Array && data[0] === 2) dropped = true
-          if (dropped) resolve()
-          else send.call(this, data)
-        }
-      }),
-  )
+  const lost = loseEdits(bob)
   await bob.goOnline()
   await lost
   await bob.open('other.typ')
@@ -327,7 +331,7 @@ for (const change of ['renamed', 'deleted'] as const) {
     bob.network.goSilent()
     await bob.typeAtEndOf(1, ' late')
     if (change === 'renamed') await alice.rename('main.typ', 'moved.typ')
-    else await alice.delete('main.typ')
+    else await alice.remove('main.typ')
     bob.network.recover()
     const text = 'Alpha late\nBravo\nCharlie'
     if (change === 'renamed') await expect.poll(() => alice.savedText('moved.typ')).toBe(text)
@@ -371,12 +375,11 @@ test('a renamed file stays open and editable while the file list is still loadin
 test('offline edits are all sent after a swap that only one of two tabs saw', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
   await Promise.all([alice.open('third.typ'), bob.open('main.typ')])
-  const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+  const tab = await bob.openTab()
   await tab.open('other.typ')
   await bob.goOffline()
   await bob.typeAtEndOf(1, ' one')
-  // Long enough for the edit to be on Bob's disk.
-  await bob.page.waitForTimeout(500)
+  await bob.editsReachDisk()
   await bob.page.goto('about:blank')
   await alice.rename('main.typ', 'swap.typ')
   await alice.rename('other.typ', 'main.typ')
@@ -399,19 +402,12 @@ test('offline edits are all sent after a swap that only one of two tabs saw', as
 test('text that did not arrive before leaving the session is sent on coming back', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  await bob.page.evaluate(() => {
-    const { send } = WebSocket.prototype
-    let dropped = false
-    WebSocket.prototype.send = function (data) {
-      // 2 is an update: the edits. Nothing after them gets through either.
-      if (data instanceof Uint8Array && data[0] === 2) dropped = true
-      if (!dropped) send.call(this, data)
-    }
-  })
+  const lost = loseEdits(bob)
   await bob.typeAtEndOf(1, ' late')
-  await bob.page.waitForTimeout(500)
+  await lost
+  await bob.editsReachDisk()
   await bob.page.evaluate(() => window.history.pushState({}, '', '/'))
-  await expect(bob.page.locator('.cm-content')).toHaveCount(0)
+  await expect(bob.content).toHaveCount(0)
   await bob.open('other.typ')
   await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha late\nBravo\nCharlie')
 })
@@ -419,13 +415,12 @@ test('text that did not arrive before leaving the session is sent on coming back
 test('offline edits made in two tabs are both sent after closing them', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+  const tab = await bob.openTab()
   await tab.open('other.typ')
   await bob.goOffline()
   await bob.typeAtEndOf(1, ' one')
   await tab.typeAtEndOf(1, ' two')
-  // Long enough for the edits to be on Bob's disk.
-  await tab.page.waitForTimeout(500)
+  await tab.editsReachDisk()
   await tab.page.close()
   await bob.page.goto('about:blank')
   await bob.goOnline()
@@ -440,21 +435,19 @@ for (const change of ['sent', 'kept if the file was deleted'] as const) {
   }) => {
     const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
     await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
-    const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+    const tab = await bob.openTab()
     await tab.open('main.typ')
     await bob.goOffline()
     await tab.typeAtEndOf(1, ' closed')
     await bob.typeAtEndOf(2, ' open')
-    // Long enough for the edits to be on Bob's disk.
-    await tab.page.waitForTimeout(500)
+    await tab.editsReachDisk()
     await tab.page.close()
     const text = 'Alpha closed\nBravo open\nCharlie'
     if (change === 'sent') {
       await bob.goOnline()
       await expect.poll(() => alice.savedText('main.typ')).toBe(text)
     } else {
-      const { api } = alice.session
-      expect((await alice.page.context().request.delete(`${api}/files/main.typ`)).ok()).toBe(true)
+      await alice.remove('main.typ')
       await bob.goOnline()
       await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text }])
     }
@@ -475,8 +468,7 @@ test('offline text from a deleted file is not lost when the browser has no room 
       }
     }
   })
-  const file = `${alice.session.api}/files/main.typ`
-  expect((await alice.page.context().request.delete(file)).ok()).toBe(true)
+  await alice.remove('main.typ')
   const refused = bob.page.waitForEvent('pageerror')
   await bob.goOnline()
   await refused
@@ -494,7 +486,7 @@ test('the page says saved again after a colleague deleted a file edited offline'
   await bob.open('main.typ')
   await bob.goOffline()
   await bob.typeAtEndOf(1, ' lost')
-  await alice.delete('main.typ')
+  await alice.remove('main.typ')
   await bob.goOnline()
   await bob.switchTo('other.typ')
   await bob.seesSaved()
@@ -514,17 +506,15 @@ test('the page says saved when the autosave happened while offline', async ({ st
 test('text from a file deleted twice is kept both times', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
   await bob.open('main.typ')
-  const { request } = alice.page.context()
-  const file = `${alice.session.api}/files/main.typ`
   const deleteWhileTyping = async () => {
     bob.network.goSilent()
     await bob.typeAtEndOf(1, ' late')
-    expect((await request.delete(file)).ok()).toBe(true)
+    await alice.remove('main.typ')
     bob.network.recover()
   }
   await deleteWhileTyping()
   await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'First late' }])
-  expect((await request.put(file, { data: 'Second' })).ok()).toBe(true)
+  await alice.replace('main.typ', 'Second')
   await bob.open('main.typ')
   await deleteWhileTyping()
   await expect
