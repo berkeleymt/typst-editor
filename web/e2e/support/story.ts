@@ -187,8 +187,7 @@ export class Story {
       case 'reload':
         if (!canReach) return
         await this.show(writer)
-        // Long enough for the last edit to be on this device's disk.
-        await person.page.waitForTimeout(500)
+        await person.editsReachDisk()
         return this.load(writer)
       case 'rename': {
         // Renaming or deleting a file that others pushed to is a conflict, which someone has to settle.
@@ -202,7 +201,7 @@ export class Story {
       case 'delete file':
         if (!canReach || file.behind || live.length === 1) return
         return this.did(`${name} deletes ${file.path}`, async () => {
-          await person.delete(file.path)
+          await person.remove(file.path)
           file.deleted = true
           for (const piece of this.pieces) if (piece.file === file && !piece.unseen) piece.gone = true
         })
