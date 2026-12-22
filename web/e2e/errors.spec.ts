@@ -20,6 +20,9 @@ test('an error is underlined where it is, marked in the tree and listed, and the
   // Characters outside the basic plane count as one to Typst and two to the editor.
   await person.replace('handbook/check-in.typ', 'Doors open.\n\n🦡🦡 #late and #text(size: 11)[soon]\n')
   await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  // The closed folder shows it too.
+  await expect(marked('handbook')).toBeVisible()
+  await page.getByRole('row', { name: 'handbook' }).click()
   await expect(marked('check-in.typ')).toBeVisible()
   await expect(marked('main.typ')).toHaveCount(0)
   await expect(underlined).toHaveCount(0)

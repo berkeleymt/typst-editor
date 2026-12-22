@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { type MouseEvent, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
 
 import { Avatar } from './avatar'
@@ -89,6 +89,8 @@ type Props = {
   /** Who has each file open. */
   people?: Map<string, Person[]>
   canEdit: boolean
+  /** Where this browser remembers the open folders. */
+  storageKey?: string
   /** Low rows with a line down each open folder. */
   tight?: boolean
   /** Straight on the window, with no line under the title. */
@@ -106,6 +108,9 @@ type Props = {
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name)
 
+/** The folders a path is in, outermost first. */
+const foldersTo = (path: string) => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
+
 function foldersIn(nodes: TreeNode[]): string[] {
   return nodes.flatMap((n) => (n.children ? [n.path, ...foldersIn(n.children)] : []))
 }
@@ -115,9 +120,24 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
   return at === dir ? [{ name: '', path: NEW }, ...mapped] : mapped
 }
 
-export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
+export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, storageKey, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
-  const [closed, setClosed] = useState<Set<string>>(new Set())
+  const [opened, setOpened] = useState(() => new Set((storageKey && localStorage.getItem(storageKey)?.split('\n')) || []))
+  const open = (paths: string[]) => setOpened((old) => new Set([...old, ...paths]))
+  // The folders of the open file open with it, and can be closed again.
+  const [revealed, setRevealed] = useState<string>()
+  if (selected !== revealed) {
+    setRevealed(selected)
+    if (selected) open(foldersTo(selected))
+  }
+  useEffect(() => {
+    if (!storageKey) return
+    try {
+      localStorage.setItem(storageKey, [...opened].join('\n'))
+    } catch {
+      // The browser's storage is full: the folders are only remembered until the page closes.
+    }
+  }, [storageKey, opened])
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
   const context = useContextMenu('File actions')
@@ -132,10 +152,10 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
   // The open file's folder is gone once its last file is.
   const beside = selected ? parentOf(selected) : ''
   const target = folder ?? (folders.includes(beside) ? beside : '')
-  const expanded = folders.filter((path) => !closed.has(path))
+  const expanded = folders.filter((path) => opened.has(path))
 
   function toggle(path: string) {
-    setClosed((old) => {
+    setOpened((old) => {
       const next = new Set(old)
       if (!next.delete(path)) next.add(path)
       return next
@@ -143,7 +163,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
   }
 
   function startNew(dir: string) {
-    setClosed((old) => new Set([...old].filter((path) => path !== dir && !dir.startsWith(`${path}/`))))
+    if (dir) open([...foldersTo(dir), dir])
     setNaming({ kind: 'new', dir })
   }
 
@@ -164,6 +184,9 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
     if (to === from) return
     if (from !== null && to.startsWith(`${from}/`)) return void toast({ tone: 'bad', title: `${from} can't go inside itself` })
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
+    // What was moved stays in sight, and a renamed folder stays as open as it was.
+    const inside = from === null ? [] : [...opened].filter((path) => path === from || path.startsWith(`${from}/`))
+    open([...foldersTo(to), ...inside.map((path) => to + path.slice(from!.length))])
     if (from === null) onCreate(to)
     else onRename(from, to)
   }
@@ -327,7 +350,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
             }
           }}
           expandedKeys={expanded}
-          onExpandedChange={(keys) => setClosed(new Set(folders.filter((path) => !keys.has(path))))}
+          onExpandedChange={(keys) => setOpened((old) => new Set([...[...old].filter((path) => !folders.includes(path)), ...([...keys] as string[])]))}
         >
           {item}
         </Tree>
@@ -339,7 +362,9 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
         multiple
         hidden
         onChange={(e) => {
-          onUpload(uploadDir.current, [...(e.target.files ?? [])])
+          const dir = uploadDir.current
+          if (dir) open([...foldersTo(dir), dir])
+          onUpload(dir, [...(e.target.files ?? [])])
           e.target.value = ''
         }}
       />

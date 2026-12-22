@@ -275,11 +275,14 @@ export function deleteUnsent({ sessionId, docId, path }: UnsentText): Promise<vo
   return withOpenLock(sessionId, 'exclusive', () => clearUnsent(sessionId, docId, path))
 }
 
+/** Where this device keeps which folders are open in a workspace's file tree. */
+export const foldersKey = (workspace: string) => `typst-editor:folders:${workspace}`
+
 /** Heard by every tab, the signing-out one included: a document open in any would otherwise stay. */
 export const SIGNED_OUT = 'typst-editor:signed-out'
 
-/** What this device keeps of documents, by the start of its localStorage key. */
-const KEPT_HERE = ['doc', 'unsent', 'kept', 'main', 'sending'].map((kind) => `typst-editor:${kind}:`)
+/** What this device keeps of documents and their names, by the start of its localStorage key. */
+const KEPT_HERE = ['doc', 'unsent', 'kept', 'main', 'sending', 'folders'].map((kind) => `typst-editor:${kind}:`)
 
 /** Whether forgetting everything would lose text that exists nowhere else. */
 export function hasUnsentText(): boolean {

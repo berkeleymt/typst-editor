@@ -35,7 +35,7 @@ test('signing out leaves no document text in the browser', async ({ startSession
   const { page } = alice
   const kept = (of: typeof page) =>
     of.evaluate(async () => [
-      ...Object.keys(localStorage).filter((key) => /:(doc|unsent|kept|main|sending):/.test(key)),
+      ...Object.keys(localStorage).filter((key) => /:(doc|unsent|kept|main|sending|folders):/.test(key)),
       ...(await indexedDB.databases()).map(({ name }) => name),
     ])
   await alice.open('main.typ')

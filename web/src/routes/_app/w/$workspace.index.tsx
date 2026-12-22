@@ -28,7 +28,7 @@ import {
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
+import { foldersKey, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
@@ -509,6 +509,7 @@ function Workspace({ slug }: { slug: string }) {
                   errors={errorFiles}
                   people={people}
                   canEdit={sessionId !== null}
+                  storageKey={foldersKey(slug)}
                   onSelect={show}
                   onKeep={tabs.keep}
                   onCreate={(path) => void createFile(path)}

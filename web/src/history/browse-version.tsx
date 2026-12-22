@@ -7,6 +7,7 @@ import * as Y from 'yjs'
 import { commitUrl, filesAtUrl, jumpToSourceAt, type PagePlace, prepareJumps, type SourcePlace } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
 import { contentQuery, filesAtQuery, logEntryQuery } from '@/lib/history'
+import { foldersKey } from '@/lib/live'
 import { Preview } from '@/preview/preview'
 import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
 import { Button } from '@/ui/button'
@@ -99,6 +100,7 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
               selected={open}
               errors={errorFiles}
               canEdit={false}
+              storageKey={foldersKey(slug)}
               onSelect={(path) => {
                 setCameFrom(null)
                 onOpen(path)
