@@ -597,7 +597,7 @@ test('a deleted folder has no actions for the file that took its name', async ({
   await page.getByLabel('New name').fill('moved.typ')
   await page.keyboard.press('Enter')
   // Until the rename is saved there is no such file, which stops a poll.
-  await expect(async () => expect(await alice.savedText('moved.typ')).toBe('New notes')).toPass({ timeout: 20_000 })
+  await expect(async () => expect(await alice.savedText('moved.typ')).toBe('New notes')).toPass({ timeout: 10_000 })
 })
 
 test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {

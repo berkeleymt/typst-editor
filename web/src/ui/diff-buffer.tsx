@@ -247,12 +247,8 @@ const latest = (file: BufferFile): BufferFile => ('live' in file && file.live ? 
 
 const isRedrawn = Annotation.define<boolean>()
 
-/** Where a place is after whole lines changed: at the start of a line, it stays with that line when others come above it. */
-const keepLine = (state: EditorState, changes: ChangeSet, pos: number) =>
-  changes.mapPos(pos, pos < state.doc.length && pos === state.doc.lineAt(pos).from ? 1 : -1)
-
-/** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes. */
-function redraw(state: EditorState, files: BufferFile[], source: Source, move: (pos: number) => Place | null, selection = state.selection): TransactionSpec {
+/** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes; `isEnd` is for the end of selected whole lines. */
+function redraw(state: EditorState, files: BufferFile[], source: Source, move: (pos: number, isEnd: boolean) => Place | null, selection = state.selection): TransactionSpec {
   const old = state.field(drawn)?.sections ?? []
   const next = sectionsOf(files, source.readLines)
   const changes = ChangeSet.of(lineChanges(old, next), state.doc.length)
@@ -260,11 +256,16 @@ function redraw(state: EditorState, files: BufferFile[], source: Source, move: (
   const folded = rangesIn(foldedRanges(state).map(changes), 0, changes.newLength)
   const folds = foldsAfter(old, next, foldsIn(state, 0, state.doc.length))
   const isIn = (some: Fold[], { from, to }: Fold) => some.some((f) => f.from === from && f.to === to)
-  const to = (pos: number) => {
-    const place = move(pos)
-    return (place && positionOf(next, place)) ?? keepLine(state, changes, Math.min(pos, state.doc.length))
+  const to = (pos: number, other: number) => {
+    const at = Math.min(pos, state.doc.length)
+    const isStart = at < state.doc.length && at === state.doc.lineAt(at).from
+    // A selection of whole lines ends with the last one's line break, so lines added after that stay out of it.
+    const isEnd = isStart && pos > other
+    const place = move(pos, isEnd)
+    // At the start of a line, it stays with that line when others come above it.
+    return (place && positionOf(next, place)) ?? changes.mapPos(at, isStart && !isEnd ? 1 : -1)
   }
-  const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(to(anchor), to(head)))
+  const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(to(anchor, head), to(head, anchor)))
   const { head } = ranges[selection.mainIndex]
   return {
     changes,
@@ -280,8 +281,8 @@ function redraw(state: EditorState, files: BufferFile[], source: Source, move: (
 
 /** Follows a place in a file to where it is in the text that file has now. */
 function follow(sections: Section[], files: BufferFile[]) {
-  return (pos: number) => {
-    const place = placeAt(sections, pos)
+  return (pos: number, isEnd: boolean) => {
+    const place = isEnd ? null : placeAt(sections, pos)
     const old = place && sections.find((s) => s.file.path === place.path)?.source
     const now = place && files.find((f) => f.path === place.path)
     if (!place || old === undefined || old === null || !now || 'note' in now) return null
