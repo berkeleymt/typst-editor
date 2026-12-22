@@ -54,6 +54,33 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
         .await;
 }
 
+#[tokio::test]
+async fn search_finds_what_was_just_typed() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    let mut g = grace.session("docs", &session.id).live().await;
+    a.open("main.typ").await;
+    g.open("main.typ").await;
+
+    a.insert("main.typ", 0, "Badger\n\n").await;
+    // Once Grace has it, so does the server.
+    g.shows("main.typ", "Badger\n\n= Title\n\nFirst line.\n")
+        .await;
+    let search = async |text: &str| {
+        ada.get(&format!("{}/search?q={text}", session.path))
+            .await
+            .json()
+    };
+    assert_eq!(search("badger").await[0]["line"], 1);
+    assert_eq!(search("title").await[0]["line"], 3);
+}
+
 /// A file with Windows line endings is edited as `\n` lines, as the editor
 /// shows it, and saved with its `\r\n` endings, the edit where it was made.
 #[tokio::test]
