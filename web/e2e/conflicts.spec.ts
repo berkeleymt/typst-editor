@@ -207,8 +207,7 @@ test('a commit that meets a conflicting push changes nothing, and names the file
     await route.continue()
   })
 
-  await page.getByRole('button', { name: 'Commit 1' }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
   await expect(panel.getByRole('alert')).toHaveText(/^Nothing was committed\. .*: main\.typ\.$/)
   await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeDisabled()
