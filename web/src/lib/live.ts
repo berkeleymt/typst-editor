@@ -120,15 +120,17 @@ export function keptTexts(sessionId: string): KeptText[] {
 }
 
 /** Forgets a kept text, once the person has it or doesn't want it. */
-export function dismissKeptText(sessionId: string, path: string) {
+export function dismissKeptText(sessionId: string, dismissed: KeptText) {
   writeList(
     keptKey(sessionId),
-    keptTexts(sessionId).filter((kept) => kept.path !== path),
+    keptTexts(sessionId).filter((kept) => kept.path !== dismissed.path || kept.text !== dismissed.text),
   )
 }
 
+/** Keeps a text beside earlier ones of the same file, which may have been deleted more than once. */
 function keep(sessionId: string, kept: KeptText) {
-  writeList(keptKey(sessionId), [...keptTexts(sessionId).filter((k) => k.path !== kept.path), kept])
+  dismissKeptText(sessionId, kept)
+  writeList(keptKey(sessionId), [...keptTexts(sessionId), kept])
 }
 
 /**
@@ -402,8 +404,8 @@ export class SessionSocket extends Emitter {
   /** Texts set aside because their file or the session went away while this device was offline. */
   getKept = () => this.kept
 
-  dismissKept(path: string) {
-    dismissKeptText(this.sessionId, path)
+  dismissKept(kept: KeptText) {
+    dismissKeptText(this.sessionId, kept)
     this.kept = keptTexts(this.sessionId)
     this.emit()
   }

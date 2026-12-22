@@ -293,6 +293,30 @@ for (const change of ['renamed', 'deleted'] as const) {
   })
 }
 
+test('text from a file deleted twice is kept both times', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  const { request } = alice.page.context()
+  const file = `${alice.session.api}/files/main.typ`
+  const deleteWhileTyping = async () => {
+    bob.network.goSilent()
+    await bob.typeAtEndOf(1, ' late')
+    expect((await request.delete(file)).ok()).toBe(true)
+    bob.network.recover()
+  }
+  await deleteWhileTyping()
+  await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'First late' }])
+  expect((await request.put(file, { data: 'Second' })).ok()).toBe(true)
+  await bob.open('main.typ')
+  await deleteWhileTyping()
+  await expect
+    .poll(() => bob.keptTexts())
+    .toEqual([
+      { path: 'main.typ', text: 'First late' },
+      { path: 'main.typ', text: 'Second late' },
+    ])
+})
+
 test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession }) => {
   const [bob] = await startSession(FILES, 'Bob')
   await bob.open('other.typ')
