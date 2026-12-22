@@ -13,11 +13,9 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as UiRouteImport } from './routes/ui'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
-import { Route as AppWWorkspaceRouteImport } from './routes/_app/w/$workspace'
-import { Route as AppWWorkspaceIndexRouteImport } from './routes/_app/w/$workspace.index'
-import { Route as AppWWorkspaceHistoryRouteImport } from './routes/_app/w/$workspace.history'
-import { Route as AppWWorkspaceHistoryCommitRouteImport } from './routes/_app/w/$workspace.history_.$commit'
-import { Route as AppWWorkspaceSSessionRouteImport } from './routes/_app/w/$workspace.s/$session'
+import { Route as AppOwnerRepoRouteImport } from './routes/_app/$owner/$repo'
+import { Route as AppOwnerRepoSplatRouteImport } from './routes/_app/$owner/$repo.$'
+import { Route as AppWWorkspaceSplatRouteImport } from './routes/_app/w/$workspace.$'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -38,51 +36,37 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
-const AppWWorkspaceRoute = AppWWorkspaceRouteImport.update({
-  id: '/w/$workspace',
-  path: '/w/$workspace',
+const AppOwnerRepoRoute = AppOwnerRepoRouteImport.update({
+  id: '/$owner/$repo',
+  path: '/$owner/$repo',
   getParentRoute: () => AppRoute,
 } as any)
-const AppWWorkspaceIndexRoute = AppWWorkspaceIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => AppWWorkspaceRoute,
+const AppOwnerRepoSplatRoute = AppOwnerRepoSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
+  getParentRoute: () => AppOwnerRepoRoute,
 } as any)
-const AppWWorkspaceHistoryRoute = AppWWorkspaceHistoryRouteImport.update({
-  id: '/history',
-  path: '/history',
-  getParentRoute: () => AppWWorkspaceRoute,
-} as any)
-const AppWWorkspaceHistoryCommitRoute =
-  AppWWorkspaceHistoryCommitRouteImport.update({
-    id: '/history_/$commit',
-    path: '/history/$commit',
-    getParentRoute: () => AppWWorkspaceRoute,
-  } as any)
-const AppWWorkspaceSSessionRoute = AppWWorkspaceSSessionRouteImport.update({
-  id: '/s/$session',
-  path: '/s/$session',
-  getParentRoute: () => AppWWorkspaceRoute,
+const AppWWorkspaceSplatRoute = AppWWorkspaceSplatRouteImport.update({
+  id: '/w/$workspace/$',
+  path: '/w/$workspace/$',
+  getParentRoute: () => AppRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
   '/ui': typeof UiRoute
-  '/w/$workspace': typeof AppWWorkspaceRouteWithChildren
-  '/w/$workspace/history': typeof AppWWorkspaceHistoryRoute
-  '/w/$workspace/': typeof AppWWorkspaceIndexRoute
-  '/w/$workspace/history/$commit': typeof AppWWorkspaceHistoryCommitRoute
-  '/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
+  '/$owner/$repo': typeof AppOwnerRepoRouteWithChildren
+  '/$owner/$repo/$': typeof AppOwnerRepoSplatRoute
+  '/w/$workspace/$': typeof AppWWorkspaceSplatRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/ui': typeof UiRoute
   '/': typeof AppIndexRoute
-  '/w/$workspace/history': typeof AppWWorkspaceHistoryRoute
-  '/w/$workspace': typeof AppWWorkspaceIndexRoute
-  '/w/$workspace/history/$commit': typeof AppWWorkspaceHistoryCommitRoute
-  '/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
+  '/$owner/$repo': typeof AppOwnerRepoRouteWithChildren
+  '/$owner/$repo/$': typeof AppOwnerRepoSplatRoute
+  '/w/$workspace/$': typeof AppWWorkspaceSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -90,11 +74,9 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/ui': typeof UiRoute
   '/_app/': typeof AppIndexRoute
-  '/_app/w/$workspace': typeof AppWWorkspaceRouteWithChildren
-  '/_app/w/$workspace/history': typeof AppWWorkspaceHistoryRoute
-  '/_app/w/$workspace/': typeof AppWWorkspaceIndexRoute
-  '/_app/w/$workspace/history_/$commit': typeof AppWWorkspaceHistoryCommitRoute
-  '/_app/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
+  '/_app/$owner/$repo': typeof AppOwnerRepoRouteWithChildren
+  '/_app/$owner/$repo/$': typeof AppOwnerRepoSplatRoute
+  '/_app/w/$workspace/$': typeof AppWWorkspaceSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -102,31 +84,26 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/ui'
-    | '/w/$workspace'
-    | '/w/$workspace/history'
-    | '/w/$workspace/'
-    | '/w/$workspace/history/$commit'
-    | '/w/$workspace/s/$session'
+    | '/$owner/$repo'
+    | '/$owner/$repo/$'
+    | '/w/$workspace/$'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
     | '/ui'
     | '/'
-    | '/w/$workspace/history'
-    | '/w/$workspace'
-    | '/w/$workspace/history/$commit'
-    | '/w/$workspace/s/$session'
+    | '/$owner/$repo'
+    | '/$owner/$repo/$'
+    | '/w/$workspace/$'
   id:
     | '__root__'
     | '/_app'
     | '/login'
     | '/ui'
     | '/_app/'
-    | '/_app/w/$workspace'
-    | '/_app/w/$workspace/history'
-    | '/_app/w/$workspace/'
-    | '/_app/w/$workspace/history_/$commit'
-    | '/_app/w/$workspace/s/$session'
+    | '/_app/$owner/$repo'
+    | '/_app/$owner/$repo/$'
+    | '/_app/w/$workspace/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -165,70 +142,52 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/w/$workspace': {
-      id: '/_app/w/$workspace'
-      path: '/w/$workspace'
-      fullPath: '/w/$workspace'
-      preLoaderRoute: typeof AppWWorkspaceRouteImport
+    '/_app/$owner/$repo': {
+      id: '/_app/$owner/$repo'
+      path: '/$owner/$repo'
+      fullPath: '/$owner/$repo'
+      preLoaderRoute: typeof AppOwnerRepoRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/w/$workspace/': {
-      id: '/_app/w/$workspace/'
-      path: '/'
-      fullPath: '/w/$workspace/'
-      preLoaderRoute: typeof AppWWorkspaceIndexRouteImport
-      parentRoute: typeof AppWWorkspaceRoute
+    '/_app/$owner/$repo/$': {
+      id: '/_app/$owner/$repo/$'
+      path: '/$'
+      fullPath: '/$owner/$repo/$'
+      preLoaderRoute: typeof AppOwnerRepoSplatRouteImport
+      parentRoute: typeof AppOwnerRepoRoute
     }
-    '/_app/w/$workspace/history': {
-      id: '/_app/w/$workspace/history'
-      path: '/history'
-      fullPath: '/w/$workspace/history'
-      preLoaderRoute: typeof AppWWorkspaceHistoryRouteImport
-      parentRoute: typeof AppWWorkspaceRoute
-    }
-    '/_app/w/$workspace/history_/$commit': {
-      id: '/_app/w/$workspace/history_/$commit'
-      path: '/history/$commit'
-      fullPath: '/w/$workspace/history/$commit'
-      preLoaderRoute: typeof AppWWorkspaceHistoryCommitRouteImport
-      parentRoute: typeof AppWWorkspaceRoute
-    }
-    '/_app/w/$workspace/s/$session': {
-      id: '/_app/w/$workspace/s/$session'
-      path: '/s/$session'
-      fullPath: '/w/$workspace/s/$session'
-      preLoaderRoute: typeof AppWWorkspaceSSessionRouteImport
-      parentRoute: typeof AppWWorkspaceRoute
+    '/_app/w/$workspace/$': {
+      id: '/_app/w/$workspace/$'
+      path: '/w/$workspace/$'
+      fullPath: '/w/$workspace/$'
+      preLoaderRoute: typeof AppWWorkspaceSplatRouteImport
+      parentRoute: typeof AppRoute
     }
   }
 }
 
-interface AppWWorkspaceRouteChildren {
-  AppWWorkspaceHistoryRoute: typeof AppWWorkspaceHistoryRoute
-  AppWWorkspaceIndexRoute: typeof AppWWorkspaceIndexRoute
-  AppWWorkspaceHistoryCommitRoute: typeof AppWWorkspaceHistoryCommitRoute
-  AppWWorkspaceSSessionRoute: typeof AppWWorkspaceSSessionRoute
+interface AppOwnerRepoRouteChildren {
+  AppOwnerRepoSplatRoute: typeof AppOwnerRepoSplatRoute
 }
 
-const AppWWorkspaceRouteChildren: AppWWorkspaceRouteChildren = {
-  AppWWorkspaceHistoryRoute: AppWWorkspaceHistoryRoute,
-  AppWWorkspaceIndexRoute: AppWWorkspaceIndexRoute,
-  AppWWorkspaceHistoryCommitRoute: AppWWorkspaceHistoryCommitRoute,
-  AppWWorkspaceSSessionRoute: AppWWorkspaceSSessionRoute,
+const AppOwnerRepoRouteChildren: AppOwnerRepoRouteChildren = {
+  AppOwnerRepoSplatRoute: AppOwnerRepoSplatRoute,
 }
 
-const AppWWorkspaceRouteWithChildren = AppWWorkspaceRoute._addFileChildren(
-  AppWWorkspaceRouteChildren,
+const AppOwnerRepoRouteWithChildren = AppOwnerRepoRoute._addFileChildren(
+  AppOwnerRepoRouteChildren,
 )
 
 interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
-  AppWWorkspaceRoute: typeof AppWWorkspaceRouteWithChildren
+  AppOwnerRepoRoute: typeof AppOwnerRepoRouteWithChildren
+  AppWWorkspaceSplatRoute: typeof AppWWorkspaceSplatRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
-  AppWWorkspaceRoute: AppWWorkspaceRouteWithChildren,
+  AppOwnerRepoRoute: AppOwnerRepoRouteWithChildren,
+  AppWWorkspaceSplatRoute: AppWWorkspaceSplatRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
