@@ -146,14 +146,16 @@ fn sides<'r>(
     };
     let (mut base_update, mut head_update) = (TreeUpdateBuilder::new(), TreeUpdateBuilder::new());
     for (from, to) in current_renames(&changed_files(repo, base, session)?, renames) {
-        // Left alone if the branch deleted the file, which stays as one the
-        // session added; put a folder or a link in its place; or has something
-        // else where it moved to.
-        let (Some((id, mode)), Some((their_id, their_mode))) =
-            (plain_file(&sides.base, from), plain_file(&sides.head, from))
-        else {
+        let Some((id, mode)) = plain_file(&sides.base, from) else {
             continue;
         };
+        let Some((their_id, their_mode)) = plain_file(&sides.head, from) else {
+            // Deleted by the branch, which may have a folder or a link there
+            // now: the session's file stays, as one it added.
+            base_update.remove(from)?;
+            continue;
+        };
+        // What the branch has where the file moved to is what it clashes with.
         if !is_free(&sides.base, to) || !is_free(&sides.head, to) {
             continue;
         }
@@ -1539,9 +1541,14 @@ mod tests {
             files.unwrap(),
             ["final.typ", "lib/util.typ", "main.typ/chapter.typ"]
         );
-        // A link is not turned into a file with the link's target as its text.
+        // So does the session's file if main only deleted the old one.
+        let (listed, files) = commit("final.typ", true, "other.typ", FileMode::Blob);
+        assert!(listed.is_empty());
+        assert_eq!(files.unwrap(), ["final.typ", "lib/util.typ", "other.typ"]);
+        // And a link main put there, which stays a link.
         let (listed, files) = commit("final.typ", false, "main.typ", FileMode::Link);
-        assert_eq!((listed, files), (vec!["main.typ".to_owned()], None));
+        assert!(listed.is_empty());
+        assert_eq!(files.unwrap(), ["final.typ", "lib/util.typ", "main.typ"]);
         // A file named like the folder it moved to is a conflict, not an error.
         let (listed, files) = commit("notes/main.typ", false, "notes", FileMode::Blob);
         assert_eq!((listed, files), (vec!["notes".to_owned()], None));
