@@ -160,7 +160,27 @@ test('you see who else is here, and which file each has open', async ({ startSes
   await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
   await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
 
+  // With only the preview shown, it's the file in the preview.
+  await bob.page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await bob.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' }).click()
+  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await bob.page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+
   await bob.page.close()
   await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
   await expect(here).toHaveCount(0)
+})
+
+test('closing the history brings back the open files', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('other.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'History' }).click()
+  await page.getByRole('button', { name: 'Close history' }).click()
+  await expect(page.locator('.cm-content')).toContainText('Main')
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })

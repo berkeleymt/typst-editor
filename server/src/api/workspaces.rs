@@ -1045,7 +1045,7 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                     }
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(FromBrowser::Looking { path }) = serde_json::from_str(text.as_str()) {
-                            frames.looking(path).await;
+                            frames.looking(path.and_then(|p| clean_path(&p).ok())).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,

@@ -749,6 +749,13 @@ async fn people_see_who_is_here_and_what_they_have_open() {
             .await
     );
 
+    // What can't be a file's path isn't passed on.
+    tab.look_at(Some(&"x".repeat(2000))).await;
+    assert!(
+        g.until(|g| paths(g) == [vec!["main.typ".to_owned()], theirs.clone()])
+            .await
+    );
+
     drop(tab);
     g.look_at(None).await;
     assert!(

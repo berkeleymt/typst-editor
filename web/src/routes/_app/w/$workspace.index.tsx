@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import { HistoryDialog } from '@/components/history-dialog'
@@ -146,8 +146,6 @@ function Workspace({ slug }: { slug: string }) {
   const [vimMode, setVimMode] = useState('normal')
 
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
-  const [typed, setTyped] = useState('')
-  const { data: hits, isFetching: isSearching } = useQuery({ ...searchQuery(at ?? '', typed), enabled: !!at && palette !== null && typed.trim().length > 1 })
   const [isCommitting, setIsCommitting] = useState(false)
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingHistory, setIsShowingHistory] = useState(false)
@@ -159,7 +157,7 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo((jump) => (jump?.path === path ? jump : null))
     void navigate({ search: { file: path }, replace: !file })
   }
-  const tabs = useFileTabs(file, show)
+  const tabs = useFileTabs(slug, file, show)
   const showHistory = () => void navigate({ to: '/w/$workspace/history', params: { workspace: slug } })
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
@@ -173,9 +171,6 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
-  const shown = exists ? file : null
-  useEffect(() => socket?.lookAt(shown), [socket, shown])
-
   useKeptOpen(socket, exists && !isImage(file) ? file : undefined)
 
   // The preview follows the open file unless it is kept on one.
@@ -297,7 +292,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'all-history', title: 'Show history of the workspace', run: showHistory },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists, run: () => void showInPreview() },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!compiled, run: () => void exportPdf() },
-    { id: 'pin', title: pinned ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
+    { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
     { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
     { id: 'close', title: 'Close this file', ex: ['q', 'quit', 'wq', 'x'], enabled: !!file, run: () => file && tabs.close(file) },
     { id: 'vim', title: vim ? 'Turn vim keys off' : 'Turn vim keys on', run: () => setVim(!vim) },
@@ -422,6 +417,8 @@ function Workspace({ slug }: { slug: string }) {
 
   const isPreviewShown = view !== 'write' && compiled !== null
   const isSourceShown = view !== 'read' || compiled === null
+  const shown = isSourceShown ? (exists ? file : null) : compiled
+  useEffect(() => socket?.lookAt(shown), [socket, shown])
   return (
     <>
       <Frame
@@ -539,13 +536,11 @@ function Workspace({ slug }: { slug: string }) {
         )}
       </Frame>
 
-      <Palette
+      <Finder
+        at={at}
         mode={palette}
         files={files.map((f) => f.path)}
         commands={commands}
-        lines={hits}
-        isSearching={isSearching}
-        onType={setTyped}
         onOpenFile={show}
         onOpenLine={(path, line) => openAt({ path, line, column: 1 })}
         onCreateFile={sessionId ? (path) => void createFile(path) : undefined}
@@ -571,6 +566,13 @@ function Workspace({ slug }: { slug: string }) {
       />
     </>
   )
+}
+
+/** The palette with matching lines. Its own component, so that typing in it doesn't draw the whole screen again. */
+function Finder({ at, ...palette }: { at: string | null | undefined } & Omit<ComponentProps<typeof Palette>, 'lines' | 'isSearching' | 'onType'>) {
+  const [typed, setTyped] = useState('')
+  const { data: hits, isFetching } = useQuery({ ...searchQuery(at ?? '', typed), enabled: !!at && palette.mode !== null && typed.trim().length > 1 })
+  return <Palette {...palette} lines={hits} isSearching={isFetching} onType={setTyped} />
 }
 
 function CursorPlace({ cursor }: { cursor: Cursor }) {
