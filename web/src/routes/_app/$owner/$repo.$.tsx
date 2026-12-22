@@ -21,6 +21,7 @@ import {
   readFileNow,
   renamePath,
   request,
+  saveSession,
   searchQuery,
   sessionQuery,
   sessionUrl,
@@ -40,6 +41,7 @@ import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
+import { DraftAhead } from '@/lib/use-drafted-description'
 import { updateLanguage } from '@/lsp/client'
 import { IMAGE } from '@/lsp/files'
 import { Preview } from '@/preview/preview'
@@ -53,7 +55,7 @@ import { type ExtraTab, FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { BarGroup, Frame, Where } from '@/ui/frame'
 import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, TriangleAlert } from '@/ui/icons'
-import { Menu } from '@/ui/menu'
+import { Menu, type MenuEntry } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
@@ -75,6 +77,8 @@ import { useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
+  // In a very narrow preview, the way back to the source needs the room. The command palette has these too.
+  roomy: { display: { default: 'contents', '@container (max-width: 170px)': 'none' } },
   tabRow: { display: 'flex', height: 38, flexShrink: 0, backgroundColor: color.strip },
   tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
@@ -252,7 +256,11 @@ function Workspace({ slug }: { slug: string }) {
     setIsCommitOpen(true)
   }
   // An older commit has no list of changes, so opening it goes back to now.
-  const setIsCommitOpen = (isOpen: boolean) => void navigate({ search: (old) => ({ ...old, ...(isOpen && { at: undefined }), committing: isOpen || undefined }), replace: true })
+  const setIsCommitOpen = (isOpen: boolean) => {
+    // The list shows what is saved, described without waiting. If this fails, the next autosave does it.
+    if (isOpen && sessionId) void saveSession(slug, sessionId).catch(() => {})
+    void navigate({ search: (old) => ({ ...old, ...(isOpen && { at: undefined }), committing: isOpen || undefined }), replace: true })
+  }
   const closeChanges = () => void navigate({ search: {}, replace: true })
   const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(() => (askedHistory ? aboutOf(askedHistory) : null))
   const [historyQuery, setHistoryQuery] = useState('')
@@ -557,6 +565,11 @@ function Workspace({ slug }: { slug: string }) {
   ]
   useCommands(commands)
 
+  const moreEntries: MenuEntry[] = []
+  if (sessionId) moreEntries.push({ label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) })
+  if (sessionId && workspace.role === 'admin') moreEntries.push('separator')
+  if (workspace.role === 'admin') moreEntries.push({ label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) })
+
   // A commit's pages are of other files than the ones listed here.
   const hasCommitPages = !!opened.version && !!opened.main
   const marks = useMemo(() => marksIn(problems, file), [problems, file])
@@ -586,7 +599,7 @@ function Workspace({ slug }: { slug: string }) {
         </EmptyState>
       )
     }
-    if (isImage(file)) return <ImageView src={fileUrlAt(at, file)} path={file} />
+    if (isImage(file)) return <ImageView key={file} at={at} path={file} />
     if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
       socket &&
@@ -666,21 +679,13 @@ function Workspace({ slug }: { slug: string }) {
             <Controls size={15} />
           </IconButton>
         </Popover>
-        <Menu
-          label="More"
-          align="end"
-          entries={[
-            { label: 'Export PDF', icon: <Download size={14} />, disabled: !hasPages, run: exportPdf },
-            ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
-            ...(workspace.role === 'admin'
-              ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
-              : []),
-          ]}
-        >
-          <IconButton label="More" size="sm">
-            <MoreHorizontal size={15} />
-          </IconButton>
-        </Menu>
+        {moreEntries.length > 0 && (
+          <Menu label="More" align="end" entries={moreEntries}>
+            <IconButton label="More" size="sm">
+              <MoreHorizontal size={15} />
+            </IconButton>
+          </Menu>
+        )}
       </BarGroup>
       {others.length > 0 && <People people={others} />}
       <HistoryMenu
@@ -902,9 +907,14 @@ function Workspace({ slug }: { slug: string }) {
                 canFix={!browsed && !openCommit}
                 actions={
                   <>
-                    <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
-                      <Pin size={14} />
-                    </IconToggle>
+                    <span {...stylex.props(styles.roomy)}>
+                      <IconButton label="Export PDF" size="sm" onPress={exportPdf}>
+                        <Download size={15} />
+                      </IconButton>
+                      <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
+                        <Pin size={14} />
+                      </IconToggle>
+                    </span>
                     <IconButton label={view === 'read' ? 'Show the source again' : 'Show only the preview'} size="sm" onPress={() => setView(view === 'read' ? 'split' : 'read')}>
                       {view === 'read' ? <Collapse size={15} /> : <Expand size={15} />}
                     </IconButton>
@@ -927,6 +937,7 @@ function Workspace({ slug }: { slug: string }) {
         onClose={() => setPalette(null)}
       />
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
+      {sessionId && session && <DraftAhead slug={slug} session={session} />}
       {sessionId && (
         <ResolveDialog key={sessionId} slug={slug} session={sessionId} branch={branch} conflicts={conflicts} isOpen={isResolving} onClose={() => setIsResolving(false)} />
       )}

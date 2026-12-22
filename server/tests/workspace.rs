@@ -559,8 +559,9 @@ async fn a_conflict_in_a_file_left_out_does_not_block_the_commit() {
     let view = session.view().await;
     assert_eq!(names(&view["changes"]), ["notes.typ"]);
     assert_eq!(view["conflicts"][0]["path"], "notes.typ");
-    assert_eq!(view["conflicts"][0]["mine"], "Ada's notes.\n");
-    assert_eq!(view["conflicts"][0]["theirs"], "Main's notes.\n");
+    let clash = &view["conflicts"][0]["parts"][0];
+    assert_eq!(clash["mine"], "Ada's notes.\n");
+    assert_eq!(clash["theirs"], "Main's notes.\n");
     session.resolve("notes.typ", "mine").await.ok();
     session.commit("Notes").await.ok();
     assert_eq!(remote.read("notes.typ").unwrap(), "Ada's notes.\n");

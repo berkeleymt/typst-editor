@@ -1,7 +1,7 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
 import { readFileSync } from 'node:fs'
 
-import { png } from './support/documents.ts'
+import { picture, png } from './support/documents.ts'
 import { expect, expectText, LOADING, test, tick } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
@@ -93,14 +93,14 @@ test("a colleague's name can be read on the first line", async ({ startSession }
 test('committing starts with a drafted description, and keeps what you type instead', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice
-  let drafts = 0
+  const drafted: string[] = []
   let answer = () => {}
   let held = Promise.resolve()
   await page.route('**/draft', async (route) => {
-    drafts++
-    await held
     const { paths } = route.request().postDataJSON() as { paths: string[] }
-    await route.fulfill({ json: { text: `Draft for ${paths.join(' and ')}` } })
+    const text = `Draft for ${paths.join(' and ')}`
+    await held
+    await route.fulfill({ json: { text } }).then(() => drafted.push(text), () => {})
   })
   for (const path of ['main.typ', 'other.typ']) {
     await alice.open(path)
@@ -108,20 +108,24 @@ test('committing starts with a drafted description, and keeps what you type inst
     await expect.poll(() => alice.savedText(path)).toMatch(/ more$/)
   }
 
+  // It is ready before the changes are opened.
+  await expect.poll(() => drafted).toContain('Draft for main.typ and other.typ')
   const panel = await alice.openChanges()
   const field = panel.getByLabel('What changed')
   await expect(field).toHaveValue('Draft for main.typ and other.typ')
 
   // Someone else's later change to a chosen file is drafted too.
+  const before = drafted.length
   await bob.open('main.typ')
   await bob.typeAtEndOf(1, ' again')
-  await expect.poll(() => drafts).toBeGreaterThan(1)
+  await expect.poll(() => drafted.length).toBeGreaterThan(before)
   await expect(field).toHaveValue(/^Draft /)
 
   // Another choice of files gets its own draft, and committing never waits for it.
+  // Until then the last one for that choice shows, if there was one.
   held = new Promise((resolve) => (answer = resolve))
   await tick(panel, 'other.typ')
-  await expect(field).toHaveValue('')
+  await expect(field).toHaveValue(/^(Draft for main\.typ)?$/)
   await expect(panel.getByRole('button', { name: 'Commit 1 file to main' })).toBeEnabled()
 
   await field.fill('Mine')
@@ -135,6 +139,17 @@ test('committing starts with a drafted description, and keeps what you type inst
   await expect(field).toBeHidden()
   await alice.openChanges()
   await expect(field).toHaveValue('Mine')
+})
+
+test('the drafted description follows a file that is no longer a move', async ({ startSession }) => {
+  const [alice] = await startSession({ 'intro.typ': 'Intro', 'other.typ': 'Other' }, 'Alice')
+  let drafts = 0
+  await alice.page.route('**/draft', (route) => route.fulfill({ json: { text: `Draft ${++drafts}` } }))
+  await alice.open('other.typ')
+  await alice.rename('intro.typ', 'moved.typ')
+  await expect.poll(() => drafts).toBe(1)
+  await alice.replace('intro.typ', 'Intro')
+  await expect.poll(() => drafts).toBe(2)
 })
 
 test('an address opens the list of changes, with and without a file', async ({ startSession }) => {
@@ -193,6 +208,13 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
+  await page.route('**/draft', (route) => route.fulfill({ json: { text: 'Drafted' } }))
+  await alice.typeAtEndOf(1, ' more')
+  const field = (await alice.openChanges()).getByLabel('What changed')
+  await expect(field).toHaveValue('Drafted')
+  await page.keyboard.press('Escape')
+  await expect(field).toBeHidden()
+
   const openSettings = async () => {
     await alice.chooseFromMore('Workspace settings…')
     return page.getByRole('dialog', { name: 'Workspace settings' }).getByRole('switch', { name: 'Draft commit descriptions' })
@@ -208,6 +230,10 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   await expect(drafts).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(drafts).toBeHidden()
+  // What was drafted before goes too.
+  await alice.openChanges()
+  await expect(field).toHaveValue('')
+  await page.keyboard.press('Escape')
 
   await page.reload()
   await expect(await openSettings()).not.toBeChecked()
@@ -792,6 +818,7 @@ test('an open image keeps its shape, and is never larger than it is or than fits
     await page.goto(session.page(path))
     const image = page.getByRole('img', { name: path })
     await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth)).toBeTruthy()
+    await expect(image, 'shows where it is transparent').toHaveCSS('background-image', /conic-gradient/)
     const { width, height } = (await image.boundingBox())!
     return [Math.round(width), Math.round(height)]
   }
@@ -803,6 +830,17 @@ test('an open image keeps its shape, and is never larger than it is or than fits
   const [width, height] = await size('tall.png')
   expect(height).toBeLessThan(400)
   expect(Math.abs(height / width - 4)).toBeLessThan(0.1)
+})
+
+test('an open SVG is drawn, and its scripts never run as the site', async ({ startSession }) => {
+  const script = `<script>localStorage.setItem('ran', 'yes')</script>`
+  const [{ page, session }] = await startSession({ 'main.typ': '', 'logo.svg': picture('red').replace('</svg>', `${script}</svg>`) }, 'Alice')
+  await page.goto(session.page('logo.svg'))
+  const image = page.getByRole('img', { name: 'logo.svg' })
+  await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(40)
+  // An image itself never runs scripts, but one opened in a tab of its own does, as the site its address is on.
+  await expect(image).toHaveAttribute('src', /^data:image\/svg\+xml/)
+  expect(await page.evaluate(() => localStorage.getItem('ran'))).toBeNull()
 })
 
 test("a file's menu duplicates, downloads, copies its path and shows its history", async ({ startSession }) => {
