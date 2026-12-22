@@ -87,6 +87,9 @@ export const workspacesQuery = queryOptions({
 
 export const createWorkspace = (repo: string) => json<void>('/api/workspaces', post({ repo }))
 
+/** The organization or person a repository belongs to: `berkeleymt` in `berkeleymt/bmt-docs`. */
+export const repoOwner = (repo: string) => repo.split('/')[0]
+
 export const workspaceQuery = (slug: string) =>
   queryOptions({
     queryKey: ['workspace', slug],

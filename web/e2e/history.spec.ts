@@ -83,7 +83,8 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await expect(shown(page)).toContainText('Eighty teams.')
 
   // Looking through commits reuses one tab, and a double click keeps it.
-  const tabs = page.getByRole('tab')
+  // Besides main.typ, which opens with the workspace.
+  const tabs = page.getByRole('tab').filter({ hasNotText: 'main.typ' })
   await expect(tabs).toHaveText([/Add a room/])
   await tabs.dblclick()
   await look(page, 'Open the doors earlier')
