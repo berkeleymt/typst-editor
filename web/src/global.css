@@ -19,7 +19,7 @@
     height: 100%;
   }
   body {
-    font: 13px/20px 'IBM Plex Sans Variable', system-ui, sans-serif;
+    font: 14px/21px 'IBM Plex Sans Variable', system-ui, sans-serif;
     background: light-dark(oklch(0.957 0.0035 255), oklch(0.185 0.005 255));
     color: light-dark(oklch(0.25 0.007 255), oklch(0.93 0.0015 255));
   }
