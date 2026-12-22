@@ -71,6 +71,17 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test('typing in a file with Windows line endings saves it where it was typed', async ({ startSession }) => {
+  const people = await startSession({ 'main.typ': 'Alpha\r\nBravo\r\nCharlie\r\nDelta' }, 'Alice', 'Bob')
+  const [alice, bob] = people
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  await alice.typeAtEndOf(3, ' one')
+  await bob.typeAtEndOf(4, ' two')
+  const typed = 'Alpha\nBravo\nCharlie one\nDelta two'
+  for (const person of people) await expect.poll(() => person.text()).toBe(typed)
+  await expect.poll(() => alice.savedText('main.typ')).toBe(typed.replaceAll('\n', '\r\n'))
+})
+
 test('leaving a file takes your cursor out of it', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
