@@ -9,6 +9,7 @@ anyhow = "1.0.105"
 axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.23.1"
+brotli = "9.1.6"
 comemo = "0.5.1"
 encoding_rs = "0.8"
 flate2 = "1.1.11"
@@ -49,4 +50,8 @@ tokio-tungstenite = "0.29"
 
 # The integration tests make an RSA key for their stand-in issuer; unoptimized, that takes many seconds.
 [profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+# Compressing the bundled fonts takes seconds unoptimized.
+[profile.dev.package.brotli]
 opt-level = 3
