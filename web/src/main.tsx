@@ -3,8 +3,19 @@ import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import '@fontsource-variable/ibm-plex-sans'
+import '@fontsource-variable/ibm-plex-sans/wght-italic.css'
+import '@fontsource-variable/lilex'
+import '@fontsource-variable/lilex/wght-italic.css'
+import './global.css'
 import './index.css'
 import { routeTree } from './routeTree.gen'
+import { watchInputKind } from './ui/input-kind'
+
+// StyleX serves its CSS separately in development; the build puts it in the stylesheet.
+if (import.meta.env.DEV) void import('virtual:stylex:runtime')
+
+watchInputKind()
 
 const queryClient = new QueryClient()
 

@@ -1,0 +1,38 @@
+import * as stylex from '@stylexjs/stylex'
+
+import { color, font, motion, radius, text } from './tokens.stylex'
+
+type Style = stylex.StyleXStyles | false | null | undefined
+
+/** The class for some styles, later ones winning: what React Aria's `className` functions return. */
+export const cls = (...styles: Style[]) => stylex.props(...styles).className ?? ''
+
+/** Styles more than one component needs. */
+export const shared = stylex.create({
+  focus: { outline: '1.5px solid var(--focus-ring)', outlineOffset: 2 },
+  focusInset: { outline: '1.5px solid var(--focus-ring)', outlineOffset: -3 },
+  /** Rows in a list, over whatever fill they have. */
+  focusRow: { backgroundImage: 'linear-gradient(var(--focus-row), var(--focus-row))', boxShadow: 'inset 2px 0 0 var(--focus-ring)' },
+  disabled: { opacity: 0.42 },
+  truncate: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+  grow: { flexGrow: 1, minWidth: 0 },
+  code: { fontFamily: font.code },
+  /** The one you're looking at, among tabs or views: raised off a gray strip. Rows in a list fill with gray instead. */
+  current: { color: color.ink, backgroundColor: color.thumb, boxShadow: `0 0 0 1px ${color.line}` },
+  field: {
+    width: '100%',
+    minWidth: 0,
+    height: 28,
+    paddingInline: 8,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    borderColor: color.lineStrong,
+    backgroundColor: color.card,
+    fontSize: text.body,
+    transitionProperty: 'border-color',
+    transitionDuration: motion.quick,
+  },
+  fieldHovered: { borderColor: color.ink3 },
+  fieldFocused: { borderColor: color.accentText },
+  fieldInvalid: { borderColor: color.bad },
+})

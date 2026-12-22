@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as UiRouteImport } from './routes/ui'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppWWorkspaceIndexRouteImport } from './routes/_app/w/$workspace.index'
 import { Route as AppWWorkspaceSSessionRouteImport } from './routes/_app/w/$workspace.s/$session'
@@ -22,6 +23,11 @@ const AppRoute = AppRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const UiRoute = UiRouteImport.update({
+  id: '/ui',
+  path: '/ui',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AppIndexRoute = AppIndexRouteImport.update({
@@ -43,11 +49,13 @@ const AppWWorkspaceSSessionRoute = AppWWorkspaceSSessionRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
+  '/ui': typeof UiRoute
   '/w/$workspace/': typeof AppWWorkspaceIndexRoute
   '/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
+  '/ui': typeof UiRoute
   '/': typeof AppIndexRoute
   '/w/$workspace': typeof AppWWorkspaceIndexRoute
   '/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
@@ -56,19 +64,22 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
+  '/ui': typeof UiRoute
   '/_app/': typeof AppIndexRoute
   '/_app/w/$workspace/': typeof AppWWorkspaceIndexRoute
   '/_app/w/$workspace/s/$session': typeof AppWWorkspaceSSessionRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/login' | '/w/$workspace/' | '/w/$workspace/s/$session'
+  fullPaths:
+    '/' | '/login' | '/ui' | '/w/$workspace/' | '/w/$workspace/s/$session'
   fileRoutesByTo: FileRoutesByTo
-  to: '/login' | '/' | '/w/$workspace' | '/w/$workspace/s/$session'
+  to: '/login' | '/ui' | '/' | '/w/$workspace' | '/w/$workspace/s/$session'
   id:
     | '__root__'
     | '/_app'
     | '/login'
+    | '/ui'
     | '/_app/'
     | '/_app/w/$workspace/'
     | '/_app/w/$workspace/s/$session'
@@ -77,6 +88,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   LoginRoute: typeof LoginRoute
+  UiRoute: typeof UiRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -93,6 +105,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ui': {
+      id: '/ui'
+      path: '/ui'
+      fullPath: '/ui'
+      preLoaderRoute: typeof UiRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/': {
@@ -136,6 +155,7 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   LoginRoute: LoginRoute,
+  UiRoute: UiRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
