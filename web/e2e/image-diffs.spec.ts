@@ -55,3 +55,19 @@ test('a settled conflict about an image shows both versions and the result', asy
   await expectDrawn(page, 'logo.svg, on main', 60)
   await expectDrawn(page, 'logo.svg', 60)
 })
+
+test("an image's scripts can't run as this site, and only names with an ending are images", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.replace('logo.svg', picture('red'))
+  await alice.replace('png', 'Plain words')
+  await alice.replace('notes.constructor', 'Other words')
+  await alice.commit('Add a picture and texts')
+
+  await openNewest(alice)
+  await expectDrawn(page, 'logo.svg', 40)
+  // Opened in a tab of its own, a `blob:` address would belong to this site.
+  await expect(image(page, 'logo.svg')).toHaveAttribute('src', /^data:/)
+  await expect(page.getByRole('article')).toContainText('Plain words')
+  await expect(page.getByRole('article')).toContainText('Other words')
+})

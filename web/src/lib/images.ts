@@ -1,17 +1,17 @@
 import type { Content } from './history'
 
-const TYPES: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-}
+const TYPES = new Map([
+  ['png', 'image/png'],
+  ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'],
+  ['gif', 'image/gif'],
+  ['webp', 'image/webp'],
+  ['svg', 'image/svg+xml'],
+])
 
 /** A file's content as an image to draw; null if there is none or it isn't an image. The server doesn't say what type a file is. */
 export function imageOf(content: Content | undefined, path: string): Blob | null {
-  const type = TYPES[path.slice(path.lastIndexOf('.') + 1).toLowerCase()]
+  const type = TYPES.get(/\.(\w+)$/.exec(path)?.[1].toLowerCase() ?? '')
   if (!type || !content || content.kind === 'missing') return null
   return new Blob([content.kind === 'text' ? content.text : content.bytes], { type })
 }
