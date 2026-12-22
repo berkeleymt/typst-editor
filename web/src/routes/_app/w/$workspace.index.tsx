@@ -868,7 +868,7 @@ function Workspace({ slug }: { slug: string }) {
                 reveal={reveal}
                 onProblems={setProblems}
                 whenEmpty={
-                  compiled && previewable.length > 0 && (
+                  !hasCommitPages && compiled && previewable.length > 0 && (
                     <EmptyState
                       icon={<FileText size={20} />}
                       title={`${nameOf(compiled)} has no pages of its own`}
