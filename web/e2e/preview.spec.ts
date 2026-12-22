@@ -1,3 +1,4 @@
+import { picture } from './support/documents.ts'
 import { expect, LOADING, test } from './support/fixtures.ts'
 
 test("the preview's own styles stay inside it, and its pages can still be clicked", async ({ startSession }) => {
@@ -149,7 +150,12 @@ test('the way back from only the preview stays in reach in a narrow window', asy
   await page.getByRole('button', { name: 'Zoom: 50%' }).click()
   await page.getByRole('menuitem', { name: 'Zoom in' }).click()
   await expect(page.getByRole('button', { name: 'Zoom: 60%' })).toBeVisible()
-  await page.getByRole('button', { name: 'Show the source again' }).click()
+  // Beside the file tree there is less room still.
+  await expect(page.getByRole('button', { name: 'Hide files' })).toBeVisible()
+  await page.setViewportSize({ width: 370, height: 600 })
+  const back = page.getByRole('button', { name: 'Show the source again' })
+  await expect(back).toBeInViewport({ ratio: 1 })
+  await back.click()
   await expect(page.getByRole('button', { name: 'Show only the preview' })).toBeVisible()
 })
 
@@ -215,4 +221,105 @@ test('text under the mouse is highlighted, and the document is prepared for a cl
   await alice.content.hover()
   await expect(link).not.toHaveCSS('fill', gray)
   await expect(otters).toHaveCSS('background-color', none)
+})
+
+test('the last document stays in the preview beside an image or another file without pages', async ({ startSession }) => {
+  const [alice] = await startSession(
+    { 'guides/venue.typ': 'Sixteen badgers.\n', 'guides/rooms.typ': 'Seven walruses.\n', 'logo.svg': picture('red'), 'data.csv': 'a,b\n' },
+    'Alice',
+  )
+  const { page, preview } = alice
+  const image = page.getByRole('img', { name: 'logo.svg' })
+  await alice.open('guides/venue.typ')
+  await expect(preview).toContainText('badgers', LOADING)
+  await alice.fileRow('rooms.typ').click()
+  await expect(preview).toContainText('walruses')
+
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('walruses')
+  await alice.fileRow('data.csv').click()
+  await expect.poll(() => alice.text()).toContain('a,b')
+  await expect(preview).toContainText('walruses')
+
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await page.reload()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('walruses', LOADING)
+
+  await alice.chooseForFile('rooms.typ', 'Rename')
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('halls.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.fileRow('halls.typ')).toBeVisible()
+  await expect(preview).toContainText('walruses')
+
+  // With only the preview showing, an image still has to come into view.
+  await alice.fileRow('venue.typ').click()
+  await expect(preview).toContainText('badgers')
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect(image).toBeHidden()
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('badgers')
+})
+
+test('going back to an image, or renaming a document to something else, brings the source into view', async ({ startSession }) => {
+  const [alice] = await startSession({ 'guides/venue.typ': 'Sixteen badgers.\n', 'logo.svg': picture('red') }, 'Alice')
+  const { page, preview } = alice
+  const image = page.getByRole('img', { name: 'logo.svg' })
+  const onlyPreview = page.getByRole('button', { name: 'Show only the preview' })
+  await alice.open('guides/venue.typ')
+  await expect(preview).toContainText('badgers', LOADING)
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await alice.fileRow('venue.typ').click()
+  await expect(page.locator('.cm-content')).toContainText('badgers')
+  await onlyPreview.click()
+  await page.goBack()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('badgers')
+
+  // It can still be put away by hand.
+  await onlyPreview.click()
+  await expect(image).toBeHidden()
+
+  await alice.fileRow('venue.typ').click()
+  await expect(image).toBeHidden()
+  await alice.rename('guides/venue.typ', 'guides/venue.md')
+  await expect(page.locator('.cm-content')).toContainText('badgers')
+  await expect(preview).toBeHidden()
+})
+
+test('the preview beside an image follows a document a colleague renames', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'guides/venue.typ': 'Sixteen badgers.\n', 'logo.svg': picture('red') }, 'Alice', 'Bob')
+  await Promise.all([alice.open('guides/venue.typ'), bob.open('guides/venue.typ')])
+  await expect(alice.preview).toContainText('badgers', LOADING)
+  await alice.page.getByRole('tab', { name: /venue\.typ/ }).dblclick()
+  await alice.fileRow('logo.svg').click()
+  await expect(alice.page.getByRole('img', { name: 'logo.svg' })).toBeVisible()
+  await alice.page.reload()
+  await expect(alice.preview).toContainText('badgers', LOADING)
+  await bob.rename('guides/venue.typ', 'guides/hall.typ')
+  await expect(alice.fileRow('hall.typ')).toBeVisible()
+  await expect(alice.page.getByText('guides/hall.typ', { exact: true })).toBeVisible()
+  await expect(alice.preview).toContainText('badgers')
+  // Its tab does too.
+  await alice.page.getByRole('tab', { name: /hall\.typ/ }).click()
+  await expect(alice.page.locator('.cm-content')).toContainText('badgers')
+  await expect(alice.page.getByRole('tab', { name: /venue\.typ/ })).toHaveCount(0)
+})
+
+test('the PDF is exported from the button above the preview', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '= Handbook\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Handbook', { timeout: 90_000 })
+
+  const exported = page.context().waitForEvent('response', (response) => response.url().includes('/pdf?main=main.typ'))
+  await page.getByRole('button', { name: 'Export PDF' }).click()
+  const response = await exported
+  expect(response.status()).toBe(200)
+  expect(response.headers()['content-type']).toBe('application/pdf')
 })

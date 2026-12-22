@@ -369,8 +369,11 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
 
   function reveal(editor: EditorView) {
     const section = isHeld.current && editor.state.field(drawn)?.sections.find((s) => s.file.path === jump?.path)
-    if (section) editor.dispatch({ effects: EditorView.scrollIntoView(section.from, { y: 'start', yMargin: 0 }) })
+    // Not the editor's own `scrollIntoView`, which goes to the text, past what is below the header.
+    if (section) editor.scrollDOM.scrollTop = editor.lineBlockAt(section.from).top
   }
+
+  const jumped = useEffectEvent(reveal)
 
   const extensions = useEffectEvent((): Extension => [
     readOnlyText(readOnly),
@@ -395,7 +398,11 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
       if (!update.geometryChanged) return
       const { dom } = update.view
       dom.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
-      queueMicrotask(() => view.current === update.view && scrolled(update.view))
+      queueMicrotask(() => {
+        if (view.current !== update.view) return
+        jumped(update.view)
+        scrolled(update.view)
+      })
     }),
   ])
 
@@ -444,11 +451,16 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     if (view.current) show(view.current)
   }, [files, collapsed])
 
-  const jumped = useEffectEvent(reveal)
   useEffect(() => {
     isHeld.current = true
     if (view.current) jumped(view.current)
   }, [jump])
+  // What is below a header can grow at any time, as when an image loads.
+  useEffect(() => {
+    const observer = new ResizeObserver(() => view.current?.requestMeasure())
+    for (const { path } of files) observer.observe(headers.get(path)!)
+    return () => observer.disconnect()
+  }, [files, headers])
   // Files above may still be loading; stay at the file until the person moves.
   const letGo = () => {
     isHeld.current = false
@@ -468,7 +480,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
         createPortal(
           <>
             <div {...stylex.props(file === top && styles.covered)}>{row(file)}</div>
-            {below?.(file)}
+            {!collapsed.has(file.path) && below?.(file)}
           </>,
           headers.get(file.path)!,
           file.path,

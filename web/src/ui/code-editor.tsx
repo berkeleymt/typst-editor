@@ -115,6 +115,11 @@ function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   )
 }
 
+/** Unless the person is typing in a field elsewhere, as when a file takes a while to open. */
+function takeFocus(editor: EditorView) {
+  if (!document.activeElement?.matches('input:not([type=checkbox]), textarea')) editor.focus()
+}
+
 export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
@@ -139,7 +144,7 @@ export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly
   const edited = useEffectEvent(() => onEdit?.())
   const modeChanged = useEffectEvent((mode: string) => onVimMode?.(mode))
   const start = useEffectEvent((editor: EditorView) => {
-    if (autoFocus) editor.focus()
+    if (autoFocus) takeFocus(editor)
     cursorMoved(placeOf(editor.state))
   })
   const vimAtStart = useEffectEvent(() => (vimKeys ? vim() : []))
@@ -228,7 +233,7 @@ export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly
     if (!editor || !goTo) return
     const at = offsetOf(editor.state.doc, goTo)
     editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
-    editor.focus()
+    takeFocus(editor)
   }, [goTo])
 
   // Also for each new editor, so the same dependencies as the one that makes it.
