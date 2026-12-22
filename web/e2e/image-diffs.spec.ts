@@ -66,14 +66,13 @@ test('uncommitted images are shown in the changes, and make room for themselves'
   await alice.remove('old.svg')
   await alice.replace('z.typ', 'Last edited')
   await page.setViewportSize({ width: 1400, height: 400 })
-  await page.getByRole('button', { name: /^Commit/ }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
 
   // The images above it load after it is opened, and don't push it away.
   await page.route(`**${session.api}/{files,base}/*.svg`, async (route) => {
     await page.waitForTimeout(500)
     await route.continue()
   })
+  const panel = await alice.openChanges()
   await panel.getByRole('row', { name: 'z.typ', exact: true }).click()
   const last = page.locator('.cm-line.cm-diff-added', { hasText: 'Last edited' })
   await expect(last).toBeInViewport()
@@ -81,13 +80,16 @@ test('uncommitted images are shown in the changes, and make room for themselves'
   await expect(last).toBeInViewport()
 
   // A file is shown from its header on, also when its image is taller than the window.
-  await panel.getByRole('row', { name: 'logo.svg', exact: true }).click()
+  await alice.openChanges()
+  const row = panel.getByRole('row', { name: 'logo.svg', exact: true })
+  await expect(row.getByRole('img', { name: 'changed', exact: true })).toBeVisible()
+  await expect(row.getByRole('img', { name: /added, \d+ removed/ })).toHaveCount(0)
+  await row.click()
   await expectDrawn(page, 'logo.svg, before', 40)
   await expectDrawn(page, 'logo.svg, after', 40)
   await expectDrawn(page, 'new.png', 1)
   await expectDrawn(page, 'old.svg', 40)
   await expect(page.getByText('Before', { exact: true })).toBeInViewport()
-  await expect(panel.getByRole('row', { name: 'logo.svg', exact: true }).getByRole('img', { name: /added, \d+ removed/ })).toHaveCount(0)
 
   await page.setViewportSize({ width: 1400, height: 1000 })
   const [picturePlace, nextFile] = await Promise.all([image(page, 'logo.svg, after').boundingBox(), page.getByRole('button', { name: 'Edit file new.png' }).boundingBox()])
