@@ -17,7 +17,7 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     gap: 12,
-    minHeight: 52,
+    minHeight: 56,
     paddingBlock: 8,
     paddingInline: 14,
     cursor: 'default',
@@ -29,7 +29,7 @@ const styles = stylex.create({
   hovered: { backgroundColor: color.hover },
   icon: { display: 'grid', color: color.ink3 },
   title: { display: 'flex', alignItems: 'center', gap: 8, fontWeight: 550 },
-  detail: { fontSize: text.small, lineHeight: '17px', color: color.ink3 },
+  detail: { fontSize: text.small, lineHeight: '18px', color: color.ink3 },
   end: { display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0, color: color.ink3, fontSize: text.small },
 })
 
