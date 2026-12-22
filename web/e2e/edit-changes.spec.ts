@@ -450,5 +450,22 @@ test('typing at several cursors leaves out those on removed lines', async ({ sta
   await expect.poll(() => alice.savedText('a.typ')).toBe('(ab) now\nLast (ab)\n')
   await expect.poll(() => shown(page)).toContain('-foo was')
   await page.keyboard.press('Backspace')
-  await expect.poll(() => alice.savedText('a.typ')).toBe('(a) now\nLast (a)\n')
+  await page.keyboard.type(')!')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('(a)! now\nLast (a)!\n')
+})
+
+test('a comment around several selections leaves out one that ends in a removed line', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'First\nwas here\nLast\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'First\nnow here\nLast\n' })
+  await line(page, 'now here').click()
+  await page.locator('.cm-content').evaluate((dom) => {
+    const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+    const at = (text: string) => view.state.doc.toString().indexOf(text)
+    const { create, range } = view.state.selection.constructor as typeof import('@codemirror/state').EditorSelection
+    view.dispatch({ selection: create([range(at('First') + 2, at('was') + 2), range(at('Last'), at('Last') + 4)]) })
+  })
+  await page.keyboard.press('Shift+Alt+A')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('First\nnow here\n/* Last */\n')
 })

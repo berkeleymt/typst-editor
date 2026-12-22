@@ -2,7 +2,7 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldedRanges, foldEffect, foldKeymap, unfoldEffect } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
-import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, type Extension, Prec, RangeSetBuilder, StateEffect, StateField, Transaction, type TransactionSpec } from '@codemirror/state'
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, type Extension, Prec, RangeSetBuilder, type SelectionRange, StateEffect, StateField, Transaction, type TransactionSpec } from '@codemirror/state'
 import { Decoration, type DecorationSet, drawSelection, EditorView, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
@@ -349,22 +349,28 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     return asEdits(tr.startState.update({ ...spec, filter: false }))
   }
   const { ranges } = tr.startState.selection
-  if (ranges.length > 1 && !tr.isUserEvent('move.line') && possible.length > 0 && possible.length < changes.length) {
-    // The cursors where nothing can be typed go away, and the others go on.
-    const dropped = changes.filter((c) => c.edits.length === 0)
-    const { doc } = tr.startState
-    const back = ChangeSet.of(dropped.map(({ from, to, start, end }) => ({ from: start, to: end, insert: doc.slice(from, to) })), tr.newDoc.length)
-    const kept = tr.newSelection.ranges.filter(({ head }) => !dropped.some(({ start, end }) => start <= head && head <= end))
-    const main = Math.max(kept.indexOf(tr.newSelection.main), 0)
-    return asEdits(
-      tr.startState.update({
-        changes: possible.map(({ from, to, insert }) => ({ from, to, insert })),
-        selection: (kept.length > 0 ? EditorSelection.create(kept, main) : tr.newSelection).map(back),
-        userEvent: tr.annotation(Transaction.userEvent),
-        scrollIntoView: tr.scrollIntoView,
-        filter: false,
-      }),
-    )
+  if (ranges.length > 1 && !tr.isUserEvent('move.line') && possible.length < changes.length) {
+    // The cursors that can't type here go away with all they would change, and the others go on.
+    const isAt = (range: SelectionRange, c: { from: number; to: number }) => c.from <= range.to && c.to >= range.from
+    const stuck = ranges.filter((range) => changes.some((c) => c.edits.length === 0 && isAt(range, c)))
+    const [kept, dropped] = [true, false].map((keep) => changes.filter((c) => keep === (c.edits.length > 0 && !stuck.some((range) => isAt(range, c)))))
+    if (kept.length > 0) {
+      const { doc } = tr.startState
+      const back = ChangeSet.of(dropped.map(({ from, to, start, end }) => ({ from: start, to: end, insert: doc.slice(from, to) })), tr.newDoc.length)
+      const isStuck = ({ from, to }: SelectionRange) => stuck.some((range) => from <= tr.changes.mapPos(range.to, 1) && to >= tr.changes.mapPos(range.from, -1))
+      const left = tr.newSelection.ranges.filter((range) => !isStuck(range))
+      const selection = left.length > 0 ? EditorSelection.create(left, Math.max(left.indexOf(tr.newSelection.main), 0)) : tr.newSelection
+      return asEdits(
+        tr.startState.update({
+          changes: kept.map(({ from, to, insert }) => ({ from, to, insert })),
+          selection: selection.map(back),
+          effects: StateEffect.mapEffects(tr.effects, back),
+          userEvent: tr.annotation(Transaction.userEvent),
+          scrollIntoView: tr.scrollIntoView,
+          filter: false,
+        }),
+      )
+    }
   }
   if (changes.some((c) => c.edits.length === 0 && c.insert) || possible.length === 0) {
     const section = sections.findLast((s) => s.from <= head)
