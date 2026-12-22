@@ -414,6 +414,39 @@ async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_s
     assert_eq!(changes().await, Vec::<String>::new());
 }
 
+/// The same, with main's own change on the very next line, and then a conflict
+/// in a file where part of the changes were the same: its history still says
+/// what each side started from.
+#[tokio::test]
+async fn shared_changes_next_to_other_ones_are_recognized() {
+    let app = App::start().await;
+    let text = |a: &str, b: &str, c: &str| format!("{a}\n{b}\n\nThree.\n\nFour.\n\n{c}\n");
+    let start = text("Teh first.", "Two.", "Five.");
+    let files = [("a.typ", start.as_str()), ("b.typ", start.as_str())];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    let fixed = text("The first.", "Two.", "Five.");
+    let mine = text("The first.", "Two.", "Five, says Ada.");
+    session.write("a.typ", fixed.as_str()).await.ok();
+    session.write("b.typ", mine.as_str()).await.ok();
+    let theirs = text("The first.", "Two, says main.", "Five.");
+    let clash = text("The first.", "Two.", "Five, says main.");
+    remote.push_as("Outsider", "Fix", &[("a.typ", &theirs), ("b.typ", &clash)]);
+    session.saved("a.typ", &theirs).await;
+
+    conflict(&session, "b.typ").await;
+    session.resolve("b.typ", "mine").await.ok();
+    session.commit("Mine").await.ok();
+    assert_eq!(remote.read("a.typ").unwrap(), theirs);
+    assert_eq!(remote.read("b.typ").unwrap(), mine);
+    let history = ada.get("/api/w/docs/history?path=b.typ").await.json();
+    let resolved = &history[0]["resolved"];
+    assert_eq!(resolved["theirs_by"], json!(["Outsider"]), "{history}");
+}
+
 /// Committing right after a push takes the push in before the background sync
 /// does. Open editors are corrected then too, even with nothing to commit, or
 /// what is typed next would put the old text back.

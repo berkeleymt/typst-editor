@@ -1901,7 +1901,7 @@ async fn resolve(
                 let (refname, file) = (session.branch.clone(), path.clone());
                 let (resolved, before, after, started_from) = repo
                     .run(move |r| {
-                        let started_from = ops::file_version(r, base, &file)?;
+                        let started_from = ops::started_from(r, base, &file)?;
                         let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         let seen = mine_version.as_deref();
                         let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;

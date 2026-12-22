@@ -336,20 +336,65 @@ fn line_edits<'a>(old: &[u8], new: &'a [u8]) -> Result<Vec<LineEdit<'a>>> {
         let start = start as usize - usize::from(count > 0);
         start..start + count as usize
     };
-    (0..patch.num_hunks())
-        .map(|index| {
-            let (hunk, _) = patch.hunk(index)?;
-            Ok(LineEdit {
-                replaced: range(hunk.old_start(), hunk.old_lines()),
-                with: new[range(hunk.new_start(), hunk.new_lines())].to_vec(),
-            })
-        })
-        .collect()
+    let mut edits = Vec::new();
+    for index in 0..patch.num_hunks() {
+        let (hunk, _) = patch.hunk(index)?;
+        let replaced = range(hunk.old_start(), hunk.old_lines());
+        let with = &new[range(hunk.new_start(), hunk.new_lines())];
+        if replaced.len() == with.len() {
+            // Neighbouring lines, each replaced by one: separate edits, so that
+            // one of them can be shared without the other.
+            edits.extend(replaced.zip(with).map(|(line, with)| LineEdit {
+                replaced: line..line + 1,
+                with: vec![*with],
+            }));
+        } else {
+            edits.push(LineEdit {
+                replaced,
+                with: with.to_vec(),
+            });
+        }
+    }
+    Ok(edits)
 }
 
 /// The text's lines, each with its line ending.
 fn lines(text: &[u8]) -> Vec<&[u8]> {
     text.split_inclusive(|byte| *byte == b'\n').collect()
+}
+
+/// Marks, in a session's base commit, a file that base has with changes from
+/// both sides already in it: `Started-from: <version on the branch> <path>`.
+const STARTED_FROM: &str = "Started-from: ";
+
+/// The version on the default branch that the session's edits to `path`
+/// started from; `None` if the file didn't exist then.
+pub fn started_from(repo: &Repository, base: Oid, path: &str) -> Result<Option<String>> {
+    match started_from_marks(repo, base)?
+        .into_iter()
+        .find(|(_, marked)| marked == path)
+    {
+        Some((version, _)) => Ok(Some(version)),
+        None => file_version(repo, base, path),
+    }
+}
+
+/// The base commit's marks, as `(version, path)`.
+fn started_from_marks(repo: &Repository, base: Oid) -> Result<Vec<(String, String)>> {
+    let commit = repo.find_commit(base)?;
+    let message = commit.message().unwrap_or_default();
+    Ok(message
+        .lines()
+        .filter_map(|line| line.strip_prefix(STARTED_FROM)?.split_once(' '))
+        .map(|(version, path)| (version.to_owned(), path.to_owned()))
+        .collect())
+}
+
+fn session_base_message(marks: &[(String, String)]) -> String {
+    let marks = marks
+        .iter()
+        .map(|(version, path)| format!("\n{STARTED_FROM}{version} {path}"));
+    format!("Session base\n{}", marks.collect::<String>())
 }
 
 /// What the session changed relative to `base`.
@@ -632,12 +677,20 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let new_base_tree = overlay(&base_tree)?;
     let new_tip_tree = overlay(&tip_tree)?;
 
+    let mut marks = Vec::new();
+    for file in &changed {
+        let version = started_from(repo, base, &file.path)?;
+        let compared = entry_id(&base_tree, &file.path).map(|id| id.to_string());
+        if let Some(version) = version.filter(|version| Some(version) != compared.as_ref()) {
+            marks.push((version, file.path.clone()));
+        }
+    }
     let sig = editor_signature()?;
     let new_base = repo.commit(
         None,
         &sig,
         &sig,
-        "Session base",
+        &session_base_message(&marks),
         &new_base_tree,
         &[&head_commit],
     )?;
@@ -805,12 +858,14 @@ pub fn resolve(
             repo.find_tree(update.create_updated(repo, &tree)?)?
         }
     };
+    let mut marks = started_from_marks(repo, base)?;
+    marks.retain(|(_, marked)| marked != path);
     let sig = editor_signature()?;
     let new_base = repo.commit(
         None,
         &sig,
         &sig,
-        "Session base",
+        &session_base_message(&marks),
         &new_base_tree,
         &[&base_commit],
     )?;
