@@ -25,6 +25,8 @@ test('the compiler and fonts are sent compressed, and kept even where the servic
   // Keeping them finishes a moment after the preview starts.
   const kept = () => page.evaluate(async () => (await (await caches.open('typst-editor-v1')).keys()).map(({ url }) => url))
   await expect.poll(async () => (await kept()).filter(isLarge).length).toBeGreaterThanOrEqual(encodings.size)
+  // The language server starts after the preview, so its download may not have been counted yet.
+  await expect.poll(async () => (await kept()).some((url) => url.includes('tinymist')), { timeout: 60_000 }).toBe(true)
   // The emoji font comes after the pages.
   const emojiFont: string = await (await page.request.get('/api/typst/emoji-font')).json()
   await expect.poll(async () => (await kept()).some((url) => url.endsWith(emojiFont))).toBe(true)

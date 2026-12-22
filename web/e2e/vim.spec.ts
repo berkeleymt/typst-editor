@@ -1,5 +1,5 @@
 /** Vim keys. */
-import { expect, test } from './support/fixtures.ts'
+import { expect, LOADING, test } from './support/fixtures.ts'
 
 // The accent popup itself can't be tested: it belongs to macOS, which shows it only where text can be typed.
 test('on a Mac, only insert mode is a place to type', async ({ startSession }) => {
@@ -139,12 +139,10 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   const cursorLine = page.locator('.cm-activeLine')
   await alice.useVim()
   await alice.open('main.typ')
-  // Once the language server is up.
-  await expect(async () => {
-    await alice.goToEndOf(4)
-    await page.keyboard.type('gd')
-    await expect(cursorLine).toContainText('#let answer-line', { timeout: 2000 })
-  }).toPass({ timeout: 60_000 })
+  await alice.goToEndOf(4)
+  // Only once: the answer to a second one could move the cursor after Ctrl+O.
+  await page.keyboard.type('gd')
+  await expect(cursorLine).toContainText('#let answer-line', LOADING)
   await page.keyboard.press('Control+o')
   await expect(cursorLine).toHaveText('#answer-line')
   // Also from insert mode.
