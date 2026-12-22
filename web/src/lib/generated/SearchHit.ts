@@ -4,4 +4,12 @@ export type SearchHit = { path: string,
 /**
  * Counted from 1.
  */
-line: number, text: string, };
+line: number, 
+/**
+ * Where the match starts in the line, counted from 1 in UTF-16 units as the editor does.
+ */
+column: number, 
+/**
+ * The line, or the part of it around the match.
+ */
+text: string, };

@@ -106,9 +106,9 @@ export const filesAtUrl = (slug: string, commit: string) => `/api/w/${slug}/hist
 
 export const fileUrl = (slug: string, session: string, path: string) => `${filesUrl(slug, session)}/${encodePath(path)}`
 
-/** The session as it is now, compiled to PDF by the server. */
+/** The session as it is now, compiled to PDF by the server, with today's date as it is here. */
 export const pdfUrl = (slug: string, session: string, main: string) =>
-  `${sessionUrl(slug, session)}/pdf?main=${encodeURIComponent(main)}`
+  `${sessionUrl(slug, session)}/pdf?main=${encodeURIComponent(main)}&utc_offset=${-new Date().getTimezoneOffset()}`
 
 export const startSession = (slug: string, title?: string) =>
   json<{ id: string }>(`/api/w/${slug}/sessions`, post({ title }))
