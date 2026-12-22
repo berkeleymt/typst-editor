@@ -348,40 +348,42 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     const spec = { changes: possible.map(({ from, to, insert }) => ({ from, to, insert })), userEvent: 'input.replace.all' }
     return asEdits(tr.startState.update({ ...spec, filter: false }))
   }
+  const { doc } = tr.startState
   const { ranges } = tr.startState.selection
-  if (ranges.length > 1 && !tr.isUserEvent('move.line') && possible.length < changes.length) {
-    const dropped = new Set(changes.filter((c) => c.edits.length === 0))
-    for (const { from, to, empty } of ranges) {
-      // Brackets or comment marks around a selection come in pairs.
-      const pair = empty ? [] : changes.filter((c) => c.from === c.to && (c.from === from || c.from === to))
-      if (pair.length === 2 && pair.some((c) => dropped.has(c))) pair.forEach((c) => dropped.add(c))
-    }
-    const kept = changes.filter((c) => !dropped.has(c))
-    if (kept.length > 0) {
-      const { doc } = tr.startState
-      const back = ChangeSet.of([...dropped].toSorted((a, b) => a.start - b.start).map(({ from, to, start, end }) => ({ from: start, to: end, insert: doc.slice(from, to) })), tr.newDoc.length)
-      // The cursors that can't change anything here go away, and the others go on.
-      const canGoOn = ({ from, to }: SelectionRange) => {
-        const own = changes.find((c) => c.from === from && c.to === to)
-        const near = own ? [own] : changes.filter((c) => c.from <= to && c.to >= from)
-        return near.length === 0 || near.some((c) => !dropped.has(c))
-      }
-      const next = tr.newSelection
-      const left = next.ranges.length === ranges.length ? next.ranges.filter((_, i) => canGoOn(ranges[i])) : []
-      const selection = left.length > 0 ? EditorSelection.create(left, Math.max(left.indexOf(next.main), 0)) : next
-      return asEdits(
-        tr.startState.update({
-          changes: kept.map(({ from, to, insert }) => ({ from, to, insert })),
-          selection: selection.map(back),
-          effects: StateEffect.mapEffects(tr.effects, back),
-          userEvent: tr.annotation(Transaction.userEvent),
-          scrollIntoView: tr.scrollIntoView,
-          filter: false,
-        }),
-      )
-    }
+  const dropped = new Set(changes.filter((c) => c.edits.length === 0))
+  // Brackets and comment marks come in pairs, and one can't be left without the other.
+  const together = (pair: typeof changes) => pair.length === 2 && pair.some((c) => dropped.has(c)) && pair.forEach((c) => dropped.add(c))
+  for (const { from, to, empty } of dropped.size > 0 ? ranges : []) {
+    if (!empty) together(changes.filter((c) => c.from === c.to && (c.from === from || c.from === to)))
   }
-  if (changes.some((c) => c.edits.length === 0 && c.insert) || possible.length === 0) {
+  const isMark = (mark: string, { from, to, insert }: (typeof changes)[number]) => (insert + doc.sliceString(from, to)).trim() === mark
+  changes.forEach((c, i) => {
+    if (dropped.size > 0 && i > 0 && isMark('/*', changes[i - 1]) && isMark('*/', c)) together([changes[i - 1], c])
+  })
+  const kept = changes.filter((c) => !dropped.has(c))
+  if (ranges.length > 1 && !tr.isUserEvent('move.line') && kept.length > 0 && kept.length < changes.length) {
+    const back = ChangeSet.of([...dropped].toSorted((a, b) => a.start - b.start).map(({ from, to, start, end }) => ({ from: start, to: end, insert: doc.slice(from, to) })), tr.newDoc.length)
+    // The cursors that can't change anything here go away, and the others go on.
+    const canGoOn = ({ from, to }: SelectionRange) => {
+      const own = changes.find((c) => c.from === from && c.to === to)
+      const near = own ? [own] : changes.filter((c) => c.from <= to && c.to >= from)
+      return near.length === 0 || near.some((c) => !dropped.has(c))
+    }
+    const next = tr.newSelection
+    const left = next.ranges.length === ranges.length ? next.ranges.filter((_, i) => canGoOn(ranges[i])) : []
+    const selection = left.length > 0 ? EditorSelection.create(left, Math.max(left.indexOf(next.main), 0)) : next
+    return asEdits(
+      tr.startState.update({
+        changes: kept.map(({ from, to, insert }) => ({ from, to, insert })),
+        selection: selection.map(back),
+        effects: StateEffect.mapEffects(tr.effects, back),
+        userEvent: tr.annotation(Transaction.userEvent),
+        scrollIntoView: tr.scrollIntoView,
+        filter: false,
+      }),
+    )
+  }
+  if (changes.some((c) => c.edits.length === 0 && c.insert) || kept.length === 0) {
     const section = sections.findLast((s) => s.from <= head)
     const canEdit = section && 'live' in section.file && section.file.live
     const effects = sayAtCursor(canEdit ? NOT_HERE : section?.file.canEdit ? 'Press Edit file to change this' : "This can't be changed")

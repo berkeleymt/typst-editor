@@ -476,3 +476,22 @@ for (const { does, select, press, gives } of mixed) {
     await expect.poll(() => alice.savedText('a.typ')).toBe(gives)
   })
 }
+
+for (const others of [0, 1]) {
+  test(`uncommenting takes away both marks or neither, with ${others} other selections`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': '/* First\nold */\n\n/* Last */\n' }, 'Alice')
+    const { page } = alice
+    await alice.open('a.typ')
+    await openChanges(alice, { 'a.typ': '/* First\nnew */\n\n/* Last */\n' })
+    await line(page, 'new */').click()
+    await page.locator('.cm-content').evaluate((dom, others) => {
+      const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+      const { create, range } = view.state.selection.constructor as typeof import('@codemirror/state').EditorSelection
+      const at = (text: string) => view.state.doc.toString().indexOf(text)
+      view.dispatch({ selection: create([range(0, at('\nnew')), range(at('/* Last'), at('/* Last') + 10)].slice(0, others + 1)) })
+    }, others)
+    await page.keyboard.press('Shift+Alt+A')
+    if (others === 0) await expect(page.getByText("Removed lines can't be changed")).toBeVisible()
+    await expect.poll(() => alice.savedText('a.typ')).toBe(`/* First\nnew */\n\n${others ? 'Last' : '/* Last */'}\n`)
+  })
+}
