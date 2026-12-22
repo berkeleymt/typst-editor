@@ -75,6 +75,8 @@ import { useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
+  // In a very narrow preview, the way back to the source needs the room. The command palette has these too.
+  roomy: { display: { default: 'contents', '@container (max-width: 170px)': 'none' } },
   tabRow: { display: 'flex', height: 38, flexShrink: 0, backgroundColor: color.strip },
   tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
@@ -888,12 +890,14 @@ function Workspace({ slug }: { slug: string }) {
                 canFix={!browsed && !openCommit}
                 actions={
                   <>
-                    <IconButton label="Export PDF" size="sm" onPress={exportPdf}>
-                      <Download size={15} />
-                    </IconButton>
-                    <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
-                      <Pin size={14} />
-                    </IconToggle>
+                    <span {...stylex.props(styles.roomy)}>
+                      <IconButton label="Export PDF" size="sm" onPress={exportPdf}>
+                        <Download size={15} />
+                      </IconButton>
+                      <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
+                        <Pin size={14} />
+                      </IconToggle>
+                    </span>
                     <IconButton label={view === 'read' ? 'Show the source again' : 'Show only the preview'} size="sm" onPress={() => setView(view === 'read' ? 'split' : 'read')}>
                       {view === 'read' ? <Collapse size={15} /> : <Expand size={15} />}
                     </IconButton>

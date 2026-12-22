@@ -149,7 +149,12 @@ test('the way back from only the preview stays in reach in a narrow window', asy
   await page.getByRole('button', { name: 'Zoom: 50%' }).click()
   await page.getByRole('menuitem', { name: 'Zoom in' }).click()
   await expect(page.getByRole('button', { name: 'Zoom: 60%' })).toBeVisible()
-  await page.getByRole('button', { name: 'Show the source again' }).click()
+  // Beside the file tree there is less room still.
+  await expect(page.getByRole('button', { name: 'Hide files' })).toBeVisible()
+  await page.setViewportSize({ width: 370, height: 600 })
+  const back = page.getByRole('button', { name: 'Show the source again' })
+  await expect(back).toBeInViewport({ ratio: 1 })
+  await back.click()
   await expect(page.getByRole('button', { name: 'Show only the preview' })).toBeVisible()
 })
 
