@@ -64,7 +64,7 @@ export const filesAtQuery = (slug: string, commit: string) =>
 /** Where a version of a file is kept. Neither kind ever changes. */
 export type Source = { commit: string } | { saved: string }
 
-export type Content = { kind: 'text'; text: string } | { kind: 'binary' } | { kind: 'missing' }
+export type Content = { kind: 'text'; text: string } | { kind: 'binary'; bytes: ArrayBuffer } | { kind: 'missing' }
 
 export const contentQuery = (slug: string, source: Source, path: string) =>
   queryOptions({
@@ -81,7 +81,7 @@ export const contentQuery = (slug: string, source: Source, path: string) =>
       try {
         return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
       } catch {
-        return { kind: 'binary' }
+        return { kind: 'binary', bytes }
       }
     },
     staleTime: Infinity,
