@@ -410,7 +410,8 @@ async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_s
 
     // Nothing in a.typ is the session's own any more, so it follows main.
     session.saved("a.typ", &theirs).await;
-    assert_eq!(changes().await, ["b.typ"]);
+    // The file is saved just before the session is compared with the new main.
+    assert!(support::eventually(async || changes().await == ["b.typ"]).await);
     assert_eq!(session.read("b.typ").await.text(), mine);
 
     // Main takes the fix back, and Ada commits her own change.
