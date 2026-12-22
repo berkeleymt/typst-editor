@@ -15,7 +15,7 @@ use ::typst::{
     introspection::{Location, Tag},
     layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
     model::{FigureCaption, FigureElem, HeadingElem, OutlineEntry},
-    syntax::{FileId, LinkedNode, Side, Source, Span, SyntaxKind, package::PackageSpec},
+    syntax::{FileId, Lines, LinkedNode, Side, Source, Span, SyntaxKind, package::PackageSpec},
     text::{Font, FontBook, Glyph},
     utils::LazyHash,
 };
@@ -114,7 +114,8 @@ pub fn pdf(Compiled { world, document }: &Compiled) -> Result<Vec<u8>, ExportErr
     })
 }
 
-/// A place in a source file; line and column counted from 1.
+/// A place in a source file; line and column counted from 1. Columns count
+/// UTF-16 units, as the editor does, so an emoji takes up two.
 #[derive(Debug, Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct SourcePlace {
@@ -150,7 +151,7 @@ pub fn source_at(
     };
     let (id, offset) = exact.or_else(|| nearest_text(world, &page.frame, click))?;
     let source = world.source(id).ok()?;
-    let (line, column) = source.lines().byte_to_line_column(offset)?;
+    let (line, column) = line_column(source.lines(), offset)?;
     Some(SourcePlace {
         path: id.vpath().as_rootless_path().to_string_lossy().into_owned(),
         line: line + 1,
@@ -309,16 +310,32 @@ fn gaps(click: Point, corners: [Point; 4]) -> (f64, f64) {
     ((row - click.1).abs(), across)
 }
 
+/// The line and column of a byte, both counted from 0.
+fn line_column(lines: &Lines<String>, byte: usize) -> Option<(usize, usize)> {
+    let line = lines.byte_to_line(byte)?;
+    let start = lines.byte_to_utf16(lines.line_to_byte(line)?)?;
+    Some((line, lines.byte_to_utf16(byte)? - start))
+}
+
+/// The byte at a line and column, if the line is that long.
+fn byte_at(lines: &Lines<String>, line: usize, column: usize) -> Option<usize> {
+    let range = lines.line_to_range(line)?;
+    let byte = lines.utf16_to_byte(lines.byte_to_utf16(range.start)? + column)?;
+    (byte <= range.end).then_some(byte)
+}
+
 /// Where the text at `place` ends up on the pages, if anywhere.
 pub fn page_of(Compiled { world, document }: &Compiled, place: &SourcePlace) -> Option<PagePlace> {
     let id = file_id(&place.path);
+    // `written_out` looks through the files that were read, so another one must not become one of them.
+    if !world.files.lock().unwrap().contains_key(&id) {
+        return None;
+    }
     let source = world.source(id).ok()?;
     let line = place.line.saturating_sub(1);
     let before = 1 + if line == 0 { world.mark(id) } else { 0 };
-    let cursor = source
-        .lines()
-        .line_column_to_byte(line, place.column.saturating_sub(before));
-    let span = text_span(&source, cursor?)?;
+    let cursor = byte_at(source.lines(), line, place.column.saturating_sub(before))?;
+    let span = text_span(&source, cursor)?;
     // A heading or a caption is also shown in the table of contents, and maybe in
     // page headers. The one meant is where the element itself is.
     let mut search = Search {

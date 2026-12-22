@@ -192,6 +192,12 @@ pub async fn pdf(request: &Request, timeout: Duration) -> Result<Vec<u8>, Failur
             process.jobs.shutdown().await?;
             drop(process.jobs);
             process.replies.read_to_end(&mut pdf).await?;
+            // Ended early, it left only part of the PDF.
+            let status = process.child.wait().await?;
+            if !status.success() {
+                tracing::warn!(main = %request.job.main, "the Typst process ended with {status}");
+                return Ok((None, pdf));
+            }
         }
         Ok((reply, pdf))
     })
