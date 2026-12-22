@@ -1,6 +1,5 @@
 import { codeFolding, foldedRanges, foldEffect, foldKeymap, unfoldEffect } from '@codemirror/language'
-import { defaultKeymap } from '@codemirror/commands'
-import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
+import { highlightSelectionMatches } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, type Extension, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, type DecorationSet, drawSelection, EditorView, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
@@ -11,6 +10,7 @@ import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'rea
 import { createPortal } from 'react-dom'
 
 import { type BufferFile, type BufferLine, linesOf, quietRuns } from '@/lib/diff-buffer'
+import { defaultKeys, searchKeys } from '@/lib/editor-setup'
 import { typstSyntax } from '@/lib/typst-syntax'
 import { codeColors, codeTheme } from './code-theme'
 import { readOnlyText } from './read-only'
@@ -385,7 +385,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorState.allowMultipleSelections.of(true),
-    keymap.of([...defaultKeymap, ...searchKeymap, ...foldKeymap]),
+    keymap.of([...defaultKeys, ...searchKeys, ...foldKeymap]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,
