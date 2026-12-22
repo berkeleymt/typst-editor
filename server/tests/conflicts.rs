@@ -706,6 +706,38 @@ async fn a_folder_pushed_in_place_of_the_sessions_file_can_be_taken() {
     assert_eq!(remote.read("notes/x.typ").as_deref(), Some("Edited.\n"));
 }
 
+/// An executable file the session edited, given up for main's folder, is
+/// still executable on the session's side of the commit that records it.
+#[tokio::test]
+async fn a_file_given_up_for_a_folder_stays_executable_in_history() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("build", "#!/bin/sh\n")]).await;
+    remote.make_executable("Executable", "build");
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("build", "#!/bin/sh\necho mine\n").await.ok();
+    remote.delete("No script", "build");
+    remote.push("A folder instead", &[("build/x.typ", "Outside.\n")]);
+    let arrived = support::eventually(async || {
+        let view = session.view().await;
+        view["conflicts"][0]["folder"] == "theirs"
+    })
+    .await;
+    assert!(arrived, "main's folder never showed up as the other side");
+
+    session.resolve("build", "theirs").await.ok();
+    session.commit("Take the folder").await.ok();
+    let parents = remote.parents(remote.head());
+    assert_eq!(parents.len(), 2);
+    assert_eq!(
+        remote.read_at(parents[1], "build").as_deref(),
+        Some("#!/bin/sh\necho mine\n")
+    );
+    assert!(remote.is_executable_at(parents[1], "build"));
+}
+
 /// Ada turns a folder into a file. A push to something else doesn't undo it.
 #[tokio::test]
 async fn a_folder_made_into_a_file_survives_an_outside_push() {
