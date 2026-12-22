@@ -74,13 +74,10 @@ async fn pressing_edit_puts_everyone_in_the_same_session() {
 async fn committing_chosen_files_leaves_the_rest_in_the_session() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
-    let commit = format!("{}/commit", session.path);
 
     // Grace has a file open that won't be part of the commit.
     let mut g = graces.live().await;
@@ -93,22 +90,28 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
     session.write("new.typ", "New.\n").await.ok();
     session.remove("lib/style.typ").await.ok();
     assert_eq!(
-        names(&session.view().await["changes"]),
+        session.changes().await,
         ["lib/style.typ", "main.typ", "new.typ", "notes.typ"]
     );
 
     // Not a changed file, or no files at all: nothing is committed.
     let before = remote.head();
     for paths in [json!(["main.typ", "nonexistent.typ"]), json!([])] {
-        ada.post(&commit, json!({ "message": "x", "paths": paths }))
+        session
+            .post("commit", json!({ "message": "x", "paths": paths }))
             .await
             .expect(StatusCode::BAD_REQUEST);
     }
     assert_eq!(remote.head(), before);
 
     // An edit, an added file and a deleted one; Grace's file stays behind.
-    let body = json!({ "message": "Rework", "paths": ["main.typ", "new.typ", "lib/style.typ"] });
-    assert!(ada.post(&commit, body).await.json()["commit"].is_string());
+    assert!(
+        session
+            .commit_only("Rework", &["main.typ", "new.typ", "lib/style.typ"])
+            .await
+            .json()["commit"]
+            .is_string()
+    );
     assert_eq!(remote.read("main.typ").unwrap(), "Rewritten.\n");
     assert_eq!(remote.read("new.typ").unwrap(), "New.\n");
     assert_eq!(remote.read("lib/style.typ"), None);
@@ -117,7 +120,7 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
     assert_eq!(remote.refs(), ["refs/heads/main"]);
 
     // The session still holds the rest, and Grace carries on in it undisturbed.
-    assert_eq!(names(&session.view().await["changes"]), ["notes.typ"]);
+    assert_eq!(session.changes().await, ["notes.typ"]);
     assert_eq!(session.view().await["conflicts"], json!([]));
     g.append("notes.typ", "Finished.\n").await;
     let notes = "Notes.\nGrace's unfinished thought.\nFinished.\n";
@@ -129,17 +132,12 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
     assert_eq!(session.read("notes.typ").await.text(), notes);
 
     // Later the rest is committed, crediting Grace, and nothing is left.
-    assert!(
-        ada.post(&commit, json!({ "message": "Notes" }))
-            .await
-            .json()["commit"]
-            .is_string()
-    );
+    assert!(session.commit("Notes").await.json()["commit"].is_string());
     assert_eq!(remote.read("notes.typ").unwrap(), notes);
     assert!(remote.log()[0].message.contains("Co-authored-by: Grace"));
     assert_eq!(session.view().await["changes"], json!([]));
     assert_eq!(
-        ada.post(&commit, json!({})).await.json()["commit"],
+        session.post("commit", json!({})).await.json()["commit"],
         Value::Null
     );
 }
@@ -157,8 +155,7 @@ async fn a_byte_order_mark_is_not_part_of_the_document() {
         ("including.typ", &including),
     ];
     app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     for main in ["main.typ", "including.typ"] {
         let pdf = ada
             .get(&format!("/api/w/docs/main/pdf?main={main}"))
@@ -186,8 +183,7 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
 #place(dx: 80pt, dy: 300pt)[Beside]
 ";
     app.workspace("docs", &[("main.typ", text)]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
 
     let column = |line: usize, word: &str| {
         let line = text.lines().nth(line - 1).unwrap();
@@ -223,8 +219,7 @@ async fn jumps_count_columns_as_the_editor_does() {
     let line = "#place(dx: 100pt)[😀😀]#place(dx: 200pt)[Walrus]";
     let text = format!("#set page(margin: 0pt)\n{line}\n");
     app.workspace("docs", &[("main.typ", &text)]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
 
     let before = &line[..line.find("Walrus").unwrap()];
     let column = before.encode_utf16().count() + 1;
@@ -264,8 +259,7 @@ async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
         ),
     ];
     app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let find_in = async |main: &str, line: u32, column: u32| {
         let place = json!({ "main": main, "path": "one.typ", "line": line, "column": column });
         let found = ada.post("/api/w/docs/main/jump/page", place).await.json();
@@ -298,8 +292,7 @@ async fn a_pdf_has_the_date_where_the_person_is() {
     let (east, west) = (today_at(14), today_at(-12));
     app.workspace("docs", &[("east.typ", &east), ("west.typ", &west)])
         .await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     for (main, minutes) in [("east.typ", 840), ("west.typ", -720)] {
         let path = format!("/api/w/docs/main/pdf?main={main}&utc_offset={minutes}");
         let pdf = ada.get(&path).await.ok();
@@ -323,8 +316,7 @@ async fn what_keeps_a_pdf_from_being_made_is_readable() {
         ("mac.csv", "a,b\rc\r"),
     ];
     app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     for (main, place) in [
         ("main", "main.typ, line 2: unknown variable: missing"),
         ("table", "data.json, line 3: failed to parse JSON"),
@@ -351,8 +343,7 @@ async fn a_pdf_is_named_after_its_file_in_any_script() {
         &[("试卷.typ", "Hello\n"), ("a \"b\".typ", "Hello\n")],
     )
     .await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     for (main, name) in [
         (
             "%E8%AF%95%E5%8D%B7.typ",
@@ -380,8 +371,7 @@ async fn a_search_hit_shows_the_match_and_where_it_is() {
     );
     let text = format!("= Title\n{paragraph}\n");
     app.workspace("docs", &[("main.typ", &text)]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
 
     let hits = ada
         .get("/api/w/docs/main/search?q=badger%20sett")
@@ -414,8 +404,7 @@ async fn search_reads_the_encodings_excel_saves() {
             ("plot.pdf", b"%PDF-1.4\n%\xe2\xe3\n/Title (caf\xe9)\n"),
         ],
     );
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     ada.get("/api/w/docs/main").await.ok();
 
     let hits = ada.get("/api/w/docs/main/search?q=caf%C3%A9").await.json();
@@ -540,10 +529,8 @@ async fn main_can_be_browsed_without_a_session() {
 async fn a_conflict_in_a_file_left_out_does_not_block_the_commit() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let commit = format!("{}/commit", session.path);
 
     session.write("notes.typ", "Ada's notes.\n").await.ok();
     session
@@ -551,21 +538,21 @@ async fn a_conflict_in_a_file_left_out_does_not_block_the_commit() {
         .await
         .ok();
     remote.push("Outside", &[("notes.typ", "Main's notes.\n")]);
+    session.conflict("notes.typ").await;
+
+    session.commit("All").await.expect(StatusCode::CONFLICT);
+    session
+        .commit_only("Notes", &["notes.typ"])
+        .await
+        .expect(StatusCode::CONFLICT);
+
     assert!(
-        support::eventually(async || session.view().await["conflicts"] != json!([])).await,
-        "the conflict never showed up"
+        session
+            .commit_only("Bigger title", &["lib/style.typ"])
+            .await
+            .json()["commit"]
+            .is_string()
     );
-
-    ada.post(&commit, json!({ "message": "All" }))
-        .await
-        .expect(StatusCode::CONFLICT);
-    let with_it = json!({ "message": "Notes", "paths": ["notes.typ"] });
-    ada.post(&commit, with_it)
-        .await
-        .expect(StatusCode::CONFLICT);
-
-    let without = json!({ "message": "Bigger title", "paths": ["lib/style.typ"] });
-    assert!(ada.post(&commit, without).await.json()["commit"].is_string());
     assert_eq!(
         remote.read("lib/style.typ").unwrap(),
         "#let title(body) = text(30pt, body)\n"
@@ -579,7 +566,7 @@ async fn a_conflict_in_a_file_left_out_does_not_block_the_commit() {
     assert_eq!(view["conflicts"][0]["mine"], "Ada's notes.\n");
     assert_eq!(view["conflicts"][0]["theirs"], "Main's notes.\n");
     session.resolve("notes.typ", "mine").await.ok();
-    ada.post(&commit, json!({ "message": "Notes" })).await.ok();
+    session.commit("Notes").await.ok();
     assert_eq!(remote.read("notes.typ").unwrap(), "Ada's notes.\n");
 }
 
@@ -589,13 +576,10 @@ async fn a_conflict_in_a_file_left_out_does_not_block_the_commit() {
 async fn one_files_changes_can_be_discarded_and_recovered() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
-    let discard = format!("{}/discard", session.path);
 
     // An edited file (which Grace has open), an added one, a deleted one, and one left alone.
     let mut g = graces.live().await;
@@ -607,11 +591,11 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
     session.write("main.typ", "Kept change.\n").await.ok();
     // Main has moved on in the edited file meanwhile.
     remote.push("Outside", &[("notes.typ", "Main's notes.\n")]);
-    assert!(support::eventually(async || session.view().await["conflicts"] != json!([])).await);
+    session.conflict("notes.typ").await;
 
     // Edited: back to main's version as it is now, for everyone, and Grace is told.
-    let answer = ada
-        .post(&discard, json!({ "path": "notes.typ" }))
+    let answer = session
+        .post("discard", json!({ "path": "notes.typ" }))
         .await
         .json();
     assert_eq!(answer["discarded"], true);
@@ -632,13 +616,13 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
     assert_eq!(grace.get(&saved).await.text(), "Notes.\nGrace's draft.\n");
 
     // Added: gone, but kept. Deleted: back, with nothing to keep.
-    let added = ada
-        .post(&discard, json!({ "path": "new.typ" }))
+    let added = session
+        .post("discard", json!({ "path": "new.typ" }))
         .await
         .json();
     assert!(added["saved"].is_string());
-    let deleted = ada
-        .post(&discard, json!({ "path": "lib/style.typ" }))
+    let deleted = session
+        .post("discard", json!({ "path": "lib/style.typ" }))
         .await
         .json();
     assert_eq!(
@@ -656,8 +640,8 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
     assert_eq!(names(&view["changes"]), ["main.typ"]);
     assert_eq!(view["conflicts"], json!([]));
     // A file the session hasn't changed: nothing happens.
-    let untouched = ada
-        .post(&discard, json!({ "path": "notes.typ" }))
+    let untouched = session
+        .post("discard", json!({ "path": "notes.typ" }))
         .await
         .json();
     assert_eq!(
@@ -666,17 +650,16 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
     );
 
     // Grace gets her draft and the added file back from what was saved.
-    let restore = format!("{}/restore", graces.path);
-    grace
+    graces
         .post(
-            &restore,
+            "restore",
             json!({ "path": "notes.typ", "saved": answer["saved"] }),
         )
         .await
         .ok();
-    grace
+    graces
         .post(
-            &restore,
+            "restore",
             json!({ "path": "new.typ", "saved": added["saved"] }),
         )
         .await
@@ -700,11 +683,8 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
 async fn a_rename_is_one_change() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let commit = format!("{}/commit", session.path);
-    let discard = format!("{}/discard", session.path);
     let changes = async || session.view().await["changes"].clone();
 
     // Renamed, then edited under the new name: still a rename.
@@ -747,16 +727,21 @@ async fn a_rename_is_one_change() {
     );
 
     // Committing a rename by either name takes both sides.
-    let body = json!({ "message": "Move the styles", "paths": ["lib/style.typ"] });
-    assert!(ada.post(&commit, body).await.json()["commit"].is_string());
+    assert!(
+        session
+            .commit_only("Move the styles", &["lib/style.typ"])
+            .await
+            .json()["commit"]
+            .is_string()
+    );
     assert_eq!(remote.read("lib/style.typ"), None);
     assert_eq!(remote.read("shared/style.typ").unwrap(), FILES[1].1);
     assert_eq!(names(&changes().await), ["essay.typ", "notes.typ"]);
 
     // Discarding a rename undoes it, and keeps the text under the name it goes back to.
     session.rename("notes.typ", "journal.typ").await.ok();
-    let undone = ada
-        .post(&discard, json!({ "path": "journal.typ" }))
+    let undone = session
+        .post("discard", json!({ "path": "journal.typ" }))
         .await
         .json();
     assert_eq!(undone["discarded"], true);
@@ -767,10 +752,7 @@ async fn a_rename_is_one_change() {
     );
     assert_eq!(session.read("notes.typ").await.text(), "Notes.\n");
     assert_eq!(names(&changes().await), ["essay.typ"]);
-    let kept = ada
-        .get(&format!("{}/saved?path=notes.typ", session.path))
-        .await
-        .json();
+    let kept = session.get("saved?path=notes.typ").await.json();
     assert_eq!(kept[0]["id"], undone["saved"]);
     let text = ada
         .get(&format!(
@@ -795,9 +777,8 @@ async fn a_conflict_says_who_edited_our_side() {
     let grace = app.sign_in("grace").await;
     let edsger = app.sign_in("edsger").await;
     let session = ada.start_session("docs").await;
-    let edits = format!("{}/edits?path=notes.typ", session.path);
     let editors = async || -> Vec<String> {
-        let list = ada.get(&edits).await.json()["editors"].clone();
+        let list = session.get("edits?path=notes.typ").await.json()["editors"].clone();
         let mut names: Vec<String> = list
             .as_array()
             .unwrap()
@@ -830,15 +811,7 @@ async fn a_conflict_says_who_edited_our_side() {
         .ok();
     remote.push("Outside", &[("notes.typ", "Rewritten on main.\n")]);
 
-    let mut conflict = Value::Null;
-    assert!(
-        support::eventually(async || {
-            conflict = session.view().await["conflicts"][0].clone();
-            !conflict.is_null()
-        })
-        .await
-    );
-    assert_eq!(conflict["path"], "notes.typ");
+    let conflict = session.conflict("notes.typ").await;
     let mut by: Vec<&str> = conflict["edited_by"]
         .as_array()
         .unwrap()
@@ -856,7 +829,6 @@ async fn a_conflict_says_who_edited_our_side() {
 async fn a_document_that_exhausts_the_compiler_takes_nothing_down() {
     let nested = format!("#{}1{}", "(".repeat(200_000), ")".repeat(200_000));
     let app = App::start_with(&[("TYPST_TIMEOUT_SECS", "5")]).await;
-    app.idp.person("ada", &[STAFF]);
     app.workspace(
         "docs",
         &[
@@ -871,7 +843,7 @@ async fn a_document_that_exhausts_the_compiler_takes_nothing_down() {
         ],
     )
     .await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     for file in ["nested.typ", "huge.typ", "endless.typ", "slow.typ"] {
         let path = format!("/api/w/docs/main/pdf?main={file}");
         let (refused, meanwhile) = tokio::join!(ada.get(&path), ada.get("/api/me"));
@@ -890,8 +862,7 @@ async fn clicks_do_not_each_compile_the_document() {
     let slow = "#let n = 0\n#while n < 9999 { n += 1; for i in range(200) { let _ = i } }\n";
     let text = format!("{slow}\nBadgers\n");
     app.workspace("docs", &[("main.typ", &text)]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let jump = |to: &str| format!("{}/jump/{to}", session.path);
     let place =
@@ -942,8 +913,7 @@ Hi
     );
     let files = [("main.typ", main.as_str()), ("aside.typ", "Badgers 1\n")];
     app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let aside = json!({ "main": "main.typ", "path": "aside.typ", "line": 1, "column": 1 });
     let page = ada.post("/api/w/docs/main/jump/page", aside).await.json();
     assert_eq!(page, json!(null));
@@ -960,8 +930,7 @@ async fn documents_kept_for_clicks_hold_limited_memory() {
     let large = "#let x = range(8000000)\nBadgers\n";
     let files = ["a.typ", "b.typ", "c.typ", "d.typ"].map(|file| (file, large));
     app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let prepare = "/api/w/docs/main/jump/prepare";
     let mut held = Vec::new();
     for (file, _) in files {
@@ -980,9 +949,8 @@ async fn documents_kept_for_clicks_hold_limited_memory() {
 #[tokio::test]
 async fn a_crowd_pressing_edit_at_once_all_get_in() {
     let app = App::start().await;
-    app.idp.person("ada", &[STAFF]);
     app.workspace("w", &[("main.typ", "hello\n")]).await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
 
     let crowd = join_all((0..40).map(|_| ada.post("/api/w/w/sessions", json!({}))));
     let answers = tokio::time::timeout(Duration::from_secs(20), crowd)
@@ -1002,10 +970,8 @@ async fn a_crowd_pressing_edit_at_once_all_get_in() {
 async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let discard = format!("{}/discard", session.path);
     let start = remote.head().to_string();
     let added_and_deleted = json!([
         { "path": "journal.typ", "kind": "added", "from": null },
@@ -1016,24 +982,24 @@ async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
     for restored in [false, true] {
         session.rename("notes.typ", "journal.typ").await.ok();
         if restored {
-            let all = format!("{}/restore-all", session.path);
-            ada.post(&all, json!({ "commit": start })).await.ok();
-            ada.delete(&format!("{}/files/notes.typ", session.path))
+            session
+                .post("restore-all", json!({ "commit": start }))
                 .await
                 .ok();
+            session.remove("notes.typ").await.ok();
         } else {
-            ada.delete(&format!("{}/files/journal.typ", session.path))
-                .await
-                .ok();
+            session.remove("journal.typ").await.ok();
         }
         session.write("journal.typ", "New.\n").await.ok();
         assert_eq!(session.view().await["changes"], added_and_deleted);
 
-        ada.post(&discard, json!({ "path": "journal.typ" }))
+        session
+            .post("discard", json!({ "path": "journal.typ" }))
             .await
             .ok();
         assert_eq!(session.files().await, ["lib/style.typ", "main.typ"]);
-        ada.post(&discard, json!({ "path": "notes.typ" }))
+        session
+            .post("discard", json!({ "path": "notes.typ" }))
             .await
             .ok();
     }
@@ -1043,8 +1009,7 @@ async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
 async fn a_folder_cannot_be_moved_into_itself() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let before = session.files().await;
 
@@ -1103,8 +1068,7 @@ async fn the_pdf_uses_fonts_from_the_workspace() {
     let app = App::start().await;
     let source = "#set text(font: \"Handbk Sans Mono\")\nHello\n";
     let remote = app.workspace("docs", &[("main.typ", source)]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let pdf = async || {
         ada.get("/api/w/docs/main/pdf?main=main.typ")
             .await

@@ -137,6 +137,12 @@ export const sessionQuery = (slug: string, session: string) =>
     queryFn: () => json<SessionView>(sessionUrl(slug, session)),
   })
 
+/** The file with what was just typed in it: asking who edited it has the server save that first. */
+export async function readFileNow(slug: string, session: string, path: string) {
+  await request(`${sessionUrl(slug, session)}/edits?path=${encodeURIComponent(path)}`)
+  return (await request(fileUrl(slug, session, path))).arrayBuffer()
+}
+
 export const writeFile = (slug: string, session: string, path: string, content: BodyInit) =>
   json<void>(fileUrl(slug, session, path), { method: 'PUT', body: content })
 
@@ -145,6 +151,10 @@ export const deleteFile = (slug: string, session: string, path: string) =>
 
 export const renamePath = (slug: string, session: string, from: string, to: string) =>
   json<void>(`${sessionUrl(slug, session)}/rename`, post({ from, to }))
+
+/** Copies a file beside itself; the server picks a free name and answers with it. */
+export const duplicateFile = (slug: string, session: string, path: string) =>
+  json<string>(`${sessionUrl(slug, session)}/duplicate`, post({ path }))
 
 /** A description of a commit of `paths`, drafted by a model; null if there is none. */
 export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
