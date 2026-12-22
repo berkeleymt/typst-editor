@@ -185,3 +185,20 @@ test('closing the history brings back the open files', async ({ startSession }) 
   await expect(page.locator('.cm-content')).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
+
+test("a new workspace takes its repository's name, also in its address", async ({ server, signIn }) => {
+  const name = `New_${crypto.randomUUID().slice(0, 8)}.docs`
+  server.createRemote(`bmt/${name}`, { 'main.typ': 'Main' })
+  const { page } = await signIn('Alice')
+  await page.goto('/')
+  await page.getByRole('button', { name: 'New workspace' }).click()
+  await page.getByLabel('Repository').fill(`bmt/${name}`)
+  await page.getByRole('button', { name: 'Add workspace' }).click()
+  await page.getByRole('link', { name }).click()
+  await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
+  await expect(page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' })).toBeVisible()
+
+  // Reloading asks the server for an address with a dot in it.
+  await page.reload()
+  await expect(page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' })).toBeVisible()
+})
