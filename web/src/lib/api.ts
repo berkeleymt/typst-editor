@@ -164,7 +164,10 @@ export const renamePath = (slug: string, session: string, from: string, to: stri
 export const duplicateFile = (slug: string, session: string, path: string) =>
   json<string>(`${sessionUrl(slug, session)}/duplicate`, post({ path }))
 
-/** A description of a commit of `paths`, drafted by a model; null if there is none. */
+/** Saves everyone's live edits to the session now, instead of a moment after they stop typing. */
+export const saveSession = (slug: string, session: string) => json<void>(`${sessionUrl(slug, session)}/save`, post({}))
+
+/** A description of a commit of `paths` as last saved, drafted by a model; null if there is none. */
 export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
   json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ paths }), signal })
 

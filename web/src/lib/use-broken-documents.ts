@@ -1,8 +1,8 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { checkDocuments } from './api'
+import { checkDocuments, type SessionView } from './api'
 
-type Chosen = { slug: string; session: string; paths: string[]; version: string; isSaving: boolean }
+type Chosen = { slug: string; session: SessionView; paths: string[]; isSaving: boolean }
 
 /** While people type, only a pause is checked. */
 const PAUSE_MS = 800
@@ -20,18 +20,20 @@ const pause = (signal: AbortSignal) =>
 
 /**
  * The documents that a commit of `paths` would break, from the latest check
- * that finished. Another `version` of the same files is checked again.
+ * that finished. The same files are checked again once their contents or the
+ * default branch changed.
  */
-export function useBrokenDocuments({ slug, session, paths, version, isSaving }: Chosen) {
+export function useBrokenDocuments({ slug, session, paths, isSaving }: Chosen) {
   const queryClient = useQueryClient()
   const chosen = paths.toSorted()
-  const queryKey = ['broken-documents', slug, session, chosen, version, isSaving]
+  const version = [session.base_commit, ...session.files.filter((f) => paths.includes(f.path)).map((f) => f.blob)].join()
+  const queryKey = ['broken-documents', slug, session.id, chosen, version, isSaving]
   const [isWaiting, setIsWaiting] = useState(false)
   const { data } = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
       await pause(signal)
-      return checkDocuments(slug, session, chosen, signal)
+      return checkDocuments(slug, session.id, chosen, signal)
     },
     // What is found while text is still being saved is dropped once it is.
     enabled: chosen.length > 0 && !isSaving,
@@ -49,7 +51,7 @@ export function useBrokenDocuments({ slug, session, paths, version, isSaving }: 
     if (!checked) {
       setIsWaiting(true)
       await queryClient.cancelQueries({ queryKey })
-      checked = await checkDocuments(slug, session, chosen, AbortSignal.timeout(WAIT_MS)).catch(() => undefined)
+      checked = await checkDocuments(slug, session.id, chosen, AbortSignal.timeout(WAIT_MS)).catch(() => undefined)
       if (checked) queryClient.setQueryData(queryKey, checked)
       setIsWaiting(false)
     }

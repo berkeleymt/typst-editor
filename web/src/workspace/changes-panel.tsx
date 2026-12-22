@@ -85,8 +85,7 @@ export function picksOf(session: SessionView, renames: ReadonlyMap<string, strin
   // Someone else can rename a file after it was unticked.
   const isLeft = (path: string) => left.has(path) || left.has(renames.get(path) ?? path)
   const picked = allowed.filter((path) => !isLeft(path))
-  const version = [session.base_commit, ...session.files.filter((f) => picked.includes(f.path)).map((f) => f.blob)].join()
-  return { paths, clashing, allowed, picked, version }
+  return { paths, clashing, allowed, picked }
 }
 
 const labelOf = (count: number) => (count === 0 ? 'Uncommitted changes' : `${count} uncommitted ${count === 1 ? 'change' : 'changes'}`)
@@ -119,7 +118,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
   const tick = (paths: string[], isTicked: boolean) => setLeft(isTicked ? new Set([...left].filter((path) => !paths.some((p) => p === path || renames.get(p) === path))) : new Set([...left, ...paths]))
 
-  const { paths, clashing, allowed, picked, version } = picksOf(session, renames, left)
+  const { paths, clashing, allowed, picked } = picksOf(session, renames, left)
   const notes = new Map<string, string>()
   for (const { path, from } of session.changes) if (from) notes.set(path, `Was ${from}`)
   // Settled by taking the branch's version: nothing changes, but the commit records it.
@@ -127,9 +126,9 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   for (const path of clashing) notes.set(path, 'Resolve its conflict first')
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 
-  const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [], version })
+  const { text: draft } = useDraftedDescription({ slug, session, paths: typed === null ? picked : [] })
   const message = typed ?? draft ?? ''
-  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session: session.id, paths: picked, version, isSaving })
+  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session, paths: picked, isSaving })
 
   const commit = useMutation({
     mutationFn: async ({ picked }: { picked: string[]; rest: number }) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
