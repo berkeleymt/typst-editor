@@ -72,6 +72,8 @@ const look = EditorView.theme({
   '.cm-panels': { backgroundColor: color.panel, color: color.ink },
   '.cm-panels-bottom': { borderTop: `1px solid ${color.line}` },
   '.cm-vim-panel': { padding: '5px 14px', fontFamily: font.code, fontSize: text.body },
+  '.cm-vim-message': { color: `${color.ink} !important` },
+  '.cm-vim-message.cm-vim-problem': { color: `${color.bad} !important` },
   '.cm-vim-panel input': { fontFamily: font.code, color: color.ink },
 
   // Below dialogs, which can open while one shows.
