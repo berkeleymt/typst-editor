@@ -77,6 +77,8 @@ export type SessionNotice = {
    */
   type: 'restored' | 'discarded'
   path: string
+  /** For `discarded`: the name the file went back to if that undid a rename. */
+  from?: string | null
   by: { id: string; name: string }
   /** The id under `.../saved/{id}` of the content from before; null if there was none. */
   saved: string | null

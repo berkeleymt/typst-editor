@@ -326,7 +326,10 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
         .post(&discard, json!({ "path": "lib/style.typ" }))
         .await
         .json();
-    assert_eq!(deleted, json!({ "discarded": true, "saved": null }));
+    assert_eq!(
+        deleted,
+        json!({ "discarded": true, "saved": null, "from": null })
+    );
     assert_eq!(
         session.files().await,
         ["lib/style.typ", "main.typ", "notes.typ"]
@@ -342,7 +345,10 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
         .post(&discard, json!({ "path": "notes.typ" }))
         .await
         .json();
-    assert_eq!(untouched, json!({ "discarded": false, "saved": null }));
+    assert_eq!(
+        untouched,
+        json!({ "discarded": false, "saved": null, "from": null })
+    );
 
     // Grace gets her draft and the added file back from what was saved.
     let restore = format!("{}/restore", graces.path);
@@ -371,4 +377,160 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
     assert_eq!(remote.read("main.typ").unwrap(), "Kept change.\n");
     assert_eq!(remote.read("new.typ").unwrap(), "New.\n");
     assert!(remote.read("lib/style.typ").is_some());
+}
+
+/// A renamed file is one change: listed once, and committed or discarded as
+/// a whole.
+#[tokio::test]
+async fn a_rename_is_one_change() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let commit = format!("{}/commit", session.path);
+    let discard = format!("{}/discard", session.path);
+    let changes = async || session.view().await["changes"].clone();
+
+    // Renamed, then edited under the new name: still a rename.
+    session.rename("notes.typ", "journal.typ").await.ok();
+    session
+        .write("journal.typ", "Notes, now a journal.\n")
+        .await
+        .ok();
+    assert_eq!(
+        changes().await,
+        json!([{ "path": "journal.typ", "kind": "renamed", "from": "notes.typ" }])
+    );
+    // Renamed again: it remembers where it started. Renamed back: no change of name at all.
+    session.rename("journal.typ", "diary.typ").await.ok();
+    assert_eq!(
+        changes().await,
+        json!([{ "path": "diary.typ", "kind": "renamed", "from": "notes.typ" }])
+    );
+    session.rename("diary.typ", "notes.typ").await.ok();
+    assert_eq!(
+        changes().await,
+        json!([{ "path": "notes.typ", "kind": "modified", "from": null }])
+    );
+    // A new file that is renamed is just a new file.
+    session.write("draft.typ", "Draft.\n").await.ok();
+    session.rename("draft.typ", "essay.typ").await.ok();
+    // A folder: one rename per file in it.
+    session.rename("lib", "shared").await.ok();
+    assert_eq!(
+        changes().await,
+        json!([
+            { "path": "essay.typ", "kind": "added", "from": null },
+            { "path": "notes.typ", "kind": "modified", "from": null },
+            { "path": "shared/style.typ", "kind": "renamed", "from": "lib/style.typ" },
+        ])
+    );
+    assert_eq!(
+        ada.get("/api/w/docs").await.json()["sessions"][0]["changed"],
+        json!(["essay.typ", "notes.typ", "shared/style.typ"])
+    );
+
+    // Committing a rename by either name takes both sides.
+    let body = json!({ "message": "Move the styles", "paths": ["lib/style.typ"] });
+    assert!(ada.post(&commit, body).await.json()["commit"].is_string());
+    assert_eq!(remote.read("lib/style.typ"), None);
+    assert_eq!(remote.read("shared/style.typ").unwrap(), FILES[1].1);
+    assert_eq!(names(&changes().await), ["essay.typ", "notes.typ"]);
+
+    // Discarding a rename undoes it, and keeps the text under the name it goes back to.
+    session.rename("notes.typ", "journal.typ").await.ok();
+    let undone = ada
+        .post(&discard, json!({ "path": "journal.typ" }))
+        .await
+        .json();
+    assert_eq!(undone["discarded"], true);
+    assert_eq!(undone["from"], "notes.typ");
+    assert_eq!(
+        session.files().await,
+        ["essay.typ", "main.typ", "notes.typ", "shared/style.typ"]
+    );
+    assert_eq!(session.read("notes.typ").await.text(), "Notes.\n");
+    assert_eq!(names(&changes().await), ["essay.typ"]);
+    let kept = ada
+        .get(&format!("{}/saved?path=notes.typ", session.path))
+        .await
+        .json();
+    assert_eq!(kept[0]["id"], undone["saved"]);
+    let text = ada
+        .get(&format!(
+            "{}/saved/{}",
+            session.path,
+            undone["saved"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(text.text(), "Notes, now a journal.\n");
+}
+
+/// A conflict names the people in the session whose edits are on our side,
+/// counted since the file was last committed.
+#[tokio::test]
+async fn a_conflict_says_who_edited_our_side() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    for name in ["ada", "grace", "edsger"] {
+        app.idp.person(name, &[STAFF]);
+    }
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let edsger = app.sign_in("edsger").await;
+    let session = ada.start_session("docs").await;
+    let edits = format!("{}/edits?path=notes.typ", session.path);
+    let editors = async || -> Vec<String> {
+        let list = ada.get(&edits).await.json()["editors"].clone();
+        let mut names: Vec<String> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+
+    // Edsger edits the file and it is committed: his edits are no longer "ours to merge".
+    let mut e = edsger.session("docs", &session.id).live().await;
+    e.open("notes.typ").await;
+    e.append("notes.typ", "Edsger.\n").await;
+    session.saved("notes.typ", "Notes.\nEdsger.\n").await;
+    assert_eq!(editors().await, ["Edsger"]);
+    session.commit("Edsger's line").await.ok();
+    assert!(editors().await.is_empty());
+
+    // Grace types in it and Ada uploads over it; main changes it too.
+    let mut g = grace.session("docs", &session.id).live().await;
+    g.open("notes.typ").await;
+    g.append("notes.typ", "Grace.\n").await;
+    session
+        .saved("notes.typ", "Notes.\nEdsger.\nGrace.\n")
+        .await;
+    session
+        .write("notes.typ", "Notes.\nEdsger.\nGrace.\nAda.\n")
+        .await
+        .ok();
+    remote.push("Outside", &[("notes.typ", "Rewritten on main.\n")]);
+
+    let mut conflict = Value::Null;
+    assert!(
+        support::eventually(async || {
+            conflict = session.view().await["conflicts"][0].clone();
+            !conflict.is_null()
+        })
+        .await
+    );
+    assert_eq!(conflict["path"], "notes.typ");
+    let mut by: Vec<&str> = conflict["edited_by"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    by.sort();
+    assert_eq!(by, ["Ada", "Grace"]);
+    assert!(conflict["edited_by"][0]["id"].is_string());
 }

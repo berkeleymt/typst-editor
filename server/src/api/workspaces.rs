@@ -224,14 +224,21 @@ async fn show(
         Vec::new()
     } else {
         let repo = repo(&state, &access.workspace).await?;
+        let mut with_renames = Vec::new();
+        for session in open {
+            let renames = db::session_renames(&state.db, session.id).await?;
+            with_renames.push((session, renames));
+        }
         repo.run(move |r| {
-            open.into_iter()
-                .map(|session| {
+            with_renames
+                .into_iter()
+                .map(|(session, renames)| {
                     // A session whose ref can't be read is still listed.
                     let changed = (|| -> anyhow::Result<Vec<String>> {
                         let base = Oid::from_str(&session.base_commit)?;
                         let tip = ops::ref_head(r, &session.branch)?;
-                        Ok(ops::changed_files(r, base, tip)?
+                        let changed = ops::changed_files(r, base, tip)?;
+                        Ok(ops::with_renames(changed, &renames)
                             .into_iter()
                             .map(|f| f.path)
                             .collect())
@@ -314,8 +321,19 @@ struct SessionView {
     files: Vec<TreeEntry>,
     /// What committing would change on the default branch.
     changes: Vec<ChangedFile>,
-    /// Files also changed on the default branch that don't merge; they block committing.
-    conflicts: Vec<ops::Conflict>,
+    /// Files also changed on the default branch that don't merge; they block
+    /// committing them.
+    conflicts: Vec<ConflictView>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ConflictView {
+    #[serde(flatten)]
+    conflict: ops::Conflict,
+    /// Who in the session edited the file since it was last committed, latest
+    /// first: whose lines `mine` holds. Not known line by line.
+    edited_by: Vec<db::FileEditor>,
 }
 
 async fn show_session(
@@ -326,25 +344,41 @@ async fn show_session(
     let (session, repo, base) = session(&state, &access.workspace, session_id).await?;
     let refname = session.branch.clone();
     let branch = access.workspace.default_branch.clone();
-    let (files, changes, conflicts) = repo
-        .run(move |r| {
+    let renames = db::session_renames(&state.db, session.id).await?;
+    let (files, changes, conflicts) = {
+        let renames = renames.clone();
+        repo.run(move |r| {
             let tip = ops::ref_head(r, &refname)?;
             Ok((
                 ops::list_files(r, tip)?,
-                ops::changed_files(r, base, tip)?,
+                ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
                 ops::conflicts(r, &branch, base, tip)?,
             ))
         })
-        .await?;
+        .await?
+    };
+    let mut views = Vec::new();
+    for conflict in conflicts {
+        // A renamed file's edits are recorded under its new name.
+        let mut edited_by = db::file_editors(&state.db, session.id, &conflict.path)
+            .await?
+            .1;
+        for (_, to) in renames.iter().filter(|(from, _)| *from == conflict.path) {
+            edited_by.extend(db::file_editors(&state.db, session.id, to).await?.1);
+        }
+        views.push(ConflictView {
+            conflict,
+            edited_by,
+        });
+    }
     Ok(Json(SessionView {
         session,
         files,
         changes,
-        conflicts,
+        conflicts: views,
     }))
 }
 
-/// Closes the session and drops its uncommitted edits.
 async fn discard_session(
     State(state): State<AppState>,
     access: Access<Write>,
@@ -413,11 +447,32 @@ async fn rename(
     Path((_, session_id)): Path<(String, Uuid)>,
     Json(rename): Json<Rename>,
 ) -> Result<StatusCode, ApiError> {
-    let change = Change::Rename {
-        from: clean_path(&rename.from)?,
-        to: clean_path(&rename.to)?,
+    let (from, to) = (clean_path(&rename.from)?, clean_path(&rename.to)?);
+    // The files that move: `from` itself, or everything in it if it is a folder.
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let moved: Vec<(String, String)> = {
+        let (refname, from, to) = (session.branch.clone(), from.clone(), to.clone());
+        repo.run(move |r| {
+            let folder = format!("{from}/");
+            Ok(ops::list_files(r, ops::ref_head(r, &refname)?)?
+                .into_iter()
+                .filter(|f| f.path == from || f.path.starts_with(&folder))
+                .map(|f| {
+                    let now = format!("{to}{}", &f.path[from.len()..]);
+                    (f.path, now)
+                })
+                .collect())
+        })
+        .await?
     };
-    autosave(&state, &access, session_id, change).await
+    let change = Change::Rename {
+        from: from.clone(),
+        to: to.clone(),
+    };
+    let done = autosave(&state, &access, session_id, change).await?;
+    db::record_renames(&state.db, session.id, &moved).await?;
+    db::move_file_edits(&state.db, session.id, &from, &to).await?;
+    Ok(done)
 }
 
 /// Writes one file operation to the session's ref as an autosave commit.
@@ -430,6 +485,10 @@ async fn autosave(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
+    let put = match &change {
+        Change::Put { path, .. } => Some(path.clone()),
+        _ => None,
+    };
     let reset = match &change {
         Change::Put { path, .. } | Change::Delete { path } => Reset::Paths(vec![path.clone()]),
         Change::Rename { from, to } => Reset::Moved {
@@ -456,6 +515,10 @@ async fn autosave(
         // source or an existing target.
         .map_err(|e| bad(&e.to_string()))?;
     db::record_edit(&state.db, session.id, &access.user.id).await?;
+    if let Some(path) = put {
+        let by = std::slice::from_ref(&access.user.id);
+        db::record_file_edits(&state.db, session.id, &path, by).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -601,6 +664,8 @@ async fn restore(
     match restored {
         Restored::Done(kept) => {
             db::record_edit(&state.db, session.id, &access.user.id).await?;
+            let by = std::slice::from_ref(&access.user.id);
+            db::record_file_edits(&state.db, session.id, &request.path, by).await?;
             let notice = json!({
                 "type": "restored",
                 "path": request.path,
@@ -639,48 +704,67 @@ async fn discard_file(
     );
     let (user_id, file) = (access.user.id.clone(), path.clone());
 
-    // `None` if the session hasn't changed the file; else the id its content was saved under.
+    // `None` if the session hasn't changed the file. Else the id its content
+    // was saved under, and the name it went back to if a rename was undone.
     let discarded = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Option<Option<Uuid>>> = async {
+            let done: anyhow::Result<Option<(Option<Uuid>, Option<String>)>> = async {
                 let session = db::open_session(&db, workspace_id, session_id)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
+                let renames = db::session_renames(&db, session_id).await?;
                 let (refname, path) = (session.branch.clone(), file.clone());
-                let current = repo
+                let recorded = renames.clone();
+                // The paths to put back (both sides of a rename) and the content to keep.
+                let found = repo
                     .run(move |r| {
                         let tip = ops::ref_head(r, &refname)?;
-                        if !ops::changed_files(r, base, tip)?
-                            .iter()
-                            .any(|f| f.path == path)
-                        {
+                        let changed = ops::changed_files(r, base, tip)?;
+                        if !changed.iter().any(|f| f.path == path) {
                             return Ok(None);
                         }
-                        Ok(Some(ops::read_file(r, tip, &path)?))
+                        let paths = ops::with_both_sides(vec![path], &changed, &recorded);
+                        let mut content = None;
+                        for path in &paths {
+                            content = content.or(ops::read_file(r, tip, path)?);
+                        }
+                        Ok(Some((paths, content)))
                     })
                     .await?;
-                let Some(current) = current else {
+                let Some((paths, content)) = found else {
                     return Ok(None);
                 };
-                let kept = match current {
+                // A renamed file goes back to its old name; keep its content under that.
+                let renamed_from = renames
+                    .iter()
+                    .find(|(from, to)| paths.contains(from) && paths.contains(to))
+                    .map(|(from, _)| from.clone());
+                let keep_as = renamed_from.as_ref().unwrap_or(&file);
+                let kept = match content {
                     Some(content) => {
-                        Some(db::save_version(&db, session_id, &file, &content, &user_id).await?)
+                        Some(db::save_version(&db, session_id, keep_as, &content, &user_id).await?)
                     }
                     // The session had deleted the file: there is nothing to keep.
                     None => None,
                 };
                 // The same as settling a conflict in the default branch's favour.
-                let resolved = repo
-                    .run(move |r| {
-                        ops::resolve(r, &branch, base, &session.branch, &file, ops::Keep::Theirs)
-                    })
-                    .await?;
-                if let Resolved::Done(new_base) = resolved {
-                    db::set_session_base(&db, session_id, &new_base.to_string()).await?;
+                let mut base = base;
+                for path in paths.clone() {
+                    let (branch, refname) = (branch.clone(), session.branch.clone());
+                    let resolved = repo
+                        .run(move |r| {
+                            ops::resolve(r, &branch, base, &refname, &path, ops::Keep::Theirs)
+                        })
+                        .await?;
+                    if let Resolved::Done(new_base) = resolved {
+                        base = new_base;
+                        db::set_session_base(&db, session_id, &base.to_string()).await?;
+                    }
                 }
-                Ok(Some(kept))
+                db::forget_file_changes(&db, session_id, Some(&paths)).await?;
+                Ok(Some((kept, renamed_from)))
             }
             .await;
             let reset = matches!(done, Ok(Some(_))).then_some(Reset::Reconcile);
@@ -688,17 +772,22 @@ async fn discard_file(
         })
         .await??;
 
-    let Some(kept) = discarded else {
-        return Ok(Json(json!({ "discarded": false, "saved": null })));
+    let Some((kept, renamed_from)) = discarded else {
+        return Ok(Json(
+            json!({ "discarded": false, "saved": null, "from": null }),
+        ));
     };
     let notice = json!({
         "type": "discarded",
         "path": path,
+        "from": renamed_from,
         "by": { "id": access.user.id, "name": access.user.name },
         "saved": kept,
     });
     state.collab.notify(session.id, notice.to_string()).await;
-    Ok(Json(json!({ "discarded": true, "saved": kept })))
+    Ok(Json(
+        json!({ "discarded": true, "saved": kept, "from": renamed_from }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1171,11 +1260,19 @@ async fn commit(
 
                 let refname = session.branch.clone();
                 let token = repo.token().await?;
-                let everything = paths.is_none();
+                let renames = db::session_renames(&db, session.id).await?;
                 let outcome = repo
                     .run(move |r| {
                         let tip = ops::ref_head(r, &refname)?;
-                        // What goes to the default branch: all of the session, or the chosen files.
+                        // What goes to the default branch: all of the session, or the
+                        // chosen files, a renamed one with both its old and new path.
+                        let paths = match paths {
+                            Some(paths) => {
+                                let changed = ops::changed_files(r, base, tip)?;
+                                Some(ops::with_both_sides(paths, &changed, &renames))
+                            }
+                            None => None,
+                        };
                         let chosen = match &paths {
                             Some(paths) => match ops::select(r, base, tip, paths)? {
                                 Some(chosen) => chosen,
@@ -1190,14 +1287,14 @@ async fn commit(
                             ops::fetch(r, &token)?;
                             let outcome = ops::squash(r, &branch, base, chosen, &author, &message)?;
                             let Squash::Committed(commit) = outcome else {
-                                return Ok(Some((outcome, None)));
+                                return Ok(Some((outcome, None, paths)));
                             };
                             match ops::push(r, &branch, &token) {
                                 Ok(()) => {
                                     // The session carries on from the new commit,
                                     // still holding what wasn't chosen.
                                     let (new_base, _) = ops::follow(r, chosen, &refname, commit)?;
-                                    return Ok(Some((outcome, Some(new_base))));
+                                    return Ok(Some((outcome, Some(new_base), paths)));
                                 }
                                 Err(e) if attempt == PUSH_ATTEMPTS => {
                                     ops::fetch(r, &token)?;
@@ -1208,11 +1305,14 @@ async fn commit(
                         }
                     })
                     .await?;
-                let Some((outcome, new_base)) = outcome else {
+                let Some((outcome, new_base, paths)) = outcome else {
                     return Ok(None);
                 };
                 if let Some(new_base) = new_base {
-                    db::rebase_session(&db, session.id, &new_base.to_string(), everything).await?;
+                    let base = new_base.to_string();
+                    db::rebase_session(&db, session.id, &base, paths.is_none()).await?;
+                    // What was committed is no longer this session's change.
+                    db::forget_file_changes(&db, session.id, paths.as_deref()).await?;
                 }
                 Ok(Some(outcome))
             }

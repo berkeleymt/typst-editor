@@ -37,6 +37,8 @@ pub enum ChangeKind {
     Added,
     Modified,
     Deleted,
+    /// Moved from `from`; it may have been edited as well.
+    Renamed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -44,6 +46,63 @@ pub enum ChangeKind {
 pub struct ChangedFile {
     pub path: String,
     pub kind: ChangeKind,
+    /// Where a renamed file used to be.
+    pub from: Option<String>,
+}
+
+/// The recorded renames `(from, to)` that are renames right now: `from` is
+/// gone from the session and `to` is new in it.
+fn current_renames<'a>(
+    changed: &[ChangedFile],
+    renames: &'a [(String, String)],
+) -> Vec<&'a (String, String)> {
+    let is = |path: &str, kind| changed.iter().any(|f| f.path == path && f.kind == kind);
+    let mut current: Vec<&(String, String)> = Vec::new();
+    for rename in renames {
+        let (from, to) = rename;
+        if is(from, ChangeKind::Deleted)
+            && is(to, ChangeKind::Added)
+            && !current.iter().any(|(taken, _)| taken == from)
+        {
+            current.push(rename);
+        }
+    }
+    current
+}
+
+/// `changed` with each renamed file as one change instead of a deleted file
+/// and an added one.
+pub fn with_renames(changed: Vec<ChangedFile>, renames: &[(String, String)]) -> Vec<ChangedFile> {
+    let current = current_renames(&changed, renames);
+    changed
+        .iter()
+        .filter(|f| !current.iter().any(|(from, _)| *from == f.path))
+        .map(|f| match current.iter().find(|(_, to)| *to == f.path) {
+            Some((from, _)) => ChangedFile {
+                path: f.path.clone(),
+                kind: ChangeKind::Renamed,
+                from: Some(from.clone()),
+            },
+            None => f.clone(),
+        })
+        .collect()
+}
+
+/// `paths`, with the other side of every renamed file among them added, so
+/// that half a rename is never committed or discarded.
+pub fn with_both_sides(
+    mut paths: Vec<String>,
+    changed: &[ChangedFile],
+    renames: &[(String, String)],
+) -> Vec<String> {
+    for (from, to) in current_renames(changed, renames) {
+        match (paths.contains(from), paths.contains(to)) {
+            (true, false) => paths.push(to.clone()),
+            (false, true) => paths.push(from.clone()),
+            _ => {}
+        }
+    }
+    paths
 }
 
 pub struct Author {
@@ -216,6 +275,7 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
             files.push(ChangedFile {
                 path: path.to_owned(),
                 kind,
+                from: None,
             });
         }
     }
@@ -767,11 +827,13 @@ mod tests {
             [
                 ChangedFile {
                     path: "a/b/new.typ".into(),
-                    kind: ChangeKind::Added
+                    kind: ChangeKind::Added,
+                    from: None,
                 },
                 ChangedFile {
                     path: "main.typ".into(),
-                    kind: ChangeKind::Modified
+                    kind: ChangeKind::Modified,
+                    from: None,
                 },
             ]
         );
@@ -965,7 +1027,8 @@ mod tests {
             changed_files(&repo, new_base, tip).unwrap(),
             [ChangedFile {
                 path: "main.typ".into(),
-                kind: ChangeKind::Modified
+                kind: ChangeKind::Modified,
+                from: None,
             }]
         );
         assert!(matches!(

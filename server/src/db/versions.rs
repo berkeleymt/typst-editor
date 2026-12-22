@@ -145,3 +145,108 @@ pub async fn saved_version_content(
             .await?,
     )
 }
+
+/// Notes that these files were renamed, as `(from, to)`. A file renamed twice
+/// keeps its first name as `from`; one renamed back is no longer a rename.
+pub async fn record_renames(
+    db: &PgPool,
+    session_id: Uuid,
+    renames: &[(String, String)],
+) -> Result<()> {
+    let mut tx = db.begin().await?;
+    for (from, to) in renames {
+        let earlier: Option<String> = sqlx::query_scalar(
+            "DELETE FROM session_renames WHERE session_id = $1 AND to_path = $2
+             RETURNING from_path",
+        )
+        .bind(session_id)
+        .bind(from)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let origin = earlier.as_ref().unwrap_or(from);
+        sqlx::query("DELETE FROM session_renames WHERE session_id = $1 AND to_path = $2")
+            .bind(session_id)
+            .bind(to)
+            .execute(&mut *tx)
+            .await?;
+        if origin != to {
+            sqlx::query(
+                "INSERT INTO session_renames (session_id, from_path, to_path) VALUES ($1, $2, $3)",
+            )
+            .bind(session_id)
+            .bind(origin)
+            .bind(to)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The session's recorded renames, as `(from, to)`.
+pub async fn session_renames(db: &PgPool, session_id: Uuid) -> Result<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT from_path, to_path FROM session_renames WHERE session_id = $1 ORDER BY to_path",
+    )
+    .bind(session_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// These files' changes left the session (committed or discarded): forget who
+/// edited them and that they were renamed. All files, if `paths` is `None`.
+pub async fn forget_file_changes(
+    db: &PgPool,
+    session_id: Uuid,
+    paths: Option<&[String]>,
+) -> Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "DELETE FROM file_edits WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))",
+    )
+    .bind(session_id)
+    .bind(paths)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM session_renames
+         WHERE session_id = $1
+           AND ($2::text[] IS NULL OR to_path = ANY($2) OR from_path = ANY($2))",
+    )
+    .bind(session_id)
+    .bind(paths)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Who edited a file goes with it when it, or the folder it is in, is renamed.
+pub async fn move_file_edits(db: &PgPool, session_id: Uuid, from: &str, to: &str) -> Result<()> {
+    let (from_folder, to_folder) = (format!("{from}/"), format!("{to}/"));
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "DELETE FROM file_edits
+         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
+    )
+    .bind(session_id)
+    .bind(to)
+    .bind(&to_folder)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE file_edits
+         SET path = CASE WHEN path = $2 THEN $4 ELSE $5 || substr(path, length($3) + 1) END
+         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
+    )
+    .bind(session_id)
+    .bind(from)
+    .bind(&from_folder)
+    .bind(to)
+    .bind(&to_folder)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
