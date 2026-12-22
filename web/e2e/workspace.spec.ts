@@ -23,7 +23,7 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await alice.page.getByLabel('New path').fill('end.typ')
   await alice.page.keyboard.press('Enter')
   // Reading it before it has moved fails rather than giving another text.
-  await expect(async () => expect(await alice.savedText('end.typ')).toBe('End')).toPass({ timeout: 20_000 })
+  await expect.poll(() => alice.savedText('end.typ')).toBe('End')
   expect(await alice.savedText('chapters/intro.typ')).toBe('Intro')
 
   // Until the move is committed, the branch still has the file under its old name.
@@ -108,8 +108,7 @@ test('committing starts with a drafted description, and keeps what you type inst
     await expect.poll(() => alice.savedText(path)).toMatch(/ more$/)
   }
 
-  await page.getByRole('button', { name: /^Commit/ }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   const field = panel.getByLabel('What changed')
   await expect(field).toHaveValue('Draft for main.typ and other.typ')
 
@@ -131,12 +130,63 @@ test('committing starts with a drafted description, and keeps what you type inst
   await page.waitForTimeout(500)
   await expect(field).toHaveValue('Mine')
 
-  // A look at the files keeps it.
-  const sidebar = page.getByRole('radiogroup', { name: 'Sidebar' })
-  await sidebar.getByText('Files').click()
+  // Closing the list keeps it.
+  await page.keyboard.press('Escape')
   await expect(field).toBeHidden()
-  await sidebar.getByText('Changes').click()
+  await alice.openChanges()
   await expect(field).toHaveValue('Mine')
+})
+
+test('an address opens the list of changes, with and without a file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' more')
+  await expect.poll(() => alice.savedText('main.typ')).toMatch(/ more$/)
+
+  const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
+  for (const address of [alice.session.page('main.typ'), alice.session.workspacePage]) {
+    await page.goto(`${address}?committing=true`)
+    await expect(panel.getByRole('button', { name: 'Commit 1 file to main' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
+    expect(page.url()).not.toContain('committing')
+  }
+})
+
+test('Escape while composing text leaves the list of changes open', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' more')
+  await page.getByRole('button', { name: '1 uncommitted change' }).click()
+  const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
+  const description = panel.getByRole('textbox')
+  await description.dispatchEvent('keydown', { key: 'Escape', isComposing: true })
+  await expect(panel).toBeVisible()
+  await description.press('Escape')
+  await expect(panel).toBeHidden()
+})
+
+test('a button shrinks while it is clicked, not while what it opened is open', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' more')
+  for (const [name, opens] of [['1 uncommitted change', 'dialog'], ['More', 'menu']] as const) {
+    // Everything outside what is open is hidden from screen readers.
+    const button = page.getByRole('button', { name, exact: true, includeHidden: true })
+    await button.hover()
+    await page.mouse.down()
+    // A menu is open as soon as the button is down.
+    if (opens === 'dialog') await expect(button).toHaveCSS('scale', '0.97')
+    await page.mouse.up()
+    await expect(page.getByRole(opens)).toBeVisible()
+    await expect(button).toHaveCSS('scale', 'none')
+    await expect(button).toHaveAttribute('aria-expanded', 'true')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole(opens)).toBeHidden()
+  }
 })
 
 test("an admin turns drafted descriptions off in the workspace's settings", async ({ startSession }) => {
@@ -149,8 +199,11 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   }
   const drafts = await openSettings()
   await expect(drafts).toBeChecked()
+  // Reloading before it is saved would stop the request.
+  const saved = page.waitForResponse((r) => r.request().method() === 'PATCH')
   await drafts.click({ force: true })
   await expect(drafts).not.toBeChecked()
+  expect((await saved).ok()).toBe(true)
   // Saving doesn't take the focus away, so the keyboard still closes the window.
   await expect(drafts).toBeFocused()
   await page.keyboard.press('Escape')
@@ -244,10 +297,11 @@ test("a new workspace takes its repository's name, also in its address", async (
 
   // Another capitalization is the same workspace, still being edited.
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   await page.goto(`/BMT/${name.toLowerCase()}/main.typ`)
   await expect(page).toHaveURL(`/bmt/${name}/main.typ`)
-  await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
+  await expect(page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   await location.getByRole('link', { name: 'bmt', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible()
 })
@@ -278,7 +332,7 @@ test('links from before addresses had the repository and the file in them still 
 
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
   const long = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n')
-  const [alice, bob] = await startSession({ 'main.typ': long, 'old.typ': 'One\nTwo', 'dir/moved.typ': 'Same' }, 'Alice', 'Bob')
+  const [alice, bob] = await startSession({ 'main.typ': long, 'old.typ': 'One\nTwo', 'dir/moved.typ': 'Same', 'bytes.bin': 'Text' }, 'Alice', 'Bob')
   const { page, session } = alice
   const { api } = session
   await alice.open('main.typ')
@@ -288,10 +342,10 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   expect((await request.delete(`${api}/files/old.typ`)).ok()).toBe(true)
   expect((await request.put(`${api}/files/new.typ`, { data: 'A\nB\nC\n' })).ok()).toBe(true)
   expect((await request.put(`${api}/files/data.bin`, { data: Buffer.from([0xff, 0xfe, 0x00]) })).ok()).toBe(true)
+  expect((await request.put(`${api}/files/bytes.bin`, { data: Buffer.from([0xff, 0xfe, 0x01]) })).ok()).toBe(true)
   expect((await request.post(`${api}/rename`, { data: { from: 'dir/moved.typ', to: 'moved.typ' } })).ok()).toBe(true)
 
-  await page.getByRole('button', { name: /^Commit/ }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   const file = (name: string) => panel.getByRole('row', { name, exact: true })
   const counts = (name: string) => file(name).getByRole('img', { name: /added, \d+ removed/ })
   await expect(panel.getByLabel('What changed')).toBeFocused()
@@ -299,42 +353,248 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(counts('old.typ')).toHaveAccessibleName('0 added, 2 removed')
   await expect(counts('new.typ')).toHaveAccessibleName('3 added, 0 removed')
   await expect(counts('moved.typ')).toBeHidden()
+  // Counts say enough of a file whose lines changed.
+  await expect(file('main.typ').getByRole('img', { name: 'changed', exact: true })).toBeHidden()
+  await expect(file('bytes.bin').getByRole('img', { name: 'changed', exact: true })).toBeVisible()
+  await expect(file('old.typ').getByRole('img', { name: 'deleted', exact: true })).toBeVisible()
+  await expect(file('new.typ').getByRole('img', { name: 'added', exact: true })).toBeVisible()
   await expect(file('moved.typ').getByRole('img', { name: 'moved from dir/moved.typ' })).toBeVisible()
   await expect(counts('data.bin')).toBeHidden()
 
   // All of them open in one tab, at the file that was clicked, and it stays ticked.
-  const changesIn = (path: string) => page.getByRole('region', { name: `Changes in ${path}` })
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
   await file('main.typ').click()
-  await expect(changesIn('main.typ')).toContainText('Line 2 edited')
-  await expect(changesIn('main.typ')).toContainText('15 unchanged lines')
-  await expect(changesIn('moved.typ')).toContainText('Moved without other changes.')
-  await expect(changesIn('data.bin')).toContainText("This isn't a text file")
-  await expect(changesIn('old.typ')).toContainText('Two')
-  await expect(changesIn('old.typ').getByRole('button', { name: /^Edit file/ })).toBeHidden()
-  await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeChecked()
+  await expect(buffer).toContainText('Line 2 edited')
+  await expect(buffer).toContainText('15 unchanged lines')
+  await expect(buffer).toContainText('Moved without other changes.')
+  await expect(buffer).toContainText("This isn't a text file")
+  await expect(buffer.getByText('Two')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit file old.typ' })).toBeHidden()
+  await expect(panel).toBeHidden()
 
-  await page.setViewportSize({ width: 1400, height: 400 })
+  await page.setViewportSize({ width: 1400, height: 380 })
+  await alice.openChanges()
+  await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeChecked()
   await file('old.typ').click()
-  await expect(changesIn('old.typ').getByText('Two')).toBeInViewport()
-  await expect(changesIn('data.bin').getByText("This isn't a text file")).not.toBeInViewport()
+  await expect(buffer.getByText('Two')).toBeInViewport()
+  await alice.openChanges()
   await file('data.bin').click()
-  await expect(changesIn('data.bin').getByText("This isn't a text file")).toBeInViewport()
+  await expect(buffer.getByText("This isn't a text file").last()).toBeInViewport()
+  await expect(buffer.getByText('Two')).not.toBeInViewport()
   await page.setViewportSize({ width: 1400, height: 850 })
 
   // They follow what others type meanwhile.
   await bob.open('main.typ')
   await bob.typeAtEndOf(3, ' by Bob')
-  await expect(changesIn('main.typ')).toContainText('Line 3 by Bob')
+  await expect(buffer).toContainText('Line 3 by Bob')
+  await alice.openChanges()
   await expect(counts('main.typ')).toHaveAccessibleName('2 added, 2 removed')
+  await page.keyboard.press('Escape')
 
-  // Editing the file leaves the list open.
   await page.getByRole('button', { name: 'Edit file main.typ' }).click()
-  await expect(changesIn('main.typ')).toBeHidden()
+  await expect(buffer).toBeHidden()
   await expect(page.locator('.cm-content')).toContainText('Line 2 edited')
-  await expect(file('main.typ')).toBeVisible()
 
-  await panel.getByRole('button', { name: 'Commit 5 files to main' }).click()
-  await expect(panel).toContainText('Everything is on main')
+  // With nothing left to commit, the button goes too.
+  await alice.openChanges()
+  await panel.getByRole('button', { name: 'Commit 6 files to main' }).click()
+  await expect(panel).toBeHidden()
+  await expect(page.getByRole('button', { name: /uncommitted changes?$/i })).toBeHidden()
+})
+
+test('what was unfolded in the changes stays so while others edit, and nothing new is hidden', async ({ startSession }) => {
+  const lines = Array.from({ length: 40 }, (_, i) => `Row ${i + 1}.`)
+  const [alice] = await startSession({ 'a.typ': 'Alpha', 'b.typ': lines.join('\r\n'), 'c.typ': 'Gamma old' }, 'Alice')
+  const { page, session } = alice
+  const save = async (path: string, data: string) =>
+    expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
+  lines[1] = 'Row 2 edited.'
+  await save('b.typ', lines.join('\r\n'))
+  await save('c.typ', 'Gamma new')
+  await alice.open('c.typ')
+  await page.setViewportSize({ width: 1400, height: 400 })
+  await (await alice.openChanges()).getByRole('row', { name: 'b.typ', exact: true }).click()
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+  await expect(buffer.getByText('35 unchanged lines')).toBeVisible()
+  await expect(page.locator('.cm-line.cm-diff-added', { hasText: 'Gamma new' })).toBeVisible()
+
+  await save('b.typ', lines.filter((line) => line !== 'Row 20.').join('\r\n'))
+  await expect(page.locator('.cm-line.cm-diff-removed', { hasText: 'Row 20.' })).toBeVisible()
+
+  await buffer.getByText('17 unchanged lines').click()
+  await expect(buffer.getByText('Row 30.')).toBeAttached()
+  await save('a.typ', 'Alpha edited')
+  await expect(page.getByRole('button', { name: '3 uncommitted changes' })).toBeVisible()
+  await buffer.getByText('Row 40.').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.keyboard.type('Row 23.')
+  await page.keyboard.press('Shift+Enter')
+  const match = page.locator('.cm-searchMatch-selected')
+  await expect(match).toHaveText('Row 23.')
+  const header = await page.getByRole('button', { name: 'Edit file b.typ' }).boundingBox()
+  expect((await match.boundingBox())!.y).toBeGreaterThan(header!.y + header!.height)
+  await page.keyboard.press('ControlOrMeta+Home')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ControlOrMeta+Home')
+  await expect(buffer).toContainText('Alpha edited')
+  await expect(buffer.getByText('17 unchanged lines')).toHaveCount(0)
+})
+
+for (const keys of ['normal', 'vim']) {
+  test(`the cursor, selection and search run through every changed file, with ${keys} keys`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'Alpha old', 'b.typ': 'Beta old' }, 'Alice')
+    const { page, session } = alice
+    const { request } = page.context()
+    for (const [path, data] of [['a.typ', 'Alpha new'], ['b.typ', 'Beta new']]) {
+      expect((await request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
+    }
+    if (keys === 'vim') await alice.useVim()
+    await alice.open('a.typ')
+    await (await alice.openChanges()).getByRole('row', { name: 'a.typ', exact: true }).click()
+    const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+    await expect(buffer).toContainText('Beta new')
+    const line = page.locator('.cm-activeLine')
+
+    await buffer.getByText('Alpha old').click()
+    if (keys === 'vim') {
+      await page.keyboard.type('G')
+      await expect(line).toHaveText('Beta new')
+      await page.keyboard.type('gg/Beta old')
+      await page.keyboard.press('Enter')
+      await expect(line).toHaveText('Beta old')
+      await page.keyboard.type('i')
+    } else {
+      await page.keyboard.press('ControlOrMeta+a')
+      const selected = () => page.evaluate(() => getSelection()?.toString().split('\n'))
+      await expect.poll(selected).toEqual(expect.arrayContaining(['Alpha old', 'Alpha new', 'Beta old', 'Beta new']))
+      await page.keyboard.press('ControlOrMeta+f')
+      await page.keyboard.type('Beta old')
+      await page.keyboard.press('Enter')
+      await expect(page.locator('.cm-searchMatch-selected')).toHaveText('Beta old')
+      await page.keyboard.press('Escape')
+      await page.keyboard.type('x')
+    }
+    await expect(page.getByText('Press Edit file to change this')).toBeVisible()
+    expect(await alice.savedText('b.typ')).toBe('Beta new')
+  })
+}
+
+test('a long description in a short window leaves the files and the commit button in reach', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page, session: { api } } = alice
+  expect((await page.context().request.put(`${api}/files/main.typ`, { data: 'Main new' })).ok()).toBe(true)
+  await alice.open('main.typ')
+  await page.setViewportSize({ width: 1000, height: 300 })
+  const panel = await alice.openChanges()
+  await panel.getByLabel('What changed').fill(Array.from({ length: 40 }, (_, i) => `Line ${i}`).join('\n'))
+  const button = panel.getByRole('button', { name: 'Commit 1 file to main' })
+  await button.scrollIntoViewIfNeeded()
+  await expect(button).toBeInViewport({ ratio: 1 })
+  await panel.getByRole('row', { name: 'main.typ', exact: true }).scrollIntoViewIfNeeded()
+  await expect(panel.getByRole('row', { name: 'main.typ', exact: true })).toBeInViewport({ ratio: 1 })
+  await button.click()
+  await expect(panel).toHaveCount(0)
+})
+
+test('the cursor stays in its line of the changes while its file changes', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'Alpha', 'b.typ': 'One\nTwo\nThree' }, 'Alice')
+  const { page, session: { api } } = alice
+  const put = async (path: string, data: string) => expect((await page.context().request.put(`${api}/files/${path}`, { data })).ok()).toBe(true)
+  await put('a.typ', 'Alpha new')
+  await put('b.typ', 'One\nTwo new\nThree')
+  await alice.open('a.typ')
+  await page.goto(`${alice.session.page('a.typ')}?changes=b.typ`)
+  await page.locator('.cm-line', { hasText: 'Two new' }).click()
+  await put('b.typ', 'One\nTwo new\nThree more')
+  await expect(page.locator('.cm-line', { hasText: 'Three more' })).toBeVisible()
+  const current = () => page.evaluate(() => getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent)
+  expect(await current()).toBe('Two new')
+
+  // At the very start of a file, with a line more at the end of the one above.
+  await page.locator('.cm-line', { hasText: 'One' }).click()
+  await page.keyboard.press('Home')
+  await put('a.typ', 'Alpha new\nLast')
+  await expect(page.locator('.cm-line', { hasText: 'Last' })).toBeVisible()
+  expect(await current()).toBe('One')
+
+  // A selection up to there doesn't take in lines added after it.
+  await page.locator('.cm-line', { hasText: 'Alpha new' }).click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+ArrowDown')
+  const selected = () => page.evaluate(() => getSelection()?.toString())
+  const before = await selected()
+  await put('a.typ', 'Alpha new\nLast\nLater')
+  await expect(page.locator('.cm-line', { hasText: 'Later' })).toBeVisible()
+  expect(before).toContain('Last')
+  expect(await selected()).not.toContain('Later')
+
+  // Nor does one whose lines were all replaced take in the new ones.
+  await put('a.typ', 'Alpha new\nLast\nLater\nEnd')
+  await expect(page.locator('.cm-line', { hasText: 'End' })).toBeVisible()
+  await page.locator('.cm-line', { hasText: 'Last' }).click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  expect(await selected()).toContain('Last')
+  await put('a.typ', 'Red\nGreen\nBlue\nEnd')
+  await expect(page.locator('.cm-line', { hasText: 'Green' })).toBeVisible()
+  expect(await selected()).toBe('')
+})
+
+test('finding text at the end of folded lines shows it', async ({ startSession }) => {
+  const rest = Array.from({ length: 20 }, (_, i) => `Line ${i}`).join('\n')
+  const [alice] = await startSession({ 'main.typ': `Old\n${rest}\nAppendix` }, 'Alice')
+  const { page, session: { api } } = alice
+  expect((await page.context().request.put(`${api}/files/main.typ`, { data: `New\n${rest}\nAppendix` })).ok()).toBe(true)
+  await alice.open('main.typ')
+  await page.goto(`${alice.session.page('main.typ')}?changes=main.typ`)
+  await expect(page.getByRole('button', { name: 'unchanged lines' })).toBeVisible()
+  await page.locator('.cm-line', { hasText: 'New' }).click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.keyboard.type('Appendix')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.cm-searchMatch-selected')).toHaveText('Appendix')
+})
+
+test('a copy of a changed file shows all its lines and leaves the folds of the other alone', async ({ startSession }) => {
+  const rows = Array.from({ length: 20 }, (_, i) => `Row ${i}`)
+  const [alice] = await startSession({ 'b.typ': rows.join('\n') }, 'Alice')
+  const { page, session: { api } } = alice
+  const put = async (path: string, data: string) => expect((await page.context().request.put(`${api}/files/${path}`, { data })).ok()).toBe(true)
+  const text = ['Title', ...rows].join('\n')
+  await put('b.typ', text)
+  await alice.open('b.typ')
+  await page.goto(`${alice.session.page('b.typ')}?changes=b.typ`)
+  const fold = page.getByRole('button', { name: 'unchanged lines' })
+  await expect(fold).toBeVisible()
+  const words = await fold.textContent()
+  await put('a.typ', text)
+  await expect(page.getByRole('button', { name: 'Edit file a.typ' })).toBeVisible()
+  await expect(page.locator('.cm-line.cm-diff-added')).toHaveCount(22)
+  await expect(fold).toHaveText([words!])
+})
+
+test('replacing every row of a big new file does not freeze the changes', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page, session: { api } } = alice
+  const rows = (name: string) => Array.from({ length: 10_000 }, (_, i) => `${name} ${i}`).join('\n')
+  const put = async (data: string) => expect((await page.context().request.put(`${api}/files/data.csv`, { data })).ok()).toBe(true)
+  await put(rows('old'))
+  await alice.open('main.typ')
+  await page.goto(`${alice.session.page('main.typ')}?changes=data.csv`)
+  await expect(page.locator('.cm-line').getByText('old 0', { exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    const w = window as unknown as { longest: number }
+    w.longest = 0
+    let last = performance.now()
+    setInterval(() => {
+      w.longest = Math.max(w.longest, performance.now() - last)
+      last = performance.now()
+    }, 20)
+  })
+  await put(rows('new'))
+  await expect(page.locator('.cm-line').getByText('new 0', { exact: true })).toBeVisible({ timeout: 30_000 })
+  expect(await page.evaluate(() => (window as unknown as { longest: number }).longest)).toBeLessThan(3000)
 })
 
 test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {
@@ -343,21 +603,23 @@ test('a rename while the changes are open keeps the file open and unticked', asy
   await alice.open('main.typ')
   await alice.typeAtEndOf(1, ' edited')
   await expect.poll(() => alice.savedText('main.typ')).toBe('Main edited')
-  await page.getByRole('button', { name: /^Commit/ }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   const message = panel.getByLabel('What changed')
   await expect(message).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
   await page.locator('.cm-content').click()
-  await expect(message).not.toBeFocused()
-  await page.getByRole('button', { name: 'Commit 1', exact: true }).click()
+  await page.keyboard.press('ControlOrMeta+s')
   await expect(message).toBeFocused()
 
   await tick(panel, 'main.typ')
   await panel.getByRole('row', { name: 'main.typ', exact: true }).click()
-  await expect(page.getByRole('region', { name: 'Changes in main.typ' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit file main.typ' })).toBeVisible()
   await bob.rename('main.typ', 'moved.typ')
-  await expect(page.getByRole('region', { name: 'Changes in moved.typ' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit file moved.typ' })).toBeVisible()
+  await alice.openChanges()
   await expect(panel.getByRole('checkbox', { name: 'moved.typ', exact: true })).not.toBeChecked()
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Edit file moved.typ' }).click()
   await expect(page.locator('.cm-content')).toContainText('Main edited')
   await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
@@ -371,8 +633,7 @@ test("a folder's checkbox takes every changed file in it", async ({ startSession
     expect((await request.put(`${session.api}/files/${path}`, { data: 'New' })).ok()).toBe(true)
   }
   await alice.open('main.typ')
-  await page.getByRole('button', { name: /^Commit/ }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   await expect(panel.getByRole('row', { name: 'b.typ', exact: true })).toBeVisible()
   await expect(panel.getByRole('row', { name: 'same.typ', exact: true })).toBeHidden()
 
@@ -394,15 +655,14 @@ test('a deleted file and the folder that took its name each have a row', async (
   expect((await request.delete(`${api}/files/notes`)).ok()).toBe(true)
   expect((await request.put(`${api}/files/notes/a.typ`, { data: 'New notes' })).ok()).toBe(true)
   await alice.open('main.typ')
-  await page.getByRole('button', { name: /^Commit/ }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   const rows = panel.getByRole('row', { name: 'notes', exact: true })
   await expect(rows).toHaveCount(2)
-  await rows.last().click()
-  await expect(page).toHaveURL(/changes=notes(&|$)/)
   await expect(panel.getByRole('row', { name: 'a.typ', exact: true })).toBeVisible()
   await rows.first().click()
   await expect(panel.getByRole('row', { name: 'a.typ', exact: true })).toBeHidden()
+  await rows.last().click()
+  await expect(page).toHaveURL(/changes=notes(&|$)/)
 })
 
 test('a deleted folder has no actions for the file that took its name', async ({ startSession }) => {
@@ -424,7 +684,7 @@ test('a deleted folder has no actions for the file that took its name', async ({
   await expect(page.getByLabel('New name')).toHaveCount(1)
   await page.getByLabel('New name').fill('moved.typ')
   await page.keyboard.press('Enter')
-  await expect(async () => expect(await alice.savedText('moved.typ')).toBe('New notes')).toPass({ timeout: 20_000 })
+  await expect.poll(() => alice.savedText('moved.typ')).toBe('New notes')
 })
 
 test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {
@@ -432,20 +692,19 @@ test('renaming a folder leaves its unticked deleted file unticked', async ({ sta
   const { page } = alice
   await alice.remove('guides/gone.typ')
   await alice.open('main.typ')
-  await page.getByRole('button', { name: /^Commit/ }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   const gone = panel.getByRole('checkbox', { name: 'guides/gone.typ', exact: true })
   await expect(gone).toBeChecked()
   await tick(panel, 'guides/gone.typ')
 
-  await page.getByText('Files', { exact: true }).click()
+  await page.keyboard.press('Escape')
   await page.getByRole('row', { name: 'guides', exact: true }).click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
   await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.type('docs')
   await page.keyboard.press('Enter')
   await expect(page.getByRole('row', { name: 'docs', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: /^Commit/ }).click()
+  await alice.openChanges()
   await expect(panel.getByRole('checkbox', { name: 'docs/a.typ', exact: true })).toBeChecked()
   await expect(gone).not.toBeChecked()
 })
@@ -458,7 +717,7 @@ test('committing one of two changed files leaves the other uncommitted', async (
   await bob.typeAtEndOf(1, ' from Bob')
   await expectText([alice], 'main.typ', 'Main from Alice')
   await expectText([bob], 'other.typ', 'Other from Bob')
-  await expect(alice.page.getByRole('button', { name: 'Commit 2' })).toBeVisible()
+  await expect(alice.page.getByRole('button', { name: '2 uncommitted changes' })).toBeVisible()
 
   await alice.commit('Change main', 'main.typ')
   expect(server.read(repo, 'main.typ')).toBe('Main from Alice')
@@ -466,7 +725,7 @@ test('committing one of two changed files leaves the other uncommitted', async (
   expect(server.newestMessage(repo)).toMatch(/^Change main\n/)
   await expectText([bob], 'other.typ', 'Other from Bob')
 
-  await expect(bob.page.getByRole('button', { name: 'Commit 1' })).toBeVisible()
+  await expect(bob.page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
   await bob.commit('Change other')
   expect(server.read(repo, 'main.typ')).toBe('Main from Alice')
   expect(server.read(repo, 'other.typ')).toBe('Other from Bob')
@@ -485,7 +744,7 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   expect(await alice.sessionIds()).toEqual([])
 
   await Promise.all(people.map(({ page }) => page.getByRole('button', { name: 'Edit', exact: true }).click()))
-  for (const { page } of people) await expect(page.getByRole('button', { name: /^Commit/ })).toBeVisible()
+  for (const { page } of people) await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   expect(await alice.sessionIds()).toHaveLength(1)
 
   await alice.typeAtEndOf(1, ' together')
@@ -727,7 +986,7 @@ test('a line shows under the title of the files while they are scrolled', async 
   const [alice] = await startSession({ 'main.typ': 'Main', ...files }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  const header = page.getByRole('radiogroup', { name: 'Sidebar' }).locator('../..')
+  const header = page.getByText('Files', { exact: true }).locator('..')
   const tree = page.getByRole('treegrid', { name: 'Files' })
   await expect(tree.getByRole('row', { name: 'part-10.typ' })).toBeVisible()
   await expect(header).toHaveCSS('box-shadow', 'none')
