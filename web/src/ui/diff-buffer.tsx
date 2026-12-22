@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom'
 
 import { type BufferFile, type BufferLine, linesOf, quietRuns } from '@/lib/diff-buffer'
 import { defaultKeys, searchKeys } from '@/lib/editor-setup'
+import { Jumps } from '@/lib/jumps'
 import { typstSyntax } from '@/lib/typst-syntax'
 import { codeColors, codeTheme } from './code-theme'
 import { readOnlyText } from './read-only'
@@ -399,7 +400,9 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
   ])
 
   useEffect(() => {
-    const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: extensions() }) })
+    const jumps = new Jumps()
+    const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [jumps.extension, extensions()] }) })
+    jumps.follow(editor, '')
     view.current = editor
     const onScroll = () => scrolled(editor)
     editor.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
