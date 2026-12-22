@@ -448,6 +448,13 @@ test('the cursor stays in its line of the changes while its file changes', async
   await expect(page.locator('.cm-line', { hasText: 'Three more' })).toBeVisible()
   const current = () => page.evaluate(() => getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent)
   expect(await current()).toBe('Two new')
+
+  // At the very start of a file, with a line more at the end of the one above.
+  await page.locator('.cm-line', { hasText: 'One' }).click()
+  await page.keyboard.press('Home')
+  await put('a.typ', 'Alpha new\nLast')
+  await expect(page.locator('.cm-line', { hasText: 'Last' })).toBeVisible()
+  expect(await current()).toBe('One')
 })
 
 test('finding text at the end of folded lines shows it', async ({ startSession }) => {
