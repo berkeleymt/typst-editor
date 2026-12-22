@@ -196,7 +196,7 @@ const styles = stylex.create({
   },
   note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
   stale: { opacity: 0.5, transitionDelay: `${OUTDATED_AFTER_MS}ms` },
-  popup: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', outline: 'none' },
+  popup: { width: 420, maxWidth: '90vw', maxHeight: 'inherit', overflow: 'auto', outline: 'none' },
   bad: { color: color.bad },
   errors: { display: 'flex', flexDirection: 'column', gap: 4, padding: 8 },
   insteadOfPages: { position: 'absolute', insetInline: 0, top: 0 },
@@ -249,7 +249,7 @@ function OutOfDate({ errors, file, onOpen }: { errors: Problem[]; file?: string;
         <CircleAlert size={13} {...stylex.props(styles.bad)} />
         Out of date
       </Button>
-      <Floating placement="bottom end">
+      <Floating placement="bottom end" maxHeight={320}>
         <Dialog aria-label="Why the preview is out of date" className={cls(styles.popup)}>
           {({ close }) => (
             <Errors
