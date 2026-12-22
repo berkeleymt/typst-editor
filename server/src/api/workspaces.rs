@@ -498,6 +498,7 @@ async fn delete_file(
             db::merge_file_edits(&state.db, session_id, &path, &from).await?;
         }
     }
+    db::forget_renames_to(&state.db, session_id, &path).await?;
     Ok(done)
 }
 
@@ -1686,6 +1687,9 @@ async fn restore_all(
                 let mut files = Vec::new();
                 let mut changes = Vec::new();
                 for (path, now, then) in differing {
+                    if then.is_none() {
+                        db::forget_renames_to(&db, session_id, &path).await?;
+                    }
                     let kept = match now {
                         Some(now) => {
                             Some(db::save_version(&db, session_id, &path, &now, &user_id).await?)

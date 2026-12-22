@@ -322,6 +322,20 @@ pub async fn record_renames(
     Ok(())
 }
 
+/// Drops the renames to `path`, or to files in it if it was a folder, once it
+/// is deleted: a file made there later is a new one.
+pub async fn forget_renames_to(db: &PgPool, session_id: Uuid, path: &str) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM session_renames
+         WHERE session_id = $1 AND (to_path = $2 OR starts_with(to_path, $2 || '/'))",
+    )
+    .bind(session_id)
+    .bind(path)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// The session's recorded renames, as `(from, to)`.
 pub async fn session_renames(db: &PgPool, session_id: Uuid) -> Result<Vec<(String, String)>> {
     Ok(sqlx::query_as(
