@@ -1,10 +1,11 @@
 import * as stylex from '@stylexjs/stylex'
-import { type ReactNode, useContext, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useState } from 'react'
 import { Autocomplete, AutocompleteStateContext, Dialog, Input, Menu, MenuItem, SearchField } from 'react-aria-components'
 
 import { FilePlus, FileText, Search } from './icons'
 import type { Command } from '../lib/commands'
 import { fuzzyFilter } from '../lib/fuzzy'
+import { announceTyping } from '../lib/quiet'
 import { Overlay } from './dialog'
 import { Kbd } from './kbd'
 import { cls, shared } from './styles'
@@ -58,6 +59,7 @@ export function Palette({ mode, onClose, ...props }: Props) {
 
 function Contents({ start, files, commands, lines = [], isSearching = false, onOpenFile, onOpenLine, onType, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string }) {
   const [input, setInput] = useState(start)
+  useEffect(announceTyping, [input])
 
   let rows: Row[]
   if (input.startsWith('>')) {
