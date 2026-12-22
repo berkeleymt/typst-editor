@@ -27,7 +27,7 @@ test('replacing a branch with one inside it does not stop syncing or commits', a
   expect(server.read(repo, 'main.typ')).toBe('Alpha typed\nBravo\nCharlie pushed again')
 })
 
-test.fail('a fix made here and outside stays reverted once it is reverted outside', async ({ startSession, server }) => {
+test('a fix made here and outside stays reverted once it is reverted outside', async ({ startSession, server }) => {
   const people = await startSession(FILES, 'Alice', 'Bob')
   const [alice, bob] = people
   const { repo } = alice.session
