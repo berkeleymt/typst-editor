@@ -593,7 +593,7 @@ function Workspace({ slug }: { slug: string }) {
         </EmptyState>
       )
     }
-    if (isImage(file)) return <ImageView src={fileUrlAt(at, file)} path={file} />
+    if (isImage(file)) return <ImageView key={file} at={at} path={file} />
     if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
       socket &&

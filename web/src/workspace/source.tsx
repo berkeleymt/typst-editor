@@ -5,7 +5,10 @@ import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
+import { currentContentQuery } from '../lib/history'
+import { imageOf } from '../lib/images'
 import type { LiveFile, SessionSocket } from '../lib/live'
+import { useDataUrl } from '../lib/use-data-url'
 import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
 import { relative } from '../lsp/files'
@@ -26,11 +29,13 @@ export const isImage = (path: string) => IMAGE.test(path)
 
 type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'awareness' | 'language' | 'compareTo'>
 
-export const ImageView = ({ src, path }: { src: string; path: string }) => (
-  <div {...stylex.props(styles.imagePane)}>
-    <img src={src} alt={path} {...stylex.props(shared.checkered, styles.image)} />
-  </div>
-)
+/** An image as it is at `at`, a `sessionUrl` or a `commitUrl`. */
+export function ImageView({ at, path }: { at: string; path: string }) {
+  // Until the new one is here, so the image doesn't blink when a session starts.
+  const { data: content } = useQuery({ ...currentContentQuery(at, path), placeholderData: (old) => old })
+  const src = useDataUrl(useMemo(() => imageOf(content, path), [content, path]))
+  return <div {...stylex.props(styles.imagePane)}>{src && <img src={src} alt={path} {...stylex.props(shared.checkered, styles.image)} />}</div>
+}
 
 const NotText = ({ path }: { path: string }) => (
   <EmptyState icon={<FileText size={20} />} title="Not a text file">
