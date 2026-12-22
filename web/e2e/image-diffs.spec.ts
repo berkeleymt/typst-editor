@@ -9,8 +9,8 @@ const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 
 /** Opens the newest commit in the history. */
 async function openNewest({ page, session }: Person) {
-  const { entries } = await (await page.request.get(`/api${session.workspacePage}/log?limit=1`)).json()
-  await page.goto(`${session.workspacePage}/history?entry=${entries[0].id}`)
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
 }
 
 const image = (page: Page, name: string) => page.locator('article, .cm-diff-header').getByRole('img', { name, exact: true })
@@ -26,7 +26,7 @@ test('a commit shows the images it added, and old and new of those it changed', 
   await alice.replace('logo.svg', picture('blue').replace('width="40"', 'width="60"'))
   await alice.replace('new.png', PIXEL)
   await alice.replace('broken.png', Buffer.from([0xff, 0xfe, 0x00]))
-  await alice.delete('old.svg')
+  await alice.remove('old.svg')
   await alice.commit('Change the pictures')
 
   await openNewest(alice)
@@ -63,7 +63,7 @@ test('uncommitted images are shown in the changes, and make room for themselves'
   await alice.open('main.typ')
   await alice.replace('logo.svg', tall)
   await alice.replace('new.png', PIXEL)
-  await alice.delete('old.svg')
+  await alice.remove('old.svg')
   await alice.replace('z.typ', 'Last edited')
   await page.setViewportSize({ width: 1400, height: 400 })
   await page.getByRole('button', { name: /^Commit/ }).click()
@@ -97,7 +97,7 @@ test('uncommitted images are shown in the changes, and make room for themselves'
   await alice.replace('logo.svg', tall.replace('width="40"', 'width="60"'))
   await expectDrawn(page, 'logo.svg, after', 60)
 
-  await alice.delete('logo.svg')
+  await alice.remove('logo.svg')
   await expectDrawn(page, 'logo.svg', 40)
   await expect(image(page, 'logo.svg, after')).toHaveCount(0)
 })

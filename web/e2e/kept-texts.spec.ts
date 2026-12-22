@@ -71,6 +71,11 @@ test('text typed offline is shown to someone who lost access while the editor wa
   await page.getByRole('button', { name: 'Show your unsent edits' }).click()
   await expect(page.getByRole('listitem', { name: 'main.typ' })).toContainText('Alpha unsent')
 
+  // So is an old link.
+  await page.goto(`/w/${bob.session.workspace}?file=main.typ`)
+  await page.getByRole('button', { name: 'Show your unsent edits' }).click()
+  await expect(page.getByRole('listitem', { name: 'main.typ' })).toContainText('Alpha unsent')
+
   // It is still sent if Bob gets access again.
   server.setOthersRole(bob.session.workspace, 'edit')
   await page.goto(address)
@@ -119,7 +124,7 @@ test('others hear who discarded a file, and find what was there', async ({ start
   await expect(bob.page.getByText(notice)).toBeVisible()
   await expect(alice.page.getByText(notice)).toHaveCount(0)
   await bob.page.getByRole('button', { name: 'Show it' }).click()
-  await expect(bob.page).toHaveURL(/\/history\?.*entry=/)
+  await expect(bob.page).toHaveURL(/[?&]commit=/)
   await expect(bob.page.getByText('Alpha changed').first()).toBeVisible()
 })
 

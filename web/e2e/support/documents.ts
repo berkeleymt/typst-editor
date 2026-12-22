@@ -1,5 +1,5 @@
 /** Things to put in test documents. */
-import { gzipSync } from 'node:zlib'
+import { crc32, deflateSync, gzipSync } from 'node:zlib'
 
 /** A handbook with contents, included chapters, math and tables: exactly 12 or 52 pages. */
 export function handbook(pages: 12 | 52): Record<string, string> {
@@ -32,6 +32,29 @@ $ sum_(i=0)^${c} x_i^${part} = integral_0^1 f(t) dif t $
 /** A one-colour picture. */
 export const picture = (colour: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="${colour}"/></svg>`
+
+/** A transparent PNG with a black bar across the middle. */
+export function png(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data])
+    const length = Buffer.alloc(4)
+    length.writeUInt32BE(data.length)
+    const checksum = Buffer.alloc(4)
+    checksum.writeUInt32BE(crc32(body))
+    return Buffer.concat([length, body, checksum])
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  // 8 bits each of gray and alpha.
+  header.set([8, 4], 8)
+  const row = 1 + width * 2
+  const pixels = Buffer.alloc(row * height)
+  for (let y = Math.floor(height / 3); y < (height * 2) / 3; y++) {
+    for (let x = 0; x < width; x++) pixels[y * row + 2 + x * 2] = 255
+  }
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))])
+}
 
 /** A Universe package as it is downloaded. */
 export function packageArchive(files: Record<string, string>): Buffer {
