@@ -283,3 +283,14 @@ test('a line shows under the title of the files while they are scrolled', async 
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
 })
+
+test('the bottom bar shows where the cursor is after switching files', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.goToEndOf(3)
+  await expect(page.getByText('Ln 3, Col 6')).toBeVisible()
+  await page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'other.typ' }).click()
+  await expect(page.locator('.cm-content')).toHaveText('Other')
+  await expect(page.getByText('Ln 1, Col 1')).toBeVisible()
+})
