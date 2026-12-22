@@ -798,7 +798,10 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let mut changed: Vec<ChangedFile> = Vec::new();
     for file in changed_files(repo, base, tip)? {
         let (path, tip_id) = (&file.path, entry_id(&tip_tree, &file.path));
-        if tip_id == entry_id(&head_tree, path) {
+        // Both sides can also have dropped a file for a folder, or `head` for
+        // nothing: then only what is in the session's folder is its change.
+        let no_file = |tree| entry_at(tree, path).is_none() || is_folder(tree, path);
+        if tip_id == entry_id(&head_tree, path) || (no_file(&tip_tree) && no_file(&head_tree)) {
             continue;
         }
         if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {

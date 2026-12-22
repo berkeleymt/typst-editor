@@ -742,6 +742,31 @@ async fn a_folder_in_the_session_can_replace_a_file_pushed_in_its_place() {
     );
 }
 
+/// Main deletes the file that the session's folder was settled against, then
+/// puts it back: that is a new clash, not one already settled.
+#[tokio::test]
+async fn a_file_put_back_where_the_session_has_a_folder_conflicts_again() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("forms/waiver.typ", "Waiver.\n").await.ok();
+    remote.push("A file called forms", &[("forms", "A file.\n")]);
+    conflict(&session, "forms").await;
+    session.resolve("forms", "mine").await.ok();
+
+    remote.delete("No forms", "forms");
+    remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
+    session.saved("other.typ", "Main's other.\n").await;
+    remote.push("Forms again", &[("forms", "A file.\n")]);
+    conflict(&session, "forms").await;
+    let refused = session.commit("Forms are a folder").await;
+    refused.expect(StatusCode::CONFLICT);
+    assert_eq!(remote.read("forms").as_deref(), Some("A file.\n"));
+}
+
 /// The other way round: the session adds a file where main adds a folder.
 /// Keeping the file would delete main's folder, so that is refused; renaming
 /// the file keeps both.
