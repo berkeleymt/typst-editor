@@ -46,16 +46,25 @@ const look = EditorView.theme({
   '.cm-searchMatch': { backgroundColor: color.warnSoft, borderRadius: '2px' },
   '.cm-searchMatch-selected': { boxShadow: `0 0 0 1px ${color.warn}` },
 
-  // Vim's block cursor and its command line.
-  '&.cm-focused .cm-fat-cursor, .cm-fat-cursor': { background: 'none !important', color: `${color.panel} !important`, isolation: 'isolate' },
+  // Vim's block cursor and its command line. While a command waits for more keys, the plugin makes the
+  // cursor shorter from the top and its letter transparent; the letter stays put and only the block is cut.
+  '&.cm-focused .cm-fat-cursor, .cm-fat-cursor': {
+    display: 'flex',
+    alignItems: 'flex-end',
+    minWidth: '1ch', // A flex box leaves out text that is only a space.
+    lineHeight: 'normal !important',
+    background: 'none !important',
+    color: `${color.panel} !important`,
+    isolation: 'isolate',
+  },
+  '.cm-fat-cursor[style*="color: transparent"]': { clipPath: 'inset(0 0 -1em)' },
   '.cm-fat-cursor::before': {
     content: '""',
     position: 'absolute',
     zIndex: '-1',
     insetInline: '0',
-    top: '50%',
+    bottom: 'calc((1lh - 1.65em) / 2)',
     height: '1.65em',
-    transform: 'translateY(-50%)',
     backgroundColor: color.ink,
   },
   '&:not(.cm-focused) .cm-fat-cursor': { color: 'transparent !important', outline: 'none !important' },
