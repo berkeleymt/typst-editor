@@ -40,9 +40,9 @@ const styles = stylex.create({
   danger: { backgroundColor: color.badFill, color: color.onAccent },
   dangerHover: { filter: 'brightness(0.92)' },
 
-  sm: { height: 24, paddingInline: 8, fontSize: text.small },
-  md: { height: 28, paddingInline: 10, fontSize: text.body },
-  lg: { height: 36, paddingInline: 16, fontSize: text.body },
+  sm: { height: 26, paddingInline: 8, fontSize: text.small },
+  md: { height: 30, paddingInline: 10, fontSize: text.body },
+  lg: { height: 38, paddingInline: 16, fontSize: text.body },
   square: { aspectRatio: '1', paddingInline: 0 },
 
   content: { display: 'inline-flex', alignItems: 'center', gap: 6 },

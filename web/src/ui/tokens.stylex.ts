@@ -65,10 +65,12 @@ export const font = stylex.defineVars({
 })
 
 export const text = stylex.defineVars({
-  micro: '11px',
-  small: '12px',
-  body: '13px',
-  heading: '15px',
+  micro: '12px',
+  small: '13px',
+  body: '14px',
+  /** The editor. */
+  code: '15px',
+  heading: '16px',
   display: '22px',
 })
 
