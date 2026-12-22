@@ -1,6 +1,9 @@
-import { createFileRoute, Outlet, redirect } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, Outlet, redirect, useRouter } from '@tanstack/react-router'
+import { useEffect } from 'react'
 
 import { meQuery } from '@/lib/api'
+import { forgetDocuments, SIGNED_OUT } from '@/lib/live'
 import { Toaster } from '@/ui/toast'
 
 /** Everything behind sign-in. */
@@ -14,6 +17,22 @@ export const Route = createFileRoute('/_app')({
 })
 
 function AppLayout() {
+  const queryClient = useQueryClient()
+  const router = useRouter()
+
+  useEffect(() => {
+    const tabs = new BroadcastChannel(SIGNED_OUT)
+    tabs.onmessage = async () => {
+      // Everything fetched while signed in, revisions' text included.
+      queryClient.clear()
+      queryClient.setQueryData(meQuery.queryKey, null)
+      await router.navigate({ to: '/login' })
+      // After the editor has closed, so nothing is written again.
+      await forgetDocuments()
+    }
+    return () => tabs.close()
+  }, [queryClient, router])
+
   return (
     <div className="flex h-svh flex-col overflow-auto">
       <Outlet />
