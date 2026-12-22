@@ -7,8 +7,8 @@ import type { FileEntry, PagePlace } from '@/lib/api'
 
 import { Button, IconButton } from '../ui/button'
 import { Spinner } from '../ui/feedback'
-import { CircleAlert, FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
-import { Floating } from '../ui/menu'
+import { CircleAlert, ZoomIn, ZoomOut } from '../ui/icons'
+import { Floating, Menu } from '../ui/menu'
 import { PaneHeader } from '../ui/pane'
 import { ProblemList } from '../ui/problem-list'
 import { cls } from '../ui/styles'
@@ -142,6 +142,8 @@ type Props = {
   onOpenProblem: (problem: Problem) => void
   /** Whether the files can still change, unlike an old version's. */
   canFix?: boolean
+  /** Whether the preview has the window to itself. It has a zoom of its own then. */
+  isAlone?: boolean
   /** Buttons at the end of the header. */
   actions?: ReactNode
 }
@@ -158,6 +160,9 @@ const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { 
 const ZOOM_STEP = 1.2
 const MIN_ZOOM = 0.25
 const MAX_ZOOM = 6
+/** Pixels per point at 100%, the size on paper: CSS has 96 pixels in an inch, and Typst 72 points. */
+const ACTUAL_SIZE = 96 / 72
+const ZOOM_PERCENTS = [50, 75, 100, 125, 150, 200]
 
 /** How many errors the preview lists. A broken table can have thousands, and the list is drawn again as people type. */
 const MOST_LISTED = 50
@@ -167,6 +172,8 @@ const styles = stylex.create({
   scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
   pages: { transitionProperty: 'opacity', transitionDuration: motion.move },
   zoomed: (zoom: number) => ({ width: 'max-content', minWidth: '100%', '--point': `${zoom}px` }),
+  // Wide enough for three digits, so that the buttons beside it stay put.
+  percent: { minWidth: '4ch', textAlign: 'center', fontVariantNumeric: 'tabular-nums' },
   marker: {
     position: 'absolute',
     width: 12,
@@ -200,7 +207,7 @@ function Errors({ title, errors, file, onOpen }: { title: string; errors: Proble
   )
 }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, isAlone = false, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -398,7 +405,12 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   }, [ready, live])
 
   /** Pixels per point, or null to fit the pages to the width. */
-  const [zoom, setZoom] = useState<number | null>(null)
+  const [zooms, setZooms] = useState<{ beside: number | null; alone: number | null }>({ beside: null, alone: null })
+  const place = isAlone ? 'alone' : 'beside'
+  const zoom = zooms[place]
+  const setZoom = (next: number | null) => setZooms((old) => ({ ...old, [place]: next }))
+  /** How big the pages are on screen, chosen or fitted; null until there are some. */
+  const [percent, setPercent] = useState<number | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const marker = useRef<HTMLDivElement>(null)
   /** Where a page is on screen, and how many pixels a point on it takes. */
@@ -454,7 +466,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           top: spot.atTop ? -view.scrollTop : box.top + spot.y * box.height - y,
         })
       }
-      if (scale) spot = null
+      if (scale) {
+        spot = null
+        setPercent(Math.round((scale / ACTUAL_SIZE) * 100))
+      }
       note()
     })
     observer.observe(content)
@@ -550,14 +565,24 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
             Starting…
           </span>
         )}
-        {zoom !== null && (
-          <IconButton label="Fit to width" size="sm" onPress={() => setZoom(null)}>
-            <FitWidth size={15} />
-          </IconButton>
-        )}
         <IconButton label="Zoom out" size="sm" onPress={() => zoomBy(1 / ZOOM_STEP)}>
           <ZoomOut size={15} />
         </IconButton>
+        {percent !== null && (
+          <Menu
+            label="Zoom"
+            align="end"
+            entries={[
+              { label: 'Fit to width', checked: zoom === null, run: () => setZoom(null) },
+              'separator',
+              ...ZOOM_PERCENTS.map((choice) => ({ label: `${choice}%`, checked: zoom !== null && percent === choice, run: () => setZoom((choice / 100) * ACTUAL_SIZE) })),
+            ]}
+          >
+            <Button variant="ghost" size="sm" aria-label={`Zoom: ${percent}%`}>
+              <span {...stylex.props(styles.percent)}>{percent}%</span>
+            </Button>
+          </Menu>
+        )}
         <IconButton label="Zoom in" size="sm" onPress={() => zoomBy(ZOOM_STEP)}>
           <ZoomIn size={15} />
         </IconButton>

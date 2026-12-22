@@ -626,6 +626,7 @@ function Workspace({ slug }: { slug: string }) {
                 onProblems={setProblems}
                 open={file}
                 onOpenProblem={openProblem}
+                isAlone={!isSourceShown}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>

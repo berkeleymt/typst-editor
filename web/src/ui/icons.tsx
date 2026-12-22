@@ -52,7 +52,6 @@ export {
   Warning as TriangleAlert,
   TextAa as Type,
   ArrowsOutLineVertical as UnfoldVertical,
-  ArrowsOutLineHorizontal as FitWidth,
   UploadSimple as Upload,
   Users,
   X,

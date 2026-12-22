@@ -53,6 +53,12 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   // The room for pages, between the panel's paddings.
   const room = () => alice.preview.evaluate((pages) => pages.parentElement!.clientWidth - 32)
 
+  const zoom = page.getByRole('button', { name: /^Zoom: / })
+  const chooseZoom = async (choice: string) => {
+    await zoom.click()
+    await page.getByRole('menuitem', { name: choice, exact: true }).click()
+  }
+
   expect(await width()).toBeCloseTo(await room(), 0)
   const [first, second, small] = [await box(0), await box(1), await box(2)]
   expect(second.y - (first.y + first.height)).toBeCloseTo(16, 0)
@@ -108,9 +114,26 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   await expect.poll(width).toBeCloseTo(fitted, 0)
   expect(Math.abs((await middle()) - nearEnd)).toBeLessThan(0.02)
 
-  await page.getByRole('button', { name: 'Fit to width' }).click()
+  await chooseZoom('Fit to width')
   await expect.poll(async () => (await width()) - (await room())).toBeCloseTo(0, 0)
-  await expect(page.getByRole('button', { name: 'Fit to width' })).toHaveCount(0)
+
+  // At 100% a page is as big as on paper: A4 is 596 points wide, rounded up, and an inch is 72 points or 96 pixels.
+  await chooseZoom('100%')
+  const actual = (596 / 72) * 96
+  await expect.poll(width).toBeCloseTo(actual, 0)
+  await expect(zoom).toHaveText('100%')
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await expect(zoom).toHaveText('120%')
+
+  // With the window to itself, the preview starts out fitted; back beside the source, it is as it was.
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect.poll(async () => (await width()) - (await room())).toBeCloseTo(0, 0)
+  await expect(zoom).toHaveText(`${Math.round(((await width()) / actual) * 100)}%`)
+  await chooseZoom('75%')
+  await expect.poll(width).toBeCloseTo(actual * 0.75, 0)
+  await page.getByRole('button', { name: 'Show the source again' }).click()
+  await expect.poll(width).toBeCloseTo(actual * 1.2, 0)
+  await expect(zoom).toHaveText('120%')
 })
 
 test('text under the mouse is highlighted, and the document is prepared for a click', async ({ startSession }) => {
