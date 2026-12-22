@@ -361,3 +361,20 @@ test('a narrow window still has room for what can be done with a version', async
     await expect(shown(page).getByRole('button', { name })).toBeInViewport({ ratio: 1 })
   }
 })
+
+test('an older version can be chosen and read in a short window', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
+  await alice.commit('Add the doors')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 8.\n')
+  await alice.commit('Open later')
+
+  const { page } = alice
+  await page.setViewportSize({ width: 667, height: 270 })
+  await openHistory(alice)
+  await expect(version(page, 'Open later')).toBeInViewport({ ratio: 1 })
+  await version(page, 'Add the doors').click()
+  await expect(shown(page).getByRole('heading', { name: 'Add the doors' })).toBeVisible()
+  await shown(page).getByText('Doors open at 7.').scrollIntoViewIfNeeded()
+  await expect(shown(page).getByText('Doors open at 7.')).toBeInViewport({ ratio: 1 })
+})

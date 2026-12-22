@@ -17,20 +17,20 @@ import { personOf } from './person'
 const NARROW = '@media (max-width: 760px)'
 
 const styles = stylex.create({
-  screen: { display: 'flex', flexDirection: { default: 'row', [NARROW]: 'column' }, flexGrow: 1, minWidth: 0, height: '100%', minHeight: 0, backgroundColor: color.panel, color: color.ink },
+  screen: { display: 'flex', flexDirection: { default: 'row', [NARROW]: 'column' }, flexGrow: 1, minWidth: 0, height: '100%', minHeight: 0, overflowY: { default: 'visible', [NARROW]: 'auto' }, backgroundColor: color.panel, color: color.ink },
   side: {
     display: 'flex',
     flexDirection: 'column',
     width: { default: 320, [NARROW]: '100%' },
     height: { default: 'auto', [NARROW]: '40%' },
     flexShrink: 0,
-    minHeight: 0,
+    minHeight: { default: 0, [NARROW]: 200 },
     borderRightWidth: { default: 1, [NARROW]: 0 },
     borderBottomWidth: { default: 0, [NARROW]: 1 },
     borderColor: color.line,
   },
   list: { flexGrow: 1, minHeight: 0 },
-  detail: { flexGrow: 1, minWidth: 0, minHeight: 0 },
+  detail: { flexGrow: 1, minWidth: 0, minHeight: { default: 0, [NARROW]: 260 } },
   center: { display: 'grid', placeItems: 'center', height: '100%', color: color.ink3 },
 })
 
