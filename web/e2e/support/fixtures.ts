@@ -147,6 +147,15 @@ export class Person {
     expect(response.ok(), await response.text()).toBe(true)
     return response.text()
   }
+
+  /** Texts this browser kept because their file went away before they could be sent. */
+  keptTexts(): Promise<{ path: string; text: string }[]> {
+    return this.page.evaluate(() => {
+      const key = Object.keys(localStorage).find((key) => key.startsWith('typst-editor:kept:'))
+      const kept: { path: string; text: string }[] = JSON.parse((key && localStorage.getItem(key)) || '[]')
+      return kept.map(({ path, text }) => ({ path, text }))
+    })
+  }
 }
 
 export class Session {
