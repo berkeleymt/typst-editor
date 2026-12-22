@@ -616,6 +616,24 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await expect(editor).toHaveText('Sixteen badgers.')
 })
 
+test("a commit's preview doesn't have what was just typed", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Sixteen badgers.\n' }, 'Alice')
+  const { page, preview } = alice
+  await alice.open('main.typ')
+  await look(page, 'Change main.typ')
+  await expect(preview).toContainText('badgers', LOADING)
+  await page.getByRole('tab', { name: /^main.typ/ }).click()
+  await alice.typeAtEndOf(1, ' Forty otters.')
+  await expect(preview).toContainText('otters')
+  // Before the autosave, while the file saved last is still the commit's.
+  await page.getByRole('tab', { name: /^Change main.typ/ }).click()
+  await expect(page.getByText(/^main\.typ at /)).toBeVisible()
+  await expect(preview).not.toContainText('otters')
+  await expect(preview).toContainText('badgers')
+  await page.getByRole('tab', { name: /^main.typ/ }).click()
+  await expect(preview).toContainText('otters')
+})
+
 test("keeping a commit's preview keeps the file it shows", async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   const { page } = alice
@@ -675,4 +693,22 @@ test('an address from before the history moved into the editor still works', asy
   await page.goto(`/w/${alice.session.workspace}/history/${id}?file=chapters/rooms.typ`)
   await expect(page.getByRole('button', { name: 'Back to now' })).toBeVisible()
   await expect(alice.content).toHaveText('Fifteen rooms.')
+})
+
+test('the files of an old version are only its own, and pointing at one loads its old text', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes.md': 'Notes' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'New folder' }).click()
+  await page.getByLabel('Folder name').fill('drafts')
+  await page.keyboard.press('Enter')
+  await expect(alice.fileRow('drafts')).toBeVisible()
+  await openHistory(alice)
+  await browseAt(page, 'Change main.typ, notes.md')
+  await expect(alice.fileRow('notes.md')).toBeVisible()
+  await expect(alice.fileRow('drafts')).toHaveCount(0)
+
+  const loaded = page.waitForResponse(/\/history\/[^/]+\/files\/notes\.md$/, { timeout: 10_000 })
+  await alice.fileRow('notes.md').hover()
+  expect((await loaded).ok()).toBe(true)
 })

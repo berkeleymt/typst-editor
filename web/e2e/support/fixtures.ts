@@ -132,6 +132,14 @@ export class Person {
     if (this.vim) await this.page.keyboard.press('Escape')
   }
 
+  /** Puts this in at the end of a line all at once. Undo takes typing back in parts if it paused on the way. */
+  async insertAtEndOf(line: number, text: string) {
+    await this.goToEndOf(line)
+    if (this.vim) await this.page.keyboard.press('A')
+    await this.page.keyboard.insertText(text)
+    if (this.vim) await this.page.keyboard.press('Escape')
+  }
+
   /** Types wherever the cursor is now. */
   async type(text: string) {
     await this.page.keyboard.type(text, { delay: 15 })
@@ -280,9 +288,12 @@ export class Person {
     await ok(this.context.request.delete(`${this.session.api}/files/${path}`))
   }
 
-  /** The file as the server has saved it to the session's git ref. */
-  async savedText(path: string): Promise<string> {
-    return (await ok(this.context.request.get(`${this.session.api}/files/${path}`))).text()
+  /** The file as the server has saved it to the session's git ref, or null while it has no such file. */
+  async savedText(path: string): Promise<string | null> {
+    // Not an error: one would end `expect.poll` instead of having it look again.
+    const response = await this.context.request.get(`${this.session.api}/files/${path}`)
+    if (response.status() === 404) return null
+    return (await ok(Promise.resolve(response))).text()
   }
 
   /** Texts this browser kept because their file went away before they could be sent. */
@@ -344,8 +355,8 @@ type Fixtures = {
 export const test = base.extend<Fixtures, { server: Server }>({
   server: [
     // oxlint-disable-next-line no-empty-pattern
-    async ({}, provide) => {
-      const server = new Server()
+    async ({}, provide, { parallelIndex }) => {
+      const server = new Server(parallelIndex)
       try {
         await server.start()
         await provide(server)
@@ -356,8 +367,10 @@ export const test = base.extend<Fixtures, { server: Server }>({
     { scope: 'worker', auto: true },
   ],
 
+  baseURL: ({ server }, provide) => provide(server.url),
+
   signIn: async ({ browser, server }, provide, testInfo) => {
-    const open: (Browser & { name: string })[] = []
+    const open: Browser[] = []
     await provide(async (name) => {
       const network = new Network()
       const context = await browser.newContext({
@@ -365,23 +378,19 @@ export const test = base.extend<Fixtures, { server: Server }>({
         proxy: { server: await network.start(), bypass: '<-loopback>' },
         // The tests' Dex signs in whoever this names.
         extraHTTPHeaders: { 'X-Remote-User': name },
-        recordVideo: { dir: testInfo.outputPath('videos') },
       })
       const response = await context.request.get('/auth/login')
       expect(response.ok(), `signing ${name} in`).toBe(true)
       const page = await context.newPage()
-      open.push({ name, page, network })
+      open.push({ page, network })
       return { page, network }
     })
 
-    const failed = testInfo.status !== testInfo.expectedStatus
-    for (const { name, page, network } of open) {
+    for (const { page, network } of open) {
       await page.context().close()
       network.stop()
-      if (failed) await testInfo.attach(`${name}'s browser`, { path: await page.video()!.path() })
-      else await page.video()!.delete()
     }
-    if (failed) await testInfo.attach('server.log', { path: server.log, contentType: 'text/plain' })
+    if (testInfo.status !== testInfo.expectedStatus) await testInfo.attach('server.log', { path: server.log, contentType: 'text/plain' })
   },
 
   startSession: async ({ server, signIn }, provide) => {
