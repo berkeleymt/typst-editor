@@ -36,6 +36,42 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
 })
 
+test('folders start closed, except those of the open file, and stay as they were left', async ({ startSession }) => {
+  const [alice] = await startSession(
+    { 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'rooms/north/desk.typ': 'Desk', 'rooms/plan.typ': 'Plan', 'teams/list.typ': 'List' },
+    'Alice',
+  )
+  const { page } = alice
+  await alice.open('main.typ')
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+  const isOpen = (name: string, open: boolean) => expect(row(name)).toHaveAttribute('aria-expanded', String(open))
+  for (const folder of ['drafts', 'rooms', 'teams']) await isOpen(folder, false)
+
+  await alice.switchTo('rooms/north/desk.typ')
+  await expect(row('desk.typ')).toBeVisible()
+  await isOpen('drafts', false)
+
+  // The open file's folder can be closed too.
+  await row('north').click()
+  await isOpen('north', false)
+  await row('drafts').click()
+  await isOpen('drafts', true)
+
+  await alice.open('main.typ')
+  await isOpen('drafts', true)
+  await isOpen('rooms', true)
+  await isOpen('north', false)
+  await isOpen('teams', false)
+
+  // A renamed folder stays open.
+  await row('drafts').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
+  await page.getByLabel('New name').fill('chapters')
+  await page.keyboard.press('Enter')
+  await expect(row('intro.typ')).toBeVisible()
+  await isOpen('chapters', true)
+})
+
 test('Enter does not create a file while the search is still running', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Project overview' }, 'Alice')
   await alice.open('main.typ')
