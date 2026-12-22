@@ -128,6 +128,20 @@ pub async fn open_session(
     .await?)
 }
 
+/// Held until the returned transaction ends: one caller at a time decides
+/// whether the workspace needs a new session.
+pub async fn lock_sessions(
+    db: &PgPool,
+    workspace_id: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
+        .bind(workspace_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 pub async fn create_edit_session(
     db: &PgPool,
     id: Uuid,
@@ -184,7 +198,12 @@ pub async fn contributors(
 }
 
 /// After a commit: the session now starts from `base_commit`, with no contributors yet.
-pub async fn rebase_session(db: &PgPool, session_id: Uuid, base_commit: &str) -> Result<()> {
+pub async fn rebase_session(
+    db: &PgPool,
+    session_id: Uuid,
+    base_commit: &str,
+    everything_committed: bool,
+) -> Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query(
         "UPDATE edit_sessions SET base_commit = $2, last_activity_at = now() WHERE id = $1",
@@ -193,10 +212,13 @@ pub async fn rebase_session(db: &PgPool, session_id: Uuid, base_commit: &str) ->
     .bind(base_commit)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM session_contributors WHERE session_id = $1")
-        .bind(session_id)
-        .execute(&mut *tx)
-        .await?;
+    // While some files stay uncommitted, so does the credit for them.
+    if everything_committed {
+        sqlx::query("DELETE FROM session_contributors WHERE session_id = $1")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(())
 }

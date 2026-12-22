@@ -222,6 +222,34 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
     Ok(files)
 }
 
+/// A commit holding only the session's changes to `paths`: `base` with those
+/// files as the session has them. `None` if one of them isn't a changed file.
+pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> Result<Option<Oid>> {
+    let base_commit = repo.find_commit(base)?;
+    let session_tree = repo.find_commit(session)?.tree()?;
+    let changed = changed_files(repo, base, session)?;
+    let mut update = TreeUpdateBuilder::new();
+    for path in paths {
+        if !changed.iter().any(|file| file.path == *path) {
+            return Ok(None);
+        }
+        match session_tree.get_path(Path::new(path)) {
+            Ok(entry) => update.upsert(path, entry.id(), file_mode(&entry))?,
+            Err(_) => update.remove(path)?,
+        };
+    }
+    let tree = repo.find_tree(update.create_updated(repo, &base_commit.tree()?)?)?;
+    let sig = editor_signature()?;
+    Ok(Some(repo.commit(
+        None,
+        &sig,
+        &sig,
+        "Chosen files",
+        &tree,
+        &[&base_commit],
+    )?))
+}
+
 /// Squashes what the session changed since `base` into one commit on top of
 /// `branch`, and moves `branch` to it. Writes nothing if the branch changed
 /// the same files in a way that doesn't merge cleanly.

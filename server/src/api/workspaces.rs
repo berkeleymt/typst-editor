@@ -50,6 +50,14 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/workspaces", get(list).post(create))
         .route("/api/w/{workspace}", get(show))
+        .route("/api/w/{workspace}/main", get(main_files))
+        .route("/api/w/{workspace}/main/search", get(main_search))
+        .route("/api/w/{workspace}/main/pdf", get(main_pdf))
+        .route(
+            "/api/w/{workspace}/main/jump/source",
+            post(main_jump_to_source),
+        )
+        .route("/api/w/{workspace}/main/jump/page", post(main_jump_to_page))
         .route("/api/w/{workspace}/history", get(history))
         .route(
             "/api/w/{workspace}/history/{commit}/files/{*path}",
@@ -243,12 +251,21 @@ struct NewSession {
     title: Option<String>,
 }
 
+/// Edit: joins the workspace's open session, or starts one if there is none.
+/// Two people pressing Edit at once land in the same session.
 async fn start_session(
     State(state): State<AppState>,
     access: Access<Write>,
     Json(new): Json<NewSession>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = &access.workspace;
+    // One workspace, one session for now. Nothing else assumes it: the lock
+    // only makes "is there one already?" and "start one" a single step.
+    let lock = db::lock_sessions(&state.db, workspace.id).await?;
+    if let Some(open) = db::open_sessions(&state.db, workspace.id).await?.first() {
+        return Ok(Json(json!({ "id": open.id, "created": false })));
+    }
+
     let repo = repo(&state, workspace).await?;
     let branch = workspace.default_branch.clone();
     let id = Uuid::new_v4();
@@ -270,7 +287,7 @@ async fn start_session(
         .title
         .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("{}'s session", access.user.name));
+        .unwrap_or_else(|| format!("Edit {}", workspace.name));
     db::create_edit_session(
         &state.db,
         id,
@@ -281,7 +298,8 @@ async fn start_session(
         &access.user.id,
     )
     .await?;
-    Ok(Json(json!({ "id": id })))
+    lock.commit().await.map_err(anyhow::Error::from)?;
+    Ok(Json(json!({ "id": id, "created": true })))
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -775,20 +793,34 @@ struct PdfQuery {
     main: String,
 }
 
-/// Runs the Typst compiler over the session as it is right now, off the async runtime.
-async fn typst_job<T: Send + 'static>(
+/// The session as it is right now, edits not yet autosaved included.
+async fn session_now(
     state: &AppState,
     workspace: &Workspace,
     session_id: Uuid,
-    main: String,
-    f: impl FnOnce(&export::Job) -> Result<T, ExportError> + Send + 'static,
-) -> Result<T, ApiError> {
+) -> Result<(RepoHandle, Oid), ApiError> {
     let (session, repo, _) = session(state, workspace, session_id).await?;
-    // Include edits that haven't been autosaved yet.
     state.collab.flush(&ctx(&session, &repo)).await?;
     let refname = session.branch.clone();
     let commit = repo.run(move |r| ops::ref_head(r, &refname)).await?;
+    Ok((repo, commit))
+}
 
+/// The default branch as this server last saw it.
+async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle, Oid), ApiError> {
+    let repo = repo(state, workspace).await?;
+    let branch = workspace.default_branch.clone();
+    let commit = repo.run(move |r| ops::branch_head(r, &branch)).await?;
+    Ok((repo, commit))
+}
+
+/// Runs the Typst compiler over the files at `commit`, off the async runtime.
+async fn typst_job<T: Send + 'static>(
+    state: &AppState,
+    (repo, commit): (RepoHandle, Oid),
+    main: String,
+    f: impl FnOnce(&export::Job) -> Result<T, ExportError> + Send + 'static,
+) -> Result<T, ApiError> {
     let (path, packages, runtime) = (
         repo.path().to_owned(),
         state.packages.clone(),
@@ -822,7 +854,12 @@ async fn export_pdf(
     Path((_, session_id)): Path<(String, Uuid)>,
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
-    let main = clean_path(&query.main)?;
+    let at = session_now(&state, &access.workspace, session_id).await?;
+    pdf(&state, at, &query.main).await
+}
+
+async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Response, ApiError> {
+    let main = clean_path(main)?;
     let name = main
         .rsplit('/')
         .next()
@@ -833,10 +870,7 @@ async fn export_pdf(
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let bytes = typst_job(&state, &access.workspace, session_id, main, |job| {
-        export::pdf(job)
-    })
-    .await?;
+    let bytes = typst_job(state, at, main, export::pdf).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/pdf".to_owned()),
         (
@@ -861,12 +895,18 @@ async fn jump_to_source(
     Path((_, session_id)): Path<(String, Uuid)>,
     Json(request): Json<JumpToSource>,
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
+    let at = session_now(&state, &access.workspace, session_id).await?;
+    source_place(&state, at, request).await
+}
+
+async fn source_place(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    request: JumpToSource,
+) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     let place = request.place;
-    let found = typst_job(&state, &access.workspace, session_id, main, move |job| {
-        export::source_at(job, &place)
-    })
-    .await?;
+    let found = typst_job(state, at, main, move |job| export::source_at(job, &place)).await?;
     Ok(Json(found))
 }
 
@@ -882,21 +922,108 @@ async fn jump_to_page(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
-    Json(mut request): Json<JumpToPage>,
+    Json(request): Json<JumpToPage>,
+) -> Result<Json<Option<export::PagePlace>>, ApiError> {
+    let at = session_now(&state, &access.workspace, session_id).await?;
+    page_place(&state, at, request).await
+}
+
+async fn page_place(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    mut request: JumpToPage,
 ) -> Result<Json<Option<export::PagePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
     let place = request.place;
-    let found = typst_job(&state, &access.workspace, session_id, main, move |job| {
-        export::page_of(job, &place)
-    })
-    .await?;
+    let found = typst_job(state, at, main, move |job| export::page_of(job, &place)).await?;
     Ok(Json(found))
+}
+
+/// The default branch, for browsing without a session.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct MainView {
+    /// The commit these files are at; file contents are read from
+    /// `history/{commit}/files/{path}`.
+    commit: String,
+    files: Vec<TreeEntry>,
+}
+
+/// The files on the default branch, after checking the remote for new commits.
+async fn main_files(
+    State(state): State<AppState>,
+    access: Access<Read>,
+) -> Result<Json<MainView>, ApiError> {
+    let repo = repo(&state, &access.workspace).await?;
+    let branch = access.workspace.default_branch.clone();
+    let token = repo.token().await?;
+    let (commit, files) = repo
+        .run(move |r| {
+            // Sessions are kept up to date in the background; without one,
+            // nothing else looks at the remote.
+            if let Err(e) = ops::fetch(r, &token) {
+                tracing::warn!("fetching before browsing: {e:#}");
+            }
+            let head = ops::branch_head(r, &branch)?;
+            Ok((head, ops::list_files(r, head)?))
+        })
+        .await?;
+    Ok(Json(MainView {
+        commit: commit.to_string(),
+        files,
+    }))
+}
+
+async fn main_search(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<Vec<ops::SearchHit>>, ApiError> {
+    let needle = query.q.trim().to_owned();
+    if needle.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let (repo, commit) = main_now(&state, &access.workspace).await?;
+    let hits = repo
+        .run(move |r| ops::search(r, commit, &needle, 200))
+        .await?;
+    Ok(Json(hits))
+}
+
+async fn main_pdf(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Query(query): Query<PdfQuery>,
+) -> Result<Response, ApiError> {
+    let at = main_now(&state, &access.workspace).await?;
+    pdf(&state, at, &query.main).await
+}
+
+async fn main_jump_to_source(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Json(request): Json<JumpToSource>,
+) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
+    let at = main_now(&state, &access.workspace).await?;
+    source_place(&state, at, request).await
+}
+
+async fn main_jump_to_page(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Json(request): Json<JumpToPage>,
+) -> Result<Json<Option<export::PagePlace>>, ApiError> {
+    let at = main_now(&state, &access.workspace).await?;
+    page_place(&state, at, request).await
 }
 
 #[derive(Deserialize)]
 struct CommitRequest {
     message: Option<String>,
+    /// The changed files to commit; the rest stay uncommitted in the session.
+    /// Everything, if left out.
+    paths: Option<Vec<String>>,
 }
 
 async fn commit(
@@ -918,10 +1045,21 @@ async fn commit(
     let branch = workspace.default_branch.clone();
     let (db, workspace_id, user_id) = (state.db.clone(), workspace.id, access.user.id.clone());
 
+    let paths = match request.paths {
+        Some(paths) if paths.is_empty() => return Err(bad("choose at least one file to commit")),
+        Some(paths) => Some(
+            paths
+                .iter()
+                .map(|p| clean_path(p))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        None => None,
+    };
+
     let outcome = state
         .collab
         .exclusive(&ctx, move || async move {
-            let outcome: anyhow::Result<Squash> = async {
+            let outcome: anyhow::Result<Option<Squash>> = async {
                 // Read after the flush: it records who edited, and a sync may have moved the base.
                 let session = db::open_session(&db, workspace_id, session_id)
                     .await?
@@ -946,23 +1084,33 @@ async fn commit(
 
                 let refname = session.branch.clone();
                 let token = repo.token().await?;
+                let everything = paths.is_none();
                 let outcome = repo
                     .run(move |r| {
                         let tip = ops::ref_head(r, &refname)?;
+                        // What goes to the default branch: all of the session, or the chosen files.
+                        let chosen = match &paths {
+                            Some(paths) => match ops::select(r, base, tip, paths)? {
+                                Some(chosen) => chosen,
+                                None => return Ok(None),
+                            },
+                            None => tip,
+                        };
                         let mut attempt = 1;
                         loop {
                             // Start from what the remote has now; this also drops a
                             // local commit whose push lost a race.
                             ops::fetch(r, &token)?;
-                            let outcome = ops::squash(r, &branch, base, tip, &author, &message)?;
+                            let outcome = ops::squash(r, &branch, base, chosen, &author, &message)?;
                             let Squash::Committed(commit) = outcome else {
-                                return Ok(outcome);
+                                return Ok(Some((outcome, None)));
                             };
                             match ops::push(r, &branch, &token) {
                                 Ok(()) => {
-                                    // The session carries on from the new commit.
-                                    ops::set_ref(r, &refname, commit, "committed")?;
-                                    return Ok(outcome);
+                                    // The session carries on from the new commit,
+                                    // still holding what wasn't chosen.
+                                    let (new_base, _) = ops::follow(r, chosen, &refname, commit)?;
+                                    return Ok(Some((outcome, Some(new_base))));
                                 }
                                 Err(e) if attempt == PUSH_ATTEMPTS => {
                                     ops::fetch(r, &token)?;
@@ -973,17 +1121,24 @@ async fn commit(
                         }
                     })
                     .await?;
-                if let Squash::Committed(commit) = outcome {
-                    db::rebase_session(&db, session.id, &commit.to_string()).await?;
+                let Some((outcome, new_base)) = outcome else {
+                    return Ok(None);
+                };
+                if let Some(new_base) = new_base {
+                    db::rebase_session(&db, session.id, &new_base.to_string(), everything).await?;
                 }
-                Ok(outcome)
+                Ok(Some(outcome))
             }
             .await;
             // The commit may have merged in changes from outside the session.
-            let reset = matches!(outcome, Ok(Squash::Committed(_))).then_some(Reset::Reconcile);
+            let reset =
+                matches!(outcome, Ok(Some(Squash::Committed(_)))).then_some(Reset::Reconcile);
             (outcome, reset)
         })
         .await??;
+    let Some(outcome) = outcome else {
+        return Err(bad("only files the session has changed can be committed"));
+    };
 
     match outcome {
         Squash::Committed(commit) => {
