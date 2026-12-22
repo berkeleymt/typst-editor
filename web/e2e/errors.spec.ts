@@ -62,5 +62,5 @@ test('an error inside a package is marked where the document uses it', async ({ 
   await expect(page.locator('.cm-lintRange-error')).toHaveText('stamp()', FIRST)
   await expect(page.getByText('No pages to show')).toBeVisible()
   await page.getByRole('button', { name: '1 error' }).click()
-  await expect(page.getByRole('dialog', { name: 'Problems' })).toContainText('expected length, found integer')
+  await expect(page.getByRole('dialog', { name: 'Problems' })).toContainText(/expected length, found integer.*lib\.typ:1.*from main\.typ:2/)
 })

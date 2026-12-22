@@ -8,7 +8,11 @@ export type Problem = {
   place?: DiagnosticPlace
   /** Where it was found, to read. */
   where?: string
+  /** The places that led to it, innermost first, to read. */
+  trace?: string[]
 }
+
+const placeName = ({ package: from, path, line }: DiagnosticPlace) => `${from ? `${from}: ` : ''}${path}:${line}`
 
 export function toProblem({ severity, message, trace, ...found }: Diagnostic): Problem {
   const at = { ...found, message }
@@ -17,6 +21,7 @@ export function toProblem({ severity, message, trace, ...found }: Diagnostic): P
     message,
     // A package's files can't be opened here; the line that uses it can.
     place: [at, ...trace].find((place) => !place.package),
-    where: `${found.package ? `${found.package}: ` : ''}${found.path}:${found.line}`,
+    where: placeName(at),
+    trace: trace.map(placeName),
   }
 }

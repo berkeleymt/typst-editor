@@ -68,7 +68,7 @@ export function SyncStatus({ state }: { state: Sync }) {
   )
 }
 
-type Problem = { severity: 'error' | 'warning'; message: string; where?: string; place?: object }
+type Problem = { severity: 'error' | 'warning'; message: string; where?: string; trace?: string[]; place?: object }
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
@@ -113,6 +113,11 @@ export function Problems<P extends Problem>({ problems, onOpen }: { problems: P[
                       <span {...stylex.props(shared.grow, styles.words)}>
                         <span>{problem.message}</span>
                         {problem.where && <span {...stylex.props(shared.inlineCode, styles.where)}>{problem.where}</span>}
+                        {problem.trace?.map((place, j) => (
+                          <span key={j} {...stylex.props(styles.where)}>
+                            from <span {...stylex.props(shared.inlineCode)}>{place}</span>
+                          </span>
+                        ))}
                       </span>
                     </Button>
                   </li>
