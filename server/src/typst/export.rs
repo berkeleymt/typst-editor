@@ -533,7 +533,7 @@ impl Fonts {
         }
     }
 
-    /// The fonts bundled with Typst, parsed once.
+    /// The bundled fonts, parsed once.
     fn bundled() -> Arc<Self> {
         static FONTS: OnceLock<Arc<Fonts>> = OnceLock::new();
         FONTS
