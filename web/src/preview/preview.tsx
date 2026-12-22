@@ -90,7 +90,7 @@ class Sheets {
     sheets.forEach((sheet, i) => {
       if (this.pages.children[i] !== sheet) this.pages.insertBefore(sheet, this.pages.children[i] ?? null)
     })
-    this.pages.style.setProperty('--widest', String(Math.max(...sheets.map((sheet) => Number(sheet.dataset.width)))))
+    this.pages.style.setProperty('--widest', String(Math.max(0, ...sheets.map((sheet) => Number(sheet.dataset.width)))))
     // Only now that the pages that used them are gone.
     for (const def of this.unused) def.remove()
     this.unused = []
