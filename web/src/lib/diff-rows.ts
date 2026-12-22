@@ -45,7 +45,11 @@ export function countLines(before: string, after: string): { added: number; remo
   return { added: sum(parts.filter((p) => p.added)), removed: sum(parts.filter((p) => p.removed)) }
 }
 
+/** Longer lines take too long to compare word by word. */
+const MAX_WORDS_LENGTH = 5000
+
 function markWords(before: Line, after: Line, oldText: string, newText: string) {
+  if (oldText.length + newText.length > MAX_WORDS_LENGTH) return
   const words = diffWordsWithSpace(oldText, newText)
   const kept = words.filter((w) => !w.added && !w.removed).reduce((n, w) => n + w.value.trim().length, 0)
   // Lines with little in common are a replacement; marking scraps of them only adds noise.

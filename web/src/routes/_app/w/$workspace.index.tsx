@@ -44,7 +44,7 @@ import { BarGroup, Frame, Where } from '@/ui/frame'
 import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
-import { Pane, PaneHeader, ResizeHandle } from '@/ui/pane'
+import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
 import { Problems, StatusBar, StatusItem, StatusSpace, SyncStatus, VimMode } from '@/ui/status-bar'
@@ -54,7 +54,7 @@ import { ChangesPane, type Jump } from '@/workspace/changes-pane'
 import { ChangesPanel, type CommitForm, emptyForm } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
-import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
+import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { SideSwitch } from '@/workspace/side-switch'
 import { movedPath, useFileTabs } from '@/workspace/use-file-tabs'
@@ -162,14 +162,17 @@ function Workspace({ slug }: { slug: string }) {
   // Kept here, so that a look at the files doesn't lose what was typed.
   const [commitForm, setCommitForm] = useState<CommitForm>(emptyForm)
   const [jump, setJump] = useState<Jump | null>(null)
-  const [isMessageFocused, setIsMessageFocused] = useState(false)
+  /** A new object each time the message should take the focus. */
+  const [messageFocus, setMessageFocus] = useState<object | null>(null)
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
 
-  const show = (path: string | undefined) => {
+  const show = (path: string | undefined, isRenamed = false) => {
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
+    // The changes stay in the editor's place while their file gets a new name.
+    if (isRenamed && compared) return void navigate({ search: { file: path, changes: compared === file ? path : compared }, replace: true })
     void navigate({ search: { file: path, changes: isChanges ? 'all' : undefined }, replace: !file && !compared })
   }
   const tabs = useFileTabs(slug, file, show)
@@ -185,7 +188,7 @@ function Workspace({ slug }: { slug: string }) {
     void navigate({ search: { file, changes: path }, replace: !!compared })
   }
   function startCommit() {
-    setIsMessageFocused(true)
+    setMessageFocus({})
     showChanges(compared ?? 'all')
   }
   const showHistory = (path?: string) => void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { path } })
@@ -220,6 +223,7 @@ function Workspace({ slug }: { slug: string }) {
   /** Tabs and the pinned preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
     tabs.moved(from, to)
+    setCommitForm((old) => ({ ...old, left: new Set([...old.left].map((path) => movedPath(path, from, to))) }))
     const path = pinned.find(has)
     const next = path && movedPath(path, from, to)
     if (next && next !== path) pin([...new Set([next, ...pinned])])
@@ -419,7 +423,7 @@ function Workspace({ slug }: { slug: string }) {
     <SideSwitch
       view={isChanges ? 'changes' : 'files'}
       onChange={(view) => {
-        setIsMessageFocused(false)
+        setMessageFocus(null)
         if (view === 'changes') showChanges()
         else void navigate({ search: { file } })
       }}
@@ -528,21 +532,21 @@ function Workspace({ slug }: { slug: string }) {
             <>
               <Pane width={treeWidth}>
                 {isChanges && session ? (
-                  <>
-                    <PaneHeader flush bare title={sideSwitch} />
-                    <ChangesPanel
-                      slug={slug}
-                      session={session}
-                      branch={branch}
-                      isSaving={isUnsaved}
-                      form={commitForm}
-                      onForm={setCommitForm}
-                      isMessageFocused={isMessageFocused}
-                      selected={compared}
-                      onSelect={showChanges}
-                      onCommitted={() => compared && showChanges()}
-                    />
-                  </>
+                  <ChangesPanel
+                    heading={sideSwitch}
+                    slug={slug}
+                    session={session}
+                    branch={branch}
+                    changes={changes}
+                    renames={renames}
+                    isSaving={isUnsaved}
+                    form={commitForm}
+                    onForm={setCommitForm}
+                    messageFocus={messageFocus}
+                    selected={compared}
+                    onSelect={showChanges}
+                    onCommitted={() => compared && showChanges()}
+                  />
                 ) : (
                   <FileTree
                     title="Files"
@@ -625,7 +629,10 @@ function Workspace({ slug }: { slug: string }) {
             )}
             <div {...stylex.props(styles.source)}>
               {compared && session ? (
-                <ChangesPane slug={slug} session={session} jump={openJump} onEdit={show} />
+                <>
+                  {socket && file && exists && !isImage(file) && <FollowRename socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />}
+                  <ChangesPane slug={slug} session={session} jump={openJump} onEdit={show} />
+                </>
               ) : (
                 source()
               )}

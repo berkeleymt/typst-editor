@@ -157,18 +157,14 @@ export class Person {
     if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
     await this.page.getByRole('button', { name: /^Commit/ }).click()
     const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
-    const files = panel.getByRole('group', { name: 'Files to commit' })
     // Changes made through the API can reach the page a moment later.
     const [id] = await this.sessionIds()
     const { changes, settled } = await (await this.context.request.get(`${this.session.workspaceApi}/sessions/${id}`)).json()
     const { size } = new Set([...changes.map((change: { path: string }) => change.path), ...settled])
-    await expect(files.getByText(new RegExp(`^\\d+ of ${size} files?$`))).toBeVisible()
+    await expect(panel.getByRole('button', { name: `Commit ${size} ${size === 1 ? 'file' : 'files'} to main`, exact: true })).toBeVisible()
     await panel.getByLabel('What changed').fill(message)
     if (paths.length > 0) {
-      const all = files.getByRole('checkbox').first()
-      await expect(all).toBeChecked()
-      await files.getByText(/^\d+ of \d+ files?$/).click()
-      await expect(all).not.toBeChecked()
+      await tick(panel, 'All files')
       for (const path of paths) await tick(panel, path)
     }
     await panel.getByRole('button', { name: /^Commit \d+ files? to main$/ }).click()
