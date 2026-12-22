@@ -5131,6 +5131,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "jsonwebtoken",
+ "libc",
  "openidconnect",
  "rand 0.10.5",
  "reqwest",
