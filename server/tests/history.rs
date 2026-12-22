@@ -622,6 +622,83 @@ async fn the_history_shows_outside_pushes_in_order() {
     assert_eq!(of_file[0]["summary"], "One more");
 }
 
+/// Other branches' commits are listed with the branch's name on the newest,
+/// can be opened, and go when the branch does. Its place can be taken by one
+/// inside its name.
+#[tokio::test]
+async fn the_history_shows_other_branches() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let start = remote.head();
+    remote.push("Try a layout", &[("main.typ", "= Layout\n")]);
+    let tip = remote.push("Try a font", &[("main.typ", "= Font\n")]);
+    remote.branch("trial", tip);
+    remote.branch("same", start);
+    remote.force(start);
+    remote.push("On main", &[("notes.typ", "Notes.\n")]);
+
+    let log = async |query: &str| ada.get(&format!("/api/w/docs/log{query}")).await.json();
+    let page = log("").await;
+    let of = |summary: &str| {
+        let entries = page["entries"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["summary"] == summary);
+        let entry = entry.unwrap();
+        (entry["branches"].clone(), entry["aside"].clone())
+    };
+    assert_eq!(page["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(of("Try a font"), (json!(["trial"]), json!(true)));
+    assert_eq!(of("Try a layout"), (json!([]), json!(true)));
+    assert_eq!(of("On main"), (json!([]), json!(false)));
+    assert_eq!(of("Initial files"), (json!(["same"]), json!(false)));
+    assert_eq!(summaries(&log("?q=trial").await["entries"]), ["Try a font"]);
+    let of_file = log("?path=main.typ").await;
+    assert_eq!(summaries(&of_file["entries"]), ["Initial files"]);
+
+    let file = format!("/api/w/docs/history/{tip}/files/main.typ");
+    assert_eq!(ada.get(&file).await.text(), "= Font\n");
+
+    let entry = ada.get(&format!("/api/w/docs/log/{tip}")).await.json();
+    assert_eq!(entry["aside"], true);
+    assert_eq!(entry["branches"], json!(["trial"]));
+
+    remote.delete_branch("trial");
+    remote.branch("trial/two", start);
+    let page = log("").await;
+    assert_eq!(summaries(&page["entries"]), ["On main", "Initial files"]);
+    assert_eq!(page["entries"][1]["branches"], json!(["same", "trial/two"]));
+    ada.get(&file).await.refused(StatusCode::NOT_FOUND);
+}
+
+/// A branch that starts from a commit a merge brought in, which isn't listed,
+/// joins the graph where that one's own branch started.
+#[tokio::test]
+async fn a_branch_from_a_merged_one_joins_where_that_one_started() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let start = remote.head();
+    let draft = remote.push("Draft", &[("main.typ", "= Draft\n")]);
+    remote.push("Revise", &[("main.typ", "= Revised\n")]);
+    let revision = remote.push("Revise again", &[("main.typ", "= Final\n")]);
+    remote.branch("revision", revision);
+    remote.force(start);
+    remote.push("On main", &[("notes.typ", "Notes.\n")]);
+    remote.merge("Merge draft", draft);
+
+    let page = ada.get("/api/w/docs/log").await.json();
+    let of = |summary: &str| {
+        let entries = page["entries"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["summary"] == summary);
+        entry.unwrap().clone()
+    };
+    assert_eq!(page["entries"].as_array().unwrap().len(), 5);
+    assert_eq!(of("Revise")["parent"], draft.to_string());
+    assert_eq!(of("Revise")["joins"], start.to_string());
+    assert_eq!(of("Revise again")["joins"], Value::Null);
+    assert_eq!(of("Merge draft")["joins"], Value::Null);
+}
+
 /// A path that was a file is a folder now, and the other way round: restoring
 /// one file or everything puts back what was there, and saves what goes.
 #[tokio::test]

@@ -831,6 +831,7 @@ function Workspace({ slug }: { slug: string }) {
           <StatusBar flush bare>
             <HistoryMenu
               slug={slug}
+              branch={branch}
               trigger={
                 browsed ? (
                   <CommitButton commit={browsed} summary={browsedEntry?.summary} />

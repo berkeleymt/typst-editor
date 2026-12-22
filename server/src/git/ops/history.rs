@@ -359,6 +359,53 @@ pub fn log(
     Ok((commits, names))
 }
 
+/// The nearest commit in `listed`, from this one back along first parents.
+pub fn first_listed(
+    repo: &Repository,
+    from: &str,
+    listed: &HashSet<&str>,
+) -> Result<Option<String>> {
+    let mut next = Some(repo.find_commit(Oid::from_str(from)?)?);
+    while let Some(commit) = next {
+        let id = commit.id().to_string();
+        if listed.contains(id.as_str()) {
+            return Ok(Some(id));
+        }
+        next = commit.parent(0).ok();
+    }
+    Ok(None)
+}
+
+/// Each other branch's own commits, newest first: from its newest back to one
+/// that is on `main` or that a branch before it already has.
+pub fn branch_logs(
+    repo: &Repository,
+    changes: &ChangesCache,
+    main: Oid,
+    limit: usize,
+) -> Result<Vec<Vec<LogCommit>>> {
+    let mut seen = HashSet::new();
+    let mut logs = Vec::new();
+    for (_, head) in super::other_branches(repo)? {
+        let mut log = Vec::new();
+        let mut next = Some(repo.find_commit(head)?);
+        while let Some(commit) = next {
+            let id = commit.id();
+            if seen.len() == limit
+                || id == main
+                || repo.graph_descendant_of(main, id)?
+                || !seen.insert(id)
+            {
+                break;
+            }
+            log.push(log_commit(repo, changes, &commit, None)?);
+            next = commit.parent(0).ok();
+        }
+        logs.push(log);
+    }
+    Ok(logs)
+}
+
 /// The name and email of everyone who wrote the branch's last `limit` commits
 /// leading up to `from`, latest first.
 pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String, String)>> {
