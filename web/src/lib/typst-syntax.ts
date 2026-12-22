@@ -135,7 +135,14 @@ const parser: StreamParser<State> = {
   },
 }
 
-export const typstSyntax = StreamLanguage.define({
+const tokenTable = { function: tags.function(tags.variableName), math: tags.special(tags.string) }
+
+export const typstSyntax = StreamLanguage.define({ ...parser, tokenTable })
+
+/** Typst that is code from its first letter, without a `#`, like a signature. */
+export const typstCode = StreamLanguage.define({
   ...parser,
-  tokenTable: { function: tags.function(tags.variableName), math: tags.special(tags.string) },
+  tokenTable,
+  name: 'typst-code',
+  startState: (): State => ({ stack: [{ mode: 'code', close: '' }], inline: false, comment: 0, raw: null }),
 })
