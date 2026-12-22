@@ -24,7 +24,14 @@ test('an error is underlined where it is, marked in the tree and listed, and the
   await expect(marked('main.typ')).toHaveCount(0)
   await expect(underlined).toHaveCount(0)
   await expect(pages).toContainText('Doors open at nine.')
-  await expect(pages).toHaveCSS('opacity', '0.6')
+  await expect(pages).toHaveCSS('opacity', '0.5')
+  const outdated = page.getByRole('button', { name: 'Out of date' })
+  await outdated.click()
+  const why = page.getByRole('dialog', { name: 'Why the preview is out of date' })
+  await expect(why).toContainText('Fix 1 error to update the preview')
+  await why.getByRole('button', { name: 'handbook/check-in.typ:3' }).click()
+  await expect(why).toBeHidden()
+  await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
 
   await page.getByRole('button', { name: '1 error' }).click()
   await page.getByRole('dialog', { name: 'Problems' }).getByRole('button', { name: /unknown variable: late.*handbook\/check-in\.typ:3/ }).click()
@@ -46,6 +53,7 @@ test('an error is underlined where it is, marked in the tree and listed, and the
   await page.getByRole('button', { name: 'Show preview' }).click()
   await expect(pages).toContainText('Doors open at ten.')
   await expect(pages).toHaveCSS('opacity', '1')
+  await expect(outdated).toHaveCount(0)
 })
 
 test('an error inside a package is marked where the document uses it', async ({ startSession }) => {

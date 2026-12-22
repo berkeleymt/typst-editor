@@ -1,14 +1,17 @@
 import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Dialog, DialogTrigger } from 'react-aria-components'
 import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace } from '@/lib/api'
 
-import { IconButton } from '../ui/button'
+import { Button, IconButton } from '../ui/button'
 import { Spinner } from '../ui/feedback'
-import { FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
+import { CircleAlert, FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
+import { Floating } from '../ui/menu'
 import { PaneHeader } from '../ui/pane'
 import { ProblemList } from '../ui/problem-list'
+import { cls } from '../ui/styles'
 import { color, motion, radius, text } from '../ui/tokens.stylex'
 
 import { type Problem, toProblem } from './problems'
@@ -147,6 +150,8 @@ type Props = {
 const COMPILE_LIMIT_MS = 30_000
 /** How long after the last change a new worker is started to replace a bloated one. */
 const REPLACE_AFTER_MS = 1000
+/** How long the pages may be behind the text before the preview says so: half-typed code often fails for a moment. */
+const OUTDATED_AFTER_MS = 600
 
 const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
 
@@ -174,14 +179,26 @@ const styles = stylex.create({
     pointerEvents: 'none',
   },
   note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
-  // Only once they stay out of date: half-typed code often fails for a moment.
-  stale: { opacity: 0.6, transitionDelay: '600ms' },
-  errors: { position: 'absolute', insetInline: 0, top: 0, display: 'flex', flexDirection: 'column', gap: 4, padding: 8 },
+  outdated: { opacity: 0.5 },
+  popup: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', outline: 'none' },
+  bad: { color: color.bad },
+  errors: { display: 'flex', flexDirection: 'column', gap: 4, padding: 8 },
+  insteadOfPages: { position: 'absolute', insetInline: 0, top: 0 },
   errorsTitle: { paddingInline: 8, paddingBlock: 6, fontWeight: 550 },
   more: { paddingInline: 8, color: color.ink3, fontSize: text.small },
 })
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
+
+function Errors({ title, errors, file, onOpen }: { title: string; errors: Problem[]; file?: string; onOpen: (problem: Problem) => void }) {
+  return (
+    <div {...stylex.props(styles.errors)}>
+      <p {...stylex.props(styles.errorsTitle)}>{title}</p>
+      <ProblemList label="Errors" problems={errors.slice(0, MOST_LISTED)} file={file} onOpen={onOpen} />
+      {errors.length > MOST_LISTED && <p {...stylex.props(styles.more)}>And {errors.length - MOST_LISTED} more.</p>}
+    </div>
+  )
+}
 
 export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
@@ -208,6 +225,14 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   const [status, setStatus] = useState<Status>({ state: 'starting' })
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
   const [pagesShown, setPagesShown] = useState<'none' | 'current' | 'stale'>('none')
+  const isStale = pagesShown === 'stale'
+  const [isOutdated, setIsOutdated] = useState(false)
+  if (isOutdated && !isStale) setIsOutdated(false)
+  useEffect(() => {
+    if (!isStale) return
+    const timer = window.setTimeout(() => setIsOutdated(true), OUTDATED_AFTER_MS)
+    return () => window.clearTimeout(timer)
+  }, [isStale])
   const isStarting = status.state === 'starting'
   useEffect(() => (isStarting ? previewStarting() : undefined), [isStarting])
 
@@ -488,14 +513,37 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   }, [diagnostics, failure])
   useEffect(() => onProblems?.(problems), [onProblems, problems])
   useEffect(() => () => onProblems?.([]), [onProblems])
-  const errors = pagesShown === 'none' ? problems.filter((p) => p.severity === 'error') : []
+  const errors = problems.filter((p) => p.severity === 'error')
   const count = `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`
 
-  const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), pagesShown === 'stale' && styles.stale)
+  const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), isOutdated && styles.outdated)
 
   return (
     <div {...stylex.props(styles.root)}>
       <PaneHeader flush tinted title={main}>
+        {isOutdated && (
+          <DialogTrigger>
+            <Button variant="ghost" size="sm">
+              <CircleAlert size={13} {...stylex.props(styles.bad)} />
+              Out of date
+            </Button>
+            <Floating placement="bottom end">
+              <Dialog aria-label="Why the preview is out of date" className={cls(styles.popup)}>
+                {({ close }) => (
+                  <Errors
+                    title={`Fix ${count} to update the preview`}
+                    errors={errors}
+                    file={open}
+                    onOpen={(problem) => {
+                      close()
+                      onOpenProblem(problem)
+                    }}
+                  />
+                )}
+              </Dialog>
+            </Floating>
+          </DialogTrigger>
+        )}
         {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />
@@ -525,11 +573,9 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           className={`typst-pages ${pages.className}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
-        {errors.length > 0 && (
-          <div {...stylex.props(styles.errors)}>
-            <p {...stylex.props(styles.errorsTitle)}>{canFix ? `Fix ${count} to see the preview` : `${count} in this version`}</p>
-            <ProblemList label="Errors" problems={errors.slice(0, MOST_LISTED)} file={open} onOpen={onOpenProblem} />
-            {errors.length > MOST_LISTED && <p {...stylex.props(styles.more)}>And {errors.length - MOST_LISTED} more.</p>}
+        {pagesShown === 'none' && errors.length > 0 && (
+          <div {...stylex.props(styles.insteadOfPages)}>
+            <Errors title={canFix ? `Fix ${count} to see the preview` : `${count} in this version`} errors={errors} file={open} onOpen={onOpenProblem} />
           </div>
         )}
       </div>
