@@ -149,7 +149,7 @@ const MAX_ZOOM = 6
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
-  scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
+  scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.strip },
   pages: { transitionProperty: 'opacity', transitionDuration: motion.move },
   zoomed: (zoom: number) => ({ width: 'max-content', minWidth: '100%', '--point': `${zoom}px` }),
   marker: {

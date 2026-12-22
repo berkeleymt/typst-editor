@@ -7,7 +7,7 @@ import { color, motion, radius } from './tokens.stylex'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', minHeight: 0, flexGrow: 1 },
-  list: { display: 'flex', gap: 2, padding: 6, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.window, flexShrink: 0 },
+  list: { display: 'flex', gap: 2, padding: 6, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.strip, flexShrink: 0 },
   tab: {
     position: 'relative',
     display: 'flex',

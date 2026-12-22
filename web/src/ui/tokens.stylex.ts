@@ -8,7 +8,7 @@ import * as stylex from '@stylexjs/stylex'
 
 export const color = stylex.defineVars({
   // Layers, back to front: the window, panels on it, controls and cards on a panel, things that float.
-  window: 'light-dark(oklch(0.915 0 0), oklch(0.135 0 0))',
+  window: 'light-dark(oklch(0.93 0 0), oklch(0.145 0 0))',
   /** The row of open files on top of a panel; the open one is the panel's own color. */
   strip: 'light-dark(oklch(0.976 0 0), oklch(0.196 0 0))',
   panel: 'light-dark(oklch(0.998 0 0), oklch(0.216 0 0))',
