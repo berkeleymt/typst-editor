@@ -4,13 +4,14 @@ import { useState } from 'react'
 import { Button, Disclosure, DisclosurePanel, Heading } from 'react-aria-components'
 
 import type { ChangedFile } from '@/lib/api'
-import { contentQuery, type LogEntry } from '@/lib/history'
-import { IconButton } from '@/ui/button'
+import { contentQuery, type LogEntry, type Source } from '@/lib/history'
+import { Button as PushButton, IconButton } from '@/ui/button'
 import { Diff, PlainText } from '@/ui/diff'
 import { Skeleton } from '@/ui/feedback'
 import { ChevronRight, History } from '@/ui/icons'
 import { cls, shared } from '@/ui/styles'
 import { color, motion, text } from '@/ui/tokens.stylex'
+import type { Target } from './restore'
 
 const styles = stylex.create({
   file: { borderBottomWidth: 1, borderColor: color.line },
@@ -44,11 +45,22 @@ type Props = {
   file: ChangedFile
   startsOpen: boolean
   onShowFile: (path: string) => void
+  /** Missing for people who can only view. */
+  onRestore?: (target: Target) => void
+  isRestoring: boolean
+}
+
+/** Which version of the file this entry offers to put back: for a deleted file, the one before it was deleted. */
+function versionIn(entry: LogEntry, file: ChangedFile): Source | null {
+  if (entry.kind === 'saved') return { saved: entry.id }
+  if (file.kind !== 'deleted') return { commit: entry.id }
+  return entry.parent ? { commit: entry.parent } : null
 }
 
 /** One file of an entry; its content is only read once it is open. */
-export function FileChange({ slug, entry, file, startsOpen, onShowFile }: Props) {
+export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestore, isRestoring }: Props) {
   const [open, setOpen] = useState(startsOpen)
+  const version = versionIn(entry, file)
   const kind = file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
   return (
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
@@ -63,6 +75,11 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile }: Props)
         <IconButton label="Show only this file's history" size="sm" side="left" onPress={() => onShowFile(file.path)}>
           <History size={15} />
         </IconButton>
+        {onRestore && version && (
+          <PushButton size="sm" aria-label={`Restore file ${file.path}`} isDisabled={isRestoring} onPress={() => onRestore({ path: file.path, source: version })}>
+            Restore file
+          </PushButton>
+        )}
       </div>
       <DisclosurePanel>{open && (entry.kind === 'saved' ? <Saved slug={slug} id={entry.id} path={file.path} /> : <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} />)}</DisclosurePanel>
     </Disclosure>

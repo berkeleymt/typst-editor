@@ -120,15 +120,17 @@ export function keptTexts(sessionId: string): KeptText[] {
 }
 
 /** Forgets a kept text, once the person has it or doesn't want it. */
-export function dismissKeptText(sessionId: string, path: string) {
+export function dismissKeptText(sessionId: string, dismissed: KeptText) {
   writeList(
     keptKey(sessionId),
-    keptTexts(sessionId).filter((kept) => kept.path !== path),
+    keptTexts(sessionId).filter((kept) => kept.path !== dismissed.path || kept.text !== dismissed.text),
   )
 }
 
+/** Keeps a text beside earlier ones of the same file, which may have been deleted more than once. */
 function keep(sessionId: string, kept: KeptText) {
-  writeList(keptKey(sessionId), [...keptTexts(sessionId).filter((k) => k.path !== kept.path), kept])
+  const others = keptTexts(sessionId).filter((other) => other.path !== kept.path || other.text !== kept.text)
+  writeList(keptKey(sessionId), [...others, kept])
 }
 
 /**
@@ -290,12 +292,20 @@ export class LiveFile extends Emitter {
     this.socket.send(frame(Kind.Open, this.path, this.docId ? uuidBytes(this.docId) : undefined))
   }
 
-  /** The socket dropped: other people's cursors are stale. */
+  /** The socket dropped: other people's cursors are stale here, and this person's are gone there. */
   disconnected() {
     this.synced = false
     if (!this.awareness || !this.doc) return
-    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc!.clientID)
+    const { meta } = this.awareness
+    const own = this.doc.clientID
+    const others = [...this.awareness.getStates().keys()].filter((id) => id !== own)
     removeAwarenessStates(this.awareness, others, this.socket)
+    // An announcement counts only with a newer clock than the last one, and on
+    // reconnecting the same ones are made again. So forget the others' clocks,
+    // and move this one past the removal, for which the server added 1.
+    for (const id of others) meta.delete(id)
+    const last = meta.get(own)
+    if (last) meta.set(own, { ...last, clock: last.clock + 2 })
   }
 
   async receive(kind: number, decoder: decoding.Decoder) {
@@ -442,8 +452,8 @@ export class SessionSocket extends Emitter {
   /** Texts set aside because their file or the session went away while this device was offline. */
   getKept = () => this.kept
 
-  dismissKept(path: string) {
-    dismissKeptText(this.sessionId, path)
+  dismissKept(kept: KeptText) {
+    dismissKeptText(this.sessionId, kept)
     this.kept = keptTexts(this.sessionId)
     this.emit()
   }
@@ -610,6 +620,11 @@ export class SessionSocket extends Emitter {
   noteCaughtUp(path: string) {
     if (!this.unsent.delete(path)) return
     this.storeUnsent()
+    this.letGo(path)
+  }
+
+  /** Stops following `path`, which has nothing left to send, unless an editor shows it. */
+  private letGo(path: string) {
     const entry = this.files.get(path)
     if (entry && entry.users === 0) {
       this.files.delete(path)
@@ -618,14 +633,30 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 
-  /** `path` can't be sent any more; if it had unsent edits, `text` is kept for the person. */
+  /**
+   * The document at `path` is no longer there. Forgets what was typed in it
+   * and says whether any of that may never have arrived: the server drops an
+   * edit that comes too late, so one still on its way counts too.
+   */
+  private forget(path: string): boolean {
+    const maybeLost = [this.unsent, this.inFlight, this.asked?.inFlight].filter((paths) => paths?.delete(path))
+    this.resent.delete(path)
+    this.asked?.resent.delete(path)
+    this.storeUnsent()
+    return maybeLost.length > 0
+  }
+
+  /** `path` can't be sent any more; if it had edits that may not have arrived, `text` is kept for the person. */
   noteUnsendable(path: string, text: string | null, reason: KeptText['reason']) {
-    if (!this.unsent.has(path)) return
+    const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((paths) => paths?.has(path))
+    if (!mayBeLost) return
+    // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
     if (text !== null) {
       keep(this.sessionId, { path, text, reason, at: Date.now() })
       this.kept = keptTexts(this.sessionId)
     }
-    this.noteCaughtUp(path)
+    this.forget(path)
+    this.letGo(path)
   }
 
   /** The file at `from` was renamed to `to`; its saved copy and unsent edits go with it. */
@@ -634,7 +665,7 @@ export class SessionSocket extends Emitter {
     if (docId) localStorage.setItem(docKey(this.sessionId, to), docId)
     const entry = this.files.get(from)
     if (entry?.users === 0) this.files.delete(from)
-    if (!this.unsent.delete(from)) return
+    if (!this.forget(from)) return
     this.unsent.add(to)
     this.storeUnsent()
     // Follow the file at its new path until the edits are sent.

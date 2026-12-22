@@ -140,6 +140,16 @@ impl Repos {
         })
     }
 
+    /// Whether `repo` can be a workspace with `branch` as its default branch.
+    pub async fn check(&self, repo: &str, branch: &str) -> Result<ops::Remote> {
+        let token = match &self.github {
+            Some(app) => Some(app.token(repo).await?),
+            None => None,
+        };
+        let (url, branch) = (format!("{}{repo}", self.remote_base), branch.to_owned());
+        tokio::task::spawn_blocking(move || ops::check_remote(&url, &branch, &token)).await?
+    }
+
     pub async fn get(&self, workspace_id: Uuid, repo: &str) -> Result<RepoHandle> {
         if let Some(handle) = self.open.lock().unwrap().get(&workspace_id) {
             return Ok(handle.clone());
