@@ -754,9 +754,14 @@ async fn main_adding_the_same_content_as_a_restored_file_is_followed() {
         ("one.typ", "1\n"),
     ];
     remote.push("The same", files);
-    session.saved("one.typ", "1\n").await;
-    let changes = session.view().await["changes"].clone();
-    assert_eq!(support::names(&changes), ["link.typ"]);
+    let mut changes = Value::Null;
+    let followed = support::eventually(async || {
+        changes = session.view().await["changes"].clone();
+        support::names(&changes) == ["link.typ"]
+    })
+    .await;
+    assert!(followed, "{changes}");
+    assert_eq!(session.read("one.typ").await.text(), "1\n");
 }
 
 /// Grace edits a file and commits it, or deletes it, while Ada looks at an old
