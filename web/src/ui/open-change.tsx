@@ -1,6 +1,6 @@
 import { foldedRanges, unfoldEffect } from '@codemirror/language'
 import { type EditorState, type Extension, type Range, RangeSet, StateEffect, StateField } from '@codemirror/state'
-import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMarker, gutterWidgetClass, lineNumberWidgetMarker, ViewPlugin, WidgetType } from '@codemirror/view'
+import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMarker, gutterWidgetClass, keymap, lineNumberWidgetMarker, ViewPlugin, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -108,9 +108,17 @@ export function toggleChange(view: EditorView, change: Change) {
     if (start < to && end >= from) effects.push(unfoldEffect.of({ from: start, to: end }))
   })
   view.dispatch({ effects })
+  // For Escape to close it.
+  view.focus()
 }
 
 export const closeChange = (view: EditorView) => view.dispatch({ effects: show.of(null) })
+
+function closeIfOpen(view: EditorView) {
+  if (!view.state.field(field)) return false
+  closeChange(view)
+  return true
+}
 
 function revertOpen(view: EditorView) {
   const open = view.state.field(field)
@@ -139,6 +147,8 @@ class Actions extends WidgetType {
       act(view)
       view.focus()
     }
+    // The editor leaves keys pressed on these buttons alone.
+    dom.addEventListener('keydown', (event) => event.key === 'Escape' && then(closeChange)())
     const root = createRoot(dom)
     roots.set(dom, root)
     root.render(
@@ -324,6 +334,7 @@ const look = EditorView.theme({
 /** A change, opened from its mark in the gutter: what was there before, and a way to put it back. */
 export const openChange: Extension = [
   field,
+  keymap.of([{ key: 'Escape', run: closeIfOpen }]),
   besideLines,
   look,
   gutterWidgetClass.of((_, widget) => (isOldLines(widget) ? oldLineGutter : null)),

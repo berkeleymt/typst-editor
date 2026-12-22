@@ -147,7 +147,7 @@ export const changeGutter: Extension = [
         const mark = target.closest('.cm-change')
         const change = mark && (event as MouseEvent).button === 0 && clicked(view, mark)
         if (change) toggleChange(view, change)
-        // Leaves the cursor and the focus where they are.
+        // Leaves the cursor where it is.
         return !!change
       },
       mouseover(view, _, event) {

@@ -184,3 +184,31 @@ test('the original lines in an open change can be selected and copied', async ({
   await page.keyboard.press('ControlOrMeta+c')
   expect((await page.evaluate(() => navigator.clipboard.readText())).trim()).toBe('Two\nThree')
 })
+
+test('Escape closes an open change', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  const opened = { before: ['one'], after: ['one!'] }
+  const closed = { before: [], after: [] }
+
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+  await alice.clickMark(1)
+  await expect.poll(() => alice.openedChange()).toEqual(opened)
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.openedChange()).toEqual(closed)
+
+  await alice.clickMark(1)
+  await page.getByRole('button', { name: 'Revert' }).focus()
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.openedChange()).toEqual(closed)
+
+  await alice.toggleVim()
+  await alice.clickMark(1)
+  await page.keyboard.press('i')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.openedChange()).toEqual(opened)
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.openedChange()).toEqual(closed)
+})
