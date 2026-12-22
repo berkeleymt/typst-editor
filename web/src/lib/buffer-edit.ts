@@ -163,7 +163,8 @@ export function editIn(section: Section, from: number, to: number, insert: strin
     return { at: 0, remove: source.length, insert }
   }
   if (begin === end && !(from >= first.from && from <= first.to)) return null
-  return closed(source, { at: begin, remove: end - begin, insert: text, lead }, isAtEnd(last))
+  const edit = { at: begin, remove: end - begin, insert: text, lead }
+  return isReplacing ? edit : closed(source, edit, isAtEnd(last))
 }
 
 /** The last line break of a file isn't shown as a line, so an empty last line needs one more. */
