@@ -165,7 +165,8 @@ test("a deleted file and a file's earlier names can be found", async ({ startSes
 test('the uncommitted edits are above the commits and open the changes', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   const { page } = alice
-  await openHistory(alice)
+  await alice.open('main.typ')
+  await openList(page)
   await expect(versions(page).getByRole('row').first()).toHaveAccessibleName('No changes')
   await page.keyboard.press('Escape')
 
