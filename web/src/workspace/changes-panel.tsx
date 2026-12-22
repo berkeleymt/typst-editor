@@ -6,6 +6,7 @@ import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
+import { nameOf } from '@/lib/paths'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
@@ -44,7 +45,6 @@ const styles = stylex.create({
   stops: { color: color.ink3, fontSize: text.small },
 })
 
-const nameOf = (path: string) => path.split('/').at(-1)!
 const countOf = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`
 
 /** A larger file's lines are only counted once it is opened. */
@@ -167,7 +167,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   if (isEmpty) {
     return (
       <>
-        <PaneHeader flush bare title="Files to commit" />
+        <PaneHeader title="Files to commit" />
         <EmptyState icon={isSaving ? undefined : <Check size={20} />} title={isSaving ? 'Saving…' : `Everything is on ${branch}`}>{isSaving ? 'What you typed shows up here in a moment.' : 'What you change next shows up here.'}</EmptyState>
       </>
     )
@@ -189,7 +189,6 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
               onChange={(isTicked) => tick(allowed, isTicked)}
             />
           }
-          tight
           bare
           files={paths}
           selected={selected ?? undefined}

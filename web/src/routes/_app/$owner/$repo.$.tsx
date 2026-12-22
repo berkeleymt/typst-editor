@@ -41,6 +41,7 @@ import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, type HistoryAbout, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
 import { foldersKey, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
+import { nameOf } from '@/lib/paths'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
@@ -68,8 +69,8 @@ import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
 import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, UsedBy, VimMode } from '@/ui/status-bar'
 import { shared } from '@/ui/styles'
-import { toast } from '@/ui/toast'
-import { color, radius } from '../../../ui/tokens.stylex'
+import { toast, toastError } from '@/ui/toast'
+import { color, radius } from '@/ui/tokens.stylex'
 import { BranchButton, CommitButton } from '@/workspace/branch-button'
 import { ChangesPane, type Jump } from '@/workspace/changes-pane'
 import { ChangesMenu, type CommitForm, emptyForm } from '@/workspace/changes-panel'
@@ -132,8 +133,6 @@ export const Route = createFileRoute('/_app/$owner/$repo/$')({
   errorComponent: RefusedPage,
 })
 
-const nameOf = (path: string) => path.split('/').at(-1)!
-const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
 function saveAs(name: string, bytes: ArrayBuffer) {
   const link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob([bytes]))
@@ -315,7 +314,7 @@ function Workspace({ slug }: { slug: string }) {
       // Read first, so the screen changes once.
       await queryClient.ensureQueryData(filesAtQuery(slug, commit))
     } catch (e) {
-      return failed("Couldn't open that version", e)
+      return toastError("Couldn't open that version", e)
     }
     keepPlace()
     void navigate({ search: { at: commit } })
@@ -448,7 +447,7 @@ function Workspace({ slug }: { slug: string }) {
       await Promise.all([queryClient.fetchQuery(sessionQuery(slug, id)), queryClient.invalidateQueries(workspaceQuery(slug))])
     },
     onSuccess: () => switchTo(true),
-    onError: (e) => failed("Couldn't start editing", e),
+    onError: (e) => toastError("Couldn't start editing", e),
   })
 
   const ended = useEffectEvent(async () => {
@@ -488,7 +487,7 @@ function Workspace({ slug }: { slug: string }) {
       await operation(sessionId)
     } catch (e) {
       isDone = false
-      failed(title, e)
+      toastError(title, e)
     }
     await queryClient.invalidateQueries(sessionQuery(slug, sessionId))
     return isDone
@@ -547,7 +546,7 @@ function Workspace({ slug }: { slug: string }) {
       const bytes = sessionId ? await readFileNow(slug, sessionId, path) : await (await request(fileUrlAt(at, path))).arrayBuffer()
       saveAs(nameOf(path), bytes)
     } catch (e) {
-      failed(`Couldn't download ${path}`, e)
+      toastError(`Couldn't download ${path}`, e)
     }
   }
 
@@ -910,7 +909,6 @@ function Workspace({ slug }: { slug: string }) {
               <Pane width={treeWidth}>
                 <FileTree
                   title="Files"
-                  tight
                   bare
                   files={treeFiles}
                   selected={file}
@@ -945,7 +943,7 @@ function Workspace({ slug }: { slug: string }) {
           )
         }
         status={
-          <StatusBar flush bare>
+          <StatusBar roomy>
             {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
             {sessionId && connection === 'signed-out' && (
               <StatusItem href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>

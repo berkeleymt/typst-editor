@@ -21,8 +21,7 @@ const styles = stylex.create({
     color: color.ink3,
     fontVariantNumeric: 'tabular-nums',
   },
-  flush: { height: 32, gap: 10, paddingInline: 8, borderTopWidth: 1, borderColor: color.line },
-  bare: { borderTopWidth: 0 },
+  roomy: { height: 32, gap: 10, paddingInline: 8 },
   item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap', cursor: 'default' },
   hovered: { backgroundColor: color.hover, color: color.ink },
   space: { flexGrow: 1 },
@@ -39,7 +38,8 @@ const styles = stylex.create({
   visual: { backgroundColor: color.accentSoft, color: color.accentText },
 })
 
-export const StatusBar = ({ flush, bare, children }: { flush?: boolean; bare?: boolean; children: ReactNode }) => <footer {...stylex.props(styles.bar, flush && styles.flush, bare && styles.bare)}>{children}</footer>
+/** `roomy` for the one along the bottom of the window. */
+export const StatusBar = ({ roomy, children }: { roomy?: boolean; children: ReactNode }) => <footer {...stylex.props(styles.bar, roomy && styles.roomy)}>{children}</footer>
 export const StatusSpace = () => <span {...stylex.props(styles.space)} />
 
 export function StatusItem({ href, children }: { href?: string; children: ReactNode }) {
