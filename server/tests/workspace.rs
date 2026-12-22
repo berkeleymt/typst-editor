@@ -213,6 +213,51 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     }
 }
 
+/// The two places are 26 hours apart, so it is never the same day in both.
+#[tokio::test]
+async fn a_pdf_has_the_date_where_the_person_is() {
+    let app = App::start().await;
+    let today_at = |hours: i32| {
+        format!("#assert.eq(datetime.today(), datetime.today(offset: {hours}))\nToday")
+    };
+    let (east, west) = (today_at(14), today_at(-12));
+    app.workspace("docs", &[("east.typ", &east), ("west.typ", &west)])
+        .await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for (main, minutes) in [("east.typ", 840), ("west.typ", -720)] {
+        let path = format!("/api/w/docs/main/pdf?main={main}&utc_offset={minutes}");
+        let pdf = ada.get(&path).await.ok();
+        assert!(pdf.body.starts_with(b"%PDF"), "{main}");
+    }
+}
+
+#[tokio::test]
+async fn a_search_hit_shows_the_match_and_where_it_is() {
+    let app = App::start().await;
+    // Lower case, `İ` is a byte longer.
+    let paragraph = format!(
+        "  İ😀 {}Badger sett. {}",
+        "word ".repeat(100),
+        "word ".repeat(100)
+    );
+    let text = format!("= Title\n{paragraph}\n");
+    app.workspace("docs", &[("main.typ", &text)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+
+    let hits = ada
+        .get("/api/w/docs/main/search?q=badger%20sett")
+        .await
+        .json();
+    let before = &paragraph[..paragraph.find("Badger").unwrap()];
+    assert_eq!(hits[0]["line"], 2);
+    assert_eq!(hits[0]["column"], before.encode_utf16().count() + 1);
+    let shown = hits[0]["text"].as_str().unwrap();
+    assert!(shown.contains("word Badger sett. word"), "{shown}");
+    assert!(shown.chars().count() <= 201, "{shown}");
+}
+
 #[tokio::test]
 async fn main_can_be_browsed_without_a_session() {
     let app = App::start().await;
@@ -685,4 +730,28 @@ async fn a_crowd_pressing_edit_at_once_all_get_in() {
         .collect();
     assert_eq!(ids.len(), 1, "more than one session was started");
     app.anonymous().get("/readyz").await.ok();
+}
+
+#[tokio::test]
+async fn a_folder_cannot_be_moved_into_itself() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let before = session.files().await;
+
+    for to in ["lib/sub", "lib/sub/deeper"] {
+        let refused = session.rename("lib", to).await;
+        refused.expect(StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(session.files().await, before);
+    assert_eq!(session.view().await["changes"], json!([]));
+
+    // A name that only starts the same is another folder.
+    session.rename("lib", "library").await.ok();
+    assert_eq!(
+        session.files().await,
+        ["library/style.typ", "main.typ", "notes.typ"]
+    );
 }

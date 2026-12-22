@@ -112,7 +112,7 @@ export function HistoryScreen({ slug, filter, selected, back, onFilter, onSelect
       </section>
       <div {...stylex.props(styles.detail)}>
         {entry ? (
-          <Entry key={entry.id} slug={slug} entry={entry} isAbout={isAbout} onShowFile={(path) => onFilter({ path })} />
+          <Entry key={entry.id} slug={slug} entry={entry} isAbout={isAbout} onShowFile={(path) => onFilter({ path })} onRestored={() => onSelect(entry.id)} />
         ) : log.isPending || linked.isFetching ? (
           <Loading />
         ) : (
