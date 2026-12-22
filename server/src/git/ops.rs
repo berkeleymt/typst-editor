@@ -1,6 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -106,9 +106,37 @@ pub fn with_both_sides(
     paths
 }
 
+/// Who git says made a commit. Shown as `Name <email>`.
 pub struct Author {
-    pub name: String,
-    pub email: String,
+    name: String,
+    email: String,
+}
+
+impl Author {
+    /// People name themselves; what git can't hold in a name is left out.
+    pub fn new(name: &str, email: &str) -> Self {
+        Self {
+            name: for_git(name).unwrap_or_else(|| "Unknown".into()),
+            email: for_git(email).unwrap_or_else(|| "unknown@users.noreply.id.berkeley.mt".into()),
+        }
+    }
+}
+
+impl std::fmt::Display for Author {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} <{}>", self.name, self.email)
+    }
+}
+
+/// `text` without what git refuses in names and emails: angle brackets and
+/// line breaks anywhere, and punctuation or spaces at either end.
+fn for_git(text: &str) -> Option<String> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>'))
+        .collect();
+    let text = text.trim_matches(|c: char| c.is_whitespace() || ".,:;\"\\'".contains(c));
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 #[derive(Debug)]
@@ -314,6 +342,25 @@ pub fn commit_changes(
     Ok(repo.commit(Some(refname), &sig, &sig, message, &tree, &[&parent])?)
 }
 
+/// The files in the folder `path` at `commit`, with their content; none if
+/// `path` isn't a folder there.
+pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    if !is_folder(&tree, path) {
+        return Ok(Vec::new());
+    }
+    let inside = format!("{path}/");
+    let mut files = Vec::new();
+    for file in list_files(repo, commit)? {
+        if file.path.starts_with(&inside)
+            && let Some(content) = read_file(repo, commit, &file.path)?
+        {
+            files.push((file.path, content));
+        }
+    }
+    Ok(files)
+}
+
 /// Identifies the content of `path` at `commit`; `None` if it isn't there.
 pub fn file_version(repo: &Repository, commit: Oid, path: &str) -> Result<Option<String>> {
     let tree = repo.find_commit(commit)?.tree()?;
@@ -475,6 +522,49 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
     Ok(files)
 }
 
+/// `changes` between `base` and `session` as text for a person or a model to
+/// read, at most about `max_bytes` of it, shared evenly by the files.
+pub fn describe_changes(
+    repo: &Repository,
+    base: Oid,
+    session: Oid,
+    changes: &[ChangedFile],
+    max_bytes: usize,
+) -> Result<String> {
+    let share = max_bytes / changes.len().max(1);
+    let mut text = String::new();
+    for change in changes {
+        let path = &change.path;
+        let from = change.from.as_ref().unwrap_or(path);
+        let mut file = match change.kind {
+            ChangeKind::Added => format!("Added {path}\n"),
+            ChangeKind::Deleted => format!("Deleted {path}\n"),
+            ChangeKind::Renamed => format!("Renamed {from} to {path}\n"),
+            ChangeKind::Modified => format!("Changed {path}\n"),
+        };
+        let old = read_file(repo, base, from)?.unwrap_or_default();
+        let new = read_file(repo, session, path)?.unwrap_or_default();
+        let mut patch = git2::Patch::from_buffers(&old, None, &new, None, None)?;
+        let patch = patch.to_buf()?;
+        let patch = String::from_utf8_lossy(&patch);
+        // Files that aren't text have no hunks.
+        if let Some(hunks) = patch.find("\n@@") {
+            file.push_str(&patch[hunks + 1..]);
+        }
+        if file.len() > share {
+            file.truncate(file.floor_char_boundary(share));
+            file.push_str("\n[cut short]\n");
+        }
+        if text.len() + file.len() > max_bytes * 2 {
+            text.push_str("[more files]\n");
+            break;
+        }
+        text.push_str(&file);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
 /// A commit holding only the session's changes to `paths`: `base` with those
 /// files as the session has them. `None` if one of them isn't a changed file.
 pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> Result<Option<Oid>> {
@@ -514,6 +604,25 @@ pub struct Settled {
     pub base_version: Option<String>,
     /// The names of those who edited it in the session.
     pub edited_by: Vec<String>,
+}
+
+/// `message` with these `Key: value` lines added to its trailers. Git reads
+/// trailers only from the last paragraph, so they join the ones already there.
+pub fn with_trailers(message: &str, trailers: &[String]) -> String {
+    let message = message.trim_end();
+    if trailers.is_empty() {
+        return message.to_owned();
+    }
+    let is_trailer = |line: &str| {
+        line.split_once(": ").is_some_and(|(key, _)| {
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+    };
+    let ends_in_trailers = message
+        .rsplit_once("\n\n")
+        .is_some_and(|(_, last)| last.lines().all(is_trailer));
+    let gap = if ends_in_trailers { "\n" } else { "\n\n" };
+    format!("{message}{gap}{}", trailers.join("\n"))
 }
 
 /// Marks a merge commit as settling a conflict in a file: `Settled-conflict: <path>`.
@@ -609,36 +718,35 @@ pub fn squash(
     // the session had them, the settled ones from before they were settled.
     let fork = fork_point(&head, settled)?;
     let fork_tree = fork.tree()?;
-    let mut files: std::collections::BTreeMap<String, Option<(Oid, FileMode)>> = Default::default();
+    let mut files: Vec<(String, Option<(Oid, FileMode)>)> = Vec::new();
     for file in changed_files(repo, base, session)? {
+        if settled.iter().any(|s| s.path == file.path) {
+            continue;
+        }
         let entry = session_tree.get_path(Path::new(&file.path)).ok();
-        files.insert(file.path, entry.map(|e| (e.id(), file_mode(&e))));
+        files.push((file.path, entry.map(|e| (e.id(), file_mode(&e)))));
     }
+    // The settled ones go last: where one was a file and is now a folder the
+    // session has since edited in, the file is what the session's side had.
     for file in settled {
         let mode = [&session_tree, &head.tree()?, &fork_tree]
             .iter()
-            .find_map(|tree| tree.get_path(Path::new(&file.path)).ok())
+            // A folder there now says nothing about the file `ours` was.
+            .filter_map(|tree| tree.get_path(Path::new(&file.path)).ok())
+            .find(|e| e.kind() != Some(ObjectType::Tree))
             .map(|e| file_mode(&e))
             .unwrap_or(FileMode::Blob);
         let entry = match &file.ours {
             Some(content) => Some((repo.blob(content)?, mode)),
             None => None,
         };
-        files.insert(file.path.clone(), entry);
+        files.push((file.path.clone(), entry));
     }
-    let mut ours = TreeUpdateBuilder::new();
+    let mut ours_tree = fork_tree.clone();
     for (path, entry) in &files {
-        match entry {
-            Some((id, mode)) => {
-                ours.upsert(path, *id, *mode)?;
-            }
-            None if fork_tree.get_path(Path::new(path)).is_ok() => {
-                ours.remove(path)?;
-            }
-            None => {}
-        }
+        let entry = entry.map(|(id, mode)| (id, i32::from(mode)));
+        ours_tree = with_entry(repo, &ours_tree, path, entry)?;
     }
-    let ours_tree = repo.find_tree(ours.create_updated(repo, &fork_tree)?)?;
     let summary = message.lines().next().unwrap_or_default();
     let ours_commit = repo.commit(
         None,
@@ -660,7 +768,7 @@ pub fn squash(
         Some(&branch_ref),
         &author,
         &committer,
-        &format!("{}\n\n{}", message.trim_end(), trailers.join("\n")),
+        &with_trailers(message, &trailers),
         &tree,
         &[&head, &repo.find_commit(ours_commit)?],
     )?;
@@ -713,21 +821,28 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     }
 
     // `head`, with each file the session changed put back to `from`'s version.
+    // Where `head` has a file named like a folder the session's file is in,
+    // that file is left out, so the two clash at commit instead of the
+    // session's files silently replacing it.
     let overlay = |from: &git2::Tree| -> Result<git2::Tree> {
-        let mut update = TreeUpdateBuilder::new();
+        let mut tree = head_tree.clone();
         for file in &changed {
-            let path = Path::new(&file.path);
-            match from.get_path(path) {
-                Ok(entry) => {
-                    update.upsert(&file.path, entry.id(), file_mode(&entry))?;
+            let entry = entry_at(from, &file.path);
+            for (end, _) in file.path.match_indices('/') {
+                let folder = &file.path[..end];
+                // Only where the session has a folder there. And checked in
+                // `tree` too: an earlier file of the same folder has already
+                // put the folder in place.
+                let in_the_way = is_folder(&tip_tree, folder)
+                    && entry_at(&tree, folder).is_some()
+                    && !is_folder(&tree, folder);
+                if in_the_way {
+                    tree = with_entry(repo, &tree, folder, None)?;
                 }
-                Err(_) if head_tree.get_path(path).is_ok() => {
-                    update.remove(&file.path)?;
-                }
-                Err(_) => {}
             }
+            tree = with_entry(repo, &tree, &file.path, entry)?;
         }
-        Ok(repo.find_tree(update.create_updated(repo, &head_tree)?)?)
+        Ok(tree)
     };
     let new_base_tree = overlay(&base_tree)?;
     let new_tip_tree = overlay(&tip_tree)?;
@@ -781,6 +896,18 @@ pub struct Conflict {
     /// Identifies the session's version, to send back when settling so that
     /// text typed since isn't overwritten; `None` if the session deleted the file.
     pub mine_version: Option<String>,
+    /// Set when one side has a folder where the other has a file: which side
+    /// the folder is on. That side's text is `None`; taking it takes the
+    /// folder and drops the other side's file.
+    pub folder: Option<Side>,
+}
+
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Mine,
+    Theirs,
 }
 
 /// The files that committing the session onto `branch` would conflict on.
@@ -807,6 +934,13 @@ pub fn conflicts(
                     .ok()
                     .map(|entry| entry.id().to_string()),
                 mine_version: file_version(repo, session, &path)?,
+                folder: if is_folder(&head_tree, &path) {
+                    Some(Side::Theirs)
+                } else if is_folder(&repo.find_commit(session)?.tree()?, &path) {
+                    Some(Side::Mine)
+                } else {
+                    None
+                },
                 path,
             })
         })
@@ -861,6 +995,8 @@ pub enum Resolved {
     Stale,
     /// One side deleted the file or it isn't text, so there is nothing to merge into.
     NotText,
+    /// The default branch has a folder where the session's file is.
+    Folder,
 }
 
 /// The versions of a conflicting file a choice was made looking at; each is
@@ -916,19 +1052,15 @@ pub fn resolve(
         }
     }
 
+    // Keeping a file where the default branch has a folder would delete
+    // everything in that folder.
+    if matches!(keep, Keep::Mine) && is_folder(&head_tree, path) {
+        return Ok(Resolved::Folder);
+    }
+
     // `tree` with `path` as the default branch has it now.
     let with_theirs = |tree: &git2::Tree| -> Result<git2::Tree> {
-        let mut update = TreeUpdateBuilder::new();
-        match head_tree.get_path(Path::new(path)) {
-            Ok(entry) => {
-                update.upsert(path, entry.id(), file_mode(&entry))?;
-            }
-            Err(_) if tree.get_path(Path::new(path)).is_ok() => {
-                update.remove(path)?;
-            }
-            Err(_) => {}
-        }
-        Ok(repo.find_tree(update.create_updated(repo, tree)?)?)
+        with_entry(repo, tree, path, entry_at(&head_tree, path))
     };
 
     // Comparing against the default branch's version makes the session's
@@ -966,6 +1098,66 @@ pub fn resolve(
     )?;
     set_ref(repo, session_ref, new_tip, "resolve")?;
     Ok(Resolved::Done(new_base))
+}
+
+/// `tree` with `path` holding `entry` (an object id and its file mode), or
+/// nothing. Whatever is in the way goes: a file where a folder of `path` has
+/// to be, a folder where the file has to be. Folders left empty are dropped.
+fn with_entry<'r>(
+    repo: &'r Repository,
+    tree: &git2::Tree,
+    path: &str,
+    entry: Option<(Oid, i32)>,
+) -> Result<git2::Tree<'r>> {
+    fn set(
+        repo: &Repository,
+        tree: Option<&git2::Tree>,
+        parts: &[&str],
+        entry: Option<(Oid, i32)>,
+    ) -> Result<Option<Oid>> {
+        let mut builder = repo.treebuilder(tree)?;
+        let name = parts[0];
+        let inside = if parts.len() == 1 {
+            entry
+        } else {
+            let folder = builder
+                .get(name)?
+                .filter(|e| e.kind() == Some(ObjectType::Tree))
+                .map(|e| e.id());
+            if folder.is_none() && entry.is_none() {
+                // Nothing of `path` is here to remove.
+                return Ok(tree.map(|tree| tree.id()));
+            }
+            let folder = folder.map(|id| repo.find_tree(id)).transpose()?;
+            set(repo, folder.as_ref(), &parts[1..], entry)?
+                .map(|id| (id, i32::from(FileMode::Tree)))
+        };
+        match inside {
+            Some((id, mode)) => {
+                builder.insert(name, id, mode)?;
+            }
+            None if builder.get(name)?.is_some() => builder.remove(name)?,
+            None => {}
+        }
+        Ok((!builder.is_empty()).then(|| builder.write()).transpose()?)
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let id = match set(repo, Some(tree), &parts, entry)? {
+        Some(id) => id,
+        None => repo.treebuilder(None)?.write()?,
+    };
+    Ok(repo.find_tree(id)?)
+}
+
+/// What `tree` has at `path`, as `with_entry` takes it.
+fn entry_at(tree: &git2::Tree, path: &str) -> Option<(Oid, i32)> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    Some((entry.id(), entry.filemode()))
+}
+
+fn is_folder(tree: &git2::Tree, path: &str) -> bool {
+    let entry = tree.get_path(Path::new(path)).ok();
+    entry.is_some_and(|entry| entry.kind() == Some(ObjectType::Tree))
 }
 
 fn file_mode(entry: &git2::TreeEntry) -> FileMode {
@@ -1188,7 +1380,8 @@ pub fn log(
         let mut keep = true;
         if let Some(path) = &following {
             let touched = entry.files.iter().find(|f| f.path == *path);
-            keep = touched.is_some() || entry.resolved.is_some();
+            let renamed_away = entry.files.iter().any(|f| f.from.as_ref() == Some(path));
+            keep = touched.is_some() || renamed_away || entry.resolved.is_some();
             // Before this commit the file had another name.
             if let Some(from) = touched.and_then(|f| f.from.clone()) {
                 names.push(from.clone());
@@ -1236,6 +1429,27 @@ pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String
         next = commit.parent(0).ok();
     }
     Ok(authors)
+}
+
+/// Every path a file has had in the branch's last `limit` commits leading up
+/// to `from`, deleted ones included.
+pub fn paths(repo: &Repository, from: Oid, limit: usize) -> Result<BTreeSet<String>> {
+    let mut paths: BTreeSet<String> = list_files(repo, from)?
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    let mut next = Some(repo.find_commit(from)?);
+    for _ in 0..limit {
+        let Some(commit) = next else { break };
+        next = commit.parent(0).ok();
+        let old = next.as_ref().map(|parent| parent.tree()).transpose()?;
+        let diff = repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
+        for delta in diff.deltas() {
+            let path = delta.new_file().path().or(delta.old_file().path());
+            paths.extend(path.and_then(Path::to_str).map(str::to_owned));
+        }
+    }
+    Ok(paths)
 }
 
 /// The commits leading up to `from`, newest first; with `path`, only those
@@ -1373,10 +1587,24 @@ mod tests {
     use super::*;
 
     fn author() -> Author {
-        Author {
-            name: "Ada".into(),
-            email: "ada@berkeley.mt".into(),
+        Author::new("Ada", "ada@berkeley.mt")
+    }
+
+    #[test]
+    fn any_name_makes_a_signature() {
+        for (name, kept) in [
+            ("Ada <3", "Ada 3"),
+            ("Ada\nCo-authored-by: Eve", "AdaCo-authored-by: Eve"),
+            ("a\0b", "ab"),
+            ("...", "Unknown"),
+            ("<>", "Unknown"),
+            ("", "Unknown"),
+            ("🦀", "🦀"),
+        ] {
+            let signature = signature(&Author::new(name, "ada@berkeley.mt")).unwrap();
+            assert_eq!(signature.name().unwrap(), kept);
         }
+        assert!(signature(&Author::new("Ada", "<>")).is_ok());
     }
 
     fn put(path: &str, content: &str) -> Change {

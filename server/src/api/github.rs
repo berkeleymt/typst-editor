@@ -3,7 +3,7 @@
 use axum::{
     Router,
     body::Bytes,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
     routing::post,
 };
@@ -14,8 +14,14 @@ use sha2::Sha256;
 use super::ApiError;
 use crate::{AppState, db, sync};
 
+/// The most GitHub sends in one delivery.
+const MAX_DELIVERY_BYTES: usize = 25 << 20;
+
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/github/webhook", post(webhook))
+    Router::new().route(
+        "/api/github/webhook",
+        post(webhook).layer(DefaultBodyLimit::max(MAX_DELIVERY_BYTES)),
+    )
 }
 
 #[derive(Deserialize)]

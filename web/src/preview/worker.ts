@@ -112,6 +112,7 @@ async function init() {
 
 async function compile(id: number, main: string) {
   if (!compiler) return
+  post({ type: 'compiling', id })
   const started = performance.now()
   const { result, diagnostics } = await compiler.compile({
     mainFilePath: `/${main}`,

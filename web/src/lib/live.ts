@@ -286,13 +286,17 @@ export class LiveFile extends Emitter {
         Y.applyUpdate(this.doc, payload, this.socket)
         this.setState('ready')
         break
-      case Kind.StateVector:
-        if (!this.doc) break
+      case Kind.StateVector: {
+        // Until the saved copy is in, what was typed offline is missing from `doc`.
+        const doc = this.doc
+        await this.loaded
+        if (!doc || this.doc !== doc) break
         // Everything the server lacks, including what was typed offline.
-        if (this.socket.send(frame(Kind.Update, this.path, Y.encodeStateAsUpdate(this.doc, payload)))) {
+        if (this.socket.send(frame(Kind.Update, this.path, Y.encodeStateAsUpdate(doc, payload)))) {
           this.socket.noteCaughtUp(this.path)
         }
         break
+      }
       case Kind.Awareness:
         if (this.awareness) applyAwarenessUpdate(this.awareness, payload, this.socket)
         break
