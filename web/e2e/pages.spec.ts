@@ -11,7 +11,8 @@ test('the preview comes back once text that crashed the compiler is gone', async
   await alice.open('main.typ')
   await expect(alice.preview.getByText('Badger')).toBeAttached(LOADING)
   await alice.replaceText(`#${'('.repeat(5000)}1${')'.repeat(5000)}`)
-  await expect(alice.page.getByText('Preview failed')).toBeVisible({ timeout: 30_000 })
+  await expect(await alice.openProblems({ timeout: 30_000 })).toContainText('The preview failed')
+  await alice.page.keyboard.press('Escape')
   await alice.replaceText('Walrus')
   await expect(alice.preview.getByText('Walrus')).toBeAttached({ timeout: 30_000 })
 })
@@ -21,7 +22,7 @@ test("a file with an error doesn't show the last file's pages", async ({ startSe
   await alice.open('good.typ')
   await expect(alice.preview.getByText('Badger')).toBeAttached(LOADING)
   await alice.switchTo('bad.typ')
-  await expect(alice.page.getByText('unknown variable')).toBeVisible()
+  await expect(await alice.openProblems()).toContainText('unknown variable')
   await expect(alice.preview.getByText('Badger')).not.toBeAttached()
 })
 
