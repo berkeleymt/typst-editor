@@ -87,7 +87,7 @@ fn compressed(name: &'static str, font: &'static [u8]) -> Bytes {
     });
     fonts[name]
         .get_or_init(|| {
-            let mut writer = brotli::CompressorWriter::new(Vec::new(), 4096, 9, 22);
+            let mut writer = brotli::CompressorWriter::new(Vec::new(), 4096, 5, 22);
             writer.write_all(font).expect("writing to memory");
             writer.into_inner().into()
         })

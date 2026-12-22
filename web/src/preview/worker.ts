@@ -144,7 +144,7 @@ async function init() {
   const [module] = await Promise.all([
     Promise.all([loading, quiet()]).then(([response]) => WebAssembly.compileStreaming(response)),
     loadFontFiles(),
-    drawer.load(),
+    quiet().then(() => drawer.load()),
   ])
   await quiet()
   const created = createTypstCompiler()
