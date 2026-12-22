@@ -18,6 +18,7 @@ export type { WorkspaceSummary } from './generated/WorkspaceSummary'
 export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 import type { DraftedDescription } from './generated/DraftedDescription'
+import type { FileEditor } from './generated/FileEditor'
 import type { HistoryEntry } from './generated/HistoryEntry'
 import type { MainView } from './generated/MainView'
 import type { PagePlace } from './generated/PagePlace'
@@ -31,7 +32,13 @@ import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 export class ApiError extends Error {
   status: number
-  body: { error?: string; conflicts?: string[] } | null
+  body: {
+    error?: string
+    conflicts?: string[]
+    /** Why a restore was refused: others edited the file, or these files. */
+    edited_by?: FileEditor[]
+    edited?: { path: string; edited_by: FileEditor[] }[]
+  } | null
 
   constructor(status: number, body: ApiError['body'], fallback: string) {
     super(body?.error ?? fallback)
@@ -53,7 +60,7 @@ export async function json<T>(path: string, init?: RequestInit): Promise<T> {
   return response.status === 204 || response.status === 201 ? (undefined as T) : response.json()
 }
 
-const post = (body: unknown): RequestInit => ({
+export const post = (body: unknown): RequestInit => ({
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
@@ -109,8 +116,8 @@ export const fileUrl = (slug: string, session: string, path: string) => `${files
 
 export const fileUrlAt = (at: string, path: string) => `${at}/files/${encodePath(path)}`
 
-/** Compiled to PDF by the server. */
-export const pdfUrl = (at: string, main: string) => `${at}/pdf?main=${encodeURIComponent(main)}`
+/** Compiled to PDF by the server, with today's date as it is here. */
+export const pdfUrl = (at: string, main: string) => `${at}/pdf?main=${encodeURIComponent(main)}&utc_offset=${-new Date().getTimezoneOffset()}`
 
 /** The default branch as it is now. */
 export const mainQuery = (slug: string) =>

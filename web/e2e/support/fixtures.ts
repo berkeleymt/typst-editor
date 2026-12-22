@@ -123,6 +123,12 @@ export class Person {
     await this.page.getByText('Offline').waitFor({ timeout })
   }
 
+  /** Signs out as another tab would, leaving this page as it is. */
+  async signOutElsewhere() {
+    const response = await this.context.request.post('/auth/logout')
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
   /** Waits until the page says that everything typed here is saved. */
   async seesSaved() {
     await this.page.getByText('Saved', { exact: true }).waitFor()
@@ -180,11 +186,25 @@ export class Person {
     expect(response.ok(), await response.text()).toBe(true)
   }
 
+  async remove(path: string) {
+    const response = await this.context.request.delete(`${this.session.api}/files/${path}`)
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
   /** The file as the server has saved it to the session's git ref. */
   async savedText(path: string): Promise<string> {
     const response = await this.context.request.get(`${this.session.api}/files/${path}`)
     expect(response.ok(), await response.text()).toBe(true)
     return response.text()
+  }
+
+  /** Texts this browser kept because their file went away before they could be sent. */
+  keptTexts(): Promise<{ path: string; text: string }[]> {
+    return this.page.evaluate(() => {
+      const key = Object.keys(localStorage).find((key) => key.startsWith('typst-editor:kept:'))
+      const kept: { path: string; text: string }[] = JSON.parse((key && localStorage.getItem(key)) || '[]')
+      return kept.map(({ path, text }) => ({ path, text }))
+    })
   }
 }
 
@@ -192,11 +212,13 @@ export class Session {
   readonly api: string
   readonly repo: string
   private readonly id: string
+  readonly workspace: string
   /** The workspace's own page. */
   readonly workspacePage: string
 
   constructor(workspace: string, repo: string, id: string) {
     this.repo = repo
+    this.workspace = workspace
     this.api = `/api/w/${workspace}/sessions/${id}`
     this.id = id
     this.workspacePage = `/w/${workspace}`

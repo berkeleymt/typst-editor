@@ -1,7 +1,8 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
-import { ApiError, encodePath, filesAtUrl, json, request } from './api'
+import { ApiError, encodePath, filesAtUrl, json, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
+import type { FileEdits } from './generated/FileEdits'
 import type { LogAuthor } from './generated/LogAuthor'
 import type { LogEntry } from './generated/LogEntry'
 import type { LogPage } from './generated/LogPage'
@@ -76,6 +77,24 @@ export const contentQuery = (slug: string, source: Source, path: string) =>
     },
     staleTime: Infinity,
   })
+
+/** Read each time a version is opened, and not again while it is: `as_of` is when that was. */
+export const editsQuery = (slug: string, session: string, entry: string, path: string) =>
+  queryOptions({
+    queryKey: ['edits', slug, session, entry],
+    queryFn: () => json<FileEdits>(`${sessionUrl(slug, session)}/edits?path=${encodeURIComponent(path)}`),
+    staleTime: Infinity,
+    gcTime: 0,
+  })
+
+/** `as_of` makes it fail if others edited what it would replace since then, unless `force`d. */
+type Check = { as_of: string; force: boolean }
+
+export const restoreFile = (slug: string, session: string, version: { path: string } & Source & Check) =>
+  json<{ saved: string | null }>(`${sessionUrl(slug, session)}/restore`, post(version))
+
+export const restoreWorkspace = (slug: string, session: string, version: { commit: string } & Check) =>
+  json<{ files: { path: string; saved: string | null }[] }>(`${sessionUrl(slug, session)}/restore-all`, post(version))
 
 /** Puts the files that `isAbout` picks first, keeping the order otherwise. */
 export const aboutFirst = (files: ChangedFile[], isAbout: (file: ChangedFile) => boolean) => [
