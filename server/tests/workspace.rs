@@ -634,6 +634,38 @@ async fn a_conflict_says_who_edited_our_side() {
     assert!(conflict["edited_by"][0]["id"].is_string());
 }
 
+/// A document that can't be compiled within the limits is refused, and
+/// everyone else carries on.
+#[tokio::test]
+async fn a_document_that_exhausts_the_compiler_takes_nothing_down() {
+    let nested = format!("#{}1{}", "(".repeat(200_000), ")".repeat(200_000));
+    let app = App::start_with(&[("TYPST_TIMEOUT_SECS", "5")]).await;
+    app.idp.person("ada", &[STAFF]);
+    app.workspace(
+        "docs",
+        &[
+            ("main.typ", "Hello\n"),
+            ("nested.typ", &nested),
+            ("huge.typ", "#let x = range(100000000000)\n"),
+            ("endless.typ", "#while true { }\n#let f() = f()"),
+            (
+                "slow.typ",
+                "#for i in range(100000) { for j in range(100000) { } }",
+            ),
+        ],
+    )
+    .await;
+    let ada = app.sign_in("ada").await;
+    for file in ["nested.typ", "huge.typ", "endless.typ", "slow.typ"] {
+        let path = format!("/api/w/docs/main/pdf?main={file}");
+        let (refused, meanwhile) = tokio::join!(ada.get(&path), ada.get("/api/me"));
+        meanwhile.expect(StatusCode::OK);
+        refused.expect(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let pdf = ada.get("/api/w/docs/main/pdf?main=main.typ").await.ok();
+    assert!(pdf.body.starts_with(b"%PDF"));
+}
+
 /// A whole class pressing Edit at once neither fails nor keeps the server
 /// from answering anyone else.
 #[tokio::test]
