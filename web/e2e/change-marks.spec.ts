@@ -18,8 +18,7 @@ test('lines that differ from the default branch are marked while editing', async
   await alice.seesSaved()
   await alice.page.reload()
   await expect.poll(() => alice.markedLines()).toEqual(['3 added', '5 removed'])
-  await alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' }).click({ button: 'right' })
-  await alice.page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
+  await alice.chooseForFile('main.typ', 'Rename')
   await alice.page.getByLabel('New name').fill('moved.typ')
   await alice.page.keyboard.press('Enter')
   await expect(alice.page).toHaveURL(/moved\.typ/)
@@ -45,11 +44,7 @@ test('a paste too long to compare line by line is still taken, and marked', asyn
   await alice.open('main.typ')
   await alice.goToEndOf(1)
   const pasted = `\n\n${Array.from({ length: 250 }, (_, i) => `Line ${i}`).join('\n')}`
-  await alice.page.locator('.cm-content').evaluate((content, text) => {
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', text)
-    content.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
-  }, pasted)
+  await alice.paste(pasted)
   await expect.poll(() => alice.savedText('main.typ')).toBe(`Heading${pasted}`)
   const marks = await alice.markedLines()
   expect(marks.length).toBeGreaterThan(10)

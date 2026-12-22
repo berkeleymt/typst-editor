@@ -46,16 +46,25 @@ const look = EditorView.theme({
   '.cm-searchMatch': { backgroundColor: color.warnSoft, borderRadius: '2px' },
   '.cm-searchMatch-selected': { boxShadow: `0 0 0 1px ${color.warn}` },
 
-  // Vim's block cursor and its command line.
-  '&.cm-focused .cm-fat-cursor, .cm-fat-cursor': { background: 'none !important', color: `${color.panel} !important`, isolation: 'isolate' },
+  // Vim's block cursor and its command line. While a command waits for more keys, the plugin makes the
+  // cursor shorter from the top and its letter transparent; the letter stays put and only the block is cut.
+  '&.cm-focused .cm-fat-cursor, .cm-fat-cursor': {
+    display: 'flex',
+    alignItems: 'flex-end',
+    minWidth: '1ch', // A flex box leaves out text that is only a space.
+    lineHeight: 'normal !important',
+    background: 'none !important',
+    color: `${color.panel} !important`,
+    isolation: 'isolate',
+  },
+  '.cm-fat-cursor[style*="color: transparent"]': { clipPath: 'inset(0 0 -1em)' },
   '.cm-fat-cursor::before': {
     content: '""',
     position: 'absolute',
     zIndex: '-1',
     insetInline: '0',
-    top: '50%',
+    bottom: 'calc((1lh - 1.65em) / 2)',
     height: '1.65em',
-    transform: 'translateY(-50%)',
     backgroundColor: color.ink,
   },
   '&:not(.cm-focused) .cm-fat-cursor': { color: 'transparent !important', outline: 'none !important' },
@@ -63,10 +72,25 @@ const look = EditorView.theme({
   '.cm-panels': { backgroundColor: color.panel, color: color.ink },
   '.cm-panels-bottom': { borderTop: `1px solid ${color.line}` },
   '.cm-vim-panel': { padding: '5px 14px', fontFamily: font.code, fontSize: text.body },
+  '.cm-vim-message': { color: `${color.ink} !important` },
+  '.cm-vim-message.cm-vim-problem': { color: `${color.bad} !important` },
   '.cm-vim-panel input': { fontFamily: font.code, color: color.ink },
 
   // Below dialogs, which can open while one shows.
   '.cm-tooltip': { ...floating, zIndex: '30', overflow: 'hidden', fontFamily: font.ui, fontSize: text.body },
+  '.cm-tooltip.cm-lsp-signature-tooltip': {
+    boxSizing: 'border-box',
+    maxWidth: 'min(30em, var(--editor-width))',
+    overflowY: 'auto',
+    overflowWrap: 'anywhere',
+    outline: 'none',
+  },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+    boxSizing: 'border-box',
+    // Less the popup's border.
+    minWidth: 'min(250px, calc(var(--editor-width) - 2px))',
+    maxWidth: 'min(700px, calc(var(--editor-width) - 2px))',
+  },
   '.cm-tooltip-autocomplete > ul': { padding: '4px', fontFamily: `${font.code} !important`, maxHeight: '260px' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 8px !important', borderRadius: radius.inner },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: color.pressed, color: color.ink },
@@ -74,7 +98,7 @@ const look = EditorView.theme({
   '.cm-completionDetail': { color: color.ink3, fontStyle: 'normal' },
 
   // What shows when the pointer rests on a name; see `lsp/hover.ts`.
-  '.cm-docs': { boxSizing: 'border-box', maxWidth: '560px', maxHeight: '320px', overflowY: 'auto', padding: '8px 12px', lineHeight: '1.5' },
+  '.cm-docs': { boxSizing: 'border-box', maxWidth: 'min(560px, var(--editor-width))', maxHeight: '320px', overflowY: 'auto', padding: '8px 12px', lineHeight: '1.5' },
   '.cm-docs pre, .cm-docs code': { fontFamily: font.code, fontSize: text.small, fontVariantLigatures: 'none' },
   '.cm-docs pre': { margin: '0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   '.cm-docs-signature + *, .cm-docs-text + .cm-docs-parameters, * + .cm-docs-links': {

@@ -28,7 +28,7 @@ async fn app(model: &Model) -> App {
     App::start_with(&settings).await
 }
 
-/// A draft that doesn't wait its turn, as when the Commit window opens.
+/// A draft that doesn't wait its turn, as when someone presses Commit.
 async fn draft(session: &Session<'_>, paths: &[&str]) -> Value {
     save(session).await;
     draft_ahead(session, paths).await

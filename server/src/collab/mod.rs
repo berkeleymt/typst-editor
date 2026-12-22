@@ -296,6 +296,23 @@ struct Present<'a> {
     paths: BTreeSet<&'a str>,
 }
 
+/// Edits to a document that aren't in git yet.
+struct Unsaved {
+    since: Instant,
+    /// Who made them, first editor first. Nobody, for edits recovered after a
+    /// restart: who made those isn't known any more.
+    editors: Vec<User>,
+}
+
+impl Unsaved {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            editors: Vec::new(),
+        }
+    }
+}
+
 struct LiveDoc {
     doc_id: Uuid,
     doc: Doc,
@@ -305,10 +322,8 @@ struct LiveDoc {
     /// An update could not be logged. The next one logged is the whole
     /// document, and until then it isn't written to git either.
     log_incomplete: bool,
-    /// Edited since the last autosave to git.
-    dirty: bool,
-    /// The ids of the people who edited it since the last autosave.
-    editors: Vec<String>,
+    /// What the last autosave to git doesn't have yet, if anything.
+    unsaved: Option<Unsaved>,
     /// The awareness clients each person last used, by user id. Kept after
     /// they disconnect, since they come back with the same one.
     cursors: HashMap<String, VecDeque<u64>>,
@@ -325,8 +340,7 @@ impl LiveDoc {
             subscribers: HashSet::new(),
             logged: 0,
             log_incomplete: false,
-            dirty: false,
-            editors: Vec::new(),
+            unsaved: None,
             cursors: HashMap::new(),
         }
     }
@@ -369,8 +383,6 @@ struct Session {
     db: PgPool,
     conns: HashMap<ConnId, Conn>,
     docs: HashMap<String, LiveDoc>,
-    /// Everyone who edited since the last autosave, first editor first.
-    editors: Vec<User>,
     /// When the pending autosave is due, and when its first edit arrived.
     autosave: Option<(Instant, Instant)>,
     /// Browsers to answer once no edit is missing from the log.
@@ -388,7 +400,6 @@ impl Session {
             db,
             conns: HashMap::new(),
             docs: HashMap::new(),
-            editors: Vec::new(),
             autosave: None,
             asking: HashSet::new(),
             people_changed: false,
@@ -438,7 +449,7 @@ impl Session {
             if self.load(&path).await?
                 && let Some(doc) = self.docs.get_mut(&path)
             {
-                doc.dirty = true;
+                doc.unsaved.get_or_insert_with(Unsaved::new);
             }
         }
         self.recovering = false;
@@ -649,24 +660,21 @@ impl Session {
         // The edit is in the document now, so whatever happens to the
         // log, everyone else gets it and an autosave is due.
         let logged = if doc.log_incomplete {
-            db::append_live_update(&db, session_id, path, &doc.snapshot()).await
+            db::append_live_update(&db, doc.doc_id, &doc.snapshot()).await
         } else {
-            db::append_live_update(&db, session_id, path, update).await
+            db::append_live_update(&db, doc.doc_id, update).await
         };
         doc.log_incomplete = logged.is_err();
         if let Err(e) = logged {
             tracing::error!(session = %session_id, path, "logging an edit: {e:#}");
         }
         doc.logged += 1;
-        doc.dirty = true;
-        if !doc.editors.contains(&editor.id) {
-            doc.editors.push(editor.id.clone());
+        let editors = &mut doc.unsaved.get_or_insert_with(Unsaved::new).editors;
+        if !editors.iter().any(|u| u.id == editor.id) {
+            editors.push(editor);
         }
         let save_now = doc.logged >= COMPACT_AFTER;
         self.relay(path, conn, frame);
-        if !self.editors.iter().any(|u| u.id == editor.id) {
-            self.editors.push(editor);
-        }
         let now = Instant::now();
         let first = self.autosave.map_or(now, |(_, first)| first);
         self.autosave = Some(((now + AUTOSAVE_QUIET).min(first + AUTOSAVE_MAX), first));
@@ -730,13 +738,12 @@ impl Session {
                 if stored.updates.is_empty() {
                     match self.read_from_git(path).await? {
                         None => {
-                            db::delete_live_doc(&self.db, self.ctx.id, path).await?;
+                            db::delete_live_doc(&self.db, stored.doc_id).await?;
                             return Ok(false);
                         }
                         Some(text) => {
                             if set_text(&doc, &text)? {
-                                db::compact_live_doc(&self.db, self.ctx.id, path, &whole(&doc))
-                                    .await?;
+                                db::compact_live_doc(&self.db, stored.doc_id, &whole(&doc)).await?;
                             }
                         }
                     }
@@ -786,16 +793,16 @@ impl Session {
         // Postgres comes before git: after a crash, documents are put together
         // from what is there, and one that lacks edits git has would undo or
         // repeat them.
-        for (path, doc) in &mut self.docs {
+        for doc in self.docs.values_mut() {
             if doc.log_incomplete {
-                db::append_live_update(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
+                db::append_live_update(&self.db, doc.doc_id, &doc.snapshot()).await?;
                 doc.log_incomplete = false;
             }
         }
         let texts: Vec<(String, String)> = self
             .docs
             .iter()
-            .filter(|(_, d)| d.dirty)
+            .filter(|(_, d)| d.unsaved.is_some())
             .map(|(path, d)| (path.clone(), d.text()))
             .collect();
         if texts.is_empty() {
@@ -804,7 +811,10 @@ impl Session {
         }
 
         // Autosaves are squashed away at commit; who wrote one only matters for `git log` on the ref.
-        let author = self.editors.first().map_or_else(
+        let unsaved = self.docs.values().filter_map(|d| d.unsaved.as_ref());
+        let edited = unsaved.filter(|u| !u.editors.is_empty());
+        let first = edited.min_by_key(|u| u.since).map(|u| &u.editors[0]);
+        let author = first.map_or_else(
             || Author::new("BMT Typst", "typst@berkeley.mt"),
             |u| {
                 let placeholder = || format!("{}@users.noreply.id.berkeley.mt", u.id);
@@ -834,16 +844,19 @@ impl Session {
             })
             .await?;
 
-        if !std::mem::take(&mut self.editors).is_empty() {
+        if first.is_some() {
             db::record_edit(&self.db, self.ctx.id).await?;
         }
-        for (path, doc) in self.docs.iter_mut().filter(|(_, d)| d.dirty) {
+        for (path, doc) in &mut self.docs {
+            let Some(unsaved) = &doc.unsaved else {
+                continue;
+            };
             // Everything logged is in git now; the snapshot alone is enough to resume.
-            db::compact_live_doc(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
+            db::compact_live_doc(&self.db, doc.doc_id, &doc.snapshot()).await?;
             doc.logged = 0;
-            doc.dirty = false;
-            let editors = std::mem::take(&mut doc.editors);
+            let editors: Vec<String> = unsaved.editors.iter().map(|u| u.id.clone()).collect();
             db::record_file_edits(&self.db, self.ctx.id, path, &editors).await?;
+            doc.unsaved = None;
         }
         self.autosave = None;
         self.broadcast_all(TREE_CHANGED);
@@ -912,10 +925,10 @@ impl Session {
             return Ok(());
         }
         let update = doc.doc.transact().encode_diff_v1(&before);
-        let snapshot = doc.snapshot();
+        let (doc_id, snapshot) = (doc.doc_id, doc.snapshot());
         let subscribers = doc.subscribers.clone();
         doc.logged = 0;
-        db::compact_live_doc(&self.db, self.ctx.id, path, &snapshot).await?;
+        db::compact_live_doc(&self.db, doc_id, &snapshot).await?;
         let frame = wire::encode(Kind::Update, path, &update);
         for conn in subscribers {
             self.send(conn, frame.clone());
@@ -963,7 +976,7 @@ impl Session {
 
     /// Tells a browser that may have missed the last autosave that everything is in git.
     fn tell_if_saved(&mut self, conn: ConnId) {
-        if !self.recovering && !self.docs.values().any(|d| d.dirty) {
+        if !self.recovering && !self.docs.values().any(|d| d.unsaved.is_some()) {
             self.deliver(conn, Out::Text(TREE_CHANGED.into()));
         }
     }

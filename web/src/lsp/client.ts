@@ -4,11 +4,9 @@
  * time a Typst file is opened and kept while the tab stays on that session.
  */
 import {
-  jumpToDefinitionKeymap,
   LSPClient,
   LSPPlugin,
   serverCompletion,
-  signatureHelp,
   type Transport,
   Workspace,
   type WorkspaceFile,
@@ -20,10 +18,12 @@ import { filesUrl } from '@/lib/api'
 import { fileUri } from '@/typst/files'
 
 import { typstCode, typstSyntax } from '../lib/typst-syntax'
+import { goToDefinition } from '../lib/vim'
 import { sanitizedPages } from '../preview/sanitize'
 import { previewStarted } from '../preview/starting'
 import { completeFiles } from './files'
 import { hoverDocs } from './hover'
+import { signatures } from './signature'
 import type { Closed, Refresh, Setup } from './worker'
 
 const ROOT = 'file:///w/'
@@ -142,7 +142,7 @@ function start(key: string, filesUrl: string): Server {
     // preview; later requests are quick.
     timeout: PREVIEW_START_MS + 60_000,
     initializationOptions: { delegateFsRequests: true },
-    extensions: [serverCompletion(), hoverDocs(), signatureHelp(), keymap.of(jumpToDefinitionKeymap)],
+    extensions: [serverCompletion(), hoverDocs(), signatures(), keymap.of([{ key: 'F12', run: goToDefinition, preventDefault: true }])],
     highlightLanguage: (name) => (name === 'typc' ? typstCode : name === 'typ' ? typstSyntax : null),
     sanitizeHTML: safeHTML,
     // Diagnostics come from the preview's compile, which also knows the packages.

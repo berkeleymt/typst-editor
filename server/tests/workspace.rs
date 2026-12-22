@@ -156,20 +156,18 @@ async fn a_byte_order_mark_is_not_part_of_the_document() {
     ];
     app.workspace("docs", &files).await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
     for main in ["main.typ", "including.typ"] {
-        let pdf = ada
-            .get(&format!("/api/w/docs/main/pdf?main={main}"))
-            .await
-            .ok();
+        let pdf = ada.get(&format!("{at}/pdf?main={main}")).await.ok();
         assert!(pdf.body.starts_with(b"%PDF"), "{main}");
     }
 
     // The editor counts the mark as a character, so the title's T is its fourth.
     let title = json!({ "main": "main.typ", "path": "main.typ", "line": 1, "column": 4 });
-    let page = ada.post("/api/w/docs/main/jump/page", title).await.json();
+    let page = ada.post(&format!("{at}/jump/page"), title).await.json();
     let (x, y) = (page["x"].as_f64().unwrap(), page["y"].as_f64().unwrap());
     let click = json!({ "main": "main.typ", "page": 1, "x": x + 1.0, "y": y - 1.0 });
-    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    let source = ada.post(&format!("{at}/jump/source"), click).await.json();
     assert_eq!((&source["line"], &source["column"]), (&json!(1), &json!(4)));
 }
 
@@ -184,6 +182,7 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
 ";
     app.workspace("docs", &[("main.typ", text)]).await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
 
     let column = |line: usize, word: &str| {
         let line = text.lines().nth(line - 1).unwrap();
@@ -204,7 +203,7 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
         (135.0, 304.0, 5, column(5, "Beside") + 6),
     ] {
         let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y });
-        let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+        let source = ada.post(&format!("{at}/jump/source"), click).await.json();
         assert_eq!(source["line"], line, "at {x}, {y}: {source}");
         if line != 4 {
             assert_eq!(source["column"], column, "at {x}, {y}: {source}");
@@ -220,14 +219,15 @@ async fn jumps_count_columns_as_the_editor_does() {
     let text = format!("#set page(margin: 0pt)\n{line}\n");
     app.workspace("docs", &[("main.typ", &text)]).await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
 
     let before = &line[..line.find("Walrus").unwrap()];
     let column = before.encode_utf16().count() + 1;
     let click = json!({ "main": "main.typ", "page": 1, "x": 201.0, "y": 5.0 });
-    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    let source = ada.post(&format!("{at}/jump/source"), click).await.json();
     assert_eq!(source["column"], column);
     let walrus = json!({ "main": "main.typ", "path": "main.typ", "line": 2, "column": column });
-    let page = ada.post("/api/w/docs/main/jump/page", walrus).await.json();
+    let page = ada.post(&format!("{at}/jump/page"), walrus).await.json();
     assert_eq!(page["x"], 200.0);
 }
 
@@ -260,9 +260,10 @@ async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
     ];
     app.workspace("docs", &files).await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
     let find_in = async |main: &str, line: u32, column: u32| {
         let place = json!({ "main": main, "path": "one.typ", "line": line, "column": column });
-        let found = ada.post("/api/w/docs/main/jump/page", place).await.json();
+        let found = ada.post(&format!("{at}/jump/page"), place).await.json();
         (found["page"].clone(), found["y"].as_f64().unwrap())
     };
     let find = async |line, column| find_in("main.typ", line, column).await;
@@ -293,8 +294,9 @@ async fn a_pdf_has_the_date_where_the_person_is() {
     app.workspace("docs", &[("east.typ", &east), ("west.typ", &west)])
         .await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
     for (main, minutes) in [("east.typ", 840), ("west.typ", -720)] {
-        let path = format!("/api/w/docs/main/pdf?main={main}&utc_offset={minutes}");
+        let path = format!("{at}/pdf?main={main}&utc_offset={minutes}");
         let pdf = ada.get(&path).await.ok();
         assert!(pdf.body.starts_with(b"%PDF"), "{main}");
     }
@@ -317,6 +319,7 @@ async fn what_keeps_a_pdf_from_being_made_is_readable() {
     ];
     app.workspace("docs", &files).await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
     for (main, place) in [
         ("main", "main.typ, line 2: unknown variable: missing"),
         ("table", "data.json, line 3: failed to parse JSON"),
@@ -325,7 +328,7 @@ async fn what_keeps_a_pdf_from_being_made_is_readable() {
         ("mac", "mac.csv, line 2: failed to parse CSV"),
     ] {
         let answer = ada
-            .get(&format!("/api/w/docs/main/pdf?main={main}.typ"))
+            .get(&format!("{at}/pdf?main={main}.typ"))
             .await
             .expect(StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(answer.headers["content-type"], "text/plain; charset=utf-8");
@@ -344,6 +347,7 @@ async fn a_pdf_is_named_after_its_file_in_any_script() {
     )
     .await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
     for (main, name) in [
         (
             "%E8%AF%95%E5%8D%B7.typ",
@@ -354,7 +358,7 @@ async fn a_pdf_is_named_after_its_file_in_any_script() {
             "inline; filename=\"a b.pdf\"; filename*=UTF-8''a%20%22b%22.pdf",
         ),
     ] {
-        let path = format!("/api/w/docs/main/pdf?main={main}");
+        let path = format!("{at}/pdf?main={main}");
         let pdf = ada.get(&path).await.ok();
         assert_eq!(pdf.headers["content-disposition"], name);
     }
@@ -372,9 +376,10 @@ async fn a_search_hit_shows_the_match_and_where_it_is() {
     let text = format!("= Title\n{paragraph}\n");
     app.workspace("docs", &[("main.typ", &text)]).await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
 
     let hits = ada
-        .get("/api/w/docs/main/search?q=badger%20sett")
+        .get(&format!("{at}/search?q=badger%20sett"))
         .await
         .json();
     let before = &paragraph[..paragraph.find("Badger").unwrap()];
@@ -405,9 +410,9 @@ async fn search_reads_the_encodings_excel_saves() {
         ],
     );
     let ada = app.staff("ada").await;
-    ada.get("/api/w/docs/main").await.ok();
+    let at = ada.browse("docs").await;
 
-    let hits = ada.get("/api/w/docs/main/search?q=caf%C3%A9").await.json();
+    let hits = ada.get(&format!("{at}/search?q=caf%C3%A9")).await.json();
     let found: Vec<_> = hits
         .as_array()
         .unwrap()
@@ -426,6 +431,7 @@ async fn main_can_be_browsed_without_a_session() {
     app.set_role("docs", "user", "reader", "view").await;
     app.idp.person("stranger", &[]);
     let reader = app.sign_in("reader").await;
+    let at = reader.browse("docs").await;
 
     let main = reader.get("/api/w/docs/main").await.json();
     assert_eq!(
@@ -433,36 +439,27 @@ async fn main_can_be_browsed_without_a_session() {
         ["lib/style.typ", "main.typ", "notes.typ"]
     );
     assert_eq!(main["commit"], remote.head().to_string());
-    let file = format!(
-        "/api/w/docs/history/{}/files/notes.typ",
-        main["commit"].as_str().unwrap()
-    );
+    let file = format!("{at}/files/notes.typ");
     assert_eq!(reader.get(&file).await.text(), "Notes.\n");
 
-    let hits = reader.get("/api/w/docs/main/search?q=welcome").await.json();
+    let hits = reader.get(&format!("{at}/search?q=welcome")).await.json();
     assert_eq!(hits[0]["path"], "main.typ");
     assert_eq!(hits[0]["line"], 4);
 
-    let history = reader
-        .get("/api/w/docs/history?path=notes.typ")
-        .await
-        .json();
+    let history = reader.log("docs", "commit", "path=notes.typ").await;
     assert_eq!(history[0]["summary"], "Initial files");
 
-    let pdf = reader.get("/api/w/docs/main/pdf?main=main.typ").await.ok();
+    let pdf = reader.get(&format!("{at}/pdf?main=main.typ")).await.ok();
     assert!(pdf.body.starts_with(b"%PDF"));
     let place = json!({ "main": "main.typ", "path": "main.typ", "line": 4, "column": 1 });
-    let page = reader
-        .post("/api/w/docs/main/jump/page", place)
-        .await
-        .json();
+    let page = reader.post(&format!("{at}/jump/page"), place).await.json();
     assert_eq!(page["page"], 1);
     // A click on the preview leads to its source, also from the empty space beside the text.
     let (x, y) = (page["x"].as_f64().unwrap(), page["y"].as_f64().unwrap());
     for right in [2.0, 300.0] {
         let click = json!({ "main": "main.typ", "page": 1, "x": x + right, "y": y - 2.0 });
         let source = reader
-            .post("/api/w/docs/main/jump/source", click)
+            .post(&format!("{at}/jump/source"), click)
             .await
             .json();
         assert_eq!(source["path"], "main.typ");
@@ -471,14 +468,14 @@ async fn main_can_be_browsed_without_a_session() {
     // The title is drawn by the template from what main.typ gives it.
     let title = json!({ "main": "main.typ", "page": 1, "x": x, "y": y - 30.0 });
     let source = reader
-        .post("/api/w/docs/main/jump/source", title)
+        .post(&format!("{at}/jump/source"), title)
         .await
         .json();
     assert_eq!(source["line"], 2);
     // Far from any text there is nothing to go to.
     let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y + 300.0 });
     let source = reader
-        .post("/api/w/docs/main/jump/source", click)
+        .post(&format!("{at}/jump/source"), click)
         .await
         .json();
     assert_eq!(source, json!(null));
@@ -490,10 +487,9 @@ async fn main_can_be_browsed_without_a_session() {
         names(&main["files"]),
         ["added.typ", "lib/style.typ", "main.typ", "notes.typ"]
     );
-    assert_eq!(
-        reader.get("/api/w/docs/main/search?q=added.").await.json()[0]["path"],
-        "added.typ"
-    );
+    let at = reader.browse("docs").await;
+    let hits = reader.get(&format!("{at}/search?q=added.")).await.json();
+    assert_eq!(hits[0]["path"], "added.typ");
 
     // Browsing needed no session and made none; a reader can't start one.
     assert_eq!(
@@ -508,8 +504,8 @@ async fn main_can_be_browsed_without_a_session() {
     let stranger = app.sign_in("stranger").await;
     for path in [
         "/api/w/docs/main",
-        "/api/w/docs/main/search?q=a",
-        "/api/w/docs/main/pdf?main=main.typ",
+        &format!("{at}/search?q=a"),
+        &format!("{at}/pdf?main=main.typ"),
     ] {
         let status = stranger.get(path).await.status;
         assert!(
@@ -608,12 +604,8 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
     assert_eq!(g.notices[0]["path"], "notes.typ");
     assert_eq!(g.notices[0]["by"]["name"], "Ada");
     assert_eq!(g.notices[0]["saved"], answer["saved"]);
-    let saved = format!(
-        "{}/saved/{}",
-        session.path,
-        answer["saved"].as_str().unwrap()
-    );
-    assert_eq!(grace.get(&saved).await.text(), "Notes.\nGrace's draft.\n");
+    let saved = grace.saved("docs", &answer["saved"]).await;
+    assert_eq!(saved, "Notes.\nGrace's draft.\n");
 
     // Added: gone, but kept. Deleted: back, with nothing to keep.
     let added = session
@@ -752,16 +744,10 @@ async fn a_rename_is_one_change() {
     );
     assert_eq!(session.read("notes.typ").await.text(), "Notes.\n");
     assert_eq!(names(&changes().await), ["essay.typ"]);
-    let kept = session.get("saved?path=notes.typ").await.json();
+    let kept = ada.log("docs", "saved", "path=notes.typ").await;
     assert_eq!(kept[0]["id"], undone["saved"]);
-    let text = ada
-        .get(&format!(
-            "{}/saved/{}",
-            session.path,
-            undone["saved"].as_str().unwrap()
-        ))
-        .await;
-    assert_eq!(text.text(), "Notes, now a journal.\n");
+    let text = ada.saved("docs", &undone["saved"]).await;
+    assert_eq!(text, "Notes, now a journal.\n");
 }
 
 /// A conflict names the people in the session whose edits are on our side,
@@ -844,13 +830,14 @@ async fn a_document_that_exhausts_the_compiler_takes_nothing_down() {
     )
     .await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
     for file in ["nested.typ", "huge.typ", "endless.typ", "slow.typ"] {
-        let path = format!("/api/w/docs/main/pdf?main={file}");
+        let path = format!("{at}/pdf?main={file}");
         let (refused, meanwhile) = tokio::join!(ada.get(&path), ada.get("/api/me"));
         meanwhile.expect(StatusCode::OK);
         refused.expect(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    let pdf = ada.get("/api/w/docs/main/pdf?main=main.typ").await.ok();
+    let pdf = ada.get(&format!("{at}/pdf?main=main.typ")).await.ok();
     assert!(pdf.body.starts_with(b"%PDF"));
 }
 
@@ -914,11 +901,12 @@ Hi
     let files = [("main.typ", main.as_str()), ("aside.typ", "Badgers 1\n")];
     app.workspace("docs", &files).await;
     let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
     let aside = json!({ "main": "main.typ", "path": "aside.typ", "line": 1, "column": 1 });
-    let page = ada.post("/api/w/docs/main/jump/page", aside).await.json();
+    let page = ada.post(&format!("{at}/jump/page"), aside).await.json();
     assert_eq!(page, json!(null));
     let click = json!({ "main": "main.typ", "page": 1, "x": 30.0, "y": 10.0 });
-    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    let source = ada.post(&format!("{at}/jump/source"), click).await.json();
     assert_eq!(source, json!(null));
 }
 
@@ -931,7 +919,8 @@ async fn documents_kept_for_clicks_hold_limited_memory() {
     let files = ["a.typ", "b.typ", "c.typ", "d.typ"].map(|file| (file, large));
     app.workspace("docs", &files).await;
     let ada = app.staff("ada").await;
-    let prepare = "/api/w/docs/main/jump/prepare";
+    let at = ada.browse("docs").await;
+    let prepare = &format!("{at}/jump/prepare");
     let mut held = Vec::new();
     for (file, _) in files {
         let answer = ada.post(prepare, json!({ "main": file })).await;
@@ -1064,16 +1053,31 @@ async fn a_workspace_goes_by_its_repositorys_name() {
 }
 
 #[tokio::test]
+async fn the_pdf_shows_emoji() {
+    let app = App::start().await;
+    let files = [("main.typ", "🧠 2️⃣🟰\n"), ("plain.typ", "Brain\n")];
+    app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
+    let pictures = async |main: &str| {
+        let path = format!("{at}/pdf?main={main}");
+        let pdf = ada.get(&path).await.ok().body;
+        pdf.windows(15).filter(|w| w == b"/Subtype /Image").count()
+    };
+    assert_eq!(pictures("plain.typ").await, 0);
+    assert!(pictures("main.typ").await >= 3);
+}
+
+#[tokio::test]
 async fn the_pdf_uses_fonts_from_the_workspace() {
     let app = App::start().await;
     let source = "#set text(font: \"Handbk Sans Mono\")\nHello\n";
     let remote = app.workspace("docs", &[("main.typ", source)]).await;
     let ada = app.staff("ada").await;
     let pdf = async || {
-        ada.get("/api/w/docs/main/pdf?main=main.typ")
-            .await
-            .ok()
-            .body
+        let at = ada.browse("docs").await;
+        let pdf = ada.get(&format!("{at}/pdf?main=main.typ")).await;
+        pdf.ok().body
     };
     let names_font = |pdf: &[u8]| pdf.windows(6).any(|w| w == b"Handbk");
     assert!(!names_font(&pdf().await));
@@ -1088,7 +1092,6 @@ async fn the_pdf_uses_fonts_from_the_workspace() {
         })
         .unwrap();
     remote.push_bytes("Add a font", &[("fonts/handbook.ttf", &font)]);
-    ada.get("/api/w/docs/main").await.ok();
     assert!(names_font(&pdf().await));
 }
 
