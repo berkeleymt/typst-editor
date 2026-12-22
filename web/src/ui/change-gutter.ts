@@ -100,14 +100,14 @@ const triangle = { width: '6px', height: '8px', backgroundColor: color.bad, clip
 
 const look = EditorView.theme({
   // As wide with nothing to show, so the text doesn't move when something changes.
-  // A triangle above the first line or below the last reaches past the gutter.
+  // A triangle above the first line reaches past the gutter.
   '.cm-changeGutter': { width: '6px', overflow: 'visible' },
   '.cm-changeGutter .cm-gutterElement': { position: 'relative' },
   '.cm-change': { position: 'absolute', insetBlock: '0', left: '0', width: '3px' },
   '.cm-change-added': { backgroundColor: color.ok },
   '.cm-change-changed': { backgroundColor: color.accentText },
   '.cm-change-removed': { ...triangle, insetBlock: '-4px auto' },
-  '.cm-change-removedBelow': { ...triangle, insetBlock: 'auto -4px' },
+  '.cm-change-removedBelow': { ...triangle, insetBlock: 'auto 0' },
 })
 
 /** Marks the lines that differ from `before`: added, changed, or with lines gone next to them. */
