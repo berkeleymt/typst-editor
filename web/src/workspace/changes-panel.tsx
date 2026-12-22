@@ -74,7 +74,7 @@ export function ChangesMenu({ count, isOpen, onOpenChange, ...panel }: Props & {
       <Floating placement="bottom end">
         <Dialog aria-label="Changes" className={cls(styles.root)}>
           {/* A checkbox keeps the keys pressed on it to itself, Escape too. */}
-          <div onKeyDownCapture={(e) => e.key === 'Escape' && onOpenChange(false)} {...stylex.props(styles.body)}>
+          <div onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && onOpenChange(false)} {...stylex.props(styles.body)}>
             <ChangesPanel {...panel} />
           </div>
         </Dialog>

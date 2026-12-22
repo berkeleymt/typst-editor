@@ -213,7 +213,8 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo((jump) => (jump?.path === path ? jump : null))
     // What is open stays open while the file gets a new name.
     if (isRenamed) return void navigate({ search: (old) => ({ ...old, file: path, changes: old.changes === file ? path : old.changes }), replace: true })
-    void navigate({ search: { file: path }, replace: !file && !compared })
+    // The list of changes can be what the address was for.
+    void navigate({ search: (old) => ({ file: path, commit: file ? undefined : old.commit }), replace: !file && !compared })
   }
   const tabs = useFileTabs(slug, file, show)
   /** For when the editor comes back: the cursor is then where it was. */

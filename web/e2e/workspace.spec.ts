@@ -160,6 +160,20 @@ test('an address opens the list of changes, with and without a file', async ({ s
   }
 })
 
+test('Escape while composing text leaves the list of changes open', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' more')
+  await page.getByRole('button', { name: '1 uncommitted change' }).click()
+  const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
+  const description = panel.getByRole('textbox')
+  await description.dispatchEvent('keydown', { key: 'Escape', isComposing: true })
+  await expect(panel).toBeVisible()
+  await description.press('Escape')
+  await expect(panel).toBeHidden()
+})
+
 test("an admin turns drafted descriptions off in the workspace's settings", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
@@ -171,8 +185,11 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   }
   const drafts = await openSettings()
   await expect(drafts).toBeChecked()
+  // Reloading before it is saved would stop the request.
+  const saved = page.waitForResponse((r) => r.request().method() === 'PATCH')
   await drafts.click({ force: true })
   await expect(drafts).not.toBeChecked()
+  expect((await saved).ok()).toBe(true)
   // Saving doesn't take the focus away, so the keyboard still closes the window.
   await expect(drafts).toBeFocused()
   await page.keyboard.press('Escape')
@@ -432,6 +449,13 @@ test('the cursor stays in its line of the changes while its file changes', async
   await expect(page.locator('.cm-line', { hasText: 'Three more' })).toBeVisible()
   const current = () => page.evaluate(() => getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent)
   expect(await current()).toBe('Two new')
+
+  // At the very start of a file, with a line more at the end of the one above.
+  await page.locator('.cm-line', { hasText: 'One' }).click()
+  await page.keyboard.press('Home')
+  await put('a.typ', 'Alpha new\nLast')
+  await expect(page.locator('.cm-line', { hasText: 'Last' })).toBeVisible()
+  expect(await current()).toBe('One')
 })
 
 test('finding text at the end of folded lines shows it', async ({ startSession }) => {
