@@ -300,6 +300,57 @@ test('offline edits made in two tabs are both sent after closing them', async ({
   await expect.poll(() => alice.savedText('other.typ')).toBe('Other two')
 })
 
+for (const change of ['sent', 'kept if the file was deleted'] as const) {
+  test(`offline edits made in a tab that was closed are ${change}, though another shows the file`, async ({
+    startSession,
+  }) => {
+    const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+    await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+    const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+    await tab.open('main.typ')
+    await bob.goOffline()
+    await tab.typeAtEndOf(1, ' closed')
+    await bob.typeAtEndOf(2, ' open')
+    // Long enough for the edits to be on Bob's disk.
+    await tab.page.waitForTimeout(500)
+    await tab.page.close()
+    const text = 'Alpha closed\nBravo open\nCharlie'
+    if (change === 'sent') {
+      await bob.goOnline()
+      await expect.poll(() => alice.savedText('main.typ')).toBe(text)
+    } else {
+      const { api } = alice.session
+      expect((await alice.page.context().request.delete(`${api}/files/main.typ`)).ok()).toBe(true)
+      await bob.goOnline()
+      await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text }])
+    }
+  })
+}
+
+test('text from a file deleted twice is kept both times', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  const { request } = alice.page.context()
+  const file = `${alice.session.api}/files/main.typ`
+  const deleteWhileTyping = async () => {
+    bob.network.goSilent()
+    await bob.typeAtEndOf(1, ' late')
+    expect((await request.delete(file)).ok()).toBe(true)
+    bob.network.recover()
+  }
+  await deleteWhileTyping()
+  await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'First late' }])
+  expect((await request.put(file, { data: 'Second' })).ok()).toBe(true)
+  await bob.open('main.typ')
+  await deleteWhileTyping()
+  await expect
+    .poll(() => bob.keptTexts())
+    .toEqual([
+      { path: 'main.typ', text: 'First late' },
+      { path: 'main.typ', text: 'Second late' },
+    ])
+})
+
 test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession }) => {
   const [bob] = await startSession(FILES, 'Bob')
   await bob.open('other.typ')
