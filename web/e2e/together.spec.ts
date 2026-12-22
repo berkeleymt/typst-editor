@@ -71,6 +71,17 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test('typing in a file with Windows line endings saves it where it was typed', async ({ startSession }) => {
+  const people = await startSession({ 'main.typ': 'Alpha\r\nBravo\r\nCharlie\r\nDelta' }, 'Alice', 'Bob')
+  const [alice, bob] = people
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  await alice.typeAtEndOf(3, ' one')
+  await bob.typeAtEndOf(4, ' two')
+  const typed = 'Alpha\nBravo\nCharlie one\nDelta two'
+  for (const person of people) await expect.poll(() => person.text()).toBe(typed)
+  await expect.poll(() => alice.savedText('main.typ')).toBe(typed.replaceAll('\n', '\r\n'))
+})
+
 test('leaving a file takes your cursor out of it', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
@@ -233,6 +244,30 @@ test('offline edits are sent after a reload even when the saved copy is slow to 
       return request
     }
   })
+  await bob.open('other.typ')
+  await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
+})
+
+test('offline edits are sent again when the connection drops while they are being sent', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' offline')
+  const lost = bob.page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const send = WebSocket.prototype.send
+        let dropped = false
+        WebSocket.prototype.send = function (data) {
+          // 2 is an update: the edits. Nothing after them gets through either.
+          if (data instanceof Uint8Array && data[0] === 2) dropped = true
+          if (dropped) resolve()
+          else send.call(this, data)
+        }
+      }),
+  )
+  await bob.goOnline()
+  await lost
   await bob.open('other.typ')
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })

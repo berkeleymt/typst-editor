@@ -141,6 +141,78 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
     );
 }
 
+/// Such a mark in front of `= Title` would make it plain text instead of a heading.
+#[tokio::test]
+async fn a_byte_order_mark_is_not_part_of_the_document() {
+    let app = App::start().await;
+    let check = "#context assert.eq(query(heading).len(), 1)\n";
+    let marked = format!("\u{feff}= Title\n{check}");
+    let including = format!("#include \"part.typ\"\n{check}");
+    let files = [
+        ("main.typ", marked.as_str()),
+        ("part.typ", "\u{feff}= Part\n"),
+        ("including.typ", &including),
+    ];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for main in ["main.typ", "including.typ"] {
+        let pdf = ada
+            .get(&format!("/api/w/docs/main/pdf?main={main}"))
+            .await
+            .ok();
+        assert!(pdf.body.starts_with(b"%PDF"), "{main}");
+    }
+
+    // The editor counts the mark as a character, so the title's T is its fourth.
+    let title = json!({ "main": "main.typ", "path": "main.typ", "line": 1, "column": 4 });
+    let page = ada.post("/api/w/docs/main/jump/page", title).await.json();
+    let (x, y) = (page["x"].as_f64().unwrap(), page["y"].as_f64().unwrap());
+    let click = json!({ "main": "main.typ", "page": 1, "x": x + 1.0, "y": y - 1.0 });
+    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    assert_eq!((&source["line"], &source["column"]), (&json!(1), &json!(4)));
+}
+
+#[tokio::test]
+async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
+    let app = App::start().await;
+    let text = "#set page(width: 400pt, height: 400pt, margin: 0pt)
+#place(dx: 100pt, dy: 50pt)[שלום]
+#place(dx: 100pt, dy: 150pt, scale(x: -100%)[Mirrored])
+#place(dx: 150pt, dy: 250pt, rotate(-45deg, text(70pt)[M]))
+#place(dx: 80pt, dy: 300pt)[Beside]
+";
+    app.workspace("docs", &[("main.typ", text)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+
+    let column = |line: usize, word: &str| {
+        let line = text.lines().nth(line - 1).unwrap();
+        line[..line.find(word).unwrap()].chars().count() + 1
+    };
+    let (hebrew, mirrored) = (column(2, "שלום"), column(3, "Mirrored"));
+    for (x, y, line, column) in [
+        // Both start at their right edge.
+        (300.0, 55.0, 2, hebrew),
+        (50.0, 55.0, 2, hebrew + 4),
+        (300.0, 155.0, 3, mirrored),
+        (50.0, 155.0, 3, mirrored + 8),
+        // Just below the lowest corner of the turned letter.
+        (176.0, 316.0, 4, column(4, "M]")),
+        // Within reach above or below it, though its closest point is further up.
+        (220.0, 345.0, 4, column(4, "M]")),
+        // Beside upright text, in the empty space a turned letter leaves around itself.
+        (135.0, 304.0, 5, column(5, "Beside") + 6),
+    ] {
+        let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y });
+        let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+        assert_eq!(source["line"], line, "at {x}, {y}: {source}");
+        if line != 4 {
+            assert_eq!(source["column"], column, "at {x}, {y}: {source}");
+        }
+    }
+}
+
 /// The two places are 26 hours apart, so it is never the same day in both.
 #[tokio::test]
 async fn a_pdf_has_the_date_where_the_person_is() {
@@ -193,13 +265,37 @@ async fn main_can_be_browsed_without_a_session() {
 
     let pdf = reader.get("/api/w/docs/main/pdf?main=main.typ").await.ok();
     assert!(pdf.body.starts_with(b"%PDF"));
-    // A click on the title in the preview leads to its source.
     let place = json!({ "main": "main.typ", "path": "main.typ", "line": 4, "column": 1 });
     let page = reader
         .post("/api/w/docs/main/jump/page", place)
         .await
         .json();
     assert_eq!(page["page"], 1);
+    // A click on the preview leads to its source, also from the empty space beside the text.
+    let (x, y) = (page["x"].as_f64().unwrap(), page["y"].as_f64().unwrap());
+    for right in [2.0, 300.0] {
+        let click = json!({ "main": "main.typ", "page": 1, "x": x + right, "y": y - 2.0 });
+        let source = reader
+            .post("/api/w/docs/main/jump/source", click)
+            .await
+            .json();
+        assert_eq!(source["path"], "main.typ");
+        assert_eq!(source["line"], 4);
+    }
+    // The title is drawn by the template from what main.typ gives it.
+    let title = json!({ "main": "main.typ", "page": 1, "x": x, "y": y - 30.0 });
+    let source = reader
+        .post("/api/w/docs/main/jump/source", title)
+        .await
+        .json();
+    assert_eq!(source["line"], 2);
+    // Far from any text there is nothing to go to.
+    let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y + 300.0 });
+    let source = reader
+        .post("/api/w/docs/main/jump/source", click)
+        .await
+        .json();
+    assert_eq!(source, json!(null));
 
     // A push made with nobody editing shows up when the files are listed again.
     remote.push("Add a file", &[("added.typ", "Added.\n")]);

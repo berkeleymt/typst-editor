@@ -61,6 +61,9 @@ pub enum Out {
 /// The file tree may have changed; reload it.
 const TREE_CHANGED: &str = r#"{"type":"tree"}"#;
 
+/// The answer to `Cmd::Received`.
+const RECEIVED: &str = "received";
+
 pub enum Reset {
     /// These files or folders were deleted, moved or overwritten in git.
     Paths(Vec<String>),
@@ -83,6 +86,10 @@ enum Cmd {
     Frame {
         conn: ConnId,
         bytes: Vec<u8>,
+    },
+    /// A browser asks to hear when everything it sent before this is stored.
+    Received {
+        conn: ConnId,
     },
     Flush {
         done: oneshot::Sender<Result<()>>,
@@ -144,6 +151,11 @@ impl FrameSender {
                 bytes,
             })
             .await;
+    }
+
+    /// Answers once every edit sent before this is stored.
+    pub async fn confirm(&self) {
+        let _ = self.session.send(Cmd::Received { conn: self.conn }).await;
     }
 }
 
@@ -293,6 +305,8 @@ struct Session {
     editors: Vec<User>,
     /// When the pending autosave is due, and when its first edit arrived.
     autosave: Option<(Instant, Instant)>,
+    /// Browsers to answer once no edit is missing from the log.
+    asking: HashSet<ConnId>,
 }
 
 impl Session {
@@ -304,6 +318,7 @@ impl Session {
             docs: HashMap::new(),
             editors: Vec::new(),
             autosave: None,
+            asking: HashSet::new(),
         }
     }
 
@@ -326,6 +341,11 @@ impl Session {
                         let now = Instant::now();
                         self.autosave = Some((now + AUTOSAVE_MAX, now));
                     }
+                }
+            }
+            if !self.docs.values().any(|d| d.log_incomplete) {
+                for conn in std::mem::take(&mut self.asking) {
+                    self.deliver(conn, Out::Text(RECEIVED.into()));
                 }
             }
         }
@@ -369,6 +389,9 @@ impl Session {
                 if let Err(e) = self.frame(conn, &bytes).await {
                     tracing::warn!(session = %self.ctx.id, "bad frame: {e:#}");
                 }
+            }
+            Cmd::Received { conn } => {
+                self.asking.insert(conn);
             }
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);
@@ -625,7 +648,9 @@ impl Session {
         Ok(true)
     }
 
-    /// The file at the session's tip, if it exists and is text.
+    /// The file at the session's tip, if it exists and is text, with `\n` line
+    /// endings: the editor drops each `\r`, so its offsets would not match a
+    /// text that kept them. `flush` puts `\r\n` back.
     async fn read_from_git(&self, path: &str) -> Result<Option<String>> {
         let refname = self.ctx.refname.clone();
         let path = path.to_owned();
@@ -634,7 +659,9 @@ impl Session {
             .repo
             .run(move |r| ops::read_file(r, ops::ref_head(r, &refname)?, &path))
             .await?;
-        Ok(bytes.and_then(|b| String::from_utf8(b).ok()))
+        Ok(bytes
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|text| unix_lines(&text)))
     }
 
     /// Autosaves every edited document to the session's git ref.
@@ -648,16 +675,13 @@ impl Session {
                 doc.log_incomplete = false;
             }
         }
-        let changes: Vec<Change> = self
+        let texts: Vec<(String, String)> = self
             .docs
             .iter()
             .filter(|(_, d)| d.dirty)
-            .map(|(path, d)| Change::Put {
-                path: path.clone(),
-                content: d.text().into_bytes(),
-            })
+            .map(|(path, d)| (path.clone(), d.text()))
             .collect();
-        if changes.is_empty() {
+        if texts.is_empty() {
             self.autosave = None;
             return Ok(());
         }
@@ -673,7 +697,24 @@ impl Session {
         let refname = self.ctx.refname.clone();
         self.ctx
             .repo
-            .run(move |r| ops::commit_changes(r, &refname, &changes, &author, "Autosave"))
+            .run(move |r| {
+                let tip = ops::ref_head(r, &refname)?;
+                let mut changes = Vec::new();
+                for (path, text) in texts {
+                    let crlf = ops::read_file(r, tip, &path)?
+                        .is_some_and(|old| old.windows(2).any(|w| w == b"\r\n"));
+                    let text = if crlf {
+                        unix_lines(&text).replace('\n', "\r\n")
+                    } else {
+                        text
+                    };
+                    changes.push(Change::Put {
+                        path,
+                        content: text.into_bytes(),
+                    });
+                }
+                ops::commit_changes(r, &refname, &changes, &author, "Autosave")
+            })
             .await?;
 
         if !std::mem::take(&mut self.editors).is_empty() {
@@ -835,6 +876,10 @@ impl Session {
             self.leave(conn);
         }
     }
+}
+
+fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Makes the document read `text` by replacing only the parts that differ, so

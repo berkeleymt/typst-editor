@@ -1,0 +1,41 @@
+// What the preview shows, and what clicking in it does.
+//
+// `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
+import { expect, test } from './support/fixtures.ts'
+
+/** The first preview in a browser waits for the compiler to load. */
+const LOADING = { timeout: 60_000 }
+
+test('the preview comes back once text that crashed the compiler is gone', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Badger' }, 'Alice')
+  await alice.open('main.typ')
+  await expect(alice.preview.getByText('Badger')).toBeAttached(LOADING)
+  await alice.replaceText(`#${'('.repeat(5000)}1${')'.repeat(5000)}`)
+  await expect(alice.page.getByText('Preview failed')).toBeVisible({ timeout: 30_000 })
+  await alice.replaceText('Walrus')
+  await expect(alice.preview.getByText('Walrus')).toBeAttached({ timeout: 30_000 })
+})
+
+test("a file with an error doesn't show the last file's pages", async ({ startSession }) => {
+  const [alice] = await startSession({ 'good.typ': 'Badger', 'bad.typ': '#missing' }, 'Alice')
+  await alice.open('good.typ')
+  await expect(alice.preview.getByText('Badger')).toBeAttached(LOADING)
+  await alice.switchTo('bad.typ')
+  await expect(alice.page.getByText('unknown variable')).toBeVisible()
+  await expect(alice.preview.getByText('Badger')).not.toBeAttached()
+})
+
+test.fail('a link to another place in the document scrolls there', async ({ startSession }) => {
+  const [alice] = await startSession(
+    { 'main.typ': '#link(<target>)[Go there]\n#pagebreak()\n#pagebreak()\n#pagebreak()\n= Walrus <target>' },
+    'Alice',
+  )
+  await alice.open('main.typ')
+  const target = alice.preview.getByText('Walrus')
+  await expect(target).toBeAttached(LOADING)
+  await expect(target).not.toBeInViewport()
+  const link = alice.preview.getByText('Go there')
+  const box = (await link.boundingBox())!
+  await alice.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await expect(target).toBeInViewport()
+})

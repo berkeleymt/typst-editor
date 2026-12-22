@@ -15,6 +15,7 @@ export type { User } from './generated/User'
 export type { WorkspaceSummary } from './generated/WorkspaceSummary'
 export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
+import type { DraftedDescription } from './generated/DraftedDescription'
 import type { HistoryEntry } from './generated/HistoryEntry'
 import type { PagePlace } from './generated/PagePlace'
 import type { SearchHit } from './generated/SearchHit'
@@ -36,7 +37,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+export async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(path, init)
   if (!response.ok) {
     throw new ApiError(response.status, await response.json().catch(() => null), response.statusText)
@@ -44,7 +45,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return response
 }
 
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
+export async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await request(path, init)
   return response.status === 204 || response.status === 201 ? (undefined as T) : response.json()
 }
@@ -81,10 +82,14 @@ export const workspaceQuery = (slug: string) =>
     queryFn: () => json<Workspace>(`/api/w/${slug}`),
   })
 
+/** Only a workspace's admins may. */
+export const changeWorkspaceSettings = (slug: string, settings: { draft_descriptions: boolean }) =>
+  json<void>(`/api/w/${slug}`, { ...post(settings), method: 'PATCH' })
+
 const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
 
 /** Each path segment encoded, slashes kept. */
-const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
 /** Where the preview reads a session's files from. */
 export const filesUrl = (slug: string, session: string) => `${sessionUrl(slug, session)}/files`
@@ -121,6 +126,10 @@ export const deleteFile = (slug: string, session: string, path: string) =>
 
 export const renamePath = (slug: string, session: string, from: string, to: string) =>
   json<void>(`${sessionUrl(slug, session)}/rename`, post({ from, to }))
+
+/** A description of a commit of `paths`, drafted by a model; null if there is none. */
+export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
+  json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ paths }), signal })
 
 export const commitSession = (slug: string, session: string, message: string) =>
   json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message }))
