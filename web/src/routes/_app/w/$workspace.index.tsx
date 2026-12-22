@@ -27,7 +27,7 @@ import {
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { SessionSocket } from '@/lib/live'
+import { keepUnsentTexts, keptTexts, SessionSocket } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
@@ -214,6 +214,22 @@ function Workspace({ slug }: { slug: string }) {
   useEffect(() => {
     if (connection === 'ended') void ended()
   }, [connection])
+
+  const liveId = workspace.sessions[0]?.id
+  const lowered = useEffectEvent(async (id: string) => {
+    if (isEditing) switchTo(false)
+    const before = keptTexts(id).length
+    const isKept = (await keepUnsentTexts(id, 'read-only')).length > before
+    if (!isEditing && !isKept) return
+    toast({
+      tone: 'bad',
+      title: 'You can only view this workspace now',
+      detail: isKept ? "Your last edits couldn't be sent. They are kept in this browser." : undefined,
+    })
+  })
+  useEffect(() => {
+    if (!canEdit && liveId) void lowered(liveId)
+  }, [canEdit, liveId])
 
   /** Runs a file operation, then reloads the tree. Says whether it worked. */
   async function change(title: string, operation: (session: string) => Promise<unknown>) {
@@ -454,7 +470,14 @@ function Workspace({ slug }: { slug: string }) {
           <StatusBar flush bare>
             {vim && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
             {sessionId ? (
-              <SyncStatus state={connection === 'offline' ? 'offline' : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
+              <>
+                <SyncStatus state={connection === 'offline' || connection === 'signed-out' ? connection : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
+                {connection === 'signed-out' && (
+                  <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>
+                    Sign in
+                  </StatusItem>
+                )}
+              </>
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}

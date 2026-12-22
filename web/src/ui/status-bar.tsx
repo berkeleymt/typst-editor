@@ -43,19 +43,21 @@ export function StatusItem({ onPress, children }: { onPress?: () => void; childr
   )
 }
 
-export type Sync = 'saved' | 'saving' | 'connecting' | 'offline'
+export type Sync = 'saved' | 'saving' | 'connecting' | 'offline' | 'signed-out'
 
 const syncText: Record<Sync, string> = {
   saved: 'Saved',
   saving: 'Saving…',
   connecting: 'Connecting…',
   offline: 'Offline. Your edits are kept and sync when you reconnect.',
+  'signed-out': 'You were signed out. Your edits are kept and sync when you sign in again.',
 }
 
 export function SyncStatus({ state }: { state: Sync }) {
+  const isAway = state === 'offline' || state === 'signed-out'
   return (
-    <span role="status" {...stylex.props(styles.item, state === 'offline' && styles.warn)}>
-      {state === 'saved' ? <Check size={13} /> : state === 'offline' ? <CloudOff size={13} /> : <Spinner size={11} />}
+    <span role="status" {...stylex.props(styles.item, isAway && styles.warn)}>
+      {state === 'saved' ? <Check size={13} /> : isAway ? <CloudOff size={13} /> : <Spinner size={11} />}
       {syncText[state]}
     </span>
   )

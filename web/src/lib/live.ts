@@ -43,6 +43,8 @@ export type Connection =
   | 'connecting'
   | 'connected'
   | 'offline'
+  /** Nobody is signed in here any more; it connects once someone is. */
+  | 'signed-out'
   /** The session was discarded; nothing more can be sent to it. */
   | 'ended'
 export type FileState =
@@ -55,15 +57,15 @@ export type FileState =
   | 'moved'
 
 /**
- * Text typed on this device that could not be sent: its file was deleted, or
- * its session discarded, while this device was offline. Nothing brings the
- * file back; this is kept so the person can copy or download what they wrote.
+ * Text typed on this device that could not be sent: its file was deleted, its
+ * session discarded, or the person may only view the workspace now. This is
+ * kept so they can copy or download what they wrote.
  */
 export type KeptText = {
   path: string
   /** The whole file as this device last had it, unsent edits included. */
   text: string
-  reason: 'deleted' | 'discarded'
+  reason: 'deleted' | 'discarded' | 'read-only'
   /** When it was set aside, in milliseconds since the epoch. */
   at: number
 }
@@ -145,18 +147,22 @@ function keep(sessionId: string, kept: KeptText) {
 }
 
 /**
- * Sets aside every unsent edit of a session that no longer exists and returns
- * all its kept texts. For a page that finds the session gone (404) without a
- * `SessionSocket`; a socket does this itself when it finds out.
+ * Sets aside every unsent edit of a session that can't take them any more and
+ * returns all its kept texts. For a page that finds the session gone (404)
+ * without a `SessionSocket`, which does this itself when it finds out, and for
+ * one whose person may only view the workspace now.
  */
-export async function keepUnsentTexts(sessionId: string): Promise<KeptText[]> {
+export async function keepUnsentTexts(
+  sessionId: string,
+  reason: KeptText['reason'] = 'discarded',
+): Promise<KeptText[]> {
   for (const path of new Set(unsentMarks(sessionId).map((mark) => mark.path))) {
     const docId = localStorage.getItem(docKey(sessionId, path))
     if (docId) {
       const doc = new Y.Doc()
       const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
       await stored.whenSynced
-      keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason: 'discarded', at: Date.now() })
+      keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
       await stored.clearData()
       doc.destroy()
     }
@@ -594,13 +600,14 @@ export class SessionSocket extends Emitter {
       this.lost()
       this.files.forEach(({ file }) => file.disconnected())
       if (this.closed) return
-      this.setConnection('offline')
+      if (this.connection !== 'signed-out') this.setConnection('offline')
       // Back off up to 10 s between attempts.
       this.timer = window.setTimeout(() => this.connect(), Math.min(10_000, 500 * 2 ** this.retry++))
-      // The socket can't say why it closed; ask whether the session still exists.
+      // The socket can't say why it closed; ask whether the session still exists and who is asking.
       void fetch(`/api/w/${this.workspace}/sessions/${this.sessionId}`).then(
         (response) => {
           if (response.status === 404) void this.ended()
+          else if (!this.closed && !this.ws) this.setConnection(response.status === 401 ? 'signed-out' : 'offline')
         },
         () => {},
       )
