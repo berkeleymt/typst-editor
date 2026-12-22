@@ -11,7 +11,7 @@ import { IndexeddbPersistence } from 'y-indexeddb'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
-const Kind = { Open: 0, StateVector: 1, Update: 2, Awareness: 3, Close: 4 } as const
+const Kind = { Open: 0, StateVector: 1, Update: 2, Awareness: 3, Close: 4, Moved: 5 } as const
 type KindValue = (typeof Kind)[keyof typeof Kind]
 
 /** The shared text inside each document; the server uses the same name. */
@@ -29,13 +29,97 @@ function uuid(bytes: Uint8Array): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-export type Connection = 'connecting' | 'connected' | 'offline'
+function uuidBytes(id: string): Uint8Array {
+  return Uint8Array.from(id.match(/../g) ?? [], (byte) => parseInt(byte, 16))
+}
+
+/** Where this device remembers which document its saved copy of a file belongs to. */
+const docKey = (sessionId: string, path: string) => `typst-editor:doc:${sessionId}:${path}`
+const storeName = (sessionId: string, docId: string) => `typst-editor:${sessionId}:${docId}`
+const unsentKey = (sessionId: string) => `typst-editor:unsent:${sessionId}`
+const keptKey = (sessionId: string) => `typst-editor:kept:${sessionId}`
+
+export type Connection =
+  | 'connecting'
+  | 'connected'
+  | 'offline'
+  /** The session was discarded; nothing more can be sent to it. */
+  | 'ended'
 export type FileState =
   /** Waiting for the document. */
   | 'loading'
   | 'ready'
-  /** Deleted, moved, or not a text file. */
+  /** Deleted, or not a text file. */
   | 'gone'
+  /** Renamed; `movedTo` is its new path. */
+  | 'moved'
+
+/**
+ * Text typed on this device that could not be sent: its file was deleted, or
+ * its session discarded, while this device was offline. Nothing brings the
+ * file back; this is kept so the person can copy or download what they wrote.
+ */
+export type KeptText = {
+  path: string
+  /** The whole file as this device last had it, unsent edits included. */
+  text: string
+  reason: 'deleted' | 'discarded'
+  /** When it was set aside, in milliseconds since the epoch. */
+  at: number
+}
+
+function readList<T>(key: string): T[] {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+    return Array.isArray(list) ? (list as T[]) : []
+  } catch {
+    return []
+  }
+}
+
+function writeList(key: string, list: unknown[]) {
+  if (list.length === 0) localStorage.removeItem(key)
+  else localStorage.setItem(key, JSON.stringify(list))
+}
+
+/** The texts kept for a session, also once the session itself is gone. */
+export function keptTexts(sessionId: string): KeptText[] {
+  return readList<KeptText>(keptKey(sessionId))
+}
+
+/** Forgets a kept text, once the person has it or doesn't want it. */
+export function dismissKeptText(sessionId: string, path: string) {
+  writeList(
+    keptKey(sessionId),
+    keptTexts(sessionId).filter((kept) => kept.path !== path),
+  )
+}
+
+function keep(sessionId: string, kept: KeptText) {
+  writeList(keptKey(sessionId), [...keptTexts(sessionId).filter((k) => k.path !== kept.path), kept])
+}
+
+/**
+ * Sets aside every unsent edit of a session that no longer exists and returns
+ * all its kept texts. For a page that finds the session gone (404) without a
+ * `SessionSocket`; a socket does this itself when it finds out.
+ */
+export async function keepUnsentTexts(sessionId: string): Promise<KeptText[]> {
+  for (const path of readList<string>(unsentKey(sessionId))) {
+    const docId = localStorage.getItem(docKey(sessionId, path))
+    if (docId) {
+      const doc = new Y.Doc()
+      const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
+      await stored.whenSynced
+      keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason: 'discarded', at: Date.now() })
+      await stored.clearData()
+      doc.destroy()
+    }
+    localStorage.removeItem(docKey(sessionId, path))
+  }
+  localStorage.removeItem(unsentKey(sessionId))
+  return keptTexts(sessionId)
+}
 
 type Listener = () => void
 
@@ -52,11 +136,15 @@ class Emitter {
 
 export class LiveFile extends Emitter {
   state: FileState = 'loading'
+  /** The file's new path, once `state` is `'moved'`. */
+  movedTo: string | null = null
   doc: Y.Doc | null = null
   awareness: Awareness | null = null
   /** Which document on the server `doc` is a copy of. */
   private docId: string | null = null
   private stored: IndexeddbPersistence | null = null
+  /** Settles once this device's saved copy is in `doc`. */
+  private loaded: Promise<unknown> = Promise.resolve()
   private readonly cacheKey: string
   private socket: SessionSocket
   readonly path: string
@@ -65,7 +153,7 @@ export class LiveFile extends Emitter {
     super()
     this.socket = socket
     this.path = path
-    this.cacheKey = `typst-editor:doc:${socket.sessionId}:${path}`
+    this.cacheKey = docKey(socket.sessionId, path)
     // Opened before on this device: show the saved copy without waiting for the server.
     const known = localStorage.getItem(this.cacheKey)
     if (known) void this.use(known)
@@ -86,10 +174,11 @@ export class LiveFile extends Emitter {
 
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
-    const stored = new IndexeddbPersistence(`typst-editor:${this.socket.sessionId}:${docId}`, doc)
+    const stored = new IndexeddbPersistence(storeName(this.socket.sessionId, docId), doc)
     this.doc = doc
     this.awareness = awareness
     this.stored = stored
+    this.loaded = stored.whenSynced
 
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin === this.socket || origin === stored) return
@@ -120,7 +209,9 @@ export class LiveFile extends Emitter {
 
   /** The socket (re)connected: follow the document again. */
   connected() {
-    if (this.state !== 'gone') this.socket.send(frame(Kind.Open, this.path))
+    if (this.state === 'gone' || this.state === 'moved') return
+    // Naming the document lets the server say where it went if it was renamed.
+    this.socket.send(frame(Kind.Open, this.path, this.docId ? uuidBytes(this.docId) : undefined))
   }
 
   /** The socket dropped: other people's cursors are stale. */
@@ -135,8 +226,27 @@ export class LiveFile extends Emitter {
     switch (kind) {
       case Kind.Open: {
         const docId = uuid(payload)
-        if (docId === this.docId) this.sync()
-        else await this.use(docId)
+        if (docId === this.docId) {
+          this.sync()
+          break
+        }
+        // A different document is at this path now: the file was deleted and made again.
+        await this.setAside('deleted')
+        await this.use(docId)
+        break
+      }
+      case Kind.Moved: {
+        await this.loaded
+        const stored = this.stored
+        this.stored = null
+        // Let go of the saved copy without erasing it: the file at the new path reads it.
+        await stored?.destroy()
+        this.movedTo = new TextDecoder().decode(payload)
+        this.socket.noteMoved(this.path, this.movedTo, this.docId)
+        this.awareness?.destroy()
+        this.doc?.destroy()
+        this.doc = this.awareness = this.docId = null
+        this.setState('moved')
         break
       }
       case Kind.Update:
@@ -155,12 +265,21 @@ export class LiveFile extends Emitter {
         if (this.awareness) applyAwarenessUpdate(this.awareness, payload, this.socket)
         break
       case Kind.Close:
+        await this.setAside('deleted')
         this.discard()
         localStorage.removeItem(this.cacheKey)
         this.setState('gone')
-        this.socket.noteCaughtUp(this.path)
         break
     }
+  }
+
+  /**
+   * This copy can no longer be sent. If it holds edits the server never got,
+   * keeps its text for the person before the copy is thrown away.
+   */
+  async setAside(reason: KeptText['reason']) {
+    await this.loaded
+    this.socket.noteUnsendable(this.path, this.doc?.getText(TEXT).toString() ?? null, reason)
   }
 
   /** Stops following the file. */
@@ -198,7 +317,7 @@ export class SessionSocket extends Emitter {
    * them: after switching files, or closing the tab and coming back.
    */
   private unsent: Set<string>
-  private readonly unsentKey: string
+  private kept: KeptText[]
   private ws: WebSocket | null = null
   private files = new Map<string, { file: LiveFile; users: number }>()
   private retry = 0
@@ -214,8 +333,8 @@ export class SessionSocket extends Emitter {
     this.workspace = workspace
     this.sessionId = sessionId
     this.onTreeChange = onTreeChange
-    this.unsentKey = `typst-editor:unsent:${sessionId}`
-    this.unsent = new Set(readList(this.unsentKey))
+    this.unsent = new Set(readList<string>(unsentKey(sessionId)))
+    this.kept = keptTexts(sessionId)
     for (const path of this.unsent) this.files.set(path, { file: new LiveFile(this, path), users: 0 })
     this.connect()
     window.addEventListener('online', this.reconnectNow)
@@ -228,8 +347,17 @@ export class SessionSocket extends Emitter {
   get unsaved() {
     return this.getUnsaved()
   }
+  /** Texts set aside because their file or the session went away while this device was offline. */
+  getKept = () => this.kept
+
+  dismissKept(path: string) {
+    dismissKeptText(this.sessionId, path)
+    this.kept = keptTexts(this.sessionId)
+    this.emit()
+  }
 
   private connect() {
+    if (this.connection === 'ended') return
     const url = `${location.origin.replace(/^http/, 'ws')}/api/w/${this.workspace}/sessions/${this.sessionId}/ws`
     const ws = new WebSocket(url)
     ws.binaryType = 'arraybuffer'
@@ -263,6 +391,13 @@ export class SessionSocket extends Emitter {
       this.setConnection('offline')
       // Back off up to 10 s between attempts.
       this.timer = window.setTimeout(() => this.connect(), Math.min(10_000, 500 * 2 ** this.retry++))
+      // The socket can't say why it closed; ask whether the session still exists.
+      void fetch(`/api/w/${this.workspace}/sessions/${this.sessionId}`).then(
+        (response) => {
+          if (response.status === 404) void this.ended()
+        },
+        () => {},
+      )
     }
   }
 
@@ -280,7 +415,7 @@ export class SessionSocket extends Emitter {
   }
 
   private reconnectNow = () => {
-    if (this.ws || this.closed) return
+    if (this.ws || this.closed || this.connection === 'ended') return
     window.clearTimeout(this.timer)
     this.connect()
   }
@@ -313,9 +448,49 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 
+  /** `path` can't be sent any more; if it had unsent edits, `text` is kept for the person. */
+  noteUnsendable(path: string, text: string | null, reason: KeptText['reason']) {
+    if (!this.unsent.has(path)) return
+    if (text !== null) {
+      keep(this.sessionId, { path, text, reason, at: Date.now() })
+      this.kept = keptTexts(this.sessionId)
+    }
+    this.noteCaughtUp(path)
+  }
+
+  /** The file at `from` was renamed to `to`; its saved copy and unsent edits go with it. */
+  noteMoved(from: string, to: string, docId: string | null) {
+    localStorage.removeItem(docKey(this.sessionId, from))
+    if (docId) localStorage.setItem(docKey(this.sessionId, to), docId)
+    const entry = this.files.get(from)
+    if (entry?.users === 0) this.files.delete(from)
+    if (!this.unsent.delete(from)) return
+    this.unsent.add(to)
+    this.storeUnsent()
+    // Follow the file at its new path until the edits are sent.
+    if (!this.files.has(to)) {
+      const file = new LiveFile(this, to)
+      this.files.set(to, { file, users: 0 })
+      file.connected()
+    }
+    this.emit()
+  }
+
+  /** The session was discarded: keep what was never sent and stop. */
+  private async ended() {
+    if (this.closed || this.connection === 'ended') return
+    window.clearTimeout(this.timer)
+    this.setConnection('ended')
+    const files = [...this.files.values()]
+    this.files.clear()
+    for (const { file } of files) file.close()
+    this.kept = await keepUnsentTexts(this.sessionId)
+    this.unsent.clear()
+    this.emit()
+  }
+
   private storeUnsent() {
-    if (this.unsent.size === 0) localStorage.removeItem(this.unsentKey)
-    else localStorage.setItem(this.unsentKey, JSON.stringify([...this.unsent]))
+    writeList(unsentKey(this.sessionId), [...this.unsent])
   }
 
   /** Starts following a file. Each `open` needs one `release`. */
@@ -358,15 +533,6 @@ export class SessionSocket extends Emitter {
     if (this.edited === edited) return
     this.edited = edited
     this.emit()
-  }
-}
-
-function readList(key: string): string[] {
-  try {
-    const list: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
-    return Array.isArray(list) ? list.filter((p) => typeof p === 'string') : []
-  } catch {
-    return []
   }
 }
 
