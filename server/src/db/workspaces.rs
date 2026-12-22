@@ -9,6 +9,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::User;
+use crate::auth::perms::Role;
 
 const LOCK_RETRY: Duration = Duration::from_millis(50);
 
@@ -36,12 +37,20 @@ pub async fn workspaces_for(db: &PgPool, user: &User) -> Result<Vec<WorkspaceSum
     .await?)
 }
 
+/// Who a role is given to.
+pub enum Subject<'a> {
+    /// Everyone with this value in their `groups` claim.
+    Group(&'a str),
+    /// The person with this id.
+    User(&'a str),
+}
+
 pub struct NewWorkspace<'a> {
     pub repo: &'a str,
     pub default_branch: &'a str,
     pub created_by: &'a str,
-    /// `(subject_type, subject, role)` rows to start with.
-    pub roles: Vec<(&'a str, &'a str, &'a str)>,
+    /// Who can do what in it to start with.
+    pub roles: Vec<(Subject<'a>, Role)>,
 }
 
 /// Returns `false` if there already is a workspace with the repository's name.
@@ -58,7 +67,11 @@ pub async fn create_workspace(db: &PgPool, new: NewWorkspace<'_>) -> Result<bool
     .fetch_optional(&mut *tx)
     .await?;
     let Some(id) = id else { return Ok(false) };
-    for (subject_type, subject, role) in new.roles {
+    for (subject, role) in new.roles {
+        let (subject_type, subject) = match subject {
+            Subject::Group(name) => ("group", name),
+            Subject::User(id) => ("user", id),
+        };
         sqlx::query(
             "INSERT INTO workspace_roles (workspace_id, subject_type, subject, role)
              VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
