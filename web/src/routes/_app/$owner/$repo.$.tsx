@@ -21,6 +21,7 @@ import {
   readFileNow,
   renamePath,
   request,
+  saveSession,
   searchQuery,
   sessionQuery,
   sessionUrl,
@@ -40,6 +41,7 @@ import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
+import { DraftAhead } from '@/lib/use-drafted-description'
 import { updateLanguage } from '@/lsp/client'
 import { IMAGE } from '@/lsp/files'
 import { Preview } from '@/preview/preview'
@@ -250,7 +252,11 @@ function Workspace({ slug }: { slug: string }) {
     setIsCommitOpen(true)
   }
   // An older commit has no list of changes, so opening it goes back to now.
-  const setIsCommitOpen = (isOpen: boolean) => void navigate({ search: (old) => ({ ...old, ...(isOpen && { at: undefined }), committing: isOpen || undefined }), replace: true })
+  const setIsCommitOpen = (isOpen: boolean) => {
+    // The list shows what is saved, described without waiting. If this fails, the next autosave does it.
+    if (isOpen && sessionId) void saveSession(slug, sessionId).catch(() => {})
+    void navigate({ search: (old) => ({ ...old, ...(isOpen && { at: undefined }), committing: isOpen || undefined }), replace: true })
+  }
   const closeChanges = () => void navigate({ search: {}, replace: true })
   const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(null)
   const [historyQuery, setHistoryQuery] = useState('')
@@ -920,6 +926,7 @@ function Workspace({ slug }: { slug: string }) {
         onClose={() => setPalette(null)}
       />
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
+      {sessionId && session && <DraftAhead slug={slug} session={session} />}
       {sessionId && (
         <ResolveDialog key={sessionId} slug={slug} session={sessionId} branch={branch} conflicts={conflicts} isOpen={isResolving} onClose={() => setIsResolving(false)} />
       )}
