@@ -21,6 +21,9 @@ pub struct Config {
     pub admin_group: Option<String>,
     /// The `groups` value given edit access to each new workspace.
     pub staff_group: Option<String>,
+    /// The GitHub App the server fetches and pushes as: its id and private key (PEM).
+    /// Without it, remotes are used without credentials.
+    pub github_app: Option<(String, String)>,
     /// How often to check repositories with open sessions for outside pushes.
     pub sync_interval: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
@@ -57,6 +60,13 @@ impl Config {
                 .unwrap_or_else(|_| "https://github.com/".into()),
             admin_group: env::var("ADMIN_GROUP").ok().filter(|g| !g.is_empty()),
             staff_group: env::var("STAFF_GROUP").ok().filter(|g| !g.is_empty()),
+            github_app: match (
+                env::var("GITHUB_APP_ID"),
+                env::var("GITHUB_APP_PRIVATE_KEY"),
+            ) {
+                (Ok(id), Ok(key)) if !id.is_empty() && !key.is_empty() => Some((id, key)),
+                _ => None,
+            },
             sync_interval: Duration::from_secs(
                 env::var("SYNC_INTERVAL_SECS")
                     .ok()

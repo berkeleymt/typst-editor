@@ -67,5 +67,8 @@ Checks, as CI runs them:
 | `GIT_REMOTE_BASE` | Prefix for a workspace's `owner/name`; defaults to `https://github.com/` |
 | `ADMIN_GROUP` | The `groups` value whose members may add workspaces |
 | `STAFF_GROUP` | The `groups` value given edit access to each new workspace |
+| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The GitHub App the server fetches and pushes as (key in PEM form); unset, remotes are used without credentials |
+| `GITHUB_WEBHOOK_SECRET` | Verifies deliveries to `/api/github/webhook` (the App's push events); unset, the webhook is off |
+| `SYNC_INTERVAL_SECS` | How often repositories with open sessions are checked for outside pushes; defaults to 30 |
 | `BIND` | Defaults to `[::]:3000` |
 | `STATIC_DIR` | The built web app to serve; set in the image, unset in development |

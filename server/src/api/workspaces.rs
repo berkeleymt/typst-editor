@@ -191,8 +191,9 @@ async fn start_session(
 
     let base = {
         let refname = refname.clone();
+        let token = repo.token().await?;
         repo.run(move |r| {
-            ops::fetch(r)?;
+            ops::fetch(r, &token)?;
             let base = ops::branch_head(r, &branch)?;
             ops::set_ref(r, &refname, base, "start session")?;
             Ok(base)
@@ -522,6 +523,7 @@ async fn commit(
                 }
 
                 let refname = session.branch.clone();
+                let token = repo.token().await?;
                 let outcome = repo
                     .run(move |r| {
                         let tip = ops::ref_head(r, &refname)?;
@@ -529,19 +531,19 @@ async fn commit(
                         loop {
                             // Start from what the remote has now; this also drops a
                             // local commit whose push lost a race.
-                            ops::fetch(r)?;
+                            ops::fetch(r, &token)?;
                             let outcome = ops::squash(r, &branch, base, tip, &author, &message)?;
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(outcome);
                             };
-                            match ops::push(r, &branch) {
+                            match ops::push(r, &branch, &token) {
                                 Ok(()) => {
                                     // The session carries on from the new commit.
                                     ops::set_ref(r, &refname, commit, "committed")?;
                                     return Ok(outcome);
                                 }
                                 Err(e) if attempt == PUSH_ATTEMPTS => {
-                                    ops::fetch(r)?;
+                                    ops::fetch(r, &token)?;
                                     return Err(e);
                                 }
                                 Err(_) => attempt += 1,

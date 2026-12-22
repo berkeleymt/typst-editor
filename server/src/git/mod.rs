@@ -2,6 +2,7 @@
 //! on disk, owned by one worker thread: libgit2 repositories aren't
 //! thread-safe, and one writer at a time keeps ref updates simple.
 
+pub mod github;
 pub mod ops;
 
 use std::{
@@ -22,10 +23,12 @@ type Job = Box<dyn FnOnce(&Repository) + Send>;
 pub struct RepoHandle {
     jobs: mpsc::Sender<Job>,
     path: Arc<PathBuf>,
+    /// `owner/name`, and the App to authenticate as, when the remote is GitHub.
+    github: Option<(Arc<github::GithubApp>, Arc<str>)>,
 }
 
 impl RepoHandle {
-    fn spawn(repo: Repository) -> Self {
+    fn spawn(repo: Repository, github: Option<(Arc<github::GithubApp>, Arc<str>)>) -> Self {
         let path = Arc::new(repo.path().to_owned());
         let (jobs, queue) = mpsc::channel::<Job>();
         std::thread::spawn(move || {
@@ -33,7 +36,15 @@ impl RepoHandle {
                 job(&repo);
             }
         });
-        Self { jobs, path }
+        Self { jobs, path, github }
+    }
+
+    /// What `ops::fetch` and `ops::push` should authenticate with right now.
+    pub async fn token(&self) -> Result<ops::Token> {
+        match &self.github {
+            Some((app, repo)) => Ok(Some(app.token(repo).await?)),
+            None => Ok(None),
+        }
     }
 
     /// Where the bare clone is, for reading objects without queueing behind writes.
@@ -63,14 +74,20 @@ pub struct Repos {
     dir: PathBuf,
     /// Prefix a workspace's `owner/name` is appended to, e.g. `https://github.com/`.
     remote_base: String,
+    github: Option<Arc<github::GithubApp>>,
     open: Mutex<HashMap<Uuid, RepoHandle>>,
 }
 
 impl Repos {
-    pub fn new(dir: PathBuf, remote_base: String) -> Arc<Self> {
+    pub fn new(
+        dir: PathBuf,
+        remote_base: String,
+        github: Option<Arc<github::GithubApp>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             dir,
             remote_base,
+            github,
             open: Mutex::default(),
         })
     }
@@ -84,10 +101,11 @@ impl Repos {
         std::fs::create_dir_all(&self.dir)?;
         let opened = tokio::task::spawn_blocking(move || ops::open_or_clone(&path, &url)).await??;
         let mut open = self.open.lock().unwrap();
+        let github = self.github.clone().map(|app| (app, Arc::from(repo)));
         // Another request may have opened it meanwhile; keep the first worker.
         Ok(open
             .entry(workspace_id)
-            .or_insert_with(|| RepoHandle::spawn(opened))
+            .or_insert_with(|| RepoHandle::spawn(opened, github))
             .clone())
     }
 }

@@ -15,9 +15,10 @@ use crate::{
 pub async fn workspace(state: &AppState, workspace: &WorkspaceRepo) -> Result<()> {
     let repo = state.repos.get(workspace.id, &workspace.repo).await?;
     let branch = workspace.default_branch.clone();
+    let token = repo.token().await?;
     let head = repo
         .run(move |r| {
-            ops::fetch(r)?;
+            ops::fetch(r, &token)?;
             ops::branch_head(r, &branch)
         })
         .await?;

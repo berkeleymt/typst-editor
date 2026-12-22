@@ -36,9 +36,14 @@ async fn main() -> Result<()> {
     let config = Arc::new(Config::from_env()?);
     let db = db::connect(&config.database_url).await?;
     let oidc = Arc::new(auth::Oidc::discover(&config).await?);
+    let github = match &config.github_app {
+        Some((id, key)) => Some(Arc::new(git::github::GithubApp::new(id.clone(), key)?)),
+        None => None,
+    };
     let repos = git::Repos::new(
         config.data_dir.join("repos"),
         config.git_remote_base.clone(),
+        github,
     );
     let state = AppState {
         config: config.clone(),

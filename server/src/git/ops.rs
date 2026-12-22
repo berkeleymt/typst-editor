@@ -66,10 +66,25 @@ pub fn open_or_clone(path: &Path, url: &str) -> Result<Repository> {
     Ok(repo)
 }
 
+/// How to authenticate to the remote: a GitHub App installation token, or
+/// nothing for a remote that needs none.
+pub type Token = Option<String>;
+
+fn callbacks(token: &Token) -> git2::RemoteCallbacks<'_> {
+    let mut callbacks = git2::RemoteCallbacks::new();
+    if let Some(token) = token {
+        callbacks
+            .credentials(move |_, _, _| git2::Cred::userpass_plaintext("x-access-token", token));
+    }
+    callbacks
+}
+
 /// Brings every branch up to date with the remote.
-pub fn fetch(repo: &Repository) -> Result<()> {
+pub fn fetch(repo: &Repository, token: &Token) -> Result<()> {
+    let mut options = git2::FetchOptions::new();
+    options.remote_callbacks(callbacks(token));
     repo.find_remote("origin")?
-        .fetch(&[] as &[&str], None, None)
+        .fetch(&[] as &[&str], Some(&mut options), None)
         .context("fetching from the remote")
 }
 
@@ -440,10 +455,10 @@ fn editor_signature() -> Result<Signature<'static>> {
 }
 
 /// Pushes `branch`. Fails, changing nothing, if the remote has moved on.
-pub fn push(repo: &Repository, branch: &str) -> Result<()> {
+pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
     let mut rejected = None;
     {
-        let mut callbacks = git2::RemoteCallbacks::new();
+        let mut callbacks = callbacks(token);
         callbacks.push_update_reference(|_, status| {
             rejected = status.map(str::to_owned);
             Ok(())
@@ -518,7 +533,7 @@ mod tests {
         }
         let url = format!("file://{}", dir.path().join("remote.git").display());
         let repo = open_or_clone(&dir.path().join("clone.git"), &url).unwrap();
-        fetch(&repo).unwrap();
+        fetch(&repo, &None).unwrap();
         (dir, remote, repo)
     }
 
@@ -592,7 +607,7 @@ mod tests {
         else {
             panic!("expected a commit");
         };
-        push(&repo, "main").unwrap();
+        push(&repo, "main", &None).unwrap();
 
         // One commit on the remote's main, authored by the person.
         let pushed = remote
@@ -737,7 +752,7 @@ mod tests {
         .unwrap();
         let tip = ref_head(&repo, &session).unwrap();
         squash(&repo, "main", base, tip, &author(), "Mine").unwrap();
-        assert!(push(&repo, "main").is_err());
+        assert!(push(&repo, "main", &None).is_err());
     }
 
     fn read(repo: &Repository, commit: Oid, path: &str) -> Option<String> {

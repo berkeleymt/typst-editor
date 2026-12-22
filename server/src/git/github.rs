@@ -1,0 +1,114 @@
+//! Authenticating to GitHub as the editor's GitHub App, so it can fetch and
+//! push repositories the App is installed on.
+
+use std::{
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use openidconnect::reqwest;
+use serde::{Deserialize, Serialize};
+
+const API: &str = "https://api.github.com";
+/// Installation tokens last an hour; get a new one well before that.
+const TOKEN_LIFETIME: Duration = Duration::from_secs(50 * 60);
+
+pub struct GithubApp {
+    app_id: String,
+    key: EncodingKey,
+    http: reqwest::Client,
+    /// Per `owner/name`: a token and when to stop using it.
+    tokens: Mutex<HashMap<String, (String, SystemTime)>>,
+}
+
+#[derive(Serialize)]
+struct Claims<'a> {
+    iat: u64,
+    exp: u64,
+    iss: &'a str,
+}
+
+#[derive(Deserialize)]
+struct Installation {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct AccessToken {
+    token: String,
+}
+
+impl GithubApp {
+    pub fn new(app_id: String, private_key_pem: &str) -> Result<Self> {
+        Ok(Self {
+            app_id,
+            key: EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
+                .context("GITHUB_APP_PRIVATE_KEY is not an RSA private key in PEM form")?,
+            http: reqwest::Client::new(),
+            tokens: Mutex::default(),
+        })
+    }
+
+    /// A token that can fetch and push `repo` (`owner/name`) over HTTPS, as
+    /// the password for the user `x-access-token`.
+    pub async fn token(&self, repo: &str) -> Result<String> {
+        let now = SystemTime::now();
+        if let Some((token, until)) = self.tokens.lock().unwrap().get(repo)
+            && *until > now
+        {
+            return Ok(token.clone());
+        }
+
+        let jwt = self.jwt(now)?;
+        let installation: Installation = self
+            .get_json(
+                self.http.get(format!("{API}/repos/{repo}/installation")),
+                &jwt,
+            )
+            .await
+            .with_context(|| format!("is the GitHub App installed on {repo}?"))?;
+        let url = format!("{API}/app/installations/{}/access_tokens", installation.id);
+        let access: AccessToken = self.get_json(self.http.post(url), &jwt).await?;
+
+        self.tokens.lock().unwrap().insert(
+            repo.to_owned(),
+            (access.token.clone(), now + TOKEN_LIFETIME),
+        );
+        Ok(access.token)
+    }
+
+    /// Identifies the App itself to GitHub's API.
+    fn jwt(&self, now: SystemTime) -> Result<String> {
+        let now = now.duration_since(UNIX_EPOCH)?.as_secs();
+        // Backdated a minute for clock drift; GitHub allows at most ten minutes.
+        let claims = Claims {
+            iat: now - 60,
+            exp: now + 9 * 60,
+            iss: &self.app_id,
+        };
+        Ok(jsonwebtoken::encode(
+            &Header::new(Algorithm::RS256),
+            &claims,
+            &self.key,
+        )?)
+    }
+
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+        jwt: &str,
+    ) -> Result<T> {
+        let response = request
+            .bearer_auth(jwt)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "bmt-typst-editor")
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(serde_json::from_slice(&response.bytes().await?)?)
+    }
+}
