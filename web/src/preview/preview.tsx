@@ -374,7 +374,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
         {isBlank && (
           <div {...stylex.props(styles.blank)}>
             <EmptyState icon={<CircleAlert size={20} />} title="No pages to show">
-              They appear once the errors are fixed.
+              This document has errors.
             </EmptyState>
           </div>
         )}
