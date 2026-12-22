@@ -292,8 +292,8 @@ async fn start_session(
     let workspace = &access.workspace;
     // One workspace, one session for now. Nothing else assumes it: the lock
     // only makes "is there one already?" and "start one" a single step.
-    let lock = db::lock_sessions(&state.db, workspace.id).await?;
-    if let Some(open) = db::open_sessions(&state.db, workspace.id).await?.first() {
+    let mut lock = db::lock_sessions(&state.db, workspace.id).await?;
+    if let Some(open) = db::open_sessions(&mut *lock, workspace.id).await?.first() {
         return Ok(Json(json!({ "id": open.id, "created": false })));
     }
 
@@ -320,7 +320,7 @@ async fn start_session(
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| format!("Edit {}", workspace.name));
     db::create_edit_session(
-        &state.db,
+        &mut *lock,
         id,
         workspace.id,
         &title,
@@ -1871,10 +1871,8 @@ async fn commit(
                     .into_iter()
                     .filter(|(id, _, _)| *id != user_id)
                     .map(|(id, name, email)| {
-                        format!(
-                            "Co-authored-by: {name} <{}>",
-                            email_or_placeholder(&id, email)
-                        )
+                        let author = Author::new(&name, &email_or_placeholder(&id, email));
+                        format!("Co-authored-by: {author}")
                     })
                     .collect();
                 message = ops::with_trailers(&message, &co_authors);
@@ -2182,10 +2180,10 @@ fn ctx(session: &EditSession, repo: &RepoHandle) -> SessionCtx {
 }
 
 fn author(user: &User) -> Author {
-    Author {
-        name: user.name.clone(),
-        email: email_or_placeholder(&user.id, user.email.clone()),
-    }
+    Author::new(
+        &user.name,
+        &email_or_placeholder(&user.id, user.email.clone()),
+    )
 }
 
 fn email_or_placeholder(user_id: &str, email: Option<String>) -> String {

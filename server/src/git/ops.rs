@@ -140,9 +140,37 @@ pub fn with_needed(
     }
 }
 
+/// Who git says made a commit. Shown as `Name <email>`.
 pub struct Author {
-    pub name: String,
-    pub email: String,
+    name: String,
+    email: String,
+}
+
+impl Author {
+    /// People name themselves; what git can't hold in a name is left out.
+    pub fn new(name: &str, email: &str) -> Self {
+        Self {
+            name: for_git(name).unwrap_or_else(|| "Unknown".into()),
+            email: for_git(email).unwrap_or_else(|| "unknown@users.noreply.id.berkeley.mt".into()),
+        }
+    }
+}
+
+impl std::fmt::Display for Author {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} <{}>", self.name, self.email)
+    }
+}
+
+/// `text` without what git refuses in names and emails: angle brackets and
+/// line breaks anywhere, and punctuation or spaces at either end.
+fn for_git(text: &str) -> Option<String> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>'))
+        .collect();
+    let text = text.trim_matches(|c: char| c.is_whitespace() || ".,:;\"\\'".contains(c));
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 #[derive(Debug)]
@@ -1598,10 +1626,24 @@ mod tests {
     use super::*;
 
     fn author() -> Author {
-        Author {
-            name: "Ada".into(),
-            email: "ada@berkeley.mt".into(),
+        Author::new("Ada", "ada@berkeley.mt")
+    }
+
+    #[test]
+    fn any_name_makes_a_signature() {
+        for (name, kept) in [
+            ("Ada <3", "Ada 3"),
+            ("Ada\nCo-authored-by: Eve", "AdaCo-authored-by: Eve"),
+            ("a\0b", "ab"),
+            ("...", "Unknown"),
+            ("<>", "Unknown"),
+            ("", "Unknown"),
+            ("🦀", "🦀"),
+        ] {
+            let signature = signature(&Author::new(name, "ada@berkeley.mt")).unwrap();
+            assert_eq!(signature.name().unwrap(), kept);
         }
+        assert!(signature(&Author::new("Ada", "<>")).is_ok());
     }
 
     fn put(path: &str, content: &str) -> Change {
