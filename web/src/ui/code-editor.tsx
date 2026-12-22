@@ -1,5 +1,6 @@
 import { indentWithTab } from '@codemirror/commands'
-import { Compartment, EditorState, type Extension } from '@codemirror/state'
+import { type Diagnostic, setDiagnostics } from '@codemirror/lint'
+import { Compartment, EditorState, type Extension, type Text } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
@@ -18,6 +19,8 @@ import { sharedUndo, undoManagerFor } from '../lib/undo'
 const styles = stylex.create({ root: { height: '100%', minHeight: 0, overflow: 'hidden' } })
 
 export type Place = { line: number; column: number }
+/** Something wrong with a stretch of the text. */
+export type Mark = Place & { endLine: number; endColumn: number; severity: 'error' | 'warning'; message: string }
 
 type Props = {
   /** The shared text; the editor is bound to it both ways. */
@@ -36,6 +39,8 @@ type Props = {
   autoFocus?: boolean
   /** Put the cursor here and scroll to it; a new object each time, even for the same place. */
   goTo?: Place | null
+  /** Underlined, with their messages on hover. */
+  marks?: Mark[]
   /** This person changed the text; not called for other people's edits. */
   onEdit?: () => void
   onCursor?: (place: Place) => void
@@ -47,6 +52,23 @@ const placeOf = (state: EditorState): Place => {
   const head = state.selection.main.head
   const line = state.doc.lineAt(head)
   return { line: line.number, column: head - line.from + 1 }
+}
+
+function offsetOf(doc: Text, { line, column }: Place) {
+  const { from, to } = doc.line(Math.min(Math.max(1, line), doc.lines))
+  return Math.min(from + column - 1, to)
+}
+
+function toDiagnostic(doc: Text, { severity, message, endLine, endColumn, ...start }: Mark): Diagnostic {
+  let from = offsetOf(doc, start)
+  let to = Math.max(from, offsetOf(doc, { line: endLine, column: endColumn }))
+  if (from === to) {
+    // Nothing to underline, as where something is missing: take the character beside it.
+    const line = doc.lineAt(from)
+    if (to < line.to) to++
+    else if (from > line.from) from--
+  }
+  return { from, to, severity, message }
 }
 
 const fromCursor = lineNumbers({
@@ -65,7 +87,7 @@ function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   )
 }
 
-export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, onEdit, onCursor, onVimMode }: Props) {
+export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const keys = useRef(new Compartment())
@@ -150,11 +172,17 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
   useEffect(() => {
     const editor = view.current
     if (!editor || !goTo) return
-    const line = editor.state.doc.line(Math.min(Math.max(1, goTo.line), editor.state.doc.lines))
-    const at = Math.min(line.from + goTo.column - 1, line.to)
+    const at = offsetOf(editor.state.doc, goTo)
     editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
     editor.focus()
   }, [goTo])
+
+  // Also for each new editor, so the same dependencies as the one that makes it.
+  useEffect(() => {
+    const editor = view.current
+    if (!editor || !marks) return
+    editor.dispatch(setDiagnostics(editor.state, marks.map((mark) => toDiagnostic(editor.state.doc, mark))))
+  }, [marks, text, awareness, readOnly, language])
 
   return <div ref={parent} {...stylex.props(styles.root)} />
 }

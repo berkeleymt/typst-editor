@@ -340,7 +340,7 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
 })
 
 test("an old file that doesn't compile doesn't show another file's pages", async ({ startSession }) => {
-  const [alice] = await startSession({ 'good.typ': 'Sixteen badgers.\n', 'broken.typ': '#include "gone.typ"\n' }, 'Alice')
+  const [alice] = await startSession({ 'good.typ': 'Sixteen badgers.\n', 'broken.typ': '#include "gone.typ"\n', 'notes.md': 'Notes\n' }, 'Alice')
 
   const { page } = alice
   await openHistory(alice)
@@ -349,8 +349,13 @@ test("an old file that doesn't compile doesn't show another file's pages", async
   const preview = page.locator('.typst-pages')
   await expect(preview).toContainText('badgers', { timeout: 60_000 })
   await page.getByRole('row', { name: 'broken.typ' }).click()
-  await expect(page.getByRole('list', { name: 'Problems' })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('row', { name: 'broken.typ' }).getByRole('img', { name: 'Has errors' })).toBeVisible()
+  await expect(page.locator('.cm-lintRange-error')).toHaveText('"gone.typ"')
   await expect(preview).not.toContainText('badgers')
+  await page.getByRole('row', { name: 'notes.md' }).click()
+  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
+  await expect(page.getByRole('img', { name: 'Has errors' })).toHaveCount(0)
 })
 
 test('a narrow window still has room for what can be done with a version', async ({ startSession }) => {
