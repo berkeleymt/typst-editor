@@ -26,7 +26,7 @@ const remembered = (workspace: string): Tabs => JSON.parse(sessionStorage.getIte
 export const lastShown = (workspace: string) => remembered(workspace).shown
 
 /** The open files. The address says which one is showing; `show` changes it. */
-export function useFileTabs(workspace: string, file: string | undefined, show: (path: string | undefined) => void) {
+export function useFileTabs(workspace: string, file: string | undefined, show: (path: string | undefined, isRenamed?: boolean) => void) {
   const [tabs, setTabs] = useState<Tabs>(() => {
     if (!file) return none
     const before = remembered(workspace)
@@ -54,7 +54,7 @@ export function useFileTabs(workspace: string, file: string | undefined, show: (
     moved(from: string, to: string) {
       const now = (path: string) => movedPath(path, from, to)
       setTabs((old) => ({ ...old, paths: [...new Set(old.paths.map(now))], passing: old.passing && now(old.passing) }))
-      if (file && now(file) !== file) show(now(file))
+      if (file && now(file) !== file) show(now(file), true)
     },
   }
 }
