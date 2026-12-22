@@ -25,7 +25,8 @@ const styles = stylex.create({
     transitionProperty: 'background-color, color, scale',
     transitionDuration: motion.quick,
   },
-  down: { scale: 0.97 },
+  // A button also counts as pressed for as long as what it opened is open.
+  down: { scale: { default: null, ':active': 0.97 } },
 
   primary: { backgroundColor: color.accent, color: color.onAccent },
   primaryHover: { backgroundColor: color.accentHover },

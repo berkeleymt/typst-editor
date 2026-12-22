@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef, useState } from 'react'
-import { Button as Pressable, Disclosure, DisclosurePanel } from 'react-aria-components'
+import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel } from 'react-aria-components'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
@@ -9,10 +9,11 @@ import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
 import { Checkbox } from '@/ui/choice'
-import { EmptyState } from '@/ui/feedback'
+import { Banner, EmptyState } from '@/ui/feedback'
 import { TextField } from '@/ui/field'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
-import { ChevronRight, TriangleAlert } from '@/ui/icons'
+import { Check, ChevronRight, GitCommitHorizontal, TriangleAlert } from '@/ui/icons'
+import { Floating } from '@/ui/menu'
 import { PaneHeader } from '@/ui/pane'
 import { cls, shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
@@ -21,8 +22,11 @@ import { LineCounts } from './line-counts'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({
-  root: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
-  files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
+  root: { display: 'flex', flexDirection: 'column', width: 348, maxHeight: 'min(620px, 80vh)', overflowX: 'hidden', overflowY: 'auto', borderRadius: radius.float, outline: 'none' },
+  body: { display: 'contents' },
+  heading: { display: 'flex', gap: 6 },
+  count: { fontWeight: 400, color: color.ink3 },
+  files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 96 },
   form: { display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0, padding: 12, borderTopWidth: 1, borderColor: color.line },
   error: { color: color.bad },
   checking: { color: color.ink3, fontSize: text.small },
@@ -53,7 +57,6 @@ export type CommitForm = {
 export const emptyForm: CommitForm = { typed: null, left: new Set() }
 
 type Props = {
-  heading: ReactNode
   slug: string
   session: SessionView
   branch: string
@@ -64,12 +67,13 @@ type Props = {
   isSaving: boolean
   form: CommitForm
   onForm: Dispatch<SetStateAction<CommitForm>>
-  /** Focuses the message; a new object focuses it again. */
-  messageFocus: object | null
   /** The file whose changes are open. */
   selected: string | null
   onSelect: (path: string) => void
+  onResolve: () => void
   onCommitted: () => void
+  /** Nothing was committed yet, since that would break files not listed so far. The list may have been closed since. */
+  onHeld: () => void
   onOpenAt: (path: string, line: number | null) => void
 }
 
@@ -85,8 +89,31 @@ export function picksOf(session: SessionView, renames: ReadonlyMap<string, strin
   return { paths, clashing, allowed, picked, version }
 }
 
-/** Everything that isn't on the default branch yet, in the sidebar; the files you tick go there as one commit. */
-export function ChangesPanel({ heading, slug, session, branch, changes, renames, isSaving, form, onForm, messageFocus, selected, onSelect, onCommitted, onOpenAt }: Props) {
+const labelOf = (count: number) => (count === 0 ? 'Uncommitted changes' : `${count} uncommitted ${count === 1 ? 'change' : 'changes'}`)
+
+/** How much isn't on the default branch yet; opens the list of it. Not there while nothing is, unless the list is open. */
+export function ChangesMenu({ count, isOpen, onOpenChange, ...panel }: Props & { count: number; isOpen: boolean; onOpenChange: (isOpen: boolean) => void }) {
+  if (count === 0 && !isOpen) return null
+  return (
+    <DialogTrigger isOpen={isOpen} onOpenChange={onOpenChange}>
+      <Button size="sm">
+        <GitCommitHorizontal size={14} />
+        {labelOf(count)}
+      </Button>
+      <Floating placement="bottom end">
+        <Dialog aria-label="Changes" className={cls(styles.root)}>
+          {/* A checkbox keeps the keys pressed on it to itself, Escape too. */}
+          <div onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && onOpenChange(false)} {...stylex.props(styles.body)}>
+            <ChangesPanel {...panel} />
+          </div>
+        </Dialog>
+      </Floating>
+    </DialogTrigger>
+  )
+}
+
+/** The files you tick go to the default branch as one commit. */
+function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, onResolve, onCommitted, onHeld, onOpenAt }: Props) {
   const queryClient = useQueryClient()
   const { typed, left } = form
   const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
@@ -97,7 +124,7 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   for (const { path, from } of session.changes) if (from) notes.set(path, `Was ${from}`)
   // Settled by taking the branch's version: nothing changes, but the commit records it.
   for (const path of session.settled) if (!changes.has(path)) notes.set(path, `Same as ${branch}, conflict settled`)
-  for (const path of clashing) notes.set(path, 'Settle its conflict first')
+  for (const path of clashing) notes.set(path, 'Resolve its conflict first')
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 
   const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [], version })
@@ -105,13 +132,13 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session: session.id, paths: picked, version, isSaving })
 
   const commit = useMutation({
-    mutationFn: async () => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
-    onSuccess: (committed) => {
-      if (!committed) return
+    mutationFn: async ({ picked }: { picked: string[]; rest: number }) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
+    onSuccess: (committed, { picked, rest }) => {
+      if (!committed) return onHeld()
       const { commit } = committed
       onForm(emptyForm)
       onCommitted()
-      if (commit) toast({ tone: 'ok', title: `Committed to ${branch}`, detail: countOf(picked.length) })
+      if (commit) toast({ tone: 'ok', title: `Committed to ${branch}`, detail: rest === 0 ? `You're done: everything here is on ${branch}.` : `${countOf(picked.length)}. ${rest} more still to commit.` })
       else toast({ tone: 'ok', title: 'Nothing to commit', detail: `${branch} already has these changes.` })
     },
     // Also after a failure: what stopped it, like a new conflict, shows once this is read again.
@@ -123,19 +150,24 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   const formRef = useRef<HTMLDivElement>(null)
   const isEmpty = paths.length === 0
   useEffect(() => {
-    if (messageFocus && !isEmpty) formRef.current?.querySelector('textarea')?.focus()
-  }, [messageFocus, isEmpty])
+    if (!isEmpty) formRef.current?.querySelector('textarea')?.focus()
+  }, [isEmpty])
 
+  const heading = (
+    <span {...stylex.props(styles.heading)}>
+      Files to commit <span {...stylex.props(styles.count)}>{paths.length}</span>
+    </span>
+  )
   if (isEmpty) {
     return (
-      <section aria-label="Changes" {...stylex.props(styles.root)}>
-        <PaneHeader flush bare title={heading} />
-        <EmptyState title={isSaving ? 'Saving…' : 'No changes'}>{isSaving ? 'What you typed shows up here in a moment.' : `Everything here is on ${branch}.`}</EmptyState>
-      </section>
+      <>
+        <PaneHeader flush bare title="Files to commit" />
+        <EmptyState icon={isSaving ? undefined : <Check size={20} />} title={isSaving ? 'Saving…' : `Everything is on ${branch}`}>{isSaving ? 'What you typed shows up here in a moment.' : 'What you change next shows up here.'}</EmptyState>
+      </>
     )
   }
   return (
-    <section aria-label="Changes" {...stylex.props(styles.root)}>
+    <>
       <div role="group" aria-label="Files to commit" {...stylex.props(styles.files)}>
         <FileTree
           title="Changed files"
@@ -158,19 +190,29 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
           renames={renames}
           notes={notes}
           ticks={{ ticked: new Set(picked), disabled: clashing, onChange: tick }}
-          details={(path) => <FileCounts slug={slug} session={session} path={path} isOpen={path === selected} />}
+          details={(path, letter) => (
+            <FileCounts slug={slug} session={session} path={path} isOpen={path === selected} change={changes.get(path)}>
+              {letter}
+            </FileCounts>
+          )}
           onSelect={onSelect}
         />
       </div>
+      {clashing.size > 0 && (
+        <Banner tone="warn" action={allowed.length > 0 && <Button size="sm" onPress={onResolve}>Resolve</Button>}>
+          {clashing.size === 1 ? `${nameOf([...clashing][0])} was` : `${clashing.size} files were`} also changed on {branch}.
+        </Banner>
+      )}
       <div ref={formRef} {...stylex.props(styles.form)}>
-        <TextField
-          label="What changed"
-          hint={typed === null && draft ? 'Drafted for you. Edit it as you like.' : undefined}
-          multiline
-          placeholder={suggested}
-          value={message}
-          onChange={(typed) => onForm((old) => ({ ...old, typed }))}
-        />
+        {allowed.length > 0 && (
+          <TextField
+            label="What changed"
+            multiline
+            placeholder={suggested}
+            value={message}
+            onChange={(typed) => onForm((old) => ({ ...old, typed }))}
+          />
+        )}
         {commit.error && (
           <p role="alert" {...stylex.props(styles.error)}>
             {conflicts
@@ -184,11 +226,17 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
           </div>
         )}
         {isWaiting && <p {...stylex.props(styles.checking)}>Checking the files this affects…</p>}
-        <Button variant={broken.length > 0 ? 'secondary' : 'primary'} isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate()}>
-          {broken.length > 0 ? 'Commit anyway' : `Commit ${countOf(picked.length)} to ${branch}`}
-        </Button>
+        {allowed.length > 0 ? (
+          <Button variant={broken.length > 0 ? 'secondary' : 'primary'} isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate({ picked, rest: paths.length - picked.length })}>
+            {broken.length > 0 ? 'Commit anyway' : `Commit ${countOf(picked.length)} to ${branch}`}
+          </Button>
+        ) : (
+          <Button variant="primary" onPress={onResolve}>
+            Resolve {clashing.size === 1 ? 'conflict' : 'conflicts'}
+          </Button>
+        )}
       </div>
-    </section>
+    </>
   )
 }
 
@@ -241,8 +289,15 @@ function Broken({ documents, has, onOpenAt }: { documents: BrokenDocument[]; has
   )
 }
 
-function FileCounts({ slug, session, path, isOpen }: { slug: string; session: SessionView; path: string; isOpen: boolean }) {
+/** The counts of a file's lines and the letter of its change, which the counts are enough without when only lines changed. */
+function FileCounts({ slug, session, path, isOpen, change, children }: { slug: string; session: SessionView; path: string; isOpen: boolean; change?: ChangeKind; children: ReactNode }) {
   const size = session.files.find((f) => f.path === path)?.size ?? 0
-  const { counts } = useFileChange(slug, session, path, { enabled: isOpen || size <= MAX_COUNTED_BYTES })
-  return counts && <LineCounts {...counts} />
+  const { counts, isLoading } = useFileChange(slug, session, path, { enabled: isOpen || size <= MAX_COUNTED_BYTES })
+  const isCounted = isLoading || (counts && counts.added + counts.removed > 0)
+  return (
+    <>
+      {counts && <LineCounts {...counts} />}
+      {!(change === 'modified' && isCounted) && children}
+    </>
+  )
 }

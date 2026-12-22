@@ -4,13 +4,13 @@ import { Compartment, EditorState, type Extension, type Text } from '@codemirror
 import { EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useEffectEvent, useRef } from 'react'
+import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useRef } from 'react'
 import { yCollab } from 'y-codemirror.next'
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
 import { typstFolding } from '../lib/typst-folding'
-import { typstSyntax } from '../lib/typst-syntax'
+import { lineEndingInText, typstSyntax } from '../lib/typst-syntax'
 import { changeGutter, compareWith } from './change-gutter'
 import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
@@ -25,7 +25,13 @@ export type Place = { line: number; column: number }
 /** Something wrong with a stretch of the text. */
 export type Mark = Place & { endLine: number; endColumn: number; severity: 'error' | 'warning'; message: string }
 
+export type EditorHandle = {
+  /** Puts Typst markup on a line of its own: the cursor's if that is blank, else a new one below it and any code around it. */
+  insertLine: (line: string) => void
+}
+
 type Props = {
+  handle?: Ref<EditorHandle>
   /** The shared text; the editor is bound to it both ways. */
   text: Y.Text
   /** Carries everyone's cursors. */
@@ -105,13 +111,25 @@ function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   )
 }
 
-export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
+export function CodeEditor({ handle, text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const keys = useRef(new Compartment())
   const numbers = useRef(new Compartment())
   const comparison = useRef(new Compartment())
   const isRelative = useRef(relativeNumbers)
+
+  useImperativeHandle(handle, () => ({
+    insertLine: (added) => {
+      const editor = view.current
+      if (!editor) return
+      const { doc, selection } = editor.state
+      const line = lineEndingInText(doc, doc.lineAt(selection.main.head).number)
+      const insert = line.text.trim() ? `\n${added}` : added
+      editor.dispatch({ changes: { from: line.to, insert }, selection: { anchor: line.to + insert.length }, scrollIntoView: true })
+      editor.focus()
+    },
+  }))
 
   const cursorMoved = useEffectEvent((place: Place) => onCursor?.(place))
   const edited = useEffectEvent(() => onEdit?.())

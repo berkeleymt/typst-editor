@@ -25,6 +25,8 @@ test('the compiler and fonts are sent compressed, and kept even where the servic
   // Keeping them finishes a moment after the preview starts.
   const kept = () => page.evaluate(async () => (await (await caches.open('typst-editor-v1')).keys()).map(({ url }) => url))
   await expect.poll(async () => (await kept()).filter(isLarge).length).toBeGreaterThanOrEqual(encodings.size)
+  // The language server starts after the preview, so its download may not have been counted yet.
+  await expect.poll(async () => (await kept()).some((url) => url.includes('tinymist')), { timeout: 60_000 }).toBe(true)
   // The emoji font comes after the pages.
   const emojiFont: string = await (await page.request.get('/api/typst/emoji-font')).json()
   await expect.poll(async () => (await kept()).some((url) => url.endsWith(emojiFont))).toBe(true)
@@ -69,16 +71,19 @@ test('an include that never finishes downloading only holds up the preview until
     { 'main.typ': '= Demo\n', 'stuck.typ': '#include "chapter.typ"\n', 'chapter.typ': 'Chapter\n' },
     'Alice',
   )
+  await person.page.clock.install()
   await person.open('main.typ')
   await expect(person.preview).toContainText('Demo', { timeout: 90_000 })
 
+  const { clock } = person.page
   let stuck = 0
   await person.page.context().route('**/files/chapter.typ', () => void stuck++)
   await person.switchTo('stuck.typ')
   await expect.poll(() => stuck).toBeGreaterThan(0)
   await person.replaceText('Without the chapter')
-  // The compiler is started again once it has taken too long, 30 seconds.
-  await expect(person.preview).toContainText('Without the chapter', { timeout: 60_000 })
+  // The compiler is started again once it has taken too long.
+  await clock.fastForward(30_000)
+  await expect(person.preview).toContainText('Without the chapter')
 })
 
 test("a workspace's fonts are read together, and kept for the next visit", async ({ startSession }) => {
