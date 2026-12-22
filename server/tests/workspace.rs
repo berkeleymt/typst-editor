@@ -214,6 +214,32 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
 }
 
 #[tokio::test]
+async fn a_search_hit_shows_the_match_and_where_it_is() {
+    let app = App::start().await;
+    // Lower case, `İ` is a byte longer.
+    let paragraph = format!(
+        "  İ😀 {}Badger sett. {}",
+        "word ".repeat(100),
+        "word ".repeat(100)
+    );
+    let text = format!("= Title\n{paragraph}\n");
+    app.workspace("docs", &[("main.typ", &text)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+
+    let hits = ada
+        .get("/api/w/docs/main/search?q=badger%20sett")
+        .await
+        .json();
+    let before = &paragraph[..paragraph.find("Badger").unwrap()];
+    assert_eq!(hits[0]["line"], 2);
+    assert_eq!(hits[0]["column"], before.encode_utf16().count() + 1);
+    let shown = hits[0]["text"].as_str().unwrap();
+    assert!(shown.contains("word Badger sett. word"), "{shown}");
+    assert!(shown.chars().count() <= 201, "{shown}");
+}
+
+#[tokio::test]
 async fn main_can_be_browsed_without_a_session() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
