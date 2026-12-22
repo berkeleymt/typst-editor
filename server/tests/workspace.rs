@@ -1105,3 +1105,62 @@ fn replace(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     }
     data
 }
+
+#[tokio::test]
+async fn the_files_each_file_uses_are_read_from_its_source() {
+    let app = App::start().await;
+    let files = [
+        (
+            "guide.typ",
+            "#import \"lib/style.typ\": *\n// #include \"notes.typ\"\n#csv(\"data/rooms.csv\")\n#include \"gone.typ\"\n",
+        ),
+        (
+            "poster.typ",
+            "#import \"@local/brand:1.0.0\": *\n#import \"@local/logo:2.0.0\": *\n",
+        ),
+        ("lib/style.typ", "#import \"/lib/colors.typ\": *\n"),
+        ("lib/colors.typ", "#let gold = yellow\n"),
+        ("notes.typ", "Read guide.typ first.\n"),
+        ("data/rooms.csv", "a,b\n"),
+        (
+            "packages/brand/typst.toml",
+            "[package]\nname = \"brand\"\nversion = \"1.0.0\"\nentrypoint = \"src/lib.typ\"\n",
+        ),
+        (
+            "packages/brand/src/lib.typ",
+            "#import \"/lib/colors.typ\": *\n",
+        ),
+        ("packages/brand/lib/colors.typ", "#let gold = orange\n"),
+        (
+            "packages/logo/2.0.0/typst.toml",
+            "[package]\nname = \"logo\"\nversion = \"2.0.0\"\nentrypoint = \"lib.typ\"\n",
+        ),
+        ("packages/logo/2.0.0/lib.typ", "#let logo = 1\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let committed = json!({
+        "guide.typ": ["data/rooms.csv", "lib/style.typ"],
+        "lib/style.typ": ["lib/colors.typ"],
+        // From the package when imported as one, from the workspace when opened by path.
+        "packages/brand/src/lib.typ": ["lib/colors.typ", "packages/brand/lib/colors.typ"],
+        "poster.typ": [
+            "packages/brand/src/lib.typ",
+            "packages/brand/typst.toml",
+            "packages/logo/2.0.0/lib.typ",
+            "packages/logo/2.0.0/typst.toml",
+        ],
+    });
+    let at = format!("/api/w/docs/history/{}", remote.head());
+    assert_eq!(ada.get(&format!("{at}/uses")).await.json(), committed);
+
+    // A session's are read as it is now.
+    let session = ada.start_session("docs").await;
+    session
+        .write("notes.typ", "#include \"guide.typ\"\n")
+        .await
+        .ok();
+    let uses = ada.get(&format!("{}/uses", session.path)).await.json();
+    assert_eq!(uses["notes.typ"], json!(["guide.typ"]));
+}

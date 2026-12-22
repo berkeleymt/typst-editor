@@ -1,6 +1,6 @@
 import type { Conflict } from './generated/Conflict'
 import type { Keep } from './generated/Keep'
-import { queryOptions } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 
 // The server's JSON, as types generated from the Rust ones by `cargo test`.
 export type { ChangedFile } from './generated/ChangedFile'
@@ -25,6 +25,7 @@ import type { PagePlace } from './generated/PagePlace'
 import type { SearchHit } from './generated/SearchHit'
 import type { SessionView } from './generated/SessionView'
 import type { SourcePlace } from './generated/SourcePlace'
+import type { TreeEntry } from './generated/TreeEntry'
 import type { User } from './generated/User'
 import type { WorkspaceList } from './generated/WorkspaceList'
 import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
@@ -217,6 +218,15 @@ export const searchQuery = (at: string, q: string) =>
     enabled: q.trim().length > 1,
   })
 
+
+/** Each Typst file that uses other files, with those its own source names. Read again when a Typst file or a package's manifest changes. */
+export const usesQuery = (at: string, files: TreeEntry[]) =>
+  queryOptions({
+    queryKey: ['uses', at, files.map(({ path, blob }) => (/(\.typ|\/typst\.toml)$/.test(path) ? `${path} ${blob}` : path)).join('\n')],
+    queryFn: () => json<Record<string, string[]>>(`${at}/uses`),
+    placeholderData: keepPreviousData,
+    staleTime: Infinity,
+  })
 
 /** The source behind a spot in the preview, or null (a package, a gap, a document with errors). */
 export const jumpToSource = (at: string, main: string, place: PagePlace) =>

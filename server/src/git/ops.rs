@@ -3,10 +3,12 @@
 mod history;
 mod remote;
 mod search;
+mod uses;
 
 pub use history::*;
 pub use remote::*;
 pub use search::*;
+pub use uses::*;
 
 use std::collections::HashSet;
 use std::path::Path;
