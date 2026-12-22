@@ -463,7 +463,10 @@ impl Session {
                 }
             }
             Cmd::Received { conn } => {
-                self.asking.insert(conn);
+                // What someone who can only view sends is dropped, so it is never confirmed.
+                if self.conns.get(&conn).is_some_and(|c| c.can_edit) {
+                    self.asking.insert(conn);
+                }
             }
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);
