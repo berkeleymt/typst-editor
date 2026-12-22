@@ -45,14 +45,20 @@ test('signing out leaves no document text in the browser', async ({ startSession
   await tab.locator('.cm-content').waitFor()
   await expect.poll(() => kept(page)).not.toEqual([])
 
+  // Signing out is on the home page; the second tab keeps the file open.
+  await page.goto('/')
+  const signOut = async () => {
+    await page.getByRole('button', { name: /Alice/ }).click()
+    await page.getByRole('menuitem', { name: 'Sign out' }).click()
+  }
   // Text that hasn't reached the server is lost by signing out, so that asks
   // first, also when it is only on its way.
   await page.evaluate(() => localStorage.setItem('typst-editor:sending:x', ''))
   page.once('dialog', (dialog) => dialog.dismiss())
-  await page.getByRole('button', { name: 'Sign out' }).click()
-  await expect(page.locator('.cm-content')).toBeVisible()
+  await signOut()
+  await expect(page.getByRole('button', { name: /Alice/ })).toBeVisible()
   page.once('dialog', (dialog) => dialog.accept())
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await signOut()
 
   await page.waitForURL('**/login*')
   await tab.waitForURL('**/login*')
