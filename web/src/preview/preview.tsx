@@ -13,6 +13,7 @@ import { color, motion, radius, text } from '../ui/tokens.stylex'
 import { type Problem, toProblem } from './problems'
 import type { Diagnostic, FromWorker, Pages, ToWorker } from './protocol'
 import { linkedPlace, sanitizedPages } from './sanitize'
+import { previewStarting } from './starting'
 
 const STYLE = `
   :host > .shared { position: absolute; width: 0; height: 0; }
@@ -25,6 +26,11 @@ const STYLE = `
     content-visibility: auto;
   }
   .sheet > svg { display: block; width: 100%; height: 100%; }
+
+  /* What is under the mouse, which a click opens in the source. The page is white in both themes. */
+  .typst-text, .tsel { cursor: pointer; }
+  .typst-text:hover .tsel { background: rgb(0 0 0 / 8%); }
+  .pseudo-link:hover { fill: rgb(0 0 0 / 8%); }
 `
 
 /**
@@ -114,6 +120,8 @@ type Props = {
   live: { path: string; text: Y.Text } | null
   /** A spot on a page was clicked. */
   onClickPage?: (place: PagePlace) => void
+  /** The mouse moved over the pages, so a click may follow. */
+  onEnterPages?: () => void
   /** Scroll to this spot and mark it; a new object each time. */
   reveal?: PagePlace | null
   /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
@@ -149,7 +157,7 @@ const styles = stylex.create({
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onProblems, zoom = 1, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, zoom = 1, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -174,6 +182,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   const [status, setStatus] = useState<Status>({ state: 'starting' })
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
   const [pagesShown, setPagesShown] = useState<'none' | 'current' | 'stale'>('none')
+  const isStarting = status.state === 'starting'
+  useEffect(() => (isStarting ? previewStarting() : undefined), [isStarting])
 
   useEffect(() => {
     const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
@@ -356,7 +366,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   return (
     <div {...stylex.props(styles.root)}>
       <PaneHeader flush tinted title={main}>
-        {status.state === 'starting' && (
+        {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />
             Starting…
@@ -367,6 +377,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
       <div ref={scroller} {...stylex.props(styles.scroller)}>
         <div
           ref={container}
+          onPointerEnter={onEnterPages}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
           className={`typst-pages ${cls(styles.pages(zoom), pagesShown === 'stale' && styles.stale)}`}
