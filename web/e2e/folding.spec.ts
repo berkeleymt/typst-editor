@@ -45,6 +45,33 @@ test('sections fold, and a folded heading shows that something in it changed', a
   await expect.poll(() => alice.markedLines()).toEqual(['2 removed'])
 })
 
+test('a fold keeps to its section while someone else types at its edges', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': '= One\na\n\n= Two\nb\n' }, 'Alice', 'Bob')
+  const { page } = alice
+  const placeholder = page.locator('.cm-foldPlaceholder')
+  const lines = page.locator('.cm-line')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await page.locator('.cm-gutters').hover()
+  await page.locator('.cm-foldGutter').getByTitle('Fold line').filter({ visible: true }).first().click()
+  await expect(lines).toHaveCount(5)
+
+  // Under the heading, then at the end of the section.
+  await bob.typeAtEndOf(1, ' more\nfirst')
+  await expect.poll(() => bob.text()).toContain('= One more\nfirst\na\n')
+  await expect(lines.first()).toContainText('= One more')
+  await bob.typeAtEndOf(3, '\nlast')
+  await expect(lines).toHaveCount(5)
+  await expect(lines.first()).not.toContainText(/first|last/)
+  await expect(placeholder).toHaveCount(1)
+
+  // A new section is not part of the folded one.
+  await bob.typeAtEndOf(4, '\n= New\nshown')
+  await expect(lines.filter({ hasText: '= New' })).toHaveCount(1)
+  await expect(lines.filter({ hasText: 'shown' })).toHaveCount(1)
+  await expect(lines.filter({ hasText: 'last' })).toHaveCount(0)
+  await expect(placeholder).toHaveCount(1)
+})
+
 test('sections fold from the keyboard, with and without vim keys', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': FILE }, 'Alice')
   const { page } = alice
@@ -67,4 +94,12 @@ test('sections fold from the keyboard, with and without vim keys', async ({ star
   await expect(placeholder).toHaveCount(2)
   await page.keyboard.type('zR')
   await expect(placeholder).toHaveCount(0)
+
+  // From inside a section, the innermost one that is still open.
+  await alice.goToEndOf(5)
+  await page.keyboard.type('zc')
+  await expect(placeholder).toHaveCount(1)
+  await expect(page.locator('.cm-line')).toHaveCount(11)
+  await page.keyboard.type('zc')
+  await expect(page.locator('.cm-line')).toHaveCount(8)
 })
