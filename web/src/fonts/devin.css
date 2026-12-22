@@ -1,0 +1,57 @@
+/* SIL Open Font License 1.1, in LICENSE. */
+@font-face {
+  font-family: 'Devin Mono';
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url('./DevinMono-Regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Devin Mono';
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+  src: url('./DevinMono-Italic.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Devin Mono';
+  font-weight: 500 600;
+  font-style: normal;
+  font-display: swap;
+  src: url('./DevinMono-SemiBold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Devin Mono';
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url('./DevinMono-Bold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Devin Mono';
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+  src: url('./DevinMono-BoldItalic.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Devin Duo';
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url('./DevinDuo-Regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Devin Duo';
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+  src: url('./DevinDuo-Italic.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Devin Duo';
+  font-weight: 500 700;
+  font-style: normal;
+  font-display: swap;
+  src: url('./DevinDuo-SemiBold.woff2') format('woff2');
+}

@@ -1,0 +1,36 @@
+/**
+ * The renderer's SVG carries whatever a document asks for: Typst passes a link
+ * starting with `@typst:` through as an `onclick` handler, and any other link
+ * as an `href`. Pages go into the editor's own page, so anything that could run
+ * script is taken out first.
+ */
+
+const SAFE_LINK = /^(https?:|mailto:|#)/i
+/** Images are drawn from data URLs; an `<image>` never runs script. */
+const SAFE_IMAGE = /^data:image\//i
+/** Letters are drawn with `<use>`, each pointing at an outline in the same SVG. */
+const SAFE_USE = /^#/
+const LINK_ATTRIBUTES = new Set(['href', 'xlink:href', 'src', 'action', 'formaction'])
+const DROPPED = 'script, iframe, object, embed, animate, set, animateTransform, animateMotion'
+
+/** The pages as nodes safe to put in the page. */
+export function sanitizedPages(svg: string): DocumentFragment {
+  // A template's content is inert: nothing in it loads or runs while it is cleaned.
+  const template = document.createElement('template')
+  template.innerHTML = svg
+  const content = template.content
+  content.querySelectorAll(DROPPED).forEach((element) => element.remove())
+  for (const element of content.querySelectorAll('*')) {
+    for (const { name, value } of [...element.attributes]) {
+      const lower = name.toLowerCase()
+      const unsafe = lower.startsWith('on') || (LINK_ATTRIBUTES.has(lower) && !isSafeLink(element, value.trim()))
+      if (unsafe) element.removeAttribute(name)
+    }
+  }
+  return content
+}
+
+function isSafeLink(element: Element, link: string) {
+  if (element.localName === 'use') return SAFE_USE.test(link)
+  return SAFE_LINK.test(link) || (element.localName === 'image' && SAFE_IMAGE.test(link))
+}

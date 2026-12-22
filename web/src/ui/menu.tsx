@@ -1,0 +1,128 @@
+import * as stylex from '@stylexjs/stylex'
+import { type MouseEvent, type ReactNode, useRef, useState } from 'react'
+import { Menu as AriaMenu, MenuItem, MenuTrigger, Popover as AriaPopover, type PopoverProps, Separator } from 'react-aria-components'
+
+import { Check } from './icons'
+import { Kbd } from './kbd'
+import { cls, shared } from './styles'
+import { color, radius, text } from './tokens.stylex'
+
+export const floating = stylex.create({
+  box: {
+    minWidth: 180,
+    borderRadius: radius.float,
+    backgroundColor: color.float,
+    boxShadow: `0 0 0 1px ${color.lineStrong}`,
+    fontSize: text.body,
+  },
+  list: { padding: 4, maxHeight: 'inherit', overflow: 'auto' },
+  item: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    height: 30,
+    paddingInline: 8,
+    borderRadius: radius.control,
+    cursor: 'default',
+    userSelect: 'none',
+  },
+  itemActive: { backgroundColor: color.pressed },
+})
+
+const styles = stylex.create({
+  icon: { display: 'grid', color: color.ink3 },
+  danger: { color: color.bad },
+  separator: { height: 1, marginBlock: 4, marginInline: -4, backgroundColor: color.line },
+  spot: { position: 'fixed', width: 0, height: 0 },
+  at: (left: number, top: number) => ({ left, top }),
+})
+
+/** The box behind menus, selects and popovers. It opens at once, without a fade. */
+export function Floating(props: Omit<PopoverProps, 'className'>) {
+  return (
+    <AriaPopover
+      offset={4}
+      {...props}
+      className={cls(floating.box)}
+    />
+  )
+}
+
+export type MenuEntry =
+  | {
+      label: string
+      icon?: ReactNode
+      keys?: string
+      danger?: boolean
+      disabled?: boolean
+      /** Shows a tick; for settings that turn on and off. */
+      checked?: boolean
+      run?: () => void
+    }
+  | 'separator'
+
+function Entries({ entries, label }: { entries: MenuEntry[]; label: string }) {
+  return (
+    <AriaMenu aria-label={label} className={cls(floating.list)}>
+      {entries.map((entry, i) =>
+        entry === 'separator' ? (
+          <Separator key={i} className={cls(styles.separator)} />
+        ) : (
+          <MenuItem
+            key={i}
+            textValue={entry.label}
+            isDisabled={entry.disabled}
+            onAction={entry.run}
+            className={(s) =>
+              cls(floating.item, s.isFocused && floating.itemActive, entry.danger && styles.danger, s.isDisabled && shared.disabled)
+            }
+          >
+            {entry.icon && <span {...stylex.props(styles.icon, entry.danger && styles.danger)}>{entry.icon}</span>}
+            <span {...stylex.props(shared.grow)}>{entry.label}</span>
+            {entry.checked && <Check size={14} />}
+            {entry.keys && <Kbd keys={entry.keys} />}
+          </MenuItem>
+        ),
+      )}
+    </AriaMenu>
+  )
+}
+
+type MenuProps = { label: string; entries: MenuEntry[]; align?: 'start' | 'end'; children: ReactNode }
+
+/** Opens from the button inside it. */
+export function Menu({ label, entries, align = 'start', children }: MenuProps) {
+  return (
+    <MenuTrigger>
+      {children}
+      <Floating placement={`bottom ${align}`}>
+        <Entries entries={entries} label={label} />
+      </Floating>
+    </MenuTrigger>
+  )
+}
+
+/** The same menu on right-click, at the pointer: spread `onContextMenu` on the target and render `menu` beside it. */
+export function useContextMenu(label: string) {
+  const [at, setAt] = useState<{ x: number; y: number; entries: MenuEntry[] } | null>(null)
+  const [open, setOpen] = useState(false)
+  const spot = useRef<HTMLSpanElement>(null)
+
+  const show = (event: MouseEvent, entries: MenuEntry[]) => {
+    event.preventDefault()
+    setAt({ x: event.clientX, y: event.clientY, entries })
+    setOpen(true)
+  }
+  const menu = at && (
+    <>
+      <span ref={spot} {...stylex.props(styles.spot, styles.at(at.x, at.y))} />
+      <Floating key={`${at.x},${at.y}`} triggerRef={spot} isOpen={open} onOpenChange={setOpen} placement="bottom start" offset={2}>
+        <Entries
+          entries={at.entries.map((e) => (e === 'separator' ? e : { ...e, run: () => (setOpen(false), e.run?.()) }))}
+          label={label}
+        />
+      </Floating>
+    </>
+  )
+  return { show, menu }
+}

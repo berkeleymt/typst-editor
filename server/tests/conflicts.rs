@@ -384,6 +384,108 @@ async fn a_revert_on_main_is_not_undone_by_a_session_that_made_the_same_change()
     assert_eq!(remote.read("new.typ").unwrap(), "New.\n");
 }
 
+/// The same, when it is only some of what each side changed in the file.
+#[tokio::test]
+async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_same() {
+    let app = App::start().await;
+    let text = |first: &str, middle: &str, last: &str| {
+        format!("= Title\n\n{first}\n\nTwo.\n\n{middle}\n\nFour.\n\n{last}\n")
+    };
+    let start = text("Teh first.", "Three.", "Five.");
+    let files = [("a.typ", start.as_str()), ("b.typ", start.as_str())];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let changes = async || support::names(&session.view().await["changes"]);
+
+    // Both fix the first line. Main also changes the last one, and in b.typ
+    // the session has a change of its own in the middle.
+    let fixed = text("The first.", "Three.", "Five.");
+    let mine = text("The first.", "Three, says Ada.", "Five.");
+    session.write("a.typ", fixed.as_str()).await.ok();
+    session.write("b.typ", mine.as_str()).await.ok();
+    let theirs = text("The first.", "Three.", "Five, says main.");
+    remote.push("Fix", &[("a.typ", &theirs), ("b.typ", &theirs)]);
+
+    // Nothing in a.typ is the session's own any more, so it follows main.
+    session.saved("a.typ", &theirs).await;
+    assert_eq!(changes().await, ["b.typ"]);
+    assert_eq!(session.read("b.typ").await.text(), mine);
+
+    // Main takes the fix back, and Ada commits her own change.
+    let reverted = text("Teh first.", "Three.", "Five, says main.");
+    remote.push("Revert", &[("a.typ", &reverted), ("b.typ", &reverted)]);
+    session.saved("a.typ", &reverted).await;
+    session.commit("Ada's").await.ok();
+    assert_eq!(remote.read("a.typ").unwrap(), reverted);
+    assert_eq!(
+        remote.read("b.typ").unwrap(),
+        text("Teh first.", "Three, says Ada.", "Five, says main.")
+    );
+    assert_eq!(changes().await, Vec::<String>::new());
+}
+
+/// The same, with main's own change on the very next line, and then a conflict
+/// in a file where part of the changes were the same: its history still says
+/// what each side started from.
+#[tokio::test]
+async fn shared_changes_next_to_other_ones_are_recognized() {
+    let app = App::start().await;
+    let text = |a: &str, b: &str, c: &str| format!("{a}\n{b}\n\nThree.\n\nFour.\n\n{c}\n");
+    let start = text("Teh first.", "Two.", "Five.");
+    let files = [("a.typ", start.as_str()), ("b.typ", start.as_str())];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    let fixed = text("The first.", "Two.", "Five.");
+    let mine = text("The first.", "Two.", "Five, says Ada.");
+    session.write("a.typ", fixed.as_str()).await.ok();
+    session.write("b.typ", mine.as_str()).await.ok();
+    let theirs = text("The first.", "Two, says main.", "Five.");
+    let clash = text("The first.", "Two.", "Five, says main.");
+    remote.push_as("Outsider", "Fix", &[("a.typ", &theirs), ("b.typ", &clash)]);
+    session.saved("a.typ", &theirs).await;
+
+    conflict(&session, "b.typ").await;
+    session.resolve("b.typ", "mine").await.ok();
+    session.commit("Mine").await.ok();
+    assert_eq!(remote.read("a.typ").unwrap(), theirs);
+    assert_eq!(remote.read("b.typ").unwrap(), mine);
+    let history = ada.get("/api/w/docs/history?path=b.typ").await.json();
+    let resolved = &history[0]["resolved"];
+    assert_eq!(resolved["theirs_by"], json!(["Outsider"]), "{history}");
+}
+
+/// Committing right after a push takes the push in before the background sync
+/// does. Open editors are corrected then too, even with nothing to commit, or
+/// what is typed next would put the old text back.
+#[tokio::test]
+async fn open_editors_get_an_outside_change_that_a_commit_took_in() {
+    // No sync in the background, so the commit is always first.
+    let app = App::start_with(&[("SYNC_INTERVAL_SECS", "3600")]).await;
+    let start = "Teh first.\n\nTwo.\n\nThree.\n\nFour.\n";
+    let fixed = "The first.\n\nTwo.\n\nThree.\n\nFour.\n";
+    let theirs = "The first.\n\nTwo.\n\nThree.\n\nFour, says main.\n";
+    let remote = app.workspace("docs", &[("a.typ", start)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("a.typ", fixed).await.ok();
+    let mut editor = session.live().await;
+    assert_eq!(editor.open("a.typ").await, fixed);
+
+    remote.push("Fix", &[("a.typ", theirs)]);
+    let done = session.commit("Fix").await.json();
+    assert_eq!(done["commit"], Value::Null);
+    editor.shows("a.typ", theirs).await;
+
+    editor.append("a.typ", "Five.\n").await;
+    session.saved("a.typ", &format!("{theirs}Five.\n")).await;
+}
+
 /// A commit that had a conflict settled on the way records both sides in git:
 /// the session's side as its own commit, merged with main's. A wrong choice
 /// can then be seen in the file's history and either original restored.
