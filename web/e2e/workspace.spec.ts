@@ -383,6 +383,36 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test('the cursor stays in its line of the changes while its file changes', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'Alpha', 'b.typ': 'One\nTwo\nThree' }, 'Alice')
+  const { page, session: { api } } = alice
+  const put = async (path: string, data: string) => expect((await page.context().request.put(`${api}/files/${path}`, { data })).ok()).toBe(true)
+  await put('a.typ', 'Alpha new')
+  await put('b.typ', 'One\nTwo new\nThree')
+  await alice.open('a.typ')
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=b.typ`)
+  await page.locator('.cm-line', { hasText: 'Two new' }).click()
+  await put('b.typ', 'One\nTwo new\nThree more')
+  await expect(page.locator('.cm-line', { hasText: 'Three more' })).toBeVisible()
+  const current = () => page.evaluate(() => getSelection()?.anchorNode?.parentElement?.closest('.cm-line')?.textContent)
+  expect(await current()).toBe('Two new')
+})
+
+test('finding text at the end of folded lines shows it', async ({ startSession }) => {
+  const rest = Array.from({ length: 20 }, (_, i) => `Line ${i}`).join('\n')
+  const [alice] = await startSession({ 'main.typ': `Old\n${rest}\nAppendix` }, 'Alice')
+  const { page, session: { api } } = alice
+  expect((await page.context().request.put(`${api}/files/main.typ`, { data: `New\n${rest}\nAppendix` })).ok()).toBe(true)
+  await alice.open('main.typ')
+  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=main.typ`)
+  await expect(page.getByRole('button', { name: 'unchanged lines' })).toBeVisible()
+  await page.locator('.cm-line', { hasText: 'New' }).click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.keyboard.type('Appendix')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.cm-searchMatch-selected')).toHaveText('Appendix')
+})
+
 test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice
