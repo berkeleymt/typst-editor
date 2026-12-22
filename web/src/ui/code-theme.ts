@@ -76,6 +76,19 @@ const look = EditorView.theme({
 
   // Below dialogs, which can open while one shows.
   '.cm-tooltip': { ...floating, zIndex: '30', overflow: 'hidden', fontFamily: font.ui, fontSize: text.body },
+  '.cm-tooltip.cm-lsp-signature-tooltip': {
+    boxSizing: 'border-box',
+    maxWidth: 'min(30em, var(--editor-width))',
+    overflowY: 'auto',
+    overflowWrap: 'anywhere',
+    outline: 'none',
+  },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+    boxSizing: 'border-box',
+    // Less the popup's border.
+    minWidth: 'min(250px, calc(var(--editor-width) - 2px))',
+    maxWidth: 'min(700px, calc(var(--editor-width) - 2px))',
+  },
   '.cm-tooltip-autocomplete > ul': { padding: '4px', fontFamily: `${font.code} !important`, maxHeight: '260px' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 8px !important', borderRadius: radius.inner },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: color.pressed, color: color.ink },
@@ -83,7 +96,7 @@ const look = EditorView.theme({
   '.cm-completionDetail': { color: color.ink3, fontStyle: 'normal' },
 
   // What shows when the pointer rests on a name; see `lsp/hover.ts`.
-  '.cm-docs': { boxSizing: 'border-box', maxWidth: '560px', maxHeight: '320px', overflowY: 'auto', padding: '8px 12px', lineHeight: '1.5' },
+  '.cm-docs': { boxSizing: 'border-box', maxWidth: 'min(560px, var(--editor-width))', maxHeight: '320px', overflowY: 'auto', padding: '8px 12px', lineHeight: '1.5' },
   '.cm-docs pre, .cm-docs code': { fontFamily: font.code, fontSize: text.small, fontVariantLigatures: 'none' },
   '.cm-docs pre': { margin: '0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   '.cm-docs-signature + *, .cm-docs-text + .cm-docs-parameters, * + .cm-docs-links': {
