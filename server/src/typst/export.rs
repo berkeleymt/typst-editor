@@ -56,19 +56,32 @@ impl<E: Into<anyhow::Error>> From<E> for ExportError {
 pub struct Job<'a> {
     pub repo: &'a Path,
     pub commit: Oid,
-    pub main: &'a str,
+    pub main: String,
     /// Where `datetime.today()` is, in minutes ahead of UTC.
     pub utc_offset: i16,
     pub packages: &'a PackageCache,
     pub runtime: &'a Handle,
 }
 
-impl Job<'_> {
-    fn world(&self) -> Result<SessionWorld<'_>, ExportError> {
+/// A document, and the files it was made from.
+pub struct Compiled<'a> {
+    world: SessionWorld<'a>,
+    document: PagedDocument,
+}
+
+impl<'a> Job<'a> {
+    /// Blocking.
+    pub fn compile(&self) -> Result<Compiled<'a>, ExportError> {
+        let world = self.world()?;
+        let document = compile(&world)?;
+        Ok(Compiled { world, document })
+    }
+
+    fn world(&self) -> Result<SessionWorld<'a>, ExportError> {
         // Our own handle on the clone: reading objects doesn't need the repository's worker.
         let repo = Repository::open_bare(self.repo)?;
         Ok(SessionWorld {
-            main: file_id(self.main),
+            main: file_id(&self.main),
             fonts: Fonts::with_workspace(&repo, self.commit)?,
             repo: Mutex::new(repo),
             commit: self.commit,
@@ -94,12 +107,10 @@ fn compile(world: &SessionWorld) -> Result<PagedDocument, ExportError> {
     })
 }
 
-/// Compiles the document and returns the PDF. Blocking.
-pub fn pdf(job: &Job) -> Result<Vec<u8>, ExportError> {
-    let world = job.world()?;
-    let document = compile(&world)?;
-    typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default()).map_err(|errors| {
-        ExportError::Document(errors.iter().map(|e| diagnostic(&world, e)).collect())
+/// Blocking.
+pub fn pdf(Compiled { world, document }: &Compiled) -> Result<Vec<u8>, ExportError> {
+    typst_pdf::pdf(document, &typst_pdf::PdfOptions::default()).map_err(|errors| {
+        ExportError::Document(errors.iter().map(|e| diagnostic(world, e)).collect())
     })
 }
 
@@ -126,37 +137,26 @@ pub struct PagePlace {
 }
 
 /// The source that produced what is at `place`, or the text nearest to it when
-/// nothing of the workspace's is right there. Blocking.
-pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, ExportError> {
-    let world = job.world()?;
-    let document = compile(&world)?;
-    let Some(page) = place
-        .page
-        .checked_sub(1)
-        .and_then(|i| document.pages.get(i))
-    else {
-        return Ok(None);
-    };
+/// nothing of the workspace's is right there.
+pub fn source_at(
+    Compiled { world, document }: &Compiled,
+    place: &PagePlace,
+) -> Option<SourcePlace> {
+    let page = document.pages.get(place.page.checked_sub(1)?)?;
     let click = Point::new(Abs::pt(place.x), Abs::pt(place.y));
-    let exact = match typst_ide::jump_from_click(&world, &document, &page.frame, click) {
+    let exact = match typst_ide::jump_from_click(world, document, &page.frame, click) {
         // Text that comes from a package has no file to open here.
         Some(Jump::File(id, offset)) if id.package().is_none() => Some((id, offset)),
         _ => None,
     };
-    let Some((id, offset)) = exact.or_else(|| nearest_text(&world, &page.frame, click)) else {
-        return Ok(None);
-    };
-    let Ok(source) = world.source(id) else {
-        return Ok(None);
-    };
-    let Some((line, column)) = line_column(source.lines(), offset) else {
-        return Ok(None);
-    };
-    Ok(Some(SourcePlace {
+    let (id, offset) = exact.or_else(|| nearest_text(world, &page.frame, click))?;
+    let source = world.source(id).ok()?;
+    let (line, column) = line_column(source.lines(), offset)?;
+    Some(SourcePlace {
         path: id.vpath().as_rootless_path().to_string_lossy().into_owned(),
         line: line + 1,
         column: column + 1 + if line == 0 { world.mark(id) } else { 0 },
-    }))
+    })
 }
 
 /// How far above or below a line of text a click still counts as meant for it, in points.
@@ -324,26 +324,23 @@ fn byte_at(lines: &Lines<String>, line: usize, column: usize) -> Option<usize> {
     (byte <= range.end).then_some(byte)
 }
 
-/// Where the text at `place` ends up on the pages, if anywhere. Blocking.
-pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, ExportError> {
-    let world = job.world()?;
-    let document = compile(&world)?;
+/// Where the text at `place` ends up on the pages, if anywhere.
+pub fn page_of(Compiled { world, document }: &Compiled, place: &SourcePlace) -> Option<PagePlace> {
     let id = file_id(&place.path);
-    let Ok(source) = world.source(id) else {
-        return Ok(None);
-    };
+    // `written_out` looks through the files that were read, so another one must not become one of them.
+    if !world.files.lock().unwrap().contains_key(&id) {
+        return None;
+    }
+    let source = world.source(id).ok()?;
     let line = place.line.saturating_sub(1);
     let before = 1 + if line == 0 { world.mark(id) } else { 0 };
-    let column = place.column.saturating_sub(before);
-    let cursor = byte_at(source.lines(), line, column);
-    let Some(span) = cursor.and_then(|cursor| text_span(&source, cursor)) else {
-        return Ok(None);
-    };
+    let cursor = byte_at(source.lines(), line, place.column.saturating_sub(before))?;
+    let span = text_span(&source, cursor)?;
     // A heading or a caption is also shown in the table of contents, and maybe in
     // page headers. The one meant is where the element itself is.
     let mut search = Search {
         span,
-        element: outlined_at(&document, &source, span),
+        element: outlined_at(document, &source, span),
         caption: None,
         inside: 0,
         entry: None,
@@ -352,11 +349,11 @@ pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, Expo
     for (page, number) in document.pages.iter().zip(1..) {
         search.look(&page.frame, number, Transform::identity());
     }
-    Ok(search.found.map(|(_, page, point)| PagePlace {
+    search.found.map(|(_, page, point)| PagePlace {
         page,
         x: point.x.to_pt(),
         y: point.y.to_pt(),
-    }))
+    })
 }
 
 /// The text at the cursor.
