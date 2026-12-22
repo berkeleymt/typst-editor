@@ -1518,7 +1518,8 @@ fn readable(bytes: &[u8]) -> Option<Cow<'_, str>> {
     {
         return encoding.decode_without_bom_handling_and_without_replacement(&bytes[mark..]);
     }
-    if bytes.contains(&0) {
+    // A PDF can look like text, but what it says isn't written there as such.
+    if bytes.contains(&0) || bytes.starts_with(b"%PDF-") {
         return None;
     }
     if let Ok(text) = std::str::from_utf8(bytes) {

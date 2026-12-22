@@ -274,6 +274,7 @@ async fn search_reads_the_encodings_excel_saves() {
             ("ansi.csv", b"name;caf\xe9\n"),
             ("unicode.csv", &utf16),
             ("photo.jpg", b"\xff\xd8\xff\xe0\x10caf\xe9"),
+            ("plot.pdf", b"%PDF-1.4\n%\xe2\xe3\n/Title (caf\xe9)\n"),
         ],
     );
     app.idp.person("ada", &[STAFF]);
