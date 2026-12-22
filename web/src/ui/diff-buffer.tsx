@@ -350,16 +350,25 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   }
   const { ranges } = tr.startState.selection
   if (ranges.length > 1 && !tr.isUserEvent('move.line') && possible.length < changes.length) {
-    // The cursors that can't type here go away with all they would change, and the others go on.
-    const isAt = (range: SelectionRange, c: { from: number; to: number }) => c.from <= range.to && c.to >= range.from
-    const stuck = ranges.filter((range) => changes.some((c) => c.edits.length === 0 && isAt(range, c)))
-    const [kept, dropped] = [true, false].map((keep) => changes.filter((c) => keep === (c.edits.length > 0 && !stuck.some((range) => isAt(range, c)))))
+    const dropped = new Set(changes.filter((c) => c.edits.length === 0))
+    for (const { from, to, empty } of ranges) {
+      // Brackets or comment marks around a selection come in pairs.
+      const pair = empty ? [] : changes.filter((c) => c.from === c.to && (c.from === from || c.from === to))
+      if (pair.length === 2 && pair.some((c) => dropped.has(c))) pair.forEach((c) => dropped.add(c))
+    }
+    const kept = changes.filter((c) => !dropped.has(c))
     if (kept.length > 0) {
       const { doc } = tr.startState
-      const back = ChangeSet.of(dropped.map(({ from, to, start, end }) => ({ from: start, to: end, insert: doc.slice(from, to) })), tr.newDoc.length)
-      const isStuck = ({ from, to }: SelectionRange) => stuck.some((range) => from <= tr.changes.mapPos(range.to, 1) && to >= tr.changes.mapPos(range.from, -1))
-      const left = tr.newSelection.ranges.filter((range) => !isStuck(range))
-      const selection = left.length > 0 ? EditorSelection.create(left, Math.max(left.indexOf(tr.newSelection.main), 0)) : tr.newSelection
+      const back = ChangeSet.of([...dropped].toSorted((a, b) => a.start - b.start).map(({ from, to, start, end }) => ({ from: start, to: end, insert: doc.slice(from, to) })), tr.newDoc.length)
+      // The cursors that can't change anything here go away, and the others go on.
+      const canGoOn = ({ from, to }: SelectionRange) => {
+        const own = changes.find((c) => c.from === from && c.to === to)
+        const near = own ? [own] : changes.filter((c) => c.from <= to && c.to >= from)
+        return near.length === 0 || near.some((c) => !dropped.has(c))
+      }
+      const next = tr.newSelection
+      const left = next.ranges.length === ranges.length ? next.ranges.filter((_, i) => canGoOn(ranges[i])) : []
+      const selection = left.length > 0 ? EditorSelection.create(left, Math.max(left.indexOf(next.main), 0)) : next
       return asEdits(
         tr.startState.update({
           changes: kept.map(({ from, to, insert }) => ({ from, to, insert })),

@@ -454,18 +454,25 @@ test('typing at several cursors leaves out those on removed lines', async ({ sta
   await expect.poll(() => alice.savedText('a.typ')).toBe('(a)! now\nLast (a)!\n')
 })
 
-test('a comment around several selections leaves out one that ends in a removed line', async ({ startSession }) => {
-  const [alice] = await startSession({ 'a.typ': 'First\nwas here\nLast\n' }, 'Alice')
-  const { page } = alice
-  await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'First\nnow here\nLast\n' })
-  await line(page, 'now here').click()
-  await page.locator('.cm-content').evaluate((dom) => {
-    const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
-    const at = (text: string) => view.state.doc.toString().indexOf(text)
-    const { create, range } = view.state.selection.constructor as typeof import('@codemirror/state').EditorSelection
-    view.dispatch({ selection: create([range(at('First') + 2, at('was') + 2), range(at('Last'), at('Last') + 4)]) })
+const mixed = [
+  { does: 'a comment leaves out a selection that ends in a removed line', select: [['rst', 'here'], ['Last', '']], press: 'Shift+Alt+A', gives: 'First\nnow here\n/* Last */\n' },
+  { does: 'Tab indents every line but the removed ones', select: [['rst', 'w here'], ['ast', 'ast']], press: 'Tab', gives: '  First\n  now here\n  Last\n' },
+  { does: 'typing replaces a selection right after one in a removed line', select: [['here', '\nnow'], ['\nnow', ' here\nLast']], press: 'X', gives: 'First\nX here\nLast\n' },
+]
+for (const { does, select, press, gives } of mixed) {
+  test(`with several selections, ${does}`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'First\nwas here\nLast\n' }, 'Alice')
+    const { page } = alice
+    await alice.open('a.typ')
+    await openChanges(alice, { 'a.typ': 'First\nnow here\nLast\n' })
+    await line(page, 'now here').click()
+    await page.locator('.cm-content').evaluate((dom, places) => {
+      const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+      const { create, range } = view.state.selection.constructor as typeof import('@codemirror/state').EditorSelection
+      const text = view.state.doc.toString().trimEnd()
+      view.dispatch({ selection: create(places.map(([from, to]) => range(text.indexOf(from), to ? text.indexOf(to) : text.length))) })
+    }, select)
+    await page.keyboard.press(press)
+    await expect.poll(() => alice.savedText('a.typ')).toBe(gives)
   })
-  await page.keyboard.press('Shift+Alt+A')
-  await expect.poll(() => alice.savedText('a.typ')).toBe('First\nnow here\n/* Last */\n')
-})
+}
