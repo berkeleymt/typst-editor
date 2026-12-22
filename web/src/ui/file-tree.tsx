@@ -294,7 +294,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   /** The folder under the pointer. Null while the keyboard is dragging. */
   const pointedDir = useRef<string | null>(null)
   const isDropping = useRef(false)
-  const hasScrolled = useRef(false)
+  const scrolledAt = useRef(0)
 
   const canDropIn = (dir: string) => {
     const id = dragged.current
@@ -561,9 +561,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
           if (naming || !id || isGone(id)) e.preventDefault()
         }}
         onDragOverCapture={(e) => {
-          // React Aria looks again only when the pointer moves, but scrolling puts another row under it.
-          if (!hasScrolled.current) return
-          hasScrolled.current = false
+          // React Aria looks again only when the pointer moves, but scrolling puts another row under it,
+          // which may take a moment to be drawn.
+          if (!e.nativeEvent.isTrusted || performance.now() - scrolledAt.current > 300) return
           const { clientX, clientY, dataTransfer } = e
           e.target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: clientX + 1, clientY, dataTransfer }))
         }}
@@ -606,7 +606,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             dragAndDropHooks={onRename && dragAndDropHooks}
             className={cls(styles.rows, tight && styles.tightRows, dropDir === '' && styles.dropTop)}
             onScroll={(e) => {
-              hasScrolled.current = true
+              scrolledAt.current = performance.now()
               setScrolled(e.currentTarget.scrollTop > 0)
             }}
             items={nodes}
