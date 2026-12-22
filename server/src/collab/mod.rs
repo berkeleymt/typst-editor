@@ -278,8 +278,9 @@ const CURSORS_KEPT: usize = 32;
 
 impl LiveDoc {
     /// Whether `client` is this person's to use, which it is from then on
-    /// unless someone else had it first.
-    fn claim_cursor(&mut self, user_id: &str, client: u64) -> bool {
+    /// unless someone else had it first. Ids still `in_use` are never
+    /// forgotten to make room, so nobody can push out a cursor that is shown.
+    fn claim_cursor(&mut self, user_id: &str, client: u64, in_use: &HashSet<u64>) -> bool {
         let taken = |(owner, clients): (&String, &VecDeque<u64>)| {
             owner != user_id && clients.contains(&client)
         };
@@ -287,12 +288,16 @@ impl LiveDoc {
             return false;
         }
         let mine = self.cursors.entry(user_id.to_owned()).or_default();
-        if !mine.contains(&client) {
-            mine.push_back(client);
-            if mine.len() > CURSORS_KEPT {
-                mine.pop_front();
-            }
+        if mine.contains(&client) {
+            return true;
         }
+        if mine.len() >= CURSORS_KEPT {
+            let Some(old) = mine.iter().position(|id| !in_use.contains(id)) else {
+                return false;
+            };
+            mine.remove(old);
+        }
+        mine.push_back(client);
         true
     }
 
@@ -542,6 +547,19 @@ impl Session {
                 }
             }
             Kind::Awareness => {
+                let Some(from) = self.conns.get(&conn) else {
+                    return Ok(());
+                };
+                let Some(cursor) = wire::cursor_as(frame.payload, &from.user.name)? else {
+                    return Ok(());
+                };
+                let user_id = from.user.id.clone();
+                let in_use: HashSet<u64> = self
+                    .conns
+                    .values()
+                    .filter_map(|c| c.awareness.get(path))
+                    .flat_map(|(clients, _)| clients.keys().copied())
+                    .collect();
                 let (Some(doc), Some(from)) = (
                     self.docs
                         .get_mut(path)
@@ -550,10 +568,7 @@ impl Session {
                 ) else {
                     return Ok(());
                 };
-                let Some(cursor) = wire::cursor_as(frame.payload, &from.user.name)? else {
-                    return Ok(());
-                };
-                if !doc.claim_cursor(&from.user.id, cursor.client) {
+                if !doc.claim_cursor(&user_id, cursor.client, &in_use) {
                     return Ok(());
                 }
                 let shown = wire::encode(Kind::Awareness, path, &cursor.update);
@@ -1002,6 +1017,35 @@ mod tests {
     fn content(doc: &Doc) -> String {
         doc.get_or_insert_text("content")
             .get_string(&doc.transact())
+    }
+
+    #[test]
+    fn a_cursor_in_use_is_never_forgotten_to_make_room() {
+        let mut doc = LiveDoc {
+            doc_id: Uuid::nil(),
+            doc: Doc::new(),
+            subscribers: HashSet::new(),
+            logged: 0,
+            log_incomplete: false,
+            dirty: false,
+            editors: Vec::new(),
+            cursors: HashMap::new(),
+        };
+        let none = HashSet::new();
+        assert!(doc.claim_cursor("grace", 7, &none));
+        assert!(doc.claim_cursor("grace", 7, &none));
+        assert!(!doc.claim_cursor("ada", 7, &none));
+
+        let shown = HashSet::from([7]);
+        for id in 100..100 + CURSORS_KEPT as u64 {
+            assert!(doc.claim_cursor("grace", id, &shown));
+        }
+        assert!(!doc.claim_cursor("ada", 7, &none));
+        let all: HashSet<u64> = doc.cursors["grace"].iter().copied().collect();
+        assert!(
+            !doc.claim_cursor("grace", 1, &all),
+            "room made by forgetting a cursor in use"
+        );
     }
 
     #[test]
