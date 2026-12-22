@@ -13,12 +13,6 @@
   :root {
     color-scheme: light dark;
   }
-  [data-theme='light'] {
-    color-scheme: light;
-  }
-  [data-theme='dark'] {
-    color-scheme: dark;
-  }
   html,
   body,
   #root {
@@ -58,6 +52,11 @@
   :focus {
     outline: none;
   }
+  a:focus-visible,
+  button:focus-visible {
+    outline: 1.5px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
   ::placeholder {
     color: light-dark(oklch(0.53 0.0042 262), oklch(0.65 0.0036 262));
     opacity: 1;
@@ -68,6 +67,14 @@
       transition-duration: 0s !important;
     }
   }
+}
+
+/* A chosen theme, over the system's. */
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
 /* What shows where the keyboard is. Clear while the pointer was used last. */

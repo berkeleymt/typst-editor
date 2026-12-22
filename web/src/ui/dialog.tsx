@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import type { ReactNode } from 'react'
+import { type ReactNode, useId } from 'react'
 import { Dialog as AriaDialog, Heading, Modal, ModalOverlay } from 'react-aria-components'
 
 import { X } from './icons'
@@ -35,7 +35,7 @@ const styles = stylex.create({
   away: { scale: 0.98, translate: '0 -6px' },
   sm: { maxWidth: 384, marginTop: '18vh', maxHeight: '70vh' },
   md: { maxWidth: 460, marginTop: '16vh', maxHeight: '74vh' },
-  palette: { maxWidth: 600, marginTop: '14vh', overflow: 'hidden' },
+  palette: { maxWidth: 600, marginTop: '14vh', maxHeight: '78vh', overflow: 'hidden' },
   xl: { maxWidth: 1080, marginTop: '7vh', maxHeight: '86vh' },
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
   header: { display: 'flex', alignItems: 'flex-start', gap: 16, paddingTop: 14, paddingInline: 16, paddingBottom: 12 },
@@ -86,15 +86,16 @@ type DialogProps = {
 }
 
 export function Dialog({ title, description, children, footer, size = 'md', ...props }: DialogProps) {
+  const about = useId()
   return (
     <Overlay {...props} size={size}>
-      <AriaDialog className={cls(styles.dialog)}>
+      <AriaDialog aria-describedby={description ? about : undefined} className={cls(styles.dialog)}>
         <header {...stylex.props(styles.header)}>
           <div {...stylex.props(styles.heading)}>
             <Heading slot="title" className={cls(styles.title)}>
               {title}
             </Heading>
-            {description && <p {...stylex.props(styles.description)}>{description}</p>}
+            {description && <p id={about} {...stylex.props(styles.description)}>{description}</p>}
           </div>
           <IconButton slot="close" label="Close" keys="escape" size="sm">
             <X size={15} />
@@ -119,9 +120,10 @@ type ConfirmProps = {
 
 /** For what can't be undone. The safe answer has the focus. */
 export function ConfirmDialog({ title, description, confirm, onConfirm, ...props }: ConfirmProps) {
+  const about = useId()
   return (
     <Overlay {...props} size="sm" isDismissable={false}>
-      <AriaDialog role="alertdialog" className={cls(styles.dialog)}>
+      <AriaDialog role="alertdialog" aria-describedby={about} className={cls(styles.dialog)}>
         {({ close }) => (
           <>
             <header {...stylex.props(styles.header)}>
@@ -129,7 +131,7 @@ export function ConfirmDialog({ title, description, confirm, onConfirm, ...props
                 <Heading slot="title" className={cls(styles.title)}>
                   {title}
                 </Heading>
-                <p {...stylex.props(styles.description)}>{description}</p>
+                <p id={about} {...stylex.props(styles.description)}>{description}</p>
               </div>
             </header>
             <footer {...stylex.props(styles.footer, styles.bare)}>

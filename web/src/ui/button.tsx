@@ -46,7 +46,7 @@ const styles = stylex.create({
   square: { aspectRatio: '1', paddingInline: 0 },
 
   content: { display: 'inline-flex', alignItems: 'center', gap: 6 },
-  hidden: { visibility: 'hidden' },
+  hidden: { opacity: 0 },
   spinner: { position: 'absolute' },
 })
 

@@ -6,6 +6,7 @@ import { cls, shared } from './styles'
 import { color, motion, radius } from './tokens.stylex'
 
 const styles = stylex.create({
+  keys: { display: 'contents' },
   tabs: { display: 'flex', minWidth: 0, flexGrow: 1, height: '100%' },
   list: { display: 'flex', height: '100%', overflowX: 'auto', scrollbarWidth: 'none' },
   tab: {
@@ -56,44 +57,54 @@ type Props = {
 export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose }: Props) {
   const names = paths.map((path) => path.split('/').at(-1)!)
   return (
-    <Tabs selectedKey={selected ?? ''} onSelectionChange={(key) => onSelect(String(key))} className={cls(styles.tabs)}>
-      <TabList aria-label="Open files" items={paths.map((id, i) => ({ id, name: names[i] }))} dependencies={[changed, paths, passing]} className={cls(styles.list)}>
-        {({ id, name }) => {
-          const isChanged = !!changed?.has(id)
-          return (
-            <Tab
-              className={(s) =>
-                cls(styles.tab, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isFocusVisible && shared.focusInset)
-              }
-            >
-              {(s) => (
-                <>
-                  <span
-                    {...stylex.props(shared.truncate, id === passing && styles.passing)}
-                    onAuxClick={(e) => e.button === 1 && onClose(id)}
-                    onDoubleClick={() => onKeep?.(id)}
-                  >
-                    {name}
-                    {/* Two files of the same name are told apart by their folder. */}
-                    {names.filter((n) => n === name).length > 1 && (
-                      <span {...stylex.props(styles.folder)}> {id.split('/').slice(0, -1).join('/') || '/'}</span>
-                    )}
-                  </span>
-                  <Button
-                    aria-label={isChanged ? `Close ${name}, not committed` : `Close ${name}`}
-                    excludeFromTabOrder
-                    onPress={() => onClose(id)}
-                    className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !isChanged && !s.isHovered && !s.isSelected && styles.hidden)}
-                  >
-                    {isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}
-                  </Button>
-                </>
-              )}
-            </Tab>
-          )
-        }}
-      </TabList>
-      <span {...stylex.props(styles.rest)} />
-    </Tabs>
+    <div
+      onKeyDownCapture={(e) => {
+        // The tab with the focus is always the open one.
+        if (!selected || (e.key !== 'Delete' && e.key !== 'Backspace')) return
+        e.preventDefault()
+        onClose(selected)
+      }}
+      {...stylex.props(styles.keys)}
+    >
+      <Tabs selectedKey={selected ?? ''} onSelectionChange={(key) => onSelect(String(key))} className={cls(styles.tabs)}>
+        <TabList aria-label="Open files" items={paths.map((id, i) => ({ id, name: names[i] }))} dependencies={[changed, paths, passing]} className={cls(styles.list)}>
+          {({ id, name }) => {
+            const isChanged = !!changed?.has(id)
+            return (
+              <Tab
+                className={(s) =>
+                  cls(styles.tab, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isFocusVisible && shared.focusInset)
+                }
+              >
+                {(s) => (
+                  <>
+                    <span
+                      {...stylex.props(shared.truncate, id === passing && styles.passing)}
+                      onAuxClick={(e) => e.button === 1 && onClose(id)}
+                      onDoubleClick={() => onKeep?.(id)}
+                    >
+                      {name}
+                      {/* Two files of the same name are told apart by their folder. */}
+                      {names.filter((n) => n === name).length > 1 && (
+                        <span {...stylex.props(styles.folder)}> {id.split('/').slice(0, -1).join('/') || '/'}</span>
+                      )}
+                    </span>
+                    <Button
+                      aria-label={isChanged ? `Close ${name}, not committed` : `Close ${name}`}
+                      excludeFromTabOrder
+                      onPress={() => onClose(id)}
+                      className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !isChanged && !s.isHovered && !s.isSelected && styles.hidden)}
+                    >
+                      {isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}
+                    </Button>
+                  </>
+                )}
+              </Tab>
+            )
+          }}
+        </TabList>
+        <span {...stylex.props(styles.rest)} />
+      </Tabs>
+    </div>
   )
 }

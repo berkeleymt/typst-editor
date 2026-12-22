@@ -9,6 +9,7 @@ import { type MenuEntry, useContextMenu } from './menu'
 import { PaneHeader } from './pane'
 import { type Person, personColor } from './person'
 import { cls, shared } from './styles'
+import { toast } from './toast'
 import { color, motion, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
@@ -124,7 +125,9 @@ export function FileTree({ title, files, selected, changes, renames, people, can
   const folders = useMemo(() => foldersIn(base), [base])
   const nodes = naming?.kind === 'new' ? withNew(base, naming.dir) : base
   const folder = clicked && clicked.file === selected && folders.includes(clicked.folder) ? clicked.folder : null
-  const target = folder ?? (selected ? parentOf(selected) : '')
+  // The open file's folder is gone once its last file is.
+  const beside = selected ? parentOf(selected) : ''
+  const target = folder ?? (folders.includes(beside) ? beside : '')
   const expanded = folders.filter((path) => !closed.has(path))
 
   function toggle(path: string) {
@@ -145,14 +148,19 @@ export function FileTree({ title, files, selected, changes, renames, people, can
     picker.current?.click()
   }
 
+  const isTaken = (path: string) =>
+    files.some((other) => (other === path || other.startsWith(`${path}/`)) && changes?.get(other) !== 'deleted')
+
   function finish(value: string) {
     const name = value.trim().replace(/^\/+|\/+$/g, '')
-    if (name && naming?.kind === 'new') onCreate(join(naming.dir, name))
-    if (name && naming?.kind === 'rename') {
-      const to = join(parentOf(naming.path), name)
-      if (to !== naming.path) onRename(naming.path, to)
-    }
     setNaming(null)
+    if (!name || !naming) return
+    const from = naming.kind === 'rename' ? naming.path : null
+    const to = join(naming.kind === 'new' ? naming.dir : parentOf(naming.path), name)
+    if (to === from) return
+    if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
+    if (from === null) onCreate(to)
+    else onRename(from, to)
   }
 
   function openMenu(event: MouseEvent) {
@@ -275,6 +283,8 @@ export function FileTree({ title, files, selected, changes, renames, people, can
           if (!(e.target instanceof HTMLInputElement)) return
           // Caught here, before the tree takes arrows, space and letters as moves.
           e.stopPropagation()
+          // Enter and Escape belong to the input method while it is composing.
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'Enter') {
             // The new file opens at once, and this key press would type into it.
             e.preventDefault()

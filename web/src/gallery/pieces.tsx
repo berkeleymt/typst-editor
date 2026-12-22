@@ -1,7 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 
 import type { Command } from '../lib/commands'
+import { useResource } from '../lib/use-resource'
 import { Button } from '../ui/button'
 import { Segmented, Switch } from '../ui/choice'
 import { CodeEditor } from '../ui/code-editor'
@@ -43,7 +44,11 @@ export function Pieces() {
   const [sync, setSync] = useState<Sync>('saved')
   const [layout, setLayout] = useState<'unified' | 'split'>('unified')
   const [version, setVersion] = useState('1')
-  const doc = useMemo(() => sampleDoc(mineText, { person: theo, after: 'pick up' }), [])
+  const doc = useResource(
+    () => sampleDoc(mineText, { person: theo, after: 'pick up' }),
+    (doc) => doc.dispose(),
+    [],
+  )
 
   return (
     <>
@@ -106,7 +111,7 @@ export function Pieces() {
         </Row>
         <Panel>
           <div {...stylex.props(styles.editor)}>
-            <CodeEditor {...doc} vimKeys={vim} autoFocus={false} onVimMode={setMode} />
+            {doc && <CodeEditor text={doc.text} awareness={doc.awareness} vimKeys={vim} autoFocus={false} onVimMode={setMode} />}
           </div>
           <StatusBar>
             {vim && <VimMode mode={mode} />}

@@ -12,16 +12,16 @@ import { color, font, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
-  search: { display: 'flex', alignItems: 'center', gap: 10, height: 48, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
+  search: { display: 'flex', alignItems: 'center', gap: 10, height: 48, flexShrink: 0, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
   input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink, '::-webkit-search-cancel-button': { display: 'none' } },
-  list: { height: 330, overflow: 'auto', padding: 6 },
+  list: { height: 330, minHeight: 0, overflow: 'auto', padding: 6 },
   row: { display: 'flex', alignItems: 'center', gap: 10, height: 34, paddingInline: 10, borderRadius: radius.control, cursor: 'default' },
   active: { backgroundColor: color.pressed },
   icon: { display: 'grid', color: color.ink3 },
   folder: { color: color.ink3, marginLeft: 8, fontSize: text.small },
   ex: { fontFamily: font.code, fontSize: text.micro, color: color.ink3 },
   none: { padding: 32, textAlign: 'center', color: color.ink3 },
-  footer: { display: 'flex', gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
+  footer: { display: 'flex', flexShrink: 0, gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
   hint: { display: 'inline-flex', gap: 6 },
 })
 
@@ -110,6 +110,7 @@ function PaletteInput({ onEnter, onEscape }: { onEnter: () => void; onEscape: ()
     <Input
       placeholder="Go to file, or type > for commands"
       onKeyDownCapture={(e) => {
+        if (e.nativeEvent.isComposing) return
         // One Escape closes, instead of clearing the box first.
         if (e.key === 'Escape') {
           e.stopPropagation()

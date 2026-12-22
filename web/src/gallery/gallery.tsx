@@ -21,7 +21,7 @@ const pages = {
 } satisfies Record<PageId, { title: string; about: string; content: () => ReactNode }>
 
 const styles = stylex.create({
-  shell: { display: 'flex', flexDirection: 'column', height: '100%' },
+  shell: { display: 'flex', flexDirection: 'column', height: '100%', color: color.ink, backgroundColor: color.window },
   bar: { display: 'flex', alignItems: 'center', gap: 16, height: 44, paddingInline: 16, flexShrink: 0, borderBottomWidth: 1, borderColor: color.line },
   name: { fontWeight: 600 },
   nav: { display: 'flex', gap: 2, flexGrow: 1 },
