@@ -340,6 +340,8 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     changes.push({ from, to, insert, start, end, edits: left ? [] : edits })
   }, true)
   if (isBetweenFiles) return []
+  // It would trade places with a line of the file beside it.
+  if (tr.isUserEvent('move.line') && changes.some(({ from, to }) => sections.some((s) => from < s.from && s.from <= to))) return { effects: sayAtCursor("Lines can't be moved to another file") }
   const possible = changes.filter((c) => c.edits.length > 0)
   if (isReplacingAll && possible.length > 0 && possible.length < changes.length) {
     const spec = { changes: possible.map(({ from, to, insert }) => ({ from, to, insert })), userEvent: 'input.replace.all' }

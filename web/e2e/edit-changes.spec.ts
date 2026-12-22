@@ -254,6 +254,26 @@ test('moving many lines at once moves them all, unless a removed line is in the 
   await expect.poll(() => shown(page)).toContain('-Old')
 })
 
+test('moving a line keeps it in its file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await openChanges(alice, { 'a.typ': 'One\nTwo\n', 'b.typ': 'Three\nFour\n' })
+  const said = page.getByText("Lines can't be moved to another file")
+  await line(page, 'Three').click()
+  await page.keyboard.press('Alt+ArrowUp')
+  await expect(said).toBeVisible()
+  await page.keyboard.press('Alt+ArrowDown')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('Four\nThree\n')
+  await expect(said).toBeHidden()
+  await line(page, 'Two').click()
+  await page.keyboard.press('Alt+ArrowDown')
+  await expect(said).toBeVisible()
+  await page.keyboard.press('Alt+ArrowUp')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('Two\nOne\n')
+  expect(await alice.savedText('b.typ')).toBe('Four\nThree\n')
+})
+
 test('replacing one by one skips removed lines', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'title = Old\n' }, 'Alice')
   const { page } = alice
