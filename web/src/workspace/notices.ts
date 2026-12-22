@@ -2,12 +2,12 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent } from 'react'
 
-import { meQuery } from '@/lib/api'
+import { meQuery, repoParams } from '@/lib/api'
 import type { SessionNotice, SessionSocket } from '@/lib/live'
 import { toast } from '@/ui/toast'
 
 /** Says when someone else replaces text you may be working on, with a way to what was there before. */
-export function useNoticeToasts(slug: string, socket: SessionSocket | null) {
+export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
   const { data: me } = useQuery(meQuery)
   const navigate = useNavigate()
 
@@ -26,7 +26,7 @@ export function useNoticeToasts(slug: string, socket: SessionSocket | null) {
       stays: true,
       title,
       detail: saved ? 'What was there before is in the history.' : undefined,
-      action: saved ? { label: 'Show it', run: () => void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search }) } : undefined,
+      action: saved ? { label: 'Show it', run: () => void navigate({ to: '/$owner/$repo/-/history', params: repoParams(repo), search }) } : undefined,
     })
   })
 

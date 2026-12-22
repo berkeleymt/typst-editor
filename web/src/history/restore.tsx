@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useParams } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
 import { ApiError, startSession, workspaceQuery } from '@/lib/api'
@@ -42,6 +42,7 @@ type Props = {
 export function useRestore({ slug, entry, path, onRestored }: Props): { restore?: (target: Target) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const { owner } = useParams({ from: '/_app/$owner/$repo' })
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const open = workspace?.sessions[0]?.id
   // The server's time when this version was opened, which later edits by others are told by.
@@ -77,7 +78,7 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
           label: file ? 'Open file' : 'Open workspace',
           run: () => {
             rememberEditing(slug, true)
-            void navigate({ to: '/w/$workspace', params: { workspace: slug }, search: { file } })
+            void navigate({ to: '/$owner/$repo/$', params: { owner, repo: slug, _splat: file } })
           },
         },
       })
