@@ -16,6 +16,7 @@ import {
   mainQuery,
   type PagePlace,
   pdfUrl,
+  prepareJumps,
   renamePath,
   searchQuery,
   sessionQuery,
@@ -177,6 +178,21 @@ function Workspace({ slug }: { slug: string }) {
     const path = pinned.find(has)
     const next = path && movedPath(path, from, to)
     if (next && next !== path) pin([...new Set([next, ...pinned])])
+  }
+  /** Someone renamed the open file. Goes with it right away: the file list may take a while, or not come at all offline. */
+  function followOpenFile(sessionId: string, from: string, to: string) {
+    const query = sessionQuery(slug, sessionId)
+    queryClient.setQueryData(
+      query.queryKey,
+      (old) =>
+        old && {
+          ...old,
+          // Another file can have the new name in the old list, when the two were swapped.
+          files: old.files.some((f) => f.path === to) ? old.files : old.files.map((f) => (f.path === from ? { ...f, path: to } : f)),
+        },
+    )
+    moved(from, to)
+    void queryClient.invalidateQueries(query)
   }
   function togglePin() {
     pin(pinned.length > 0 || !compiled ? [] : [compiled])
@@ -343,7 +359,7 @@ function Workspace({ slug }: { slug: string }) {
           path={file}
           onLiveText={setLiveText}
           onEdit={() => tabs.keep(file)}
-          onMoved={(to) => void queryClient.invalidateQueries(sessionQuery(slug, sessionId)).then(() => moved(file, to))}
+          onMoved={(to) => followOpenFile(sessionId, file, to)}
         />
       )
     )
@@ -534,6 +550,7 @@ function Workspace({ slug }: { slug: string }) {
                 main={compiled}
                 live={sessionId ? liveText : null}
                 onClickPage={(place) => void showInSource(place)}
+                onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
                 zoom={zoom}
