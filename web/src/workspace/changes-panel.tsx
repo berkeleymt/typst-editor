@@ -116,6 +116,7 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
           heading={heading}
           actions={
             <Checkbox
+              quiet
               aria-label="All files"
               isSelected={picked.length > 0 && picked.length === allowed.length}
               isIndeterminate={picked.length > 0 && picked.length < allowed.length}
