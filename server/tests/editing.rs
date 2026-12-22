@@ -504,6 +504,50 @@ async fn discarding_a_session_ends_it_for_everyone_in_it() {
     assert_eq!(remote.refs(), ["refs/heads/main"]);
 }
 
+/// While Grace is disconnected, Ada's browser claims Grace's cursor. Grace's
+/// still shows up when she is back, and under her own name.
+#[tokio::test]
+async fn nobody_can_take_over_a_cursor_while_its_person_is_away() {
+    use support::live::awareness;
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.send_awareness("main.typ", &awareness(7, 1, "{}")).await;
+    assert!(a.until(|a| !a.awareness.is_empty()).await);
+    drop(g);
+    let gone = |a: &support::live::Live| a.awareness.last().unwrap().1.ends_with(b"null");
+    assert!(a.until(gone).await, "Grace's cursor stayed");
+    a.send_awareness("main.typ", &awareness(7, 9, "{}")).await;
+    a.ping().await;
+    assert!(a.until(|a| a.pongs > 0).await);
+
+    let seen = a.awareness.len();
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.send_awareness("main.typ", &awareness(7, 3, r#"{"user":{"name":"Ada"}}"#))
+        .await;
+    assert!(
+        a.until(|a| a.awareness.len() > seen).await,
+        "Grace's cursor never came back"
+    );
+    let (_, update) = a.awareness.last().unwrap();
+    let update = String::from_utf8_lossy(update).to_lowercase();
+    assert!(
+        update.contains("grace") && !update.contains("ada"),
+        "{update}"
+    );
+}
+
 /// Grace's network drops packets without closing anything. The server notices
 /// she has gone quiet and takes her cursor away; Ada, whose browser keeps
 /// sending heartbeats, stays.

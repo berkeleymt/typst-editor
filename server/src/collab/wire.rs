@@ -2,6 +2,7 @@
 //! Integers and strings use lib0's encoding, like the Yjs payloads they carry.
 
 use anyhow::{Result, anyhow, bail};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -99,6 +100,7 @@ pub fn write_string(out: &mut Vec<u8>, s: &str) {
 }
 
 /// The `(client id, clock)` of each entry in an awareness update.
+#[cfg(test)]
 pub fn awareness_clients(update: &[u8]) -> Result<Vec<(u64, u64)>> {
     let mut reader = Reader(update);
     let count = reader.varuint()?;
@@ -110,6 +112,46 @@ pub fn awareness_clients(update: &[u8]) -> Result<Vec<(u64, u64)>> {
         clients.push((id, clock));
     }
     Ok(clients)
+}
+
+/// One browser's cursor, as shown to everyone else.
+pub struct Cursor {
+    pub client: u64,
+    pub clock: u64,
+    pub update: Vec<u8>,
+}
+
+/// The cursor in an awareness update, under `name` whatever name the browser
+/// sent. None unless it holds exactly one: browsers announce only their own,
+/// and a longer update is their guess at who else has gone.
+pub fn cursor_as(update: &[u8], name: &str) -> Result<Option<Cursor>> {
+    let mut reader = Reader(update);
+    if reader.varuint()? != 1 {
+        return Ok(None);
+    }
+    let (client, clock) = (reader.varuint()?, reader.varuint()?);
+    let mut state: Value = serde_json::from_str(reader.string()?)?;
+    match &mut state {
+        Value::Null => {}
+        Value::Object(fields) => {
+            let user = fields.entry("user").or_insert_with(|| json!({}));
+            if !user.is_object() {
+                *user = json!({});
+            }
+            user["name"] = name.into();
+        }
+        _ => bail!("an awareness state must be an object"),
+    }
+    let mut update = Vec::new();
+    write_varuint(&mut update, 1);
+    write_varuint(&mut update, client);
+    write_varuint(&mut update, clock);
+    write_string(&mut update, &state.to_string());
+    Ok(Some(Cursor {
+        client,
+        clock,
+        update,
+    }))
 }
 
 /// An awareness update that removes these clients, as y-protocols does when
@@ -154,6 +196,34 @@ mod tests {
             assert_eq!(out, bytes);
             assert_eq!(Reader(&bytes).varuint().unwrap(), value);
         }
+    }
+
+    #[test]
+    fn a_cursor_is_shown_under_the_given_name() {
+        let update = |states: &[&str]| {
+            let mut out = Vec::new();
+            write_varuint(&mut out, states.len() as u64);
+            for (id, state) in states.iter().enumerate() {
+                write_varuint(&mut out, id as u64);
+                write_varuint(&mut out, 1);
+                write_string(&mut out, state);
+            }
+            out
+        };
+        for (sent, shown) in [
+            (
+                r#"{"cursor":5,"user":{"color":"red","name":"Oliver"}}"#,
+                r#"{"cursor":5,"user":{"color":"red","name":"Vera"}}"#,
+            ),
+            (r#"{"user":"Oliver"}"#, r#"{"user":{"name":"Vera"}}"#),
+            ("{}", r#"{"user":{"name":"Vera"}}"#),
+            ("null", "null"),
+        ] {
+            let cursor = cursor_as(&update(&[sent]), "Vera").unwrap().unwrap();
+            assert_eq!(cursor.update, update(&[shown]));
+        }
+        assert!(cursor_as(&update(&["7"]), "Vera").is_err());
+        assert!(cursor_as(&update(&["{}", "{}"]), "Vera").unwrap().is_none());
     }
 
     #[test]
