@@ -6,6 +6,7 @@ import type { FileEdits } from './generated/FileEdits'
 import type { LogAuthor } from './generated/LogAuthor'
 import type { LogEntry } from './generated/LogEntry'
 import type { LogPage } from './generated/LogPage'
+import type { MainView } from './generated/MainView'
 
 export type { LogAuthor, LogEntry }
 
@@ -52,6 +53,14 @@ export const logPathsQuery = (slug: string) =>
     queryFn: () => json<string[]>(`/api/w/${slug}/log/paths`),
   })
 
+/** Every file in the workspace at a commit. */
+export const filesAtQuery = (slug: string, commit: string) =>
+  queryOptions({
+    queryKey: ['files-at', slug, commit],
+    queryFn: () => json<MainView>(filesAtUrl(slug, commit)),
+    staleTime: Infinity,
+  })
+
 /** Where a version of a file is kept. Neither kind ever changes. */
 export type Source = { commit: string } | { saved: string }
 
@@ -95,6 +104,17 @@ export const restoreFile = (slug: string, session: string, version: { path: stri
 
 export const restoreWorkspace = (slug: string, session: string, version: { commit: string } & Check) =>
   json<{ files: { path: string; saved: string | null }[] }>(`${sessionUrl(slug, session)}/restore-all`, post(version))
+
+/**
+ * The files an entry is about. A conflict settled by taking main's version
+ * leaves the file as it was on main, so git doesn't count it as changed.
+ */
+export function filesOf(entry: LogEntry): ChangedFile[] {
+  if (entry.kind === 'saved' || !entry.resolved) return entry.files
+  const changed = new Set(entry.files.map((file) => file.path))
+  const unchanged = entry.resolved.paths.filter((path) => !changed.has(path))
+  return [...unchanged.map((path): ChangedFile => ({ path, kind: 'modified', from: null })), ...entry.files]
+}
 
 /** Puts the files that `isAbout` picks first, keeping the order otherwise. */
 export const aboutFirst = (files: ChangedFile[], isAbout: (file: ChangedFile) => boolean) => [

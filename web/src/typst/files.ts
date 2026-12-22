@@ -55,4 +55,11 @@ export class UniversePackages {
     }
     return this.known.get(dir) === 'missing' ? undefined : dir
   }
+
+  /** The package a path under `ROOT` belongs to, as Typst writes it, if its download failed. */
+  failed(path: string): string | undefined {
+    const [name, version] = path.slice(UniversePackages.ROOT.length).split('/')
+    if (this.known.has(`${UniversePackages.ROOT}${name}/${version}`)) return undefined
+    return `@preview/${name}:${version}`
+  }
 }

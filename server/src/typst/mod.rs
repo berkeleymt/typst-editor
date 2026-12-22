@@ -28,6 +28,12 @@ pub fn named_fonts() -> &'static [(String, &'static [u8])] {
     })
 }
 
+/// Whether a workspace file is a font that documents can use (`preview/worker.ts` agrees).
+pub fn is_font(path: &str) -> bool {
+    let extension = Path::new(path).extension().and_then(|e| e.to_str());
+    extension.is_some_and(|e| ["ttf", "otf", "ttc", "otc"].contains(&&*e.to_ascii_lowercase()))
+}
+
 /// Typst Universe packages, downloaded once and kept on disk.
 pub struct PackageCache {
     dir: PathBuf,

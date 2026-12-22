@@ -166,6 +166,46 @@ export async function keepUnsentTexts(sessionId: string): Promise<KeptText[]> {
   return keptTexts(sessionId)
 }
 
+/** Heard by every tab, the signing-out one included: a document open in any would otherwise stay. */
+export const SIGNED_OUT = 'typst-editor:signed-out'
+
+/** What this device keeps of documents, by the start of its localStorage key. */
+const KEPT_HERE = ['doc', 'unsent', 'kept', 'main', 'sending'].map((kind) => `typst-editor:${kind}:`)
+
+/** Whether forgetting everything would lose text that exists nowhere else. */
+export function hasUnsentText(): boolean {
+  return Object.keys(localStorage).some(
+    (key) => ['unsent', 'kept', 'sending'].some((kind) => key.startsWith(`typst-editor:${kind}:`)),
+  )
+}
+
+/**
+ * Removes every document from this device, for the next person who uses it.
+ * A copy that is still open, here or in another tab, goes once it is closed.
+ */
+export async function forgetDocuments() {
+  for (const key of Object.keys(localStorage)) {
+    if (KEPT_HERE.some((start) => key.startsWith(start))) localStorage.removeItem(key)
+  }
+  for (const { name } of await indexedDB.databases()) {
+    if (name?.startsWith('typst-editor:')) indexedDB.deleteDatabase(name)
+  }
+}
+
+/**
+ * Marks, for every tab, that this one has sent edits the server hasn't
+ * confirmed, so signing out elsewhere asks before deleting them.
+ */
+const sendingKey = `typst-editor:sending:${crypto.getRandomValues(new Uint32Array(2)).join('-')}`
+const sending = new Set<SessionSocket>()
+
+function noteSending(socket: SessionSocket, busy: boolean) {
+  if (busy) sending.add(socket)
+  else sending.delete(socket)
+  if (sending.size > 0) localStorage.setItem(sendingKey, '')
+  else localStorage.removeItem(sendingKey)
+}
+
 type Listener = () => void
 
 class Emitter {
@@ -530,6 +570,7 @@ export class SessionSocket extends Emitter {
           this.asked = null
           resent?.forEach((marks, path) => this.noteCaughtUp(path, marks))
           this.askReceived()
+          this.storeSending()
           return
         }
         const message = JSON.parse(event.data)
@@ -608,6 +649,11 @@ export class SessionSocket extends Emitter {
     this.inFlight.clear()
     this.resent.clear()
     this.asked = null
+    this.storeSending()
+  }
+
+  private storeSending() {
+    noteSending(this, this.asked !== null || this.inFlight.size + this.resent.size > 0)
   }
 
   private reconnectNow = () => {
@@ -628,6 +674,7 @@ export class SessionSocket extends Emitter {
     if (sent) {
       this.inFlight.add(path)
       this.askReceived()
+      this.storeSending()
     } else {
       this.markUnsent(path)
     }
@@ -639,6 +686,7 @@ export class SessionSocket extends Emitter {
     if (!this.unsent.has(path) && marks.length === 0) return
     this.resent.set(path, marks)
     this.askReceived()
+    this.storeSending()
   }
 
   /** The server now has everything this tab has of `path`, the edits of `marks` included. */
@@ -766,12 +814,15 @@ export class SessionSocket extends Emitter {
   close() {
     this.closed = true
     window.clearTimeout(this.timer)
-    window.clearInterval(this.heartbeat)
     window.removeEventListener('online', this.reconnectNow)
     window.removeEventListener('offline', this.wentOffline)
     this.files.forEach(({ file }) => file.close())
     this.files.clear()
-    this.ws?.close()
+    const ws = this.ws
+    this.ws = null
+    // Now rather than once the socket has closed: signing out clears these marks right after.
+    this.lost()
+    ws?.close()
   }
 
   private setConnection(connection: Connection) {

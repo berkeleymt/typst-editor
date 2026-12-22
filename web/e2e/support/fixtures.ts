@@ -140,6 +140,19 @@ export class Person {
     return (await response.json()).commit
   }
 
+  /** Waits until the file conflicts with main, and keeps one side. */
+  async settle(path: string, keep: 'mine' | 'theirs') {
+    const { request } = this.context
+    await expect
+      .poll(async () => {
+        const session = await (await request.get(this.session.api)).json()
+        return session.conflicts.map((conflict: { path: string }) => conflict.path)
+      })
+      .toContain(path)
+    const response = await request.post(`${this.session.api}/resolve`, { data: { path, keep } })
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
   /** Finds the newest version in the open file's history that shows `text`, and restores it. */
   async restoreVersionWith(text: string) {
     await this.page.getByRole('button', { name: 'History' }).click()
@@ -164,7 +177,7 @@ export class Person {
   }
 
   /** Replaces the whole file through the API, as an upload does. */
-  async replace(path: string, content: string) {
+  async replace(path: string, content: string | Buffer) {
     const response = await this.context.request.put(`${this.session.api}/files/${path}`, { data: content })
     expect(response.ok(), await response.text()).toBe(true)
   }

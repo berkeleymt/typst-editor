@@ -1,33 +1,98 @@
-import { createTypstRenderer, type TypstRenderer } from '@myriaddreamin/typst.ts/renderer'
-import rendererWasm from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace } from '@/lib/api'
 
-import type { Diagnostic, FromWorker, ToWorker } from './protocol'
+import type { Diagnostic, FromWorker, Pages, ToWorker } from './protocol'
 import { linkedPlace, sanitizedPages } from './sanitize'
 
-let rendererPromise: Promise<TypstRenderer> | undefined
-function getRenderer() {
-  rendererPromise ??= (async () => {
-    const renderer = createTypstRenderer()
-    await renderer.init({ getModule: () => rendererWasm })
-    return renderer
-  })()
-  return rendererPromise
-}
+const STYLE = `
+  :host > .shared { position: absolute; width: 0; height: 0; }
+  .sheet {
+    max-width: 100%;
+    margin-inline: auto;
+    background: white;
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 11%);
+    /* Pages out of sight aren't laid out until they are scrolled to. */
+    content-visibility: auto;
+  }
+  .sheet > svg { display: block; width: 100%; height: 100%; }
+`
 
-// Typst's pages carry styles for any `svg` (like `fill: none`), so they are drawn in
-// a shadow root where those can't reach the rest of the app.
-const pageStyle = () => {
-  const style = document.createElement('style')
-  style.textContent =
-    ':host > svg { display: block; max-width: 100%; height: auto; background: white; box-shadow: 0 0 0 1px rgb(0 0 0 / 11%); }'
-  return style
-}
+/**
+ * The pages on screen. Typst's pages carry styles for any `svg` (like
+ * `fill: none`), so they are drawn in a shadow root where those can't reach
+ * the rest of the app.
+ */
+class Sheets {
+  /** The glyphs and clips every page points at. */
+  private shared = document.createElement('div')
+  private sheets = new Map<number, HTMLElement>()
+  private pages = document.createElement('div')
 
-const shadowOf = (host: HTMLElement) => host.shadowRoot ?? host.attachShadow({ mode: 'open' })
+  constructor(host: HTMLElement) {
+    const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
+    const style = document.createElement('style')
+    style.textContent = STYLE
+    this.shared.className = 'shared'
+    root.replaceChildren(style, this.shared, this.pages)
+  }
+
+  /** Puts the new pages in, leaving the ones that look the same alone. */
+  show({ order, added, shared }: Pages) {
+    const unused = shared === null ? [] : this.share(sanitizedPages(shared))
+    for (const { key, svg, width, height } of added) {
+      const sheet = document.createElement('div')
+      sheet.className = 'sheet'
+      Object.assign(sheet.dataset, { width, height })
+      Object.assign(sheet.style, { width: `${width}px`, aspectRatio: `${width} / ${height}` })
+      sheet.append(sanitizedPages(svg))
+      this.sheets.set(key, sheet)
+    }
+    const kept = new Set(order)
+    for (const [key, sheet] of this.sheets) {
+      if (kept.has(key)) continue
+      sheet.remove()
+      this.sheets.delete(key)
+    }
+    order.forEach((key, i) => {
+      const sheet = this.sheets.get(key)!
+      if (this.pages.children[i] !== sheet) this.pages.insertBefore(sheet, this.pages.children[i] ?? null)
+    })
+    // Only now that the pages that used them are gone.
+    for (const def of unused) def.remove()
+  }
+
+  /**
+   * Adds only what isn't there yet: replacing a glyph redraws every page that
+   * has it. Returns what is no longer used.
+   */
+  private share(next: DocumentFragment): Element[] {
+    const defs = this.shared.querySelector('defs')
+    if (!defs) {
+      this.shared.replaceChildren(next)
+      return []
+    }
+    this.shared.querySelectorAll('style').forEach((style, i) => {
+      const css = next.querySelectorAll('style')[i]?.textContent ?? ''
+      if (style.textContent !== css) style.textContent = css
+    })
+    const unused = new Map([...this.shared.querySelectorAll('defs > [id]')].map((def) => [def.id, def]))
+    for (const def of next.querySelectorAll('defs > [id]')) {
+      if (!unused.delete(def.id)) defs.append(def)
+    }
+    return [...unused.values()]
+  }
+
+  /** Shows nothing until the next pages, which may include some of these. */
+  clear() {
+    this.pages.replaceChildren()
+  }
+
+  all() {
+    return [...this.pages.children] as HTMLElement[]
+  }
+}
 
 type Props = {
   /** Where the files are read from: a session's or a commit's. */
@@ -54,8 +119,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
   const latest = useRef(0)
   // The first compile of the file being previewed; pages from before it are another file's.
   const first = useRef(0)
-  // The renderer can only draw one document at a time; newer pages wait their turn.
-  const drawing = useRef<Promise<unknown>>(Promise.resolve())
+  const sheets = useRef<Sheets>(null)
   const [ready, setReady] = useState(false)
   // A crash leaves the compiler unusable, and a compile can't be interrupted, so
   // either ends the worker. The next change starts another: trying the same
@@ -74,6 +138,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
   useEffect(() => {
     const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
     worker.current = created
+    let drawn: Sheets | undefined
     const send = (message: ToWorker) => created.postMessage(message)
     let compiling = latest.current
     let timer: number | undefined
@@ -88,7 +153,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
       if (latest.current > compiling) revive.current()
     }
     created.onerror = (event) => stop(event.message || "the compiler didn't load")
-    created.onmessage = async ({ data }: MessageEvent<FromWorker>) => {
+    created.onmessage = ({ data }: MessageEvent<FromWorker>) => {
       if (data.type === 'ready') return setReady(true)
       if (data.type === 'failed') return stop(data.message)
       if (data.type === 'compiling') {
@@ -97,21 +162,17 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
         return
       }
       window.clearTimeout(timer)
-      if (data.id === latest.current) {
+      const current = data.id >= first.current
+      if (current) {
         setDiagnostics(data.diagnostics)
         setStatus({ state: 'ok', ms: data.ms })
-        // On an error keep showing the last good pages.
-        const { id, vector } = data
-        if (!vector) return
-        drawing.current = drawing.current
-          .then(async () => {
-            const renderer = await getRenderer()
-            // Skip pages that a newer compile has already replaced.
-            if (id !== latest.current || !container.current) return
-            const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
-            if (container.current && id >= first.current) shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
-          })
-          .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
+      }
+      // On an error keep showing the last good pages; a new worker starts over with all of them.
+      if (data.pages) {
+        drawn ??= sheets.current = new Sheets(container.current!)
+        drawn.show(data.pages)
+        // The worker counts on these being known here, even if they aren't to be seen.
+        if (!current) drawn.clear()
       }
     }
     send({ type: 'init' })
@@ -125,7 +186,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
 
   useEffect(() => {
     first.current = latest.current + 1
-    if (container.current) shadowOf(container.current).replaceChildren()
+    sheets.current?.clear()
   }, [filesUrl, main])
 
   // Compiles once after everything that changed together has been sent: a new
@@ -186,7 +247,11 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
 
   const scroller = useRef<HTMLDivElement>(null)
   const marker = useRef<HTMLDivElement>(null)
-  const pages = () => [...(container.current?.shadowRoot?.querySelectorAll<SVGGElement>('g.typst-page') ?? [])]
+  /** Where a page is on screen, and how many pixels a point on it takes. */
+  function measure(sheet: HTMLElement) {
+    const box = sheet.getBoundingClientRect()
+    return { box, scale: box.width / Number(sheet.dataset.width) }
+  }
 
   const pressed = useRef({ x: 0, y: 0 })
 
@@ -203,25 +268,21 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 4) return
     if (place) return show(place)
     if (!onClickPage) return
-    for (const [index, page] of pages().entries()) {
-      const matrix = page.getScreenCTM()?.inverse()
-      if (!matrix) continue
-      // The page's own coordinates are points from its top left.
-      const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix)
-      const inside =
-        point.x >= 0 && point.y >= 0 && point.x <= Number(page.dataset.pageWidth) && point.y <= Number(page.dataset.pageHeight)
-      if (inside) return onClickPage({ page: index + 1, x: point.x, y: point.y })
+    for (const [index, sheet] of sheets.current?.all().entries() ?? []) {
+      const { box, scale } = measure(sheet)
+      const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom
+      if (inside) return onClickPage({ page: index + 1, x: (event.clientX - box.left) / scale, y: (event.clientY - box.top) / scale })
     }
   }
 
   /** Scrolls to a place on a page and marks it. */
   function show(place: PagePlace) {
-    const matrix = pages()[place.page - 1]?.getScreenCTM()
-    if (!matrix || !scroller.current || !marker.current) return
-    const spot = new DOMPoint(place.x, place.y).matrixTransform(matrix)
+    const sheet = sheets.current?.all()[place.page - 1]
+    if (!sheet || !scroller.current || !marker.current) return
+    const { box: page, scale } = measure(sheet)
     const box = scroller.current.getBoundingClientRect()
-    const top = spot.y - box.top + scroller.current.scrollTop
-    const left = spot.x - box.left + scroller.current.scrollLeft
+    const top = page.top + place.y * scale - box.top + scroller.current.scrollTop
+    const left = page.left + place.x * scale - box.left + scroller.current.scrollLeft
     scroller.current.scrollTo({ top: top - box.height / 2, behavior: 'smooth' })
     // A dot that fades out, restarted for each reveal.
     Object.assign(marker.current.style, { top: `${top}px`, left: `${left}px` })
@@ -232,7 +293,9 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     if (reveal) show(reveal)
   }, [reveal])
 
-  const errors = diagnostics.filter((d) => d.severity === 'error')
+  const errors = diagnostics.filter((d) => d.severity === 'error').length
+  const warnings = diagnostics.length - errors
+  const count = (n: number, what: string) => `${n} ${what}${n > 1 ? 's' : ''}`
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-muted">
@@ -241,7 +304,8 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
         <span>
           {status.state === 'starting' && 'Starting Typst…'}
           {status.state === 'failed' && <span className="text-destructive">Preview failed: {status.message}</span>}
-          {status.state === 'ok' && (errors.length > 0 ? `${errors.length} error${errors.length > 1 ? 's' : ''}` : `${Math.round(status.ms)} ms`)}
+          {status.state === 'ok' &&
+            (errors > 0 ? count(errors, 'error') : warnings > 0 ? count(warnings, 'warning') : `${Math.round(status.ms)} ms`)}
         </span>
       </div>
       <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto p-4">
@@ -262,6 +326,11 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
           {diagnostics.map((d, i) => (
             <li key={i} className={d.severity === 'error' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'}>
               {d.path}:{d.line}:{d.column}: {d.message}
+              {d.trace.map((t, j) => (
+                <div key={j} className="pl-4 text-muted-foreground">
+                  from {t.path}:{t.line}:{t.column} ({t.message})
+                </div>
+              ))}
             </li>
           ))}
         </ul>

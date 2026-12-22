@@ -107,6 +107,103 @@ pub fn with_both_sides(
     paths
 }
 
+/// What the session's file `path` was called when its edits started: its old
+/// name if the session renamed it.
+pub fn name_before(
+    repo: &Repository,
+    base: Oid,
+    session: Oid,
+    renames: &[(String, String)],
+    path: &str,
+) -> Result<String> {
+    let changed = changed_files(repo, base, session)?;
+    let current = current_renames(&changed, renames);
+    let from = current.iter().find(|(_, to)| to == path);
+    Ok(from.map_or(path, |(from, _)| from).to_owned())
+}
+
+/// The three trees to merge to commit the session on top of `head`.
+struct Sides<'r> {
+    base: git2::Tree<'r>,
+    head: git2::Tree<'r>,
+    session: git2::Tree<'r>,
+}
+
+/// The sides, with the files the session renamed at their new names in all of
+/// them, so that each is compared with itself and not taken for a deleted
+/// file and an added one.
+fn sides<'r>(
+    repo: &'r Repository,
+    head: Oid,
+    base: Oid,
+    session: Oid,
+    renames: &[(String, String)],
+) -> Result<Sides<'r>> {
+    let tree = |commit: Oid| -> Result<git2::Tree<'r>> { Ok(repo.find_commit(commit)?.tree()?) };
+    let mut sides = Sides {
+        base: tree(base)?,
+        head: tree(head)?,
+        session: tree(session)?,
+    };
+    let (mut base_update, mut head_update) = (TreeUpdateBuilder::new(), TreeUpdateBuilder::new());
+    for (from, to) in current_renames(&changed_files(repo, base, session)?, renames) {
+        let Some((id, mode)) = plain_file(&sides.base, from) else {
+            continue;
+        };
+        let Some((their_id, their_mode)) = plain_file(&sides.head, from) else {
+            // Deleted by the branch, which may have a folder or a link there
+            // now: the session's file stays, as one it added.
+            base_update.remove(from)?;
+            continue;
+        };
+        // What the branch has where the file moved to is what it clashes with.
+        if !is_free(&sides.base, to) || !is_free(&sides.head, to) {
+            continue;
+        }
+        base_update.remove(from)?;
+        base_update.upsert(to, id, mode)?;
+        head_update.remove(from)?;
+        head_update.upsert(to, their_id, their_mode)?;
+    }
+    sides.base = repo.find_tree(base_update.create_updated(repo, &sides.base)?)?;
+    sides.head = repo.find_tree(head_update.create_updated(repo, &sides.head)?)?;
+    Ok(sides)
+}
+
+/// `paths`, with everything that has to be committed along with them: the
+/// other side of renamed files, and deletions that make room for a chosen file
+/// (of a file named like a folder it is in, or of files in a folder that had
+/// its name).
+pub fn with_needed(
+    mut paths: Vec<String>,
+    changed: &[ChangedFile],
+    renames: &[(String, String)],
+) -> Vec<String> {
+    let inside = |path: &str, folder: &str| {
+        path.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    loop {
+        let before = paths.len();
+        paths = with_both_sides(paths, changed, renames);
+        for file in changed {
+            let makes_room = matches!(file.kind, ChangeKind::Deleted)
+                && !paths.contains(&file.path)
+                && changed.iter().any(|put| {
+                    !matches!(put.kind, ChangeKind::Deleted)
+                        && paths.contains(&put.path)
+                        && (inside(&put.path, &file.path) || inside(&file.path, &put.path))
+                });
+            if makes_room {
+                paths.push(file.path.clone());
+            }
+        }
+        if paths.len() == before {
+            return paths;
+        }
+    }
+}
+
 /// Who git says made a commit. Shown as `Name <email>`.
 pub struct Author {
     name: String,
@@ -323,6 +420,33 @@ pub fn read_file(repo: &Repository, commit: Oid, path: &str) -> Result<Option<Ve
     }
 }
 
+/// The content of each file at `commit` whose path is `wanted`, sorted by path.
+/// Doesn't read the others.
+pub fn read_files(
+    repo: &Repository,
+    commit: Oid,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<Vec<u8>>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    let mut found = Vec::new();
+    tree.walk(TreeWalkMode::PreOrder, |dir, entry| {
+        if entry.kind() == Some(ObjectType::Blob)
+            && let Ok(name) = entry.name()
+        {
+            let path = format!("{dir}{name}");
+            if wanted(&path) {
+                found.push((path, entry.id()));
+            }
+        }
+        TreeWalkResult::Ok
+    })?;
+    found.sort();
+    found
+        .into_iter()
+        .map(|(_, blob)| Ok(repo.find_blob(blob)?.content().to_vec()))
+        .collect()
+}
+
 /// Applies `changes` on top of the commit `refname` points at, as one new
 /// commit, and moves the ref to it. Changes that change nothing add no commit.
 pub fn commit_changes(
@@ -375,6 +499,58 @@ pub fn commit_changes(
     Ok(repo.commit(Some(refname), &sig, &sig, message, &tree, &[&parent])?)
 }
 
+/// A file as git holds it: its content's id, and its mode, which tells links
+/// and executable files from plain ones.
+pub type Entry = (Oid, i32);
+
+/// The file `path` at `commit`; `None` if it isn't there or is a folder.
+pub fn file_entry(repo: &Repository, commit: Oid, path: &str) -> Result<Option<Entry>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    Ok(entry_at(&tree, path).filter(|_| !is_folder(&tree, path)))
+}
+
+/// `content` as the file `path` at `commit`, still executable if that is.
+pub fn content_entry(repo: &Repository, commit: Oid, path: &str, content: &[u8]) -> Result<Entry> {
+    let executable = i32::from(FileMode::BlobExecutable);
+    let now = file_entry(repo, commit, path)?;
+    let mode = match now {
+        Some((_, mode)) if mode == executable => mode,
+        _ => FileMode::Blob.into(),
+    };
+    Ok((repo.blob(content)?, mode))
+}
+
+/// The files that putting a file at `path` would replace, with their content:
+/// the one there now, those in a folder there, or one named like a folder that
+/// `path` is in.
+pub fn in_the_way(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut files = folder_files(repo, commit, path)?;
+    let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+    for file in folders.chain([path]) {
+        if let Some(content) = read_file(repo, commit, file)? {
+            files.push((file.to_owned(), content));
+        }
+    }
+    Ok(files)
+}
+
+/// Makes each file exactly what is given, or deletes it, as one new commit on
+/// `refname`. Files and folders in the way go (see `in_the_way`).
+pub fn put_back(
+    repo: &Repository,
+    refname: &str,
+    files: &[(String, Option<Entry>)],
+    author: &Author,
+) -> Result<()> {
+    let parent = repo.find_commit(repo.refname_to_id(refname)?)?;
+    let tree = with_entries(repo, parent.tree()?, files)?;
+    if tree.id() != parent.tree_id() {
+        let sig = signature(author)?;
+        repo.commit(Some(refname), &sig, &sig, "Autosave", &tree, &[&parent])?;
+    }
+    Ok(())
+}
+
 /// The files in the folder `path` at `commit`, with their content; none if
 /// `path` isn't a folder there.
 pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
@@ -409,7 +585,7 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
     let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
     let (base_tree, session_tree, head_tree) = (tree(base)?, tree(session)?, tree(head)?);
     for file in changed_files(repo, base, session)? {
-        if entry_id(&session_tree, &file.path) == entry_id(&head_tree, &file.path)
+        if is_settled(&base_tree, &session_tree, &head_tree, &file.path)
             || with_shared_changes(repo, &base_tree, &session_tree, &head_tree, &file.path)?
                 .is_some()
         {
@@ -417,6 +593,21 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
         }
     }
     Ok(false)
+}
+
+/// Whether `head` has all of the session's change to `path`. A file both
+/// added is the branch's, also if only one of the two can run.
+fn is_settled(base: &git2::Tree, session: &git2::Tree, head: &git2::Tree, path: &str) -> bool {
+    let now = regular_file(session, path);
+    entry_at(session, path) == entry_at(head, path)
+        || (regular_file(base, path).is_none() && now.is_some() && now == regular_file(head, path))
+}
+
+/// The content of `path` if it is a file that isn't a link.
+fn regular_file(tree: &git2::Tree, path: &str) -> Option<Oid> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let regular = matches!(file_mode(&entry), FileMode::Blob | FileMode::BlobExecutable);
+    (regular && entry.kind() == Some(ObjectType::Blob)).then(|| entry.id())
 }
 
 fn entry_id(tree: &git2::Tree, path: &str) -> Option<Oid> {
@@ -432,6 +623,12 @@ fn with_shared_changes(
     head: &git2::Tree,
     path: &str,
 ) -> Result<Option<Oid>> {
+    // The same content is shared as a whole, also if it isn't text. Only
+    // whether the file can run may still differ.
+    let (was, now) = (regular_file(base, path), regular_file(session, path));
+    if was.is_some() && now.is_some() && was != now && now == regular_file(head, path) {
+        return Ok(now);
+    }
     let text = |tree: &git2::Tree| -> Option<git2::Blob> {
         let entry = tree.get_path(Path::new(path)).ok()?;
         let blob = repo.find_blob(entry.id()).ok()?;
@@ -498,6 +695,23 @@ fn lines(text: &[u8]) -> Vec<&[u8]> {
     text.split_inclusive(|byte| *byte == b'\n').collect()
 }
 
+/// The summary of commits made for a session to start from (see `follow`).
+const SESSION_BASE: &str = "Session base";
+
+/// The default branch's commit that a session based on `base` is on.
+pub fn branch_commit(repo: &Repository, base: Oid) -> Result<Oid> {
+    let mut commit = repo.find_commit(base)?;
+    // Commits on the branch are by the people who made them, not the editor.
+    let editor = editor_signature()?;
+    while commit.summary().ok().flatten() == Some(SESSION_BASE)
+        && commit.author().email_bytes() == editor.email_bytes()
+        && commit.parent_count() == 1
+    {
+        commit = commit.parent(0)?;
+    }
+    Ok(commit.id())
+}
+
 /// Marks, in a session's base commit, a file that base has with changes from
 /// both sides already in it: `Started-from: <version on the branch> <path>`.
 const STARTED_FROM: &str = "Started-from: ";
@@ -529,7 +743,7 @@ fn session_base_message(marks: &[(String, String)]) -> String {
     let marks = marks
         .iter()
         .map(|(version, path)| format!("\n{STARTED_FROM}{version} {path}"));
-    format!("Session base\n{}", marks.collect::<String>())
+    format!("{SESSION_BASE}\n{}", marks.collect::<String>())
 }
 
 /// What the session changed relative to `base`.
@@ -604,17 +818,15 @@ pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> R
     let base_commit = repo.find_commit(base)?;
     let session_tree = repo.find_commit(session)?.tree()?;
     let changed = changed_files(repo, base, session)?;
-    let mut update = TreeUpdateBuilder::new();
+    let mut files = Vec::new();
     for path in paths {
         if !changed.iter().any(|file| file.path == *path) {
             return Ok(None);
         }
-        match session_tree.get_path(Path::new(path)) {
-            Ok(entry) => update.upsert(path, entry.id(), file_mode(&entry))?,
-            Err(_) => update.remove(path)?,
-        };
+        let entry = entry_at(&session_tree, path).filter(|_| !is_folder(&session_tree, path));
+        files.push((path.clone(), entry));
     }
-    let tree = repo.find_tree(update.create_updated(repo, &base_commit.tree()?)?)?;
+    let tree = with_entries(repo, base_commit.tree()?, &files)?;
     let sig = editor_signature()?;
     Ok(Some(repo.commit(
         None,
@@ -630,6 +842,8 @@ pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> R
 #[derive(Debug, Clone)]
 pub struct Settled {
     pub path: String,
+    /// What the file was called when the session's edits started.
+    pub path_before: String,
     /// The session's version before it was settled; `None` if it had deleted the file.
     pub ours: Option<Vec<u8>>,
     /// Identifies the version the session's edits started from; `None` if
@@ -677,7 +891,7 @@ fn fork_point<'r>(head: &git2::Commit<'r>, settled: &[Settled]) -> Result<git2::
         let tree = commit.tree()?;
         waiting.retain(|file| {
             let version = tree
-                .get_path(Path::new(&file.path))
+                .get_path(Path::new(&file.path_before))
                 .ok()
                 .map(|e| e.id().to_string());
             version != file.base_version
@@ -701,6 +915,7 @@ fn fork_point<'r>(head: &git2::Commit<'r>, settled: &[Settled]) -> Result<git2::
 /// so that a wrong choice can be seen and undone from the history: the
 /// session's side as it was before settling, on top of the commit it started
 /// from, and a merge of that with the branch holding the settled result.
+#[allow(clippy::too_many_arguments)]
 pub fn squash(
     repo: &Repository,
     branch: &str,
@@ -709,6 +924,7 @@ pub fn squash(
     author: &Author,
     message: &str,
     settled: &[Settled],
+    renames: &[(String, String)],
 ) -> Result<Squash> {
     let branch_ref = format!("refs/heads/{branch}");
     let head = repo.find_commit(repo.refname_to_id(&branch_ref)?)?;
@@ -718,14 +934,10 @@ pub fn squash(
         return Ok(Squash::NothingToCommit);
     }
 
-    let mut merged = repo.merge_trees(&base_tree, &head.tree()?, &session_tree, None)?;
+    let sides = sides(repo, head.id(), base, session, renames)?;
+    let mut merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
     if merged.has_conflicts() {
-        return Ok(Squash::Conflicts(conflicting_paths(
-            repo,
-            head.id(),
-            base,
-            session,
-        )?));
+        return Ok(Squash::Conflicts(conflicting_paths(repo, &sides)?));
     }
 
     let tree = repo.find_tree(merged.write_tree_to(repo)?)?;
@@ -768,6 +980,9 @@ pub fn squash(
         };
         files.push((file.path.clone(), entry));
     }
+    // Deletions go first: a settled path without a file was deleted, or was a
+    // folder, whose files are then put in.
+    files.sort_by_key(|(_, entry)| entry.is_some());
     let mut ours_tree = fork_tree.clone();
     for (path, entry) in &files {
         let entry = entry.map(|(id, mode)| (id, i32::from(mode)));
@@ -827,15 +1042,20 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let mut base_update = TreeUpdateBuilder::new();
     let mut changed: Vec<ChangedFile> = Vec::new();
     for file in changed_files(repo, base, tip)? {
-        let (path, tip_id) = (&file.path, entry_id(&tip_tree, &file.path));
-        if tip_id == entry_id(&head_tree, path) {
+        let (path, tip_entry) = (&file.path, entry_at(&tip_tree, &file.path));
+        // Both sides can also have dropped a file for a folder, or `head` for
+        // nothing: then only what is in the session's folder is its change.
+        let no_file = |tree| entry_at(tree, path).is_none() || is_folder(tree, path);
+        if is_settled(&base_tree, &tip_tree, &head_tree, path)
+            || (no_file(&tip_tree) && no_file(&head_tree))
+        {
             continue;
         }
         if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {
-            if Some(shared) == tip_id {
+            let mode = file_mode(&base_tree.get_path(Path::new(path))?);
+            if Some((shared, i32::from(mode))) == tip_entry {
                 continue;
             }
-            let mode = file_mode(&base_tree.get_path(Path::new(path))?);
             base_update.upsert(path, shared, mode)?;
         }
         changed.push(file);
@@ -859,7 +1079,11 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
                 // Only where the session has a folder there. And checked in
                 // `tree` too: an earlier file of the same folder has already
                 // put the folder in place.
+                // A file `from` has as well stays: the session is already
+                // compared against it, as after settling this same clash.
+                let from_has_file = entry_at(from, folder).is_some() && !is_folder(from, folder);
                 let in_the_way = is_folder(&tip_tree, folder)
+                    && !from_has_file
                     && entry_at(&tree, folder).is_some()
                     && !is_folder(&tree, folder);
                 if in_the_way {
@@ -942,35 +1166,36 @@ pub fn conflicts(
     branch: &str,
     base: Oid,
     session: Oid,
+    renames: &[(String, String)],
 ) -> Result<Vec<Conflict>> {
     let head = branch_head(repo, branch)?;
-    let text = |commit: Oid, path: &str| -> Result<Option<String>> {
-        Ok(read_file(repo, commit, path)?.and_then(|b| String::from_utf8(b).ok()))
+    let sides = sides(repo, head, base, session, renames)?;
+    let version = |tree: &git2::Tree, path: &str| {
+        let entry = tree.get_path(Path::new(path)).ok()?;
+        Some(entry.id().to_string())
     };
-    conflicting_paths(repo, head, base, session)?
+    let text = |tree: &git2::Tree, path: &str| -> Option<String> {
+        let blob = repo.find_blob(tree.get_path(Path::new(path)).ok()?.id());
+        String::from_utf8(blob.ok()?.content().to_vec()).ok()
+    };
+    Ok(conflicting_paths(repo, &sides)?
         .into_iter()
-        .map(|path| {
-            let head_tree = repo.find_commit(head)?.tree()?;
-            Ok(Conflict {
-                base: text(base, &path)?,
-                mine: text(session, &path)?,
-                theirs: text(head, &path)?,
-                theirs_version: head_tree
-                    .get_path(Path::new(&path))
-                    .ok()
-                    .map(|entry| entry.id().to_string()),
-                mine_version: file_version(repo, session, &path)?,
-                folder: if is_folder(&head_tree, &path) {
-                    Some(Side::Theirs)
-                } else if is_folder(&repo.find_commit(session)?.tree()?, &path) {
-                    Some(Side::Mine)
-                } else {
-                    None
-                },
-                path,
-            })
+        .map(|path| Conflict {
+            base: text(&sides.base, &path),
+            mine: text(&sides.session, &path),
+            theirs: text(&sides.head, &path),
+            theirs_version: version(&sides.head, &path),
+            mine_version: version(&sides.session, &path),
+            folder: if is_folder(&sides.head, &path) {
+                Some(Side::Theirs)
+            } else if is_folder(&sides.session, &path) {
+                Some(Side::Mine)
+            } else {
+                None
+            },
+            path,
         })
-        .collect()
+        .collect())
 }
 
 /// Whether committing the session onto `branch` would conflict on `path`.
@@ -979,17 +1204,17 @@ pub fn is_conflicting(
     branch: &str,
     base: Oid,
     session: Oid,
+    renames: &[(String, String)],
     path: &str,
 ) -> Result<bool> {
-    let head = branch_head(repo, branch)?;
-    Ok(conflicting_paths(repo, head, base, session)?
+    let sides = sides(repo, branch_head(repo, branch)?, base, session, renames)?;
+    Ok(conflicting_paths(repo, &sides)?
         .iter()
         .any(|conflicting| conflicting == path))
 }
 
-fn conflicting_paths(repo: &Repository, head: Oid, base: Oid, session: Oid) -> Result<Vec<String>> {
-    let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
-    let merged = repo.merge_trees(&tree(base)?, &tree(head)?, &tree(session)?, None)?;
+fn conflicting_paths(repo: &Repository, sides: &Sides) -> Result<Vec<String>> {
+    let merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
     let mut paths: Vec<String> = merged
         .conflicts()?
         .filter_map(|c| c.ok())
@@ -998,6 +1223,13 @@ fn conflicting_paths(repo: &Repository, head: Oid, base: Oid, session: Oid) -> R
         .collect();
     paths.sort();
     paths.dedup();
+    // A file the branch renamed is listed under its new name too, where the
+    // session has nothing to settle.
+    let id = |tree: &git2::Tree, path: &str| tree.get_path(Path::new(path)).ok().map(|e| e.id());
+    let changed = |path: &String| id(&sides.session, path) != id(&sides.base, path);
+    if paths.iter().any(changed) {
+        paths.retain(changed);
+    }
     Ok(paths)
 }
 
@@ -1035,13 +1267,16 @@ pub struct Seen<'a> {
     pub theirs: Option<Option<&'a str>>,
 }
 
-/// Settles a conflict on `path`, so the next commit goes through.
+/// Settles a conflict on `path`, so the next commit goes through. If the
+/// session renamed the file, the default branch has it as `path_before`.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve(
     repo: &Repository,
     branch: &str,
     base: Oid,
     session_ref: &str,
     path: &str,
+    path_before: &str,
     keep: Keep,
     seen: Seen,
 ) -> Result<Resolved> {
@@ -1052,6 +1287,11 @@ pub fn resolve(
     let tip = repo.refname_to_id(session_ref)?;
     let tip_commit = repo.find_commit(tip)?;
 
+    // The same file as the one compared in `sides`.
+    let moved = is_free(&head_tree, path) && plain_file(&head_tree, path_before).is_some();
+    let theirs_path = if moved { path_before } else { path };
+    let theirs = head_tree.get_path(Path::new(theirs_path)).ok();
+
     // The choice was made looking at an older text than the session has now.
     if let Some(seen) = mine_version
         && file_version(repo, tip, path)?.as_deref() != Some(seen)
@@ -1060,20 +1300,19 @@ pub fn resolve(
     }
     // Or at an older version than the default branch has now (`None` in
     // `theirs_seen`: the file was deleted there).
-    let theirs = head_tree.get_path(Path::new(path)).ok().map(|e| e.id());
-    let theirs = theirs.map(|id| id.to_string());
+    let theirs_version = theirs.as_ref().map(|entry| entry.id().to_string());
     let theirs_seen = match &keep {
         Keep::Merged { theirs_version, .. } => Some(Some(theirs_version.as_str())),
         _ => theirs_seen,
     };
-    if theirs_seen.is_some_and(|seen| seen != theirs.as_deref()) {
+    if theirs_seen.is_some_and(|seen| seen != theirs_version.as_deref()) {
         return Ok(Resolved::Stale);
     }
     if matches!(keep, Keep::Merged { .. }) {
-        let is_text = |commit: Oid| -> Result<bool> {
+        let is_text = |commit: Oid, path: &str| -> Result<bool> {
             Ok(read_file(repo, commit, path)?.is_some_and(|b| String::from_utf8(b).is_ok()))
         };
-        if !is_text(head)? || !is_text(tip)? {
+        if !is_text(head, theirs_path)? || !is_text(tip, path)? {
             return Ok(Resolved::NotText);
         }
     }
@@ -1084,17 +1323,18 @@ pub fn resolve(
         return Ok(Resolved::Folder);
     }
 
-    // `tree` with `path` as the default branch has it now.
-    let with_theirs = |tree: &git2::Tree| -> Result<git2::Tree> {
-        with_entry(repo, tree, path, entry_at(&head_tree, path))
+    // `tree` with the file as the default branch has it now, called `path`.
+    let with_theirs = |tree: &git2::Tree, path: &str| -> Result<git2::Tree> {
+        let theirs = theirs.as_ref().map(|entry| (entry.id(), entry.filemode()));
+        with_entry(repo, tree, path, theirs)
     };
 
     // Comparing against the default branch's version makes the session's
     // version of the file the only change to it.
-    let new_base_tree = with_theirs(&base_commit.tree()?)?;
+    let new_base_tree = with_theirs(&base_commit.tree()?, theirs_path)?;
     let new_tip_tree = match keep {
         Keep::Mine => tip_commit.tree()?,
-        Keep::Theirs => with_theirs(&tip_commit.tree()?)?,
+        Keep::Theirs => with_theirs(&tip_commit.tree()?, path)?,
         Keep::Merged { text, .. } => {
             let tree = tip_commit.tree()?;
             let mode = file_mode(&tree.get_path(Path::new(path))?);
@@ -1124,6 +1364,28 @@ pub fn resolve(
     )?;
     set_ref(repo, session_ref, new_tip, "resolve")?;
     Ok(Resolved::Done(new_base))
+}
+
+/// The file `path` in `tree`; `None` if that is a folder or a link, or nothing.
+fn plain_file(tree: &git2::Tree, path: &str) -> Option<(Oid, FileMode)> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let is_plain =
+        entry.kind() == Some(ObjectType::Blob) && entry.filemode() != i32::from(FileMode::Link);
+    is_plain.then(|| (entry.id(), file_mode(&entry)))
+}
+
+/// Whether `tree` has nothing at `path` and no file where it needs a folder.
+fn is_free(tree: &git2::Tree, path: &str) -> bool {
+    let path = Path::new(path);
+    let mut folders = path
+        .ancestors()
+        .skip(1)
+        .filter(|f| !f.as_os_str().is_empty());
+    tree.get_path(path).is_err()
+        && folders.all(|folder| {
+            let entry = tree.get_path(folder);
+            entry.map_or(true, |entry| entry.kind() == Some(ObjectType::Tree))
+        })
 }
 
 /// `tree` with `path` holding `entry` (an object id and its file mode), or
@@ -1175,6 +1437,20 @@ fn with_entry<'r>(
     Ok(repo.find_tree(id)?)
 }
 
+/// `with_entry` for each file.
+fn with_entries<'r>(
+    repo: &'r Repository,
+    mut tree: git2::Tree<'r>,
+    files: &[(String, Option<Entry>)],
+) -> Result<git2::Tree<'r>> {
+    // Deletions first, so that none takes away what was just put there.
+    let (deleted, put): (Vec<_>, Vec<_>) = files.iter().partition(|(_, entry)| entry.is_none());
+    for (path, entry) in deleted.into_iter().chain(put) {
+        tree = with_entry(repo, &tree, path, *entry)?;
+    }
+    Ok(tree)
+}
+
 /// What `tree` has at `path`, as `with_entry` takes it.
 fn entry_at(tree: &git2::Tree, path: &str) -> Option<(Oid, i32)> {
     let entry = tree.get_path(Path::new(path)).ok()?;
@@ -1191,6 +1467,8 @@ fn file_mode(entry: &git2::TreeEntry) -> FileMode {
         FileMode::Tree
     } else if entry.filemode() == i32::from(FileMode::BlobExecutable) {
         FileMode::BlobExecutable
+    } else if entry.filemode() == i32::from(FileMode::Link) {
+        FileMode::Link
     } else {
         FileMode::Blob
     }
@@ -1268,9 +1546,18 @@ fn resolved_conflict(
     // The branch's commits to these files since the session's side started.
     let (theirs, ours) = (commit.parent(0).ok()?, commit.parent(1).ok()?);
     let fork = repo.merge_base(theirs.id(), ours.id()).ok()?;
+    // The branch still has a file under the name the session renamed it from.
+    let renamed = commit_changes_of(repo, &ours).unwrap_or_default();
+    let before: Vec<&String> = paths
+        .iter()
+        .map(|path| {
+            let file = renamed.iter().find(|f| f.path == *path);
+            file.and_then(|f| f.from.as_ref()).unwrap_or(path)
+        })
+        .collect();
     let versions = |commit: &git2::Commit| -> Vec<Option<Oid>> {
         let tree = commit.tree().ok();
-        paths
+        before
             .iter()
             .map(|path| Some(tree.as_ref()?.get_path(Path::new(path)).ok()?.id()))
             .collect()
@@ -1324,6 +1611,34 @@ pub struct LogFilter {
     /// Only commits by an author with one of these (lowercase) email addresses or this name.
     pub emails: Option<Vec<String>>,
     pub author: Option<String>,
+}
+
+/// What the file called `path` at `head` was called at `commit`, an earlier
+/// commit on the branch. `None` if it wasn't there yet.
+pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<Option<String>> {
+    let has = |commit: &git2::Commit, name: &str| -> Result<bool> {
+        Ok(file_entry(repo, commit.id(), name)?.is_some())
+    };
+    let mut name = path.to_owned();
+    let mut at = repo.find_commit(head)?;
+    while at.id() != commit {
+        let Ok(parent) = at.parent(0) else {
+            return Ok(None);
+        };
+        if has(&at, &name)? && !has(&parent, &name)? {
+            let changes = commit_changes_of(repo, &at)?;
+            let Some(from) = changes
+                .into_iter()
+                .find(|file| file.path == name)
+                .and_then(|file| file.from)
+            else {
+                return Ok(None);
+            };
+            name = from;
+        }
+        at = parent;
+    }
+    Ok(Some(name))
 }
 
 /// What `commit` changed relative to the commit before it on the branch. A
@@ -1815,7 +2130,7 @@ mod tests {
         );
 
         let Squash::Committed(commit) =
-            squash(&repo, "main", base, tip, &author(), "Edit title", &[]).unwrap()
+            squash(&repo, "main", base, tip, &author(), "Edit title", &[], &[]).unwrap()
         else {
             panic!("expected a commit");
         };
@@ -1887,7 +2202,7 @@ mod tests {
 
         let tip = ref_head(&repo, &session).unwrap();
         let Squash::Committed(commit) =
-            squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap()
+            squash(&repo, "main", base, tip, &author(), "Mine", &[], &[]).unwrap()
         else {
             panic!("expected a commit");
         };
@@ -1899,6 +2214,78 @@ mod tests {
             read_file(&repo, commit, "lib/util.typ").unwrap().unwrap(),
             b"#let x = 2\n"
         );
+    }
+
+    /// Main puts something that isn't that file where a renamed file was, or
+    /// where it moved to: nothing of main's moves along with the rename.
+    #[test]
+    fn a_rename_does_not_carry_along_what_main_put_in_its_place() {
+        // Renames `main.typ` to `to`, has main put `at` in place of `main.typ`
+        // or next to it, and commits.
+        let commit = |to: &str, removes: bool, at: &str, mode: FileMode| {
+            let (dir, _remote, repo) = fixture();
+            let (session, base) = start_session(&repo);
+            let renames = [("main.typ".to_owned(), to.to_owned())];
+            let [(from, to)] = &renames;
+            let rename = Change::Rename {
+                from: from.clone(),
+                to: to.clone(),
+            };
+            let tip = commit_changes(&repo, &session, &[rename], &author(), "Autosave").unwrap();
+
+            let sig = editor_signature().unwrap();
+            let parent = repo.find_commit(base).unwrap();
+            let mut tree = parent.tree().unwrap();
+            if removes {
+                let mut update = TreeUpdateBuilder::new();
+                update.remove("main.typ").unwrap();
+                tree = repo
+                    .find_tree(update.create_updated(&repo, &tree).unwrap())
+                    .unwrap();
+            }
+            let mut update = TreeUpdateBuilder::new();
+            let blob = repo.blob(b"lib/util.typ").unwrap();
+            update.upsert(at, blob, mode).unwrap();
+            tree = repo
+                .find_tree(update.create_updated(&repo, &tree).unwrap())
+                .unwrap();
+            let main = Some("refs/heads/main");
+            repo.commit(main, &sig, &sig, "Outside", &tree, &[&parent])
+                .unwrap();
+
+            let listed: Vec<String> = conflicts(&repo, "main", base, tip, &renames)
+                .unwrap()
+                .into_iter()
+                .map(|conflict| conflict.path)
+                .collect();
+            let done = squash(&repo, "main", base, tip, &author(), "Move", &[], &renames).unwrap();
+            let files = match done {
+                Squash::Committed(commit) => Some(paths(&repo, commit)),
+                _ => None,
+            };
+            drop((parent, tree));
+            drop(dir);
+            (listed, files)
+        };
+
+        // A folder stays where main put it.
+        let (listed, files) = commit("final.typ", true, "main.typ/chapter.typ", FileMode::Blob);
+        assert!(listed.is_empty());
+        assert_eq!(
+            files.unwrap(),
+            ["final.typ", "lib/util.typ", "main.typ/chapter.typ"]
+        );
+        // So does the session's file if main only deleted the old one.
+        let (listed, files) = commit("final.typ", true, "other.typ", FileMode::Blob);
+        assert!(listed.is_empty());
+        assert_eq!(files.unwrap(), ["final.typ", "lib/util.typ", "other.typ"]);
+        // And a link main put there, which stays a link.
+        let (listed, files) = commit("final.typ", false, "main.typ", FileMode::Link);
+        assert!(listed.is_empty());
+        assert_eq!(files.unwrap(), ["final.typ", "lib/util.typ", "main.typ"]);
+        // A file named like the folder it moved to is a conflict, not an error.
+        let (listed, files) = commit("notes/main.typ", false, "notes", FileMode::Blob);
+        assert_eq!((listed, files), (vec!["notes".to_owned()], None));
     }
 
     #[test]
@@ -1924,7 +2311,7 @@ mod tests {
 
         let tip = ref_head(&repo, &session).unwrap();
         let Squash::Conflicts(paths) =
-            squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap()
+            squash(&repo, "main", base, tip, &author(), "Mine", &[], &[]).unwrap()
         else {
             panic!("expected conflicts");
         };
@@ -1938,7 +2325,7 @@ mod tests {
         let (session, base) = start_session(&repo);
         let tip = ref_head(&repo, &session).unwrap();
         assert!(matches!(
-            squash(&repo, "main", base, tip, &author(), "Nothing", &[]).unwrap(),
+            squash(&repo, "main", base, tip, &author(), "Nothing", &[], &[]).unwrap(),
             Squash::NothingToCommit
         ));
     }
@@ -1966,7 +2353,7 @@ mod tests {
         .unwrap();
         let tip = ref_head(&repo, &session).unwrap();
         let Squash::Committed(commit) =
-            squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap()
+            squash(&repo, "main", base, tip, &author(), "Mine", &[], &[]).unwrap()
         else {
             panic!("expected a commit");
         };
@@ -2015,7 +2402,7 @@ mod tests {
             }]
         );
         assert!(matches!(
-            squash(&repo, "main", new_base, tip, &author(), "Mine", &[]).unwrap(),
+            squash(&repo, "main", new_base, tip, &author(), "Mine", &[], &[]).unwrap(),
             Squash::Committed(_)
         ));
     }
@@ -2058,7 +2445,7 @@ mod tests {
 
         let (new_base, tip) = follow(&repo, base, &session, head).unwrap();
         assert_eq!(read(&repo, tip, "main.typ").unwrap(), "= Mine\n");
-        let found = conflicts(&repo, "main", new_base, tip).unwrap();
+        let found = conflicts(&repo, "main", new_base, tip, &[]).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "main.typ");
         assert_eq!(found[0].mine.as_deref(), Some("= Mine\n"));
@@ -2115,6 +2502,7 @@ mod tests {
                 base,
                 &session,
                 "main.typ",
+                "main.typ",
                 keep,
                 Seen::default(),
             )
@@ -2122,10 +2510,22 @@ mod tests {
                 panic!("expected the conflict to be settled");
             };
             let tip = repo.refname_to_id(&session).unwrap();
-            assert!(conflicts(&repo, "main", new_base, tip).unwrap().is_empty());
-            let Squash::Committed(commit) =
-                squash(&repo, "main", new_base, tip, &author(), "Resolved", &[]).unwrap()
-            else {
+            assert!(
+                conflicts(&repo, "main", new_base, tip, &[])
+                    .unwrap()
+                    .is_empty()
+            );
+            let Squash::Committed(commit) = squash(
+                &repo,
+                "main",
+                new_base,
+                tip,
+                &author(),
+                "Resolved",
+                &[],
+                &[],
+            )
+            .unwrap() else {
                 panic!("expected a commit");
             };
             assert_eq!(read(&repo, commit, "main.typ").unwrap(), expected);

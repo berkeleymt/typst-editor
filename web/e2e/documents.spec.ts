@@ -1,13 +1,14 @@
 /** Documents made of several files: the preview follows every change to any of them. */
 import type { Page } from '@playwright/test'
 
-import { packageArchive, picture } from './support/documents.ts'
+import { packageArchive, picture, renamedFont } from './support/documents.ts'
 import { expect, test } from './support/fixtures.ts'
 
 // The service worker's own requests can't be answered by a test.
 test.use({ serviceWorkers: 'block' })
 
 const pages = (page: Page) => page.locator('.typst-pages')
+const drawn = (page: Page) => pages(page).evaluate((host) => (host.shadowRoot ?? host).innerHTML)
 /** The first preview waits for the compiler to load. */
 const FIRST = { timeout: 90_000 }
 
@@ -87,9 +88,82 @@ test('a package whose download failed is tried again', async ({ startSession }) 
       : route.fulfill({ status: 503 }),
   )
   await person.open('main.typ')
-  await expect(page.getByText(/^\d+ errors?$/)).toBeVisible(FIRST)
+  await expect(page.getByText("couldn't download @preview/banner:0.1.0")).toBeVisible(FIRST)
 
   working = true
   await person.typeAtEndOf(2, ' World')
   await expect(pages(page)).toContainText('Banner: Hello')
+})
+
+test('a font uploaded to the workspace is used, and a missing one gives a warning', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': '#set text(font: "Handbk Sans Mono")\nHello\n' }, 'Alice')
+  const { page } = person
+  await person.open('main.typ')
+  await expect(page.getByText('1 warning')).toBeVisible(FIRST)
+  await expect(page.getByText('unknown font family: handbk sans mono')).toBeVisible()
+  const before = await drawn(page)
+
+  const { request } = page.context()
+  const names: string[] = await (await request.get('/api/typst/fonts')).json()
+  for (const name of names) {
+    const font = await (await request.get(`/api/typst/fonts/${name}`)).body()
+    const renamed = renamedFont(font, 'DejaVu Sans Mono', 'Handbk Sans Mono')
+    if (!renamed.equals(font)) await person.replace(`fonts/${name}.ttf`, renamed)
+  }
+  await expect(page.getByText('unknown font family')).toBeHidden()
+  await expect(pages(page)).toContainText('Hello')
+  await expect.poll(() => drawn(page)).not.toBe(before)
+})
+
+test('errors name the missing file, and one in an included file counts once', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'main.typ': '#include "chapters/one.typ"\n', 'chapters/one.typ': '#image("missing-north-desk.png")\n' },
+    'Alice',
+  )
+  const { page } = person
+  await person.open('main.typ')
+  await expect(page.getByText('file not found (searched at chapters/missing-north-desk.png)')).toBeVisible(FIRST)
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+
+  await person.replace('chapters/one.typ', '#text(size: 11)[Event check in]\n')
+  await expect(page.getByText('expected length, found integer')).toBeVisible()
+  await expect(page.getByText('from main.typ:1:')).toBeVisible()
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+})
+
+test('several missing files are each named where they are used', async ({ startSession }) => {
+  const [person] = await startSession(
+    {
+      'main.typ':
+        '#let asset = "logo.png"\n' +
+        '#context [🦡 #image("a.png")]\n' +
+        '#context image(\n"//maps two/b.png")\n' +
+        '#context image(asset)\n' +
+        '#context image("old-a.png".replace("old-", ""))\n' +
+        '#context image("old-a.png")\n' +
+        '#context { import "@preview/banner:0.1.0": * }\n' +
+        '#import "@preview/outer:0.1.0": inner\n#context inner()\n',
+    },
+    'Alice',
+  )
+  const { page } = person
+  await page.context().route('**/api/typst/packages/**', (route) =>
+    route.request().url().includes('outer-')
+      ? route.fulfill({
+          body: packageArchive({
+            'typst.toml': '[package]\nname = "outer"\nversion = "0.1.0"\nentrypoint = "lib.typ"\n',
+            'lib.typ': '#let inner() = { import "@preview/inner:1.0.0": * }\n',
+          }),
+        })
+      : route.fulfill({ status: 503 }),
+  )
+  await person.open('main.typ')
+  await expect(page.getByText('file not found (searched at a.png)')).toBeVisible(FIRST)
+  await expect(page.getByText('file not found (searched at maps two/b.png)')).toBeVisible()
+  // A path that is worked out isn't guessed at.
+  await expect(page.getByText('file not found (searched at old-a.png)')).toHaveCount(1)
+  // Only the imports are blamed on the downloads.
+  await expect(page.getByText("couldn't download @preview/banner:0.1.0")).toHaveCount(1)
+  await expect(page.getByText("couldn't download @preview/inner:1.0.0")).toHaveCount(1)
+  await expect(page.getByText('7 errors', { exact: true })).toBeVisible()
 })
