@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { type MouseEvent, type ReactNode, useMemo, useRef, useState } from 'react'
-import { Button, Collection, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, useDragAndDrop, Virtualizer } from 'react-aria-components'
+import { Button, Collection, type DropTarget, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, useDragAndDrop, Virtualizer } from 'react-aria-components'
 
 import { Avatar } from './avatar'
 import { ChevronRight, CircleAlert, Copy, Download, FilePlus, Folder, FolderPlus, Grip, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
@@ -316,6 +316,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     return id.endsWith('/') ? pathOf(id) : parentOf(id)
   }
 
+  /** React Aria tries the top when a folder refuses, but the pointer is still over the folder. */
+  const dirOf = (target: DropTarget) => (target.type === 'root' ? (pointedDir.current ?? '') : pathOf(String(target.key)))
+
   async function dropIn(dir: string) {
     const from = dragged.current && pathOf(dragged.current)
     if (!from || !canDropIn(dir)) return
@@ -334,11 +337,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     getItems: (keys) => [...keys].map((key) => ({ [DRAG_TYPE]: String(key) })),
     acceptedDragTypes: [DRAG_TYPE],
     getDropOperation: (target) => {
-      // React Aria tries the top when a folder refuses, but the pointer isn't there.
-      if (target.type === 'root' && pointedDir.current) return 'cancel'
       // In Safari, React Aria scrolls the list, and only over what takes the drop. dropIn still refuses it.
       if (isAtEdge.current) return 'move'
-      if (target.type === 'root') return canDropIn('') ? 'move' : 'cancel'
+      if (target.type === 'root') return canDropIn(dirOf(target)) ? 'move' : 'cancel'
       const id = String(target.key)
       return target.dropPosition === 'on' && id.endsWith('/') && canDropIn(pathOf(id)) ? 'move' : 'cancel'
     },
@@ -364,12 +365,12 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       setDropDir(null)
     },
     onDropEnter: ({ target }) => {
-      const dir = target.type === 'root' ? '' : pathOf(String(target.key))
+      const dir = dirOf(target)
       setDropDir(canDropIn(dir) ? dir : null)
     },
     onDropExit: () => setDropDir(null),
     // Not onRootDrop, which React Aria ignores for a tree's own rows.
-    onDrop: ({ target }) => void dropIn(target.type === 'root' ? '' : pathOf(String(target.key))),
+    onDrop: ({ target }) => void dropIn(dirOf(target)),
     renderDragPreview: ([item]) => {
       const id = item[DRAG_TYPE]
       const name = pathOf(id).split('/').at(-1)!
