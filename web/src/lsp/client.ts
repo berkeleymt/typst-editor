@@ -11,14 +11,28 @@ import {
   signatureHelp,
   type Transport,
 } from '@codemirror/lsp-client'
-import type { Extension } from '@codemirror/state'
+import { EditorState, type Extension } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
 
+import { fileUri } from '@/typst/files'
+
+import { completeFiles } from './files'
 import type { Refresh, Setup } from './worker'
 
 const ROOT = 'file:///w/'
 
-type Server = { key: string; client: LSPClient; worker: Worker }
+const uriOf = (path: string) => fileUri(`/w/${path}`)
+
+type SessionFile = { path: string; blob: string }
+type Server = {
+  key: string
+  client: LSPClient
+  worker: Worker
+  /** Blob id of each file in the session. */
+  files: Map<string, string>
+  /** The file the editor had open at the last update. */
+  editing?: string
+}
 let current: Server | null = null
 
 function start(key: string, filesUrl: string): Server {
@@ -47,7 +61,7 @@ function start(key: string, filesUrl: string): Server {
     // Diagnostics come from the preview's compile, which also knows the packages.
     unhandledNotification: () => {},
   }).connect(transport)
-  return { key, client, worker }
+  return { key, client, worker, files: new Map() }
 }
 
 function serverFor(workspace: string, session: string): Server {
@@ -62,12 +76,30 @@ function serverFor(workspace: string, session: string): Server {
 
 /** The editor extension for one Typst file of a session. */
 export function typstLanguage(workspace: string, session: string, path: string): Extension {
-  return serverFor(workspace, session).client.plugin(ROOT + path, 'typst')
+  const server = serverFor(workspace, session)
+  const files = [{ autocomplete: completeFiles(path, () => [...server.files.keys()]) }]
+  return [server.client.plugin(uriOf(path), 'typst'), EditorState.languageData.of(() => files)]
 }
 
-/** Tells the running server, if any, that these files changed outside the editor. */
-export function filesChanged(workspace: string, session: string, paths: string[]) {
-  if (current?.key === `${workspace}/${session}` && paths.length > 0) {
-    current.worker.postMessage({ refresh: paths } satisfies Refresh)
+/**
+ * Keeps the language server up to date with the session: call it whenever the
+ * files change. `editing` is the file open in the editor, whose text the
+ * server gets from there.
+ */
+export function updateLanguage(
+  workspace: string,
+  session: string,
+  { files, editing }: { files: SessionFile[]; editing?: string },
+) {
+  if (current?.key !== `${workspace}/${session}`) return
+  const before = current.files
+  current.files = new Map(files.map((file) => [file.path, file.blob]))
+  const paths = new Set([...before.keys(), ...current.files.keys()])
+  const changed = [...paths].filter((path) => before.get(path) !== current?.files.get(path) && path !== editing)
+  // While it was open, its saves were left out.
+  if (current.editing && current.editing !== editing) changed.push(current.editing)
+  current.editing = editing
+  if (changed.length > 0) {
+    current.worker.postMessage({ refresh: changed, files: [...current.files.keys()] } satisfies Refresh)
   }
 }

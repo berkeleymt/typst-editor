@@ -2,6 +2,12 @@
 
 export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
+/**
+ * The `file:` URI of a path from the root, written as tinymist writes it: in
+ * WebAssembly it takes a URI's path as is, without decoding, so the two must match.
+ */
+export const fileUri = (path: string) => new URL(`file://${path.replace(/[%#?]/g, encodeURIComponent)}`).href
+
 /** Waits for the answer, which only a worker may do. `data` is there only when the status is 200. */
 export function fetchSync(url: string): { status: number; data?: Uint8Array } {
   const request = new XMLHttpRequest()
@@ -54,5 +60,12 @@ export class UniversePackages {
       }
     }
     return this.known.get(dir) === 'missing' ? undefined : dir
+  }
+
+  /** The package a path under `ROOT` belongs to, as Typst writes it, if its download failed. */
+  failed(path: string): string | undefined {
+    const [name, version] = path.slice(UniversePackages.ROOT.length).split('/')
+    if (this.known.has(`${UniversePackages.ROOT}${name}/${version}`)) return undefined
+    return `@preview/${name}:${version}`
   }
 }
