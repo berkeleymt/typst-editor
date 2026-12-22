@@ -1,8 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
-import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { useRouter } from '@tanstack/react-router'
+import { useSuspenseQuery } from '@tanstack/react-query'
 
 import { logout, meQuery } from '../lib/api'
+import { hasUnsentText, SIGNED_OUT } from '../lib/live'
 import { Avatar } from '../ui/avatar'
 import { Button } from '../ui/button'
 import { Menu } from '../ui/menu'
@@ -13,19 +13,19 @@ const styles = stylex.create({ name: { marginInlineStart: 2 } })
 /** Who is signed in, and the way out. */
 export function AccountMenu() {
   const { data: me } = useSuspenseQuery(meQuery)
-  const queryClient = useQueryClient()
-  const router = useRouter()
   if (!me) return null
 
   async function signOut() {
+    if (hasUnsentText() && !window.confirm('Some of your edits haven’t reached the server yet. Sign out and lose them?')) return
     try {
       await logout()
     } catch (e) {
       toast({ tone: 'bad', title: "Couldn't sign you out", detail: e instanceof Error ? e.message : String(e) })
       return
     }
-    queryClient.setQueryData(meQuery.queryKey, null)
-    await router.navigate({ to: '/login' })
+    const tabs = new BroadcastChannel(SIGNED_OUT)
+    tabs.postMessage(null)
+    tabs.close()
   }
 
   return (

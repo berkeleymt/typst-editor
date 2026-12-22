@@ -423,7 +423,7 @@ async fn show_session(
             Ok((
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
-                ops::conflicts(r, &branch, base, tip)?,
+                ops::conflicts(r, &branch, base, tip, &renames)?,
             ))
         })
         .await?
@@ -463,6 +463,7 @@ async fn discard_session(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     let (ctx, db, session_id) = (ctx(&session, &repo), state.db.clone(), session.id);
+    let (workspace_id, user_id) = (access.workspace.id, access.user.id.clone());
     // In a task of its own, so that it is seen through even if the request is
     // dropped: a closed session with people still in it would lose their edits.
     tokio::spawn(async move {
@@ -472,6 +473,30 @@ async fn discard_session(
             .collab
             .exclusive(&ctx, move || async move {
                 let closed: anyhow::Result<()> = async {
+                    // As with one file, what is dropped can still be put back.
+                    let session = db::open_session(&db, workspace_id, session_id)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
+                    let base = Oid::from_str(&session.base_commit)?;
+                    let renames = db::session_renames(&db, session_id).await?;
+                    let refname = session.branch.clone();
+                    let dropped = repo
+                        .run(move |r| {
+                            let tip = ops::ref_head(r, &refname)?;
+                            let mut dropped = Vec::new();
+                            let changed = ops::changed_files(r, base, tip)?;
+                            for file in ops::with_renames(changed, &renames) {
+                                if let Some(content) = ops::read_file(r, tip, &file.path)? {
+                                    // A renamed file goes back to its old name.
+                                    dropped.push((file.from.unwrap_or(file.path), content));
+                                }
+                            }
+                            Ok(dropped)
+                        })
+                        .await?;
+                    for (path, content) in &dropped {
+                        db::save_version(&db, session_id, path, content, &user_id).await?;
+                    }
                     db::close_session(&db, session_id).await?;
                     repo.run(move |r| ops::delete_ref(r, &session.branch)).await
                 }
@@ -757,6 +782,7 @@ async fn restore(
                 let version = match source {
                     Ok(commit) => {
                         let file = file.clone();
+                        let renames = db::session_renames(&db, session_id).await?;
                         repo.run(move |r| {
                             // Only history, as in `read_file_at`.
                             let head = ops::branch_head(r, &branch)?;
@@ -765,7 +791,15 @@ async fn restore(
                             {
                                 return Ok(None);
                             }
-                            ops::file_entry(r, commit, &file)
+                            if let Some(entry) = ops::file_entry(r, commit, &file)? {
+                                return Ok(Some(entry));
+                            }
+                            let renamed = renames.iter().find(|(_, to)| *to == file);
+                            let name = renamed.map_or(&file, |(from, _)| from);
+                            match ops::name_at(r, head, commit, name)? {
+                                Some(name) => ops::file_entry(r, commit, &name),
+                                None => Ok(None),
+                            }
                         })
                         .await?
                     }
@@ -943,6 +977,7 @@ async fn discard_file(
                                 &branch,
                                 base,
                                 &refname,
+                                &path,
                                 &path,
                                 ops::Keep::Theirs,
                                 ops::Seen::default(),
@@ -1308,25 +1343,59 @@ async fn pdf(
     query: &PdfQuery,
 ) -> Result<Response, ApiError> {
     let main = clean_path(&query.main)?;
-    let name = main
-        .rsplit('/')
-        .next()
-        .unwrap_or(&main)
-        .trim_end_matches(".typ");
-    // Only plain characters can go in the header; the name is just a suggestion.
-    let name: String = name
+    let name = main.rsplit('/').next().unwrap_or(&main);
+    let name = name.strip_suffix(".typ").unwrap_or(name).to_owned();
+    let made = typst_job(state, at, main, query.utc_offset, Task::Pdf).await;
+    let ((), bytes) = match made {
+        // A PDF is opened in a tab of its own, so its problems are for a person to read there.
+        Err(ApiError::Unprocessable(details)) => {
+            return Ok(
+                (StatusCode::UNPROCESSABLE_ENTITY, problems(&name, &details)).into_response(),
+            );
+        }
+        made => made?,
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "application/pdf".to_owned()),
+        (header::CONTENT_DISPOSITION, disposition(&name)),
+    ];
+    Ok((headers, bytes).into_response())
+}
+
+/// Why there is no PDF, as plain text.
+fn problems(name: &str, details: &serde_json::Value) -> String {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    let mut lines = vec![format!(
+        "Couldn't make {name}.pdf: {}.",
+        text(&details["error"])
+    )];
+    for problem in details["diagnostics"].as_array().into_iter().flatten() {
+        let place = match (problem["path"].as_str(), problem["line"].as_u64()) {
+            (Some(path), Some(line)) => format!("{path}, line {line}: "),
+            (Some(path), None) => format!("{path}: "),
+            _ => String::new(),
+        };
+        lines.push(format!("\n{place}{}", text(&problem["message"])));
+        for hint in problem["hints"].as_array().into_iter().flatten() {
+            lines.push(format!("  Hint: {}", text(hint)));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Shows the PDF in the browser, to be saved as `name`.
+fn disposition(name: &str) -> String {
+    // Browsers use `filename*`, which can have any letters; `filename` is for anything older.
+    let plain: String = name
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let ((), bytes) = typst_job(state, at, main, query.utc_offset, Task::Pdf).await?;
-    let headers = [
-        (header::CONTENT_TYPE, "application/pdf".to_owned()),
-        (
-            header::CONTENT_DISPOSITION,
-            format!("inline; filename=\"{name}.pdf\""),
-        ),
-    ];
-    Ok((headers, bytes).into_response())
+    let plain = match plain.trim() {
+        "" => "document",
+        plain => plain,
+    };
+    let full = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
+    format!("inline; filename=\"{plain}.pdf\"; filename*=UTF-8''{full}.pdf")
 }
 
 #[derive(Deserialize)]
@@ -2042,6 +2111,10 @@ async fn commit(
                             }
                             None => None,
                         };
+                        for file in &mut settled {
+                            file.path_before =
+                                ops::name_before(r, base, tip, &renames, &file.path)?;
+                        }
                         // Set if the session's base moved without a commit being made.
                         let mut moved = None;
                         let mut attempt = 1;
@@ -2071,8 +2144,9 @@ async fn commit(
                                 }
                                 None => tip,
                             };
-                            let outcome =
-                                ops::squash(r, &branch, base, chosen, &author, &message, &settled)?;
+                            let outcome = ops::squash(
+                                r, &branch, base, chosen, &author, &message, &settled, &renames,
+                            )?;
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(Some((outcome, None, moved, paths)));
                             };
@@ -2281,10 +2355,9 @@ async fn resolve(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
                 let (refname, file) = (session.branch.clone(), path.clone());
+                let renames = db::session_renames(&db, session_id).await?;
                 let (resolved, before, after, started_from, folder) = repo
                     .run(move |r| {
-                        let started_from = ops::started_from(r, base, &file)?;
-                        let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         let tip = ops::ref_head(r, &refname)?;
                         // Where the session has a folder, taking the other side
                         // replaces every file in it.
@@ -2295,14 +2368,26 @@ async fn resolve(
                         };
                         // Nothing to settle: taking a side would drop the other's
                         // changes that merge cleanly.
-                        if !ops::is_conflicting(r, &branch, base, tip, &file)? {
+                        if !ops::is_conflicting(r, &branch, base, tip, &renames, &file)? {
                             return Ok((Resolved::Stale, None, None, None, folder));
                         }
+                        let name_before = ops::name_before(r, base, tip, &renames, &file)?;
+                        let started_from = ops::started_from(r, base, &name_before)?;
+                        let before = ops::read_file(r, tip, &file)?;
                         let seen = ops::Seen {
                             mine: mine_version.as_deref(),
                             theirs: theirs_seen.as_ref().map(|seen| seen.as_deref()),
                         };
-                        let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
+                        let resolved = ops::resolve(
+                            r,
+                            &branch,
+                            base,
+                            &refname,
+                            &file,
+                            &name_before,
+                            keep,
+                            seen,
+                        )?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         Ok((resolved, before, after, started_from, folder))
                     })
