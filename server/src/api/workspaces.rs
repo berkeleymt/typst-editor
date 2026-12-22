@@ -559,9 +559,12 @@ async fn read_base_file(
     Path((_, session_id, path)): Path<(String, Uuid, String)>,
 ) -> Result<Response, ApiError> {
     let path = clean_path(&path)?;
-    let (_, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let (session, repo, recorded) = session(&state, &access.workspace, session_id).await?;
     let content = repo
-        .run(move |r| ops::read_file(r, base, &path))
+        .run(move |r| {
+            let tip = ops::ref_head(r, &session.branch)?;
+            ops::read_file(r, ops::session_base(r, recorded, tip)?, &path)
+        })
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok((
