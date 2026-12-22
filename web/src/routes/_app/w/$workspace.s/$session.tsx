@@ -95,14 +95,16 @@ function SessionPage() {
   )
   // The server drops the connection when someone's role is lowered, so ask for it again after one.
   useEffect(() => {
+    if (!socket) return
     let away = false
-    return socket.subscribe(() => {
+    const unsubscribe = socket.subscribe(() => {
       const connection = socket.getConnection()
       if (connection === 'offline') away = true
       if (connection !== 'connected' || !away) return
       away = false
       void queryClient.invalidateQueries(workspaceQuery(slug))
     })
+    return () => void unsubscribe()
   }, [socket, queryClient, slug])
   const open = (path: string | undefined) => {
     // A jump is for one visit; opening another file by hand forgets it.
