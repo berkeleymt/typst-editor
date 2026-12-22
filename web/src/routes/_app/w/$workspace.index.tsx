@@ -178,6 +178,10 @@ function Workspace({ slug }: { slug: string }) {
   // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
   const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
   const compiled = pinned.find(has) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+  const isPreviewShown = view !== 'write' && compiled !== null
+  const isSourceShown = view !== 'read' || compiled === null
+  const shown = isSourceShown ? (exists ? file : null) : compiled
+  useEffect(() => socket?.lookAt(shown), [socket, shown])
   function pin(next: string[]) {
     if (next.length > 0) localStorage.setItem(pinKey, next.join('\n'))
     else localStorage.removeItem(pinKey)
@@ -415,10 +419,6 @@ function Workspace({ slug }: { slug: string }) {
     )
   }
 
-  const isPreviewShown = view !== 'write' && compiled !== null
-  const isSourceShown = view !== 'read' || compiled === null
-  const shown = isSourceShown ? (exists ? file : null) : compiled
-  useEffect(() => socket?.lookAt(shown), [socket, shown])
   return (
     <>
       <Frame
