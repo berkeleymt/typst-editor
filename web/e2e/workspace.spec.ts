@@ -614,6 +614,14 @@ test('the open tab scrolls into view, clear of where the tabs fade out', async (
   await alice.switchTo(names[5])
   await expect(tab(names[5])).toBeInViewport({ ratio: 1 })
   await expect.poll(mask).toEqual(['32px', '32px'])
+
+  // A row hardly wider than the tab still shows all of it.
+  await alice.switchTo(names[9])
+  await tabs.evaluate((list) => {
+    list.parentElement!.style.width = `${list.querySelector<HTMLElement>('[aria-selected=true]')!.offsetWidth + 10}px`
+  })
+  await expect.poll(() => tabs.evaluate((list) => list.parentElement!.clientWidth)).toBeLessThan(240)
+  await expect(tab(names[9]).getByRole('button')).toBeInViewport({ ratio: 1 })
 })
 
 test('a copy or download has what was just typed, also when that is slow to arrive', async ({ startSession }) => {

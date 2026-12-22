@@ -87,7 +87,9 @@ function useScroller(selected: string | undefined) {
       const tab = scroller.querySelector<HTMLElement>('[role=tab][aria-selected=true]')
       if (tab && isFollowing) {
         const { offsetLeft: left, offsetWidth: width } = tab
-        scroller.scrollLeft = Math.min(Math.max(scroller.scrollLeft, left + width + FADE - scroller.clientWidth), left - FADE)
+        // Less than a fade's width on either side when the row is hardly wider than the tab.
+        const margin = Math.max(0, Math.min(FADE, (scroller.clientWidth - width) / 2))
+        scroller.scrollLeft = Math.min(Math.max(scroller.scrollLeft, left + width + margin - scroller.clientWidth), left - margin)
       }
       fade()
     })
