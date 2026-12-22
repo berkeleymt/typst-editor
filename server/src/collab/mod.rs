@@ -376,6 +376,7 @@ impl Session {
             if !self.docs.values().any(|d| d.log_incomplete) {
                 for conn in std::mem::take(&mut self.asking) {
                     self.deliver(conn, Out::Text(RECEIVED.into()));
+                    self.tell_if_saved(conn);
                 }
             }
         }
@@ -413,6 +414,7 @@ impl Session {
                         awareness: HashMap::new(),
                     },
                 );
+                self.tell_if_saved(conn);
             }
             Cmd::Leave { conn } => self.leave(conn),
             Cmd::Frame { conn, bytes } => {
@@ -906,6 +908,13 @@ impl Session {
 
     fn send(&mut self, conn: ConnId, bytes: Vec<u8>) {
         self.deliver(conn, Out::Binary(bytes));
+    }
+
+    /// Tells a browser that may have missed the last autosave that everything is in git.
+    fn tell_if_saved(&mut self, conn: ConnId) {
+        if !self.docs.values().any(|d| d.dirty) {
+            self.deliver(conn, Out::Text(TREE_CHANGED.into()));
+        }
     }
 
     fn broadcast_all(&mut self, text: impl Into<Cow<'static, str>>) {
