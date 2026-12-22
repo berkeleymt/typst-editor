@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { Button, Tab, TabList, Tabs } from 'react-aria-components'
 
 import { X } from './icons'
@@ -44,12 +44,16 @@ const styles = stylex.create({
   // Covers the line under the row, so the tab and the text below it are one surface.
   selected: { color: color.ink, backgroundColor: color.panel },
   passing: { fontStyle: 'italic' },
+  icon: { display: 'flex', flexShrink: 0 },
   folder: { color: color.ink3 },
   close: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 18, height: 18, borderRadius: radius.inner, color: 'inherit' },
   closeHovered: { backgroundColor: color.pressed, color: color.ink },
   hidden: { opacity: 0 },
   dot: { width: 6, height: 6, borderRadius: radius.full, backgroundColor: color.ink3 },
 })
+
+/** The tab that isn't a file's, among paths. */
+const EXTRA = '\0extra'
 
 type Props = {
   paths: string[]
@@ -62,6 +66,8 @@ type Props = {
   onKeep?: (path: string) => void
   onSelect: (path: string) => void
   onClose: (path: string) => void
+  /** Something other than a file, open in a tab after the files. It is the selected one. */
+  extra?: { name: string; icon: ReactNode; onClose: () => void }
 }
 
 /** Fades the tabs out on a side where there are more, and keeps the selected one clear of that. */
@@ -101,9 +107,13 @@ function useScroller(selected: string | undefined) {
 }
 
 /** The files that are open, as a code editor shows them: joined to the text below. */
-export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose }: Props) {
+export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose, extra }: Props) {
   const names = paths.map((path) => path.split('/').at(-1)!)
-  const scroller = useScroller(selected)
+  const showing = extra ? EXTRA : selected
+  const scroller = useScroller(showing)
+  const items = paths.map((id, i) => ({ id, name: names[i] }))
+  if (extra) items.push({ id: EXTRA, name: extra.name })
+  const close = (id: string) => (id === EXTRA ? extra?.onClose() : onClose(id))
   return (
     <div
       onKeyDownCapture={(e) => {
@@ -112,13 +122,13 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
         const path = (e.target as HTMLElement).closest<HTMLElement>('[role=tab]')?.dataset.key
         if (path === undefined) return
         e.preventDefault()
-        onClose(path)
+        close(path)
       }}
       {...stylex.props(styles.keys)}
     >
-      <Tabs selectedKey={selected ?? ''} onSelectionChange={(key) => onSelect(String(key))} className={cls(styles.tabs)}>
+      <Tabs selectedKey={showing ?? ''} onSelectionChange={(key) => key !== EXTRA && onSelect(String(key))} className={cls(styles.tabs)}>
         <div ref={scroller} {...stylex.props(styles.scroller)}>
-          <TabList aria-label="Open files" items={paths.map((id, i) => ({ id, name: names[i] }))} dependencies={[changed, paths, passing]} className={cls(styles.list)}>
+          <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, extra]} className={cls(styles.list)}>
             {({ id, name }) => {
               const isChanged = !!changed?.has(id)
               return (
@@ -129,21 +139,22 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
                 >
                   {(s) => (
                     <>
+                      {id === EXTRA && <span {...stylex.props(styles.icon)}>{extra?.icon}</span>}
                       <span
                         {...stylex.props(shared.truncate, id === passing && styles.passing)}
-                        onAuxClick={(e) => e.button === 1 && onClose(id)}
-                        onDoubleClick={() => onKeep?.(id)}
+                        onAuxClick={(e) => e.button === 1 && close(id)}
+                        onDoubleClick={() => id !== EXTRA && onKeep?.(id)}
                       >
                         {name}
                         {/* Two files of the same name are told apart by their folder. */}
-                        {names.filter((n) => n === name).length > 1 && (
+                        {id !== EXTRA && names.filter((n) => n === name).length > 1 && (
                           <span {...stylex.props(styles.folder)}> {id.split('/').slice(0, -1).join('/') || '/'}</span>
                         )}
                       </span>
                       <Button
                         aria-label={isChanged ? `Close ${name}, not committed` : `Close ${name}`}
                         excludeFromTabOrder
-                        onPress={() => onClose(id)}
+                        onPress={() => close(id)}
                         className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !isChanged && !s.isHovered && !s.isSelected && styles.hidden)}
                       >
                         {isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}
