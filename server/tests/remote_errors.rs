@@ -134,8 +134,7 @@ async fn a_workspace_needs_a_repository_with_its_branch() {
     app.idp.person("grace", &[ADMINS]);
     let grace = app.sign_in("grace").await;
     let create = async |repo: &str, branch: Option<&str>| {
-        let body =
-            json!({ "slug": "docs", "name": "Docs", "repo": repo, "default_branch": branch });
+        let body = json!({ "repo": repo, "default_branch": branch });
         grace.post("/api/workspaces", body).await
     };
 
@@ -149,6 +148,6 @@ async fn a_workspace_needs_a_repository_with_its_branch() {
         let error: Value = serde_json::from_slice(&refused.body).unwrap();
         assert!(error["error"].as_str().unwrap().contains(says), "{error}");
     }
-    // The address is still free for the right repository.
+    // The name is still free for the right repository.
     create("bmt/docs", None).await.expect(StatusCode::CREATED);
 }

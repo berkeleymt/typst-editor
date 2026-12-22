@@ -60,7 +60,7 @@ function Home() {
           ) : (
             <List
               label="Workspaces"
-              rows={data.workspaces.map((w) => ({ id: w.slug, link: { to: '/w/$workspace', params: { workspace: w.slug } }, icon: <BookText size={16} />, title: w.name, detail: w.repo }))}
+              rows={data.workspaces.map((w) => ({ id: w.name, link: { to: '/w/$workspace', params: { workspace: w.name } }, icon: <BookText size={16} />, title: w.name, detail: w.repo }))}
             />
           )}
         </div>
@@ -80,14 +80,11 @@ function Home() {
 function NewWorkspace({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient()
   const [repo, setRepo] = useState('')
-  const [name, setName] = useState('')
 
-  // The address and the name default to the repository's.
-  const repoName = repo.trim().split('/')[1] ?? ''
-  const slug = repoName.toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+  const isComplete = /^[^/]+\/[^/]+$/.test(repo.trim())
 
   const create = useMutation({
-    mutationFn: () => createWorkspace({ slug, name: name.trim() || repoName, repo: repo.trim() }),
+    mutationFn: () => createWorkspace(repo.trim()),
     onSuccess: async () => {
       await queryClient.invalidateQueries(workspacesQuery)
       onClose()
@@ -96,19 +93,18 @@ function NewWorkspace({ onClose }: { onClose: () => void }) {
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    if (slug) create.mutate()
+    if (isComplete) create.mutate()
   }
 
   return (
     <form onSubmit={submit} {...stylex.props(styles.form)}>
       <TextField label="Repository" code placeholder="berkeleymt/handbook" autoFocus value={repo} onChange={setRepo} />
-      <TextField label="Name" placeholder={repoName || 'Handbook'} value={name} onChange={setName} />
       {create.error && (
         <p role="alert" {...stylex.props(styles.error)}>
           {create.error.message}
         </p>
       )}
-      <Button type="submit" variant="primary" isDisabled={!slug} isPending={create.isPending}>
+      <Button type="submit" variant="primary" isDisabled={!isComplete} isPending={create.isPending}>
         Add workspace
       </Button>
     </form>

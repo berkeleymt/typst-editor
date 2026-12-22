@@ -2,7 +2,11 @@
 import type { Role } from "./Role";
 import type { SessionSummary } from "./SessionSummary";
 
-export type WorkspaceView = { role: Role, sessions: Array<SessionSummary>, id: string, slug: string, name: string, repo: string, default_branch: string, 
+export type WorkspaceView = { role: Role, sessions: Array<SessionSummary>, id: string, 
+/**
+ * The repository's name without its owner; what URLs call the workspace.
+ */
+name: string, repo: string, default_branch: string, 
 /**
  * Whether a language model may be sent the workspace's changes to draft
  * commit descriptions from.

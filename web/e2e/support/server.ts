@@ -115,7 +115,7 @@ export class Server {
    * Directly in the database, because nothing in the app does this yet.
    */
   setOthersRole(workspace: string, role: 'view' | 'edit' | null) {
-    const theirs = `subject_type = 'group' AND workspace_id = (SELECT id FROM workspaces WHERE slug = '${workspace}')`
+    const theirs = `subject_type = 'group' AND workspace_id = (SELECT id FROM workspaces WHERE name = '${workspace}')`
     psql(DATABASE, role ? `UPDATE workspace_roles SET role = '${role}' WHERE ${theirs}` : `DELETE FROM workspace_roles WHERE ${theirs}`)
   }
 

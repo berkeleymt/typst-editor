@@ -13,6 +13,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as UiRouteImport } from './routes/ui'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppWWorkspaceRouteImport } from './routes/_app/w/$workspace'
 import { Route as AppWWorkspaceIndexRouteImport } from './routes/_app/w/$workspace.index'
 import { Route as AppWWorkspaceHistoryRouteImport } from './routes/_app/w/$workspace.history'
 import { Route as AppWWorkspaceHistoryCommitRouteImport } from './routes/_app/w/$workspace.history_.$commit'
@@ -37,32 +38,38 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
-const AppWWorkspaceIndexRoute = AppWWorkspaceIndexRouteImport.update({
-  id: '/w/$workspace/',
-  path: '/w/$workspace/',
+const AppWWorkspaceRoute = AppWWorkspaceRouteImport.update({
+  id: '/w/$workspace',
+  path: '/w/$workspace',
   getParentRoute: () => AppRoute,
 } as any)
+const AppWWorkspaceIndexRoute = AppWWorkspaceIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppWWorkspaceRoute,
+} as any)
 const AppWWorkspaceHistoryRoute = AppWWorkspaceHistoryRouteImport.update({
-  id: '/w/$workspace/history',
-  path: '/w/$workspace/history',
-  getParentRoute: () => AppRoute,
+  id: '/history',
+  path: '/history',
+  getParentRoute: () => AppWWorkspaceRoute,
 } as any)
 const AppWWorkspaceHistoryCommitRoute =
   AppWWorkspaceHistoryCommitRouteImport.update({
-    id: '/w/$workspace/history_/$commit',
-    path: '/w/$workspace/history/$commit',
-    getParentRoute: () => AppRoute,
+    id: '/history_/$commit',
+    path: '/history/$commit',
+    getParentRoute: () => AppWWorkspaceRoute,
   } as any)
 const AppWWorkspaceSSessionRoute = AppWWorkspaceSSessionRouteImport.update({
-  id: '/w/$workspace/s/$session',
-  path: '/w/$workspace/s/$session',
-  getParentRoute: () => AppRoute,
+  id: '/s/$session',
+  path: '/s/$session',
+  getParentRoute: () => AppWWorkspaceRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
   '/ui': typeof UiRoute
+  '/w/$workspace': typeof AppWWorkspaceRouteWithChildren
   '/w/$workspace/history': typeof AppWWorkspaceHistoryRoute
   '/w/$workspace/': typeof AppWWorkspaceIndexRoute
   '/w/$workspace/history/$commit': typeof AppWWorkspaceHistoryCommitRoute
@@ -83,6 +90,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/ui': typeof UiRoute
   '/_app/': typeof AppIndexRoute
+  '/_app/w/$workspace': typeof AppWWorkspaceRouteWithChildren
   '/_app/w/$workspace/history': typeof AppWWorkspaceHistoryRoute
   '/_app/w/$workspace/': typeof AppWWorkspaceIndexRoute
   '/_app/w/$workspace/history_/$commit': typeof AppWWorkspaceHistoryCommitRoute
@@ -94,6 +102,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/ui'
+    | '/w/$workspace'
     | '/w/$workspace/history'
     | '/w/$workspace/'
     | '/w/$workspace/history/$commit'
@@ -113,6 +122,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/ui'
     | '/_app/'
+    | '/_app/w/$workspace'
     | '/_app/w/$workspace/history'
     | '/_app/w/$workspace/'
     | '/_app/w/$workspace/history_/$commit'
@@ -155,51 +165,70 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/w/$workspace': {
+      id: '/_app/w/$workspace'
+      path: '/w/$workspace'
+      fullPath: '/w/$workspace'
+      preLoaderRoute: typeof AppWWorkspaceRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/w/$workspace/': {
       id: '/_app/w/$workspace/'
-      path: '/w/$workspace'
+      path: '/'
       fullPath: '/w/$workspace/'
       preLoaderRoute: typeof AppWWorkspaceIndexRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWWorkspaceRoute
     }
     '/_app/w/$workspace/history': {
       id: '/_app/w/$workspace/history'
-      path: '/w/$workspace/history'
+      path: '/history'
       fullPath: '/w/$workspace/history'
       preLoaderRoute: typeof AppWWorkspaceHistoryRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWWorkspaceRoute
     }
     '/_app/w/$workspace/history_/$commit': {
       id: '/_app/w/$workspace/history_/$commit'
-      path: '/w/$workspace/history/$commit'
+      path: '/history/$commit'
       fullPath: '/w/$workspace/history/$commit'
       preLoaderRoute: typeof AppWWorkspaceHistoryCommitRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWWorkspaceRoute
     }
     '/_app/w/$workspace/s/$session': {
       id: '/_app/w/$workspace/s/$session'
-      path: '/w/$workspace/s/$session'
+      path: '/s/$session'
       fullPath: '/w/$workspace/s/$session'
       preLoaderRoute: typeof AppWWorkspaceSSessionRouteImport
-      parentRoute: typeof AppRoute
+      parentRoute: typeof AppWWorkspaceRoute
     }
   }
 }
 
-interface AppRouteChildren {
-  AppIndexRoute: typeof AppIndexRoute
+interface AppWWorkspaceRouteChildren {
   AppWWorkspaceHistoryRoute: typeof AppWWorkspaceHistoryRoute
   AppWWorkspaceIndexRoute: typeof AppWWorkspaceIndexRoute
   AppWWorkspaceHistoryCommitRoute: typeof AppWWorkspaceHistoryCommitRoute
   AppWWorkspaceSSessionRoute: typeof AppWWorkspaceSSessionRoute
 }
 
-const AppRouteChildren: AppRouteChildren = {
-  AppIndexRoute: AppIndexRoute,
+const AppWWorkspaceRouteChildren: AppWWorkspaceRouteChildren = {
   AppWWorkspaceHistoryRoute: AppWWorkspaceHistoryRoute,
   AppWWorkspaceIndexRoute: AppWWorkspaceIndexRoute,
   AppWWorkspaceHistoryCommitRoute: AppWWorkspaceHistoryCommitRoute,
   AppWWorkspaceSSessionRoute: AppWWorkspaceSSessionRoute,
+}
+
+const AppWWorkspaceRouteWithChildren = AppWWorkspaceRoute._addFileChildren(
+  AppWWorkspaceRouteChildren,
+)
+
+interface AppRouteChildren {
+  AppIndexRoute: typeof AppIndexRoute
+  AppWWorkspaceRoute: typeof AppWWorkspaceRouteWithChildren
+}
+
+const AppRouteChildren: AppRouteChildren = {
+  AppIndexRoute: AppIndexRoute,
+  AppWWorkspaceRoute: AppWWorkspaceRouteWithChildren,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
