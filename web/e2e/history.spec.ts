@@ -428,7 +428,7 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await location.getByRole('link', { name: 'History' }).click()
   await expect(shown(page)).toHaveAccessibleName('Change main.typ, part.typ')
   await location.getByRole('link').last().click()
-  await expect(page).toHaveURL(new RegExp(`${alice.session.workspacePage}$`))
+  await expect(page).toHaveURL((url) => url.pathname === alice.session.workspacePage)
 })
 
 test("an old file that doesn't compile doesn't show another file's pages", async ({ startSession }) => {
