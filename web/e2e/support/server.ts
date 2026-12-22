@@ -84,7 +84,7 @@ export class Server {
   }
 
   /** A git remote holding `files`, standing in for the GitHub repository `repo`. */
-  createRemote(repo: string, files: Record<string, string>) {
+  createRemote(repo: string, files: Record<string, string | Buffer>) {
     const work = this.workTree(repo)
     mkdirSync(work, { recursive: true })
     git(work, 'init', '-q', '-b', 'main')
@@ -94,7 +94,7 @@ export class Server {
   }
 
   /** Pushes these files to the repository from outside the editor; `null` deletes one. */
-  push(repo: string, files: Record<string, string | null>) {
+  push(repo: string, files: Record<string, string | Buffer | null>) {
     const work = this.workTree(repo)
     if (git(work, 'ls-remote', 'origin', 'main').length > 0) git(work, 'pull', '-q', 'origin', 'main')
     for (const [path, content] of Object.entries(files)) {

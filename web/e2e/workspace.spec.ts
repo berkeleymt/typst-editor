@@ -1,4 +1,5 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
+import { png } from './support/documents.ts'
 import { expect, expectText, test } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
@@ -266,4 +267,26 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   await expect.poll(() => bob.text()).toBe('Main together')
   await bob.commit('Edit together')
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
+})
+
+test('an open image keeps its shape, and is never larger than it is or than fits', async ({ startSession }) => {
+  const [{ page, session }] = await startSession(
+    { 'main.typ': '', 'wide.png': png(2400, 600), 'tall.png': png(600, 2400), 'small.png': png(40, 40) },
+    'Alice',
+  )
+  const size = async (path: string) => {
+    await page.goto(session.page(path))
+    const image = page.getByRole('img', { name: path })
+    await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth)).toBeTruthy()
+    const { width, height } = (await image.boundingBox())!
+    return [Math.round(width), Math.round(height)]
+  }
+  expect(await size('wide.png')).toEqual([480, 120])
+  expect(await size('tall.png')).toEqual([120, 480])
+  expect(await size('small.png')).toEqual([40, 40])
+
+  await page.setViewportSize({ width: 1280, height: 400 })
+  const [width, height] = await size('tall.png')
+  expect(height).toBeLessThan(400)
+  expect(Math.abs(height / width - 4)).toBeLessThan(0.1)
 })
