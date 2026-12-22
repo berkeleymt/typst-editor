@@ -453,8 +453,9 @@ test('the whole workspace is restored without committing it', async ({ startSess
   // Nothing was committed.
   await expect(versions(page).getByRole('row', { name: 'Rewrite' })).toHaveCount(1)
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Open workspace' }).click()
+  await page.getByRole('button', { name: 'Open Changes' }).click()
   await expect(page).toHaveURL((url) => !url.searchParams.has('commit'))
+  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('extra.typ')
 })
 
 test("others' edits are not replaced unasked when their times can't be read", async ({ startSession }) => {
@@ -537,8 +538,11 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await expect(ours).toBeVisible()
   await expect(shown(page).getByRole('button', { name: 'Restore file chapters/rooms.typ' })).toHaveCount(0)
   await ours.getByRole('button', { name: 'Restore this' }).click()
-  await expect(page.getByText('Restored chapters/rooms.typ')).toBeVisible()
+  await expect(page.getByText('Restored rooms.typ')).toBeVisible()
   expect(await alice.savedText('chapters/rooms.typ')).toBe('Sixteen rooms.\n')
+  await expect(page.getByText('Commit to add it to main.')).toBeVisible()
+  await page.getByRole('button', { name: 'Open Changes' }).click()
+  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('rooms.typ')
 })
 
 test('the whole workspace can be browsed as it was, with its preview', async ({ startSession }) => {
