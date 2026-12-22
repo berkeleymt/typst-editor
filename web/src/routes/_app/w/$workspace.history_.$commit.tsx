@@ -3,7 +3,7 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 
 import { AccountMenu } from '@/components/account-menu'
 import { BrowseVersion } from '@/history/browse-version'
-import { workspaceQuery } from '@/lib/api'
+import { repoOwner, workspaceQuery } from '@/lib/api'
 import { Frame, Where } from '@/ui/frame'
 import { lastShown } from '@/workspace/use-file-tabs'
 
@@ -27,6 +27,7 @@ function VersionPage() {
           <Where
             parents={[
               { label: 'BMT Typst', link: { to: '/' } },
+              { label: repoOwner(data.repo) },
               { label: data.name, link: { to: '/w/$workspace', params: { workspace }, search: { file: lastShown(workspace) } } },
               { label: 'History', link: { to: '/w/$workspace/history', params: { workspace }, search: { entry: commit } } },
             ]}

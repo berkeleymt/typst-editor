@@ -17,6 +17,7 @@ import {
   pdfUrl,
   prepareJumps,
   renamePath,
+  repoOwner,
   searchQuery,
   sessionQuery,
   sessionUrl,
@@ -415,7 +416,7 @@ function Workspace({ slug }: { slug: string }) {
         <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
           <PanelLeft size={15} />
         </IconToggle>
-        <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
+        <Where parents={[{ label: 'Workspaces', link: { to: '/' } }, { label: repoOwner(workspace.repo) }]} here={workspace.name} />
       </BarGroup>
       <BarGroup>
         <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => openPalette('files')}>
