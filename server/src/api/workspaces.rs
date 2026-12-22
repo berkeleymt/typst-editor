@@ -482,23 +482,8 @@ async fn delete_file(
     Path((_, session_id, path)): Path<(String, Uuid, String)>,
 ) -> Result<StatusCode, ApiError> {
     let path = clean_path(&path)?;
-    let change = Change::Delete { path: path.clone() };
-    let renames = db::session_renames(&state.db, session_id).await?;
-    let done = autosave(&state, &access, session_id, change, Vec::new()).await?;
-    // A file deleted after being renamed in the session shows up as its old
-    // name deleted, so that is where its editors are credited. Not if the old
-    // name is a file again: that one is someone else's.
-    if let Some((from, _)) = renames.into_iter().find(|(_, to)| *to == path) {
-        let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-        let (refname, old_name) = (session.branch.clone(), from.clone());
-        let old_name_free = repo
-            .run(move |r| Ok(ops::read_file(r, ops::ref_head(r, &refname)?, &old_name)?.is_none()))
-            .await?;
-        if old_name_free {
-            db::merge_file_edits(&state.db, session_id, &path, &from).await?;
-        }
-    }
-    Ok(done)
+    let change = Change::Delete { path };
+    autosave(&state, &access, session_id, change, Vec::new()).await
 }
 
 #[derive(Deserialize)]
@@ -546,6 +531,33 @@ async fn rename(
     Ok(done)
 }
 
+/// Records that `user_id` deleted `path`, which ends any rename to it.
+async fn record_deletion(
+    db: &sqlx::PgPool,
+    repo: &RepoHandle,
+    refname: String,
+    session_id: Uuid,
+    path: &str,
+    user_id: &str,
+) -> anyhow::Result<()> {
+    let by = [user_id.to_owned()];
+    db::record_file_edits(db, session_id, path, &by).await?;
+    // A file deleted after being renamed in the session shows up as its old
+    // name deleted, so that is where its editors are credited. Not if the old
+    // name is a file again: that one is someone else's.
+    let renames = db::session_renames(db, session_id).await?;
+    if let Some((from, _)) = renames.into_iter().find(|(_, to)| to == path) {
+        let old_name = from.clone();
+        let old_name_free = repo
+            .run(move |r| Ok(ops::read_file(r, ops::ref_head(r, &refname)?, &old_name)?.is_none()))
+            .await?;
+        if old_name_free {
+            db::merge_file_edits(db, session_id, path, &from).await?;
+        }
+    }
+    db::forget_renames_to(db, session_id, path).await
+}
+
 /// Writes one file operation to the session's ref as an autosave commit.
 /// Text is edited live instead; this is for new files, uploads, moves and deletes.
 async fn autosave(
@@ -557,10 +569,10 @@ async fn autosave(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    // The file whose change this person made; a rename records its own.
+    // The file whose change this person made; moves and deletes record their own.
     let put = match &change {
-        Change::Put { path, .. } | Change::Delete { path } => Some(path.clone()),
-        Change::Rename { .. } => None,
+        Change::Put { path, .. } => Some(path.clone()),
+        Change::Delete { .. } | Change::Rename { .. } => None,
     };
     let reset = match &change {
         Change::Put { path, .. } | Change::Delete { path } => Reset::Paths(vec![path.clone()]),
@@ -575,7 +587,7 @@ async fn autosave(
         Change::Delete { path } => Some(path.clone()),
         _ => None,
     };
-    let db = state.db.clone();
+    let (db, user_id, tip) = (state.db.clone(), access.user.id.clone(), refname.clone());
     // Live edits go to git first, so a move carries them along; afterwards the
     // live documents follow what git has: moved with the file, or brought in
     // line with its new content.
@@ -590,7 +602,9 @@ async fn autosave(
             // just became free isn't taken for the one deleted there.
             let recorded = match (&done, deleted) {
                 (Err(_), _) => Ok(()),
-                (Ok(_), Some(path)) => db::forget_renames_to(&db, session_id, &path).await,
+                (Ok(_), Some(path)) => {
+                    record_deletion(&db, &repo, tip, session_id, &path, &user_id).await
+                }
                 (Ok(_), None) => db::record_renames(&db, session_id, &moved).await,
             };
             ((done, recorded), reset)
