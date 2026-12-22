@@ -145,7 +145,7 @@ test('the way back from only the preview stays in reach in a narrow window', asy
   await page.setViewportSize({ width: 400, height: 600 })
   await expect(page.getByRole('button', { name: 'Zoom in' })).toBeHidden()
   await page.getByRole('button', { name: /^Zoom: / }).click()
-  await page.getByRole('menuitem', { name: '50%' }).click()
+  await page.getByRole('menuitem', { name: '50%', exact: true }).click()
   await page.getByRole('button', { name: 'Show the source again' }).click()
   await expect(page.getByRole('button', { name: 'Show only the preview' })).toBeVisible()
 })
