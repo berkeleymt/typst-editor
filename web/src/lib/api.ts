@@ -1,9 +1,11 @@
 import type { Conflict } from './generated/Conflict'
+import type { Keep } from './generated/Keep'
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 
 // The server's JSON, as types generated from the Rust ones by `cargo test`.
 export type { ChangedFile } from './generated/ChangedFile'
-export type { Conflict } from './generated/Conflict'
+export type { ConflictView } from './generated/ConflictView'
+export type { Keep } from './generated/Keep'
 export type { EditSession } from './generated/EditSession'
 export type { MainView } from './generated/MainView'
 export type { PagePlace } from './generated/PagePlace'
@@ -169,12 +171,8 @@ export const commitSession = (slug: string, session: string, message: string, pa
   json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, paths }))
 
 /** Settles a conflict as it was shown: a 409 means that either side has changed since. */
-export const resolveConflict = (slug: string, session: string, conflict: Conflict, choice: { keep: 'mine' | 'theirs' } | { text: string }) => {
-  const { path, folder, mine_version, theirs_version } = conflict
-  // A folder has no version.
-  const seen = folder === 'theirs' ? { mine_version } : { mine_version, theirs_version }
-  return json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, ...choice, ...seen }))
-}
+export const resolveConflict = (slug: string, session: string, { path, mine_version, theirs_version }: Conflict, choice: Keep) =>
+  json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, mine_version, theirs_version, ...choice }))
 
 /** The file's text at a commit, or null if it didn't exist then or isn't text. */
 export const fileAtQuery = (slug: string, commit: string, path: string) =>
