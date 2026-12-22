@@ -128,6 +128,7 @@ function SessionPage() {
 
   const has = (path: string | null | undefined) => !!path && session.files.some((f) => f.path === path)
   const exists = has(file)
+  useKeptOpen(socket, file && exists && !IMAGE.test(file) ? file : undefined)
   const main =
     (has(pinned) && pinned) || (exists && file?.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
 
@@ -201,6 +202,7 @@ function SessionPage() {
       enabled: !!main && !!file && exists,
       run: () => void showInPreview(),
     },
+    { id: 'close', title: 'Close this file', ex: ['q', 'quit', 'wq', 'x'], enabled: !!file, run: () => void open(undefined) },
     { id: 'vim', title: vimMode ? 'Turn vim keys off' : 'Turn vim keys on', run: toggleVim },
     {
       id: 'resolve',
@@ -458,6 +460,26 @@ function FilePane(props: FilePaneProps) {
   return <LivePane {...props} />
 }
 
+/** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */
+function useKeptOpen(socket: SessionSocket | null, path: string | undefined) {
+  const kept = useRef(new WeakMap<SessionSocket, Set<string>>())
+  useEffect(() => {
+    if (!socket || !path) return
+    const paths = kept.current.get(socket) ?? new Set()
+    kept.current.set(socket, paths)
+    if (paths.has(path)) return
+    paths.add(path)
+    const file = socket.open(path)
+    const stop = file.subscribe(() => {
+      if (file.state !== 'gone' && file.state !== 'moved') return
+      // Another file can be made at this path later.
+      stop()
+      paths.delete(path)
+      socket.release(file)
+    })
+  }, [socket, path])
+}
+
 function LivePane(props: FilePaneProps) {
   const { socket, workspace, session, path, readOnly, vimMode, onLiveText, goTo, onCursorReader } = props
   // tinymist starts when the first Typst file is opened.
@@ -485,7 +507,10 @@ function LivePane(props: FilePaneProps) {
     return { name: me?.name ?? 'Someone', color, colorLight: `${color}33` }
   }, [me])
   useEffect(() => {
-    awareness?.setLocalStateField('user', user)
+    if (!awareness) return
+    awareness.setLocalState({ user })
+    // The file may be kept open after this; your cursor isn't in it any more.
+    return () => awareness.setLocalState(null)
   }, [awareness, user])
   useEffect(() => {
     if (!text) return

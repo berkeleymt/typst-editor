@@ -36,8 +36,7 @@ test('deleting text removes it for everyone, and for whoever comes later', async
 })
 
 for (const keys of ['normal', 'vim']) {
-  const known = keys === 'vim' ? test.fail : test
-  known(`undo and redo touch only your own edits (${keys} keys)`, async ({ startSession }) => {
+  test(`undo and redo touch only your own edits (${keys} keys)`, async ({ startSession }) => {
     const people = await startSession(FILES, 'Alice', 'Bob')
     const [alice, bob] = people
     if (keys === 'vim') await alice.useVim()
@@ -54,7 +53,7 @@ for (const keys of ['normal', 'vim']) {
     await expectText(people, 'main.typ', 'Alpha one\nBravo three\nCharlie two')
   })
 
-  test.fail(`undo and redo still work after switching files and back (${keys} keys)`, async ({ startSession }) => {
+  test(`undo and redo still work after switching files and back (${keys} keys)`, async ({ startSession }) => {
     const people = await startSession(FILES, 'Alice', 'Bob')
     const [alice, bob] = people
     if (keys === 'vim') await alice.useVim()
@@ -69,6 +68,65 @@ for (const keys of ['normal', 'vim']) {
     await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie two')
     await alice.redo()
     await expectText(people, 'main.typ', 'Alpha one\nBravo\nCharlie two')
+  })
+}
+
+test('leaving a file takes your cursor out of it', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await alice.typeAtEndOf(1, ' one')
+  const cursors = bob.page.locator('.cm-ySelectionCaret')
+  await expect(cursors).toHaveCount(1)
+  await alice.switchTo('other.typ')
+  await expect(cursors).toHaveCount(0)
+  await alice.switchTo('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  await expect(cursors).toHaveCount(1)
+})
+
+test('switching vim keys on or off keeps one undo history', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' one')
+  await alice.page.getByRole('button', { name: 'Vim off' }).click()
+  await alice.goToEndOf(1)
+  await alice.page.keyboard.press('A')
+  await alice.type(' two')
+  await alice.page.keyboard.press('Escape')
+  await alice.page.getByRole('button', { name: 'Vim on' }).click()
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alpha one\nBravo\nCharlie')
+  await alice.page.getByRole('button', { name: 'Vim off' }).click()
+  await alice.page.locator('.cm-content').press('u')
+  await expectText([alice], 'main.typ', 'Alpha\nBravo\nCharlie')
+})
+
+test('each vim change is its own undo step', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.goToEndOf(1)
+  for (const key of ['x', 'x', '0', 'c', 'w']) await alice.page.keyboard.press(key)
+  await alice.page.keyboard.type('Beta')
+  await alice.page.keyboard.press('Escape')
+  await expectText([alice], 'main.typ', 'Beta\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alp\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
+})
+
+for (const command of ['q', 'wq']) {
+  test(`:${command} closes the file`, async ({ startSession }) => {
+    const [alice] = await startSession(FILES, 'Alice')
+    await alice.useVim()
+    await alice.open('main.typ')
+    await alice.typeAtEndOf(1, ' one')
+    await alice.page.keyboard.type(`:${command}`)
+    await alice.page.keyboard.press('Enter')
+    await expect(alice.page.getByText('Pick a file to start editing.')).toBeVisible()
+    await alice.open('main.typ')
+    await expectText([alice], 'main.typ', 'Alpha one\nBravo\nCharlie')
   })
 }
 

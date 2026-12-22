@@ -2,11 +2,13 @@ import { indentWithTab } from '@codemirror/commands'
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { vim } from '@replit/codemirror-vim'
-import { basicSetup } from 'codemirror'
 import { useEffect, useRef } from 'react'
-import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next'
+import { yCollab } from 'y-codemirror.next'
 import type { Awareness } from 'y-protocols/awareness'
-import * as Y from 'yjs'
+import type * as Y from 'yjs'
+
+import { editorSetup } from '@/lib/editor-setup'
+import { sharedUndo, undoManagerFor } from '@/lib/undo'
 
 const theme = EditorView.theme({
   '&': { height: '100%', fontSize: '14px', backgroundColor: 'var(--background)', color: 'var(--foreground)' },
@@ -40,22 +42,20 @@ export function Editor({ text, awareness, readOnly, vimMode, language, goTo, onC
   const initialVim = useRef(vimMode)
 
   useEffect(() => {
-    // Undo only your own edits, not other people's.
-    const undoManager = new Y.UndoManager(text)
     const editor = new EditorView({
       parent: parent.current!,
       state: EditorState.create({
         doc: text.toString(),
         extensions: [
-          // Before basicSetup, so vim's keys win over the default keymap.
+          // Before editorSetup, so vim's keys win over the default keymap.
           vimCompartment.current.of(initialVim.current ? vim() : []),
-          keymap.of(yUndoManagerKeymap),
-          basicSetup,
+          sharedUndo(text),
+          editorSetup,
           keymap.of([indentWithTab]),
           EditorView.lineWrapping,
           EditorState.readOnly.of(readOnly),
           theme,
-          yCollab(text, awareness, { undoManager }),
+          yCollab(text, awareness, { undoManager: undoManagerFor(text) }),
           language ?? [],
         ],
       }),
@@ -71,7 +71,6 @@ export function Editor({ text, awareness, readOnly, vimMode, language, goTo, onC
       onCursorReader?.(null)
       view.current = null
       editor.destroy()
-      undoManager.destroy()
     }
   }, [text, awareness, readOnly, language, onCursorReader])
 
