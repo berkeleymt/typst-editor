@@ -6,6 +6,7 @@
 
 pub mod github;
 pub mod ops;
+pub mod parts;
 
 use std::{
     collections::HashMap,
