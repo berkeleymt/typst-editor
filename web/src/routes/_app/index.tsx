@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 
 import { AccountMenu } from '@/components/account-menu'
@@ -31,7 +31,6 @@ export const Route = createFileRoute('/_app/')({
 
 function Home() {
   const { data } = useSuspenseQuery(workspacesQuery)
-  const navigate = useNavigate()
   const [adding, setAdding] = useState(false)
 
   return (
@@ -61,8 +60,7 @@ function Home() {
           ) : (
             <List
               label="Workspaces"
-              rows={data.workspaces.map((w) => ({ id: w.slug, icon: <BookText size={16} />, title: w.name, detail: w.repo }))}
-              onOpen={(slug) => void navigate({ to: '/w/$workspace', params: { workspace: slug } })}
+              rows={data.workspaces.map((w) => ({ id: w.slug, link: { to: '/w/$workspace', params: { workspace: w.slug } }, icon: <BookText size={16} />, title: w.name, detail: w.repo }))}
             />
           )}
         </div>

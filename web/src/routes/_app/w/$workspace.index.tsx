@@ -24,6 +24,9 @@ function WorkspacePage() {
 
   return (
     <main className="mx-auto w-full max-w-3xl flex-1 p-6">
+      <Link to="/" className="mb-4 inline-block text-xs text-muted-foreground hover:text-foreground">
+        Workspaces
+      </Link>
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-lg font-semibold">{workspace.name}</h1>
