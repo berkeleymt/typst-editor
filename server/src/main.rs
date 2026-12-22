@@ -49,6 +49,7 @@ async fn serve() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let config = Arc::new(Config::from_env()?);
+    git::set_remote_timeout(config.git_timeout)?;
     let db = db::connect(&config.database_url).await?;
     let oidc = Arc::new(auth::Oidc::discover(&config).await?);
     let github = match &config.github_app {
@@ -93,11 +94,13 @@ async fn serve() -> Result<()> {
                 tick.tick().await;
                 match db::workspaces_being_edited(&state.db).await {
                     Ok(workspaces) => {
-                        for workspace in workspaces {
-                            if let Err(e) = sync::workspace(&state, &workspace).await {
+                        // Together, so one slow remote doesn't hold up the others.
+                        let syncs = workspaces.iter().map(async |workspace| {
+                            if let Err(e) = sync::workspace(&state, workspace).await {
                                 tracing::warn!(repo = %workspace.repo, "syncing: {e:#}");
                             }
-                        }
+                        });
+                        futures_util::future::join_all(syncs).await;
                     }
                     Err(e) => tracing::warn!("listing workspaces to sync: {e:#}"),
                 }

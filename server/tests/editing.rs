@@ -54,6 +54,33 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
         .await;
 }
 
+#[tokio::test]
+async fn search_finds_what_was_just_typed() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    let mut g = grace.session("docs", &session.id).live().await;
+    a.open("main.typ").await;
+    g.open("main.typ").await;
+
+    a.insert("main.typ", 0, "Badger\n\n").await;
+    // Once Grace has it, so does the server.
+    g.shows("main.typ", "Badger\n\n= Title\n\nFirst line.\n")
+        .await;
+    let search = async |text: &str| {
+        ada.get(&format!("{}/search?q={text}", session.path))
+            .await
+            .json()
+    };
+    assert_eq!(search("badger").await[0]["line"], 1);
+    assert_eq!(search("title").await[0]["line"], 3);
+}
+
 /// A file with Windows line endings is edited as `\n` lines, as the editor
 /// shows it, and saved with its `\r\n` endings, the edit where it was made.
 #[tokio::test]
@@ -502,6 +529,50 @@ async fn discarding_a_session_ends_it_for_everyone_in_it() {
     assert!(support::Live::connect(&grace, &graces.path).await.is_err());
     assert_eq!(remote.read("main.typ").unwrap(), "= Title\n\nFirst line.\n");
     assert_eq!(remote.refs(), ["refs/heads/main"]);
+}
+
+/// While Grace is disconnected, Ada's browser claims Grace's cursor. Grace's
+/// still shows up when she is back, and under her own name.
+#[tokio::test]
+async fn nobody_can_take_over_a_cursor_while_its_person_is_away() {
+    use support::live::awareness;
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.send_awareness("main.typ", &awareness(7, 1, "{}")).await;
+    assert!(a.until(|a| !a.awareness.is_empty()).await);
+    drop(g);
+    let gone = |a: &support::live::Live| a.awareness.last().unwrap().1.ends_with(b"null");
+    assert!(a.until(gone).await, "Grace's cursor stayed");
+    a.send_awareness("main.typ", &awareness(7, 9, "{}")).await;
+    a.ping().await;
+    assert!(a.until(|a| a.pongs > 0).await);
+
+    let seen = a.awareness.len();
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.send_awareness("main.typ", &awareness(7, 3, r#"{"user":{"name":"Ada"}}"#))
+        .await;
+    assert!(
+        a.until(|a| a.awareness.len() > seen).await,
+        "Grace's cursor never came back"
+    );
+    let (_, update) = a.awareness.last().unwrap();
+    let update = String::from_utf8_lossy(update).to_lowercase();
+    assert!(
+        update.contains("grace") && !update.contains("ada"),
+        "{update}"
+    );
 }
 
 /// Grace's network drops packets without closing anything. The server notices

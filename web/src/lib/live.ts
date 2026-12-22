@@ -263,12 +263,20 @@ export class LiveFile extends Emitter {
     this.socket.send(frame(Kind.Open, this.path, this.docId ? uuidBytes(this.docId) : undefined))
   }
 
-  /** The socket dropped: other people's cursors are stale. */
+  /** The socket dropped: other people's cursors are stale here, and this person's are gone there. */
   disconnected() {
     this.synced = false
     if (!this.awareness || !this.doc) return
-    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc!.clientID)
+    const { meta } = this.awareness
+    const own = this.doc.clientID
+    const others = [...this.awareness.getStates().keys()].filter((id) => id !== own)
     removeAwarenessStates(this.awareness, others, this.socket)
+    // An announcement counts only with a newer clock than the last one, and on
+    // reconnecting the same ones are made again. So forget the others' clocks,
+    // and move this one past the removal, for which the server added 1.
+    for (const id of others) meta.delete(id)
+    const last = meta.get(own)
+    if (last) meta.set(own, { ...last, clock: last.clock + 2 })
   }
 
   async receive(kind: number, decoder: decoding.Decoder) {
