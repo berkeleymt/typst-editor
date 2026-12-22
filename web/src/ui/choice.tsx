@@ -88,7 +88,8 @@ const styles = stylex.create({
 
 type Labelled<T> = Omit<T, 'className' | 'style' | 'children'> & { children: ReactNode }
 
-export function Checkbox({ children, ...props }: Labelled<CheckboxProps>) {
+/** Without children it needs an `aria-label`. */
+export function Checkbox({ children, ...props }: Partial<Labelled<CheckboxProps>>) {
   return (
     <AriaCheckbox {...props} className={(s) => cls(styles.row, s.isDisabled && shared.disabled)}>
       {(s) => (

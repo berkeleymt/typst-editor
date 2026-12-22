@@ -10,10 +10,12 @@ const styles = stylex.create({
   on: { color: color.ink },
 })
 
-export type SideView = 'files' | 'history'
+export type SideView = 'files' | 'changes' | 'history'
+
+const names = { files: 'Files', changes: 'Changes', history: 'History' }
 
 /** The heading of the sidebar, which says what is in it and switches it. */
-export function SideSwitch({ view, onChange }: { view: SideView; onChange: (view: SideView) => void }) {
+export function SideSwitch({ view, views, onChange }: { view: SideView; views: SideView[]; onChange: (view: SideView) => void }) {
   return (
     <ToggleButtonGroup
       aria-label="Sidebar"
@@ -22,9 +24,9 @@ export function SideSwitch({ view, onChange }: { view: SideView; onChange: (view
       onSelectionChange={(keys) => onChange([...keys][0] as SideView)}
       className={cls(styles.root)}
     >
-      {(['files', 'history'] as const).map((id) => (
+      {views.map((id) => (
         <ToggleButton key={id} id={id} className={(s) => cls(styles.view, (s.isSelected || s.isHovered) && styles.on, s.isFocusVisible && shared.focusInset)}>
-          {id === 'files' ? 'Files' : 'History'}
+          {names[id]}
         </ToggleButton>
       ))}
     </ToggleButtonGroup>
