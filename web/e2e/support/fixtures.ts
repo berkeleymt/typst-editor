@@ -140,12 +140,31 @@ export class Person {
     await this.page.getByText('Saved', { exact: true }).waitFor()
   }
 
-  /** Commits the session to the default branch. */
-  async commit(message: string) {
-    expect(await this.commitIfChanged(message)).not.toBeNull()
+  /** Commits these files to the default branch, or every changed file if none are named, in the Commit window. */
+  async commit(message: string, ...paths: string[]) {
+    if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
+    await this.page.getByRole('button', { name: /^Commit/ }).click()
+    const dialog = this.page.getByRole('dialog', { name: 'Commit to main' })
+    const files = dialog.getByRole('group', { name: 'Files to commit' })
+    // Changes made through the API can reach the page a moment later.
+    const [id] = await this.sessionIds()
+    const { changes, settled } = await (await this.context.request.get(`${this.session.workspaceApi}/sessions/${id}`)).json()
+    const { size } = new Set([...changes.map((change: { path: string }) => change.path), ...settled])
+    await expect(files.getByText(new RegExp(`^\\d+ of ${size} files?$`))).toBeVisible()
+    await dialog.getByLabel('What changed').fill(message)
+    if (paths.length > 0) {
+      const all = files.getByRole('checkbox').first()
+      await expect(all).toBeChecked()
+      await files.getByText(/^\d+ of \d+ files?$/).click()
+      await expect(all).not.toBeChecked()
+      for (const path of paths) await files.getByText(path, { exact: true }).click()
+    }
+    await dialog.getByRole('button', { name: /^Commit \d+ files?$/ }).click()
+    await expect(dialog).toBeHidden()
+    await expect(this.page.getByText('Committed to main').last()).toBeVisible()
   }
 
-  /** Like `commit`, but gives null when the default branch already has all of it. */
+  /** Commits every change through the API, and gives null when the default branch already has all of it. */
   async commitIfChanged(message: string): Promise<string | null> {
     const response = await this.context.request.post(`${this.session.api}/commit`, { data: { message } })
     expect(response.ok(), await response.text()).toBe(true)
@@ -194,6 +213,19 @@ export class Person {
     expect(response.ok(), await response.text()).toBe(true)
   }
 
+  /** Discards the session through the API, so that nobody is editing the workspace. */
+  async discardSession() {
+    const response = await this.context.request.delete(this.session.api)
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
+  /** The workspace's open sessions. */
+  async sessionIds(): Promise<string[]> {
+    const response = await this.context.request.get(this.session.workspaceApi)
+    expect(response.ok(), await response.text()).toBe(true)
+    return (await response.json()).sessions.map(({ id }: { id: string }) => id)
+  }
+
   /** The pages in the preview. They also hold CSS, which `getByText` matches too. */
   get preview() {
     return this.page.locator('.typst-pages')
@@ -234,6 +266,7 @@ export class Person {
 
 export class Session {
   readonly api: string
+  readonly workspaceApi: string
   readonly repo: string
   private readonly id: string
   readonly workspace: string
@@ -243,7 +276,8 @@ export class Session {
   constructor(workspace: string, repo: string, id: string) {
     this.repo = repo
     this.workspace = workspace
-    this.api = `/api/w/${workspace}/sessions/${id}`
+    this.workspaceApi = `/api/w/${workspace}`
+    this.api = `${this.workspaceApi}/sessions/${id}`
     this.id = id
     this.workspacePage = `/w/${workspace}`
   }
@@ -253,9 +287,9 @@ export class Session {
     return `${this.workspacePage}?file=${encodeURIComponent(file)}`
   }
 
-  /** Opens the file for editing, whatever this browser did before. */
-  link(file: string) {
-    return `${this.workspacePage}/s/${this.id}?file=${encodeURIComponent(file)}`
+  /** Opens the workspace, and the file if named, for editing, whatever this browser did before. */
+  link(file?: string) {
+    return `${this.workspacePage}/s/${this.id}${file ? `?file=${encodeURIComponent(file)}` : ''}`
   }
 }
 
