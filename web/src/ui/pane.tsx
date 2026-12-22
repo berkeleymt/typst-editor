@@ -7,7 +7,7 @@ import { color, motion, radius, text } from './tokens.stylex'
 const styles = stylex.create({
   pane: { display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, overflow: 'hidden' },
   raised: {
-    borderRadius: radius.panel,
+    borderRadius: radius.float,
     borderWidth: 1,
     borderColor: color.line,
     backgroundColor: color.panel,
@@ -19,7 +19,7 @@ const styles = stylex.create({
   lined: { height: 41, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.strip },
   flush: { height: 38, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.window },
   tinted: { backgroundColor: color.strip },
-  bare: { borderBottomWidth: 0 },
+  bare: { borderBottomWidth: 0, backgroundColor: color.panel },
   // A shadow takes no room, so the title stays put.
   scrolled: { boxShadow: `inset 0 -1px 0 ${color.line}` },
   title: { flexGrow: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: text.small, fontWeight: 550, color: color.ink2 },
@@ -41,14 +41,12 @@ const styles = stylex.create({
       transitionDuration: motion.move,
     },
   },
-  // One line wide, with room around it to grab.
-  divider: { width: 1, zIndex: 1, backgroundColor: color.line, '::after': { insetBlock: 0, left: -1, width: 3, borderRadius: 0 }, '::before': { content: '""', position: 'absolute', insetBlock: 0, insetInline: -4 } },
   handleLit: { '::after': { backgroundColor: color.accentText } },
   handleHover: { '::after': { backgroundColor: { default: 'transparent', ':hover': color.lineStrong } } },
 })
 
 type PaneProps = {
-  /** On its own panel, or straight on the window. */
+  /** An island: its own rounded panel on the window. */
   raised?: boolean
   /** In pixels; takes the space that's left when not given. */
   width?: number
@@ -85,12 +83,10 @@ type HandleProps = {
   onResize: (width: number) => void
   /** Which neighbor `width` measures. */
   side: 'left' | 'right'
-  /** A line between two flush panes, instead of a gap between two cards. */
-  divider?: boolean
 }
 
 /** Drag, or arrow keys, to share the space between two panes. */
-export function ResizeHandle({ label, width, min, max, onResize, side, divider }: HandleProps) {
+export function ResizeHandle({ label, width, min, max, onResize, side }: HandleProps) {
   const [moving, setMoving] = useState(false)
   const [focused, setFocused] = useState(false)
   // Past an end the pointer keeps going, and the edge waits for it to come back.
@@ -121,7 +117,7 @@ export function ResizeHandle({ label, width, min, max, onResize, side, divider }
       tabIndex={0}
       onFocus={(e) => setFocused(e.target.matches(':focus-visible'))}
       onBlur={() => setFocused(false)}
-      {...stylex.props(styles.handle, styles.handleHover, divider && styles.divider, (moving || focused) && styles.handleLit)}
+      {...stylex.props(styles.handle, styles.handleHover, (moving || focused) && styles.handleLit)}
     />
   )
 }

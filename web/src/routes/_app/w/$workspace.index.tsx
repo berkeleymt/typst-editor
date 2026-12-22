@@ -472,11 +472,12 @@ function Workspace({ slug }: { slug: string }) {
   return (
     <>
       <Frame
+        islands
         bar={bar}
         side={
           isTreeShown && (
             <>
-              <Pane width={treeWidth}>
+              <Pane raised width={treeWidth}>
                 <FileTree
                   title="Files"
                   tight
@@ -528,7 +529,7 @@ function Workspace({ slug }: { slug: string }) {
         }
       >
         {isSourceShown && (
-          <Pane>
+          <Pane raised>
             <div {...stylex.props(styles.tabRow)}>
               <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={tabs.close} />
               <div {...stylex.props(styles.tabActions)}>
@@ -559,8 +560,8 @@ function Workspace({ slug }: { slug: string }) {
         )}
         {compiled && (
           <>
-            {isPreviewShown && isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
-            <Pane width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
+            {isPreviewShown && isSourceShown && <ResizeHandle label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
+            <Pane raised width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
               <Preview
                 filesUrl={`${at}/files`}
                 version={sessionId ?? 'committed'}
