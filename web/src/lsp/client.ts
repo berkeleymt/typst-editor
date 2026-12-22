@@ -16,6 +16,7 @@ import {
 import { EditorState, type Extension } from '@codemirror/state'
 import { type EditorView, keymap } from '@codemirror/view'
 
+import { filesUrl } from '@/lib/api'
 import { fileUri } from '@/typst/files'
 
 import { typstCode, typstSyntax } from '../lib/typst-syntax'
@@ -162,7 +163,7 @@ function serverFor(workspace: string, session: string): Server {
   if (current?.key !== key) {
     current?.client.disconnect()
     current?.worker.terminate()
-    current = start(key, `/api/w/${workspace}/sessions/${session}/files`)
+    current = start(key, filesUrl(workspace, session))
   }
   return current
 }
