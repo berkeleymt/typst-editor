@@ -46,6 +46,25 @@ impl Remote {
         self.push_bytes_as("Someone Else", message, files)
     }
 
+    /// A commit to `main` that changes no files, with this author email and time.
+    pub fn push_signed(&self, message: &str, email: &str, seconds: i64) -> Oid {
+        let repo = self.repo();
+        let main = repo.find_reference("refs/heads/main").unwrap();
+        let parent = main.peel_to_commit().unwrap();
+        let time = git2::Time::new(seconds, 0);
+        let who = Signature::new("Someone", email, &time).unwrap();
+        let tree = parent.tree().unwrap();
+        repo.commit(
+            Some("refs/heads/main"),
+            &who,
+            &who,
+            message,
+            &tree,
+            &[&parent],
+        )
+        .unwrap()
+    }
+
     fn push_bytes_as(&self, author: &str, message: &str, files: &[(&str, &[u8])]) -> Oid {
         let repo = self.repo();
         let parent = repo

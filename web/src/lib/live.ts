@@ -750,7 +750,10 @@ export class SessionSocket extends Emitter {
   /** The server now has everything this tab has of `docId`, the edits of `marks` included. */
   private noteCaughtUp(docId: string, marks: Unsent[]) {
     this.unmark(marks)
-    if (this.unsent.delete(docId)) this.letGoIfDone(docId)
+    if (!this.unsent.delete(docId)) return
+    // The server says when they are in git, right after this if they already are.
+    this.edited = true
+    this.letGoIfDone(docId)
   }
 
   /** Stops following `docId` if no editor shows it and nothing is left to send. */
