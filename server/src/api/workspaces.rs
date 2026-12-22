@@ -292,8 +292,8 @@ async fn start_session(
     let workspace = &access.workspace;
     // One workspace, one session for now. Nothing else assumes it: the lock
     // only makes "is there one already?" and "start one" a single step.
-    let lock = db::lock_sessions(&state.db, workspace.id).await?;
-    if let Some(open) = db::open_sessions(&state.db, workspace.id).await?.first() {
+    let mut lock = db::lock_sessions(&state.db, workspace.id).await?;
+    if let Some(open) = db::open_sessions(&mut *lock, workspace.id).await?.first() {
         return Ok(Json(json!({ "id": open.id, "created": false })));
     }
 
@@ -320,7 +320,7 @@ async fn start_session(
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| format!("Edit {}", workspace.name));
     db::create_edit_session(
-        &state.db,
+        &mut *lock,
         id,
         workspace.id,
         &title,
