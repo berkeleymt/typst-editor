@@ -111,6 +111,10 @@ pub fn routes() -> Router<AppState> {
                 .delete(delete_file)
                 .layer(DefaultBodyLimit::max(MAX_FILE_BYTES)),
         )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/base/{*path}",
+            get(read_base_file),
+        )
         .route("/api/w/{workspace}/sessions/{session}/ws", get(live))
         .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
         .route("/api/w/{workspace}/sessions/{session}/search", get(search))
@@ -300,8 +304,9 @@ async fn show(
                 .map(|(session, renames)| {
                     // A session whose ref can't be read is still listed.
                     let changed = (|| -> anyhow::Result<Vec<String>> {
-                        let base = Oid::from_str(&session.base_commit)?;
                         let tip = ops::ref_head(r, &session.branch)?;
+                        let recorded = Oid::from_str(&session.base_commit)?;
+                        let base = ops::session_base(r, recorded, tip)?;
                         let changed = ops::changed_files(r, base, tip)?;
                         Ok(ops::with_renames(changed, &renames)
                             .into_iter()
@@ -424,15 +429,17 @@ async fn show_session(
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
-    let (session, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let (mut session, repo, recorded) = session(&state, &access.workspace, session_id).await?;
     let refname = session.branch.clone();
     let branch = access.workspace.default_branch.clone();
     let renames = db::session_renames(&state.db, session.id).await?;
-    let (files, changes, conflicts) = {
+    let (base, files, changes, conflicts) = {
         let renames = renames.clone();
         repo.run(move |r| {
             let tip = ops::ref_head(r, &refname)?;
+            let base = ops::session_base(r, recorded, tip)?;
             Ok((
+                base,
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
                 ops::conflicts(r, &branch, base, tip, &renames)?,
@@ -440,6 +447,7 @@ async fn show_session(
         })
         .await?
     };
+    session.base_commit = base.to_string();
     let mut views = Vec::new();
     for conflict in conflicts {
         // A renamed file's edits are recorded under its new name.
@@ -534,6 +542,26 @@ async fn read_file(
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     let content = repo
         .run(move |r| ops::read_file(r, ops::ref_head(r, &session.branch)?, &path))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        content,
+    )
+        .into_response())
+}
+
+/// A file as it was before the session changed it: what the session's changes
+/// are counted against, also when the default branch has moved on.
+async fn read_base_file(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id, path)): Path<(String, Uuid, String)>,
+) -> Result<Response, ApiError> {
+    let path = clean_path(&path)?;
+    let (_, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let content = repo
+        .run(move |r| ops::read_file(r, base, &path))
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok((
@@ -673,7 +701,7 @@ async fn autosave(
         .collab
         .exclusive(&ctx, move || async move {
             let done = repo
-                .run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
+                .run(move |r| ops::commit_changes(r, &refname, &[change], &author, ops::AUTOSAVE))
                 .await;
             let reset = done.is_ok().then_some(reset);
             // Along with the change itself, so that a file moved to a name that
@@ -1203,6 +1231,14 @@ const PONG: &str = "pong";
 /// be answered at once, this waits its turn behind them.
 const RECEIVED: &str = "received?";
 
+/// What else a browser says, as JSON.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum FromBrowser {
+    /// It shows this file now, or none.
+    Looking { path: Option<String> },
+}
+
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
     let (mut to_browser, mut from_browser) = socket.split();
     let frames = connection.sender();
@@ -1236,6 +1272,11 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                     }
                     Some(Ok(Message::Text(text))) if text.as_str() == RECEIVED => {
                         frames.confirm().await;
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(FromBrowser::Looking { path }) = serde_json::from_str(text.as_str()) {
+                            frames.looking(path.and_then(|p| clean_path(&p).ok())).await;
+                        }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}
@@ -2403,12 +2444,13 @@ async fn draft_description(
 
     state.collab.flush(&ctx(&live, &repo)).await?;
     // Read after the flush: a sync may have moved the base.
-    let (live, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let (live, repo, recorded) = session(&state, &access.workspace, session_id).await?;
     let renames = db::session_renames(&state.db, live.id).await?;
     let settled = db::settled_conflicts(&state.db, live.id).await?;
     let changes = repo
         .run(move |r| {
             let tip = ops::ref_head(r, &live.branch)?;
+            let base = ops::session_base(r, recorded, tip)?;
             let changed = ops::changed_files(r, base, tip)?;
             let paths = ops::with_both_sides(request.paths, &changed, &renames);
             // Settled by taking the default branch's version, so there is no change to show.

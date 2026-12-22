@@ -9,11 +9,23 @@ import type { DrawnPage, Pages } from './protocol'
 
 const PAGE = '<g class="typst-page"'
 
+/** A 53-bit hash (cyrb53) and the length. The browser's own hashes only work over HTTPS. */
+function digest(text: string) {
+  let [a, b] = [0xdeadbeef, 0x41c6ce57]
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    a = Math.imul(a ^ code, 2654435761)
+    b = Math.imul(b ^ code, 1597334677)
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return `${text.length}-${2 ** 32 * (2097151 & b) + (a >>> 0)}`
+}
+
 export class PageDrawer {
   private renderer: Promise<TypstRenderer> | undefined
   /** The pages last sent, by their SVG. */
-  private keys = new Map<string, number>()
-  private nextKey = 0
+  private keys = new Map<string, string>()
   private shared = ''
 
   private load() {
@@ -32,8 +44,8 @@ export class PageDrawer {
     const [head, ...pages] = svg.split(PAGE)
     if (pages.length > 0) pages.push(pages.pop()!.replace(/<script[^]*$/, ''))
 
-    const keys = new Map<string, number>()
-    const order: number[] = []
+    const keys = new Map<string, string>()
+    const order: string[] = []
     const added: DrawnPage[] = []
     const seen = new Map<string, number>()
     for (const page of pages) {
@@ -45,7 +57,7 @@ export class PageDrawer {
       const id = `${copy} ${body}`
       let key = this.keys.get(id)
       if (key === undefined) {
-        key = this.nextKey++
+        key = digest(id)
         const size = (name: string) => Number(new RegExp(` data-page-${name}="([^"]*)"`).exec(body)?.[1])
         const [width, height] = [size('width'), size('height')]
         added.push({ key, width, height, svg: `<svg class="typst-doc" viewBox="0 0 ${width} ${height}">${PAGE}${body}</svg>` })

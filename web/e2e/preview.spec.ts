@@ -41,6 +41,78 @@ test("the preview's own styles stay inside it, and its pages can still be clicke
   expect(jumps).toHaveLength(1)
 })
 
+test('pages fit the width until someone zooms, with a gap between them', async ({ startSession }) => {
+  const source = '#set page(paper: "a4")\n#text(fill: gradient.linear(red, blue))[First page]\n#pagebreak()\nSecond page\n#pagebreak()\n#set page(width: 300pt, height: 200pt)\nSmall page\n'
+  const [alice] = await startSession({ 'main.typ': source }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const sheets = alice.preview.locator('.sheet')
+  await expect(sheets).toHaveCount(3, { timeout: 90_000 })
+  const box = async (index: number) => (await sheets.nth(index).boundingBox())!
+  const width = async () => (await box(0)).width
+  // The room for pages, between the panel's paddings.
+  const room = () => alice.preview.evaluate((pages) => pages.parentElement!.clientWidth - 32)
+
+  expect(await width()).toBeCloseTo(await room(), 0)
+  const [first, second, small] = [await box(0), await box(1), await box(2)]
+  expect(second.y - (first.y + first.height)).toBeCloseTo(16, 0)
+  expect(small.width / first.width).toBeCloseTo(300 / 596, 2)
+  expect(small.x + small.width / 2).toBeCloseTo(first.x + first.width / 2, 0)
+
+  const resize = page.getByRole('separator', { name: 'Resize preview' })
+  const narrow = await width()
+  const handle = (await resize.boundingBox())!
+  await page.mouse.move(handle.x, handle.y + 200)
+  await page.mouse.down()
+  await page.mouse.move(handle.x - 150, handle.y + 200, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(width).toBeCloseTo(narrow + 150, 0)
+  expect(await width()).toBeCloseTo(await room(), 0)
+
+  // The middle of the view stays put.
+  const scroller = alice.preview.locator('..')
+  const middle = async () => {
+    const [view, sheet] = [(await scroller.boundingBox())!, await box(1)]
+    return (view.y + view.height / 2 - sheet.y) / sheet.height
+  }
+  await sheets.nth(1).evaluate((sheet) => sheet.scrollIntoView({ block: 'center' }))
+  const before = await middle()
+  const fitted = await width()
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await expect.poll(width).toBeCloseTo(fitted * 1.2, 0)
+  expect(Math.abs((await middle()) - before)).toBeLessThan(0.02)
+  await page.getByRole('button', { name: 'Zoom out' }).click()
+  await page.getByRole('button', { name: 'Zoom out' }).click()
+  await expect.poll(width).toBeCloseTo(fitted / 1.2, 0)
+
+  // Resizing leaves a chosen zoom alone, and so does typing.
+  await resize.focus()
+  await page.keyboard.press('ArrowLeft')
+  await alice.typeAtEndOf(4, ' changed')
+  await expect(alice.preview).toContainText('Second page changed')
+  expect(await width()).toBeCloseTo(fitted / 1.2, 0)
+
+  await page.getByRole('button', { name: 'Hide preview' }).click()
+  await expect(alice.preview).toBeHidden()
+  await page.getByRole('button', { name: 'Show preview' }).click()
+  await expect.poll(width).toBeCloseTo(fitted / 1.2, 0)
+
+  // Near the end, where the shorter document can't be scrolled as far.
+  await scroller.evaluate((view) => view.scrollTo(0, view.scrollHeight))
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await expect.poll(width).toBeCloseTo(fitted * 1.2, 0)
+  await sheets.nth(1).evaluate((sheet) => sheet.scrollIntoView({ block: 'end' }))
+  const nearEnd = await middle()
+  await page.getByRole('button', { name: 'Zoom out' }).click()
+  await expect.poll(width).toBeCloseTo(fitted, 0)
+  expect(Math.abs((await middle()) - nearEnd)).toBeLessThan(0.02)
+
+  await page.getByRole('button', { name: 'Fit to width' }).click()
+  await expect.poll(async () => (await width()) - (await room())).toBeCloseTo(0, 0)
+  await expect(page.getByRole('button', { name: 'Fit to width' })).toHaveCount(0)
+})
+
 test('text under the mouse is highlighted, and the document is prepared for a click', async ({ startSession }) => {
   const main = '= Handbook <top>\n\nSixteen badgers.\n\nTwelve otters.\n\n#link("https://example.com")[Elsewhere]\n'
   const [alice] = await startSession({ 'main.typ': main }, 'Alice')

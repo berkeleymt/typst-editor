@@ -258,6 +258,57 @@ async fn text_typed_offline_survives_a_restart_and_someone_elses_commit() {
         .await;
 }
 
+/// Grace types while disconnected, Ada renames the file, and the server crashes
+/// as soon as the rename is confirmed. Grace's text still follows the file.
+#[tokio::test]
+async fn text_typed_offline_follows_a_rename_confirmed_just_before_a_crash() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
+    let mut offline = g.take("main.typ");
+    g.vanish();
+    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+
+    // Postgres is slow to move the document, so that a crash can come first.
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::raw_sql("BEGIN; LOCK TABLE live_docs IN SHARE MODE")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let mut rename = std::pin::pin!(session.rename("main.typ", "moved.typ"));
+    let confirmed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut rename)
+        .await
+        .ok();
+    if confirmed.is_none() {
+        sqlx::raw_sql("COMMIT").execute(&mut db).await.unwrap();
+        rename.await.ok();
+    }
+    app.crash();
+    drop(db);
+    app.restart().await;
+
+    let mut g = graces.live().await;
+    g.reopen("main.typ", offline, &doc_id).await;
+    assert_eq!(
+        g.moved.get("main.typ").map(String::as_str),
+        Some("moved.typ"),
+        "her browser wasn't told where the file went"
+    );
+    let offline = g.take("main.typ");
+    let text = "= Title\n\nFirst line.\nTyped on the train.\n";
+    assert_eq!(g.open_with("moved.typ", offline).await, text);
+    graces.saved("moved.typ", text).await;
+}
+
 /// While Grace is offline, someone pushes a change to the file she is typing
 /// in. Nobody has it open on the server at that moment. When she reconnects
 /// she gets their change and keeps her own.
@@ -746,6 +797,116 @@ async fn a_crash_after_a_burst_of_typing_loses_none_of_it() {
     session.saved("main.typ", &typed).await;
 }
 
+/// A crash while git writes a session's autosave leaves git's lock file.
+/// Saving goes on after the restart all the same.
+#[tokio::test]
+async fn a_crash_in_the_middle_of_an_autosave_does_not_stop_saving() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.append("main.typ", "one").await;
+    session
+        .saved("main.typ", "= Title\n\nFirst line.\none")
+        .await;
+
+    app.crash();
+    lock_session_refs(&app);
+    // Clones that a crash cut short, which must not get in the way either.
+    for i in 0..5 {
+        std::fs::create_dir(app.path().join(format!("data/repos/{i}.git"))).unwrap();
+    }
+    app.restart().await;
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.append("main.typ", " two").await;
+    session
+        .saved("main.typ", "= Title\n\nFirst line.\none two")
+        .await;
+}
+
+/// Git can't be written to when the session is first opened after a crash.
+/// What was typed before is saved once it can, without another edit.
+#[tokio::test]
+async fn edits_from_before_a_crash_are_saved_once_git_can_be_written_again() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.append("main.typ", "one").await;
+    let typed = "= Title\n\nFirst line.\none";
+    // Everything has arrived: someone opening the file now sees it.
+    let mut b = session.live().await;
+    b.open("main.typ").await;
+    b.shows("main.typ", typed).await;
+
+    app.restart().await;
+    let locks = lock_session_refs(&app);
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.shows("main.typ", typed).await;
+    assert!(app.log().contains("recovering live edits"), "{}", app.log());
+    for lock in locks {
+        std::fs::remove_file(lock).unwrap();
+    }
+    session.saved("main.typ", typed).await;
+}
+
+/// Postgres fails when the session is first opened after a crash. What was
+/// typed before is saved once it answers, without another edit.
+#[tokio::test]
+async fn edits_from_before_a_crash_are_saved_once_postgres_can_be_read_again() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.append("main.typ", "one").await;
+    let typed = "= Title\n\nFirst line.\none";
+    // Everything has arrived: someone opening the file now sees it.
+    let mut b = session.live().await;
+    b.open("main.typ").await;
+    b.shows("main.typ", typed).await;
+
+    app.restart().await;
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let _a = session.live().await;
+    let failed = support::eventually(async || app.log().contains("recovering live edits")).await;
+    assert!(failed, "{}", app.log());
+    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    session.saved("main.typ", typed).await;
+}
+
+/// Leaves a lock on the ref of every session, as git does while writing it.
+fn lock_session_refs(app: &App) -> Vec<std::path::PathBuf> {
+    let mut locks = Vec::new();
+    for repo in std::fs::read_dir(app.path().join("data/repos")).unwrap() {
+        let sessions = repo.unwrap().path().join("refs/editor/sessions");
+        for entry in std::fs::read_dir(sessions).unwrap() {
+            let lock = entry.unwrap().path().with_extension("lock");
+            std::fs::write(&lock, "").unwrap();
+            locks.push(lock);
+        }
+    }
+    assert!(!locks.is_empty());
+    locks
+}
+
 /// Names come from Discord, where anything goes; git allows less. One
 /// person's name must not stop saving for everyone in the session.
 #[tokio::test]
@@ -783,4 +944,56 @@ async fn a_name_git_refuses_does_not_stop_saving() {
     adas.write("mine.typ", "mine\n").await.ok();
     adas.commit("Mine").await.ok();
     assert_eq!(remote.log()[0].author, "Ada 3");
+}
+
+/// Everyone sees who is here and which file each person has open, until they leave.
+#[tokio::test]
+async fn people_see_who_is_here_and_what_they_have_open() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    let mut g = grace.session("docs", &session.id).live().await;
+    let paths = |live: &support::live::Live| -> Vec<Vec<String>> {
+        live.here().into_iter().map(|(_, paths)| paths).collect()
+    };
+
+    let none = Vec::<String>::new;
+    assert!(a.until(|a| paths(a) == [none(), none()]).await);
+    a.look_at(Some("main.typ")).await;
+    g.look_at(Some("notes/a.typ")).await;
+    assert!(
+        a.until(|a| paths(a) == [["main.typ"], ["notes/a.typ"]])
+            .await
+    );
+
+    // Another tab counts as the same person.
+    let mut tab = session.live().await;
+    tab.look_at(Some("notes/a.typ")).await;
+    let both = vec!["main.typ".to_owned(), "notes/a.typ".to_owned()];
+    let theirs = vec!["notes/a.typ".to_owned()];
+    assert!(
+        g.until(|g| paths(g) == [both.clone(), theirs.clone()])
+            .await
+    );
+
+    // What can't be a file's path isn't passed on.
+    tab.look_at(Some(&"x".repeat(2000))).await;
+    assert!(
+        g.until(|g| paths(g) == [vec!["main.typ".to_owned()], theirs.clone()])
+            .await
+    );
+
+    drop(tab);
+    g.look_at(None).await;
+    assert!(
+        a.until(|a| paths(a) == [vec!["main.typ".to_owned()], none()])
+            .await
+    );
+    drop(g);
+    assert!(a.until(|a| paths(a) == [["main.typ"]]).await);
 }
