@@ -4,7 +4,7 @@
 //! autosave commits. Committing squashes them onto the default branch as one
 //! commit by the person, and pushes it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use axum::{
@@ -30,7 +30,7 @@ use crate::{
     AppState,
     auth::{
         self, CurrentUser,
-        perms::{self, Access, Read, Role, Workspace, Write},
+        perms::{self, Access, Manage, Read, Role, Workspace, Write},
     },
     collab::{Connection, Out, Reset, SessionCtx},
     db::{self, EditSession, User},
@@ -46,11 +46,13 @@ use crate::{
 const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// How often a commit is retried when someone else pushes at the same moment.
 const PUSH_ATTEMPTS: usize = 3;
+/// How much of the changes a commit description is drafted from.
+const MAX_DRAFT_BYTES: usize = 24 * 1024;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/workspaces", get(list).post(create))
-        .route("/api/w/{workspace}", get(show))
+        .route("/api/w/{workspace}", get(show).patch(change_settings))
         .route("/api/w/{workspace}/main", get(main_files))
         .route("/api/w/{workspace}/main/search", get(main_search))
         .route("/api/w/{workspace}/main/pdf", get(main_pdf))
@@ -62,7 +64,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/history", get(history))
         .route("/api/w/{workspace}/log", get(log))
         .route("/api/w/{workspace}/log/people", get(log_people))
-        .route("/api/w/{workspace}/log/{commit}", get(log_commit))
+        .route("/api/w/{workspace}/log/paths", get(log_paths))
+        .route("/api/w/{workspace}/log/{entry}", get(log_entry))
         .route("/api/w/{workspace}/saved/{version}", get(workspace_saved))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
         .route("/api/w/{workspace}/history/{commit}/search", get(search_at))
@@ -125,6 +128,10 @@ pub fn routes() -> Router<AppState> {
             get(saved_version),
         )
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/draft",
+            post(draft_description),
+        )
         .route(
             "/api/w/{workspace}/sessions/{session}/resolve",
             post(resolve),
@@ -278,6 +285,20 @@ async fn show(
 }
 
 #[derive(Deserialize)]
+struct Settings {
+    draft_descriptions: bool,
+}
+
+async fn change_settings(
+    State(state): State<AppState>,
+    access: Access<Manage>,
+    Json(settings): Json<Settings>,
+) -> Result<StatusCode, ApiError> {
+    db::set_draft_descriptions(&state.db, access.workspace.id, settings.draft_descriptions).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
 struct NewSession {
     title: Option<String>,
 }
@@ -292,8 +313,8 @@ async fn start_session(
     let workspace = &access.workspace;
     // One workspace, one session for now. Nothing else assumes it: the lock
     // only makes "is there one already?" and "start one" a single step.
-    let lock = db::lock_sessions(&state.db, workspace.id).await?;
-    if let Some(open) = db::open_sessions(&state.db, workspace.id).await?.first() {
+    let mut lock = db::lock_sessions(&state.db, workspace.id).await?;
+    if let Some(open) = db::open_sessions(&mut *lock, workspace.id).await?.first() {
         return Ok(Json(json!({ "id": open.id, "created": false })));
     }
 
@@ -320,7 +341,7 @@ async fn start_session(
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| format!("Edit {}", workspace.name));
     db::create_edit_session(
-        &state.db,
+        &mut *lock,
         id,
         workspace.id,
         &title,
@@ -1374,6 +1395,8 @@ impl LogEntry {
 #[ts(export)]
 struct LogPage {
     entries: Vec<LogEntry>,
+    /// Every name the file asked about has had; empty when not asking about one.
+    names: Vec<String>,
     /// The `offset` of the next page; `null` if this was the last.
     #[ts(type = "number | null")]
     next: Option<usize>,
@@ -1409,6 +1432,24 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         summary: commit.summary,
         files: commit.files,
         resolved: commit.resolved,
+    }
+}
+
+fn saved_entry(saved: db::SavedEntry) -> LogEntry {
+    LogEntry::Saved {
+        id: saved.id,
+        time: saved.created_at.unix_timestamp(),
+        summary: format!("Saved copy of {}", saved.path),
+        files: vec![ChangedFile {
+            path: saved.path,
+            kind: ops::ChangeKind::Modified,
+            from: None,
+        }],
+        author: LogAuthor {
+            id: Some(saved.user_id),
+            name: saved.user_name,
+        },
+        session: saved.session_id,
     }
 }
 
@@ -1466,21 +1507,7 @@ async fn log(
         .into_iter()
         .map(|commit| commit_entry(commit, &ids))
         .collect();
-    entries.extend(saved.into_iter().map(|saved| LogEntry::Saved {
-        id: saved.id,
-        time: saved.created_at.unix_timestamp(),
-        summary: format!("Saved copy of {}", saved.path),
-        files: vec![ChangedFile {
-            path: saved.path,
-            kind: ops::ChangeKind::Modified,
-            from: None,
-        }],
-        author: LogAuthor {
-            id: Some(saved.user_id),
-            name: saved.user_name,
-        },
-        session: saved.session_id,
-    }));
+    entries.extend(saved.into_iter().map(saved_entry));
     // Stable, so commits made in the same second stay in the branch's order.
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.time()));
 
@@ -1489,6 +1516,7 @@ async fn log(
     let end = query.offset + entries.len();
     Ok(Json(LogPage {
         entries,
+        names,
         next: (end < total).then_some(end),
     }))
 }
@@ -1519,13 +1547,30 @@ async fn log_people(
     Ok(Json(people))
 }
 
-/// One commit of the default branch's history and what it changed, file by file.
-async fn log_commit(
+/// Every file the workspace's history can be filtered by, deleted ones included.
+async fn log_paths(
     State(state): State<AppState>,
     access: Access<Read>,
-    Path((_, commit)): Path<(String, String)>,
+) -> Result<Json<BTreeSet<String>>, ApiError> {
+    let (repo, head) = main_now(&state, &access.workspace).await?;
+    let mut paths = repo.run(move |r| ops::paths(r, head, LOG_DEPTH)).await?;
+    paths.extend(db::workspace_saved_paths(&state.db, access.workspace.id).await?);
+    Ok(Json(paths))
+}
+
+/// One entry of the workspace's history, by its commit's or saved version's id.
+async fn log_entry(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, entry)): Path<(String, String)>,
 ) -> Result<Json<LogEntry>, ApiError> {
-    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    if let Ok(version) = Uuid::try_parse(&entry) {
+        let saved = db::workspace_saved_version(&state.db, access.workspace.id, version)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        return Ok(Json(saved_entry(saved)));
+    }
+    let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
     let details = repo.run(move |r| ops::commit_details(r, commit)).await?;
     Ok(Json(commit_entry(details, &author_ids(&state).await?)))
 }
@@ -1838,10 +1883,8 @@ async fn commit(
                     .into_iter()
                     .filter(|(id, _, _)| *id != user_id)
                     .map(|(id, name, email)| {
-                        format!(
-                            "Co-authored-by: {name} <{}>",
-                            email_or_placeholder(&id, email)
-                        )
+                        let author = Author::new(&name, &email_or_placeholder(&id, email));
+                        format!("Co-authored-by: {author}")
                     })
                     .collect();
                 message = ops::with_trailers(&message, &co_authors);
@@ -1966,6 +2009,73 @@ async fn commit(
             "conflicts": paths,
         }))),
     }
+}
+
+#[derive(Deserialize)]
+struct DraftRequest {
+    /// The changed files that would be committed.
+    paths: Vec<String>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct DraftedDescription {
+    /// `null` if there is no draft: the workspace has them off, or the model
+    /// didn't answer in time.
+    text: Option<String>,
+}
+
+/// Drafts the description of a commit of the chosen files. Commits nothing.
+async fn draft_description(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<DraftRequest>,
+) -> Result<Json<DraftedDescription>, ApiError> {
+    let none = Json(DraftedDescription { text: None });
+    let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let Some(drafter) = state
+        .drafter
+        .as_ref()
+        .filter(|_| access.workspace.draft_descriptions)
+    else {
+        return Ok(none);
+    };
+
+    state.collab.flush(&ctx(&live, &repo)).await?;
+    // Read after the flush: a sync may have moved the base.
+    let (live, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let renames = db::session_renames(&state.db, live.id).await?;
+    let settled = db::settled_conflicts(&state.db, live.id).await?;
+    let changes = repo
+        .run(move |r| {
+            let tip = ops::ref_head(r, &live.branch)?;
+            let changed = ops::changed_files(r, base, tip)?;
+            let paths = ops::with_both_sides(request.paths, &changed, &renames);
+            // Settled by taking the default branch's version, so there is no change to show.
+            let taken: Vec<String> = settled
+                .into_iter()
+                .map(|f| f.path)
+                .filter(|p| paths.contains(p) && !changed.iter().any(|f| f.path == *p))
+                .collect();
+            let mut chosen = ops::with_renames(changed, &renames);
+            chosen.retain(|f| paths.contains(&f.path));
+            let mut text = ops::describe_changes(r, base, tip, &chosen, MAX_DRAFT_BYTES)?;
+            for path in taken {
+                text.push_str(&format!(
+                    "Settled a conflict in {path} by keeping the default branch's version\n"
+                ));
+            }
+            Ok(text)
+        })
+        .await?;
+    // Asked again right before sending: an admin may have turned drafts off meanwhile.
+    if changes.is_empty() || !db::draft_descriptions(&state.db, access.workspace.id).await? {
+        return Ok(none);
+    }
+    Ok(Json(DraftedDescription {
+        text: drafter.describe(&changes).await,
+    }))
 }
 
 /// Either `keep` (one whole side) or `text` with `theirs_version` (the two
@@ -2135,10 +2245,10 @@ fn ctx(session: &EditSession, repo: &RepoHandle) -> SessionCtx {
 }
 
 fn author(user: &User) -> Author {
-    Author {
-        name: user.name.clone(),
-        email: email_or_placeholder(&user.id, user.email.clone()),
-    }
+    Author::new(
+        &user.name,
+        &email_or_placeholder(&user.id, user.email.clone()),
+    )
 }
 
 fn email_or_placeholder(user_id: &str, email: Option<String>) -> String {

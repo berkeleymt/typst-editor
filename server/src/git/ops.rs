@@ -1,6 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -106,9 +106,37 @@ pub fn with_both_sides(
     paths
 }
 
+/// Who git says made a commit. Shown as `Name <email>`.
 pub struct Author {
-    pub name: String,
-    pub email: String,
+    name: String,
+    email: String,
+}
+
+impl Author {
+    /// People name themselves; what git can't hold in a name is left out.
+    pub fn new(name: &str, email: &str) -> Self {
+        Self {
+            name: for_git(name).unwrap_or_else(|| "Unknown".into()),
+            email: for_git(email).unwrap_or_else(|| "unknown@users.noreply.id.berkeley.mt".into()),
+        }
+    }
+}
+
+impl std::fmt::Display for Author {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} <{}>", self.name, self.email)
+    }
+}
+
+/// `text` without what git refuses in names and emails: angle brackets and
+/// line breaks anywhere, and punctuation or spaces at either end.
+fn for_git(text: &str) -> Option<String> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>'))
+        .collect();
+    let text = text.trim_matches(|c: char| c.is_whitespace() || ".,:;\"\\'".contains(c));
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 #[derive(Debug)]
@@ -473,6 +501,49 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
         }
     }
     Ok(files)
+}
+
+/// `changes` between `base` and `session` as text for a person or a model to
+/// read, at most about `max_bytes` of it, shared evenly by the files.
+pub fn describe_changes(
+    repo: &Repository,
+    base: Oid,
+    session: Oid,
+    changes: &[ChangedFile],
+    max_bytes: usize,
+) -> Result<String> {
+    let share = max_bytes / changes.len().max(1);
+    let mut text = String::new();
+    for change in changes {
+        let path = &change.path;
+        let from = change.from.as_ref().unwrap_or(path);
+        let mut file = match change.kind {
+            ChangeKind::Added => format!("Added {path}\n"),
+            ChangeKind::Deleted => format!("Deleted {path}\n"),
+            ChangeKind::Renamed => format!("Renamed {from} to {path}\n"),
+            ChangeKind::Modified => format!("Changed {path}\n"),
+        };
+        let old = read_file(repo, base, from)?.unwrap_or_default();
+        let new = read_file(repo, session, path)?.unwrap_or_default();
+        let mut patch = git2::Patch::from_buffers(&old, None, &new, None, None)?;
+        let patch = patch.to_buf()?;
+        let patch = String::from_utf8_lossy(&patch);
+        // Files that aren't text have no hunks.
+        if let Some(hunks) = patch.find("\n@@") {
+            file.push_str(&patch[hunks + 1..]);
+        }
+        if file.len() > share {
+            file.truncate(file.floor_char_boundary(share));
+            file.push_str("\n[cut short]\n");
+        }
+        if text.len() + file.len() > max_bytes * 2 {
+            text.push_str("[more files]\n");
+            break;
+        }
+        text.push_str(&file);
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 /// A commit holding only the session's changes to `paths`: `base` with those
@@ -1207,7 +1278,8 @@ pub fn log(
         let mut keep = true;
         if let Some(path) = &following {
             let touched = entry.files.iter().find(|f| f.path == *path);
-            keep = touched.is_some() || entry.resolved.is_some();
+            let renamed_away = entry.files.iter().any(|f| f.from.as_ref() == Some(path));
+            keep = touched.is_some() || renamed_away || entry.resolved.is_some();
             // Before this commit the file had another name.
             if let Some(from) = touched.and_then(|f| f.from.clone()) {
                 names.push(from.clone());
@@ -1255,6 +1327,27 @@ pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String
         next = commit.parent(0).ok();
     }
     Ok(authors)
+}
+
+/// Every path a file has had in the branch's last `limit` commits leading up
+/// to `from`, deleted ones included.
+pub fn paths(repo: &Repository, from: Oid, limit: usize) -> Result<BTreeSet<String>> {
+    let mut paths: BTreeSet<String> = list_files(repo, from)?
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    let mut next = Some(repo.find_commit(from)?);
+    for _ in 0..limit {
+        let Some(commit) = next else { break };
+        next = commit.parent(0).ok();
+        let old = next.as_ref().map(|parent| parent.tree()).transpose()?;
+        let diff = repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
+        for delta in diff.deltas() {
+            let path = delta.new_file().path().or(delta.old_file().path());
+            paths.extend(path.and_then(Path::to_str).map(str::to_owned));
+        }
+    }
+    Ok(paths)
 }
 
 /// The commits leading up to `from`, newest first; with `path`, only those
@@ -1392,10 +1485,24 @@ mod tests {
     use super::*;
 
     fn author() -> Author {
-        Author {
-            name: "Ada".into(),
-            email: "ada@berkeley.mt".into(),
+        Author::new("Ada", "ada@berkeley.mt")
+    }
+
+    #[test]
+    fn any_name_makes_a_signature() {
+        for (name, kept) in [
+            ("Ada <3", "Ada 3"),
+            ("Ada\nCo-authored-by: Eve", "AdaCo-authored-by: Eve"),
+            ("a\0b", "ab"),
+            ("...", "Unknown"),
+            ("<>", "Unknown"),
+            ("", "Unknown"),
+            ("🦀", "🦀"),
+        ] {
+            let signature = signature(&Author::new(name, "ada@berkeley.mt")).unwrap();
+            assert_eq!(signature.name().unwrap(), kept);
         }
+        assert!(signature(&Author::new("Ada", "<>")).is_ok());
     }
 
     fn put(path: &str, content: &str) -> Change {

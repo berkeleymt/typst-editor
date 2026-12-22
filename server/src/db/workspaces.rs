@@ -1,12 +1,16 @@
 //! Workspaces, their roles, and collaboration sessions.
 
+use std::time::Duration;
+
 use anyhow::Result;
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::User;
+
+const LOCK_RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
 #[ts(export)]
@@ -75,6 +79,23 @@ pub async fn create_workspace(db: &PgPool, new: NewWorkspace<'_>) -> Result<bool
     Ok(true)
 }
 
+pub async fn draft_descriptions(db: &PgPool, workspace_id: Uuid) -> Result<bool> {
+    let on = sqlx::query_scalar("SELECT draft_descriptions FROM workspaces WHERE id = $1")
+        .bind(workspace_id)
+        .fetch_one(db)
+        .await?;
+    Ok(on)
+}
+
+pub async fn set_draft_descriptions(db: &PgPool, workspace_id: Uuid, on: bool) -> Result<()> {
+    sqlx::query("UPDATE workspaces SET draft_descriptions = $2 WHERE id = $1")
+        .bind(workspace_id)
+        .bind(on)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
 #[ts(export)]
 pub struct EditSession {
@@ -104,7 +125,10 @@ macro_rules! select_session {
     };
 }
 
-pub async fn open_sessions(db: &PgPool, workspace_id: Uuid) -> Result<Vec<EditSession>> {
+pub async fn open_sessions(
+    db: impl PgExecutor<'_>,
+    workspace_id: Uuid,
+) -> Result<Vec<EditSession>> {
     Ok(sqlx::query_as(select_session!(
         "WHERE s.workspace_id = $1 AND s.status = 'open' ORDER BY s.last_activity_at DESC"
     ))
@@ -129,21 +153,30 @@ pub async fn open_session(
 }
 
 /// Held until the returned transaction ends: one caller at a time decides
-/// whether the workspace needs a new session.
+/// whether the workspace needs a new session. Queries made meanwhile go
+/// through the transaction, and those waiting give their connection back
+/// between tries, so a crowd can't use up the pool.
 pub async fn lock_sessions(
     db: &PgPool,
     workspace_id: Uuid,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
-    let mut tx = db.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))")
-        .bind(workspace_id.to_string())
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    loop {
+        let mut tx = db.begin().await?;
+        let locked: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0))")
+                .bind(workspace_id.to_string())
+                .fetch_one(&mut *tx)
+                .await?;
+        if locked {
+            return Ok(tx);
+        }
+        tx.rollback().await?;
+        tokio::time::sleep(LOCK_RETRY).await;
+    }
 }
 
 pub async fn create_edit_session(
-    db: &PgPool,
+    db: impl PgExecutor<'_>,
     id: Uuid,
     workspace_id: Uuid,
     title: &str,
