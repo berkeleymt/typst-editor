@@ -31,8 +31,16 @@ pub struct AppState {
     pub packages: Arc<typst::PackageCache>,
 }
 
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(typst::process::COMMAND) {
+        return typst::process::main(&args.next().unwrap_or_default());
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let config = Arc::new(Config::from_env()?);

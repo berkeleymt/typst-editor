@@ -39,7 +39,10 @@ use crate::{
         ops::{self, Author, Change, ChangedFile, Resolved, Squash, TreeEntry},
     },
     sync,
-    typst::export::{self, ExportError},
+    typst::{
+        export,
+        process::{self, Failure, Task},
+    },
 };
 
 /// Uploads (images, fonts) go through the same route as text.
@@ -1020,37 +1023,33 @@ async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle
     Ok((repo, commit))
 }
 
-/// Runs the Typst compiler over the files at `commit`, off the async runtime.
-async fn typst_job<T: Send + 'static>(
+/// Runs the Typst compiler over the files at `commit`, in a process of its own.
+async fn typst_job<T: serde::de::DeserializeOwned>(
     state: &AppState,
     (repo, commit): (RepoHandle, Oid),
     main: String,
-    f: impl FnOnce(&export::Job) -> Result<T, ExportError> + Send + 'static,
-) -> Result<T, ApiError> {
-    let (path, packages, runtime) = (
-        repo.path().to_owned(),
-        state.packages.clone(),
-        tokio::runtime::Handle::current(),
-    );
-    let done = tokio::task::spawn_blocking(move || {
-        f(&export::Job {
-            repo: &path,
-            commit,
-            main: &main,
-            packages: &packages,
-            runtime: &runtime,
+    task: Task,
+) -> Result<(T, Vec<u8>), ApiError> {
+    let request = process::Request {
+        repo: repo.path().to_owned(),
+        commit: commit.to_string(),
+        main,
+        packages: state.packages.dir().to_owned(),
+        task,
+    };
+    process::run(&request, state.config.typst_timeout)
+        .await
+        .map_err(|failure| match failure {
+            Failure::Document(diagnostics) => ApiError::Unprocessable(json!({
+                "error": "the document has errors",
+                "diagnostics": diagnostics,
+            })),
+            Failure::Limit(message) => ApiError::Unprocessable(json!({
+                "error": message,
+                "diagnostics": [],
+            })),
+            Failure::Other(e) => e.into(),
         })
-    })
-    .await
-    .map_err(anyhow::Error::from)?;
-    match done {
-        Ok(value) => Ok(value),
-        Err(ExportError::Document(diagnostics)) => Err(ApiError::Unprocessable(json!({
-            "error": "the document has errors",
-            "diagnostics": diagnostics,
-        }))),
-        Err(ExportError::Other(e)) => Err(e.into()),
-    }
 }
 
 /// The session as it is right now, compiled to PDF by the server.
@@ -1076,7 +1075,7 @@ async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Resp
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let bytes = typst_job(state, at, main, export::pdf).await?;
+    let ((), bytes) = typst_job(state, at, main, Task::Pdf).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/pdf".to_owned()),
         (
@@ -1112,7 +1111,7 @@ async fn source_place(
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     let place = request.place;
-    let found = typst_job(state, at, main, move |job| export::source_at(job, &place)).await?;
+    let (found, _) = typst_job(state, at, main, Task::SourceAt(place)).await?;
     Ok(Json(found))
 }
 
@@ -1142,7 +1141,7 @@ async fn page_place(
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
     let place = request.place;
-    let found = typst_job(state, at, main, move |job| export::page_of(job, &place)).await?;
+    let (found, _) = typst_job(state, at, main, Task::PageOf(place)).await?;
     Ok(Json(found))
 }
 

@@ -30,6 +30,8 @@ pub struct Config {
     /// be gone. Browsers send a heartbeat every few seconds.
     pub live_timeout: Duration,
     /// How often to check repositories with open sessions for outside pushes.
+    /// How long compiling one document may take.
+    pub typst_timeout: Duration,
     pub sync_interval: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
     pub github_webhook_secret: Option<String>,
@@ -80,6 +82,12 @@ impl Config {
             ),
             live_timeout: Duration::from_secs(
                 env::var("LIVE_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(30),
+            ),
+            typst_timeout: Duration::from_secs(
+                env::var("TYPST_TIMEOUT_SECS")
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(30),
