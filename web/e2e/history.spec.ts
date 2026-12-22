@@ -239,8 +239,7 @@ test('text typed offline is added to a version restored meanwhile', async ({ sta
   await expectText([bob], 'main.typ', 'Alpha\nBravo\nCharlie offline')
 })
 
-// The screen restores to the name in the commit, which brings the old file back.
-test.fail('a version from before a rename goes into the file under its new name', async ({ startSession, server }) => {
+test('a version from before a rename goes into the file under its new name', async ({ startSession, server }) => {
   const [alice] = await startSession({ 'draft.typ': 'Bring a pencil.\nBring an eraser.\n' }, 'Alice')
   await alice.rename('draft.typ', 'final.typ')
   await alice.commit('Rename the draft')
@@ -252,7 +251,7 @@ test.fail('a version from before a rename goes into the file under its new name'
   await version(page, 'Change draft.typ').click()
   await expect(shown(page)).toContainText('Bring a pencil.')
   await shown(page).getByRole('button', { name: /^Restore file / }).click()
-  await expect(page.getByText(/^Restored /)).toBeVisible()
+  await expect(page.getByText('Restored final.typ')).toBeVisible()
   await alice.commit('Back to pencils')
   expect(server.files(alice.session.repo)).toEqual(['final.typ'])
   expect(server.read(alice.session.repo, 'final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
