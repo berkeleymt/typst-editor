@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Dialog, DialogTrigger } from 'react-aria-components'
 import type * as Y from 'yjs'
 
@@ -15,7 +15,7 @@ import { cls } from '../ui/styles'
 import { color, motion, radius, text } from '../ui/tokens.stylex'
 
 import { type Problem, toProblem } from './problems'
-import type { Diagnostic, FromWorker, Pages, ToWorker } from './protocol'
+import type { FromWorker, Pages, Target, ToWorker } from './protocol'
 import { linkedPlace, sanitizedPages } from './sanitize'
 import { previewStarting } from './starting'
 
@@ -39,6 +39,9 @@ const STYLE = `
   .pseudo-link:hover { fill: rgb(0 0 0 / 8%); }
 `
 
+/** One page, drawn. */
+type Sheet = HTMLElement
+
 /**
  * The pages on screen. Typst's pages carry styles for any `svg` (like
  * `fill: none`), so they are drawn in a shadow root where those can't reach
@@ -47,7 +50,10 @@ const STYLE = `
 class Sheets {
   /** The glyphs and clips every page points at. */
   private shared = document.createElement('div')
-  private sheets = new Map<string, HTMLElement>()
+  /** Glyphs and clips that only pages from before the last `make` point at. */
+  private unused: Element[] = []
+  /** The pages of the last `make`, by their key. */
+  private made = new Map<string, Sheet>()
   private pages = document.createElement('div')
 
   constructor(host: HTMLElement) {
@@ -59,32 +65,38 @@ class Sheets {
     root.replaceChildren(style, this.shared, this.pages)
   }
 
-  /** Puts the new pages in, leaving the ones that look the same alone. */
-  show({ order, added, shared }: Pages) {
-    const unused = shared === null ? [] : this.share(sanitizedPages(shared))
+  /**
+   * Makes the pages the worker sent, without putting them on screen. None may be
+   * skipped: the worker sends a page only once, and counts on it being kept here.
+   */
+  make({ order, added, shared }: Pages): Sheet[] {
+    if (shared !== null) this.unused = this.share(sanitizedPages(shared))
     for (const { key, svg, width, height } of added) {
-      if (this.sheets.has(key)) continue
+      if (this.made.has(key)) continue
       const sheet = document.createElement('div')
       sheet.className = 'sheet'
       Object.assign(sheet.dataset, { width, height })
       sheet.style.setProperty('--width', String(width))
       sheet.style.aspectRatio = `${width} / ${height}`
       sheet.append(sanitizedPages(svg))
-      this.sheets.set(key, sheet)
+      this.made.set(key, sheet)
     }
-    const kept = new Set(order)
-    for (const [key, sheet] of this.sheets) {
-      if (kept.has(key)) continue
-      sheet.remove()
-      this.sheets.delete(key)
-    }
-    order.forEach((key, i) => {
-      const sheet = this.sheets.get(key)!
+    const sheets = order.map((key) => this.made.get(key)!)
+    this.made = new Map(order.map((key, i) => [key, sheets[i]]))
+    return sheets
+  }
+
+  /** Puts these on screen in place of the others, leaving the ones already there alone. */
+  show(sheets: Sheet[]) {
+    const kept = new Set(sheets)
+    for (const sheet of this.all()) if (!kept.has(sheet)) sheet.remove()
+    sheets.forEach((sheet, i) => {
       if (this.pages.children[i] !== sheet) this.pages.insertBefore(sheet, this.pages.children[i] ?? null)
     })
-    this.pages.style.setProperty('--widest', String(Math.max(...this.all().map((sheet) => Number(sheet.dataset.width)))))
+    this.pages.style.setProperty('--widest', String(Math.max(...sheets.map((sheet) => Number(sheet.dataset.width)))))
     // Only now that the pages that used them are gone.
-    for (const def of unused) def.remove()
+    for (const def of this.unused) def.remove()
+    this.unused = []
   }
 
   /**
@@ -108,13 +120,8 @@ class Sheets {
     return [...unused.values()]
   }
 
-  /** Shows nothing until the next pages, which may include some of these. */
-  clear() {
-    this.pages.replaceChildren()
-  }
-
   all() {
-    return [...this.pages.children] as HTMLElement[]
+    return [...this.pages.children] as Sheet[]
   }
 }
 
@@ -154,6 +161,8 @@ const COMPILE_LIMIT_MS = 30_000
 const REPLACE_AFTER_MS = 1000
 /** How long the pages may be behind the text before the preview says so: half-typed code often fails for a moment. */
 const OUTDATED_AFTER_MS = 600
+/** How long one document may stay on screen while the next one compiles. */
+const SWITCH_WITHIN_MS = 300
 
 const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
 
@@ -186,7 +195,7 @@ const styles = stylex.create({
     pointerEvents: 'none',
   },
   note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
-  outdated: { opacity: 0.5 },
+  stale: { opacity: 0.5, transitionDelay: `${OUTDATED_AFTER_MS}ms` },
   popup: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', outline: 'none' },
   bad: { color: color.bad },
   errors: { display: 'flex', flexDirection: 'column', gap: 4, padding: 8 },
@@ -195,7 +204,26 @@ const styles = stylex.create({
   more: { paddingInline: 8, color: color.ink3, fontSize: text.small },
 })
 
-type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
+const isSame = (a: Target, b: Target) => a.main === b.main && a.version === b.version
+
+/** What the preview shows, all of it about one document. */
+type Showing = { target: Target } & (
+  | { state: 'waiting' }
+  | { state: 'drawn'; sheets: Sheet[]; problems: Problem[] }
+  /** It doesn't compile. `sheets` are from when it last did, if it has. */
+  | { state: 'broken'; sheets: Sheet[] | null; problems: Problem[] }
+)
+
+const NO_SHEETS: Sheet[] = []
+const NO_PROBLEMS: Problem[] = []
+
+/** The same document once it no longer compiles, or another one that never has. */
+function broken(before: Showing, target: Target, problems: Problem[]): Showing {
+  const sheets = before.state !== 'waiting' && isSame(before.target, target) ? before.sheets : null
+  return { target, state: 'broken', sheets, problems }
+}
+
+const counted = (errors: Problem[]) => `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`
 
 function Errors({ title, errors, file, onOpen }: { title: string; errors: Problem[]; file?: string; onOpen: (problem: Problem) => void }) {
   return (
@@ -207,15 +235,43 @@ function Errors({ title, errors, file, onOpen }: { title: string; errors: Proble
   )
 }
 
+/** Says that the pages are from before the errors, once that has lasted a moment. Opens the list of them. */
+function OutOfDate({ errors, file, onOpen }: { errors: Problem[]; file?: string; onOpen: (problem: Problem) => void }) {
+  const [isShown, setIsShown] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setIsShown(true), OUTDATED_AFTER_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+  if (!isShown) return null
+  return (
+    <DialogTrigger>
+      <Button variant="ghost" size="sm">
+        <CircleAlert size={13} {...stylex.props(styles.bad)} />
+        Out of date
+      </Button>
+      <Floating placement="bottom end">
+        <Dialog aria-label="Why the preview is out of date" className={cls(styles.popup)}>
+          {({ close }) => (
+            <Errors
+              title={`Fix ${counted(errors)} to update the preview`}
+              errors={errors}
+              file={file}
+              onOpen={(problem) => {
+                close()
+                onOpen(problem)
+              }}
+            />
+          )}
+        </Dialog>
+      </Floating>
+    </DialogTrigger>
+  )
+}
+
 export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, isAlone = false, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
-  // The version and file being compiled, and the first compile of them.
-  const asked = useRef('')
-  const first = useRef(0)
-  // The compile whose pages are on screen.
-  const shown = useRef(0)
   const sheets = useRef<Sheets>(null)
   const [ready, setReady] = useState(false)
   // A crash leaves the compiler unusable, and a compile can't be interrupted, so
@@ -226,34 +282,32 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   const revive = useRef(() => {
     if (!stopped.current) return
     stopped.current = false
-    setStatus({ state: 'starting' })
+    setIsStarting(true)
     setRun((n) => n + 1)
   })
-  const [status, setStatus] = useState<Status>({ state: 'starting' })
-  const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
-  const [pagesShown, setPagesShown] = useState<'none' | 'current' | 'stale'>('none')
-  const isStale = pagesShown === 'stale'
-  const [isOutdated, setIsOutdated] = useState(false)
-  if (isOutdated && !isStale) setIsOutdated(false)
-  useEffect(() => {
-    if (!isStale) return
-    const timer = window.setTimeout(() => setIsOutdated(true), OUTDATED_AFTER_MS)
-    return () => window.clearTimeout(timer)
-  }, [isStale])
-  const isStarting = status.state === 'starting'
+  const [isStarting, setIsStarting] = useState(true)
   useEffect(() => (isStarting ? previewStarting() : undefined), [isStarting])
 
+  // Another document takes the place of the one showing once it has compiled, or
+  // when that takes long. Until then everything here is still about the old one.
+  const [showing, setShowing] = useState<Showing>({ target: { main, version }, state: 'waiting' })
+  const isCurrent = isSame(showing.target, { main, version })
+  if (!isCurrent && showing.state === 'waiting') setShowing({ target: { main, version }, state: 'waiting' })
   useEffect(() => {
+    if (isCurrent) return
+    const timer = window.setTimeout(() => setShowing({ target: { main, version }, state: 'waiting' }), SWITCH_WITHIN_MS)
+    return () => window.clearTimeout(timer)
+  }, [isCurrent, main, version])
+  const shownSheets = (showing.state !== 'waiting' && showing.sheets) || NO_SHEETS
+  useLayoutEffect(() => {
     sheets.current ??= new Sheets(container.current!)
+    sheets.current.show(shownSheets)
+  }, [shownSheets])
+
+  useEffect(() => {
     let created = startWorker()
     let compiling = latest.current
     let timer: number | undefined
-    // Without new pages the last good ones stay, but only those of the same document.
-    const keepLast = () => {
-      const isSame = shown.current >= first.current
-      if (!isSame) sheets.current?.clear()
-      setPagesShown(isSame ? 'stale' : 'none')
-    }
     // A new worker for the same document, which takes over once it has compiled it.
     let next: Worker | undefined
     let nextTimer: number | undefined
@@ -270,10 +324,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
       starting.onmessage = (event: MessageEvent<FromWorker>) => {
         const { data } = event
         if (data.type === 'ready') {
-          const { main, live } = source.current
+          const { main, version, live } = source.current
           sendTree()
           if (live) send({ type: 'text', path: live.path, text: live.text.toString() })
-          send({ type: 'compile', id: latest.current, main })
+          send({ type: 'compile', id: latest.current, target: { main, version } })
         } else if (data.type === 'failed') {
           dropNext()
         } else if (data.type === 'compiled') {
@@ -297,8 +351,9 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
       worker.current = null
       stopped.current = true
       setReady(false)
-      setStatus({ state: 'failed', message })
-      keepLast()
+      setIsStarting(false)
+      const { main, version } = source.current
+      setShowing((before) => broken(before, { main, version }, [{ severity: 'error', message: `The preview failed: ${message}` }]))
       // What stopped it has been changed since.
       if (latest.current > compiling) revive.current()
     }
@@ -312,18 +367,13 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
         return
       }
       window.clearTimeout(timer)
-      const current = data.id >= first.current
-      if (current) {
-        setDiagnostics(data.diagnostics)
-        setStatus({ state: 'ok', ms: data.ms })
-      }
-      if (data.pages) {
-        // The worker counts on these being known here, even if newer ones are on their way.
-        sheets.current?.show(data.pages)
-        shown.current = data.id
-        setPagesShown('current')
-      } else if (current) {
-        keepLast()
+      const { target, pages } = data
+      const made = pages && sheets.current!.make(pages)
+      // One for a document that was left in the meantime is not shown.
+      if (isSame(target, source.current)) {
+        const problems = data.diagnostics.map(toProblem)
+        setIsStarting(false)
+        setShowing((before) => (made ? { target, state: 'drawn', sheets: made, problems } : broken(before, target, problems)))
       }
       if (data.bloated) nextTimer = window.setTimeout(startNext, REPLACE_AFTER_MS)
     }
@@ -355,10 +405,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
       if (stopped.current) return revive.current()
       const { main, version } = source.current
       latest.current++
-      const asking = `${version}:${main}`
-      if (asking !== asked.current) first.current = latest.current
-      asked.current = asking
-      worker.current?.postMessage({ type: 'compile', id: latest.current, main } satisfies ToWorker)
+      worker.current?.postMessage({ type: 'compile', id: latest.current, target: { main, version } } satisfies ToWorker)
     })
   })
   useEffect(() => {
@@ -494,7 +541,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     if (selection && !selection.isCollapsed) return
     if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 4) return
     if (place) return show(place)
-    if (!onClickPage) return
+    // The source it would open is the next document's.
+    if (!onClickPage || !isCurrent) return
     for (const [index, sheet] of sheets.current?.all().entries() ?? []) {
       const { box, scale } = measure(sheet)
       const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom
@@ -520,45 +568,18 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     if (reveal) show(reveal)
   }, [reveal])
 
-  const failure = status.state === 'failed' ? status.message : null
-  const problems = useMemo(() => {
-    const found = diagnostics.map(toProblem)
-    if (failure !== null) found.unshift({ severity: 'error', message: `The preview failed: ${failure}` })
-    return found
-  }, [diagnostics, failure])
+  const problems = showing.state === 'waiting' ? NO_PROBLEMS : showing.problems
   useEffect(() => onProblems?.(problems), [onProblems, problems])
   useEffect(() => () => onProblems?.([]), [onProblems])
   const errors = problems.filter((p) => p.severity === 'error')
-  const count = `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`
+  const isStale = showing.state === 'broken' && showing.sheets !== null
 
-  const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), isOutdated && styles.outdated)
+  const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), isStale && styles.stale)
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader flush tinted title={main}>
-        {isOutdated && (
-          <DialogTrigger>
-            <Button variant="ghost" size="sm">
-              <CircleAlert size={13} {...stylex.props(styles.bad)} />
-              Out of date
-            </Button>
-            <Floating placement="bottom end">
-              <Dialog aria-label="Why the preview is out of date" className={cls(styles.popup)}>
-                {({ close }) => (
-                  <Errors
-                    title={`Fix ${count} to update the preview`}
-                    errors={errors}
-                    file={open}
-                    onOpen={(problem) => {
-                      close()
-                      onOpenProblem(problem)
-                    }}
-                  />
-                )}
-              </Dialog>
-            </Floating>
-          </DialogTrigger>
-        )}
+      <PaneHeader flush tinted title={showing.target.main}>
+        {isStale && <OutOfDate errors={errors} file={open} onOpen={onOpenProblem} />}
         {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />
@@ -598,9 +619,9 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           className={`typst-pages ${pages.className}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
-        {pagesShown === 'none' && errors.length > 0 && (
+        {showing.state === 'broken' && !showing.sheets && (
           <div {...stylex.props(styles.insteadOfPages)}>
-            <Errors title={canFix ? `Fix ${count} to see the preview` : `${count} in this version`} errors={errors} file={open} onOpen={onOpenProblem} />
+            <Errors title={canFix ? `Fix ${counted(errors)} to see the preview` : `${counted(errors)} in this version`} errors={errors} file={open} onOpen={onOpenProblem} />
           </div>
         )}
       </div>
