@@ -103,6 +103,10 @@ pub fn routes() -> Router<AppState> {
                 .delete(delete_file)
                 .layer(DefaultBodyLimit::max(MAX_FILE_BYTES)),
         )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/base/{*path}",
+            get(read_base_file),
+        )
         .route("/api/w/{workspace}/sessions/{session}/ws", get(live))
         .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
         .route("/api/w/{workspace}/sessions/{session}/search", get(search))
@@ -497,6 +501,26 @@ async fn read_file(
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     let content = repo
         .run(move |r| ops::read_file(r, ops::ref_head(r, &session.branch)?, &path))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        content,
+    )
+        .into_response())
+}
+
+/// A file as it was before the session changed it: what the session's changes
+/// are counted against, also when the default branch has moved on.
+async fn read_base_file(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id, path)): Path<(String, Uuid, String)>,
+) -> Result<Response, ApiError> {
+    let path = clean_path(&path)?;
+    let (_, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let content = repo
+        .run(move |r| ops::read_file(r, base, &path))
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok((
