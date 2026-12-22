@@ -143,5 +143,5 @@ export function useContextMenu(label: string) {
       </Floating>
     </>
   )
-  return { show, menu }
+  return { show, menu, isOpen: open }
 }
