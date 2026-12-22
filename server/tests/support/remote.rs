@@ -198,6 +198,17 @@ impl Remote {
         .unwrap()
     }
 
+    /// Someone else pushes a commit to `main` with the files `commit` has.
+    pub fn commit_tree_of(&self, message: &str, commit: Oid) -> Oid {
+        let repo = self.repo();
+        let parent = repo.find_commit(self.head()).unwrap();
+        let tree = repo.find_commit(commit).unwrap().tree().unwrap();
+        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        let main = Some("refs/heads/main");
+        repo.commit(main, &who, &who, message, &tree, &[&parent])
+            .unwrap()
+    }
+
     /// Someone else pushes a commit to `main` that makes `path` a link to `target`.
     pub fn link(&self, message: &str, path: &str, target: &str) -> Oid {
         let repo = self.repo();

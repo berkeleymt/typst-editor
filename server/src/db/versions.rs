@@ -26,6 +26,45 @@ pub async fn record_file_edits(
     Ok(())
 }
 
+/// Credits the editors of `from` with `to` as well, and forgets `from`.
+pub async fn merge_file_edits(db: &PgPool, session_id: Uuid, from: &str, to: &str) -> Result<()> {
+    sqlx::query(
+        "WITH moved AS (
+             DELETE FROM file_edits WHERE session_id = $1 AND path = $2
+             RETURNING user_id, last_edit_at
+         )
+         INSERT INTO file_edits (session_id, path, user_id, last_edit_at)
+         SELECT $1, $3, user_id, last_edit_at FROM moved
+         ON CONFLICT (session_id, path, user_id)
+         DO UPDATE SET last_edit_at = EXCLUDED.last_edit_at",
+    )
+    .bind(session_id)
+    .bind(from)
+    .bind(to)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// `(id, name, email)` of the people who edited these files since they were
+/// last committed, earliest in the alphabet first. All files, if `paths` is `None`.
+pub async fn editors_of(
+    db: &PgPool,
+    session_id: Uuid,
+    paths: Option<&[String]>,
+) -> Result<Vec<(String, String, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT u.id, u.name, u.email
+         FROM file_edits e JOIN users u ON u.id = e.user_id
+         WHERE e.session_id = $1 AND ($2::text[] IS NULL OR e.path = ANY($2))
+         ORDER BY u.name, u.id",
+    )
+    .bind(session_id)
+    .bind(paths)
+    .fetch_all(db)
+    .await?)
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
 #[ts(export)]
 pub struct FileEditor {
@@ -337,9 +376,15 @@ pub async fn record_settled_conflict(
     base_version: Option<&str>,
     settled_by: &str,
 ) -> Result<()> {
+    // Kept from the first settlement, like `ours`: later editors, such as
+    // whoever writes the merged text, didn't write the session's side.
     sqlx::query(
-        "INSERT INTO settled_conflicts (session_id, path, ours, base_version, settled_by)
-         VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO settled_conflicts
+             (session_id, path, ours, base_version, settled_by, edited_by)
+         VALUES ($1, $2, $3, $4, $5, ARRAY(
+             SELECT u.name FROM file_edits e JOIN users u ON u.id = e.user_id
+             WHERE e.session_id = $1 AND e.path = $2
+             ORDER BY e.last_edit_at DESC))
          ON CONFLICT DO NOTHING",
     )
     .bind(session_id)
@@ -357,28 +402,24 @@ pub async fn settled_conflicts(
     db: &PgPool,
     session_id: Uuid,
 ) -> Result<Vec<crate::git::ops::Settled>> {
-    let rows: Vec<(String, Option<Vec<u8>>, Option<String>)> = sqlx::query_as(
-        "SELECT path, ours, base_version FROM settled_conflicts
+    type Row = (String, Option<Vec<u8>>, Option<String>, Vec<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT path, ours, base_version, edited_by FROM settled_conflicts
          WHERE session_id = $1 ORDER BY path",
     )
     .bind(session_id)
     .fetch_all(db)
     .await?;
-    let mut settled = Vec::new();
-    for (path, ours, base_version) in rows {
-        let edited_by = file_editors(db, session_id, &path)
-            .await?
-            .1
-            .into_iter()
-            .map(|editor| editor.name)
-            .collect();
-        settled.push(crate::git::ops::Settled {
-            path_before: path.clone(),
-            path,
-            ours,
-            base_version,
-            edited_by,
-        });
-    }
-    Ok(settled)
+    Ok(rows
+        .into_iter()
+        .map(
+            |(path, ours, base_version, edited_by)| crate::git::ops::Settled {
+                path_before: path.clone(),
+                path,
+                ours,
+                base_version,
+                edited_by,
+            },
+        )
+        .collect())
 }

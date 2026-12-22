@@ -1,0 +1,80 @@
+import * as stylex from '@stylexjs/stylex'
+import {
+  UNSTABLE_Toast as AriaToast,
+  UNSTABLE_ToastContent as ToastContent,
+  UNSTABLE_ToastQueue as ToastQueue,
+  UNSTABLE_ToastRegion as ToastRegion,
+} from 'react-aria-components'
+
+import { CircleAlert, CircleCheck, X } from './icons'
+import { Button, IconButton } from './button'
+import { cls, shared } from './styles'
+import { color, motion, radius } from './tokens.stylex'
+
+type Toast = { tone: 'ok' | 'bad'; title: string; detail?: string; action?: { label: string; run: () => void } }
+
+const queue = new ToastQueue<Toast>({ maxVisibleToasts: 3 })
+
+/** Says how something went once the person has moved on. Failures stay until closed. */
+export const toast = (content: Toast) => queue.add(content, content.tone === 'ok' ? { timeout: 5000 } : undefined)
+
+const rise = stylex.keyframes({ from: { opacity: 0, translate: '0 10px' } })
+
+const styles = stylex.create({
+  region: { position: 'fixed', right: 12, bottom: 40, zIndex: 60, display: 'flex', flexDirection: 'column', gap: 8 },
+  toast: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: 8,
+    width: 340,
+    padding: 12,
+    borderRadius: radius.float,
+    backgroundColor: color.float,
+    boxShadow: `0 0 0 1px ${color.lineStrong}`,
+    animationName: rise,
+    animationDuration: motion.move,
+    animationTimingFunction: motion.ease,
+  },
+  icon: { marginTop: 2 },
+  ok: { color: color.ok },
+  bad: { color: color.bad },
+  title: { fontWeight: 550 },
+  detail: { color: color.ink2 },
+  action: { marginTop: 8 },
+})
+
+export function Toaster() {
+  return (
+    <ToastRegion queue={queue} className={cls(styles.region)}>
+      {({ toast: item }) => {
+        const { tone, title, detail, action } = item.content
+        const Icon = tone === 'ok' ? CircleCheck : CircleAlert
+        return (
+          <AriaToast toast={item} className={({ isFocusVisible }) => cls(styles.toast, isFocusVisible && shared.focus)}>
+            <Icon size={16} {...stylex.props(styles.icon, styles[tone])} />
+            <ToastContent className={cls(shared.grow)}>
+              <p {...stylex.props(styles.title)}>{title}</p>
+              {detail && <p {...stylex.props(styles.detail)}>{detail}</p>}
+              {action && (
+                <div {...stylex.props(styles.action)}>
+                  <Button
+                    size="sm"
+                    onPress={() => {
+                      action.run()
+                      queue.close(item.key)
+                    }}
+                  >
+                    {action.label}
+                  </Button>
+                </div>
+              )}
+            </ToastContent>
+            <IconButton slot="close" label="Close" size="sm">
+              <X size={14} />
+            </IconButton>
+          </AriaToast>
+        )
+      }}
+    </ToastRegion>
+  )
+}

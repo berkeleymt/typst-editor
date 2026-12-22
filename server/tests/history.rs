@@ -653,3 +653,25 @@ async fn a_restored_link_is_a_link_and_a_restored_script_can_run() {
         assert_eq!(remote.read("link.typ").unwrap(), "main.typ");
     }
 }
+
+/// The script reads the same as on main; only whether it can run differs.
+#[tokio::test]
+async fn restoring_only_the_executable_bit_can_be_committed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("run.sh", "echo hi\n")]).await;
+    let plain = remote.head();
+    let original = remote.make_executable("Script", "run.sh").to_string();
+    remote.commit_tree_of("Not a script", plain);
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    let body = json!({ "path": "run.sh", "commit": original });
+    let restore = format!("{}/restore", session.path);
+    ada.post(&restore, body).await.ok();
+    // Follow an outside push first, then commit.
+    remote.push("Outside", &[("other.typ", "Other.\n")]);
+    session.saved("other.typ", "Other.\n").await;
+    session.commit("Script again").await.ok();
+    assert!(remote.is_executable_at(remote.head(), "run.sh"));
+}
