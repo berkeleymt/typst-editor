@@ -21,7 +21,7 @@ import { fileUri } from '@/typst/files'
 
 import { previewStarted } from '../preview/starting'
 import { completeFiles } from './files'
-import type { Refresh, Setup } from './worker'
+import type { Closed, Refresh, Setup } from './worker'
 
 const ROOT = 'file:///w/'
 /** By then the preview, which mounts after the editor, has said that it is starting. */
@@ -41,8 +41,6 @@ type Server = {
   send: (message: Refresh) => void
   /** Blob id of each file in the session. */
   files: Map<string, string>
-  /** The file the editor had open at the last update. */
-  editing?: string
   /** Opens a file in the editor. */
   open: (path: string) => void
 }
@@ -81,6 +79,8 @@ class SessionWorkspace extends Workspace {
 
   closeFile(uri: string, view: EditorView) {
     if (!this.files.some((file) => file.view === view)) return
+    // What was typed may not be saved yet, and tinymist forgets the open text once it is closed.
+    current?.worker.postMessage({ closed: { uri, text: view.state.doc.toString() } } satisfies Closed)
     this.files = this.files.filter((file) => file.view !== view)
     this.client.didClose(uri)
   }
@@ -167,10 +167,8 @@ export function updateLanguage(
   const before = current.files
   current.files = new Map(files.map((file) => [file.path, file.blob]))
   const paths = new Set([...before.keys(), ...current.files.keys()])
+  // The open file's text comes from the editor, also when it is closed.
   const changed = [...paths].filter((path) => before.get(path) !== current?.files.get(path) && path !== editing)
-  // While it was open, its saves were left out.
-  if (current.editing && current.editing !== editing) changed.push(current.editing)
-  current.editing = editing
   if (changed.length > 0) {
     current.send({ refresh: changed, files: [...current.files.keys()] })
   }

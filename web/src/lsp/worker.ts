@@ -15,6 +15,8 @@ import { LanguagePackages } from './packages'
 export type Setup = { setup: { filesUrl: string } }
 /** Files that changed outside the editor; tinymist gets their new content. */
 export type Refresh = { refresh: string[]; files: string[] }
+/** The text of a file the editor closed, saved or not. */
+export type Closed = { closed: { uri: string; text: string } }
 
 const ROOT = 'file:///w/'
 type Rpc = { jsonrpc: '2.0'; id?: number | string; method?: string; params?: unknown; result?: unknown; error?: unknown }
@@ -40,6 +42,12 @@ const isError = (value: unknown): value is { code: number; message: string } =>
 /** The path of a file URI from the root, as we name it. */
 const pathOf = (uri: string) => decodeURIComponent(new URL(uri).pathname)
 
+function base64(bytes: Uint8Array) {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(binary)
+}
+
 async function read(uri: string) {
   const path = pathOf(uri)
   try {
@@ -50,17 +58,26 @@ async function read(uri: string) {
       if (!response.ok) throw new Error(`${response.status}`)
       bytes = new Uint8Array(await response.arrayBuffer())
     }
-    let binary = ''
-    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-    return { uri, content: { type: 'ok', content: btoa(binary) } }
+    return { uri, content: { type: 'ok', content: base64(bytes) } }
   } catch (error) {
     return { uri, content: { type: 'err', error: String(error) } }
   }
 }
 
-async function sendFiles(uris: string[], isSync: boolean) {
+/** Files tinymist asked for that are still being read. */
+const reading = new Set<Promise<void>>()
+/** How many times tinymist has asked for files. */
+let asked = 0
+
+async function sendFiles(uris: string[], isSync: boolean, texts = new Map<string, string>()) {
   if (uris.length === 0) return
-  const inserts = await Promise.all(uris.map(read))
+  const inserts = await Promise.all(
+    uris.map((uri) => {
+      const text = texts.get(uri)
+      if (text === undefined) return read(uri)
+      return { uri, content: { type: 'ok', content: base64(new TextEncoder().encode(text)) } }
+    }),
+  )
   await server.on_request('tinymist/fsChange', { inserts, removes: [], isSync })
   pump()
 }
@@ -90,7 +107,11 @@ function fromServer({ id, method, params }: { id: number; method: string; params
     for (const uri of params.removes as string[]) watched.delete(uri)
     const added = (params.inserts as string[]).filter((uri) => !watched.has(uri))
     for (const uri of added) watched.add(uri)
-    void sendFiles(added, true)
+    if (added.length > 0) {
+      asked++
+      const read = sendFiles(added, true).finally(() => reading.delete(read))
+      reading.add(read)
+    }
   } else if (method === 'workspace/configuration') {
     result = (params.items as unknown[]).map(() => null)
   }
@@ -120,9 +141,17 @@ async function fromPage(message: Rpc) {
   }
   const waits = NEEDS_PACKAGES.has(message.method)
   if (waits) await packages.settled()
+  let before = asked
   let result = await ask()
-  // Asking may have been what started a download.
-  if (waits && (await packages.settled())) result = await ask()
+  // Answering may have needed files tinymist had not read yet, like imports
+  // and their imports, or packages that started to download.
+  for (let tries = 0; waits && tries < 8; tries++) {
+    const downloaded = await packages.settled()
+    if (!downloaded && asked === before && reading.size === 0) break
+    await Promise.all(reading)
+    before = asked
+    result = await ask()
+  }
   if (message.method === 'textDocument/definition') {
     // tinymist finds nothing with the cursor right after a name at the end of a line.
     const { position, ...rest } = message.params as { position: { line: number; character: number } }
@@ -136,11 +165,15 @@ async function fromPage(message: Rpc) {
 
 // Messages are handled one at a time, in order, once the server is up.
 let queue: Promise<unknown> = Promise.resolve()
-self.onmessage = (event: MessageEvent<string | Setup | Refresh>) => {
+self.onmessage = (event: MessageEvent<string | Setup | Refresh | Closed>) => {
   const data = event.data
   queue = queue
     .then(async () => {
       if (typeof data === 'string') return fromPage(JSON.parse(data))
+      if ('closed' in data) {
+        const { uri, text } = data.closed
+        return sendFiles([uri], false, new Map([[uri, text]]))
+      }
       if ('refresh' in data) {
         workspaceFiles = new Set(data.files)
         const changed = new Set(data.refresh)
