@@ -308,7 +308,7 @@ function Workspace({ slug }: { slug: string }) {
   // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
   const hasArrived = useRef(false)
   const arrive = useEffectEvent(() => {
-    if (!file && compiled && !compared && !openCommit) show(compiled)
+    if (!file && compiled && !compared && !openCommit) void navigate({ search: (old) => ({ ...old, file: compiled }), replace: true })
   })
   const isLoaded = files !== undefined
   useEffect(() => {

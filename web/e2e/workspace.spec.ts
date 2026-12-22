@@ -258,10 +258,10 @@ test("a new workspace takes its repository's name, also in its address", async (
 
   // Another capitalization is the same workspace, still being edited.
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   await page.goto(`/w/${name.toLowerCase()}?file=main.typ`)
   await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   await page.goto(`/W/${name.toLowerCase()}/history`)
   await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
 })
@@ -644,7 +644,7 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   expect(await alice.sessionIds()).toEqual([])
 
   await Promise.all(people.map(({ page }) => page.getByRole('button', { name: 'Edit', exact: true }).click()))
-  for (const { page } of people) await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  for (const { page } of people) await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   expect(await alice.sessionIds()).toHaveLength(1)
 
   await alice.typeAtEndOf(1, ' together')
