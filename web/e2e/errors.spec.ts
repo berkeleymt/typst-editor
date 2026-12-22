@@ -34,7 +34,7 @@ test('an error is underlined where it is, marked in the tree and listed, and the
   await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
 
   await page.getByRole('button', { name: '1 error' }).click()
-  await page.getByRole('dialog', { name: 'Problems' }).getByRole('button', { name: /unknown variable: late.*handbook\/check-in\.typ:3/ }).click()
+  await page.getByRole('dialog', { name: 'Problems' }).getByRole('button', { name: /unknown variable: late.*Line 3/ }).click()
   await expect(underlined).toHaveText('late')
   await expect(page.locator('.cm-content')).toBeFocused()
   await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
