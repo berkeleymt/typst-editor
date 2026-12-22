@@ -2,6 +2,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { repoParams, workspaceQuery } from '@/lib/api'
 import { rememberEditing } from '@/lib/editing'
+import { isRefusal, NoAccess } from '@/workspace/no-access'
 
 /** Links from when addresses had the workspace's name instead of its repository, and the open file in `?file=`. */
 export const Route = createFileRoute('/_app/w/$workspace/$')({
@@ -19,4 +20,11 @@ export const Route = createFileRoute('/_app/w/$workspace/$')({
     if (screen === 's') rememberEditing(name, true)
     throw redirect({ to: '/$owner/$repo/$', params: { ...params, _splat: typeof file === 'string' ? file : undefined }, replace: true })
   },
+  errorComponent: RefusedPage,
 })
+
+function RefusedPage({ error }: { error: unknown }) {
+  const { workspace: slug } = Route.useParams()
+  if (!isRefusal(error)) throw error
+  return <NoAccess slug={slug} />
+}

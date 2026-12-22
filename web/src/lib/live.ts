@@ -7,7 +7,7 @@
  */
 import * as decoding from 'lib0/decoding'
 import * as encoding from 'lib0/encoding'
-import { IndexeddbPersistence } from 'y-indexeddb'
+import { clearDocument, IndexeddbPersistence } from 'y-indexeddb'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
@@ -62,10 +62,11 @@ export type FileState =
  * kept so they can copy or download what they wrote.
  */
 export type KeptText = {
+  workspace: string
   path: string
   /** The whole file as this device last had it, unsent edits included. */
   text: string
-  reason: 'deleted' | 'discarded' | 'read-only'
+  reason: 'deleted' | 'discarded' | 'read-only' | 'no-access'
   /** When it was set aside, in milliseconds since the epoch. */
   at: number
 }
@@ -132,9 +133,14 @@ function writeList(key: string, list: unknown[]) {
  * left. Each edit renews its tab's mark: removing a mark that was read before
  * the saved copy never drops an edit made after it.
  */
-type Unsent = { docId: string; path: string; tab: string; edit: number }
+type Unsent = { workspace: string; docId: string; path: string; tab: string; edit: number }
 
-const unsentMarks = (sessionId: string) => readList<Unsent>(unsentKey(sessionId))
+/** Marks from before they had a `docId` get the one last known at their path. */
+const unsentMarks = (sessionId: string): Unsent[] =>
+  readList<Omit<Unsent, 'docId'> & { docId?: string }>(unsentKey(sessionId)).flatMap((mark) => {
+    const docId = mark.docId ?? localStorage.getItem(docKey(sessionId, mark.path))
+    return docId ? [{ ...mark, docId }] : []
+  })
 const sameMark = (a: Unsent, b: Unsent) => a.docId === b.docId && a.path === b.path && a.tab === b.tab && a.edit === b.edit
 
 /** The texts kept for a session, also once the session itself is gone. */
@@ -142,18 +148,49 @@ export function keptTexts(sessionId: string): KeptText[] {
   return readList<KeptText>(keptKey(sessionId))
 }
 
+/** Fired here when the kept texts change; other tabs get a `storage` event. */
+const KEPT_CHANGED = 'typst-editor:kept-changed'
+
+function writeKept(sessionId: string, texts: KeptText[]) {
+  writeList(keptKey(sessionId), texts)
+  window.dispatchEvent(new Event(KEPT_CHANGED))
+}
+
+export function onKeptChange(listener: () => void) {
+  window.addEventListener(KEPT_CHANGED, listener)
+  window.addEventListener('storage', listener)
+  return () => {
+    window.removeEventListener(KEPT_CHANGED, listener)
+    window.removeEventListener('storage', listener)
+  }
+}
+
+/** Someone without access may have come by an address in another capitalization, and the server won't say which is right. */
+const isSameWorkspace = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase()
+
+/** The texts kept from every session of a workspace, newest first. */
+export function keptInWorkspace(workspace: string): KeptText[] {
+  return Object.keys(localStorage)
+    .filter((key) => key.startsWith(keptKey('')))
+    .flatMap((key) => readList<KeptText>(key))
+    .filter((kept) => isSameWorkspace(kept.workspace, workspace))
+    .sort((a, b) => b.at - a.at)
+}
+
 /** Forgets a kept text, once the person has it or doesn't want it. */
-export function dismissKeptText(sessionId: string, dismissed: KeptText) {
-  writeList(
-    keptKey(sessionId),
-    keptTexts(sessionId).filter((kept) => kept.path !== dismissed.path || kept.text !== dismissed.text),
-  )
+export function dismissKeptText(dismissed: KeptText) {
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(keptKey(''))) continue
+    const texts = readList<KeptText>(key)
+    const left = texts.filter((kept) => kept.workspace !== dismissed.workspace || kept.path !== dismissed.path || kept.text !== dismissed.text)
+    if (left.length < texts.length) writeKept(key.slice(keptKey('').length), left)
+  }
 }
 
 /** Keeps a text beside earlier ones of the same file, which may have been deleted more than once. */
 function keep(sessionId: string, kept: KeptText) {
   const others = keptTexts(sessionId).filter((other) => other.path !== kept.path || other.text !== kept.text)
-  writeList(keptKey(sessionId), [...others, kept])
+  writeKept(sessionId, [...others, kept])
 }
 
 /** Whether this device has edits of a session that may not have reached the server. */
@@ -166,6 +203,14 @@ function withOpenLock<T>(sessionId: string, mode: LockMode, run: () => Promise<T
   return locks ? locks.request(`typst-editor:open:${sessionId}`, { mode }, run) : run()
 }
 
+/** Removes the saved copy of a document, and its marks. */
+async function clearUnsent(sessionId: string, docId: string, path: string) {
+  await clearDocument(storeName(sessionId, docId))
+  const marks = unsentMarks(sessionId).filter((mark) => mark.docId !== docId)
+  if (localStorage.getItem(docKey(sessionId, path)) === docId) localStorage.removeItem(docKey(sessionId, path))
+  writeList(unsentKey(sessionId), marks)
+}
+
 /**
  * Sets aside every unsent edit of a session that can't take them any more, as
  * soon as no tab has it open, and returns all its kept texts. For a page that
@@ -173,7 +218,11 @@ function withOpenLock<T>(sessionId: string, mode: LockMode, run: () => Promise<T
  * itself when it finds out, and for one whose person may only view the
  * workspace now.
  */
-export function keepUnsentTexts(sessionId: string, reason: KeptText['reason'] = 'discarded'): Promise<KeptText[]> {
+export function keepUnsentTexts(
+  workspace: string,
+  sessionId: string,
+  reason: KeptText['reason'] = 'discarded',
+): Promise<KeptText[]> {
   return withOpenLock(sessionId, 'exclusive', async () => {
     for (const [docId, path] of new Map(unsentMarks(sessionId).map((mark) => [mark.docId, mark.path]))) {
       const doc = new Y.Doc()
@@ -182,22 +231,48 @@ export function keepUnsentTexts(sessionId: string, reason: KeptText['reason'] = 
       try {
         // A copy with nothing in it, not even deleted text, was already set aside by another tab.
         if (doc.store.clients.size)
-          keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
+          keep(sessionId, { workspace, path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
       } catch {
         // No room for it: the saved copy and its marks stay.
         doc.destroy()
         continue
       }
-      await stored.clearData()
       doc.destroy()
-      if (localStorage.getItem(docKey(sessionId, path)) === docId) localStorage.removeItem(docKey(sessionId, path))
-      writeList(
-        unsentKey(sessionId),
-        unsentMarks(sessionId).filter((mark) => mark.docId !== docId),
-      )
+      await clearUnsent(sessionId, docId, path)
     }
     return keptTexts(sessionId)
   })
+}
+
+/** An unsent edit still on this device, ready to be sent if its person gets access again. */
+export type UnsentText = KeptText & { sessionId: string; docId: string }
+
+/**
+ * The files of a workspace with unsent edits, for someone who has no access to
+ * it now. It only looks: nothing says that the sessions are gone.
+ */
+export async function unsentInWorkspace(workspace: string): Promise<UnsentText[]> {
+  const found: UnsentText[] = []
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(unsentKey(''))) continue
+    const sessionId = key.slice(unsentKey('').length)
+    const marks = unsentMarks(sessionId)
+    if (!marks.some((mark) => isSameWorkspace(mark.workspace, workspace))) continue
+    for (const [docId, path] of new Map(marks.map((mark) => [mark.docId, mark.path]))) {
+      const doc = new Y.Doc()
+      const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
+      await stored.whenSynced
+      if (doc.store.clients.size)
+        found.push({ workspace, sessionId, docId, path, text: doc.getText(TEXT).toString(), reason: 'no-access', at: Date.now() })
+      doc.destroy()
+    }
+  }
+  return found
+}
+
+/** Deletes an unsent edit from this device, once no tab has its session open. */
+export function deleteUnsent({ sessionId, docId, path }: UnsentText): Promise<void> {
+  return withOpenLock(sessionId, 'exclusive', () => clearUnsent(sessionId, docId, path))
 }
 
 /** Heard by every tab, the signing-out one included: a document open in any would otherwise stay. */
@@ -535,7 +610,6 @@ export class SessionSocket extends Emitter {
   /** Tells this tab's marks in localStorage from other tabs'. */
   readonly tab = Math.random().toString(36).slice(2)
   private edits = 0
-  private kept: KeptText[]
   private notices: SessionNotice[] = []
   private people: Present[] = []
   private lookingAt: string | null = null
@@ -566,7 +640,6 @@ export class SessionSocket extends Emitter {
     const released = new Promise<void>((resolve) => (this.releaseLock = resolve))
     void withOpenLock(sessionId, 'shared', () => released)
     this.unsent = new Set(unsentMarks(sessionId).map((mark) => mark.docId))
-    this.kept = keptTexts(sessionId)
     this.followUnsent()
     this.connect()
     window.addEventListener('online', this.reconnectNow)
@@ -579,15 +652,6 @@ export class SessionSocket extends Emitter {
   get unsaved() {
     return this.getUnsaved()
   }
-  /** Texts set aside because their file or the session went away while this device was offline. */
-  getKept = () => this.kept
-
-  dismissKept(kept: KeptText) {
-    dismissKeptText(this.sessionId, kept)
-    this.kept = keptTexts(this.sessionId)
-    this.emit()
-  }
-
   /** Everyone in the session, this person included; as last known while offline. */
   getPeople = () => this.people
 
@@ -812,8 +876,7 @@ export class SessionSocket extends Emitter {
     const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((docIds) => docIds?.has(docId))
     if (!mayBeLost && marks.length === 0) return
     // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
-    keep(this.sessionId, { path: marks[0]?.path ?? path, text, reason, at: Date.now() })
-    this.kept = keptTexts(this.sessionId)
+    keep(this.sessionId, { workspace: this.workspace, path: marks[0]?.path ?? path, text, reason, at: Date.now() })
     this.unmark(marks)
     this.unsent.delete(docId)
     this.forgetSent(docId)
@@ -873,7 +936,7 @@ export class SessionSocket extends Emitter {
     this.files.clear()
     for (const { file } of files) file.close()
     this.releaseLock()
-    this.kept = await keepUnsentTexts(this.sessionId)
+    await keepUnsentTexts(this.workspace, this.sessionId)
     this.unsent.clear()
     this.emit()
   }
@@ -887,7 +950,7 @@ export class SessionSocket extends Emitter {
   private markUnsent(docId: string, path: string) {
     this.unsent.add(docId)
     const others = unsentMarks(this.sessionId).filter((mark) => mark.docId !== docId || mark.tab !== this.tab)
-    writeList(unsentKey(this.sessionId), [...others, { docId, path, tab: this.tab, edit: ++this.edits }])
+    writeList(unsentKey(this.sessionId), [...others, { workspace: this.workspace, docId, path, tab: this.tab, edit: ++this.edits }])
   }
 
   private unmark(marks: Unsent[]) {
@@ -941,13 +1004,4 @@ export class SessionSocket extends Emitter {
     this.edited = edited
     this.emit()
   }
-}
-
-const COLORS = ['#e11d48', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#2563eb', '#7c3aed', '#c026d3']
-
-/** A stable cursor colour per person. */
-export function userColor(id: string) {
-  let hash = 0
-  for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
-  return COLORS[hash % COLORS.length]
 }

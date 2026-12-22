@@ -1,10 +1,15 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
-use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::panic::AssertUnwindSafe;
+mod history;
+mod remote;
+mod search;
+
+pub use history::*;
+pub use remote::*;
+pub use search::*;
+
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use git2::{
@@ -145,11 +150,10 @@ fn sides<'r>(
     session: Oid,
     renames: &[(String, String)],
 ) -> Result<Sides<'r>> {
-    let tree = |commit: Oid| -> Result<git2::Tree<'r>> { Ok(repo.find_commit(commit)?.tree()?) };
     let mut sides = Sides {
-        base: tree(base)?,
-        head: tree(head)?,
-        session: tree(session)?,
+        base: tree_of(repo, base)?,
+        head: tree_of(repo, head)?,
+        session: tree_of(repo, session)?,
     };
     let (mut base_update, mut head_update) = (TreeUpdateBuilder::new(), TreeUpdateBuilder::new());
     for (from, to) in current_renames(&changed_files(repo, base, session)?, renames) {
@@ -252,121 +256,6 @@ pub enum Squash {
     Conflicts(Vec<String>),
 }
 
-/// Opens the bare clone at `path`, cloning `url` first if it isn't there.
-pub fn open_or_clone(path: &Path, url: &str) -> Result<Repository> {
-    if path.exists() {
-        return Repository::open_bare(path).with_context(|| format!("opening {}", path.display()));
-    }
-    let repo = Repository::init_bare(path)?;
-    repo.remote_with_fetch("origin", url, "+refs/heads/*:refs/heads/*")?;
-    Ok(repo)
-}
-
-/// How to authenticate to the remote: a GitHub App installation token, or
-/// nothing for a remote that needs none.
-pub type Token = Option<String>;
-
-fn callbacks(token: &Token) -> git2::RemoteCallbacks<'_> {
-    let mut callbacks = git2::RemoteCallbacks::new();
-    if let Some(token) = token {
-        callbacks
-            .credentials(move |_, _, _| git2::Cred::userpass_plaintext("x-access-token", token));
-    }
-    callbacks
-}
-
-/// The remote repository said no or couldn't be reached. Unlike other
-/// failures, the person committing is told this reason.
-#[derive(Debug)]
-pub enum RemoteError {
-    /// The remote took the connection and refused the push (a hook, branch
-    /// protection); the text is the remote's own.
-    Refused(String),
-    /// The remote couldn't be reached or didn't let the editor in.
-    Unreachable(&'static str),
-}
-
-impl std::fmt::Display for RemoteError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Refused(reason) => write!(f, "the repository refused the push: {reason}"),
-            Self::Unreachable(reason) => write!(f, "{reason}"),
-        }
-    }
-}
-
-impl std::error::Error for RemoteError {}
-
-const UNREACHABLE: &str = "the repository couldn't be reached";
-const NOT_FOUND: &str = "the repository wasn't found";
-const NO_ACCESS: &str = "the editor was refused access to the repository";
-
-/// A failed fetch or push, as a `RemoteError` when the remote is the cause.
-/// The error's own text can name hosts and paths, so it only goes to the log.
-fn remote_error(e: git2::Error, doing: &'static str) -> anyhow::Error {
-    use git2::{ErrorClass, ErrorCode};
-    // Over HTTP, a refusal only shows as the status code in the error's text.
-    let status = |code: &str| {
-        e.class() == ErrorClass::Http && e.message().ends_with(&format!("status code: {code}"))
-    };
-    let reason = match (e.code(), e.class()) {
-        (ErrorCode::Auth, _) => NO_ACCESS,
-        _ if status("401") || status("403") => NO_ACCESS,
-        (ErrorCode::NotFound, ErrorClass::Repository | ErrorClass::Http) => NOT_FOUND,
-        _ if status("404") => NOT_FOUND,
-        (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Ssl | ErrorClass::Ssh) => UNREACHABLE,
-        (_, ErrorClass::Os) => UNREACHABLE,
-        _ => return anyhow::Error::new(e).context(doing),
-    };
-    tracing::warn!("{doing}: {e}");
-    anyhow::Error::new(RemoteError::Unreachable(reason)).context(doing)
-}
-
-/// What a repository named for a new workspace turns out to be.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Remote {
-    Ready,
-    /// No commits yet, on any branch.
-    Empty,
-    NoSuchBranch,
-}
-
-/// Asks the remote at `url` whether it has `branch`, without a clone.
-pub fn check_remote(url: &str, branch: &str, token: &Token) -> Result<Remote> {
-    let mut remote = git2::Remote::create_detached(url)?;
-    let connection = remote
-        .connect_auth(git2::Direction::Fetch, Some(callbacks(token)), None)
-        .map_err(|e| remote_error(e, "looking at the remote"))?;
-    let wanted = format!("refs/heads/{branch}");
-    let mut found = Remote::Empty;
-    for head in connection.list()? {
-        // `name` panics on a name that isn't UTF-8, which git allows; the
-        // branch asked for is another one.
-        match std::panic::catch_unwind(AssertUnwindSafe(|| head.name())) {
-            Ok(name) if name == wanted => return Ok(Remote::Ready),
-            Ok(name) if !name.starts_with("refs/heads/") => {}
-            _ => found = Remote::NoSuchBranch,
-        }
-    }
-    Ok(found)
-}
-
-/// Brings `branch` up to date with the remote. Only that branch: a branch that
-/// was replaced on the remote by one inside it (`x` by `x/y`) can't be fetched
-/// while the old one is still here, and would fail the whole fetch. Tags likewise.
-pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
-    let mut options = git2::FetchOptions::new();
-    options.remote_callbacks(callbacks(token));
-    options.download_tags(git2::AutotagOption::None);
-    repo.find_remote("origin")?
-        .fetch(
-            &[format!("+refs/heads/{branch}:refs/heads/{branch}")],
-            Some(&mut options),
-            None,
-        )
-        .map_err(|e| remote_error(e, "fetching from the remote"))
-}
-
 pub fn branch_head(repo: &Repository, branch: &str) -> Result<Oid> {
     repo.refname_to_id(&format!("refs/heads/{branch}"))
         .with_context(|| format!("branch {branch} not found"))
@@ -389,9 +278,13 @@ pub fn delete_ref(repo: &Repository, name: &str) -> Result<()> {
     }
 }
 
+fn tree_of(repo: &Repository, commit: Oid) -> Result<git2::Tree<'_>> {
+    Ok(repo.find_commit(commit)?.tree()?)
+}
+
 /// Every file at `commit`, sorted by path.
 pub fn list_files(repo: &Repository, commit: Oid) -> Result<Vec<TreeEntry>> {
-    let tree = repo.find_commit(commit)?.tree()?;
+    let tree = tree_of(repo, commit)?;
     let mut entries = Vec::new();
     tree.walk(TreeWalkMode::PreOrder, |dir, entry| {
         if entry.kind() == Some(ObjectType::Blob)
@@ -415,7 +308,7 @@ pub fn list_files(repo: &Repository, commit: Oid) -> Result<Vec<TreeEntry>> {
 
 /// The file's content at `commit`, or `None` if it isn't there.
 pub fn read_file(repo: &Repository, commit: Oid, path: &str) -> Result<Option<Vec<u8>>> {
-    let tree = repo.find_commit(commit)?.tree()?;
+    let tree = tree_of(repo, commit)?;
     match tree.get_path(Path::new(path)) {
         Ok(entry) if entry.kind() == Some(ObjectType::Blob) => {
             Ok(Some(repo.find_blob(entry.id())?.content().to_vec()))
@@ -433,7 +326,7 @@ pub fn read_files(
     commit: Oid,
     wanted: impl Fn(&str) -> bool,
 ) -> Result<Vec<Vec<u8>>> {
-    let tree = repo.find_commit(commit)?.tree()?;
+    let tree = tree_of(repo, commit)?;
     let mut found = Vec::new();
     tree.walk(TreeWalkMode::PreOrder, |dir, entry| {
         if entry.kind() == Some(ObjectType::Blob)
@@ -468,14 +361,7 @@ pub fn commit_changes(
     for change in changes {
         match change {
             Change::Put { path, content } => {
-                // Keep the executable bit of a file that already has one.
-                let mode = match base.get_path(Path::new(path)) {
-                    Ok(e) if e.filemode() == i32::from(FileMode::BlobExecutable) => {
-                        FileMode::BlobExecutable
-                    }
-                    _ => FileMode::Blob,
-                };
-                update.upsert(path, repo.blob(content)?, mode)?;
+                update.upsert(path, repo.blob(content)?, mode_for_content(&base, path))?;
             }
             Change::Delete { path } => {
                 base.get_path(Path::new(path))
@@ -511,19 +397,25 @@ pub type Entry = (Oid, i32);
 
 /// The file `path` at `commit`; `None` if it isn't there or is a folder.
 pub fn file_entry(repo: &Repository, commit: Oid, path: &str) -> Result<Option<Entry>> {
-    let tree = repo.find_commit(commit)?.tree()?;
-    Ok(entry_at(&tree, path).filter(|_| !is_folder(&tree, path)))
+    Ok(file_at(&tree_of(repo, commit)?, path))
+}
+
+fn file_at(tree: &git2::Tree, path: &str) -> Option<Entry> {
+    entry_at(tree, path).filter(|_| !is_folder(tree, path))
 }
 
 /// `content` as the file `path` at `commit`, still executable if that is.
 pub fn content_entry(repo: &Repository, commit: Oid, path: &str, content: &[u8]) -> Result<Entry> {
-    let executable = i32::from(FileMode::BlobExecutable);
-    let now = file_entry(repo, commit, path)?;
-    let mode = match now {
-        Some((_, mode)) if mode == executable => mode,
-        _ => FileMode::Blob.into(),
-    };
-    Ok((repo.blob(content)?, mode))
+    let mode = mode_for_content(&tree_of(repo, commit)?, path);
+    Ok((repo.blob(content)?, mode.into()))
+}
+
+/// The mode for new content of `path`: still executable if the file there is.
+fn mode_for_content(tree: &git2::Tree, path: &str) -> FileMode {
+    match entry_at(tree, path) {
+        Some((_, mode)) if mode == i32::from(FileMode::BlobExecutable) => FileMode::BlobExecutable,
+        _ => FileMode::Blob,
+    }
 }
 
 /// The files that putting a file at `path` would replace, with their content:
@@ -531,8 +423,7 @@ pub fn content_entry(repo: &Repository, commit: Oid, path: &str, content: &[u8])
 /// `path` is in.
 pub fn in_the_way(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
     let mut files = folder_files(repo, commit, path)?;
-    let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
-    for file in folders.chain([path]) {
+    for file in folders_of(path).chain([path]) {
         if let Some(content) = read_file(repo, commit, file)? {
             files.push((file.to_owned(), content));
         }
@@ -560,7 +451,7 @@ pub fn put_back(
 /// The files in the folder `path` at `commit`, with their content; none if
 /// `path` isn't a folder there.
 pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
-    let tree = repo.find_commit(commit)?.tree()?;
+    let tree = tree_of(repo, commit)?;
     if !is_folder(&tree, path) {
         return Ok(Vec::new());
     }
@@ -578,18 +469,19 @@ pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(S
 
 /// Identifies the content of `path` at `commit`; `None` if it isn't there.
 pub fn file_version(repo: &Repository, commit: Oid, path: &str) -> Result<Option<String>> {
-    let tree = repo.find_commit(commit)?.tree()?;
-    Ok(tree
-        .get_path(Path::new(path))
-        .ok()
-        .map(|entry| entry.id().to_string()))
+    Ok(version_in(&tree_of(repo, commit)?, path))
+}
+
+fn version_in(tree: &git2::Tree, path: &str) -> Option<String> {
+    entry_at(tree, path).map(|(id, _)| id.to_string())
 }
 
 /// Whether some of what the session changed is in `head` too: a change that is
 /// no longer the session's own.
 pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid) -> Result<bool> {
-    let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
-    let (base_tree, session_tree, head_tree) = (tree(base)?, tree(session)?, tree(head)?);
+    let base_tree = tree_of(repo, base)?;
+    let session_tree = tree_of(repo, session)?;
+    let head_tree = tree_of(repo, head)?;
     for file in changed_files(repo, base, session)? {
         if is_settled(&base_tree, &session_tree, &head_tree, &file.path)
             || with_shared_changes(repo, &base_tree, &session_tree, &head_tree, &file.path)?
@@ -603,29 +495,15 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
 
 /// Whether `tree` has a file where `path` needs a folder.
 fn is_blocked(tree: &git2::Tree, path: &str) -> bool {
-    path.match_indices('/').any(|(end, _)| {
-        let folder = &path[..end];
-        entry_at(tree, folder).is_some() && !is_folder(tree, folder)
-    })
+    folders_of(path).any(|folder| is_file(tree, folder))
 }
 
 /// Whether `head` has all of the session's change to `path`. A file both
 /// added is the branch's, also if only one of the two can run.
 fn is_settled(base: &git2::Tree, session: &git2::Tree, head: &git2::Tree, path: &str) -> bool {
-    let now = regular_file(session, path);
+    let now = file_content(session, path);
     entry_at(session, path) == entry_at(head, path)
-        || (regular_file(base, path).is_none() && now.is_some() && now == regular_file(head, path))
-}
-
-/// The content of `path` if it is a file that isn't a link.
-fn regular_file(tree: &git2::Tree, path: &str) -> Option<Oid> {
-    let entry = tree.get_path(Path::new(path)).ok()?;
-    let regular = matches!(file_mode(&entry), FileMode::Blob | FileMode::BlobExecutable);
-    (regular && entry.kind() == Some(ObjectType::Blob)).then(|| entry.id())
-}
-
-fn entry_id(tree: &git2::Tree, path: &str) -> Option<Oid> {
-    tree.get_path(Path::new(path)).ok().map(|entry| entry.id())
+        || (file_content(base, path).is_none() && now.is_some() && now == file_content(head, path))
 }
 
 /// `path` as `base` has it, plus the changes to it that the session and `head`
@@ -639,8 +517,8 @@ fn with_shared_changes(
 ) -> Result<Option<Oid>> {
     // The same content is shared as a whole, also if it isn't text. Only
     // whether the file can run may still differ.
-    let (was, now) = (regular_file(base, path), regular_file(session, path));
-    if was.is_some() && now.is_some() && was != now && now == regular_file(head, path) {
+    let (was, now) = (file_content(base, path), file_content(session, path));
+    if was.is_some() && now.is_some() && was != now && now == file_content(head, path) {
         return Ok(now);
     }
     let text = |tree: &git2::Tree| -> Option<git2::Blob> {
@@ -664,44 +542,52 @@ fn with_shared_changes(
     Ok(Some(repo.blob(&lines.concat())?))
 }
 
-/// Some lines (counted from 0) of a text replaced by others.
+/// Lines of a text, counted from 0.
+type LineRange = std::ops::Range<usize>;
+
+/// Some lines of a text replaced by others.
 #[derive(PartialEq)]
 struct LineEdit<'a> {
-    replaced: std::ops::Range<usize>,
+    replaced: LineRange,
     with: Vec<&'a [u8]>,
 }
 
 /// What turns `old` into `new`, from top to bottom.
 fn line_edits<'a>(old: &[u8], new: &'a [u8]) -> Result<Vec<LineEdit<'a>>> {
+    let lines = lines(new);
+    let changed = changed_lines(old, new)?.into_iter();
+    Ok(changed
+        .map(|(replaced, with)| LineEdit {
+            replaced,
+            with: lines[with].to_vec(),
+        })
+        .collect())
+}
+
+/// The lines of `old` that differ and those of `new` in their place, from top
+/// to bottom. Neighbouring lines that were each replaced by
+/// one are separate, so that one of them can be taken without the other.
+pub fn changed_lines(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
     let mut options = git2::DiffOptions::new();
-    options.context_lines(0).interhunk_lines(0);
+    options.context_lines(0).interhunk_lines(0).force_text(true);
     let patch = git2::Patch::from_buffers(old, None, new, None, Some(&mut options))?;
-    let new = lines(new);
     // Hunks count lines from 1, and an empty side is given as the line before it.
     let range = |start: u32, count: u32| {
         let start = start as usize - usize::from(count > 0);
         start..start + count as usize
     };
-    let mut edits = Vec::new();
+    let mut changed = Vec::new();
     for index in 0..patch.num_hunks() {
         let (hunk, _) = patch.hunk(index)?;
-        let replaced = range(hunk.old_start(), hunk.old_lines());
-        let with = &new[range(hunk.new_start(), hunk.new_lines())];
-        if replaced.len() == with.len() {
-            // Neighbouring lines, each replaced by one: separate edits, so that
-            // one of them can be shared without the other.
-            edits.extend(replaced.zip(with).map(|(line, with)| LineEdit {
-                replaced: line..line + 1,
-                with: vec![*with],
-            }));
+        let old = range(hunk.old_start(), hunk.old_lines());
+        let new = range(hunk.new_start(), hunk.new_lines());
+        if old.len() == new.len() {
+            changed.extend(old.zip(new).map(|(old, new)| (old..old + 1, new..new + 1)));
         } else {
-            edits.push(LineEdit {
-                replaced,
-                with: with.to_vec(),
-            });
+            changed.push((old, new));
         }
     }
-    Ok(edits)
+    Ok(changed)
 }
 
 /// The text's lines, each with its line ending.
@@ -779,8 +665,8 @@ fn session_base_message(marks: &[(String, String)]) -> String {
 
 /// What the session changed relative to `base`.
 pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<ChangedFile>> {
-    let old = repo.find_commit(base)?.tree()?;
-    let new = repo.find_commit(session)?.tree()?;
+    let old = tree_of(repo, base)?;
+    let new = tree_of(repo, session)?;
     let diff = repo.diff_tree_to_tree(Some(&old), Some(&new), None)?;
     let mut files = Vec::new();
     for delta in diff.deltas() {
@@ -847,15 +733,14 @@ pub fn describe_changes(
 /// files as the session has them. `None` if one of them isn't a changed file.
 pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> Result<Option<Oid>> {
     let base_commit = repo.find_commit(base)?;
-    let session_tree = repo.find_commit(session)?.tree()?;
+    let session_tree = tree_of(repo, session)?;
     let changed = changed_files(repo, base, session)?;
     let mut files = Vec::new();
     for path in paths {
         if !changed.iter().any(|file| file.path == *path) {
             return Ok(None);
         }
-        let entry = entry_at(&session_tree, path).filter(|_| !is_folder(&session_tree, path));
-        files.push((path.clone(), entry));
+        files.push((path.clone(), file_at(&session_tree, path)));
     }
     let tree = with_entries(repo, base_commit.tree()?, &files)?;
     let sig = editor_signature()?;
@@ -920,13 +805,7 @@ fn fork_point<'r>(head: &git2::Commit<'r>, settled: &[Settled]) -> Result<git2::
     let mut commit = head.clone();
     for _ in 0..FORK_SEARCH {
         let tree = commit.tree()?;
-        waiting.retain(|file| {
-            let version = tree
-                .get_path(Path::new(&file.path_before))
-                .ok()
-                .map(|e| e.id().to_string());
-            version != file.base_version
-        });
+        waiting.retain(|file| version_in(&tree, &file.path_before) != file.base_version);
         if waiting.is_empty() {
             return Ok(commit);
         }
@@ -959,8 +838,8 @@ pub fn squash(
 ) -> Result<Squash> {
     let branch_ref = format!("refs/heads/{branch}");
     let head = repo.find_commit(repo.refname_to_id(&branch_ref)?)?;
-    let base_tree = repo.find_commit(base)?.tree()?;
-    let session_tree = repo.find_commit(session)?.tree()?;
+    let base_tree = tree_of(repo, base)?;
+    let session_tree = tree_of(repo, session)?;
     if session_tree.id() == base_tree.id() && settled.is_empty() {
         return Ok(Squash::NothingToCommit);
     }
@@ -988,13 +867,13 @@ pub fn squash(
     // the session had them, the settled ones from before they were settled.
     let fork = fork_point(&head, settled)?;
     let fork_tree = fork.tree()?;
-    let mut files: Vec<(String, Option<(Oid, FileMode)>)> = Vec::new();
+    let mut files: Vec<(String, Option<Entry>)> = Vec::new();
     for file in changed_files(repo, base, session)? {
         if settled.iter().any(|s| s.path == file.path) {
             continue;
         }
-        let entry = session_tree.get_path(Path::new(&file.path)).ok();
-        files.push((file.path, entry.map(|e| (e.id(), file_mode(&e)))));
+        let entry = entry_at(&session_tree, &file.path);
+        files.push((file.path, entry));
     }
     // The settled ones go last: where one was a file and is now a folder the
     // session has since edited in, the file is what the session's side had.
@@ -1004,25 +883,18 @@ pub fn squash(
             // A folder there now says nothing about the file `ours` was.
             .filter_map(|tree| tree.get_path(Path::new(&file.path)).ok())
             .find(|e| e.kind() != Some(ObjectType::Tree))
-            .map(|e| file_mode(&e))
-            .unwrap_or(FileMode::Blob);
+            .map_or(FileMode::Blob, |e| file_mode(&e))
+            .into();
         let entry = match &file.ours {
             Some(content) => Some((repo.blob(content)?, mode)),
             // No file, but it can be a folder the session kept.
-            None => entry_at(&session_tree, &file.path)
-                .filter(|_| is_folder(&session_tree, &file.path))
-                .map(|(id, _)| (id, FileMode::Tree)),
+            None => {
+                entry_at(&session_tree, &file.path).filter(|_| is_folder(&session_tree, &file.path))
+            }
         };
         files.push((file.path.clone(), entry));
     }
-    // Deletions go first: a settled path without a file was deleted, or was a
-    // folder, whose files are then put in.
-    files.sort_by_key(|(_, entry)| entry.is_some());
-    let mut ours_tree = fork_tree.clone();
-    for (path, entry) in &files {
-        let entry = entry.map(|(id, mode)| (id, i32::from(mode)));
-        ours_tree = with_entry(repo, &ours_tree, path, entry)?;
-    }
+    let ours_tree = with_entries(repo, fork_tree, &files)?;
     let summary = message.lines().next().unwrap_or_default();
     let ours_commit = repo.commit(
         None,
@@ -1065,8 +937,8 @@ pub fn squash(
 /// Returns the session's new `(base, tip)`; its ref is moved to the tip.
 pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Result<(Oid, Oid)> {
     let tip = repo.refname_to_id(session_ref)?;
-    let base_tree = repo.find_commit(base)?.tree()?;
-    let tip_tree = repo.find_commit(tip)?.tree()?;
+    let base_tree = tree_of(repo, base)?;
+    let tip_tree = tree_of(repo, tip)?;
     let head_commit = repo.find_commit(head)?;
     let head_tree = head_commit.tree()?;
 
@@ -1118,18 +990,15 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
         let mut tree = head_tree.clone();
         for file in &changed {
             let entry = entry_at(from, &file.path);
-            for (end, _) in file.path.match_indices('/') {
-                let folder = &file.path[..end];
+            for folder in folders_of(&file.path) {
                 // Only where the session has a folder there. And checked in
                 // `tree` too: an earlier file of the same folder has already
                 // put the folder in place.
                 // A file `from` has as well stays: the session is already
                 // compared against it, as after settling this same clash.
-                let from_has_file = entry_at(from, folder).is_some() && !is_folder(from, folder);
                 let in_the_way = is_folder(&tip_tree, folder)
-                    && !from_has_file
-                    && entry_at(&tree, folder).is_some()
-                    && !is_folder(&tree, folder);
+                    && !is_file(from, folder)
+                    && is_file(&tree, folder);
                 if in_the_way {
                     tree = with_entry(
                         repo,
@@ -1149,7 +1018,7 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let mut marks = Vec::new();
     for file in &changed {
         let version = started_from(repo, base, &file.path)?;
-        let compared = entry_id(&base_tree, &file.path).map(|id| id.to_string());
+        let compared = version_in(&base_tree, &file.path);
         if let Some(version) = version.filter(|version| Some(version) != compared.as_ref()) {
             marks.push((version, file.path.clone()));
         }
@@ -1165,25 +1034,35 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
             marks.push((file.id().to_string(), path.to_owned()));
         }
     }
-    let sig = editor_signature()?;
-    let new_base = repo.commit(
-        None,
-        &sig,
-        &sig,
-        &session_base_message(&marks),
+    move_session(
+        repo,
+        session_ref,
+        &head_commit,
+        &marks,
         &new_base_tree,
-        &[&head_commit],
-    )?;
-    let new_tip = repo.commit(
-        None,
-        &sig,
-        &sig,
-        AUTOSAVE,
         &new_tip_tree,
-        &[&repo.find_commit(new_base)?],
-    )?;
-    set_ref(repo, session_ref, new_tip, "follow")?;
-    Ok((new_base, new_tip))
+        "follow",
+    )
+}
+
+/// Puts a session on a new base commit made of `base_tree` on top of `parent`,
+/// with `tip_tree` as its content. Returns its new `(base, tip)`.
+fn move_session(
+    repo: &Repository,
+    session_ref: &str,
+    parent: &git2::Commit,
+    marks: &[(String, String)],
+    base_tree: &git2::Tree,
+    tip_tree: &git2::Tree,
+    log: &str,
+) -> Result<(Oid, Oid)> {
+    let sig = editor_signature()?;
+    let message = session_base_message(marks);
+    let base = repo.commit(None, &sig, &sig, &message, base_tree, &[parent])?;
+    let base_commit = repo.find_commit(base)?;
+    let tip = repo.commit(None, &sig, &sig, AUTOSAVE, tip_tree, &[&base_commit])?;
+    set_ref(repo, session_ref, tip, log)?;
+    Ok((base, tip))
 }
 
 /// The versions of a file that can't be merged at commit. When both sides are
@@ -1304,10 +1183,7 @@ fn conflicts_in(merged: &git2::Index, sides: &Sides) -> Result<Vec<String>> {
         .iter()
         .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
         .collect();
-    let folders = all.iter().flat_map(|path| {
-        let ends = path.match_indices('/').map(|(end, _)| end);
-        ends.map(|end| &path[..end])
-    });
+    let folders = all.iter().flat_map(|path| folders_of(path));
     paths.extend(folders.filter(|f| all.contains(*f)).map(str::to_owned));
     paths.sort();
     paths.dedup();
@@ -1367,9 +1243,8 @@ pub fn resolve(
     keep: Keep,
     seen: Seen,
 ) -> Result<Resolved> {
-    let (mine_version, theirs_seen) = (seen.mine, seen.theirs);
     let head = branch_head(repo, branch)?;
-    let head_tree = repo.find_commit(head)?.tree()?;
+    let head_tree = tree_of(repo, head)?;
     let base_commit = repo.find_commit(base)?;
     let tip = repo.refname_to_id(session_ref)?;
     let tip_commit = repo.find_commit(tip)?;
@@ -1377,20 +1252,20 @@ pub fn resolve(
     // The same file as the one compared in `sides`.
     let moved = is_free(&head_tree, path) && plain_file(&head_tree, path_before).is_some();
     let theirs_path = if moved { path_before } else { path };
-    let theirs = head_tree.get_path(Path::new(theirs_path)).ok();
+    let theirs = entry_at(&head_tree, theirs_path);
 
     // The choice was made looking at an older text than the session has now.
-    if let Some(seen) = mine_version
-        && file_version(repo, tip, path)?.as_deref() != Some(seen)
+    if let Some(mine) = seen.mine
+        && file_version(repo, tip, path)?.as_deref() != Some(mine)
     {
         return Ok(Resolved::Stale);
     }
-    // Or at an older version than the default branch has now (`None` in
-    // `theirs_seen`: the file was deleted there).
-    let theirs_version = theirs.as_ref().map(|entry| entry.id().to_string());
+    // Or at an older version than the default branch has now (`None`: the
+    // file was deleted there).
+    let theirs_version = theirs.map(|(id, _)| id.to_string());
     let theirs_seen = match &keep {
         Keep::Merged { theirs_version, .. } => Some(Some(theirs_version.as_str())),
-        _ => theirs_seen,
+        _ => seen.theirs,
     };
     if theirs_seen.is_some_and(|seen| seen != theirs_version.as_deref()) {
         return Ok(Resolved::Stale);
@@ -1410,18 +1285,12 @@ pub fn resolve(
         return Ok(Resolved::Folder);
     }
 
-    // `tree` with the file as the default branch has it now, called `path`.
-    let with_theirs = |tree: &git2::Tree, path: &str| -> Result<git2::Tree> {
-        let theirs = theirs.as_ref().map(|entry| (entry.id(), entry.filemode()));
-        with_entry(repo, tree, path, theirs)
-    };
-
     // Comparing against the default branch's version makes the session's
     // version of the file the only change to it.
-    let new_base_tree = with_theirs(&base_commit.tree()?, theirs_path)?;
+    let new_base_tree = with_entry(repo, &base_commit.tree()?, theirs_path, theirs)?;
     let new_tip_tree = match keep {
         Keep::Mine => tip_commit.tree()?,
-        Keep::Theirs => with_theirs(&tip_commit.tree()?, path)?,
+        Keep::Theirs => with_entry(repo, &tip_commit.tree()?, path, theirs)?,
         Keep::Merged { text, .. } => {
             let tree = tip_commit.tree()?;
             let mode = file_mode(&tree.get_path(Path::new(path))?);
@@ -1434,25 +1303,21 @@ pub fn resolve(
     // Keeping a folder keeps every file in it, edited or not.
     let inside = format!("{path}/");
     marks.retain(|(_, marked)| marked != path && !marked.starts_with(&inside));
-    let sig = editor_signature()?;
-    let new_base = repo.commit(
-        None,
-        &sig,
-        &sig,
-        &session_base_message(&marks),
+    let (new_base, _) = move_session(
+        repo,
+        session_ref,
+        &base_commit,
+        &marks,
         &new_base_tree,
-        &[&base_commit],
-    )?;
-    let new_tip = repo.commit(
-        None,
-        &sig,
-        &sig,
-        AUTOSAVE,
         &new_tip_tree,
-        &[&repo.find_commit(new_base)?],
+        "resolve",
     )?;
-    set_ref(repo, session_ref, new_tip, "resolve")?;
     Ok(Resolved::Done(new_base))
+}
+
+/// The content of `path` if it is a file that isn't a link.
+fn file_content(tree: &git2::Tree, path: &str) -> Option<Oid> {
+    plain_file(tree, path).map(|(id, _)| id)
 }
 
 /// The file `path` in `tree`; `None` if that is a folder or a link, or nothing.
@@ -1465,16 +1330,7 @@ fn plain_file(tree: &git2::Tree, path: &str) -> Option<(Oid, FileMode)> {
 
 /// Whether `tree` has nothing at `path` and no file where it needs a folder.
 fn is_free(tree: &git2::Tree, path: &str) -> bool {
-    let path = Path::new(path);
-    let mut folders = path
-        .ancestors()
-        .skip(1)
-        .filter(|f| !f.as_os_str().is_empty());
-    tree.get_path(path).is_err()
-        && folders.all(|folder| {
-            let entry = tree.get_path(folder);
-            entry.map_or(true, |entry| entry.kind() == Some(ObjectType::Tree))
-        })
+    entry_at(tree, path).is_none() && !is_blocked(tree, path)
 }
 
 /// `tree` with `path` holding `entry` (an object id and its file mode), or
@@ -1484,13 +1340,13 @@ fn with_entry<'r>(
     repo: &'r Repository,
     tree: &git2::Tree,
     path: &str,
-    entry: Option<(Oid, i32)>,
+    entry: Option<Entry>,
 ) -> Result<git2::Tree<'r>> {
     fn set(
         repo: &Repository,
         tree: Option<&git2::Tree>,
         parts: &[&str],
-        entry: Option<(Oid, i32)>,
+        entry: Option<Entry>,
     ) -> Result<Option<Oid>> {
         let mut builder = repo.treebuilder(tree)?;
         let name = parts[0];
@@ -1532,7 +1388,8 @@ fn with_entries<'r>(
     mut tree: git2::Tree<'r>,
     files: &[(String, Option<Entry>)],
 ) -> Result<git2::Tree<'r>> {
-    // Deletions first, so that none takes away what was just put there.
+    // Deletions first, so that none takes away what was just put there: a path
+    // without a file can have been a folder that others are put in.
     let (deleted, put): (Vec<_>, Vec<_>) = files.iter().partition(|(_, entry)| entry.is_none());
     for (path, entry) in deleted.into_iter().chain(put) {
         tree = with_entry(repo, &tree, path, *entry)?;
@@ -1541,7 +1398,7 @@ fn with_entries<'r>(
 }
 
 /// What `tree` has at `path`, as `with_entry` takes it.
-fn entry_at(tree: &git2::Tree, path: &str) -> Option<(Oid, i32)> {
+fn entry_at(tree: &git2::Tree, path: &str) -> Option<Entry> {
     let entry = tree.get_path(Path::new(path)).ok()?;
     Some((entry.id(), entry.filemode()))
 }
@@ -1549,6 +1406,16 @@ fn entry_at(tree: &git2::Tree, path: &str) -> Option<(Oid, i32)> {
 fn is_folder(tree: &git2::Tree, path: &str) -> bool {
     let entry = tree.get_path(Path::new(path)).ok();
     entry.is_some_and(|entry| entry.kind() == Some(ObjectType::Tree))
+}
+
+/// Whether `tree` has something at `path` that isn't a folder.
+fn is_file(tree: &git2::Tree, path: &str) -> bool {
+    entry_at(tree, path).is_some() && !is_folder(tree, path)
+}
+
+/// Every folder `path` is in, outermost first.
+fn folders_of(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(end, _)| &path[..end])
 }
 
 fn file_mode(entry: &git2::TreeEntry) -> FileMode {
@@ -1567,593 +1434,6 @@ fn editor_signature() -> Result<Signature<'static>> {
     Ok(Signature::now("BMT Typst", "typst@berkeley.mt")?)
 }
 
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export)]
-pub struct HistoryEntry {
-    pub commit: String,
-    pub author: String,
-    /// Seconds since the Unix epoch.
-    #[ts(type = "number")]
-    pub time: i64,
-    /// The first line of the message.
-    pub summary: String,
-    /// Set if this commit settled a conflict (in the file asked about, if one was).
-    pub resolved: Option<ResolvedConflict>,
-}
-
-/// A conflict settled by a commit. Either original can be read at its commit
-/// and restored from it.
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export)]
-pub struct ResolvedConflict {
-    /// The commit holding the session's side, as it was before settling.
-    pub ours: String,
-    /// The commit holding the default branch's side.
-    pub theirs: String,
-    /// The files it settled.
-    pub paths: Vec<String>,
-    /// Who edited those files in the session.
-    pub ours_by: Vec<String>,
-    /// Who committed the default branch's side: the authors of its commits to
-    /// those files since the session's side started.
-    pub theirs_by: Vec<String>,
-}
-
-/// The conflict `commit` settled, if it is one of the editor's merges; only
-/// in `path`, if one is given.
-fn resolved_conflict(
-    repo: &Repository,
-    commit: &git2::Commit,
-    path: Option<&str>,
-) -> Option<ResolvedConflict> {
-    if commit.parent_count() != 2 {
-        return None;
-    }
-    let mut paths: Vec<String> = Vec::new();
-    let mut ours_by: Vec<String> = Vec::new();
-    let mut wanted = false;
-    for line in commit.message().ok()?.lines() {
-        if let Some(settled) = line.strip_prefix(SETTLED_TRAILER) {
-            wanted = path.is_none_or(|path| path == settled);
-            if wanted {
-                paths.push(settled.to_owned());
-            }
-        } else if let Some(names) = line.strip_prefix(EDITED_BY_TRAILER)
-            && wanted
-        {
-            for name in names.split("; ").filter(|name| !name.is_empty()) {
-                if !ours_by.iter().any(|n| n == name) {
-                    ours_by.push(name.to_owned());
-                }
-            }
-        }
-    }
-    if paths.is_empty() {
-        return None;
-    }
-
-    // The branch's commits to these files since the session's side started.
-    let (theirs, ours) = (commit.parent(0).ok()?, commit.parent(1).ok()?);
-    let fork = repo.merge_base(theirs.id(), ours.id()).ok()?;
-    // The branch still has a file under the name the session renamed it from.
-    let renamed = commit_changes_of(repo, &ours).unwrap_or_default();
-    let before: Vec<&String> = paths
-        .iter()
-        .map(|path| {
-            let file = renamed.iter().find(|f| f.path == *path);
-            file.and_then(|f| f.from.as_ref()).unwrap_or(path)
-        })
-        .collect();
-    let versions = |commit: &git2::Commit| -> Vec<Option<Oid>> {
-        let tree = commit.tree().ok();
-        before
-            .iter()
-            .map(|path| Some(tree.as_ref()?.get_path(Path::new(path)).ok()?.id()))
-            .collect()
-    };
-    let mut theirs_by: Vec<String> = Vec::new();
-    let mut at = theirs.clone();
-    for _ in 0..FORK_SEARCH {
-        if at.id() == fork {
-            break;
-        }
-        let Ok(parent) = at.parent(0) else { break };
-        if versions(&at) != versions(&parent) {
-            let name = at.author().name().unwrap_or("Unknown").to_owned();
-            if !theirs_by.contains(&name) {
-                theirs_by.push(name);
-            }
-        }
-        at = parent;
-    }
-    Some(ResolvedConflict {
-        ours: ours.id().to_string(),
-        theirs: theirs.id().to_string(),
-        paths,
-        ours_by,
-        theirs_by,
-    })
-}
-
-/// One commit on the default branch and what it changed.
-#[derive(Debug)]
-pub struct LogCommit {
-    pub commit: String,
-    /// The commit before it on the branch; `None` for the first one.
-    pub parent: Option<String>,
-    pub author: String,
-    pub email: String,
-    /// Seconds since the Unix epoch.
-    pub time: i64,
-    pub summary: String,
-    pub files: Vec<ChangedFile>,
-    pub resolved: Option<ResolvedConflict>,
-}
-
-/// Which commits `log` keeps.
-#[derive(Debug, Default)]
-pub struct LogFilter {
-    /// Only commits that changed this file, followed back through renames.
-    pub path: Option<String>,
-    /// Only commits that changed something in this folder.
-    pub folder: Option<String>,
-    /// Only commits by an author with one of these (lowercase) email addresses or this name.
-    pub emails: Option<Vec<String>>,
-    pub author: Option<String>,
-}
-
-/// The files each commit changed, kept once worked out: comparing thousands of
-/// commits takes seconds, and a commit never changes.
-#[derive(Default)]
-pub struct ChangesCache(Mutex<HashMap<Oid, Arc<[ChangedFile]>>>);
-
-impl ChangesCache {
-    fn of(&self, repo: &Repository, commit: &git2::Commit) -> Result<Arc<[ChangedFile]>> {
-        if let Some(files) = self.0.lock().unwrap().get(&commit.id()) {
-            return Ok(files.clone());
-        }
-        let files: Arc<[ChangedFile]> = commit_changes_of(repo, commit)?.into();
-        self.0.lock().unwrap().insert(commit.id(), files.clone());
-        Ok(files)
-    }
-}
-
-/// What the file called `path` at `head` was called at `commit`, an earlier
-/// commit on the branch. `None` if it wasn't there yet.
-pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<Option<String>> {
-    let has = |commit: &git2::Commit, name: &str| -> Result<bool> {
-        Ok(file_entry(repo, commit.id(), name)?.is_some())
-    };
-    let mut name = path.to_owned();
-    let mut at = repo.find_commit(head)?;
-    while at.id() != commit {
-        let Ok(parent) = at.parent(0) else {
-            return Ok(None);
-        };
-        if has(&at, &name)? && !has(&parent, &name)? {
-            let changes = commit_changes_of(repo, &at)?;
-            let Some(from) = changes
-                .into_iter()
-                .find(|file| file.path == name)
-                .and_then(|file| file.from)
-            else {
-                return Ok(None);
-            };
-            name = from;
-        }
-        at = parent;
-    }
-    Ok(Some(name))
-}
-
-/// What a file that isn't at `head` any more is called there: `path` is its name
-/// at `commit`, or its last one if `commit` is `None` or not on the branch
-/// itself. `None` if it was deleted.
-pub fn name_since(
-    repo: &Repository,
-    head: Oid,
-    commit: Option<Oid>,
-    path: &str,
-) -> Result<Option<String>> {
-    // The commits after the one to start from, latest first.
-    let mut later = Vec::new();
-    let mut since_last = None;
-    let mut at = repo.find_commit(head)?;
-    loop {
-        if since_last.is_none() && file_entry(repo, at.id(), path)?.is_some() {
-            since_last = Some(later.len());
-            if commit.is_none() {
-                break;
-            }
-        }
-        if Some(at.id()) == commit {
-            since_last = Some(later.len());
-            break;
-        }
-        let Ok(parent) = at.parent(0) else {
-            break;
-        };
-        later.push(std::mem::replace(&mut at, parent));
-    }
-    later.truncate(since_last.unwrap_or(0));
-
-    let mut name = path.to_owned();
-    for commit in later.iter().rev() {
-        if file_entry(repo, commit.id(), &name)?.is_some() {
-            continue;
-        }
-        let changes = commit_changes_of(repo, commit)?;
-        let Some(renamed) = changes
-            .into_iter()
-            .find(|file| file.from.as_deref() == Some(&*name))
-        else {
-            return Ok(None);
-        };
-        name = renamed.path;
-    }
-    Ok(Some(name))
-}
-
-/// What `commit` changed relative to the commit before it on the branch. A
-/// file moved without much editing is one renamed file.
-pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec<ChangedFile>> {
-    let old = match commit.parent(0) {
-        Ok(parent) => Some(parent.tree()?),
-        Err(_) => None,
-    };
-    let mut diff = repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
-    diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
-    let mut files = Vec::new();
-    for delta in diff.deltas() {
-        let name = |file: git2::DiffFile| file.path().and_then(Path::to_str).map(str::to_owned);
-        let (path, kind, from) = match delta.status() {
-            git2::Delta::Added => (name(delta.new_file()), ChangeKind::Added, None),
-            git2::Delta::Deleted => (name(delta.old_file()), ChangeKind::Deleted, None),
-            git2::Delta::Renamed => (
-                name(delta.new_file()),
-                ChangeKind::Renamed,
-                name(delta.old_file()),
-            ),
-            _ => (name(delta.new_file()), ChangeKind::Modified, None),
-        };
-        if let Some(path) = path {
-            files.push(ChangedFile { path, kind, from });
-        }
-    }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(files)
-}
-
-fn log_commit(
-    repo: &Repository,
-    changes: &ChangesCache,
-    commit: &git2::Commit,
-    path: Option<&str>,
-) -> Result<LogCommit> {
-    let author = commit.author();
-    Ok(LogCommit {
-        commit: commit.id().to_string(),
-        parent: commit.parent_id(0).ok().map(|id| id.to_string()),
-        author: author.name().unwrap_or("Unknown").to_owned(),
-        email: author.email().unwrap_or_default().to_owned(),
-        time: commit.time().seconds(),
-        summary: commit
-            .summary()
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-            .to_owned(),
-        files: changes.of(repo, commit)?.to_vec(),
-        resolved: resolved_conflict(repo, commit, path),
-    })
-}
-
-/// One commit of the branch's history with what it changed.
-pub fn commit_details(repo: &Repository, commit: Oid) -> Result<LogCommit> {
-    log_commit(
-        repo,
-        &ChangesCache::default(),
-        &repo.find_commit(commit)?,
-        None,
-    )
-}
-
-/// The branch's commits leading up to `from` that pass `filter`, newest
-/// first, looking at no more than `limit` commits. Ones that didn't touch the
-/// file or folder asked about are cheap to pass over, so they don't count.
-/// Also returns every name the file asked about has had.
-pub fn log(
-    repo: &Repository,
-    changes: &ChangesCache,
-    from: Oid,
-    filter: &LogFilter,
-    limit: usize,
-) -> Result<(Vec<LogCommit>, Vec<String>)> {
-    let mut following = filter.path.clone();
-    let mut names: Vec<String> = following.iter().cloned().collect();
-    let folder = filter.folder.as_ref().map(|folder| format!("{folder}/"));
-    let mut commits = Vec::new();
-    let mut next = Some(repo.find_commit(from)?);
-    let mut seen = 0;
-    while let Some(commit) = next {
-        if seen == limit {
-            break;
-        }
-        next = commit.parent(0).ok();
-        if let Some(path) = following.as_deref().or(filter.folder.as_deref()) {
-            let before = next.as_ref().map(|parent| parent.tree()).transpose()?;
-            let before = before.and_then(|tree| entry_at(&tree, path));
-            let untouched = entry_at(&commit.tree()?, path) == before;
-            if untouched && resolved_conflict(repo, &commit, following.as_deref()).is_none() {
-                continue;
-            }
-        }
-        seen += 1;
-        let entry = log_commit(repo, changes, &commit, following.as_deref())?;
-
-        let mut keep = true;
-        if let Some(path) = &following {
-            let touched = entry.files.iter().find(|f| f.path == *path);
-            let renamed_away = entry.files.iter().any(|f| f.from.as_ref() == Some(path));
-            keep = touched.is_some() || renamed_away || entry.resolved.is_some();
-            // Before this commit the file had another name.
-            if let Some(from) = touched.and_then(|f| f.from.clone()) {
-                names.push(from.clone());
-                following = Some(from);
-            }
-        }
-        if let Some(folder) = &folder {
-            let inside = |path: &str| path.starts_with(folder.as_str());
-            keep &= entry
-                .files
-                .iter()
-                .any(|f| inside(&f.path) || f.from.as_deref().is_some_and(inside));
-        }
-        if filter.emails.is_some() || filter.author.is_some() {
-            let by_email = filter
-                .emails
-                .as_ref()
-                .is_some_and(|emails| emails.contains(&entry.email.to_lowercase()));
-            let by_name = filter.author.as_ref() == Some(&entry.author);
-            keep &= by_email || by_name;
-        }
-        if keep {
-            commits.push(entry);
-        }
-    }
-    Ok((commits, names))
-}
-
-/// The name and email of everyone who wrote the branch's last `limit` commits
-/// leading up to `from`, latest first.
-pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String, String)>> {
-    let mut seen = HashSet::new();
-    let mut authors = Vec::new();
-    let mut next = Some(repo.find_commit(from)?);
-    for _ in 0..limit {
-        let Some(commit) = next else { break };
-        let author = commit.author();
-        let who = (
-            author.name().unwrap_or("Unknown").to_owned(),
-            author.email().unwrap_or_default().to_owned(),
-        );
-        if seen.insert(who.clone()) {
-            authors.push(who);
-        }
-        next = commit.parent(0).ok();
-    }
-    Ok(authors)
-}
-
-/// Every path a file has had in the branch's last `limit` commits leading up
-/// to `from`, deleted ones included.
-pub fn paths(
-    repo: &Repository,
-    changes: &ChangesCache,
-    from: Oid,
-    limit: usize,
-) -> Result<BTreeSet<String>> {
-    let mut paths: BTreeSet<String> = list_files(repo, from)?
-        .into_iter()
-        .map(|file| file.path)
-        .collect();
-    let mut next = Some(repo.find_commit(from)?);
-    for _ in 0..limit {
-        let Some(commit) = next else { break };
-        next = commit.parent(0).ok();
-        for file in changes.of(repo, &commit)?.iter() {
-            paths.insert(file.path.clone());
-            paths.extend(file.from.clone());
-        }
-    }
-    Ok(paths)
-}
-
-/// The commits leading up to `from`, newest first; with `path`, only those
-/// that changed that file. Follows first parents, so a merge counts once.
-pub fn history(
-    repo: &Repository,
-    from: Oid,
-    path: Option<&str>,
-    limit: usize,
-) -> Result<Vec<HistoryEntry>> {
-    let blob_at = |commit: &git2::Commit| -> Option<Oid> {
-        let entry = commit.tree().ok()?.get_path(Path::new(path?)).ok()?;
-        Some(entry.id())
-    };
-    let mut entries = Vec::new();
-    let mut next = Some(repo.find_commit(from)?);
-    while let Some(commit) = next {
-        if entries.len() >= limit {
-            break;
-        }
-        let parent = commit.parent(0).ok();
-        // A settled conflict is part of the file's history even if the file
-        // came out as the branch already had it.
-        let resolved = resolved_conflict(repo, &commit, path);
-        let changed = path.is_none()
-            || resolved.is_some()
-            || blob_at(&commit) != parent.as_ref().and_then(blob_at);
-        if changed {
-            let author = commit.author();
-            entries.push(HistoryEntry {
-                commit: commit.id().to_string(),
-                author: author.name().unwrap_or("Unknown").to_owned(),
-                time: commit.time().seconds(),
-                summary: commit
-                    .summary()
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default()
-                    .to_owned(),
-                resolved,
-            });
-        }
-        next = parent;
-    }
-    Ok(entries)
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
-#[ts(export)]
-pub struct SearchHit {
-    pub path: String,
-    /// Counted from 1.
-    #[ts(type = "number")]
-    pub line: usize,
-    /// Where the match starts in the line, counted from 1 in UTF-16 units as the editor does.
-    #[ts(type = "number")]
-    pub column: usize,
-    /// The line, or the part of it around the match.
-    pub text: String,
-}
-
-/// The text of a file, or None if it isn't a text file. Excel also saves CSV
-/// files as UTF-16, which starts with a byte order mark, and as Windows-1252,
-/// which nothing marks.
-fn readable(bytes: &[u8]) -> Option<Cow<'_, str>> {
-    use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1252};
-    if let Some((encoding, mark)) = encoding_rs::Encoding::for_bom(bytes)
-        && (encoding == UTF_16LE || encoding == UTF_16BE)
-    {
-        return encoding.decode_without_bom_handling_and_without_replacement(&bytes[mark..]);
-    }
-    // A PDF can look like text, but what it says isn't written there as such.
-    if bytes.contains(&0) || bytes.starts_with(b"%PDF-") {
-        return None;
-    }
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return Some(text.into());
-    }
-    // Any bytes can be read as Windows-1252, but only text has no control characters.
-    let is_text = |b: &u8| !b.is_ascii_control() || b.is_ascii_whitespace();
-    bytes
-        .iter()
-        .all(is_text)
-        .then(|| WINDOWS_1252.decode_without_bom_handling(bytes).0)
-}
-
-/// Where `query`, in lower case, first is in `line`, ignoring case.
-fn find_ignoring_case(line: &str, query: &str) -> Option<usize> {
-    let at = line.to_lowercase().find(query)?;
-    // A letter's lower case can be longer or shorter than the letter.
-    let mut lower = 0;
-    line.char_indices().find_map(|(start, c)| {
-        lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
-        (at < lower).then_some(start)
-    })
-}
-
-/// Cuts a long line to the part around the byte `at`, so that one minified
-/// file can't flood the results.
-fn around(line: &str, at: usize) -> String {
-    const LONGEST: usize = 200;
-    const BEFORE: usize = 40;
-    let start = line.len() - line.trim_start().len();
-    let line = line.trim_end();
-    if line[start..].chars().count() <= LONGEST {
-        return line[start..].to_owned();
-    }
-    let before = line[start..at].chars().count();
-    let skipped = before.saturating_sub(BEFORE);
-    let shown: String = line[start..].chars().skip(skipped).take(LONGEST).collect();
-    let ellipsis = if skipped > 0 { "…" } else { "" };
-    format!("{ellipsis}{shown}")
-}
-
-/// Lines containing `query` (ignoring case) in the text files at `commit`.
-pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-    let query = query.to_lowercase();
-    let mut hits = Vec::new();
-    for file in list_files(repo, commit)? {
-        let blob = repo.find_blob(Oid::from_str(&file.blob)?)?;
-        let Some(text) = readable(blob.content()) else {
-            continue;
-        };
-        for (index, line) in text.lines().enumerate() {
-            if let Some(at) = find_ignoring_case(line, &query) {
-                hits.push(SearchHit {
-                    path: file.path.clone(),
-                    line: index + 1,
-                    column: line[..at].encode_utf16().count() + 1,
-                    text: around(line, at),
-                });
-                if hits.len() >= limit {
-                    return Ok(hits);
-                }
-            }
-        }
-    }
-    Ok(hits)
-}
-
-/// What is being pushed. The local branch only moves once the remote has it,
-/// so nobody is shown a commit that then turns out not to exist.
-const OUTGOING: &str = "refs/editor/outgoing";
-
-/// Pushes `commit` as the new head of `branch`. Fails, changing nothing, if
-/// the remote has moved on.
-pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Result<()> {
-    set_ref(repo, OUTGOING, commit, "push")?;
-    let mut rejected = None;
-    // What the remote prints while it decides, such as a hook's explanation.
-    let said = std::cell::RefCell::new(Vec::new());
-    {
-        let mut callbacks = callbacks(token);
-        callbacks.push_update_reference(|_, status| {
-            rejected = status.map(str::to_owned);
-            Ok(())
-        });
-        callbacks.sideband_progress(|text| {
-            said.borrow_mut().extend_from_slice(text);
-            true
-        });
-        let mut options = git2::PushOptions::new();
-        options.remote_callbacks(callbacks);
-        repo.find_remote("origin")?
-            .push(
-                &[format!("{OUTGOING}:refs/heads/{branch}")],
-                Some(&mut options),
-            )
-            .map_err(|e| remote_error(e, "pushing to the remote"))?;
-    }
-    let Some(status) = rejected else {
-        return set_ref(repo, &format!("refs/heads/{branch}"), commit, "push");
-    };
-    let said = String::from_utf8_lossy(&said.into_inner()).into_owned();
-    let said: Vec<&str> = said
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let reason = if said.is_empty() {
-        status
-    } else {
-        format!("{status} ({})", said.join(" "))
-    };
-    Err(RemoteError::Refused(reason).into())
-}
-
 fn signature(author: &Author) -> Result<Signature<'static>> {
     Ok(Signature::now(&author.name, &author.email)?)
 }
@@ -2162,7 +1442,7 @@ fn signature(author: &Author) -> Result<Signature<'static>> {
 mod tests {
     use super::*;
 
-    fn author() -> Author {
+    pub fn author() -> Author {
         Author::new("Ada", "ada@berkeley.mt")
     }
 
@@ -2199,48 +1479,15 @@ mod tests {
         assert_eq!(with_renames(changed.clone(), &renames), changed);
     }
 
-    fn put(path: &str, content: &str) -> Change {
+    pub fn put(path: &str, content: &str) -> Change {
         Change::Put {
             path: path.into(),
             content: content.into(),
         }
     }
 
-    /// What fetching says when the repository's host answers every request
-    /// with this HTTP status.
-    fn fetch_answered(status: &str) -> String {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/bmt/docs", listener.local_addr().unwrap());
-        let response =
-            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let _ = stream.read(&mut [0; 4096]);
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let repo = Repository::init_bare(dir.path()).unwrap();
-        repo.remote("origin", &url).unwrap();
-        let failed = fetch(&repo, "main", &None).unwrap_err();
-        let remote = failed.downcast_ref::<RemoteError>();
-        remote.map_or_else(
-            || format!("not a remote error: {failed:#}"),
-            ToString::to_string,
-        )
-    }
-
-    #[test]
-    fn a_repository_that_is_gone_or_closed_to_the_editor_says_which() {
-        assert_eq!(fetch_answered("404 Not Found"), NOT_FOUND);
-        assert_eq!(fetch_answered("403 Forbidden"), NO_ACCESS);
-        assert_eq!(fetch_answered("401 Unauthorized"), NO_ACCESS);
-        assert_eq!(fetch_answered("500 Internal Server Error"), UNREACHABLE);
-    }
-
     /// A remote with one commit on `main`, and a clone of it as the editor keeps.
-    fn fixture() -> (tempfile::TempDir, Repository, Repository) {
+    pub fn fixture() -> (tempfile::TempDir, Repository, Repository) {
         let dir = tempfile::tempdir().unwrap();
         let remote = Repository::init_bare(dir.path().join("remote.git")).unwrap();
         {
@@ -2276,7 +1523,7 @@ mod tests {
         (dir, remote, repo)
     }
 
-    fn start_session(repo: &Repository) -> (String, Oid) {
+    pub fn start_session(repo: &Repository) -> (String, Oid) {
         let base = branch_head(repo, "main").unwrap();
         let name = session_ref("s1");
         set_ref(repo, &name, base, "start").unwrap();
@@ -2544,37 +1791,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn push_fails_when_the_remote_moved_on() {
-        let (_dir, remote, repo) = fixture();
-        let (session, base) = start_session(&repo);
-        commit_changes(
-            &remote,
-            "refs/heads/main",
-            &[put("other.typ", "x")],
-            &author(),
-            "outside",
-        )
-        .unwrap();
-
-        commit_changes(
-            &repo,
-            &session,
-            &[put("main.typ", "= Mine\n")],
-            &author(),
-            "autosave",
-        )
-        .unwrap();
-        let tip = ref_head(&repo, &session).unwrap();
-        let Squash::Committed(commit) =
-            squash(&repo, "main", base, tip, &author(), "Mine", &[], &[]).unwrap()
-        else {
-            panic!("expected a commit");
-        };
-        assert!(push(&repo, "main", commit, &None).is_err());
-        assert_eq!(branch_head(&repo, "main").unwrap(), base);
-    }
-
     fn read(repo: &Repository, commit: Oid, path: &str) -> Option<String> {
         read_file(repo, commit, path)
             .unwrap()
@@ -2746,93 +1962,5 @@ mod tests {
             // The session's other changes are committed either way.
             assert_eq!(read(&repo, commit, "extra.typ").unwrap(), "kept");
         }
-    }
-
-    #[test]
-    fn history_of_a_file_lists_only_commits_that_changed_it() {
-        let (_dir, _remote, repo) = fixture();
-        let main = "refs/heads/main";
-        commit_changes(
-            &repo,
-            main,
-            &[put("main.typ", "= Two\n")],
-            &author(),
-            "Edit main\n\nBody",
-        )
-        .unwrap();
-        commit_changes(
-            &repo,
-            main,
-            &[put("lib/util.typ", "#let x = 3\n")],
-            &author(),
-            "Edit util",
-        )
-        .unwrap();
-        let head = branch_head(&repo, "main").unwrap();
-
-        let summaries = |path| -> Vec<String> {
-            history(&repo, head, path, 50)
-                .unwrap()
-                .into_iter()
-                .map(|e| e.summary)
-                .collect()
-        };
-        assert_eq!(summaries(None), ["Edit util", "Edit main", "Initial"]);
-        assert_eq!(summaries(Some("main.typ")), ["Edit main", "Initial"]);
-        assert_eq!(summaries(Some("lib/util.typ")), ["Edit util", "Initial"]);
-        assert!(summaries(Some("missing.typ")).is_empty());
-        assert_eq!(history(&repo, head, None, 2).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn search_finds_lines_ignoring_case() {
-        let (_dir, _remote, repo) = fixture();
-        let head = branch_head(&repo, "main").unwrap();
-        assert_eq!(
-            search(&repo, head, "TITLE", 50).unwrap(),
-            [SearchHit {
-                path: "main.typ".into(),
-                line: 1,
-                column: 3,
-                text: "= Title".into()
-            }]
-        );
-        assert_eq!(
-            search(&repo, head, "let", 50).unwrap()[0].path,
-            "lib/util.typ"
-        );
-        assert!(search(&repo, head, "absent", 50).unwrap().is_empty());
-    }
-
-    #[test]
-    fn commits_elsewhere_dont_use_up_the_look_back_of_a_files_history() {
-        let (_dir, _remote, repo) = fixture();
-        let (session, _) = start_session(&repo);
-        for content in ["one", "two", "three"] {
-            let change = [put("main.typ", content)];
-            commit_changes(&repo, &session, &change, &author(), "Elsewhere").unwrap();
-        }
-        let head = ref_head(&repo, &session).unwrap();
-        let summaries = |filter: LogFilter| -> Vec<String> {
-            let (commits, _) = log(&repo, &ChangesCache::default(), head, &filter, 1).unwrap();
-            commits.into_iter().map(|commit| commit.summary).collect()
-        };
-        assert_eq!(summaries(LogFilter::default()), ["Elsewhere"]);
-        let path = Some("lib/util.typ".to_owned());
-        assert_eq!(
-            summaries(LogFilter {
-                path,
-                ..Default::default()
-            }),
-            ["Initial"]
-        );
-        let folder = Some("lib".to_owned());
-        assert_eq!(
-            summaries(LogFilter {
-                folder,
-                ..Default::default()
-            }),
-            ["Initial"]
-        );
     }
 }

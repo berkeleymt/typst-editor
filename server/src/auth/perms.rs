@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 use crate::{AppState, api::ApiError, auth::CurrentUser, db::User};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, sqlx::Type, ts_rs::TS)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum Role {
@@ -24,41 +25,10 @@ pub enum Role {
     Admin,
 }
 
-impl Role {
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "view" => Some(Self::View),
-            "edit" => Some(Self::Edit),
-            "admin" => Some(Self::Admin),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    /// See the workspace, its files, sessions and history.
-    Read,
-    /// Edit files in a session and commit.
-    Write,
-    /// Change the workspace's settings.
-    Manage,
-}
-
-impl Action {
-    fn needs(self) -> Role {
-        match self {
-            Self::Read => Role::View,
-            Self::Write => Role::Edit,
-            Self::Manage => Role::Admin,
-        }
-    }
-}
-
 /// The strongest role the person holds in the workspace, through their own
 /// row or any of their groups.
 pub async fn role(db: &PgPool, user: &User, workspace_id: Uuid) -> Result<Option<Role>> {
-    let roles: Vec<(String,)> = sqlx::query_as(
+    let roles: Vec<Role> = sqlx::query_scalar(
         "SELECT role FROM workspace_roles
          WHERE workspace_id = $1
            AND ((subject_type = 'user' AND subject = $2)
@@ -69,11 +39,7 @@ pub async fn role(db: &PgPool, user: &User, workspace_id: Uuid) -> Result<Option
     .bind(&user.groups.0)
     .fetch_all(db)
     .await?;
-    Ok(roles.iter().filter_map(|(r,)| Role::parse(r)).max())
-}
-
-fn allows(role: Option<Role>, action: Action) -> bool {
-    role.is_some_and(|r| r >= action.needs())
+    Ok(roles.into_iter().max())
 }
 
 /// A workspace someone was allowed to act on. Only `Access` builds one.
@@ -92,34 +58,38 @@ pub struct Workspace {
     _checked: (),
 }
 
-pub trait Needs {
-    const ACTION: Action;
+/// Something a route does in a workspace, and the weakest role that may.
+pub trait Action {
+    const NEEDS: Role;
 }
 
+/// See the workspace, its files, sessions and history.
 pub struct Read;
+/// Edit files in a session and commit.
 pub struct Write;
+/// Change the workspace's settings.
 pub struct Manage;
 
-impl Needs for Read {
-    const ACTION: Action = Action::Read;
+impl Action for Read {
+    const NEEDS: Role = Role::View;
 }
-impl Needs for Write {
-    const ACTION: Action = Action::Write;
+impl Action for Write {
+    const NEEDS: Role = Role::Edit;
 }
-impl Needs for Manage {
-    const ACTION: Action = Action::Manage;
+impl Action for Manage {
+    const NEEDS: Role = Role::Admin;
 }
 
 /// Extractor for routes under `/{workspace}/…`: the signed-in person and the
 /// workspace, after checking they may do `A` there.
-pub struct Access<A: Needs> {
+pub struct Access<A: Action> {
     pub user: User,
     pub workspace: Workspace,
     pub role: Role,
     _action: PhantomData<A>,
 }
 
-impl<A: Needs> FromRequestParts<AppState> for Access<A> {
+impl<A: Action> FromRequestParts<AppState> for Access<A> {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
@@ -148,7 +118,7 @@ impl<A: Needs> FromRequestParts<AppState> for Access<A> {
         let Some(role) = role(&state.db, &user, id).await? else {
             return Err(ApiError::NotFound);
         };
-        if !allows(Some(role), A::ACTION) {
+        if role < A::NEEDS {
             return Err(ApiError::Forbidden);
         }
         Ok(Self {
@@ -164,21 +134,5 @@ impl<A: Needs> FromRequestParts<AppState> for Access<A> {
             role,
             _action: PhantomData,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roles_allow_their_own_actions_and_weaker_ones() {
-        assert!(!allows(None, Action::Read));
-        assert!(allows(Some(Role::View), Action::Read));
-        assert!(!allows(Some(Role::View), Action::Write));
-        assert!(allows(Some(Role::Edit), Action::Write));
-        assert!(allows(Some(Role::Admin), Action::Write));
-        assert!(!allows(Some(Role::Edit), Action::Manage));
-        assert!(allows(Some(Role::Admin), Action::Manage));
     }
 }

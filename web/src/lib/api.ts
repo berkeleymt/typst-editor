@@ -27,6 +27,8 @@ import type { User } from './generated/User'
 import type { WorkspaceList } from './generated/WorkspaceList'
 import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
+import { encodePath } from '@/typst/files'
+
 export class ApiError extends Error {
   status: number
   body: {
@@ -108,16 +110,13 @@ export const changeWorkspaceSettings = (slug: string, settings: { draft_descript
 export const commitUrl = (slug: string, commit: string) => `/api/w/${slug}/history/${commit}`
 export const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
 
-/** Each path segment encoded, slashes kept. */
-export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
-
 /** Where the preview reads a session's files from. */
 export const filesUrl = (slug: string, session: string) => `${sessionUrl(slug, session)}/files`
 
 /** Where the preview reads the files of a commit from. */
 export const filesAtUrl = (slug: string, commit: string) => `${commitUrl(slug, commit)}/files`
 
-export const fileUrl = (slug: string, session: string, path: string) => `${filesUrl(slug, session)}/${encodePath(path)}`
+export const fileUrl = (slug: string, session: string, path: string) => fileUrlAt(sessionUrl(slug, session), path)
 
 export const fileUrlAt = (at: string, path: string) => `${at}/files/${encodePath(path)}`
 
@@ -141,13 +140,6 @@ export const sessionQuery = (slug: string, session: string) =>
     queryKey: ['session', slug, session],
     queryFn: () => json<SessionView>(sessionUrl(slug, session)),
   })
-
-/** Puts one file back to what the default branch has. */
-export const discardFile = (slug: string, session: string, path: string) =>
-  json<unknown>(`${sessionUrl(slug, session)}/discard`, post({ path }))
-
-export const readFile = (slug: string, session: string, path: string) =>
-  request(fileUrl(slug, session, path)).then((r) => r.arrayBuffer())
 
 export const writeFile = (slug: string, session: string, path: string, content: BodyInit) =>
   json<void>(fileUrl(slug, session, path), { method: 'PUT', body: content })
@@ -179,7 +171,7 @@ export const fileAtQuery = (slug: string, commit: string, path: string) =>
     queryKey: ['file-at', slug, commit, path],
     queryFn: async () => {
       try {
-        const bytes = await request(`${filesAtUrl(slug, commit)}/${encodePath(path)}`).then((r) => r.arrayBuffer())
+        const bytes = await request(fileUrlAt(commitUrl(slug, commit), path)).then((r) => r.arrayBuffer())
         return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       } catch {
         return null
@@ -218,10 +210,6 @@ export const searchQuery = (at: string, q: string) =>
 /** The source behind a spot in the preview, or null (a package, a gap, a document with errors). */
 export const jumpToSource = (at: string, main: string, place: PagePlace) =>
   json<SourcePlace | null>(`${at}/jump/source`, post({ main, ...place })).catch(() => null)
-
-/** The same, in the files of a commit. */
-export const jumpToSourceAt = (slug: string, commit: string, main: string, place: PagePlace) =>
-  json<SourcePlace | null>(`/api/w/${slug}/history/${commit}/jump/source`, post({ main, ...place })).catch(() => null)
 
 /** Has the server compile the document now, so that the first jump doesn't wait for it. */
 export const prepareJumps = (at: string, main: string) => json(`${at}/jump/prepare`, post({ main })).catch(() => null)
