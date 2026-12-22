@@ -66,6 +66,39 @@ async fn a_file_can_be_read_as_it_was_before_the_session_changed_it() {
     assert_eq!(base("a.typ").await.text(), "A\n");
 }
 
+/// Commits dropped from the default branch are dropped from the session too,
+/// without touching what the session changed itself.
+#[tokio::test]
+async fn a_force_push_back_to_an_older_commit_is_followed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let original = remote.head();
+    let mistake = &[("new.typ", "New.\n"), ("other.typ", "Mistake.\n")];
+
+    // Once with nothing changed in the session, once with a change of its own.
+    for mine in [None, Some("= Mine\n")] {
+        remote.push("Mistake", mistake);
+        session.saved("new.typ", "New.\n").await;
+        if let Some(text) = mine {
+            session.write("main.typ", text).await.ok();
+        }
+        remote.force(original);
+        session.saved("other.typ", "Other.\n").await;
+        assert_eq!(session.files().await, ["main.typ", "other.typ"]);
+    }
+
+    assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
+    session.write("other.typ", "Mine too.\n").await.ok();
+    assert_eq!(session.view().await["conflicts"], serde_json::json!([]));
+    session.commit("Mine").await.ok();
+    assert_eq!(remote.parents(remote.head()), [original]);
+    assert_eq!(remote.read("new.typ"), None);
+    assert_eq!(remote.read("other.typ").unwrap(), "Mine too.\n");
+}
+
 /// `git daemon` serving the test's remotes, which can be made to go silent
 /// without closing its connections.
 struct Daemon(Child);
