@@ -266,7 +266,11 @@ function redraw(state: EditorState, files: BufferFile[], source: Source, move: (
     // At the start of a line, it stays with that line when others come above it.
     return (place && positionOf(next, place)) ?? changes.mapPos(at, isStart && !isEnd ? 1 : -1)
   }
-  const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(to(anchor, head), to(head, anchor)))
+  const ranges = selection.ranges.map(({ anchor, head }) => {
+    const [a, h] = [to(anchor, head), to(head, anchor)]
+    // All that was selected was replaced.
+    return (h - a) * (head - anchor) < 0 ? EditorSelection.cursor(h) : EditorSelection.range(a, h)
+  })
   const { head } = ranges[selection.mainIndex]
   return {
     changes,
@@ -311,16 +315,18 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   const changes: { from: number; to: number; insert: string; start: number; end: number; edits: { path: string; edit: Edit }[] }[] = []
   const ends = sections.map(endOf)
   const lastEdits = new Map<string, Edit>()
+  const isReplacingAll = tr.isUserEvent('input.replace.all')
   let isBetweenFiles = false
   let isClipped = false
   tr.changes.iterChanges((from, to, start, end, inserted) => {
     // The line break before a file's first line isn't in either file.
-    if (to === from + 1 && head === to && sections.some((s) => s.from === to)) isBetweenFiles = true
+    const isBetween = to === from + 1 && sections.some((s) => s.from === to)
+    if (isBetween && head === to && !isReplacingAll) isBetweenFiles = true
     const insert = inserted.toString()
     let left = insert
     const edits: { path: string; edit: Edit }[] = []
     sections.forEach((section, i) => {
-      if (section.from > to || ends[i] < from || !('live' in section.file && section.file.live)) return
+      if ((isBetween && isReplacingAll) || section.from > to || ends[i] < from || !('live' in section.file && section.file.live)) return
       const { path } = section.file
       const whole = editIn(section, from, to, left, i === sections.length - 1)
       // On both sides of a removed line is the same line break.
@@ -335,7 +341,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   }, true)
   if (isBetweenFiles) return []
   const possible = changes.filter((c) => c.edits.length > 0)
-  if (tr.isUserEvent('input.replace.all') && possible.length > 0 && possible.length < changes.length) {
+  if (isReplacingAll && possible.length > 0 && possible.length < changes.length) {
     const spec = { changes: possible.map(({ from, to, insert }) => ({ from, to, insert })), userEvent: 'input.replace.all' }
     return asEdits(tr.startState.update({ ...spec, filter: false }))
   }

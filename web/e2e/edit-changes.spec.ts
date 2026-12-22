@@ -348,3 +348,20 @@ test("replacing thousands of matches doesn't hold up the page", async ({ startSe
   await page.getByRole('button', { name: 'replace all' }).click()
   await expect.poll(() => alice.savedText('a.typ')).toBe(`New\n${rows('heading')}\n`)
 })
+
+for (const cursor of ['new', 'was']) {
+  test(`replacing line breaks leaves the one between two files alone, from ${cursor}`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'old', 'b.typ': 'was' }, 'Alice')
+    const { page } = alice
+    await alice.open('a.typ')
+    await openChanges(alice, { 'a.typ': 'new', 'b.typ': 'now\nlast' })
+    await line(page, cursor, cursor === 'was' ? 'removed' : 'added').click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('ControlOrMeta+f')
+    await page.getByRole('textbox', { name: 'Find' }).fill('\\n')
+    await page.getByRole('textbox', { name: 'Replace' }).fill('X')
+    await page.getByRole('button', { name: 'replace all' }).click()
+    await expect.poll(() => alice.savedText('b.typ')).toBe('nowXlast')
+    expect(await alice.savedText('a.typ')).toBe('new')
+  })
+}
