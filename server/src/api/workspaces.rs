@@ -2159,15 +2159,22 @@ async fn resolve(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
                 let (refname, file) = (session.branch.clone(), path.clone());
-                let (resolved, before, after, started_from) = repo
+                let (resolved, before, after, started_from, folder) = repo
                     .run(move |r| {
                         let started_from = ops::started_from(r, base, &file)?;
                         let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         let tip = ops::ref_head(r, &refname)?;
+                        // Where the session has a folder, taking the other side
+                        // replaces every file in it.
+                        let folder = if replaces {
+                            ops::folder_files(r, tip, &file)?
+                        } else {
+                            Vec::new()
+                        };
                         // Nothing to settle: taking a side would drop the other's
                         // changes that merge cleanly.
                         if !ops::is_conflicting(r, &branch, base, tip, &file)? {
-                            return Ok((Resolved::Stale, None, None, None));
+                            return Ok((Resolved::Stale, None, None, None, folder));
                         }
                         let seen = ops::Seen {
                             mine: mine_version.as_deref(),
@@ -2175,7 +2182,7 @@ async fn resolve(
                         };
                         let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
-                        Ok((resolved, before, after, started_from))
+                        Ok((resolved, before, after, started_from, folder))
                     })
                     .await?;
                 let mut kept = None;
@@ -2201,6 +2208,9 @@ async fn resolve(
                             db::save_version(&db, session_id, &path, &before, &user_id).await?,
                         );
                     }
+                    for (file, content) in &folder {
+                        db::save_version(&db, session_id, file, content, &user_id).await?;
+                    }
                 }
                 Ok((resolved, kept))
             }
@@ -2216,6 +2226,9 @@ async fn resolve(
             "error": "the file changed since this was decided, or no longer conflicts; look again",
             "stale": true,
         }))),
+        Resolved::Folder => Err(bad(
+            "main has a folder with this name; rename the file, or take main's version",
+        )),
         Resolved::NotText => Err(bad(
             "a deleted file or one that isn't text can only be settled by keeping one side",
         )),
