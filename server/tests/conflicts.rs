@@ -4,7 +4,7 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{App, STAFF, Session};
+use support::{App, Session};
 
 const FILES: &[(&str, &str)] = &[
     ("main.typ", "= Title\n\nOne.\n\nTwo.\n"),
@@ -12,29 +12,11 @@ const FILES: &[(&str, &str)] = &[
     ("logo.png", "not really a picture"),
 ];
 
-/// Waits for the session to show a conflict on `path`.
-async fn conflict(session: &Session<'_>, path: &str) -> Value {
-    let mut found = Value::Null;
-    let reached = support::eventually(async || {
-        let view = session.view().await;
-        let conflicts = view["conflicts"].as_array().unwrap();
-        found = conflicts
-            .iter()
-            .find(|c| c["path"] == path)
-            .cloned()
-            .unwrap_or(Value::Null);
-        !found.is_null()
-    })
-    .await;
-    assert!(reached, "{path} never showed up as a conflict");
-    found
-}
-
 /// Waits for the conflict on `path` to show a newer version of main's side than `before` did.
 async fn conflict_after(session: &Session<'_>, path: &str, before: &Value) -> Value {
     let mut found = Value::Null;
     let reached = support::eventually(async || {
-        found = conflict(session, path).await;
+        found = session.conflict(path).await;
         found["theirs_version"] != before["theirs_version"]
     })
     .await;
@@ -49,25 +31,21 @@ async fn merged(
     text: &str,
     theirs_version: &Value,
 ) -> support::Answer {
-    let mine_version = conflict(session, path).await["mine_version"].clone();
+    let mine_version = session.conflict(path).await["mine_version"].clone();
     let body = json!({
         "path": path,
         "text": text,
         "theirs_version": theirs_version,
         "mine_version": mine_version,
     });
-    session
-        .person
-        .post(&format!("{}/resolve", session.path), body)
-        .await
+    session.post("resolve", body).await
 }
 
 #[tokio::test]
 async fn a_conflict_comes_with_the_original_and_is_settled_with_merged_text() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session
@@ -79,7 +57,7 @@ async fn a_conflict_comes_with_the_original_and_is_settled_with_merged_text() {
         &[("main.typ", "= Title\n\nOne, says main.\n\nTwo.\n")],
     );
 
-    let c = conflict(&session, "main.typ").await;
+    let c = session.conflict("main.typ").await;
     assert_eq!(c["base"], "= Title\n\nOne.\n\nTwo.\n");
     assert_eq!(c["mine"], "= Title\n\nOne, says Ada.\n\nTwo.\n");
     assert_eq!(c["theirs"], "= Title\n\nOne, says main.\n\nTwo.\n");
@@ -112,8 +90,7 @@ async fn a_conflict_comes_with_the_original_and_is_settled_with_merged_text() {
 async fn merged_text_is_refused_once_main_has_changed_again() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session
@@ -124,7 +101,7 @@ async fn merged_text_is_refused_once_main_has_changed_again() {
         "Retitle",
         &[("main.typ", "= Main's title\n\nOne.\n\nTwo.\n")],
     );
-    let first = conflict(&session, "main.typ").await;
+    let first = session.conflict("main.typ").await;
 
     // While Ada is merging, main moves again.
     remote.push(
@@ -134,7 +111,7 @@ async fn merged_text_is_refused_once_main_has_changed_again() {
     let mut second = Value::Null;
     assert!(
         support::eventually(async || {
-            second = conflict(&session, "main.typ").await;
+            second = session.conflict("main.typ").await;
             second["theirs"] == "= Main's second title\n\nOne.\n\nTwo.\n"
         })
         .await
@@ -154,7 +131,7 @@ async fn merged_text_is_refused_once_main_has_changed_again() {
         "= Ada's title\n\nOne.\n\nTwo.\n"
     );
     assert_eq!(
-        conflict(&session, "main.typ").await["theirs_version"],
+        session.conflict("main.typ").await["theirs_version"],
         second["theirs_version"]
     );
 
@@ -177,8 +154,7 @@ async fn merged_text_is_refused_once_main_has_changed_again() {
 async fn deleted_files_and_images_are_settled_by_keeping_one_side() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     // Ada deletes a file main edits, and replaces an image main replaces too.
@@ -190,11 +166,11 @@ async fn deleted_files_and_images_are_settled_by_keeping_one_side() {
     remote.push("Edit both", &[("other.typ", "Other, edited.\n")]);
     remote.push_bytes("New logo", &[("logo.png", &[0xff, 0xd8, 0x00, 0x02])]);
 
-    let deleted = conflict(&session, "other.typ").await;
+    let deleted = session.conflict("other.typ").await;
     assert_eq!(deleted["base"], "Other.\n");
     assert_eq!(deleted["mine"], Value::Null);
     assert_eq!(deleted["theirs"], "Other, edited.\n");
-    let image = conflict(&session, "logo.png").await;
+    let image = session.conflict("logo.png").await;
     assert_eq!(image["mine"], Value::Null);
     assert_eq!(image["theirs"], Value::Null);
     assert!(image["theirs_version"].is_string());
@@ -206,16 +182,17 @@ async fn deleted_files_and_images_are_settled_by_keeping_one_side() {
             .expect(StatusCode::BAD_REQUEST);
     }
     // Neither `keep` nor `text`, or both, is not a choice.
-    let resolve = format!("{}/resolve", session.path);
-    ada.post(&resolve, json!({ "path": "other.typ" }))
+    session
+        .post("resolve", json!({ "path": "other.typ" }))
         .await
         .expect(StatusCode::BAD_REQUEST);
-    ada.post(
-        &resolve,
-        json!({ "path": "other.typ", "keep": "mine", "text": "x", "theirs_version": "y" }),
-    )
-    .await
-    .expect(StatusCode::BAD_REQUEST);
+    session
+        .post(
+            "resolve",
+            json!({ "path": "other.typ", "keep": "mine", "text": "x", "theirs_version": "y" }),
+        )
+        .await
+        .expect(StatusCode::BAD_REQUEST);
 
     session.resolve("other.typ", "theirs").await.ok();
     session.resolve("logo.png", "mine").await.ok();
@@ -235,12 +212,9 @@ async fn deleted_files_and_images_are_settled_by_keeping_one_side() {
 async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
-    let resolve = format!("{}/resolve", session.path);
     let saved = async |id: &Value| {
         let path = format!("{}/saved/{}", session.path, id.as_str().unwrap());
         ada.get(&path).await.text()
@@ -253,7 +227,7 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
         .saved("other.typ", "Other.\nGrace's first line.\n")
         .await;
     remote.push("Outside", &[("other.typ", "Main's other.\n")]);
-    let seen = conflict(&session, "other.typ").await;
+    let seen = session.conflict("other.typ").await;
     assert!(seen["mine_version"].is_string());
 
     // Grace types on while Ada is looking at the conflict.
@@ -267,22 +241,23 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
         "theirs_version": seen["theirs_version"],
         "mine_version": seen["mine_version"],
     });
-    let refused = ada
-        .post(&resolve, stale_merge)
+    let refused = session
+        .post("resolve", stale_merge)
         .await
-        .expect(StatusCode::CONFLICT);
-    let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+        .refused(StatusCode::CONFLICT);
     assert_eq!(refused["stale"], true);
     let stale_keep =
         json!({ "path": "other.typ", "keep": "theirs", "mine_version": seen["mine_version"] });
-    ada.post(&resolve, stale_keep)
+    session
+        .post("resolve", stale_keep)
         .await
         .expect(StatusCode::CONFLICT);
     // Merged text must say which text it was merged from.
     let unversioned = json!({
         "path": "other.typ", "text": "x", "theirs_version": seen["theirs_version"],
     });
-    ada.post(&resolve, unversioned)
+    session
+        .post("resolve", unversioned)
         .await
         .expect(StatusCode::BAD_REQUEST);
     g.shows("other.typ", now).await;
@@ -290,7 +265,7 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
 
     // She reads it again and merges with everything in: accepted, and what
     // the merge replaced is kept.
-    let seen = conflict(&session, "other.typ").await;
+    let seen = session.conflict("other.typ").await;
     assert_eq!(seen["mine"], now);
     let merge = "Main's other.\nGrace's first line.\nGrace's second line.\n";
     let body = json!({
@@ -299,7 +274,7 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
         "theirs_version": seen["theirs_version"],
         "mine_version": seen["mine_version"],
     });
-    let done = ada.post(&resolve, body).await.ok().json();
+    let done = session.post("resolve", body).await.json();
     assert_eq!(saved(&done["saved"]).await, now);
     g.shows("other.typ", merge).await;
 
@@ -309,11 +284,10 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
         .saved("other.typ", &format!("{merge}Grace's third line.\n"))
         .await;
     remote.push("Outside again", &[("other.typ", "Main's other, again.\n")]);
-    conflict(&session, "other.typ").await;
-    let done = ada
-        .post(&resolve, json!({ "path": "other.typ", "keep": "theirs" }))
+    session.conflict("other.typ").await;
+    let done = session
+        .post("resolve", json!({ "path": "other.typ", "keep": "theirs" }))
         .await
-        .ok()
         .json();
     assert_eq!(
         saved(&done["saved"]).await,
@@ -323,11 +297,10 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
     // Keeping the session's version replaces nothing.
     session.write("main.typ", "Ada's.\n").await.ok();
     remote.push("Outside, main.typ", &[("main.typ", "Main's.\n")]);
-    conflict(&session, "main.typ").await;
-    let done = ada
-        .post(&resolve, json!({ "path": "main.typ", "keep": "mine" }))
+    session.conflict("main.typ").await;
+    let done = session
+        .post("resolve", json!({ "path": "main.typ", "keep": "mine" }))
         .await
-        .ok()
         .json();
     assert_eq!(done["saved"], Value::Null);
 }
@@ -339,11 +312,8 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
 async fn a_revert_on_main_is_not_undone_by_a_session_that_made_the_same_change() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let commit = format!("{}/commit", session.path);
-    let changes = async || support::names(&session.view().await["changes"]);
 
     // The same change in both places, main's arriving second.
     session.write("other.typ", "Same.\n").await.ok();
@@ -351,15 +321,15 @@ async fn a_revert_on_main_is_not_undone_by_a_session_that_made_the_same_change()
     // The same change again, but the session only matches main after a conflict.
     session.write("logo.png", "session's picture").await.ok();
     remote.push("New picture", &[("logo.png", "main's picture")]);
-    conflict(&session, "logo.png").await;
+    session.conflict("logo.png").await;
     session.write("logo.png", "main's picture").await.ok();
 
     // Nothing to commit, and neither file counts as changed afterwards.
     assert_eq!(
-        ada.post(&commit, json!({})).await.json()["commit"],
+        session.post("commit", json!({})).await.json()["commit"],
         Value::Null
     );
-    assert_eq!(changes().await, Vec::<String>::new());
+    assert_eq!(session.changes().await, Vec::<String>::new());
 
     // Main takes both back.
     remote.push(
@@ -375,9 +345,8 @@ async fn a_revert_on_main_is_not_undone_by_a_session_that_made_the_same_change()
     // Committing other work, a chosen file and then everything, leaves the revert alone.
     session.write("main.typ", "= New title\n").await.ok();
     session.write("new.typ", "New.\n").await.ok();
-    let chosen = json!({ "message": "Title", "paths": ["main.typ"] });
-    assert!(ada.post(&commit, chosen).await.json()["commit"].is_string());
-    assert!(ada.post(&commit, json!({ "message": "Rest" })).await.json()["commit"].is_string());
+    assert!(session.commit_only("Title", &["main.typ"]).await.json()["commit"].is_string());
+    assert!(session.commit("Rest").await.json()["commit"].is_string());
     assert_eq!(remote.read("other.typ").unwrap(), "Other.\n");
     assert_eq!(remote.read("logo.png").unwrap(), "not really a picture");
     assert_eq!(remote.read("main.typ").unwrap(), "= New title\n");
@@ -394,10 +363,8 @@ async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_s
     let start = text("Teh first.", "Three.", "Five.");
     let files = [("a.typ", start.as_str()), ("b.typ", start.as_str())];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let changes = async || support::names(&session.view().await["changes"]);
 
     // Both fix the first line. Main also changes the last one, and in b.typ
     // the session has a change of its own in the middle.
@@ -411,7 +378,7 @@ async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_s
     // Nothing in a.typ is the session's own any more, so it follows main.
     session.saved("a.typ", &theirs).await;
     // The file is saved just before the session is compared with the new main.
-    assert!(support::eventually(async || changes().await == ["b.typ"]).await);
+    assert!(support::eventually(async || session.changes().await == ["b.typ"]).await);
     assert_eq!(session.read("b.typ").await.text(), mine);
 
     // Main takes the fix back, and Ada commits her own change.
@@ -424,7 +391,7 @@ async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_s
         remote.read("b.typ").unwrap(),
         text("Teh first.", "Three, says Ada.", "Five, says main.")
     );
-    assert_eq!(changes().await, Vec::<String>::new());
+    assert_eq!(session.changes().await, Vec::<String>::new());
 }
 
 /// The same, with main's own change on the very next line, and then a conflict
@@ -437,8 +404,7 @@ async fn shared_changes_next_to_other_ones_are_recognized() {
     let start = text("Teh first.", "Two.", "Five.");
     let files = [("a.typ", start.as_str()), ("b.typ", start.as_str())];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     let fixed = text("The first.", "Two.", "Five.");
@@ -450,7 +416,7 @@ async fn shared_changes_next_to_other_ones_are_recognized() {
     remote.push_as("Outsider", "Fix", &[("a.typ", &theirs), ("b.typ", &clash)]);
     session.saved("a.typ", &theirs).await;
 
-    conflict(&session, "b.typ").await;
+    session.conflict("b.typ").await;
     session.resolve("b.typ", "mine").await.ok();
     session.commit("Mine").await.ok();
     assert_eq!(remote.read("a.typ").unwrap(), theirs);
@@ -471,8 +437,7 @@ async fn open_editors_get_an_outside_change_that_a_commit_took_in() {
     let fixed = "The first.\n\nTwo.\n\nThree.\n\nFour.\n";
     let theirs = "The first.\n\nTwo.\n\nThree.\n\nFour, says main.\n";
     let remote = app.workspace("docs", &[("a.typ", start)]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("a.typ", fixed).await.ok();
     let mut editor = session.live().await;
@@ -493,14 +458,10 @@ async fn open_editors_get_an_outside_change_that_a_commit_took_in() {
 #[tokio::test]
 async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     let app = App::start().await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
     let remote = app.workspace("docs", FILES).await;
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
-    let commit = format!("{}/commit", session.path);
-    let resolve = format!("{}/resolve", session.path);
     let started = remote.head();
 
     // Without a conflict a commit is one commit, as before.
@@ -531,18 +492,19 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     let theirs = remote.head();
 
     // Ada takes main's version of main.typ, by mistake, and merges other.typ by hand.
-    let c = conflict(&session, "main.typ").await;
-    ada.post(
-        &resolve,
-        json!({ "path": "main.typ", "keep": "theirs", "mine_version": c["mine_version"] }),
-    )
-    .await
-    .ok();
+    let c = session.conflict("main.typ").await;
+    session
+        .post(
+            "resolve",
+            json!({ "path": "main.typ", "keep": "theirs", "mine_version": c["mine_version"] }),
+        )
+        .await
+        .ok();
     merged(
         &session,
         "other.typ",
         "Ada's and main's other.\n",
-        &conflict(&session, "other.typ").await["theirs_version"],
+        &session.conflict("other.typ").await["theirs_version"],
     )
     .await
     .ok();
@@ -556,8 +518,13 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(view["settled"], json!(["main.typ", "other.typ"]));
 
     // Committing only main.typ, which is no longer a change, still records the conflict.
-    let only = json!({ "message": "Take the rewrite", "paths": ["main.typ"] });
-    assert!(ada.post(&commit, only).await.json()["commit"].is_string());
+    assert!(
+        session
+            .commit_only("Take the rewrite", &["main.typ"])
+            .await
+            .json()["commit"]
+            .is_string()
+    );
     assert_eq!(remote.read("main.typ").unwrap(), "= Rewritten\n");
     assert_eq!(remote.read("other.typ").unwrap(), "Main's other.\n");
     let view = session.view().await;
@@ -615,23 +582,18 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(other[0]["summary"], "Unrelated");
 
     // The wrong choice is undone by restoring our side from that commit.
-    let restore = format!("{}/restore", session.path);
-    ada.post(
-        &restore,
-        json!({ "path": "main.typ", "commit": resolved["ours"] }),
-    )
-    .await
-    .ok();
+    session
+        .post(
+            "restore",
+            json!({ "path": "main.typ", "commit": resolved["ours"] }),
+        )
+        .await
+        .ok();
     g.shows("main.typ", graces).await;
 
     // Committing the rest records other.typ's conflict, with our side as it
     // was before the merge and the touch-up.
-    assert!(
-        ada.post(&commit, json!({ "message": "The rest" }))
-            .await
-            .json()["commit"]
-            .is_string()
-    );
+    assert!(session.commit("The rest").await.json()["commit"].is_string());
     assert_eq!(
         remote.read("other.typ").unwrap(),
         "Ada's and main's other, tidied.\n"
@@ -675,22 +637,18 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
 async fn a_file_pushed_where_the_session_has_a_folder_can_be_settled() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("forms/waiver.typ", "Waiver.\n").await.ok();
     session.write("forms/consent.typ", "Consent.\n").await.ok();
     remote.push("A file called forms", &[("forms", "A file.\n")]);
     remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
-    let followed =
-        support::eventually(async || session.read("other.typ").await.text() == "Main's other.\n")
-            .await;
-    assert!(followed, "the session stopped taking outside changes");
+    session.saved("other.typ", "Main's other.\n").await;
     assert_eq!(session.read("forms/waiver.typ").await.text(), "Waiver.\n");
     assert_eq!(session.read("forms/consent.typ").await.text(), "Consent.\n");
 
-    let found = conflict(&session, "forms").await;
+    let found = session.conflict("forms").await;
     assert_eq!(found["folder"], "mine");
     assert_eq!(found["theirs"], "A file.\n");
     session.commit("Mine").await.expect(StatusCode::CONFLICT);
@@ -707,7 +665,7 @@ async fn a_file_pushed_where_the_session_has_a_folder_can_be_settled() {
         .expect(StatusCode::NOT_FOUND);
 
     // The folder's files are saved, as anything a settlement replaces is.
-    let saved = ada.get(&format!("{}/saved", session.path)).await.json();
+    let saved = session.get("saved").await.json();
     let mut saved = support::names(&saved);
     saved.sort();
     assert_eq!(saved, ["forms/consent.typ", "forms/waiver.typ"]);
@@ -718,14 +676,13 @@ async fn a_file_pushed_where_the_session_has_a_folder_can_be_settled() {
 async fn a_folder_in_the_session_can_replace_a_file_pushed_in_its_place() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("forms/waiver.typ", "Waiver.\n").await.ok();
     session.write("forms/consent.typ", "Consent.\n").await.ok();
     remote.push("A file called forms", &[("forms", "A file.\n")]);
-    conflict(&session, "forms").await;
+    session.conflict("forms").await;
 
     session.resolve("forms", "mine").await.ok();
     // Following main again doesn't bring the settled conflict back.
@@ -753,13 +710,12 @@ async fn keeping_a_folder_keeps_the_files_nobody_edited() {
         ("forms/consent.typ", "Consent.\n"),
     ];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("forms/waiver.typ", "Mine.\n").await.ok();
     remote.push("A file instead", &[("forms", "A file.\n")]);
-    conflict(&session, "forms").await;
+    session.conflict("forms").await;
     let consent = session.read("forms/consent.typ").await;
     assert_eq!(consent.text(), "Consent.\n");
 
@@ -786,21 +742,18 @@ async fn a_file_main_drops_from_a_folder_stays_gone_after_a_clash() {
         ("forms/consent.typ", "Consent.\n"),
     ];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("forms/waiver.typ", "Mine.\n").await.ok();
     remote.push("A file instead", &[("forms", "A file.\n")]);
-    conflict(&session, "forms").await;
+    session.conflict("forms").await;
     remote.push("Another", &[("main.typ", "= Another\n")]);
     session.saved("main.typ", "= Another\n").await;
     remote.push("The folder again", &[("forms/waiver.typ", "Waiver.\n")]);
 
-    let followed = support::eventually(async || {
-        support::names(&session.view().await["changes"]) == ["forms/waiver.typ"]
-    })
-    .await;
+    let followed =
+        support::eventually(async || session.changes().await == ["forms/waiver.typ"]).await;
     assert!(followed, "{}", session.view().await);
     session.commit("My waiver").await.ok();
     assert_eq!(remote.read("forms/waiver.typ").unwrap(), "Mine.\n");
@@ -813,20 +766,19 @@ async fn a_file_main_drops_from_a_folder_stays_gone_after_a_clash() {
 async fn a_file_put_back_where_the_session_has_a_folder_conflicts_again() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("forms/waiver.typ", "Waiver.\n").await.ok();
     remote.push("A file called forms", &[("forms", "A file.\n")]);
-    conflict(&session, "forms").await;
+    session.conflict("forms").await;
     session.resolve("forms", "mine").await.ok();
 
     remote.delete("No forms", "forms");
     remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
     session.saved("other.typ", "Main's other.\n").await;
     remote.push("Forms again", &[("forms", "A file.\n")]);
-    conflict(&session, "forms").await;
+    session.conflict("forms").await;
     let refused = session.commit("Forms are a folder").await;
     refused.expect(StatusCode::CONFLICT);
     assert_eq!(remote.read("forms").as_deref(), Some("A file.\n"));
@@ -839,19 +791,15 @@ async fn a_file_put_back_where_the_session_has_a_folder_conflicts_again() {
 async fn a_folder_pushed_where_the_session_has_a_file_is_not_deleted() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("notes", "Mine.\n").await.ok();
     remote.push("A folder called notes", &[("notes/x.typ", "Outside.\n")]);
     remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
-    let followed =
-        support::eventually(async || session.read("other.typ").await.text() == "Main's other.\n")
-            .await;
-    assert!(followed, "the session stopped taking outside changes");
+    session.saved("other.typ", "Main's other.\n").await;
 
-    let found = conflict(&session, "notes").await;
+    let found = session.conflict("notes").await;
     assert_eq!(found["folder"], "theirs");
     assert_eq!(found["mine"], "Mine.\n");
     session.commit("Mine").await.expect(StatusCode::CONFLICT);
@@ -872,13 +820,12 @@ async fn a_folder_pushed_where_the_session_has_a_file_is_not_deleted() {
 async fn a_folder_pushed_in_place_of_the_sessions_file_can_be_taken() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("notes", "Mine.\n").await.ok();
     remote.push("A folder called notes", &[("notes/x.typ", "Outside.\n")]);
-    conflict(&session, "notes").await;
+    session.conflict("notes").await;
 
     let settled = session.resolve("notes", "theirs").await.json();
     assert!(
@@ -909,8 +856,7 @@ async fn a_file_given_up_for_a_folder_stays_executable_in_history() {
     let app = App::start().await;
     let remote = app.workspace("docs", &[("build", "#!/bin/sh\n")]).await;
     remote.make_executable("Executable", "build");
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("build", "#!/bin/sh\necho mine\n").await.ok();
@@ -940,17 +886,13 @@ async fn a_folder_made_into_a_file_survives_an_outside_push() {
     let app = App::start().await;
     let files = [("forms/waiver.typ", "Waiver.\n"), ("other.typ", "Other.\n")];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.rename("forms/waiver.typ", "waiver.typ").await.ok();
     session.write("forms", "Now a file.\n").await.ok();
     remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
-    let arrived =
-        support::eventually(async || session.read("other.typ").await.text() == "Main's other.\n")
-            .await;
-    assert!(arrived, "the outside change never reached the session");
+    session.saved("other.typ", "Main's other.\n").await;
     assert_eq!(session.read("forms").await.text(), "Now a file.\n");
 
     session.commit("Forms are a file").await.ok();
@@ -965,19 +907,19 @@ async fn a_folder_made_into_a_file_survives_an_outside_push() {
 async fn keeping_one_side_is_refused_when_main_moved_since_it_was_shown() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let resolve = format!("{}/resolve", session.path);
     let stale = async |body: Value| {
-        let refused = ada.post(&resolve, body).await.expect(StatusCode::CONFLICT);
-        let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+        let refused = session
+            .post("resolve", body)
+            .await
+            .refused(StatusCode::CONFLICT);
         assert_eq!(refused["stale"], true);
     };
 
     session.write("other.typ", "Ada's other.\n").await.ok();
     remote.push("First push", &[("other.typ", "Main's other.\n")]);
-    let seen = conflict(&session, "other.typ").await;
+    let seen = session.conflict("other.typ").await;
     remote.push("Second push", &[("other.typ", "Main's newer other.\n")]);
     let newer = conflict_after(&session, "other.typ", &seen).await;
 
@@ -991,7 +933,7 @@ async fn keeping_one_side_is_refused_when_main_moved_since_it_was_shown() {
         stale(choice).await;
     }
     assert_eq!(session.read("other.typ").await.text(), "Ada's other.\n");
-    assert_eq!(conflict(&session, "other.typ").await, newer);
+    assert_eq!(session.conflict("other.typ").await, newer);
 
     // The file is then deleted outside: a choice made before that is refused
     // too, and one made knowing it (`theirs_version: null`) goes through.
@@ -1006,7 +948,7 @@ async fn keeping_one_side_is_refused_when_main_moved_since_it_was_shown() {
     });
     stale(choice.clone()).await;
     choice["theirs_version"] = Value::Null;
-    ada.post(&resolve, choice).await.ok();
+    session.post("resolve", choice).await.ok();
     session.commit("Keep ours").await.ok();
     assert_eq!(remote.read("other.typ").unwrap(), "Ada's other.\n");
 }
@@ -1017,8 +959,7 @@ async fn keeping_one_side_is_refused_when_main_moved_since_it_was_shown() {
 async fn a_file_without_a_conflict_cannot_be_settled() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     let started = session.view().await["base_commit"].clone();
@@ -1043,8 +984,7 @@ async fn a_file_without_a_conflict_cannot_be_settled() {
             let refused = session
                 .resolve(file, side)
                 .await
-                .expect(StatusCode::CONFLICT);
-            let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+                .refused(StatusCode::CONFLICT);
             assert_eq!(refused["stale"], true, "{side} of {file}");
         }
     }
@@ -1073,8 +1013,7 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
         ("gone.typ", started.as_str()),
     ];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let (mine, theirs) = (text("Mine."), text("Theirs."));
 
@@ -1094,7 +1033,7 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
     );
     remote.delete("Delete", "gone.typ");
 
-    conflict(&session, "c2.typ").await;
+    session.conflict("c2.typ").await;
     let view = session.view().await;
     let renamed = ["a2.typ", "b2.typ", "c2.typ"];
     assert_eq!(support::names(&view["conflicts"]), renamed);
@@ -1111,9 +1050,7 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
     assert_eq!(session.view().await["conflicts"], json!([]));
 
     // Only one of them, chosen by its new name: the commit still records both sides.
-    let commit = format!("{}/commit", session.path);
-    let only = json!({ "message": "Mine", "paths": ["b2.typ"] });
-    assert!(ada.post(&commit, only).await.json()["commit"].is_string());
+    assert!(session.commit_only("Mine", &["b2.typ"]).await.json()["commit"].is_string());
     let history = ada.get("/api/w/docs/history?path=b2.typ").await.json();
     let resolved = &history[0]["resolved"];
     assert_eq!(resolved["paths"], json!(["b2.typ"]));
@@ -1138,14 +1075,13 @@ async fn a_conflict_with_a_file_main_renamed_is_listed_once() {
     let text = |line: &str| format!("= Title\n\nOne.\n\nTwo.\n\n{line}\n\nThree.\n\nFour.\n");
     let started = text("Start.");
     let remote = app.workspace("docs", &[("a.typ", &started)]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     session.write("a.typ", text("Mine.")).await.ok();
     remote.rename("a.typ", "moved.typ", &text("Theirs."));
 
-    let found = conflict(&session, "a.typ").await;
+    let found = session.conflict("a.typ").await;
     assert_eq!(found["theirs"], Value::Null);
     let view = session.view().await;
     assert_eq!(support::names(&view["conflicts"]), ["a.typ"]);
@@ -1163,8 +1099,7 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
     let text = |line: &str| format!("= Title\n\nOne.\n\nTwo.\n\n{line}\n\nThree.\n\nFour.\n");
     let started = text("Start.");
     let remote = app.workspace("docs", &[("a.typ", &started)]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("a.typ", text("Mine.")).await.ok();
 
@@ -1183,7 +1118,7 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
 
     let list = async || ada.get("/api/w/docs").await.json()["sessions"][0]["changed"].clone();
     assert_eq!(list().await, json!(["a.typ"]));
-    let before = ada.get(&format!("{}/base/moved.typ", session.path)).await;
+    let before = session.get("base/moved.typ").await;
     assert_eq!(before.ok().text(), text("Theirs."));
 
     drop(held);
@@ -1201,18 +1136,15 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
 async fn one_file_of_a_folder_kept_over_a_file_can_be_committed() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("notes/a.typ", "A.\n").await.ok();
     session.write("notes/b.typ", "B.\n").await.ok();
     remote.push("A file", &[("notes", "Main's.\n")]);
-    conflict(&session, "notes").await;
+    session.conflict("notes").await;
     session.resolve("notes", "mine").await.ok();
 
-    let commit = format!("{}/commit", session.path);
-    let body = json!({ "message": "A", "paths": ["notes/a.typ"] });
-    assert!(ada.post(&commit, body).await.json()["commit"].is_string());
+    assert!(session.commit_only("A", &["notes/a.typ"]).await.json()["commit"].is_string());
     assert_eq!(remote.read("notes/a.typ").unwrap(), "A.\n");
     assert_eq!(remote.read("notes/b.typ"), None);
     // The merge's other side is what the session had.
@@ -1228,26 +1160,26 @@ async fn one_file_of_a_folder_kept_over_a_file_can_be_committed() {
 async fn a_file_moved_into_a_folder_kept_over_a_file_can_be_committed_alone() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.rename("main.typ", "notes/main.typ").await.ok();
     session.write("extra.typ", "Left out.\n").await.ok();
     remote.push("A file", &[("notes", "Main's.\n")]);
-    conflict(&session, "notes").await;
+    session.conflict("notes").await;
     session.resolve("notes", "mine").await.ok();
 
-    let commit = format!("{}/commit", session.path);
-    let body = json!({ "message": "Move", "paths": ["notes/main.typ"] });
-    assert!(ada.post(&commit, body).await.json()["commit"].is_string());
+    assert!(
+        session
+            .commit_only("Move", &["notes/main.typ"])
+            .await
+            .json()["commit"]
+            .is_string()
+    );
     assert!(remote.read("notes/main.typ").is_some());
     assert_eq!(remote.read("main.typ"), None);
     assert_eq!(remote.read("extra.typ"), None);
     assert_eq!(remote.parents(remote.head()).len(), 2);
-    assert_eq!(
-        support::names(&session.view().await["changes"]),
-        ["extra.typ"]
-    );
+    assert_eq!(session.changes().await, ["extra.typ"]);
 }
 
 /// Moving a file away and putting a folder in its place: committing a file of
@@ -1256,16 +1188,13 @@ async fn a_file_moved_into_a_folder_kept_over_a_file_can_be_committed_alone() {
 async fn a_file_put_where_a_moved_file_was_is_committed_with_the_move() {
     let app = App::start().await;
     let remote = app.workspace("docs", &[("notes", "Notes.\n")]).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.rename("notes", "archive.typ").await.ok();
     session.write("notes/a.typ", "A.\n").await.ok();
     session.write("notes/b.typ", "B.\n").await.ok();
 
-    let commit = format!("{}/commit", session.path);
-    let body = json!({ "message": "A", "paths": ["notes/a.typ"] });
-    ada.post(&commit, body).await.ok();
+    session.commit_only("A", &["notes/a.typ"]).await.ok();
     assert_eq!(remote.read("notes/a.typ").unwrap(), "A.\n");
     assert_eq!(remote.read("archive.typ").unwrap(), "Notes.\n");
     assert_eq!(remote.read("notes/b.typ"), None);
@@ -1278,8 +1207,7 @@ async fn a_deleted_file_that_was_a_folder_once_is_missing_from_the_sessions_side
     let app = App::start().await;
     let files = &[("main.typ", "= Main\n"), ("notes/old.typ", "Old.\n")];
     let remote = app.workspace("docs", files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.write("main.typ", "= Mine\n").await.ok();
     remote.delete("No folder", "notes/old.typ");
@@ -1288,10 +1216,9 @@ async fn a_deleted_file_that_was_a_folder_once_is_missing_from_the_sessions_side
         &[("main.typ", "= Theirs\n"), ("notes", "File.\n")],
     );
     session.saved("notes", "File.\n").await;
-    let notes = format!("{}/files/notes", session.path);
-    ada.delete(&notes).await.ok();
+    session.remove("notes").await.ok();
     remote.push("Edit", &[("notes", "Edited.\n")]);
-    conflict(&session, "notes").await;
+    session.conflict("notes").await;
     session.resolve("notes", "mine").await.ok();
     session.resolve("main.typ", "mine").await.ok();
     session.commit("Mine").await.ok();

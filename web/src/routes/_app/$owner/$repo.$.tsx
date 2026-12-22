@@ -7,6 +7,7 @@ import type * as Y from 'yjs'
 import {
   commitUrl,
   deleteFile,
+  duplicateFile,
   fileUrlAt,
   jumpToPage,
   jumpToSource,
@@ -15,7 +16,9 @@ import {
   type PagePlace,
   pdfUrl,
   prepareJumps,
+  readFileNow,
   renamePath,
+  request,
   searchQuery,
   sessionQuery,
   sessionUrl,
@@ -82,6 +85,14 @@ export const Route = createFileRoute('/_app/$owner/$repo/$')({
 
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
+function saveAs(name: string, bytes: ArrayBuffer) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([bytes]))
+  link.download = name
+  link.click()
+  // Some browsers read it only after the click.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+}
 const never = () => () => {}
 const nobody: Present[] = []
 
@@ -163,7 +174,7 @@ function Workspace({ slug }: { slug: string }) {
     void navigate({ params: (old) => ({ ...old, _splat: path }), replace: !file })
   }
   const tabs = useFileTabs(slug, file, show)
-  const showHistory = (path?: string) => void navigate({ to: '/$owner/$repo/-/history', params: { owner, repo: slug }, search: { path } })
+  const showHistory = (search: { path?: string; folder?: string } = {}) => void navigate({ to: '/$owner/$repo/-/history', params: { owner, repo: slug }, search })
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
@@ -285,6 +296,23 @@ function Workspace({ slug }: { slug: string }) {
     if (await change(`Couldn't create ${path}`, (id) => writeFile(slug, id, path, ''))) tabs.openToStay(path)
   }
 
+  async function duplicate(path: string) {
+    let copy = ''
+    const done = await change(`Couldn't duplicate ${path}`, async (id) => {
+      copy = await duplicateFile(slug, id, path)
+    })
+    if (done) tabs.openToStay(copy)
+  }
+  async function downloadFile(path: string) {
+    if (!at) return
+    try {
+      const bytes = sessionId ? await readFileNow(slug, sessionId, path) : await (await request(fileUrlAt(at, path))).arrayBuffer()
+      saveAs(nameOf(path), bytes)
+    } catch (e) {
+      failed(`Couldn't download ${path}`, e)
+    }
+  }
+
   async function showInSource(place: PagePlace) {
     if (!compiled || !at) return
     const found = await jumpToSource(at, compiled, place)
@@ -295,6 +323,7 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo({ ...place })
     if (place.path !== file) void navigate({ params: (old) => ({ ...old, _splat: place.path }) })
   }
+  const openProblem = ({ place }: Problem) => place && openAt(place)
   async function showInPreview() {
     if (!compiled || !file || !at) return
     if (view === 'write') setView('split')
@@ -329,7 +358,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: () => setIsCommitting(true) },
     { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
-    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory(file) },
+    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory({ path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists, run: () => void showInPreview() },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!compiled, run: () => void exportPdf() },
@@ -492,6 +521,9 @@ function Workspace({ slug }: { slug: string }) {
                   onRename={async (from, to) => {
                     if (await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to))) moved(from, to)
                   }}
+                  onDuplicate={(path) => void duplicate(path)}
+                  onDownload={(path) => void downloadFile(path)}
+                  onHistory={(path, isFolder) => showHistory(isFolder ? { folder: path } : { path })}
                   onDelete={setDeleting}
                   onUpload={(dir, uploads) =>
                     void change("Couldn't upload", (id) =>
@@ -519,7 +551,7 @@ function Workspace({ slug }: { slug: string }) {
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
+            <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -530,7 +562,7 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.tabRow)}>
               <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={tabs.close} />
               <div {...stylex.props(styles.tabActions)}>
-                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory(file)}>
+                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory({ path: file })}>
                   <History size={15} />
                 </IconButton>
                 <span {...stylex.props(styles.rule)} />
@@ -570,6 +602,8 @@ function Workspace({ slug }: { slug: string }) {
                 onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
+                open={file}
+                onOpenProblem={openProblem}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
