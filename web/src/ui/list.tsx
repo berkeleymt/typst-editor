@@ -40,7 +40,7 @@ type Props = { label: string; rows: ListRow[] }
 /** Things to open, one link per row. */
 export function List({ label, rows }: Props) {
   return (
-    <ul aria-label={label} {...stylex.props(styles.list)}>
+    <ul role="list" aria-label={label} {...stylex.props(styles.list)}>
       {rows.map((row) => (
         <li key={row.id} {...stylex.props(styles.item)}>
           <Link {...row.link} {...stylex.props(styles.row)}>
