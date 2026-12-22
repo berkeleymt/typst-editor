@@ -631,7 +631,7 @@ function Workspace({ slug }: { slug: string }) {
               {compared && session ? (
                 <>
                   {socket && file && exists && !isImage(file) && <FollowRename socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />}
-                  <ChangesPane slug={slug} session={session} jump={openJump} onEdit={show} />
+                  <ChangesPane slug={slug} session={session} jump={openJump} vimKeys={vim} onEdit={show} />
                 </>
               ) : (
                 source()
