@@ -2,7 +2,7 @@
 import { type Completion, type CompletionContext, type CompletionResult, insertCompletionText, pickedCompletion } from '@codemirror/autocomplete'
 import type { EditorView } from '@codemirror/view'
 
-const IMAGE = /\.(png|jpe?g|gif|webp|svg|pdf)$/i
+export const IMAGE = /\.(png|jpe?g|gif|webp|svg|pdf)$/i
 const TYPST = /\.typ$/i
 const DATA = /\.(csv|json|ya?ml|toml|xml|cbor|txt|bib)$/i
 
@@ -14,7 +14,7 @@ const PLACES: [RegExp, RegExp][] = [
 ]
 
 /** `path` as written in a file in the folder `from`. */
-function relative(from: string[], path: string) {
+export function relative(from: string[], path: string) {
   const to = path.split('/')
   let shared = 0
   while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) shared++

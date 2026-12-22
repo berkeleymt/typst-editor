@@ -610,7 +610,19 @@ impl Session {
             .filter_map(|(_, c)| c.awareness.get(path))
             .map(|(_, latest)| wire::encode(Kind::Awareness, path, latest))
             .collect();
+        // Without a saved copy it has nothing to show until it gets the text,
+        // so don't wait for it to ask.
+        let text = held.is_empty().then(|| {
+            let state = doc
+                .doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default());
+            wire::encode(Kind::Update, path, &state)
+        });
         self.send(conn, hello);
+        if let Some(text) = text {
+            self.send(conn, text);
+        }
         for frame in present {
             self.send(conn, frame);
         }
