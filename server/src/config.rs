@@ -29,9 +29,9 @@ pub struct Config {
     /// How long a browser in a session may stay silent before it is taken to
     /// be gone. Browsers send a heartbeat every few seconds.
     pub live_timeout: Duration,
-    /// How often to check repositories with open sessions for outside pushes.
     /// How long compiling one document may take.
     pub typst_timeout: Duration,
+    /// How often to check repositories with open sessions for outside pushes.
     pub sync_interval: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
     pub github_webhook_secret: Option<String>,
