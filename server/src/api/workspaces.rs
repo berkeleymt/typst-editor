@@ -304,8 +304,9 @@ async fn show(
                 .map(|(session, renames)| {
                     // A session whose ref can't be read is still listed.
                     let changed = (|| -> anyhow::Result<Vec<String>> {
-                        let base = Oid::from_str(&session.base_commit)?;
                         let tip = ops::ref_head(r, &session.branch)?;
+                        let recorded = Oid::from_str(&session.base_commit)?;
+                        let base = ops::session_base(r, recorded, tip)?;
                         let changed = ops::changed_files(r, base, tip)?;
                         Ok(ops::with_renames(changed, &renames)
                             .into_iter()
@@ -428,15 +429,17 @@ async fn show_session(
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
-    let (session, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let (mut session, repo, recorded) = session(&state, &access.workspace, session_id).await?;
     let refname = session.branch.clone();
     let branch = access.workspace.default_branch.clone();
     let renames = db::session_renames(&state.db, session.id).await?;
-    let (files, changes, conflicts) = {
+    let (base, files, changes, conflicts) = {
         let renames = renames.clone();
         repo.run(move |r| {
             let tip = ops::ref_head(r, &refname)?;
+            let base = ops::session_base(r, recorded, tip)?;
             Ok((
+                base,
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
                 ops::conflicts(r, &branch, base, tip, &renames)?,
@@ -444,6 +447,7 @@ async fn show_session(
         })
         .await?
     };
+    session.base_commit = base.to_string();
     let mut views = Vec::new();
     for conflict in conflicts {
         // A renamed file's edits are recorded under its new name.
@@ -697,7 +701,7 @@ async fn autosave(
         .collab
         .exclusive(&ctx, move || async move {
             let done = repo
-                .run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
+                .run(move |r| ops::commit_changes(r, &refname, &[change], &author, ops::AUTOSAVE))
                 .await;
             let reset = done.is_ok().then_some(reset);
             // Along with the change itself, so that a file moved to a name that
@@ -2427,12 +2431,13 @@ async fn draft_description(
 
     state.collab.flush(&ctx(&live, &repo)).await?;
     // Read after the flush: a sync may have moved the base.
-    let (live, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let (live, repo, recorded) = session(&state, &access.workspace, session_id).await?;
     let renames = db::session_renames(&state.db, live.id).await?;
     let settled = db::settled_conflicts(&state.db, live.id).await?;
     let changes = repo
         .run(move |r| {
             let tip = ops::ref_head(r, &live.branch)?;
+            let base = ops::session_base(r, recorded, tip)?;
             let changed = ops::changed_files(r, base, tip)?;
             let paths = ops::with_both_sides(request.paths, &changed, &renames);
             // Settled by taking the default branch's version, so there is no change to show.

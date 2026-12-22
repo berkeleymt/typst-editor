@@ -550,7 +550,7 @@ pub fn put_back(
     let tree = with_entries(repo, parent.tree()?, files)?;
     if tree.id() != parent.tree_id() {
         let sig = signature(author)?;
-        repo.commit(Some(refname), &sig, &sig, "Autosave", &tree, &[&parent])?;
+        repo.commit(Some(refname), &sig, &sig, AUTOSAVE, &tree, &[&parent])?;
     }
     Ok(())
 }
@@ -709,6 +709,23 @@ fn lines(text: &[u8]) -> Vec<&[u8]> {
 
 /// The summary of commits made for a session to start from (see `follow`).
 const SESSION_BASE: &str = "Session base";
+
+/// The summary of every commit a session's ref has on top of its base.
+pub const AUTOSAVE: &str = "Autosave";
+
+/// What the session at `tip` is compared against. Its ref moves to a new base
+/// just before that is `recorded`, so someone only looking at the session, with
+/// nothing holding it still, can find the ref on a base that isn't recorded yet.
+pub fn session_base(repo: &Repository, recorded: Oid, tip: Oid) -> Result<Oid> {
+    let mut commit = repo.find_commit(tip)?;
+    while commit.id() != recorded && commit.summary().ok().flatten() == Some(AUTOSAVE) {
+        let Ok(parent) = commit.parent(0) else {
+            return Ok(recorded);
+        };
+        commit = parent;
+    }
+    Ok(commit.id())
+}
 
 /// The default branch's commit that a session based on `base` is on.
 pub fn branch_commit(repo: &Repository, base: Oid) -> Result<Oid> {
@@ -1159,7 +1176,7 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
         None,
         &sig,
         &sig,
-        "Autosave",
+        AUTOSAVE,
         &new_tip_tree,
         &[&repo.find_commit(new_base)?],
     )?;
@@ -1415,7 +1432,7 @@ pub fn resolve(
         None,
         &sig,
         &sig,
-        "Autosave",
+        AUTOSAVE,
         &new_tip_tree,
         &[&repo.find_commit(new_base)?],
     )?;

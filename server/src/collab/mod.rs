@@ -772,7 +772,7 @@ impl Session {
                         content: text.into_bytes(),
                     });
                 }
-                ops::commit_changes(r, &refname, &changes, &author, "Autosave")
+                ops::commit_changes(r, &refname, &changes, &author, ops::AUTOSAVE)
             })
             .await?;
 
