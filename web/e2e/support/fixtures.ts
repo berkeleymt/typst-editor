@@ -152,11 +152,16 @@ export class Person {
     await this.page.getByText('Saved', { exact: true }).waitFor()
   }
 
-  /** Commits these files to the default branch, or every changed file if none are named, in the sidebar. */
+  /** The list of what isn't committed, which the button at the top opens once there is something. */
+  async openChanges() {
+    await this.page.getByRole('button', { name: /uncommitted changes?$/ }).click()
+    return this.page.getByRole('dialog', { name: 'Changes', exact: true })
+  }
+
+  /** Commits these files to the default branch, or every changed file if none are named. */
   async commit(message: string, ...paths: string[]) {
     if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
-    await this.page.getByRole('button', { name: /^Commit/ }).click()
-    const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
+    const panel = await this.openChanges()
     // What was just typed or changed through the API can take a moment to be saved and to reach the page.
     const [id] = await this.sessionIds()
     await expect(async () => {
@@ -172,7 +177,6 @@ export class Person {
     }
     await panel.getByRole('button', { name: /^Commit \d+ files? to main$/ }).click()
     await expect(this.page.getByText('Committed to main').last()).toBeVisible()
-    await this.page.getByRole('radiogroup', { name: 'Sidebar' }).getByText('Files', { exact: true }).click()
   }
 
   /** Commits every change through the API, and gives null when the default branch already has all of it. */
