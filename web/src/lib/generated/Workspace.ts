@@ -3,7 +3,11 @@
 /**
  * A workspace someone was allowed to act on. Only `Access` builds one.
  */
-export type Workspace = { id: string, slug: string, name: string, repo: string, default_branch: string, 
+export type Workspace = { id: string, 
+/**
+ * The repository's name without its owner; what URLs call the workspace.
+ */
+name: string, repo: string, default_branch: string, 
 /**
  * Whether a language model may be sent the workspace's changes to draft
  * commit descriptions from.

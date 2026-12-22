@@ -8,7 +8,7 @@ use std::{collections::HashSet, time::Duration};
 use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{App, STAFF, names};
+use support::{ADMINS, App, STAFF, names};
 
 const FILES: &[(&str, &str)] = &[
     (
@@ -797,4 +797,39 @@ async fn a_folder_cannot_be_moved_into_itself() {
         session.files().await,
         ["library/style.typ", "main.typ", "notes.typ"]
     );
+}
+
+#[tokio::test]
+async fn a_workspace_goes_by_its_repositorys_name() {
+    let app = App::start().await;
+    for repo in ["bmt/BMT_2027.docs", "other/bmt_2027.docs"] {
+        app.remote(repo, &[("main.typ", "= Docs\n")]);
+    }
+    app.idp.person("grace", &[ADMINS]);
+    let grace = app.sign_in("grace").await;
+    let create = async |repo: &str| {
+        let body = json!({ "repo": repo });
+        grace.post("/api/workspaces", body).await
+    };
+    create("bmt/BMT_2027.docs")
+        .await
+        .expect(StatusCode::CREATED);
+
+    let list = grace.get("/api/workspaces").await.json();
+    assert_eq!(
+        list["workspaces"],
+        json!([{ "name": "BMT_2027.docs", "repo": "bmt/BMT_2027.docs" }])
+    );
+    for address in ["BMT_2027.docs", "bmt_2027.docs"] {
+        let opened = grace.get(&format!("/api/w/{address}")).await;
+        assert_eq!(
+            opened.expect(StatusCode::OK).json()["name"],
+            "BMT_2027.docs"
+        );
+    }
+
+    // Two workspaces can't share an address, so the second is refused.
+    create("other/bmt_2027.docs")
+        .await
+        .expect(StatusCode::CONFLICT);
 }

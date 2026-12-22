@@ -171,8 +171,6 @@ fn may_create(state: &AppState, user: &User) -> bool {
 
 #[derive(Deserialize)]
 struct NewWorkspace {
-    slug: String,
-    name: String,
     /// `owner/name` on GitHub.
     repo: String,
     default_branch: Option<String>,
@@ -186,19 +184,10 @@ async fn create(
     if !may_create(&state, &user) {
         return Err(ApiError::Forbidden);
     }
-    let name = new.name.trim();
     let default_branch = new.default_branch.as_deref().unwrap_or("main");
-    if !is_slug(&new.slug) {
-        return Err(bad(
-            "the address may only use lowercase letters, digits and dashes",
-        ));
-    }
-    if name.is_empty() {
-        return Err(bad("the workspace needs a name"));
-    }
-    if !is_repo(&new.repo) {
+    let Some(name) = repo_name(&new.repo) else {
         return Err(bad("the repository should look like owner/name"));
-    }
+    };
 
     // A mistake here would only show once someone opens the workspace.
     match state.repos.check(&new.repo, default_branch).await {
@@ -233,8 +222,6 @@ async fn create(
     let created = db::create_workspace(
         &state.db,
         db::NewWorkspace {
-            slug: &new.slug,
-            name,
             repo: &new.repo,
             default_branch,
             created_by: &user.id,
@@ -244,7 +231,7 @@ async fn create(
     .await?;
     if !created {
         return Err(ApiError::Conflict(json!({
-            "error": "a workspace with that address or repository already exists"
+            "error": format!("there is already a workspace called {name}")
         })));
     }
     Ok(StatusCode::CREATED)
@@ -2366,15 +2353,8 @@ fn bad(message: &str) -> ApiError {
     ApiError::BadRequest(message.to_owned())
 }
 
-fn is_slug(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && !s.starts_with('-')
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-fn is_repo(s: &str) -> bool {
+/// The `name` of an `owner/name` on GitHub, or `None` if it isn't one.
+fn repo_name(repo: &str) -> Option<&str> {
     let part = |p: &str| {
         !p.is_empty()
             && p != "."
@@ -2382,7 +2362,8 @@ fn is_repo(s: &str) -> bool {
             && p.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     };
-    matches!(s.split_once('/'), Some((owner, name)) if part(owner) && part(name))
+    let (owner, name) = repo.split_once('/')?;
+    (part(owner) && part(name)).then_some(name)
 }
 
 /// A path inside the repository: relative, no `.`/`..` parts, and not git's own files.
@@ -2425,14 +2406,10 @@ mod tests {
     }
 
     #[test]
-    fn slugs_and_repos() {
-        assert!(is_slug("problems-2027"));
-        assert!(!is_slug("Problems"));
-        assert!(!is_slug("-x"));
-        assert!(!is_slug(""));
-        assert!(is_repo("berkeleymt/bmt-docs"));
-        assert!(!is_repo("berkeleymt"));
-        assert!(!is_repo("berkeleymt/../x"));
-        assert!(!is_repo("a/b/c"));
+    fn names_of_repos() {
+        assert_eq!(repo_name("berkeleymt/bmt-docs"), Some("bmt-docs"));
+        for bad in ["berkeleymt", "berkeleymt/", "berkeleymt/../x", "a/b/c"] {
+            assert_eq!(repo_name(bad), None, "{bad}");
+        }
     }
 }
