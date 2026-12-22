@@ -1,4 +1,3 @@
-/** What a document can make the editor do to whoever opens it. */
 import { expect, test } from './support/fixtures.ts'
 
 // Covers the whole page, so any click on the preview lands on it.
@@ -56,4 +55,12 @@ test('signing out leaves no document text in the browser', async ({ startSession
   await page.waitForURL('**/login*')
   await tab.waitForURL('**/login*')
   await expect.poll(() => kept(page)).toEqual([])
+})
+
+test('signing in never sends anyone to another site', async ({ signIn, baseURL }) => {
+  const { page } = await signIn('Alice')
+  for (const path of ['//example.org/', '/\\example.org/', '/\t/example.org/', '/\n/example.org/']) {
+    await page.goto(`/auth/login?return_to=${encodeURIComponent(path)}`)
+    expect(new URL(page.url()).origin, JSON.stringify(path)).toBe(new URL(baseURL!).origin)
+  }
 })

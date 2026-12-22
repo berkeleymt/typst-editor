@@ -20,7 +20,7 @@ export const floating = stylex.create({
     display: 'flex',
     alignItems: 'center',
     gap: 8,
-    height: 28,
+    height: 30,
     paddingInline: 8,
     borderRadius: radius.control,
     cursor: 'default',
