@@ -228,26 +228,32 @@ pub struct Checked {
     pub unchecked: usize,
 }
 
-/// Which of `documents`, all in `after`, compile at `before` and not at `after`.
+/// A document to check, and what it was called before.
+pub struct Document {
+    pub path: String,
+    pub was: String,
+}
+
+/// Which of `documents` compile at `before` and not at `after`.
 pub async fn check(
     repo: PathBuf,
     packages: PathBuf,
     (before, after): (Oid, Oid),
-    documents: Vec<String>,
+    documents: Vec<Document>,
     timeout: Duration,
 ) -> Result<Checked> {
     let _checking = CHECKING.acquire().await?;
     let until = Instant::now() + CHECK_FOR;
     let mut process = None;
     let mut checked = Checked::default();
-    for path in documents {
-        let mut compile = async |commit: Oid| -> Result<Option<Result<(), Value>>> {
+    for Document { path, was } in documents {
+        let mut compile = async |commit: Oid, main: &str| -> Result<Option<Result<(), Value>>> {
             let request = Request {
                 repo: repo.clone(),
                 packages: packages.clone(),
                 job: Job {
                     commit: commit.to_string(),
-                    main: path.clone(),
+                    main: main.to_owned(),
                     utc_offset: 0,
                     task: Task::Prepare,
                 },
@@ -283,7 +289,7 @@ pub async fn check(
                 Err(Failure::Other(e)) => Err(e),
             }
         };
-        let error = match compile(after).await? {
+        let error = match compile(after, &path).await? {
             Some(Ok(())) => continue,
             Some(Err(error)) => error,
             None => {
@@ -291,7 +297,7 @@ pub async fn check(
                 continue;
             }
         };
-        match compile(before).await? {
+        match compile(before, &was).await? {
             Some(Ok(())) => checked.broken.push(BrokenDocument { path, error }),
             Some(Err(_)) => {}
             None => checked.unchecked += 1,
