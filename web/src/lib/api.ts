@@ -95,6 +95,10 @@ const encodePath = (path: string) => path.split('/').map(encodeURIComponent).joi
 export const fileUrl = (slug: string, session: string, path: string) =>
   `${sessionUrl(slug, session)}/files/${encodePath(path)}`
 
+/** The session as it is now, compiled to PDF by the server. */
+export const pdfUrl = (slug: string, session: string, main: string) =>
+  `${sessionUrl(slug, session)}/pdf?main=${encodeURIComponent(main)}`
+
 export const startSession = (slug: string, title?: string) =>
   json<{ id: string }>(`/api/w/${slug}/sessions`, post({ title }))
 

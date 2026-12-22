@@ -23,6 +23,7 @@ import {
   discardSession,
   fileUrl,
   meQuery,
+  pdfUrl,
   renamePath,
   sessionQuery,
   workspaceQuery,
@@ -122,6 +123,13 @@ function SessionPage() {
             title={pinned ? 'The preview stays on this file. Click to follow the open file.' : 'Keep previewing this file while you open others.'}
           >
             {pinned ? `Preview pinned: ${main}` : 'Pin preview'}
+          </Button>
+        )}
+        {main && (
+          <Button asChild variant="ghost" size="sm">
+            <a href={pdfUrl(slug, id, main)} target="_blank" rel="noreferrer">
+              PDF
+            </a>
           </Button>
         )}
         <Button variant="ghost" size="sm" onClick={toggleVim} aria-pressed={vimMode}>

@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{
-        DefaultBodyLimit, Path, State, WebSocketUpgrade,
+        DefaultBodyLimit, Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
@@ -34,6 +34,7 @@ use crate::{
         RepoHandle,
         ops::{self, Author, Change, ChangedFile, Squash, TreeEntry},
     },
+    typst::export::{self, ExportError},
 };
 
 /// Uploads (images, fonts) go through the same route as text.
@@ -58,6 +59,7 @@ pub fn routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(MAX_FILE_BYTES)),
         )
         .route("/api/w/{workspace}/sessions/{session}/ws", get(live))
+        .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
 }
@@ -390,6 +392,63 @@ async fn relay(socket: WebSocket, mut connection: Connection) {
                 Some(Ok(_)) => {}
             },
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct PdfQuery {
+    /// The file to compile.
+    main: String,
+}
+
+/// The session as it is right now, compiled to PDF by the server.
+async fn export_pdf(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Query(query): Query<PdfQuery>,
+) -> Result<Response, ApiError> {
+    let main = clean_path(&query.main)?;
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    // Include edits that haven't been autosaved yet.
+    state.collab.flush(&ctx(&session, &repo)).await?;
+    let refname = session.branch.clone();
+    let commit = repo.run(move |r| ops::ref_head(r, &refname)).await?;
+
+    let name = main
+        .rsplit('/')
+        .next()
+        .unwrap_or(&main)
+        .trim_end_matches(".typ")
+        .to_owned();
+    let (path, packages, runtime) = (
+        repo.path().to_owned(),
+        state.packages.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    let pdf =
+        tokio::task::spawn_blocking(move || export::pdf(&path, commit, &main, &packages, &runtime))
+            .await
+            .map_err(anyhow::Error::from)?;
+    match pdf {
+        Ok(bytes) => {
+            // Only plain characters can go in the header; the name is just a suggestion.
+            let name: String = name
+                .chars()
+                .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
+                .collect();
+            let disposition = format!("inline; filename=\"{name}.pdf\"");
+            let headers = [
+                (header::CONTENT_TYPE, "application/pdf".to_owned()),
+                (header::CONTENT_DISPOSITION, disposition),
+            ];
+            Ok((headers, bytes).into_response())
+        }
+        Err(ExportError::Document(diagnostics)) => Err(ApiError::Unprocessable(json!({
+            "error": "the document has errors",
+            "diagnostics": diagnostics,
+        }))),
+        Err(ExportError::Other(e)) => Err(e.into()),
     }
 }
 

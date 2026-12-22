@@ -9,6 +9,8 @@ anyhow = "1.0.105"
 axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.23.1"
+comemo = "0.5.1"
+flate2 = "1.1.11"
 futures-util = "0.3.34"
 git2 = { version = "0.22.0", default-features = false, features = ["https"] }
 openidconnect = "4.1.0"
@@ -17,12 +19,15 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "time", "json", "tls-rustls", "derive", "macros", "uuid"] }
+tar = "0.4.47"
 time = { version = "0.3.55", features = ["serde"] }
 tokio = { version = "1.55.0", features = ["full"] }
 tower-http = { version = "0.7.1", features = ["fs", "trace"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
-typst-assets = { version = "0.15.1", features = ["fonts"] }
+typst = "0.14.2"
+typst-assets = { version = "0.14.2", features = ["fonts"] }
+typst-pdf = "0.14.2"
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
 yrs = "0.28.2"
 

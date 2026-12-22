@@ -5,8 +5,8 @@ co-editing, automatic sync with GitHub, and history. Sign-in goes through
 id.berkeley.mt.
 
 Status: early. You can sign in, add a workspace for a repository, edit its
-files together live in a session and commit to the default branch. Preview
-and history come next.
+files together live in a session with a live preview, export a PDF, and
+commit to the default branch. History and search come next.
 
 ## Layout
 
@@ -19,9 +19,14 @@ and history come next.
   - `collab`: one task per session owning its Yjs documents (yrs); edits are
     logged to Postgres, relayed over the session websocket and autosaved to
     the session's git ref.
+  - `typst`: fonts and the Universe package cache shared by the browser
+    preview and the server, and PDF export with the Typst compiler.
   - `git`: git2 behind one worker thread per repository; sessions are hidden
     refs (`refs/editor/sessions/<id>`) squashed onto the default branch.
 - `web/`: React with TanStack Router and Query, Tailwind and shadcn/ui, built with Vite.
+  CodeMirror bound to Yjs for editing; typst.ts compiles the preview in a worker.
+  The preview and the server's PDF export must run the same Typst version
+  (0.14.2 today: typst.ts 0.7.0 in `web/`, the `typst` crate in `server/`).
 - `Dockerfile`: one image; the server also serves the built web app.
 
 ## Development

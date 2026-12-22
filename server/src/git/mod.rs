@@ -21,17 +21,24 @@ type Job = Box<dyn FnOnce(&Repository) + Send>;
 #[derive(Clone)]
 pub struct RepoHandle {
     jobs: mpsc::Sender<Job>,
+    path: Arc<PathBuf>,
 }
 
 impl RepoHandle {
     fn spawn(repo: Repository) -> Self {
+        let path = Arc::new(repo.path().to_owned());
         let (jobs, queue) = mpsc::channel::<Job>();
         std::thread::spawn(move || {
             for job in queue {
                 job(&repo);
             }
         });
-        Self { jobs }
+        Self { jobs, path }
+    }
+
+    /// Where the bare clone is, for reading objects without queueing behind writes.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     pub async fn run<T, F>(&self, f: F) -> Result<T>

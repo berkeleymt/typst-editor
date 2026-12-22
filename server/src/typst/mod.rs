@@ -2,6 +2,8 @@
 //! The browser preview and the server's PDF export use the same ones, so the
 //! preview matches the PDF.
 
+pub mod export;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};

@@ -43,6 +43,8 @@ pub enum ApiError {
     BadRequest(String),
     /// The request is fine but the current state rules it out; `details` says how.
     Conflict(serde_json::Value),
+    /// The request was understood but its content can't be processed; `details` says why.
+    Unprocessable(serde_json::Value),
     Internal(anyhow::Error),
 }
 
@@ -66,6 +68,7 @@ impl IntoResponse for ApiError {
             Self::NotFound => (StatusCode::NOT_FOUND, json!({ "error": "not found" })),
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, json!({ "error": message })),
             Self::Conflict(details) => (StatusCode::CONFLICT, details),
+            Self::Unprocessable(details) => (StatusCode::UNPROCESSABLE_ENTITY, details),
             Self::Internal(e) => {
                 tracing::error!("{e:#}");
                 (
