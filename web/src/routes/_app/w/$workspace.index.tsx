@@ -50,6 +50,8 @@ import { toast } from '@/ui/toast'
 import { color, radius } from '../../../ui/tokens.stylex'
 import { CommitDialog } from '@/workspace/commit-dialog'
 import { Cursor } from '@/workspace/cursor'
+import { KeptTextsBanner, KeptTextsButton } from '@/workspace/kept-texts'
+import { useNoticeToasts } from '@/workspace/notices'
 import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
 import { movedPath, useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
@@ -74,11 +76,38 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
     await (session ? queryClient.ensureQueryData(sessionQuery(slug, session.id)) : queryClient.ensureQueryData(mainQuery(slug)))
   },
   component: WorkspacePage,
+  errorComponent: RefusedPage,
 })
 
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
 const never = () => () => {}
+
+const isRefusal = (error: unknown) => error instanceof ApiError && (error.status === 403 || error.status === 404)
+
+function RefusedPage({ error }: { error: unknown }) {
+  const { workspace: slug } = Route.useParams()
+  if (!isRefusal(error)) throw error
+  return <NoAccess slug={slug} />
+}
+
+function NoAccess({ slug }: { slug: string }) {
+  const navigate = Route.useNavigate()
+  return (
+    <EmptyState
+      icon={<Lock size={20} />}
+      title="You no longer have access"
+      action={
+        <>
+          <Button onPress={() => void navigate({ to: '/' })}>Back to workspaces</Button>
+          <KeptTextsButton slug={slug} />
+        </>
+      }
+    >
+      Someone took you off this workspace, or it was deleted.
+    </EmptyState>
+  )
+}
 
 /** The workspace's files: the default branch, read only, until Edit joins the session everyone edits in. */
 function WorkspacePage() {
@@ -124,6 +153,7 @@ function Workspace({ slug }: { slug: string }) {
     return () => void unsubscribe()
   }, [socket, queryClient, slug])
   const connection = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.connection ?? 'connecting')
+  useNoticeToasts(slug, socket)
   const isUnsaved = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.unsaved ?? false)
 
   const [cursor] = useState(() => new Cursor())
@@ -219,7 +249,7 @@ function Workspace({ slug }: { slug: string }) {
   const liveId = workspace.sessions[0]?.id
   const lowered = useEffectEvent((id: string) => {
     const hasUnsent = hasUnsentEdits(id)
-    void keepUnsentTexts(id, 'read-only')
+    void keepUnsentTexts(slug, id, 'read-only')
     if (!isEditing && !hasUnsent) return
     if (isEditing) switchTo(false)
     toast({
@@ -413,17 +443,7 @@ function Workspace({ slug }: { slug: string }) {
     </>
   )
 
-  if (refused instanceof ApiError && (refused.status === 403 || refused.status === 404)) {
-    return (
-      <EmptyState
-        icon={<Lock size={20} />}
-        title="You no longer have access"
-        action={<Button onPress={() => void navigate({ to: '/' })}>Back to workspaces</Button>}
-      >
-        Someone took you off {workspace.name}, or it was deleted.
-      </EmptyState>
-    )
-  }
+  if (isRefusal(refused)) return <NoAccess slug={slug} />
   if (!files || !at) {
     return (
       <Frame bar={bar}>
@@ -507,6 +527,7 @@ function Workspace({ slug }: { slug: string }) {
                 </IconToggle>
               </div>
             </div>
+            <KeptTextsBanner slug={slug} />
             {conflicts.length > 0 && (
               <Banner
                 tone="warn"
