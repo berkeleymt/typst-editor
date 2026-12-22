@@ -8,6 +8,7 @@ import {
   ApiError,
   commitUrl,
   deleteFile,
+  duplicateFile,
   fileUrlAt,
   jumpToPage,
   jumpToSource,
@@ -16,7 +17,9 @@ import {
   type PagePlace,
   pdfUrl,
   prepareJumps,
+  readFileNow,
   renamePath,
+  request,
   searchQuery,
   sessionQuery,
   sessionUrl,
@@ -54,6 +57,8 @@ import { ChangesPane, type Jump } from '@/workspace/changes-pane'
 import { ChangesPanel, type CommitForm, emptyForm } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
+import { KeptTextsBanner, KeptTextsButton } from '@/workspace/kept-texts'
+import { useNoticeToasts } from '@/workspace/notices'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { SideSwitch } from '@/workspace/side-switch'
@@ -89,12 +94,47 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
     await (session ? queryClient.ensureQueryData(sessionQuery(slug, session.id)) : queryClient.ensureQueryData(mainQuery(slug)))
   },
   component: WorkspacePage,
+  errorComponent: RefusedPage,
 })
 
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
+function saveAs(name: string, bytes: ArrayBuffer) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([bytes]))
+  link.download = name
+  link.click()
+  // Some browsers read it only after the click.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+}
 const never = () => () => {}
 const nobody: Present[] = []
+
+const isRefusal = (error: unknown) => error instanceof ApiError && (error.status === 403 || error.status === 404)
+
+function RefusedPage({ error }: { error: unknown }) {
+  const { workspace: slug } = Route.useParams()
+  if (!isRefusal(error)) throw error
+  return <NoAccess slug={slug} />
+}
+
+function NoAccess({ slug }: { slug: string }) {
+  const navigate = Route.useNavigate()
+  return (
+    <EmptyState
+      icon={<Lock size={20} />}
+      title="You no longer have access"
+      action={
+        <>
+          <Button onPress={() => void navigate({ to: '/' })}>Back to workspaces</Button>
+          <KeptTextsButton slug={slug} />
+        </>
+      }
+    >
+      Someone took you off this workspace, or it was deleted.
+    </EmptyState>
+  )
+}
 
 /** The workspace's files: the default branch, read only, until Edit joins the session everyone edits in. */
 function WorkspacePage() {
@@ -137,6 +177,7 @@ function Workspace({ slug }: { slug: string }) {
     return () => void unsubscribe()
   }, [socket, queryClient, slug])
   const connection = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.connection ?? 'connecting')
+  useNoticeToasts(slug, socket)
   const isUnsaved = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.unsaved ?? false)
 
   const [cursor] = useState(() => new Cursor())
@@ -286,7 +327,7 @@ function Workspace({ slug }: { slug: string }) {
   const liveId = workspace.sessions[0]?.id
   const lowered = useEffectEvent((id: string) => {
     const hasUnsent = hasUnsentEdits(id)
-    void keepUnsentTexts(id, 'read-only')
+    void keepUnsentTexts(slug, id, 'read-only')
     if (!isEditing && !hasUnsent) return
     if (isEditing) switchTo(false)
     toast({
@@ -316,6 +357,23 @@ function Workspace({ slug }: { slug: string }) {
     if (await change(`Couldn't create ${path}`, (id) => writeFile(slug, id, path, ''))) tabs.openToStay(path)
   }
 
+  async function duplicate(path: string) {
+    let copy = ''
+    const done = await change(`Couldn't duplicate ${path}`, async (id) => {
+      copy = await duplicateFile(slug, id, path)
+    })
+    if (done) tabs.openToStay(copy)
+  }
+  async function downloadFile(path: string) {
+    if (!at) return
+    try {
+      const bytes = sessionId ? await readFileNow(slug, sessionId, path) : await (await request(fileUrlAt(at, path))).arrayBuffer()
+      saveAs(nameOf(path), bytes)
+    } catch (e) {
+      failed(`Couldn't download ${path}`, e)
+    }
+  }
+
   async function showInSource(place: PagePlace) {
     if (!compiled || !at) return
     const found = await jumpToSource(at, compiled, place)
@@ -326,6 +384,7 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo({ ...place })
     if (place.path !== file || compared) void navigate({ search: { file: place.path, changes: isChanges ? 'all' : undefined } })
   }
+  const openProblem = ({ place }: Problem) => place && openAt(place)
   async function showInPreview() {
     if (!compiled || !file || !at) return
     if (view === 'write') setView('split')
@@ -504,17 +563,7 @@ function Workspace({ slug }: { slug: string }) {
     </>
   )
 
-  if (refused instanceof ApiError && (refused.status === 403 || refused.status === 404)) {
-    return (
-      <EmptyState
-        icon={<Lock size={20} />}
-        title="You no longer have access"
-        action={<Button onPress={() => void navigate({ to: '/' })}>Back to workspaces</Button>}
-      >
-        Someone took you off {workspace.name}, or it was deleted.
-      </EmptyState>
-    )
-  }
+  if (isRefusal(refused)) return <NoAccess slug={slug} />
   if (!files || !at) {
     return (
       <Frame bar={bar}>
@@ -568,6 +617,9 @@ function Workspace({ slug }: { slug: string }) {
                     onRename={async (from, to) => {
                       if (await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to))) moved(from, to)
                     }}
+                    onDuplicate={(path) => void duplicate(path)}
+                    onDownload={(path) => void downloadFile(path)}
+                    onHistory={(path, isFolder) => (isFolder ? void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { folder: path } }) : showHistory(path))}
                     onDelete={setDeleting}
                     onUpload={(dir, uploads) =>
                       void change("Couldn't upload", (id) =>
@@ -596,7 +648,7 @@ function Workspace({ slug }: { slug: string }) {
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
+            <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
             {sessionId && !compared && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -616,6 +668,7 @@ function Workspace({ slug }: { slug: string }) {
                 </IconToggle>
               </div>
             </div>
+            <KeptTextsBanner slug={slug} />
             {conflicts.length > 0 && !compared && (
               <Banner
                 tone="warn"
@@ -655,6 +708,8 @@ function Workspace({ slug }: { slug: string }) {
                 onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
+                open={file}
+                onOpenProblem={openProblem}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
