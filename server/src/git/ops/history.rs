@@ -132,6 +132,8 @@ pub struct LogCommit {
     /// Seconds since the Unix epoch.
     pub time: i64,
     pub summary: String,
+    /// The whole description, which `summary` is the first paragraph of.
+    pub message: String,
     pub files: Vec<ChangedFile>,
     pub resolved: Option<ResolvedConflict>,
 }
@@ -289,6 +291,7 @@ fn log_commit(
             .flatten()
             .unwrap_or_default()
             .to_owned(),
+        message: String::from_utf8_lossy(commit.message_bytes()).into_owned(),
         files: changes.of(repo, commit)?.to_vec(),
         resolved: resolved_conflict(repo, commit, path),
     })

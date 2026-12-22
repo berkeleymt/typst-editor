@@ -299,7 +299,8 @@ function Workspace({ slug }: { slug: string }) {
     void queryClient.invalidateQueries(query)
   }
   function togglePin() {
-    pin(pinned.length > 0 || !compiled ? [] : [compiled])
+    const previewed = opened.main ?? compiled
+    pin(pinned.length > 0 || !previewed ? [] : [previewed])
   }
 
   // After every render: the server starts only once a Typst file is on screen,

@@ -1732,6 +1732,9 @@ enum LogEntry {
         time: i64,
         author: LogAuthor,
         summary: String,
+        /// The whole description, for searching.
+        #[serde(skip)]
+        message: String,
         files: Vec<ChangedFile>,
         resolved: Option<ops::ResolvedConflict>,
     },
@@ -1759,14 +1762,14 @@ impl LogEntry {
 
     /// Whether each word, in lowercase, is somewhere in the entry.
     fn matches(&self, words: &[String]) -> bool {
-        let (id, summary, author, files) = match self {
+        let (id, text, author, files) = match self {
             LogEntry::Commit {
                 id,
-                summary,
+                message,
                 author,
                 files,
                 ..
-            } => (id.clone(), summary, author, files),
+            } => (id.clone(), message, author, files),
             LogEntry::Saved {
                 id,
                 summary,
@@ -1775,7 +1778,7 @@ impl LogEntry {
                 ..
             } => (id.to_string(), summary, author, files),
         };
-        let mut texts = vec![summary.to_lowercase(), author.name.to_lowercase()];
+        let mut texts = vec![text.to_lowercase(), author.name.to_lowercase()];
         for file in files {
             texts.push(file.path.to_lowercase());
             texts.extend(file.from.as_ref().map(|from| from.to_lowercase()));
@@ -1828,6 +1831,7 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         parent: commit.parent,
         time: commit.time,
         summary: commit.summary,
+        message: commit.message,
         files: commit.files,
         resolved: commit.resolved,
     }

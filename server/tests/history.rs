@@ -212,7 +212,10 @@ async fn the_workspace_has_one_history() {
         .await
         .json();
     session.write("main.typ", "= New title\n").await.ok();
-    session.commit("Title").await.ok();
+    session
+        .commit("Title\n\nThe printers wanted one")
+        .await
+        .ok();
 
     // Everything, newest first.
     let all = log("").await;
@@ -302,6 +305,7 @@ async fn the_workspace_has_one_history() {
     );
     let by_id = format!("?q={}", &title["id"].as_str().unwrap()[..8]);
     assert_eq!(summaries(&log(&by_id).await["entries"]), ["Title"]);
+    assert_eq!(summaries(&log("?q=printers").await["entries"]), ["Title"]);
     assert_eq!(log("?q=nowhere").await["entries"], json!([]));
     // One folder, saved versions included.
     let chapters = log("?folder=chapters").await;

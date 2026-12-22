@@ -18,6 +18,7 @@ const styles = stylex.create({
   header: { display: 'flex', alignItems: 'center', gap: 8, height: 38, flexShrink: 0, paddingInlineStart: 12, paddingInlineEnd: 6, borderBottomWidth: 1, borderColor: color.line },
   title: { fontWeight: 600 },
   by: { flexShrink: 3, color: color.ink3, fontSize: text.small },
+  id: { flexShrink: 0, color: color.ink3, fontSize: text.small },
   space: { flexGrow: 1 },
   files: { flexGrow: 1, minHeight: 0, overflow: 'auto' },
   none: { padding: 16, color: color.ink3 },
@@ -53,8 +54,8 @@ export function Entry({ slug, entry, isAbout, onShowFile, onEdit, onBrowse }: Pr
         </h2>
         <span className={cls(styles.by, shared.truncate)}>
           {entry.kind === 'saved' ? `Replaced by ${entry.author.name}` : entry.author.name}, {dayName(at)} at {timeOfDay(at)}
-          {entry.kind === 'commit' && ` · ${entry.id.slice(0, 7)}`}
         </span>
+        {entry.kind === 'commit' && <span {...stylex.props(styles.id)}>{entry.id.slice(0, 7)}</span>}
         <span {...stylex.props(styles.space)} />
         {entry.kind === 'commit' && (
           <Menu

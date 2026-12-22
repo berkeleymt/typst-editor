@@ -209,6 +209,17 @@ test('open files stay in their tabs while a commit is looked at', async ({ start
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/])
 })
 
+test('open files are still there after a visit to the list of workspaces', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('other.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.open('main.typ')
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').first().click()
+  await page.getByRole('link', { name: alice.session.workspacePage.split('/').at(-1)! }).click()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
+})
+
 test("a new workspace takes its repository's name, also in its address", async ({ server, signIn }) => {
   const name = `New_${crypto.randomUUID().slice(0, 8)}.docs`
   server.createRemote(`bmt/${name}`, { 'main.typ': 'Main' })

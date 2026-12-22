@@ -471,6 +471,18 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await expect(editor).toHaveText('Sixteen badgers.')
 })
 
+test("keeping a commit's preview keeps the file it shows", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  await alice.open('chapters/rooms.typ')
+  await look(page, 'Change main.typ, chapters/rooms.typ')
+  await expect(page.getByText(/^main\.typ at /)).toBeVisible()
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await page.getByRole('button', { name: /^Close Change main/ }).click()
+  await expect(page.getByText('main.typ', { exact: true }).last()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Keep previewing this file' })).toHaveAttribute('aria-pressed', 'true')
+})
+
 test("an old file that doesn't compile doesn't show another file's pages", async ({ startSession }) => {
   const [alice] = await startSession({ 'good.typ': 'Sixteen badgers.\n', 'broken.typ': '#include "gone.typ"\n', 'notes.md': 'Notes\n' }, 'Alice')
 

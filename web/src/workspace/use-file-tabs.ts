@@ -27,8 +27,8 @@ const remembered = (workspace: string): Tabs => JSON.parse(sessionStorage.getIte
 /** The open files. The address says which one is showing; `show` changes it. */
 export function useFileTabs(workspace: string, file: string | undefined, show: (path: string | undefined, isRenamed?: boolean) => void) {
   const [tabs, setTabs] = useState<Tabs>(() => {
-    if (!file) return none
     const before = remembered(workspace)
+    if (!file) return { ...before, shown: undefined }
     // A file opened by its address stays.
     return before.paths.includes(file) ? { ...before, shown: file } : { paths: [...before.paths, file], passing: before.passing, shown: file }
   })
