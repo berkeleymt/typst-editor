@@ -8,7 +8,7 @@ test('on a Mac, only insert mode is a place to type', async ({ startSession }) =
   await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
   await alice.useVim()
   await alice.open('main.typ')
-  const content = page.locator('.cm-content')
+  const content = alice.content
   await content.click()
   await expect(content).toHaveAttribute('contenteditable', 'false')
   await expect(content).toBeFocused()
@@ -53,7 +53,7 @@ test('an iPad, which says it is a Mac, keeps a place to type for its keyboard', 
   })
   await alice.useVim()
   await alice.open('main.typ')
-  const content = page.locator('.cm-content')
+  const content = alice.content
   await content.click()
   await page.keyboard.press('l')
   await expect(content).toHaveAttribute('contenteditable', 'true')

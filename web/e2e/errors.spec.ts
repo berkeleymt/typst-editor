@@ -1,8 +1,5 @@
 /** Errors in a document: where they are marked, and what stays of the preview. */
-import { expect, test } from './support/fixtures.ts'
-
-/** The first preview waits for the compiler to load. */
-const FIRST = { timeout: 90_000 }
+import { expect, LOADING, test } from './support/fixtures.ts'
 
 test('an error is underlined where it is, marked in the tree and listed, and the last pages stay', async ({ startSession }) => {
   const [person] = await startSession(
@@ -10,12 +7,12 @@ test('an error is underlined where it is, marked in the tree and listed, and the
     'Alice',
   )
   const { page } = person
-  const pages = page.locator('.typst-pages')
+  const pages = person.preview
   const underlined = page.locator('.cm-lintRange-error')
   const marked = (file: string) => page.getByRole('row', { name: file }).getByRole('img', { name: 'Has errors' })
   await person.open('main.typ')
   await page.getByRole('button', { name: 'Keep previewing this file' }).click()
-  await expect(pages).toContainText('Doors open at nine.', FIRST)
+  await expect(pages).toContainText('Doors open at nine.', LOADING)
 
   // Characters outside the basic plane count as one to Typst and two to the editor.
   await person.replace('handbook/check-in.typ', 'Doors open.\n\n🦡🦡 #late and #text(size: 11)[soon]\n')
@@ -29,7 +26,7 @@ test('an error is underlined where it is, marked in the tree and listed, and the
   await page.getByRole('button', { name: '1 error' }).click()
   await page.getByRole('dialog', { name: 'Problems' }).getByRole('button', { name: /unknown variable: late.*handbook\/check-in\.typ:3/ }).click()
   await expect(underlined).toHaveText('late')
-  await expect(page.locator('.cm-content')).toBeFocused()
+  await expect(person.content).toBeFocused()
   await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
   await underlined.hover()
   await expect(page.locator('.cm-tooltip-lint')).toHaveText('unknown variable: late')
@@ -59,7 +56,7 @@ test('an error inside a package is marked where the document uses it', async ({ 
   )
   const { page } = person
   await person.open('main.typ')
-  await expect(page.locator('.cm-lintRange-error')).toHaveText('stamp()', FIRST)
+  await expect(page.locator('.cm-lintRange-error')).toHaveText('stamp()', LOADING)
   await expect(page.getByText('No pages to show')).toBeVisible()
   await page.getByRole('button', { name: '1 error' }).click()
   await expect(page.getByRole('dialog', { name: 'Problems' })).toContainText(/expected length, found integer.*lib\.typ:1.*from main\.typ:2/)
@@ -68,5 +65,5 @@ test('an error inside a package is marked where the document uses it', async ({ 
 test('an error is underlined in the right place after an emoji and an unusual line break', async ({ startSession }) => {
   const [person] = await startSession({ 'main.typ': 'One\u2028🦡 two\n🦡 #missing\n' }, 'Alice')
   await person.open('main.typ')
-  await expect(person.page.locator('.cm-lintRange-error')).toHaveText('missing', { timeout: 60_000 })
+  await expect(person.page.locator('.cm-lintRange-error')).toHaveText('missing', LOADING)
 })
