@@ -4,7 +4,7 @@
 //! autosave commits. Committing squashes them onto the default branch as one
 //! commit by the person, and pushes it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use axum::{
@@ -61,6 +61,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/main/jump/page", post(main_jump_to_page))
         .route("/api/w/{workspace}/history", get(history))
         .route("/api/w/{workspace}/log", get(log))
+        .route("/api/w/{workspace}/log/people", get(log_people))
         .route("/api/w/{workspace}/log/{commit}", get(log_commit))
         .route("/api/w/{workspace}/saved/{version}", get(workspace_saved))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
@@ -1397,6 +1398,35 @@ async fn log(
         entries,
         next: (end < total).then_some(end),
     }))
+}
+
+/// Everyone the workspace's history can be filtered by: once each, by name.
+async fn log_people(
+    State(state): State<AppState>,
+    access: Access<Read>,
+) -> Result<Json<Vec<LogAuthor>>, ApiError> {
+    let ids = author_ids(&state).await?;
+    let (repo, head) = main_now(&state, &access.workspace).await?;
+    let authors = repo.run(move |r| ops::authors(r, head, LOG_DEPTH)).await?;
+    let saved =
+        db::workspace_saved_versions(&state.db, access.workspace.id, None, None, None, None)
+            .await?;
+
+    let committed = authors.into_iter().map(|(name, email)| LogAuthor {
+        id: ids.get(&email.to_lowercase()).cloned(),
+        name,
+    });
+    let replaced = saved.into_iter().map(|saved| LogAuthor {
+        id: Some(saved.user_id),
+        name: saved.user_name,
+    });
+    let mut seen = HashSet::new();
+    let mut people: Vec<LogAuthor> = committed
+        .chain(replaced)
+        .filter(|person| seen.insert(person.id.clone().ok_or_else(|| person.name.clone())))
+        .collect();
+    people.sort_by_key(|person| person.name.to_lowercase());
+    Ok(Json(people))
 }
 
 /// One commit of the default branch's history and what it changed, file by file.
