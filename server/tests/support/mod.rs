@@ -541,9 +541,19 @@ impl Session<'_> {
         self.post("commit", body).await
     }
 
+    /// Settles `file` by keeping one side as it is now.
     pub async fn resolve(&self, file: &str, keep: &str) -> Answer {
-        self.post("resolve", json!({ "path": file, "keep": keep }))
-            .await
+        let view = self.view().await;
+        let mut conflicts = view["conflicts"].as_array().unwrap().iter();
+        let shown = conflicts.find(|c| c["path"] == file);
+        let version = |side: &str| shown.map_or(json!("none"), |c| c[side].clone());
+        let body = json!({
+            "path": file,
+            "keep": keep,
+            "mine_version": version("mine_version"),
+            "theirs_version": version("theirs_version"),
+        });
+        self.post("resolve", body).await
     }
 
     /// The names of the files changed since the last commit.
