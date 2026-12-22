@@ -74,6 +74,15 @@ const parser: StreamParser<State> = {
       return 'bracket'
     }
 
+    if (now !== 'math') {
+      const fence = stream.match(/^`{3,}/)
+      if (fence) {
+        state.raw = (fence as RegExpMatchArray)[0]
+        return 'string'
+      }
+      if (stream.match(/^`[^`]*`?/)) return 'string'
+    }
+
     if (now === 'markup') {
       if (stream.sol() && stream.match(/^\s*=+\s.*/)) return 'heading'
       if (stream.sol() && stream.match(/^\s*[-+/]\s/)) return 'keyword'
@@ -85,11 +94,6 @@ const parser: StreamParser<State> = {
         state.stack.push({ mode: 'math', close: '$' })
         return 'math'
       }
-      if (stream.match('```')) {
-        state.raw = '```'
-        return 'string'
-      }
-      if (stream.match(/^`[^`]*`?/)) return 'string'
       if (stream.match(/^\*[^*\s][^*]*\*/)) return 'strong'
       if (stream.match(/^_[^_\s][^_]*_(?!\w)/)) return 'emphasis'
       if (stream.match(/^@[\w:-]+|^<[\w:-]+>/)) return 'labelName'

@@ -375,6 +375,16 @@ test('a new folder takes an uploaded image, which goes into the open document', 
   await row('map.png').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Insert in main.typ' }).click()
   await expect.poll(() => alice.text()).toBe('#let cover() = {\n  1\n}\n#image("../pictures/map.png")\nEnd')
+
+  const code = '#let snippet = ```text\nexample\n```\n'
+  const sample = '\n\n````text\n``` {\n````'
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText(`${code}Introduction${sample}`)
+  await page.locator('.cm-line', { hasText: 'Introduction' }).click()
+  await row('map.png').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Insert in main.typ' }).click()
+  await expect.poll(() => alice.text()).toBe(`${code}Introduction\n#image("../pictures/map.png")${sample}`)
 })
 
 test('a folder with nothing in it can be renamed and deleted', async ({ startSession }) => {
