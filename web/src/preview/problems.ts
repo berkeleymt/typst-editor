@@ -6,13 +6,11 @@ export type Problem = {
   message: string
   /** Where in the workspace it can be fixed, if that is known. */
   place?: DiagnosticPlace
-  /** Where it was found, to read. */
-  where?: string
-  /** The places that led to it, innermost first, to read. */
-  trace?: string[]
+  /** Where it was found. */
+  where?: DiagnosticPlace
+  /** The places that led to it, innermost first. */
+  trace?: DiagnosticPlace[]
 }
-
-const placeName = ({ package: from, path, line }: DiagnosticPlace) => `${from ? `${from}: ` : ''}${path}:${line}`
 
 /** What to underline in one file. */
 export const marksIn = (problems: Problem[], file: string | undefined) =>
@@ -28,7 +26,7 @@ export function toProblem({ severity, message, trace, ...found }: Diagnostic): P
     message,
     // A package's files can't be opened here; the line that uses it can.
     place: [at, ...trace].find((place) => !place.package),
-    where: placeName(at),
-    trace: trace.map(placeName),
+    where: at,
+    trace,
   }
 }

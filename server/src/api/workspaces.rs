@@ -131,6 +131,10 @@ pub fn routes() -> Router<AppState> {
             post(prepare_jumps),
         )
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/duplicate",
+            post(duplicate),
+        )
         .route("/api/w/{workspace}/sessions/{session}/edits", get(edits))
         .route(
             "/api/w/{workspace}/sessions/{session}/restore",
@@ -625,6 +629,37 @@ async fn rename(
         db::record_file_edits(&state.db, session.id, now, by).await?;
     }
     Ok(done)
+}
+
+/// Copies a file beside itself, and answers with the copy's path.
+async fn duplicate(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<FileQuery>,
+) -> Result<Json<String>, ApiError> {
+    let path = clean_path(&request.path)?;
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let (ctx, refname) = (ctx(&session, &repo), session.branch.clone());
+    let author = author(&access.user);
+    let copy = state
+        .collab
+        .exclusive(&ctx, move || async move {
+            let done = repo
+                .run(move |r| ops::duplicate_file(r, &refname, &path, &author))
+                .await;
+            let reset = match &done {
+                Ok(Some(copy)) => Some(Reset::Paths(vec![copy.clone()])),
+                _ => None,
+            };
+            (done, reset)
+        })
+        .await??
+        .ok_or(ApiError::NotFound)?;
+    db::record_edit(&state.db, session.id).await?;
+    let by = std::slice::from_ref(&access.user.id);
+    db::record_file_edits(&state.db, session.id, &copy, by).await?;
+    Ok(Json(copy))
 }
 
 /// Records that `user_id` deleted `path`, which ends any rename to it.
