@@ -212,7 +212,10 @@ export class Person {
       await tick(panel, 'All files')
       for (const path of paths) await tick(panel, path)
     }
+    // The message about an earlier commit can still be on screen.
+    const committed = this.page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/commit'))
     await panel.getByRole('button', { name: /^Commit \d+ files? to main$/ }).click()
+    await committed
     await expect(this.page.getByText('Committed to main').last()).toBeVisible()
     await this.page.getByRole('radiogroup', { name: 'Sidebar' }).getByText('Files', { exact: true }).click()
   }
