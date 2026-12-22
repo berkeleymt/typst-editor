@@ -172,7 +172,9 @@ export function keepUnsentTexts(sessionId: string, reason: KeptText['reason'] = 
         const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
         await stored.whenSynced
         try {
-          keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
+          // A copy with nothing in it, not even deleted text, was already set aside by another tab.
+          if (doc.store.clients.size)
+            keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
         } catch {
           // No room for it: the saved copy and its marks stay.
           doc.destroy()
