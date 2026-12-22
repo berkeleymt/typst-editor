@@ -449,7 +449,7 @@ impl Session {
             if self.load(&path).await?
                 && let Some(doc) = self.docs.get_mut(&path)
             {
-                doc.unsaved = Some(Unsaved::new());
+                doc.unsaved.get_or_insert_with(Unsaved::new);
             }
         }
         self.recovering = false;
