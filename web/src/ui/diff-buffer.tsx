@@ -423,10 +423,10 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     if (stale.length > 0) editor.dispatch({ effects: stale.map((fold) => unfoldEffect.of(fold)) })
 
     const changes = editor.state.changes(lineChanges(old, built.sections))
-    // At the start of a line, the cursor stays with that line when others come above it.
+    // At the start of a line, a cursor or the beginning of a selection stays with that line when others come above it.
     const { doc, selection } = editor.state
-    const to = (pos: number) => changes.mapPos(pos, pos < doc.length && pos === doc.lineAt(pos).from ? 1 : -1)
-    const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(to(anchor), to(head)))
+    const to = (pos: number, other: number) => changes.mapPos(pos, pos <= other && pos < doc.length && pos === doc.lineAt(pos).from ? 1 : -1)
+    const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(to(anchor, head), to(head, anchor)))
     const cursor = ranges[selection.mainIndex].head
     const folds = foldsOf(built.sections.filter((_, j) => !isKept.has(j))).filter(({ value }) => cursor <= value.from || cursor >= value.to)
     editor.dispatch({ changes, selection: EditorSelection.create(ranges, selection.mainIndex), effects: [setDrawn.of(draw(built, headerOf)), ...folds] })
