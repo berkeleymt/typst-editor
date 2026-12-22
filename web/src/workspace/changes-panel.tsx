@@ -215,7 +215,7 @@ function Broken({ documents, has, onOpenAt }: { documents: BrokenDocument[]; has
             return (
               <li key={key}>
                 <Pressable
-                  onPress={() => (isElsewhere ? onOpenAt(paths[0], null) : onOpenAt(error.path!, error.line))}
+                  onPress={() => (isElsewhere ? onOpenAt(paths.find(has) ?? paths[0], null) : onOpenAt(error.path!, error.line))}
                   className={(s) => cls(styles.cause, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)}
                 >
                   <span>{error.message}</span>
