@@ -28,11 +28,12 @@ import {
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { SessionSocket } from '@/lib/live'
+import { hasUnsentEdits, keepUnsentTexts, SessionSocket } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
+import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
 import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
 import { ConfirmDialog } from '@/ui/dialog'
@@ -137,7 +138,7 @@ function Workspace({ slug }: { slug: string }) {
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
   const [zoom, setZoom] = useState(1)
-  const [errors, setErrors] = useState(0)
+  const [problems, setProblems] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
   const [relative, setRelative] = useStoredSwitch('typst-editor:relative-numbers')
@@ -217,6 +218,22 @@ function Workspace({ slug }: { slug: string }) {
     if (connection === 'ended') void ended()
   }, [connection])
 
+  const liveId = workspace.sessions[0]?.id
+  const lowered = useEffectEvent((id: string) => {
+    const hasUnsent = hasUnsentEdits(id)
+    void keepUnsentTexts(id, 'read-only')
+    if (!isEditing && !hasUnsent) return
+    if (isEditing) switchTo(false)
+    toast({
+      tone: 'bad',
+      title: 'You can only view this workspace now',
+      detail: hasUnsent ? "Your last edits couldn't be sent. They are kept in this browser." : undefined,
+    })
+  })
+  useEffect(() => {
+    if (!canEdit && liveId) lowered(liveId)
+  }, [canEdit, liveId])
+
   /** Runs a file operation, then reloads the tree. Says whether it worked. */
   async function change(title: string, operation: (session: string) => Promise<unknown>) {
     if (!sessionId) return false
@@ -290,7 +307,11 @@ function Workspace({ slug }: { slug: string }) {
   ]
   useCommands(commands)
 
+  const marks = useMemo(() => marksIn(problems, file), [problems, file])
+  const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
+
   const editorOptions = {
+    marks,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: goTo?.path === file ? goTo : null,
@@ -433,6 +454,7 @@ function Workspace({ slug }: { slug: string }) {
                   selected={file}
                   changes={sessionId ? changes : undefined}
                   renames={renames}
+                  errors={errorFiles}
                   canEdit={sessionId !== null}
                   onSelect={show}
                   onKeep={tabs.keep}
@@ -456,11 +478,18 @@ function Workspace({ slug }: { slug: string }) {
           <StatusBar flush bare>
             {vim && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
             {sessionId ? (
-              <SyncStatus state={connection === 'offline' ? 'offline' : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
+              <>
+                <SyncStatus state={connection === 'offline' || connection === 'signed-out' ? connection : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
+                {connection === 'signed-out' && (
+                  <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>
+                    Sign in
+                  </StatusItem>
+                )}
+              </>
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            {isPreviewShown && <Problems count={errors} onPress={() => setView('split')} />}
+            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
             <StatusSpace />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -496,10 +525,10 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.source, !sessionId && styles.sourceToRead)}>{source()}</div>
           </Pane>
         )}
-        {isPreviewShown && (
+        {compiled && (
           <>
-            {isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
-            <Pane width={isSourceShown ? previewWidth : undefined}>
+            {isPreviewShown && isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
+            <Pane width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
               <Preview
                 filesUrl={`${at}/files`}
                 version={sessionId ?? 'committed'}
@@ -509,8 +538,7 @@ function Workspace({ slug }: { slug: string }) {
                 onClickPage={(place) => void showInSource(place)}
                 onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
-                onOpenProblem={openAt}
-                onErrors={setErrors}
+                onProblems={setProblems}
                 zoom={zoom}
                 actions={
                   <>

@@ -2,13 +2,15 @@ import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
-import type { FileEntry, PagePlace, SourcePlace } from '@/lib/api'
+import type { FileEntry, PagePlace } from '@/lib/api'
 
-import { Spinner } from '../ui/feedback'
+import { EmptyState, Spinner } from '../ui/feedback'
+import { CircleAlert } from '../ui/icons'
 import { PaneHeader } from '../ui/pane'
-import { cls, shared } from '../ui/styles'
-import { color, radius, text } from '../ui/tokens.stylex'
+import { cls } from '../ui/styles'
+import { color, motion, radius, text } from '../ui/tokens.stylex'
 
+import { type Problem, toProblem } from './problems'
 import type { Diagnostic, FromWorker, Pages, ToWorker } from './protocol'
 import { linkedPlace, sanitizedPages } from './sanitize'
 
@@ -121,10 +123,8 @@ type Props = {
   onEnterPages?: () => void
   /** Scroll to this spot and mark it; a new object each time. */
   reveal?: PagePlace | null
-  /** An error or warning was chosen. */
-  onOpenProblem?: (place: SourcePlace) => void
-  /** Called when the number of errors changes. */
-  onErrors?: (count: number) => void
+  /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
+  onProblems?: (problems: Problem[]) => void
   zoom?: number
   /** Buttons at the end of the header. */
   actions?: ReactNode
@@ -136,7 +136,7 @@ const COMPILE_LIMIT_MS = 30_000
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
-  pages: (zoom: number) => ({ width: 'fit-content', maxWidth: zoom > 1 ? 'none' : '100%', marginInline: 'auto', zoom }),
+  pages: (zoom: number) => ({ width: 'fit-content', maxWidth: zoom > 1 ? 'none' : '100%', marginInline: 'auto', zoom, transitionProperty: 'opacity', transitionDuration: motion.move }),
   marker: {
     position: 'absolute',
     width: 12,
@@ -149,18 +149,14 @@ const styles = stylex.create({
     pointerEvents: 'none',
   },
   note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
-  bad: { color: color.bad },
-  warn: { color: color.warn },
-  problems: { flexShrink: 0, maxHeight: 160, overflow: 'auto', padding: 4, borderTopWidth: 1, borderColor: color.line, fontSize: text.small },
-  problem: { display: 'block', width: '100%', paddingBlock: 3, paddingInline: 8, borderRadius: radius.inner, textAlign: 'start', backgroundColor: { default: 'transparent', ':hover': color.hover } },
-  still: { backgroundColor: 'transparent' },
-  place: { color: color.ink3 },
-  trace: { display: 'block', paddingInlineStart: 16, color: color.ink3 },
+  // Only once they stay out of date: half-typed code often fails for a moment.
+  stale: { opacity: 0.6, transitionDelay: '600ms' },
+  blank: { position: 'absolute', inset: 0, display: 'grid' },
 })
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, zoom = 1, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -184,6 +180,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   })
   const [status, setStatus] = useState<Status>({ state: 'starting' })
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
+  const [pagesShown, setPagesShown] = useState<'none' | 'current' | 'stale'>('none')
 
   useEffect(() => {
     const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
@@ -193,8 +190,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     let compiling = latest.current
     let timer: number | undefined
     // Without new pages the last good ones stay, but only those of the same document.
-    const clearOthers = () => {
-      if (shown.current < first.current) sheets.current?.clear()
+    const keepLast = () => {
+      const isSame = shown.current >= first.current
+      if (!isSame) sheets.current?.clear()
+      setPagesShown(isSame ? 'stale' : 'none')
     }
     const stop = (message: string) => {
       window.clearTimeout(timer)
@@ -203,7 +202,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
       stopped.current = true
       setReady(false)
       setStatus({ state: 'failed', message })
-      clearOthers()
+      keepLast()
       // What stopped it has been changed since.
       if (latest.current > compiling) revive.current()
     }
@@ -228,8 +227,9 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
         // The worker counts on these being known here, even if newer ones are on their way.
         drawn.show(data.pages)
         shown.current = data.id
+        setPagesShown('current')
       } else if (current) {
-        clearOthers()
+        keepLast()
       }
     }
     send({ type: 'init' })
@@ -350,8 +350,15 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     if (reveal) show(reveal)
   }, [reveal])
 
-  const errors = diagnostics.filter((d) => d.severity === 'error').length
-  useEffect(() => onErrors?.(errors), [onErrors, errors])
+  const failure = status.state === 'failed' ? status.message : null
+  const problems = useMemo(() => {
+    const found = diagnostics.map(toProblem)
+    if (failure !== null) found.unshift({ severity: 'error', message: `The preview failed: ${failure}` })
+    return found
+  }, [diagnostics, failure])
+  useEffect(() => onProblems?.(problems), [onProblems, problems])
+  useEffect(() => () => onProblems?.([]), [onProblems])
+  const isBlank = pagesShown === 'none' && problems.some((p) => p.severity === 'error')
 
   return (
     <div {...stylex.props(styles.root)}>
@@ -370,45 +377,17 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           onPointerEnter={onEnterPages}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
-          className={`typst-pages ${cls(styles.pages(zoom))}`}
+          className={`typst-pages ${cls(styles.pages(zoom), pagesShown === 'stale' && styles.stale)}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
+        {isBlank && (
+          <div {...stylex.props(styles.blank)}>
+            <EmptyState icon={<CircleAlert size={20} />} title="No pages to show">
+              This document has errors.
+            </EmptyState>
+          </div>
+        )}
       </div>
-      {(diagnostics.length > 0 || status.state === 'failed') && (
-        <ul aria-label="Problems" {...stylex.props(styles.problems)}>
-          {status.state === 'failed' && <li {...stylex.props(styles.problem, styles.bad)}>The preview failed: {status.message}</li>}
-          {diagnostics.map((d, i) => {
-            const text = (
-              <>
-                <span {...stylex.props(shared.inlineCode, styles.place)}>
-                  {d.package && `${d.package}: `}
-                  {d.path}:{d.line}
-                </span>{' '}
-                {d.message}
-                {d.trace.map((t, j) => (
-                  <span key={j} {...stylex.props(styles.trace)}>
-                    from {t.package && `${t.package}: `}
-                    {t.path}:{t.line} ({t.message})
-                  </span>
-                ))}
-              </>
-            )
-            const look = [styles.problem, d.severity === 'error' ? styles.bad : styles.warn]
-            return (
-              <li key={i}>
-                {/* A package's files can't be opened here. */}
-                {d.package ? (
-                  <div {...stylex.props(look, styles.still)}>{text}</div>
-                ) : (
-                  <button type="button" onClick={() => onOpenProblem?.({ path: d.path, line: d.line, column: d.column })} {...stylex.props(look)}>
-                    {text}
-                  </button>
-                )}
-              </li>
-            )
-          })}
-        </ul>
-      )}
     </div>
   )
 }
