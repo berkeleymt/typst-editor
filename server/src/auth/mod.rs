@@ -13,6 +13,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
@@ -185,11 +186,8 @@ async fn callback(
     let tokens = state
         .oidc
         .redeem(code, flow.pkce_verifier, flow.nonce)
-        .await
-        .map_err(LoginError::internal)?;
-    db::upsert_user(&state.db, &tokens.claims)
-        .await
-        .map_err(LoginError::internal)?;
+        .await?;
+    db::upsert_user(&state.db, &tokens.claims).await?;
 
     let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let sealed = tokens
@@ -202,8 +200,7 @@ async fn callback(
         sealed.as_deref(),
         OffsetDateTime::now_utc() + Duration::days(SESSION_DAYS),
     )
-    .await
-    .map_err(LoginError::internal)?;
+    .await?;
 
     let session = cookie(&state, SESSION_COOKIE, token, Duration::days(SESSION_DAYS));
     Ok((jar.add(session), Redirect::to(&flow.return_to)).into_response())
@@ -219,8 +216,8 @@ async fn logout(State(state): State<AppState>, jar: CookieJar) -> Result<Respons
 /// A failed sign-in, shown to the person by the web app's sign-in page.
 struct LoginError(String);
 
-impl LoginError {
-    fn internal(e: anyhow::Error) -> Self {
+impl From<anyhow::Error> for LoginError {
+    fn from(e: anyhow::Error) -> Self {
         tracing::error!("sign-in failed: {e:#}");
         Self("sign-in failed; try again".into())
     }
@@ -228,20 +225,9 @@ impl LoginError {
 
 impl IntoResponse for LoginError {
     fn into_response(self) -> Response {
-        let message: String = url_encode(&self.0);
+        let message = utf8_percent_encode(&self.0, NON_ALPHANUMERIC);
         Redirect::to(&format!("/login?error={message}")).into_response()
     }
-}
-
-fn url_encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 fn session_id(token: &str) -> String {
@@ -288,10 +274,5 @@ mod tests {
         assert!(!is_local_path("/\t/evil.example"));
         assert!(!is_local_path("/\n/evil.example"));
         assert!(!is_local_path("https://evil.example"));
-    }
-
-    #[test]
-    fn url_encode_escapes_reserved_characters() {
-        assert_eq!(url_encode("try again & again"), "try%20again%20%26%20again");
     }
 }

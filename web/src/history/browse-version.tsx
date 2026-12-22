@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
-import { commitUrl, filesAtUrl, jumpToSourceAt, type PagePlace, prepareJumps, type SourcePlace } from '@/lib/api'
+import { commitUrl, filesAtUrl, jumpToSource, type PagePlace, prepareJumps, type SourcePlace } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
 import { contentQuery, filesAtQuery, logEntryQuery } from '@/lib/history'
 import { Preview } from '@/preview/preview'
@@ -61,9 +61,10 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
     setCameFrom(main ? { main, to: place.path } : null)
     onOpen(place.path)
   }
+  const openProblem = ({ place }: Problem) => place && openAt(place)
   async function showSource(place: PagePlace) {
     if (!main) return
-    const found = await jumpToSourceAt(slug, commit, main, place)
+    const found = await jumpToSource(commitUrl(slug, commit), main, place)
     if (found) openAt(found)
   }
 
@@ -123,6 +124,9 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
                 onClickPage={showSource}
                 onEnterPages={() => void prepareJumps(commitUrl(slug, commit), main)}
                 onProblems={setProblems}
+                open={open}
+                onOpenProblem={openProblem}
+                canFix={false}
               />
             </div>
           )}
@@ -130,7 +134,7 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
       )}
       {problems.length > 0 && (
         <StatusBar>
-          <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
+          <Problems problems={problems} file={open} onOpen={openProblem} />
         </StatusBar>
       )}
     </section>
