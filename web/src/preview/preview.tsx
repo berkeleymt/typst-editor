@@ -6,6 +6,7 @@ import type * as Y from 'yjs'
 import type { FileEntry, PagePlace } from '@/lib/api'
 
 import type { Diagnostic, FromWorker, ToWorker } from './protocol'
+import { sanitizedPages } from './sanitize'
 
 let rendererPromise: Promise<TypstRenderer> | undefined
 function getRenderer() {
@@ -16,6 +17,17 @@ function getRenderer() {
   })()
   return rendererPromise
 }
+
+// Typst's pages carry styles for any `svg` (like `fill: none`), so they are drawn in
+// a shadow root where those can't reach the rest of the app.
+const pageStyle = () => {
+  const style = document.createElement('style')
+  style.textContent =
+    ':host > svg { display: block; max-width: 100%; height: auto; background: white; box-shadow: 0 0 0 1px rgb(0 0 0 / 11%); }'
+  return style
+}
+
+const shadowOf = (host: HTMLElement) => host.shadowRoot ?? host.attachShadow({ mode: 'open' })
 
 type Props = {
   /** Where the files are read from: a session's or a commit's. */
@@ -62,7 +74,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
             // Skip pages that a newer compile has already replaced.
             if (id !== latest.current || !container.current) return
             const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
-            if (container.current) container.current.innerHTML = svg
+            if (container.current) shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
           })
           .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
       }
@@ -106,11 +118,17 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
 
   const scroller = useRef<HTMLDivElement>(null)
   const marker = useRef<HTMLDivElement>(null)
-  const pages = () => [...(container.current?.querySelectorAll<SVGGElement>('g.typst-page') ?? [])]
+  const pages = () => [...(container.current?.shadowRoot?.querySelectorAll<SVGGElement>('g.typst-page') ?? [])]
+
+  const pressed = useRef({ x: 0, y: 0 })
 
   function onClick(event: React.MouseEvent) {
-    // Selecting text in the preview isn't a click.
-    if (!onClickPage || !window.getSelection()?.isCollapsed) return
+    if (!onClickPage || event.shiftKey) return
+    // Selecting text in the preview isn't a click. Chrome only shows a shadow root's selection through the root.
+    const root = container.current?.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null | undefined
+    const selection = root?.getSelection?.() ?? window.getSelection()
+    if (selection && !selection.isCollapsed) return
+    if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 4) return
     for (const [index, page] of pages().entries()) {
       const matrix = page.getScreenCTM()?.inverse()
       if (!matrix) continue
@@ -150,7 +168,12 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
         </span>
       </div>
       <div ref={scroller} className="relative min-h-0 flex-1 overflow-auto p-4">
-        <div ref={container} onClick={onClick} className="typst-pages mx-auto w-fit max-w-full" />
+        <div
+          ref={container}
+          onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
+          onClick={onClick}
+          className="typst-pages mx-auto w-fit max-w-full"
+        />
         <div
           ref={marker}
           aria-hidden

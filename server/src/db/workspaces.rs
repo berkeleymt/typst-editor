@@ -183,60 +183,24 @@ pub async fn create_edit_session(
     Ok(())
 }
 
-/// Records an edit: the session is active, and the person contributed to it.
-pub async fn record_edit(db: &PgPool, session_id: Uuid, user_id: &str) -> Result<()> {
+/// Records an edit: the session is active.
+pub async fn record_edit(db: &PgPool, session_id: Uuid) -> Result<()> {
     sqlx::query("UPDATE edit_sessions SET last_activity_at = now() WHERE id = $1")
         .bind(session_id)
         .execute(db)
         .await?;
-    sqlx::query(
-        "INSERT INTO session_contributors (session_id, user_id) VALUES ($1, $2)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(session_id)
-    .bind(user_id)
-    .execute(db)
-    .await?;
     Ok(())
 }
 
-/// `(id, name, email)` of everyone who edited since the last commit.
-pub async fn contributors(
-    db: &PgPool,
-    session_id: Uuid,
-) -> Result<Vec<(String, String, Option<String>)>> {
-    Ok(sqlx::query_as(
-        "SELECT u.id, u.name, u.email FROM session_contributors c JOIN users u ON u.id = c.user_id
-         WHERE c.session_id = $1 ORDER BY c.first_edit_at",
-    )
-    .bind(session_id)
-    .fetch_all(db)
-    .await?)
-}
-
-/// After a commit: the session now starts from `base_commit`, with no contributors yet.
-pub async fn rebase_session(
-    db: &PgPool,
-    session_id: Uuid,
-    base_commit: &str,
-    everything_committed: bool,
-) -> Result<()> {
-    let mut tx = db.begin().await?;
+/// After a commit: the session now starts from `base_commit`.
+pub async fn rebase_session(db: &PgPool, session_id: Uuid, base_commit: &str) -> Result<()> {
     sqlx::query(
         "UPDATE edit_sessions SET base_commit = $2, last_activity_at = now() WHERE id = $1",
     )
     .bind(session_id)
     .bind(base_commit)
-    .execute(&mut *tx)
+    .execute(db)
     .await?;
-    // While some files stay uncommitted, so does the credit for them.
-    if everything_committed {
-        sqlx::query("DELETE FROM session_contributors WHERE session_id = $1")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await?;
     Ok(())
 }
 
@@ -248,7 +212,7 @@ pub async fn close_session(db: &PgPool, session_id: Uuid) -> Result<()> {
     Ok(())
 }
 
-/// The session is now compared against `base_commit`; its contributors stay.
+/// The session is now compared against `base_commit`, without a commit having been made.
 pub async fn set_session_base(db: &PgPool, session_id: Uuid, base_commit: &str) -> Result<()> {
     sqlx::query("UPDATE edit_sessions SET base_commit = $2 WHERE id = $1")
         .bind(session_id)

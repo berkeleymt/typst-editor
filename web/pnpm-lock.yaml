@@ -215,9 +215,6 @@ importers:
       '@fontsource-variable/ibm-plex-sans':
         specifier: ^5.3.1
         version: 5.3.1
-      '@fontsource-variable/lilex':
-        specifier: ^5.3.1
-        version: 5.3.1
       '@lezer/highlight':
         specifier: ^1.2.5
         version: 1.2.5
@@ -463,9 +460,6 @@ packages:
 
   '@fontsource-variable/ibm-plex-sans@5.3.1':
     resolution: {integrity: sha512-q1+RXYULMId4Bi579nef8g5v1frmpfniMguOQrVzENha/xDrXlwP2WNl6hkZuNm0lLfHKHIaxVpZX85TKnaoyw==}
-
-  '@fontsource-variable/lilex@5.3.1':
-    resolution: {integrity: sha512-tgkIRBqAiq5Kwq7sXen10bYhk+9iH+b3ZFUZ8uh1UQaC/wav48jVA9YX3ShRovobMK+xrWCMJnLi/hsAjyo4/w==}
 
   '@internationalized/date@3.12.4':
     resolution: {integrity: sha512-M1dEn4c1U1HsSlaVR8upZtSqvXrTkHDfv18H01uCSJyjVLDxnBR38v/fMxecmlwXKR4i9HeZcmgQAPE6A+aGJQ==}
@@ -2082,8 +2076,6 @@ snapshots:
   '@dual-bundle/import-meta-resolve@4.2.1': {}
 
   '@fontsource-variable/ibm-plex-sans@5.3.1': {}
-
-  '@fontsource-variable/lilex@5.3.1': {}
 
   '@internationalized/date@3.12.4':
     dependencies:

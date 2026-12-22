@@ -19,7 +19,7 @@
     height: 100%;
   }
   body {
-    font: 13px/20px var(--font-ui, 'IBM Plex Sans Variable'), system-ui, sans-serif;
+    font: 14px/21px 'IBM Plex Sans Variable', system-ui, sans-serif;
     background: light-dark(oklch(0.966 0 0), oklch(0.17 0 0));
     color: light-dark(oklch(0.24 0.0045 262), oklch(0.93 0 0));
   }
@@ -85,12 +85,4 @@
 :root[data-pointer] {
   --focus-ring: transparent;
   --focus-row: transparent;
-}
-
-/* Typst pages in the preview: white sheets, whatever the app's theme. */
-.typst-pages svg {
-  max-width: 100%;
-  height: auto;
-  background: white;
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 11%);
 }

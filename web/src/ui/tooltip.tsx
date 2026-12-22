@@ -18,7 +18,7 @@ const styles = stylex.create({
     backgroundColor: color.float,
     boxShadow: `0 0 0 1px ${color.lineStrong}`,
     fontSize: text.small,
-    lineHeight: '16px',
+    lineHeight: '18px',
     transitionProperty: 'opacity',
     transitionDuration: motion.quick,
   },

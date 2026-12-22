@@ -3,6 +3,7 @@
 mod support;
 
 use reqwest::StatusCode;
+use sqlx::{Connection, PgConnection};
 use support::{App, STAFF};
 use yrs::Text;
 
@@ -51,6 +52,89 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
     session
         .saved("main.typ", "= Title\n\nAda was here.\n")
         .await;
+}
+
+/// Postgres refuses to log one edit. Everyone still gets it, and with the next
+/// edit it is logged after all: a crash before the autosave loses neither.
+#[tokio::test]
+async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_crash() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let mut a = session.live().await;
+    let mut g = graces.live().await;
+    a.open("main.typ").await;
+    g.open("main.typ").await;
+
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    a.append("main.typ", "During. ").await;
+    let during = "= Title\n\nFirst line.\nDuring. ";
+    g.shows("main.typ", during).await;
+    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    a.append("main.typ", "After.").await;
+    let full = format!("{during}After.");
+    g.shows("main.typ", &full).await;
+
+    a.vanish();
+    g.vanish();
+    app.restart().await;
+    let mut g = graces.live().await;
+    assert_eq!(g.open("main.typ").await, full);
+    graces.saved("main.typ", &full).await;
+}
+
+/// Postgres is still refusing when the autosave comes, and then the server
+/// crashes. Ada's browser has the edit, so it is there once: not undone by
+/// what was logged before it, nor repeated.
+#[tokio::test]
+async fn an_autosave_while_edits_can_not_be_logged_neither_undoes_nor_repeats_them() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    for before in ["", "Before. "] {
+        let mut a = session.live().await;
+        let start = a.open("main.typ").await;
+        let doc_id = a.doc_id("main.typ").unwrap().to_vec();
+        if !before.is_empty() {
+            a.append("main.typ", before).await;
+            a.listen(std::time::Duration::from_millis(500)).await;
+        }
+        sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        a.append("main.typ", "During. ").await;
+        a.listen(std::time::Duration::from_secs(3)).await;
+        let held = a.take("main.typ");
+        a.vanish();
+        sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        app.restart().await;
+
+        let full = format!("{start}{before}During. ");
+        let mut a = session.live().await;
+        a.reopen("main.typ", held, &doc_id).await;
+        session.saved("main.typ", &full).await;
+        assert_eq!(a.text("main.typ"), full);
+        a.vanish();
+    }
 }
 
 /// Grace types while disconnected, the server restarts, and Ada commits a
@@ -137,6 +221,79 @@ async fn text_typed_offline_merges_with_a_push_made_meanwhile() {
         remote.read("main.typ").unwrap(),
         "= New title\n\nFirst line.\nTyped on the train.\n"
     );
+}
+
+/// A push changes the first and last lines while Grace, offline, types in
+/// the middle. Her text stays where she typed it.
+#[tokio::test]
+async fn text_typed_offline_stays_in_place_when_a_push_changes_both_ends() {
+    let app = App::start().await;
+    let remote = app
+        .workspace("docs", &[("main.typ", "one\ntwo\nthree\nfour\nfive\n")])
+        .await;
+    app.idp.person("grace", &[STAFF]);
+    let grace = app.sign_in("grace").await;
+    let session = grace.start_session("docs").await;
+    let mut g = session.live().await;
+    g.open("main.typ").await;
+    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
+    let mut offline = g.take("main.typ");
+    g.vanish();
+    support::live::edit(&mut offline, |t, txn| t.insert(txn, 13, " GRACE"));
+
+    let pushed = "ONE\nadded\ntwo\nthree\nfour\nFIVE\n";
+    remote.push("Both ends", &[("main.typ", pushed)]);
+    session.saved("main.typ", pushed).await;
+
+    let mut g = session.live().await;
+    g.reopen("main.typ", offline, &doc_id).await;
+    let merged = "ONE\nadded\ntwo\nthree GRACE\nfour\nFIVE\n";
+    session.saved("main.typ", merged).await;
+    assert_eq!(g.text("main.typ"), merged);
+}
+
+/// Grace deletes a character offline while a push changes the lines around it.
+/// It is her line's character that goes, wherever that line is now.
+#[tokio::test]
+async fn text_deleted_offline_goes_from_its_own_line_when_a_push_adds_or_removes_similar_ones() {
+    let app = App::start().await;
+    app.idp.person("grace", &[STAFF]);
+    // The file, the byte Grace deletes, what is pushed, and both together.
+    let cases = [
+        // A copy is added after a last line that had no newline.
+        (
+            "Alpha\nBravo",
+            7,
+            "Alpha\nBravo\n\nAlpha\nBravo",
+            "Alpha\nBavo\n\nAlpha\nBravo",
+        ),
+        (
+            "== Intro\ntext\n",
+            0,
+            "== Preface\n== Intro\ntext\n",
+            "== Preface\n= Intro\ntext\n",
+        ),
+        ("== Preface\n== Intro", 11, "== Intro", "= Intro"),
+    ];
+    for (i, (file, deleted, pushed, merged)) in cases.into_iter().enumerate() {
+        let docs = format!("docs{i}");
+        let remote = app.workspace(&docs, &[("main.typ", file)]).await;
+        let grace = app.sign_in("grace").await;
+        let session = grace.start_session(&docs).await;
+        let mut g = session.live().await;
+        g.open("main.typ").await;
+        let doc_id = g.doc_id("main.typ").unwrap().to_vec();
+        let mut offline = g.take("main.typ");
+        g.vanish();
+        support::live::edit(&mut offline, |t, txn| t.remove_range(txn, deleted, 1));
+
+        remote.push("Similar lines", &[("main.typ", pushed)]);
+        session.saved("main.typ", pushed).await;
+
+        let mut g = session.live().await;
+        g.reopen("main.typ", offline, &doc_id).await;
+        session.saved("main.typ", merged).await;
+    }
 }
 
 /// A push changes the file Ada has open. Her cursor stays where it was: what
