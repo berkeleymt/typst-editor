@@ -9,6 +9,7 @@ import {
   commitUrl,
   deleteFile,
   duplicateFile,
+  fileAtQuery,
   filesAtUrl,
   fileUrlAt,
   jumpToPage,
@@ -69,7 +70,7 @@ import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
 import { KeptTextsBanner, KeptTextsButton } from '@/workspace/kept-texts'
 import { useNoticeToasts } from '@/workspace/notices'
-import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen } from '@/workspace/source'
+import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { SideSwitch } from '@/workspace/side-switch'
 import { useFileTabs } from '@/workspace/use-file-tabs'
@@ -301,6 +302,7 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
+  const loadAhead = useLoadAhead(socket, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
   useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined)
 
   // The preview follows the open file unless it is kept on one.
@@ -782,6 +784,7 @@ function Workspace({ slug }: { slug: string }) {
                     people={people}
                     canEdit={sessionId !== null}
                     onSelect={show}
+                    onPoint={(path) => loadAhead(has(path) ? path : null)}
                     onKeep={tabs.keep}
                     onCreate={(path) => void createFile(path)}
                     emptyFolders={emptyFolders}

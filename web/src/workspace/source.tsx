@@ -156,6 +156,52 @@ export function FollowRename({ socket, path, onMoved }: { socket: SessionSocket;
   return null
 }
 
+/**
+ * Starts loading the file someone points at, so it is there when they click.
+ * Returns what to call with the path pointed at, or null once it is none.
+ */
+export function useLoadAhead(socket: SessionSocket | null, load: (path: string) => void) {
+  const timer = useRef<number | undefined>(undefined)
+  const letGo = useRef<(() => void) | null>(null)
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current)
+      letGo.current?.()
+      letGo.current = null
+    },
+    [socket],
+  )
+  return (path: string | null) => {
+    window.clearTimeout(timer.current)
+    if (path === null || isImage(path)) return
+    timer.current = window.setTimeout(() => {
+      if (!socket) return load(path)
+      const previous = letGo.current
+      letGo.current = openAhead(socket, path)
+      previous?.()
+    }, POINTED_AT_MS)
+  }
+}
+
+/** Long enough that moving across the file list doesn't load everything on the way. */
+const POINTED_AT_MS = 50
+
+/** Opens a file until the returned function is called, or it is deleted or renamed. */
+function openAhead(socket: SessionSocket, path: string) {
+  const file = socket.open(path)
+  let isOpen = true
+  const letGo = () => {
+    if (!isOpen) return
+    isOpen = false
+    stop()
+    socket.release(file)
+  }
+  const stop = file.subscribe(() => {
+    if (file.state === 'gone' || file.state === 'moved') letGo()
+  })
+  return letGo
+}
+
 const keptOpen = new WeakMap<SessionSocket, Map<string, LiveFile>>()
 
 /** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */

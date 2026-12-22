@@ -1,8 +1,11 @@
-export type TreeNode = { name: string; path: string; children?: TreeNode[] }
+/** A deleted file can have the name of a folder that took its place, so folders end in a slash. */
+export const folderId = (path: string) => `${path}/`
+
+export type TreeNode = { id: string; name: string; path: string; children?: TreeNode[] }
 
 /** Nests file paths into folders, folders first and then by name. `emptyFolders` are there without a file in them. */
 export function buildTree(paths: string[], emptyFolders: string[] = []): TreeNode[] {
-  const root: TreeNode = { name: '', path: '', children: [] }
+  const root: TreeNode = { id: '', name: '', path: '', children: [] }
   const add = (path: string, endsInFile: boolean) => {
     let dir = root
     const parts = path.split('/')
@@ -10,7 +13,8 @@ export function buildTree(paths: string[], emptyFolders: string[] = []): TreeNod
       const isFile = endsInFile && i === parts.length - 1
       let node = dir.children!.find((n) => n.name === name && !!n.children === !isFile)
       if (!node) {
-        node = { name, path: parts.slice(0, i + 1).join('/'), children: isFile ? undefined : [] }
+        const path = parts.slice(0, i + 1).join('/')
+        node = { id: isFile ? path : folderId(path), name, path, children: isFile ? undefined : [] }
         dir.children!.push(node)
       }
       dir = node
