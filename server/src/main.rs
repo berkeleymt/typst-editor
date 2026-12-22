@@ -33,8 +33,19 @@ pub struct AppState {
     pub drafter: Option<Arc<drafts::Drafter>>,
 }
 
+fn main() -> Result<()> {
+    let mut args = std::env::args_os();
+    if args
+        .nth(1)
+        .is_some_and(|arg| arg == typst::process::COMMAND)
+    {
+        return typst::process::main(args);
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let config = Arc::new(Config::from_env()?);

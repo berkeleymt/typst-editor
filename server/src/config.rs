@@ -29,6 +29,8 @@ pub struct Config {
     /// How long a browser in a session may stay silent before it is taken to
     /// be gone. Browsers send a heartbeat every few seconds.
     pub live_timeout: Duration,
+    /// How long compiling one document may take.
+    pub typst_timeout: Duration,
     /// How often to check repositories with open sessions for outside pushes.
     pub sync_interval: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
@@ -83,6 +85,12 @@ impl Config {
             ),
             live_timeout: Duration::from_secs(
                 env::var("LIVE_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(30),
+            ),
+            typst_timeout: Duration::from_secs(
+                env::var("TYPST_TIMEOUT_SECS")
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(30),
