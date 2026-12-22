@@ -188,6 +188,13 @@ async fn main_can_be_browsed_without_a_session() {
         assert_eq!(source["path"], "main.typ");
         assert_eq!(source["line"], 4);
     }
+    // The title is drawn by the template from what main.typ gives it.
+    let title = json!({ "main": "main.typ", "page": 1, "x": x, "y": y - 30.0 });
+    let source = reader
+        .post("/api/w/docs/main/jump/source", title)
+        .await
+        .json();
+    assert_eq!(source["line"], 2);
     // Far from any text there is nothing to go to.
     let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y + 300.0 });
     let source = reader

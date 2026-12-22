@@ -155,20 +155,30 @@ pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, Ex
 const REACH: f64 = 36.0;
 
 /// A letter on a page, and how far it is from a click.
-struct Letter {
-    distance: f64,
+struct Letter<'a> {
+    /// Above or below, then to the side: the line that was clicked comes before the ones around it.
+    distance: (f64, f64),
     span: (Span, u16),
+    /// The run of text it is in, and where in it.
+    text: &'a str,
+    at: usize,
     /// How much further its end is in the source, if the click was past its middle.
     past: usize,
 }
 
-/// The workspace's own text closest to `click`, preferring its line over the ones around it.
+/// The workspace's own text closest to `click`.
 fn nearest_text(world: &SessionWorld, frame: &Frame, click: Point) -> Option<(FileId, usize)> {
     let mut letters = Vec::new();
     letters_near(frame, Transform::identity(), click, &mut letters);
-    letters.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    letters.sort_by(|a, b| {
+        let (a, b) = (a.distance, b.distance);
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
     letters.iter().find_map(|letter| {
         let (span, offset) = letter.span;
+        if span.is_detached() {
+            return written_out(world, letter);
+        }
         let id = span.id().filter(|id| id.package().is_none())?;
         let source = world.source(id).ok()?;
         let node = source.find(span)?;
@@ -183,7 +193,33 @@ fn nearest_text(world: &SessionWorld, frame: &Frame, click: Point) -> Option<(Fi
     })
 }
 
-fn letters_near(frame: &Frame, to_page: Transform, click: Point, letters: &mut Vec<Letter>) {
+/// Finds text that Typst has no origin for, such as a title given to a template
+/// as a string, by looking for it in the workspace's files, the main one first.
+fn written_out(world: &SessionWorld, letter: &Letter) -> Option<(FileId, usize)> {
+    let text = letter.text.trim();
+    // Shorter text, like a page number, is found in unrelated places.
+    if text.chars().count() < 4 {
+        return None;
+    }
+    let mut ids: Vec<FileId> = world.files.lock().unwrap().keys().copied().collect();
+    ids.retain(|id| {
+        id.package().is_none() && id.vpath().as_rootless_path().extension() == Some("typ".as_ref())
+    });
+    ids.sort_by_key(|id| (*id != world.main, id.vpath().as_rootless_path().to_owned()));
+    ids.into_iter().find_map(|id| {
+        let start = world.source(id).ok()?.text().find(text)?;
+        let trimmed = letter.text.len() - letter.text.trim_start().len();
+        let within = (letter.at + letter.past).saturating_sub(trimmed);
+        Some((id, start + within.min(text.len())))
+    })
+}
+
+fn letters_near<'a>(
+    frame: &'a Frame,
+    to_page: Transform,
+    click: Point,
+    letters: &mut Vec<Letter<'a>>,
+) {
     for (pos, item) in frame.items() {
         match item {
             FrameItem::Group(group) => {
@@ -205,8 +241,10 @@ fn letters_near(frame: &Frame, to_page: Transform, click: Point, letters: &mut V
                         continue;
                     }
                     letters.push(Letter {
-                        distance: across + 4.0 * down,
+                        distance: (down, across),
                         span: glyph.span,
+                        text: &text.text,
+                        at: glyph.range().start,
                         past: if click.x > (a.x + b.x) / 2.0 {
                             glyph.range().len()
                         } else {
