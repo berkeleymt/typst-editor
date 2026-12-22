@@ -13,6 +13,14 @@ pub struct Config {
     pub oidc_client_secret: String,
     /// 32 bytes; seals refresh tokens and the login-flow cookie.
     pub secret_key: [u8; 32],
+    /// Where workspace clones live.
+    pub data_dir: PathBuf,
+    /// Prefix a workspace's `owner/name` is appended to for its git remote.
+    pub git_remote_base: String,
+    /// The `groups` value whose members may create workspaces.
+    pub admin_group: Option<String>,
+    /// The `groups` value given edit access to each new workspace.
+    pub staff_group: Option<String>,
     /// The built web app. Unset in development, where Vite serves it.
     pub static_dir: Option<PathBuf>,
 }
@@ -40,6 +48,11 @@ impl Config {
             oidc_client_id: env::var("OIDC_CLIENT_ID").unwrap_or_else(|_| "typst".into()),
             oidc_client_secret: var("OIDC_CLIENT_SECRET")?,
             secret_key: key.try_into().expect("length checked"),
+            data_dir: env::var_os("DATA_DIR").map_or_else(|| "data".into(), PathBuf::from),
+            git_remote_base: env::var("GIT_REMOTE_BASE")
+                .unwrap_or_else(|_| "https://github.com/".into()),
+            admin_group: env::var("ADMIN_GROUP").ok().filter(|g| !g.is_empty()),
+            staff_group: env::var("STAFF_GROUP").ok().filter(|g| !g.is_empty()),
             static_dir: env::var_os("STATIC_DIR").map(PathBuf::from),
         })
     }

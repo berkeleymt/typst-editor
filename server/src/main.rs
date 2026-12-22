@@ -21,6 +21,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub db: PgPool,
     pub oidc: Arc<auth::Oidc>,
+    pub repos: Arc<git::Repos>,
 }
 
 #[tokio::main]
@@ -30,10 +31,15 @@ async fn main() -> Result<()> {
     let config = Arc::new(Config::from_env()?);
     let db = db::connect(&config.database_url).await?;
     let oidc = Arc::new(auth::Oidc::discover(&config).await?);
+    let repos = git::Repos::new(
+        config.data_dir.join("repos"),
+        config.git_remote_base.clone(),
+    );
     let state = AppState {
         config: config.clone(),
         db: db.clone(),
         oidc,
+        repos,
     };
 
     tokio::spawn(async move {

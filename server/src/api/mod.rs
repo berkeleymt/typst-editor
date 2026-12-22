@@ -1,5 +1,7 @@
 //! HTTP JSON routes. Thin: each one checks who is asking and calls into the other modules.
 
+mod workspaces;
+
 use axum::{
     Json, Router,
     extract::State,
@@ -16,6 +18,7 @@ pub fn routes() -> Router<AppState> {
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(readyz))
         .route("/api/me", get(me))
+        .merge(workspaces::routes())
 }
 
 async fn readyz(State(state): State<AppState>) -> Result<&'static str, ApiError> {
@@ -32,6 +35,12 @@ async fn me(CurrentUser(user): CurrentUser) -> Json<db::User> {
 
 pub enum ApiError {
     Unauthorized,
+    Forbidden,
+    NotFound,
+    /// The request can't be done as asked; the message is shown to the person.
+    BadRequest(String),
+    /// The request is fine but the current state rules it out; `details` says how.
+    Conflict(serde_json::Value),
     Internal(anyhow::Error),
 }
 
@@ -43,13 +52,26 @@ impl From<anyhow::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, message) = match self {
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "not signed in"),
+        let (status, body) = match self {
+            Self::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": "not signed in" }),
+            ),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                json!({ "error": "you don't have permission to do that" }),
+            ),
+            Self::NotFound => (StatusCode::NOT_FOUND, json!({ "error": "not found" })),
+            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, json!({ "error": message })),
+            Self::Conflict(details) => (StatusCode::CONFLICT, details),
             Self::Internal(e) => {
                 tracing::error!("{e:#}");
-                (StatusCode::INTERNAL_SERVER_ERROR, "something went wrong")
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "something went wrong" }),
+                )
             }
         };
-        (status, Json(json!({ "error": message }))).into_response()
+        (status, Json(body)).into_response()
     }
 }

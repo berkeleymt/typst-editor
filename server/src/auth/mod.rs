@@ -1,6 +1,7 @@
 //! Login through id.berkeley.mt and the browser sessions that follow it.
 
 mod oidc;
+pub mod perms;
 mod seal;
 
 use axum::{

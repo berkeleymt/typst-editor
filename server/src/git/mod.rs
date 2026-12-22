@@ -45,7 +45,9 @@ impl RepoHandle {
                 let _ = reply.send(f(repo));
             }))
             .map_err(|_| anyhow!("the repository worker stopped"))?;
-        result.await.context("the repository worker dropped a job")?
+        result
+            .await
+            .context("the repository worker dropped a job")?
     }
 }
 
@@ -59,7 +61,11 @@ pub struct Repos {
 
 impl Repos {
     pub fn new(dir: PathBuf, remote_base: String) -> Arc<Self> {
-        Arc::new(Self { dir, remote_base, open: Mutex::default() })
+        Arc::new(Self {
+            dir,
+            remote_base,
+            open: Mutex::default(),
+        })
     }
 
     pub async fn get(&self, workspace_id: Uuid, repo: &str) -> Result<RepoHandle> {
@@ -72,6 +78,9 @@ impl Repos {
         let opened = tokio::task::spawn_blocking(move || ops::open_or_clone(&path, &url)).await??;
         let mut open = self.open.lock().unwrap();
         // Another request may have opened it meanwhile; keep the first worker.
-        Ok(open.entry(workspace_id).or_insert_with(|| RepoHandle::spawn(opened)).clone())
+        Ok(open
+            .entry(workspace_id)
+            .or_insert_with(|| RepoHandle::spawn(opened))
+            .clone())
     }
 }

@@ -1,0 +1,509 @@
+//! Workspaces, and the collaboration sessions people edit them in.
+//!
+//! A session's edits live on a hidden ref (`refs/editor/sessions/<id>`) as
+//! autosave commits. Committing squashes them onto the default branch as one
+//! commit by the person, and pushes it.
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use git2::Oid;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use super::ApiError;
+use crate::{
+    AppState,
+    auth::{
+        CurrentUser,
+        perms::{Access, Read, Role, Workspace, Write},
+    },
+    db::{self, EditSession, User},
+    git::{
+        RepoHandle,
+        ops::{self, Author, Change, ChangedFile, Squash, TreeEntry},
+    },
+};
+
+/// Uploads (images, fonts) go through the same route as text.
+const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
+/// How often a commit is retried when someone else pushes at the same moment.
+const PUSH_ATTEMPTS: usize = 3;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/workspaces", get(list).post(create))
+        .route("/api/w/{workspace}", get(show))
+        .route("/api/w/{workspace}/sessions", post(start_session))
+        .route(
+            "/api/w/{workspace}/sessions/{session}",
+            get(show_session).delete(discard_session),
+        )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/files/{*path}",
+            get(read_file)
+                .put(write_file)
+                .delete(delete_file)
+                .layer(DefaultBodyLimit::max(MAX_FILE_BYTES)),
+        )
+        .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
+        .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
+}
+
+#[derive(Serialize)]
+struct WorkspaceList {
+    workspaces: Vec<db::WorkspaceSummary>,
+    can_create: bool,
+}
+
+async fn list(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+) -> Result<Json<WorkspaceList>, ApiError> {
+    Ok(Json(WorkspaceList {
+        workspaces: db::workspaces_for(&state.db, &user).await?,
+        can_create: may_create(&state, &user),
+    }))
+}
+
+/// Workspaces are created by members of the configured admin group.
+fn may_create(state: &AppState, user: &User) -> bool {
+    state
+        .config
+        .admin_group
+        .as_ref()
+        .is_some_and(|group| user.groups.0.contains(group))
+}
+
+#[derive(Deserialize)]
+struct NewWorkspace {
+    slug: String,
+    name: String,
+    /// `owner/name` on GitHub.
+    repo: String,
+    default_branch: Option<String>,
+}
+
+async fn create(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Json(new): Json<NewWorkspace>,
+) -> Result<StatusCode, ApiError> {
+    if !may_create(&state, &user) {
+        return Err(ApiError::Forbidden);
+    }
+    let name = new.name.trim();
+    let default_branch = new.default_branch.as_deref().unwrap_or("main");
+    if !is_slug(&new.slug) {
+        return Err(bad(
+            "the address may only use lowercase letters, digits and dashes",
+        ));
+    }
+    if name.is_empty() {
+        return Err(bad("the workspace needs a name"));
+    }
+    if !is_repo(&new.repo) {
+        return Err(bad("the repository should look like owner/name"));
+    }
+
+    // The creator keeps admin through their own row; staff get edit through the
+    // configured group. Finer rules later are more rows, not more code.
+    let mut roles = vec![("user", user.id.as_str(), "admin")];
+    if let Some(group) = &state.config.admin_group {
+        roles.push(("group", group, "admin"));
+    }
+    if let Some(group) = &state.config.staff_group {
+        roles.push(("group", group, "edit"));
+    }
+    let created = db::create_workspace(
+        &state.db,
+        db::NewWorkspace {
+            slug: &new.slug,
+            name,
+            repo: &new.repo,
+            default_branch,
+            created_by: &user.id,
+            roles,
+        },
+    )
+    .await?;
+    if !created {
+        return Err(ApiError::Conflict(json!({
+            "error": "a workspace with that address or repository already exists"
+        })));
+    }
+    Ok(StatusCode::CREATED)
+}
+
+#[derive(Serialize)]
+struct WorkspaceView {
+    #[serde(flatten)]
+    workspace: Workspace,
+    role: Role,
+    sessions: Vec<EditSession>,
+}
+
+async fn show(
+    State(state): State<AppState>,
+    access: Access<Read>,
+) -> Result<Json<WorkspaceView>, ApiError> {
+    Ok(Json(WorkspaceView {
+        sessions: db::open_sessions(&state.db, access.workspace.id).await?,
+        workspace: access.workspace,
+        role: access.role,
+    }))
+}
+
+#[derive(Deserialize)]
+struct NewSession {
+    title: Option<String>,
+}
+
+async fn start_session(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Json(new): Json<NewSession>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = &access.workspace;
+    let repo = repo(&state, workspace).await?;
+    let branch = workspace.default_branch.clone();
+    let id = Uuid::new_v4();
+    let refname = ops::session_ref(&id.to_string());
+
+    let base = {
+        let refname = refname.clone();
+        repo.run(move |r| {
+            ops::fetch(r)?;
+            let base = ops::branch_head(r, &branch)?;
+            ops::set_ref(r, &refname, base, "start session")?;
+            Ok(base)
+        })
+        .await?
+    };
+
+    let title = new
+        .title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| format!("{}'s session", access.user.name));
+    db::create_edit_session(
+        &state.db,
+        id,
+        workspace.id,
+        &title,
+        &base.to_string(),
+        &refname,
+        &access.user.id,
+    )
+    .await?;
+    Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Serialize)]
+struct SessionView {
+    #[serde(flatten)]
+    session: EditSession,
+    files: Vec<TreeEntry>,
+    /// What committing would change on the default branch.
+    changes: Vec<ChangedFile>,
+}
+
+async fn show_session(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+) -> Result<Json<SessionView>, ApiError> {
+    let (session, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let refname = session.branch.clone();
+    let (files, changes) = repo
+        .run(move |r| {
+            let tip = ops::ref_head(r, &refname)?;
+            Ok((ops::list_files(r, tip)?, ops::changed_files(r, base, tip)?))
+        })
+        .await?;
+    Ok(Json(SessionView {
+        session,
+        files,
+        changes,
+    }))
+}
+
+/// Closes the session and drops its uncommitted edits.
+async fn discard_session(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    db::close_session(&state.db, session.id).await?;
+    repo.run(move |r| ops::delete_ref(r, &session.branch))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn read_file(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id, path)): Path<(String, Uuid, String)>,
+) -> Result<Response, ApiError> {
+    let path = clean_path(&path)?;
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let content = repo
+        .run(move |r| ops::read_file(r, ops::ref_head(r, &session.branch)?, &path))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        content,
+    )
+        .into_response())
+}
+
+async fn write_file(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id, path)): Path<(String, Uuid, String)>,
+    content: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let path = clean_path(&path)?;
+    let change = Change::Put {
+        path,
+        content: content.to_vec(),
+    };
+    autosave(&state, &access, session_id, change).await
+}
+
+async fn delete_file(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id, path)): Path<(String, Uuid, String)>,
+) -> Result<StatusCode, ApiError> {
+    let path = clean_path(&path)?;
+    autosave(&state, &access, session_id, Change::Delete { path }).await
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    from: String,
+    to: String,
+}
+
+/// Renames or moves a file or a whole folder.
+async fn rename(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(rename): Json<Rename>,
+) -> Result<StatusCode, ApiError> {
+    let change = Change::Rename {
+        from: clean_path(&rename.from)?,
+        to: clean_path(&rename.to)?,
+    };
+    autosave(&state, &access, session_id, change).await
+}
+
+/// Writes one change to the session's ref as an autosave commit.
+async fn autosave(
+    state: &AppState,
+    access: &Access<Write>,
+    session_id: Uuid,
+    change: Change,
+) -> Result<StatusCode, ApiError> {
+    let (session, repo, _) = session(state, &access.workspace, session_id).await?;
+    let author = author(&access.user);
+    repo.run(move |r| ops::commit_changes(r, &session.branch, &[change], &author, "Autosave"))
+        .await
+        // The only ways this fails are ones the person caused: a missing
+        // source or an existing target.
+        .map_err(|e| bad(&e.to_string()))?;
+    db::record_edit(&state.db, session.id, &access.user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct CommitRequest {
+    message: Option<String>,
+}
+
+async fn commit(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<CommitRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = &access.workspace;
+    let (session, repo, base) = session(&state, workspace, session_id).await?;
+
+    let mut message = request
+        .message
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| session.title.clone());
+    // Credit everyone who edited, not only whoever clicked commit.
+    let co_authors: Vec<String> = db::contributors(&state.db, session.id)
+        .await?
+        .into_iter()
+        .filter(|(id, _, _)| *id != access.user.id)
+        .map(|(id, name, email)| {
+            format!(
+                "Co-authored-by: {name} <{}>",
+                email_or_placeholder(&id, email)
+            )
+        })
+        .collect();
+    if !co_authors.is_empty() {
+        message = format!("{message}\n\n{}", co_authors.join("\n"));
+    }
+
+    let author = author(&access.user);
+    let branch = workspace.default_branch.clone();
+    let refname = session.branch.clone();
+    let outcome = repo
+        .run(move |r| {
+            let tip = ops::ref_head(r, &refname)?;
+            let mut attempt = 1;
+            loop {
+                // Start from what the remote has now; this also drops a local
+                // commit whose push lost a race.
+                ops::fetch(r)?;
+                let outcome = ops::squash(r, &branch, base, tip, &author, &message)?;
+                let Squash::Committed(commit) = outcome else {
+                    return Ok(outcome);
+                };
+                match ops::push(r, &branch) {
+                    Ok(()) => {
+                        // The session carries on from the new commit.
+                        ops::set_ref(r, &refname, commit, "committed")?;
+                        return Ok(outcome);
+                    }
+                    Err(e) if attempt == PUSH_ATTEMPTS => {
+                        ops::fetch(r)?;
+                        return Err(e);
+                    }
+                    Err(_) => attempt += 1,
+                }
+            }
+        })
+        .await?;
+
+    match outcome {
+        Squash::Committed(commit) => {
+            db::rebase_session(&state.db, session.id, &commit.to_string()).await?;
+            Ok(Json(json!({ "commit": commit.to_string() })))
+        }
+        Squash::NothingToCommit => Ok(Json(json!({ "commit": null }))),
+        Squash::Conflicts(paths) => Err(ApiError::Conflict(json!({
+            "error": "these files were also changed outside this session",
+            "conflicts": paths,
+        }))),
+    }
+}
+
+async fn repo(state: &AppState, workspace: &Workspace) -> Result<RepoHandle, ApiError> {
+    Ok(state.repos.get(workspace.id, &workspace.repo).await?)
+}
+
+/// An open session of this workspace, its repository, and its base commit.
+async fn session(
+    state: &AppState,
+    workspace: &Workspace,
+    id: Uuid,
+) -> Result<(EditSession, RepoHandle, Oid), ApiError> {
+    let session = db::open_session(&state.db, workspace.id, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let base = Oid::from_str(&session.base_commit).map_err(anyhow::Error::from)?;
+    Ok((session, repo(state, workspace).await?, base))
+}
+
+fn author(user: &User) -> Author {
+    Author {
+        name: user.name.clone(),
+        email: email_or_placeholder(&user.id, user.email.clone()),
+    }
+}
+
+fn email_or_placeholder(user_id: &str, email: Option<String>) -> String {
+    email.unwrap_or_else(|| format!("{user_id}@users.noreply.id.berkeley.mt"))
+}
+
+fn bad(message: &str) -> ApiError {
+    ApiError::BadRequest(message.to_owned())
+}
+
+fn is_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_repo(s: &str) -> bool {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    matches!(s.split_once('/'), Some((owner, name)) if part(owner) && part(name))
+}
+
+/// A path inside the repository: relative, no `.`/`..` parts, and not git's own files.
+fn clean_path(path: &str) -> Result<String, ApiError> {
+    let ok = !path.is_empty()
+        && path.len() <= 1024
+        && !path.contains(['\\', '\0'])
+        && path.split('/').all(|part| {
+            !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".git")
+        });
+    if ok {
+        Ok(path.to_owned())
+    } else {
+        Err(bad("that isn't a valid file path"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_stay_inside_the_repository() {
+        for good in ["main.typ", "a/b/c.typ", "notes (old)/x y.typ", ".gitignore"] {
+            assert!(clean_path(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "/etc/passwd",
+            "a/../b",
+            "./a",
+            "a//b",
+            "a/",
+            ".git/config",
+            "a/.GIT/x",
+            "a\\b",
+        ] {
+            assert!(clean_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn slugs_and_repos() {
+        assert!(is_slug("problems-2027"));
+        assert!(!is_slug("Problems"));
+        assert!(!is_slug("-x"));
+        assert!(!is_slug(""));
+        assert!(is_repo("berkeleymt/bmt-docs"));
+        assert!(!is_repo("berkeleymt"));
+        assert!(!is_repo("berkeleymt/../x"));
+        assert!(!is_repo("a/b/c"));
+    }
+}

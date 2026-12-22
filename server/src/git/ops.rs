@@ -103,7 +103,10 @@ pub fn list_files(repo: &Repository, commit: Oid) -> Result<Vec<TreeEntry>> {
         if entry.kind() == Some(ObjectType::Blob)
             && let Ok(name) = entry.name()
         {
-            let size = repo.find_blob(entry.id()).map(|b| b.size() as u64).unwrap_or(0);
+            let size = repo
+                .find_blob(entry.id())
+                .map(|b| b.size() as u64)
+                .unwrap_or(0);
             entries.push(TreeEntry {
                 path: format!("{dir}{name}"),
                 blob: entry.id().to_string(),
@@ -151,12 +154,12 @@ pub fn commit_changes(
                     }
                     _ => FileMode::Blob,
                 };
-                update.upsert(path, repo.blob(content)?, mode);
+                update.upsert(path, repo.blob(content)?, mode)?;
             }
             Change::Delete { path } => {
                 base.get_path(Path::new(path))
                     .map_err(|_| anyhow!("{path} does not exist"))?;
-                update.remove(path);
+                update.remove(path)?;
             }
             Change::Rename { from, to } => {
                 let entry = base
@@ -172,8 +175,8 @@ pub fn commit_changes(
                 } else {
                     FileMode::Blob
                 };
-                update.remove(from);
-                update.upsert(to, entry.id(), mode);
+                update.remove(from)?;
+                update.upsert(to, entry.id(), mode)?;
             }
         }
     }
@@ -195,7 +198,10 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
             _ => (delta.new_file(), ChangeKind::Modified),
         };
         if let Some(path) = file.path().and_then(Path::to_str) {
-            files.push(ChangedFile { path: path.to_owned(), kind });
+            files.push(ChangedFile {
+                path: path.to_owned(),
+                kind,
+            });
         }
     }
     Ok(files)
@@ -240,7 +246,14 @@ pub fn squash(
     }
     let author = signature(author)?;
     let committer = Signature::now("BMT Typst", "typst@berkeley.mt")?;
-    let commit = repo.commit(Some(&branch_ref), &author, &committer, message, &tree, &[&head])?;
+    let commit = repo.commit(
+        Some(&branch_ref),
+        &author,
+        &committer,
+        message,
+        &tree,
+        &[&head],
+    )?;
     Ok(Squash::Committed(commit))
 }
 
@@ -256,7 +269,10 @@ pub fn push(repo: &Repository, branch: &str) -> Result<()> {
         let mut options = git2::PushOptions::new();
         options.remote_callbacks(callbacks);
         repo.find_remote("origin")?
-            .push(&[format!("refs/heads/{branch}:refs/heads/{branch}")], Some(&mut options))
+            .push(
+                &[format!("refs/heads/{branch}:refs/heads/{branch}")],
+                Some(&mut options),
+            )
             .context("pushing to the remote")?;
     }
     match rejected {
@@ -274,11 +290,17 @@ mod tests {
     use super::*;
 
     fn author() -> Author {
-        Author { name: "Ada".into(), email: "ada@berkeley.mt".into() }
+        Author {
+            name: "Ada".into(),
+            email: "ada@berkeley.mt".into(),
+        }
     }
 
     fn put(path: &str, content: &str) -> Change {
-        Change::Put { path: path.into(), content: content.into() }
+        Change::Put {
+            path: path.into(),
+            content: content.into(),
+        }
     }
 
     /// A remote with one commit on `main`, and a clone of it as the editor keeps.
@@ -288,11 +310,29 @@ mod tests {
         {
             let sig = Signature::now("Init", "init@berkeley.mt").unwrap();
             let mut update = TreeUpdateBuilder::new();
-            update.upsert("main.typ", remote.blob(b"= Title\n").unwrap(), FileMode::Blob);
-            update.upsert("lib/util.typ", remote.blob(b"#let x = 1\n").unwrap(), FileMode::Blob);
-            let empty = remote.find_tree(remote.treebuilder(None).unwrap().write().unwrap()).unwrap();
-            let tree = remote.find_tree(update.create_updated(&remote, &empty).unwrap()).unwrap();
-            remote.commit(Some("refs/heads/main"), &sig, &sig, "Initial", &tree, &[]).unwrap();
+            update
+                .upsert(
+                    "main.typ",
+                    remote.blob(b"= Title\n").unwrap(),
+                    FileMode::Blob,
+                )
+                .unwrap();
+            update
+                .upsert(
+                    "lib/util.typ",
+                    remote.blob(b"#let x = 1\n").unwrap(),
+                    FileMode::Blob,
+                )
+                .unwrap();
+            let empty = remote
+                .find_tree(remote.treebuilder(None).unwrap().write().unwrap())
+                .unwrap();
+            let tree = remote
+                .find_tree(update.create_updated(&remote, &empty).unwrap())
+                .unwrap();
+            remote
+                .commit(Some("refs/heads/main"), &sig, &sig, "Initial", &tree, &[])
+                .unwrap();
         }
         let url = format!("file://{}", dir.path().join("remote.git").display());
         let repo = open_or_clone(&dir.path().join("clone.git"), &url).unwrap();
@@ -308,7 +348,11 @@ mod tests {
     }
 
     fn paths(repo: &Repository, commit: Oid) -> Vec<String> {
-        list_files(repo, commit).unwrap().into_iter().map(|e| e.path).collect()
+        list_files(repo, commit)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path)
+            .collect()
     }
 
     #[test]
@@ -316,7 +360,10 @@ mod tests {
         let (_dir, _remote, repo) = fixture();
         let head = branch_head(&repo, "main").unwrap();
         assert_eq!(paths(&repo, head), ["lib/util.typ", "main.typ"]);
-        assert_eq!(read_file(&repo, head, "lib/util.typ").unwrap().unwrap(), b"#let x = 1\n");
+        assert_eq!(
+            read_file(&repo, head, "lib/util.typ").unwrap().unwrap(),
+            b"#let x = 1\n"
+        );
         assert_eq!(read_file(&repo, head, "missing.typ").unwrap(), None);
         assert_eq!(read_file(&repo, head, "lib").unwrap(), None);
     }
@@ -326,15 +373,35 @@ mod tests {
         let (_dir, remote, repo) = fixture();
         let (session, base) = start_session(&repo);
 
-        commit_changes(&repo, &session, &[put("main.typ", "= New\n")], &author(), "autosave").unwrap();
-        commit_changes(&repo, &session, &[put("a/b/new.typ", "hi")], &author(), "autosave").unwrap();
+        commit_changes(
+            &repo,
+            &session,
+            &[put("main.typ", "= New\n")],
+            &author(),
+            "autosave",
+        )
+        .unwrap();
+        commit_changes(
+            &repo,
+            &session,
+            &[put("a/b/new.typ", "hi")],
+            &author(),
+            "autosave",
+        )
+        .unwrap();
         let tip = ref_head(&repo, &session).unwrap();
         assert_eq!(branch_head(&repo, "main").unwrap(), base);
         assert_eq!(
             changed_files(&repo, base, tip).unwrap(),
             [
-                ChangedFile { path: "a/b/new.typ".into(), kind: ChangeKind::Added },
-                ChangedFile { path: "main.typ".into(), kind: ChangeKind::Modified },
+                ChangedFile {
+                    path: "a/b/new.typ".into(),
+                    kind: ChangeKind::Added
+                },
+                ChangedFile {
+                    path: "main.typ".into(),
+                    kind: ChangeKind::Modified
+                },
             ]
         );
 
@@ -346,12 +413,17 @@ mod tests {
         push(&repo, "main").unwrap();
 
         // One commit on the remote's main, authored by the person.
-        let pushed = remote.find_commit(remote.refname_to_id("refs/heads/main").unwrap()).unwrap();
+        let pushed = remote
+            .find_commit(remote.refname_to_id("refs/heads/main").unwrap())
+            .unwrap();
         assert_eq!(pushed.id(), commit);
         assert_eq!(pushed.parent_id(0).unwrap(), base);
         assert_eq!(pushed.author().name().unwrap(), "Ada");
         assert_eq!(pushed.message().unwrap(), "Edit title");
-        assert_eq!(read_file(&repo, commit, "main.typ").unwrap().unwrap(), b"= New\n");
+        assert_eq!(
+            read_file(&repo, commit, "main.typ").unwrap().unwrap(),
+            b"= New\n"
+        );
     }
 
     #[test]
@@ -359,15 +431,25 @@ mod tests {
         let (_dir, _remote, repo) = fixture();
         let (session, _) = start_session(&repo);
         let changes = [
-            Change::Rename { from: "lib".into(), to: "shared".into() },
-            Change::Delete { path: "main.typ".into() },
+            Change::Rename {
+                from: "lib".into(),
+                to: "shared".into(),
+            },
+            Change::Delete {
+                path: "main.typ".into(),
+            },
         ];
         let tip = commit_changes(&repo, &session, &changes, &author(), "autosave").unwrap();
         assert_eq!(paths(&repo, tip), ["shared/util.typ"]);
 
-        let missing = [Change::Delete { path: "nope.typ".into() }];
+        let missing = [Change::Delete {
+            path: "nope.typ".into(),
+        }];
         assert!(commit_changes(&repo, &session, &missing, &author(), "autosave").is_err());
-        let clash = [Change::Rename { from: "shared/util.typ".into(), to: "shared".into() }];
+        let clash = [Change::Rename {
+            from: "shared/util.typ".into(),
+            to: "shared".into(),
+        }];
         assert!(commit_changes(&repo, &session, &clash, &author(), "autosave").is_err());
     }
 
@@ -375,26 +457,60 @@ mod tests {
     fn squash_keeps_outside_changes_to_other_files() {
         let (_dir, _remote, repo) = fixture();
         let (session, base) = start_session(&repo);
-        commit_changes(&repo, &session, &[put("main.typ", "= Mine\n")], &author(), "autosave").unwrap();
+        commit_changes(
+            &repo,
+            &session,
+            &[put("main.typ", "= Mine\n")],
+            &author(),
+            "autosave",
+        )
+        .unwrap();
         // Someone else pushes a change to another file.
-        commit_changes(&repo, "refs/heads/main", &[put("lib/util.typ", "#let x = 2\n")], &author(), "outside").unwrap();
+        commit_changes(
+            &repo,
+            "refs/heads/main",
+            &[put("lib/util.typ", "#let x = 2\n")],
+            &author(),
+            "outside",
+        )
+        .unwrap();
 
         let tip = ref_head(&repo, &session).unwrap();
-        let Squash::Committed(commit) = squash(&repo, "main", base, tip, &author(), "Mine").unwrap()
+        let Squash::Committed(commit) =
+            squash(&repo, "main", base, tip, &author(), "Mine").unwrap()
         else {
             panic!("expected a commit");
         };
-        assert_eq!(read_file(&repo, commit, "main.typ").unwrap().unwrap(), b"= Mine\n");
-        assert_eq!(read_file(&repo, commit, "lib/util.typ").unwrap().unwrap(), b"#let x = 2\n");
+        assert_eq!(
+            read_file(&repo, commit, "main.typ").unwrap().unwrap(),
+            b"= Mine\n"
+        );
+        assert_eq!(
+            read_file(&repo, commit, "lib/util.typ").unwrap().unwrap(),
+            b"#let x = 2\n"
+        );
     }
 
     #[test]
     fn squash_reports_conflicts_and_writes_nothing() {
         let (_dir, _remote, repo) = fixture();
         let (session, base) = start_session(&repo);
-        commit_changes(&repo, &session, &[put("main.typ", "= Mine\n")], &author(), "autosave").unwrap();
-        let outside =
-            commit_changes(&repo, "refs/heads/main", &[put("main.typ", "= Theirs\n")], &author(), "outside").unwrap();
+        commit_changes(
+            &repo,
+            &session,
+            &[put("main.typ", "= Mine\n")],
+            &author(),
+            "autosave",
+        )
+        .unwrap();
+        let outside = commit_changes(
+            &repo,
+            "refs/heads/main",
+            &[put("main.typ", "= Theirs\n")],
+            &author(),
+            "outside",
+        )
+        .unwrap();
 
         let tip = ref_head(&repo, &session).unwrap();
         let Squash::Conflicts(paths) = squash(&repo, "main", base, tip, &author(), "Mine").unwrap()
@@ -420,9 +536,23 @@ mod tests {
     fn push_fails_when_the_remote_moved_on() {
         let (_dir, remote, repo) = fixture();
         let (session, base) = start_session(&repo);
-        commit_changes(&remote, "refs/heads/main", &[put("other.typ", "x")], &author(), "outside").unwrap();
+        commit_changes(
+            &remote,
+            "refs/heads/main",
+            &[put("other.typ", "x")],
+            &author(),
+            "outside",
+        )
+        .unwrap();
 
-        commit_changes(&repo, &session, &[put("main.typ", "= Mine\n")], &author(), "autosave").unwrap();
+        commit_changes(
+            &repo,
+            &session,
+            &[put("main.typ", "= Mine\n")],
+            &author(),
+            "autosave",
+        )
+        .unwrap();
         let tip = ref_head(&repo, &session).unwrap();
         squash(&repo, "main", base, tip, &author(), "Mine").unwrap();
         assert!(push(&repo, "main").is_err());
