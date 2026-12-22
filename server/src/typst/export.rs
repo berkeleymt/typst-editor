@@ -9,7 +9,7 @@ use std::{
 };
 
 use ::typst::{
-    Library, LibraryExt, World,
+    Library, LibraryExt, World, WorldExt,
     diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic},
     foundations::{Bytes, Datetime},
     layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
@@ -331,15 +331,18 @@ pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, Expo
 }
 
 fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
-    let location = d.span.id().and_then(|id| {
-        let source = world.source(id).ok()?;
-        let line = source.lines().byte_to_line(source.range(d.span)?.start)?;
+    let location = d.span.id().map(|id| {
+        // An error in a data file, like a missing comma in JSON, has a place in it too.
+        let line = world.range(d.span).and_then(|range| {
+            let source = world.source(id).ok()?;
+            source.lines().byte_to_line(range.start)
+        });
         let path = id.vpath().as_rootless_path().to_string_lossy().into_owned();
         let path = match id.package() {
             Some(package) => format!("{package}: {path}"),
             None => path,
         };
-        Some((path, line + 1))
+        (path, line.map(|line| line + 1))
     });
     Diagnostic {
         severity: match d.severity {
@@ -347,7 +350,7 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
             Severity::Warning => "warning",
         },
         path: location.as_ref().map(|(p, _)| p.clone()),
-        line: location.map(|(_, l)| l),
+        line: location.and_then(|(_, l)| l),
         message: d.message.to_string(),
         hints: d.hints.iter().map(|h| h.to_string()).collect(),
     }

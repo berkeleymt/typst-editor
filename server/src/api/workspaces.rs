@@ -1222,25 +1222,59 @@ async fn pdf(
     query: &PdfQuery,
 ) -> Result<Response, ApiError> {
     let main = clean_path(&query.main)?;
-    let name = main
-        .rsplit('/')
-        .next()
-        .unwrap_or(&main)
-        .trim_end_matches(".typ");
-    // Only plain characters can go in the header; the name is just a suggestion.
-    let name: String = name
+    let name = main.rsplit('/').next().unwrap_or(&main);
+    let name = name.strip_suffix(".typ").unwrap_or(name).to_owned();
+    let made = typst_job(state, at, main, query.utc_offset, Task::Pdf).await;
+    let ((), bytes) = match made {
+        // A PDF is opened in a tab of its own, so its problems are for a person to read there.
+        Err(ApiError::Unprocessable(details)) => {
+            return Ok(
+                (StatusCode::UNPROCESSABLE_ENTITY, problems(&name, &details)).into_response(),
+            );
+        }
+        made => made?,
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "application/pdf".to_owned()),
+        (header::CONTENT_DISPOSITION, disposition(&name)),
+    ];
+    Ok((headers, bytes).into_response())
+}
+
+/// Why there is no PDF, as plain text.
+fn problems(name: &str, details: &serde_json::Value) -> String {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    let mut lines = vec![format!(
+        "Couldn't make {name}.pdf: {}.",
+        text(&details["error"])
+    )];
+    for problem in details["diagnostics"].as_array().into_iter().flatten() {
+        let place = match (problem["path"].as_str(), problem["line"].as_u64()) {
+            (Some(path), Some(line)) => format!("{path}, line {line}: "),
+            (Some(path), None) => format!("{path}: "),
+            _ => String::new(),
+        };
+        lines.push(format!("\n{place}{}", text(&problem["message"])));
+        for hint in problem["hints"].as_array().into_iter().flatten() {
+            lines.push(format!("  Hint: {}", text(hint)));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Shows the PDF in the browser, to be saved as `name`.
+fn disposition(name: &str) -> String {
+    // Browsers use `filename*`, which can have any letters; `filename` is for anything older.
+    let plain: String = name
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let ((), bytes) = typst_job(state, at, main, query.utc_offset, Task::Pdf).await?;
-    let headers = [
-        (header::CONTENT_TYPE, "application/pdf".to_owned()),
-        (
-            header::CONTENT_DISPOSITION,
-            format!("inline; filename=\"{name}.pdf\""),
-        ),
-    ];
-    Ok((headers, bytes).into_response())
+    let plain = match plain.trim() {
+        "" => "document",
+        plain => plain,
+    };
+    let full = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
+    format!("inline; filename=\"{plain}.pdf\"; filename*=UTF-8''{full}.pdf")
 }
 
 #[derive(Deserialize)]
