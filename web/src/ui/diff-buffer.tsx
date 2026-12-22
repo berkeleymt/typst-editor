@@ -1,7 +1,7 @@
 import { codeFolding, foldedRanges, foldEffect, foldKeymap, unfoldEffect } from '@codemirror/language'
 import { defaultKeymap } from '@codemirror/commands'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
-import { Compartment, EditorState, type Extension, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, type Extension, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, type DecorationSet, drawSelection, EditorView, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { vim } from '@replit/codemirror-vim'
@@ -423,9 +423,13 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     if (stale.length > 0) editor.dispatch({ effects: stale.map((fold) => unfoldEffect.of(fold)) })
 
     const changes = editor.state.changes(lineChanges(old, built.sections))
-    const cursor = changes.mapPos(editor.state.selection.main.head)
+    // At the start of a line, the cursor stays with that line when others come above it.
+    const { doc, selection } = editor.state
+    const to = (pos: number) => changes.mapPos(pos, pos < doc.length && pos === doc.lineAt(pos).from ? 1 : -1)
+    const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(to(anchor), to(head)))
+    const cursor = ranges[selection.mainIndex].head
     const folds = foldsOf(built.sections.filter((_, j) => !isKept.has(j))).filter(({ value }) => cursor <= value.from || cursor >= value.to)
-    editor.dispatch({ changes, effects: [setDrawn.of(draw(built, headerOf)), ...folds] })
+    editor.dispatch({ changes, selection: EditorSelection.create(ranges, selection.mainIndex), effects: [setDrawn.of(draw(built, headerOf)), ...folds] })
     reveal(editor)
     stick(editor)
   })
