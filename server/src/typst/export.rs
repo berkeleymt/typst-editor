@@ -232,16 +232,22 @@ fn letters_near<'a>(
                 // Glyphs go from left to right, so right-to-left text has its last letter first.
                 let start_of = |glyph: Option<&Glyph>| glyph.map(|glyph| glyph.range().start);
                 let is_reversed = start_of(text.glyphs.first()) > start_of(text.glyphs.last());
+                let Some(from_page) = to_page.invert().map(|inverse| click.transform(inverse))
+                else {
+                    continue;
+                };
                 let mut x = pos.x;
                 for glyph in &text.glyphs {
                     let (left, right) = (x, x + glyph.x_advance.at(text.size));
                     x = right;
                     let (top, bottom) = (pos.y - text.size, pos.y);
-                    // The text can be turned or mirrored on the page.
-                    let corners = [(left, top), (right, top), (left, bottom), (right, bottom)]
-                        .map(|(x, y)| Point::new(x, y).transform(to_page));
-                    let across = outside(click.x, corners.map(|corner| corner.x));
-                    let down = outside(click.y, corners.map(|corner| corner.y));
+                    // The text can be turned or mirrored on the page, so look from where it's upright.
+                    let nearest = Point::new(
+                        from_page.x.clamp(left.min(right), left.max(right)),
+                        from_page.y.clamp(top, bottom),
+                    );
+                    let gap = click - nearest.transform(to_page);
+                    let (across, down) = (gap.x.abs().to_pt(), gap.y.abs().to_pt());
                     if down > REACH {
                         continue;
                     }
@@ -270,13 +276,6 @@ fn letters_near<'a>(
             _ => {}
         }
     }
-}
-
-/// How far `at` is outside the stretch that covers all of `corners`, in points.
-fn outside(at: Abs, corners: [Abs; 4]) -> f64 {
-    let [a, b, c, d] = corners;
-    let (low, high) = (a.min(b).min(c).min(d), a.max(b).max(c).max(d));
-    (low - at).max(at - high).max(Abs::zero()).to_pt()
 }
 
 /// Where the text at `place` ends up on the pages, if anywhere. Blocking.
