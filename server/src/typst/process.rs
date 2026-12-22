@@ -35,8 +35,10 @@ const MEMORY_LIMIT: u64 = 1 << 30;
 const STACK: usize = 64 << 20;
 const AT_ONCE: usize = 2;
 /// How many processes stay with their document compiled, so that the next jump
-/// in it is instant, and for how long after the last one.
+/// in it is instant, how much memory they may hold together, and for how long
+/// they stay after the last one.
 const KEPT: usize = 4;
+const KEPT_MEMORY: u64 = 1 << 30;
 const KEEP_FOR: Duration = Duration::from_secs(5 * 60);
 /// What fetching packages may need from the environment. The rest, which
 /// holds the server's secrets, stays out of the process.
@@ -129,6 +131,18 @@ impl Process {
         })
     }
 
+    /// How many bytes of memory it holds; where that can't be read, the most it could.
+    fn memory(&self) -> u64 {
+        let read = || {
+            let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id()?));
+            let status = status.ok()?;
+            let held = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+            let kib: u64 = held.trim().strip_suffix("kB")?.trim().parse().ok()?;
+            Some(kib * 1024)
+        };
+        read().unwrap_or(MEMORY_LIMIT)
+    }
+
     /// The reply to one job, or `None` if the process ended instead.
     async fn ask(&mut self, job: &Job) -> Result<Option<Reply>> {
         let mut line = serde_json::to_vec(job)?;
@@ -191,6 +205,8 @@ struct Kept {
     repo: PathBuf,
     main: String,
     used: Instant,
+    /// What the process held after its last job, in bytes.
+    memory: u64,
     process: Arc<tokio::sync::Mutex<Option<Process>>>,
 }
 
@@ -207,6 +223,7 @@ fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Option<Process>>> {
             repo: request.repo.clone(),
             main: request.job.main.clone(),
             used: Instant::now(),
+            memory: 0,
             process: Arc::default(),
         },
     };
@@ -220,10 +237,23 @@ fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Option<Process>>> {
     process
 }
 
+/// Notes what a process holds after a job, and ends the ones used longest ago
+/// when all of them together hold too much.
+fn measured(process: &Arc<tokio::sync::Mutex<Option<Process>>>, memory: u64) {
+    let mut all = ALL_KEPT.lock().unwrap();
+    if let Some(kept) = all.iter_mut().find(|k| Arc::ptr_eq(&k.process, process)) {
+        kept.memory = memory;
+    }
+    let mut held: u64 = all.iter().map(|k| k.memory).sum();
+    while held > KEPT_MEMORY {
+        held -= all.remove(0).memory;
+    }
+}
+
 /// What the task found, from a process that stays for the next one.
 pub async fn ask<T: DeserializeOwned>(request: &Request, timeout: Duration) -> Result<T, Failure> {
-    let slot = kept(request);
-    let mut slot = slot.lock().await;
+    let kept = kept(request);
+    let mut slot = kept.lock().await;
     let _running = RUNNING.acquire().await?;
     let reply = within(timeout, async {
         // Out of its slot meanwhile: one that is given up on must not get another job.
@@ -239,7 +269,9 @@ pub async fn ask<T: DeserializeOwned>(request: &Request, timeout: Duration) -> R
     })
     .await?;
     let reply = reply.map(|(process, reply)| {
+        let memory = process.memory();
         *slot = Some(process);
+        measured(&kept, memory);
         reply
     });
     tokio::spawn(async {
