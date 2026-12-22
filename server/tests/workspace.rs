@@ -215,6 +215,58 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
 
 /// The two places are 26 hours apart, so it is never the same day in both.
 #[tokio::test]
+async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
+    let app = App::start().await;
+    let files = [
+        (
+            "main.typ",
+            "#set page(header: context query(heading).map(h => h.body).join())\n\
+             #set page(footer: context query(heading).map(h => h.body).join())\n\
+             #show heading: h => move(dy: -20pt, block(h.body))\n\
+             #outline()\n#outline(target: figure)\n#pagebreak()\n#include \"one.typ\"\n\
+             #pagebreak()\n#outline(target: figure)\n",
+        ),
+        (
+            "whole-captions.typ",
+            "#show outline.entry: it => it.element.caption\n\
+             #outline(target: figure)\n#pagebreak()\n#include \"one.typ\"\n",
+        ),
+        (
+            "bare-captions.typ",
+            "#show figure: f => place(bottom, float: true, block(f.body + linebreak() + f.caption.body))\n\
+             #outline(target: figure)\n#pagebreak()\n#include \"one.typ\"\n",
+        ),
+        (
+            "one.typ",
+            "= Check in\n\nBody text.\n\n== Desks\n\n#figure(placement: bottom, caption: [Floor plan], rect())\n",
+        ),
+    ];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let find_in = async |main: &str, line: u32, column: u32| {
+        let place = json!({ "main": main, "path": "one.typ", "line": line, "column": column });
+        let found = ada.post("/api/w/docs/main/jump/page", place).await.json();
+        (found["page"].clone(), found["y"].as_f64().unwrap())
+    };
+    let find = async |line, column| find_in("main.typ", line, column).await;
+    let (page, chapter) = find(1, 5).await;
+    let (_, body) = find(3, 2).await;
+    let (section_page, section) = find(5, 6).await;
+    assert_eq!((page, section_page), (json!(2), json!(2)));
+    let (caption_page, caption) = find(7, 43).await;
+    assert_eq!(caption_page, json!(2));
+    assert!(caption > section);
+    // Below the page's header, which also names both headings.
+    assert!(chapter > 50.0 && chapter < body && body < section);
+
+    // Entries that show the whole caption, and figures that show only its text.
+    for main in ["whole-captions.typ", "bare-captions.typ"] {
+        assert_eq!(find_in(main, 7, 43).await.0, json!(2), "{main}");
+    }
+}
+
+#[tokio::test]
 async fn a_pdf_has_the_date_where_the_person_is() {
     let app = App::start().await;
     let today_at = |hours: i32| {
@@ -797,4 +849,44 @@ async fn a_folder_cannot_be_moved_into_itself() {
         session.files().await,
         ["library/style.typ", "main.typ", "notes.typ"]
     );
+}
+
+#[tokio::test]
+async fn the_pdf_uses_fonts_from_the_workspace() {
+    let app = App::start().await;
+    let source = "#set text(font: \"Handbk Sans Mono\")\nHello\n";
+    let remote = app.workspace("docs", &[("main.typ", source)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let pdf = async || {
+        ada.get("/api/w/docs/main/pdf?main=main.typ")
+            .await
+            .ok()
+            .body
+    };
+    let names_font = |pdf: &[u8]| pdf.windows(6).any(|w| w == b"Handbk");
+    assert!(!names_font(&pdf().await));
+
+    // A font Typst comes with, under a name it doesn't know.
+    let font = typst_assets::fonts()
+        .find_map(|font| {
+            let wide = |s: &str| s.bytes().flat_map(|b| [0, b]).collect::<Vec<u8>>();
+            let renamed = replace(font, b"DejaVu", b"Handbk");
+            let renamed = replace(&renamed, &wide("DejaVu"), &wide("Handbk"));
+            (renamed != font).then_some(renamed)
+        })
+        .unwrap();
+    remote.push_bytes("Add a font", &[("fonts/handbook.ttf", &font)]);
+    ada.get("/api/w/docs/main").await.ok();
+    assert!(names_font(&pdf().await));
+}
+
+fn replace(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut data = data.to_vec();
+    for at in 0..data.len() - from.len() {
+        if data[at..].starts_with(from) {
+            data[at..at + to.len()].copy_from_slice(to);
+        }
+    }
+    data
 }

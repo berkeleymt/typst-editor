@@ -164,7 +164,7 @@ export class Person {
   }
 
   /** Replaces the whole file through the API, as an upload does. */
-  async replace(path: string, content: string) {
+  async replace(path: string, content: string | Buffer) {
     const response = await this.context.request.put(`${this.session.api}/files/${path}`, { data: content })
     expect(response.ok(), await response.text()).toBe(true)
   }
