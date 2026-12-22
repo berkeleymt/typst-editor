@@ -664,16 +664,10 @@ impl Session {
 
         // Autosaves are squashed away at commit; who wrote one only matters for `git log` on the ref.
         let author = self.editors.first().map_or_else(
-            || Author {
-                name: "BMT Typst".into(),
-                email: "typst@berkeley.mt".into(),
-            },
-            |u| Author {
-                name: u.name.clone(),
-                email: u
-                    .email
-                    .clone()
-                    .unwrap_or_else(|| format!("{}@users.noreply.id.berkeley.mt", u.id)),
+            || Author::new("BMT Typst", "typst@berkeley.mt"),
+            |u| {
+                let placeholder = || format!("{}@users.noreply.id.berkeley.mt", u.id);
+                Author::new(&u.name, &u.email.clone().unwrap_or_else(placeholder))
             },
         );
         let refname = self.ctx.refname.clone();
