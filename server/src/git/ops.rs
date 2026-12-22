@@ -343,6 +343,25 @@ pub struct Settled {
     pub edited_by: Vec<String>,
 }
 
+/// `message` with these `Key: value` lines added to its trailers. Git reads
+/// trailers only from the last paragraph, so they join the ones already there.
+pub fn with_trailers(message: &str, trailers: &[String]) -> String {
+    let message = message.trim_end();
+    if trailers.is_empty() {
+        return message.to_owned();
+    }
+    let is_trailer = |line: &str| {
+        line.split_once(": ").is_some_and(|(key, _)| {
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+    };
+    let ends_in_trailers = message
+        .rsplit_once("\n\n")
+        .is_some_and(|(_, last)| last.lines().all(is_trailer));
+    let gap = if ends_in_trailers { "\n" } else { "\n\n" };
+    format!("{message}{gap}{}", trailers.join("\n"))
+}
+
 /// Marks a merge commit as settling a conflict in a file: `Settled-conflict: <path>`.
 const SETTLED_TRAILER: &str = "Settled-conflict: ";
 /// Follows it: who edited that file in the session, separated by `; `.
@@ -487,7 +506,7 @@ pub fn squash(
         Some(&branch_ref),
         &author,
         &committer,
-        &format!("{}\n\n{}", message.trim_end(), trailers.join("\n")),
+        &with_trailers(message, &trailers),
         &tree,
         &[&head, &repo.find_commit(ours_commit)?],
     )?;

@@ -26,6 +26,25 @@ pub async fn record_file_edits(
     Ok(())
 }
 
+/// `(id, name, email)` of the people who edited these files since they were
+/// last committed, earliest in the alphabet first. All files, if `paths` is `None`.
+pub async fn editors_of(
+    db: &PgPool,
+    session_id: Uuid,
+    paths: Option<&[String]>,
+) -> Result<Vec<(String, String, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT u.id, u.name, u.email
+         FROM file_edits e JOIN users u ON u.id = e.user_id
+         WHERE e.session_id = $1 AND ($2::text[] IS NULL OR e.path = ANY($2))
+         ORDER BY u.name, u.id",
+    )
+    .bind(session_id)
+    .bind(paths)
+    .fetch_all(db)
+    .await?)
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
 #[ts(export)]
 pub struct FileEditor {

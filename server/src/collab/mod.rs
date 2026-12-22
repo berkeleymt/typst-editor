@@ -658,8 +658,8 @@ impl Session {
             .run(move |r| ops::commit_changes(r, &refname, &changes, &author, "Autosave"))
             .await?;
 
-        for editor in std::mem::take(&mut self.editors) {
-            db::record_edit(&self.db, self.ctx.id, &editor.id).await?;
+        if !std::mem::take(&mut self.editors).is_empty() {
+            db::record_edit(&self.db, self.ctx.id).await?;
         }
         for (path, doc) in self.docs.iter_mut().filter(|(_, d)| d.dirty) {
             // Everything logged is in git now; the snapshot alone is enough to resume.
