@@ -5,8 +5,10 @@ import type * as Y from 'yjs'
 import type { FileEntry, PagePlace, SourcePlace } from '@/lib/api'
 
 import { Spinner } from '../ui/feedback'
+import { IconButton } from '../ui/button'
+import { FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
 import { PaneHeader } from '../ui/pane'
-import { cls, shared } from '../ui/styles'
+import { shared } from '../ui/styles'
 import { color, radius, text } from '../ui/tokens.stylex'
 
 import type { Diagnostic, FromWorker, Pages, ToWorker } from './protocol'
@@ -14,9 +16,11 @@ import { linkedPlace, sanitizedPages } from './sanitize'
 
 const STYLE = `
   :host > .shared { position: absolute; width: 0; height: 0; }
+  .pages { display: flex; flex-direction: column; align-items: center; gap: 16px; }
   .sheet {
-    max-width: 100%;
-    margin-inline: auto;
+    flex-shrink: 0;
+    /* Without a --point, the widest page fills the width there is. */
+    width: calc(var(--width) * var(--point, 100% / var(--widest)));
     background: white;
     box-shadow: 0 0 0 1px rgb(0 0 0 / 11%);
     /* Pages out of sight aren't laid out until they are scrolled to. */
@@ -41,6 +45,7 @@ class Sheets {
     const style = document.createElement('style')
     style.textContent = STYLE
     this.shared.className = 'shared'
+    this.pages.className = 'pages'
     root.replaceChildren(style, this.shared, this.pages)
   }
 
@@ -51,7 +56,8 @@ class Sheets {
       const sheet = document.createElement('div')
       sheet.className = 'sheet'
       Object.assign(sheet.dataset, { width, height })
-      Object.assign(sheet.style, { width: `${width}px`, aspectRatio: `${width} / ${height}` })
+      sheet.style.setProperty('--width', String(width))
+      sheet.style.aspectRatio = `${width} / ${height}`
       sheet.append(sanitizedPages(svg))
       this.sheets.set(key, sheet)
     }
@@ -65,6 +71,7 @@ class Sheets {
       const sheet = this.sheets.get(key)!
       if (this.pages.children[i] !== sheet) this.pages.insertBefore(sheet, this.pages.children[i] ?? null)
     })
+    this.pages.style.setProperty('--widest', String(Math.max(...this.all().map((sheet) => Number(sheet.dataset.width)))))
     // Only now that the pages that used them are gone.
     for (const def of unused) def.remove()
   }
@@ -118,7 +125,6 @@ type Props = {
   onOpenProblem?: (place: SourcePlace) => void
   /** Called when the number of errors changes. */
   onErrors?: (count: number) => void
-  zoom?: number
   /** Buttons at the end of the header. */
   actions?: ReactNode
 }
@@ -126,10 +132,14 @@ type Props = {
 /** How long one compile may take before the worker is taken to be stuck; as long as the server gives a PDF. */
 const COMPILE_LIMIT_MS = 30_000
 
+const ZOOM_STEP = 1.2
+const MIN_ZOOM = 0.25
+const MAX_ZOOM = 6
+
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
-  pages: (zoom: number) => ({ width: 'fit-content', maxWidth: zoom > 1 ? 'none' : '100%', marginInline: 'auto', zoom }),
+  zoomed: (zoom: number) => ({ width: 'max-content', minWidth: '100%', '--point': `${zoom}px` }),
   marker: {
     position: 'absolute',
     width: 12,
@@ -153,7 +163,7 @@ const styles = stylex.create({
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -295,6 +305,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
     }
   }, [ready, live])
 
+  /** Pixels per point, or null to fit the pages to the width. */
+  const [zoom, setZoom] = useState<number | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const marker = useRef<HTMLDivElement>(null)
   /** Where a page is on screen, and how many pixels a point on it takes. */
@@ -302,6 +314,64 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
     const box = sheet.getBoundingClientRect()
     return { box, scale: box.width / Number(sheet.dataset.width) }
   }
+
+  /** Pixels per point on screen now; 0 while the preview is hidden, null without pages. */
+  function scaleNow() {
+    const first = sheets.current?.all()[0]
+    return first ? measure(first).scale : null
+  }
+
+  function zoomBy(factor: number) {
+    const now = scaleNow()
+    if (!now) return
+    // Fitted pages can be past the limits already; zooming in must not shrink them, nor zooming out grow them.
+    const next = factor > 1 ? Math.max(now, Math.min(MAX_ZOOM, now * factor)) : Math.min(now, Math.max(MIN_ZOOM, now * factor))
+    if (next !== now) setZoom(next)
+  }
+
+  // Whether zoomed or fitted to a new width, the middle of the view stays on the same spot, and the top stays the top.
+  useEffect(() => {
+    const [view, content] = [scroller.current, container.current]
+    if (!view || !content) return
+    // The spot is noted before the size changes: by the time the change is
+    // seen, a shorter document may have moved the scroll position.
+    let spot: { scale: number; page: number; x: number; y: number; atTop: boolean } | null = null
+    const middle = () => {
+      const box = view.getBoundingClientRect()
+      return { x: box.left + view.clientWidth / 2, y: box.top + view.clientHeight / 2 }
+    }
+    const resized = (scale: number) => spot !== null && Math.abs(scale / spot.scale - 1) > 0.001
+    const note = () => {
+      const scale = scaleNow()
+      if (scale === null) spot = null
+      if (!scale || resized(scale)) return
+      const { x, y } = middle()
+      const boxes = sheets.current!.all().map((sheet) => sheet.getBoundingClientRect())
+      const page = Math.max(0, boxes.findLastIndex((box) => box.top <= y))
+      const box = boxes[page]
+      spot = { scale, page, x: (x - box.left) / box.width, y: (y - box.top) / box.height, atTop: view.scrollTop === 0 }
+    }
+    const observer = new ResizeObserver(() => {
+      const scale = scaleNow()
+      const sheet = spot && sheets.current?.all()[spot.page]
+      if (scale && spot && sheet && resized(scale)) {
+        const { x, y } = middle()
+        const box = sheet.getBoundingClientRect()
+        view.scrollBy({
+          left: box.left + spot.x * box.width - x,
+          top: spot.atTop ? -view.scrollTop : box.top + spot.y * box.height - y,
+        })
+      }
+      if (scale) spot = null
+      note()
+    })
+    observer.observe(content)
+    view.addEventListener('scroll', note, { passive: true })
+    return () => {
+      observer.disconnect()
+      view.removeEventListener('scroll', note)
+    }
+  }, [])
 
   const pressed = useRef({ x: 0, y: 0 })
 
@@ -346,6 +416,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   const errors = diagnostics.filter((d) => d.severity === 'error').length
   useEffect(() => onErrors?.(errors), [onErrors, errors])
 
+  const zoomed = stylex.props(zoom !== null && styles.zoomed(zoom))
+
   return (
     <div {...stylex.props(styles.root)}>
       <PaneHeader flush tinted title={main}>
@@ -355,6 +427,17 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
             Starting…
           </span>
         )}
+        {zoom !== null && (
+          <IconButton label="Fit to width" size="sm" onPress={() => setZoom(null)}>
+            <FitWidth size={15} />
+          </IconButton>
+        )}
+        <IconButton label="Zoom out" size="sm" onPress={() => zoomBy(1 / ZOOM_STEP)}>
+          <ZoomOut size={15} />
+        </IconButton>
+        <IconButton label="Zoom in" size="sm" onPress={() => zoomBy(ZOOM_STEP)}>
+          <ZoomIn size={15} />
+        </IconButton>
         {actions}
       </PaneHeader>
       <div ref={scroller} {...stylex.props(styles.scroller)}>
@@ -362,7 +445,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
           ref={container}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
-          className={`typst-pages ${cls(styles.pages(zoom))}`}
+          {...zoomed}
+          className={`typst-pages ${zoomed.className ?? ''}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
       </div>
