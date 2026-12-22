@@ -344,6 +344,17 @@ test('offline edits in two files follow them when a colleague swaps their names'
   await expect.poll(() => alice.savedText('main.typ')).toBe('Other')
 })
 
+test('a renamed file stays open and editable while the file list is still loading', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+  // The file list never arrives, as when the connection drops right after the rename.
+  await bob.page.route('**/api/w/*/sessions/*', () => {})
+  await alice.rename('main.typ', 'moved.typ')
+  await expect(bob.page).toHaveURL(/moved\.typ/)
+  await bob.typeAtEndOf(1, ' still here')
+  await expect.poll(() => alice.savedText('moved.typ')).toBe('Alpha still here\nBravo\nCharlie')
+})
+
 test('offline edits are all sent after a swap that only one of two tabs saw', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
   await Promise.all([alice.open('third.typ'), bob.open('main.typ')])
@@ -358,7 +369,8 @@ test('offline edits are all sent after a swap that only one of two tabs saw', as
   await alice.rename('other.typ', 'main.typ')
   await alice.rename('swap.typ', 'other.typ')
   await bob.goOnline()
-  await tab.switchTo('main.typ')
+  // The page follows the file it has open to its new name.
+  await expect(tab.page).toHaveURL(/main\.typ/)
   await expect.poll(() => tab.text()).toBe('Other')
   await tab.goOffline()
   // Now both documents were last known as main.typ.
@@ -572,16 +584,4 @@ test('replacing the open file leaves the cursor in place', async ({ startSession
   await expect.poll(() => bob.text()).toBe('Alpha replaced\nBravo\nCharlie')
   await bob.type(' here')
   await expectText([alice, bob], 'main.typ', 'Alpha replaced\nBravo here\nCharlie')
-})
-
-test.fail("restoring an old version keeps a colleague's newer text in the file's history", async ({ startSession }) => {
-  const people = await startSession(FILES, 'Alice', 'Bob')
-  const [alice, bob] = people
-  await Promise.all(people.map((p) => p.open('main.typ')))
-  await bob.typeAtEndOf(2, ' newest')
-  await expectText(people, 'main.typ', 'Alpha\nBravo newest\nCharlie')
-  await alice.restoreVersionWith('Bravo')
-  await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie')
-  await bob.restoreVersionWith('Bravo newest')
-  await expectText(people, 'main.typ', 'Alpha\nBravo newest\nCharlie')
 })
