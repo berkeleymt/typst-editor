@@ -95,12 +95,12 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
           keys.current.of(vimAtStart()),
           keyRepeat,
           sharedUndo(text),
-          numbers.current.of(isRelative.current ? fromCursor : []),
-          editorSetup,
-          // After the line numbers and fold arrows, so it is right beside the text. There with
-          // nothing to compare too, so the text doesn't move when Edit is pressed.
+          // Before the line numbers, so it is left of them. There with nothing to compare too,
+          // so the text doesn't move when Edit is pressed.
           changeGutter,
           comparison.current.of(comparedAtStart()),
+          numbers.current.of(isRelative.current ? fromCursor : []),
+          editorSetup,
           keymap.of([indentWithTab]),
           EditorView.lineWrapping,
           typstSyntax,
