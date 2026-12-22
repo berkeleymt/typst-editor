@@ -213,6 +213,25 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     }
 }
 
+/// The two places are 26 hours apart, so it is never the same day in both.
+#[tokio::test]
+async fn a_pdf_has_the_date_where_the_person_is() {
+    let app = App::start().await;
+    let today_at = |hours: i32| {
+        format!("#assert.eq(datetime.today(), datetime.today(offset: {hours}))\nToday")
+    };
+    let (east, west) = (today_at(14), today_at(-12));
+    app.workspace("docs", &[("east.typ", &east), ("west.typ", &west)])
+        .await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for (main, minutes) in [("east.typ", 840), ("west.typ", -720)] {
+        let path = format!("/api/w/docs/main/pdf?main={main}&utc_offset={minutes}");
+        let pdf = ada.get(&path).await.ok();
+        assert!(pdf.body.starts_with(b"%PDF"), "{main}");
+    }
+}
+
 #[tokio::test]
 async fn main_can_be_browsed_without_a_session() {
     let app = App::start().await;
