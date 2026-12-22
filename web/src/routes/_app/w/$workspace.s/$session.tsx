@@ -87,7 +87,11 @@ function SessionPage() {
   const [pinned, setPinned] = useState(() => localStorage.getItem(mainKey(id)))
   const [error, setError] = useState<string | null>(null)
 
-  const refresh = useCallback(() => queryClient.invalidateQueries(sessionQuery(slug, id)), [queryClient, slug, id])
+  // The workspace too: the server drops the connection when someone's role is lowered.
+  const refresh = useCallback(() => {
+    void queryClient.invalidateQueries(workspaceQuery(slug))
+    return queryClient.invalidateQueries(sessionQuery(slug, id))
+  }, [queryClient, slug, id])
   const socket = useResource(
     () => new SessionSocket(slug, id, refresh),
     (socket) => socket.close(),
