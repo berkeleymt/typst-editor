@@ -1,0 +1,78 @@
+name: Browser tests
+
+# The whole app in real browsers. This takes far longer than the other checks, so
+# it runs once a pull request is labeled `ready to merge`, and again if commits are
+# pushed after that. Until then the `e2e` status fails, so nothing merges without it.
+# It is a status and not a job's own check because a new status replaces the last one,
+# while the failed check of an earlier run would stay on the commit.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Full debug info fills the runner's disk, and then the linker crashes.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  SHA: ${{ github.event.pull_request.head.sha }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  not-ready:
+    if: ${{ !contains(github.event.pull_request.labels.*.name, 'ready to merge') }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context=e2e -f state=failure
+          -f description='Not run yet. Before merging, add the label "ready to merge"' -f target_url="$RUN_URL"
+
+  browser-tests:
+    if: ${{ contains(github.event.pull_request.labels.*.name, 'ready to merge') }}
+    # Playwright 1.56 has no browser dependencies for the newer ubuntu-latest.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context=e2e -f state=pending
+          -f description='Running' -f target_url="$RUN_URL"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+          shared-key: server
+          save-if: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium
+        working-directory: web
+      - run: pnpm e2e
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: web/playwright-report
+          retention-days: 14
+      - if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context=e2e -f state=${{ job.status == 'success' && 'success' || 'failure' }}
+          -f description='Finished' -f target_url="$RUN_URL"
