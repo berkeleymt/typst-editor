@@ -12,10 +12,12 @@ import { CodeEditor } from '../ui/code-editor'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
 import { personColor } from '../ui/person'
+import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
-  imagePane: { display: 'grid', placeItems: 'center', height: '100%', overflow: 'auto', padding: 24 },
-  image: { maxWidth: '100%', maxHeight: '100%' },
+  imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.window },
+  // White in both themes, like the page: dark drawings on a transparent background stay readable.
+  image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', backgroundColor: 'white', outline: `1px solid ${color.lineStrong}` },
 })
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
@@ -90,8 +92,8 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
 
   // Your name and color beside your cursor in other people's editors.
   const user = useMemo(() => {
-    const color = personColor(me?.id ?? '')
-    return { name: me?.name ?? 'Someone', color, colorLight: `color-mix(in oklab, ${color} 25%, transparent)` }
+    const own = personColor(me?.id ?? '')
+    return { name: me?.name ?? 'Someone', color: own, colorLight: `color-mix(in oklab, ${own} 25%, transparent)` }
   }, [me])
   useEffect(() => {
     if (!awareness) return
