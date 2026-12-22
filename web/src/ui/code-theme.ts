@@ -70,6 +70,28 @@ const look = EditorView.theme({
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: color.pressed, color: color.ink },
   '.cm-completionMatchedText': { textDecoration: 'none', color: color.accentText, fontWeight: '600' },
   '.cm-completionDetail': { color: color.ink3, fontStyle: 'normal' },
+
+  // What shows when the pointer rests on a name; see `lsp/hover.ts`.
+  '.cm-docs': { boxSizing: 'border-box', maxWidth: '560px', maxHeight: '320px', overflowY: 'auto', padding: '8px 12px', lineHeight: '1.5' },
+  '.cm-docs pre, .cm-docs code': { fontFamily: font.code, fontSize: text.small, fontVariantLigatures: 'none' },
+  '.cm-docs pre': { margin: '0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+  '.cm-docs-signature + *, .cm-docs-text + .cm-docs-parameters': {
+    marginTop: '8px',
+    paddingTop: '8px',
+    borderTop: `1px solid ${color.line}`,
+  },
+  '.cm-docs-text': { color: color.ink2 },
+  '.cm-docs-text > *': { margin: '0', fontSize: 'inherit' },
+  '.cm-docs .cm-docs-text > * + *': { marginTop: '6px' },
+  '.cm-docs-text ul, .cm-docs-text ol': { paddingLeft: '18px' },
+  '.cm-docs-text ul': { listStyle: 'disc' },
+  '.cm-docs-text ol': { listStyle: 'decimal' },
+  '.cm-docs-text a': { color: color.accentText },
+  '.cm-docs-parameters': { marginBlock: '0' },
+  '.cm-docs-parameters dt': { fontFamily: font.code, fontSize: text.small, color: color.ink },
+  '.cm-docs-parameters dd': { margin: '0' },
+  '.cm-docs-parameters dd + dt': { marginTop: '8px' },
+
   '.cm-lintRange-error': { backgroundImage: 'none', textDecoration: `underline wavy ${color.bad} 1px`, textUnderlineOffset: '3px' },
 
   // Other people's cursors; y-codemirror sets each one's color.

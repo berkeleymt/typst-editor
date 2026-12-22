@@ -4,7 +4,6 @@
  * time a Typst file is opened and kept while the tab stays on that session.
  */
 import {
-  hoverTooltips,
   jumpToDefinitionKeymap,
   LSPClient,
   serverCompletion,
@@ -14,9 +13,19 @@ import {
 import type { Extension } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
 
+import { typstCode, typstSyntax } from '../lib/typst-syntax'
+import { sanitizedPages } from '../preview/sanitize'
+import { hoverDocs } from './hover'
 import type { Refresh, Setup } from './worker'
 
 const ROOT = 'file:///w/'
+
+/** Documentation is written by whoever wrote the file, so it is cleaned as pages are. */
+function safeHTML(html: string) {
+  const holder = document.createElement('div')
+  holder.append(sanitizedPages(html))
+  return holder.innerHTML
+}
 
 type Server = { key: string; client: LSPClient; worker: Worker }
 let current: Server | null = null
@@ -43,7 +52,9 @@ function start(key: string, filesUrl: string): Server {
     // Loading the server the first time takes a while; later requests are quick.
     timeout: 60_000,
     initializationOptions: { delegateFsRequests: true },
-    extensions: [serverCompletion(), hoverTooltips(), signatureHelp(), keymap.of(jumpToDefinitionKeymap)],
+    extensions: [serverCompletion(), hoverDocs(), signatureHelp(), keymap.of(jumpToDefinitionKeymap)],
+    highlightLanguage: (name) => (name === 'typc' ? typstCode : name === 'typ' ? typstSyntax : null),
+    sanitizeHTML: safeHTML,
     // Diagnostics come from the preview's compile, which also knows the packages.
     unhandledNotification: () => {},
   }).connect(transport)
