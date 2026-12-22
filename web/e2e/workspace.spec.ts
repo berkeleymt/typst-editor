@@ -191,16 +191,16 @@ test('a narrow title bar with many people in it keeps the file tree button click
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('closing the history brings back the open files', async ({ startSession }) => {
+test('open files stay in their tabs while a commit is looked at', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
   await alice.open('other.typ')
   await alice.typeAtEndOf(1, '!')
   await alice.open('main.typ')
-  await page.getByRole('button', { name: 'More', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'History' }).click()
-  await expect(page).toHaveURL(/\/history/)
-  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').last().click()
+  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/, /Change main/])
+  await page.getByRole('button', { name: /^Close Change main/ }).click()
   await expect(page.locator('.cm-content')).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
@@ -228,7 +228,7 @@ test("a new workspace takes its repository's name, also in its address", async (
   await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
   await page.goto(`/W/${name.toLowerCase()}/history`)
-  await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
+  await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
 })
 
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
