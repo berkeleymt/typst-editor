@@ -55,7 +55,6 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
     let ada = app.sign_in("ada").await;
     let session = ada.start_session("docs").await;
 
-    // Still being typed when the Commit window opens.
     let mut live = session.live().await;
     live.open("check-in.typ").await;
     live.append("check-in.typ", "Bring a signed waiver.\n")
@@ -68,6 +67,10 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
     ada.post(&format!("{}/rename", session.path), rename)
         .await
         .ok();
+    // The window saves what is still being typed when it opens.
+    ada.post(&format!("{}/save", session.path), json!({}))
+        .await
+        .ok();
 
     model.says("\"Ask for a signed waiver at check-in.\"\n");
     let text = draft(&session, &["check-in.typ", "venue/parking.typ"]).await;
@@ -76,15 +79,26 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
     let asked = model.asked();
     assert_eq!(asked.len(), 1);
     let changes = sent(&asked[0]);
+    assert!(
+        changes.contains(
+            "diff --git a/check-in.typ b/check-in.typ\n--- a/check-in.typ\n+++ b/check-in.typ\n@@ "
+        ),
+        "{changes}"
+    );
     assert!(changes.contains("+Bring a signed waiver."), "{changes}");
     assert!(
-        changes.contains("Renamed parking.typ to venue/parking.typ"),
+        changes.contains("rename from parking.typ\nrename to venue/parking.typ\n"),
         "{changes}"
     );
     assert!(!changes.contains("pizza"), "{changes}");
     assert_eq!(
         asked[0]["provider"],
-        json!({ "only": ["amazon-bedrock"], "zdr": true, "data_collection": "deny" })
+        json!({
+            "only": ["friendli", "coreweave", "digitalocean"],
+            "order": ["friendli", "coreweave", "digitalocean"],
+            "zdr": true,
+            "data_collection": "deny"
+        })
     );
 
     // Nothing was committed, and files that aren't changed give nothing to describe.
@@ -112,12 +126,12 @@ async fn a_rewritten_renamed_file_is_still_one_rename() {
     let asked = model.asked();
     let changes = sent(&asked[0]);
     assert!(
-        changes.contains("Renamed snacks.typ to lunch.typ"),
+        changes.contains("rename from snacks.typ\nrename to lunch.typ\n"),
         "{changes}"
     );
     assert!(changes.contains("-Bagels and juice."), "{changes}");
     assert!(changes.contains("+Sandwiches at noon."), "{changes}");
-    assert!(!changes.contains("Deleted"), "{changes}");
+    assert!(!changes.contains("deleted file"), "{changes}");
 }
 
 #[tokio::test]
@@ -138,7 +152,10 @@ async fn a_folder_in_a_deleted_files_place_is_not_sent_with_it() {
     draft(&session, &["notes"]).await;
     let asked = model.asked();
     let changes = sent(&asked[0]);
-    assert!(changes.contains("Deleted notes"), "{changes}");
+    assert!(
+        changes.contains("diff --git a/notes b/notes\ndeleted file mode"),
+        "{changes}"
+    );
     assert!(!changes.contains("Not chosen"), "{changes}");
 }
 
@@ -178,7 +195,7 @@ async fn a_conflict_settled_with_your_version_is_not_called_mains_after_a_rename
     let asked = model.asked();
     let changes = sent(&asked[0]);
     assert!(
-        changes.contains("Renamed snacks.typ to lunch.typ"),
+        changes.contains("rename from snacks.typ\nrename to lunch.typ\n"),
         "{changes}"
     );
     assert!(changes.contains("+Fruit."), "{changes}");
@@ -210,8 +227,29 @@ async fn a_huge_change_is_cut_short_without_hiding_the_other_files() {
     let asked = model.asked();
     let changes = sent(&asked[0]);
     assert!(changes.len() < 30_000, "{}", changes.len());
-    assert!(changes.contains("Added logo.png"));
+    assert!(changes.contains("Binary files /dev/null and b/logo.png differ"));
     assert!(changes.contains("+Fruit."));
+}
+
+#[tokio::test]
+async fn the_model_is_asked_once_about_the_same_changes() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+
+    model.says("Offer fruit");
+    let paths = ["snacks.typ"];
+    let (one, two) = tokio::join!(draft(&session, &paths), draft(&session, &paths));
+    assert_eq!((one, two), ("Offer fruit".into(), "Offer fruit".into()));
+    assert_eq!(draft(&session, &paths).await, "Offer fruit");
+    assert_eq!(model.asked().len(), 1);
+
+    session.write("snacks.typ", "Cake.\n").await.ok();
+    model.says("Offer cake");
+    assert_eq!(draft(&session, &paths).await, "Offer cake");
 }
 
 #[tokio::test]
@@ -226,6 +264,9 @@ async fn without_a_usable_answer_there_is_no_draft_and_committing_still_works() 
     model.will(Behaviour::Fails);
     assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);
     model.says(&"I can't describe this. ".repeat(20));
+    assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);
+
+    model.says("Fix a typo\n\nWait, the change added the typo.\n\nMisspell fruit");
     assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);
 
     // A commit goes through while the model hangs, and the draft gives up soon.

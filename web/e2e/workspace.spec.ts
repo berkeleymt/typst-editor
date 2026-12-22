@@ -87,14 +87,14 @@ test("a colleague's name can be read on the first line", async ({ startSession }
 test('the commit window fills in a drafted description, and keeps what you type instead', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice
-  let drafts = 0
+  const drafted: string[] = []
   let answer = () => {}
   let held = Promise.resolve()
   await page.route('**/draft', async (route) => {
-    drafts++
-    await held
     const { paths } = route.request().postDataJSON() as { paths: string[] }
-    await route.fulfill({ json: { text: `Draft for ${paths.join(' and ')}` } })
+    const text = `Draft for ${paths.join(' and ')}`
+    await held
+    await route.fulfill({ json: { text } }).then(() => drafted.push(text), () => {})
   })
   for (const path of ['main.typ', 'other.typ']) {
     await alice.open(path)
@@ -102,15 +102,18 @@ test('the commit window fills in a drafted description, and keeps what you type 
     await expect.poll(() => alice.savedText(path)).toMatch(/ more$/)
   }
 
+  // It is ready before the window opens.
+  await expect.poll(() => drafted).toContain('Draft for main.typ and other.typ')
   await page.getByRole('button', { name: /^Commit/ }).click()
   const dialog = page.getByRole('dialog')
   const field = dialog.getByLabel('What changed')
   await expect(field).toHaveValue('Draft for main.typ and other.typ')
 
   // Someone else's later change to a chosen file is drafted too.
+  const before = drafted.length
   await bob.open('main.typ')
   await bob.typeAtEndOf(1, ' again')
-  await expect.poll(() => drafts).toBeGreaterThan(1)
+  await expect.poll(() => drafted.length).toBeGreaterThan(before)
   await expect(field).toHaveValue(/^Draft /)
 
   // Another choice of files gets its own draft, and committing never waits for it.

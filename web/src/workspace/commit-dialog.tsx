@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '../lib/api'
-import { useDraftedDescription } from '../lib/use-drafted-description'
+import { committable, useDraftedDescription } from '../lib/use-drafted-description'
 import { Button } from '../ui/button'
 import { Checkbox } from '../ui/choice'
 import { Dialog } from '../ui/dialog'
@@ -51,12 +51,11 @@ export function CommitDialog({ slug, session, branch, onClose }: Props) {
       .filter((path) => !session.changes.some((c) => c.path === path))
       .map((path) => ({ path, about: `same as ${branch}, conflict settled` })),
   ]
-  const allowed = rows.map((r) => r.path).filter((path) => !clashing.has(path))
+  const allowed = committable(session)
   const picked = allowed.filter((path) => !left.has(path))
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 
-  const version = [session.base_commit, ...session.files.filter((f) => picked.includes(f.path)).map((f) => f.blob)].join()
-  const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [], version })
+  const { text: draft } = useDraftedDescription({ slug, session, paths: typed === null ? picked : [] })
   const message = typed ?? draft ?? ''
 
   const commit = useMutation({

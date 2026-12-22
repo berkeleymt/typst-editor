@@ -153,6 +153,7 @@ pub fn routes() -> Router<AppState> {
             "/api/w/{workspace}/sessions/{session}/draft",
             post(draft_description),
         )
+        .route("/api/w/{workspace}/sessions/{session}/save", post(save))
         .route(
             "/api/w/{workspace}/sessions/{session}/resolve",
             post(resolve),
@@ -2415,7 +2416,20 @@ struct DraftedDescription {
     text: Option<String>,
 }
 
-/// Drafts the description of a commit of the chosen files. Commits nothing.
+/// Writes everyone's live edits to the session's git ref now, instead of at
+/// the next autosave.
+async fn save(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    state.collab.flush(&ctx(&session, &repo)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Drafts the description of a commit of the chosen files as last saved.
+/// Browsers ask after every autosave, so this doesn't save anything itself.
 async fn draft_description(
     State(state): State<AppState>,
     access: Access<Write>,
@@ -2423,7 +2437,6 @@ async fn draft_description(
     Json(request): Json<DraftRequest>,
 ) -> Result<Json<DraftedDescription>, ApiError> {
     let none = Json(DraftedDescription { text: None });
-    let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
     let Some(drafter) = state
         .drafter
         .as_ref()
@@ -2432,8 +2445,6 @@ async fn draft_description(
         return Ok(none);
     };
 
-    state.collab.flush(&ctx(&live, &repo)).await?;
-    // Read after the flush: a sync may have moved the base.
     let (live, repo, recorded) = session(&state, &access.workspace, session_id).await?;
     let renames = db::session_renames(&state.db, live.id).await?;
     let settled = db::settled_conflicts(&state.db, live.id).await?;
@@ -2465,7 +2476,7 @@ async fn draft_description(
         return Ok(none);
     }
     Ok(Json(DraftedDescription {
-        text: drafter.describe(&changes).await,
+        text: drafter.describe(changes).await,
     }))
 }
 

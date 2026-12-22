@@ -35,7 +35,7 @@ export function WorkspaceSettings({ workspace, isOpen, onOpenChange }: Props) {
         Draft commit descriptions
       </Switch>
       <p id={hint} {...stylex.props(styles.hint)}>
-        Sends the changes you're committing to a language model. Turn off for unreleased problems.
+        Sends changes to a language model as people edit. Turn off for unreleased problems.
       </p>
       {change.error && (
         <p role="alert" {...stylex.props(styles.error)}>

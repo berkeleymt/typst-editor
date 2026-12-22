@@ -18,6 +18,7 @@ import {
   pdfUrl,
   prepareJumps,
   renamePath,
+  saveSession,
   searchQuery,
   sessionQuery,
   sessionUrl,
@@ -31,6 +32,7 @@ import { rememberEditing, wasEditing } from '@/lib/editing'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
+import { DraftAhead } from '@/lib/use-drafted-description'
 import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
 import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
@@ -314,12 +316,17 @@ function Workspace({ slug }: { slug: string }) {
   )
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
+  function openCommit() {
+    // The window shows what is saved. If this fails, the next autosave does it.
+    if (isUnsaved && sessionId) void saveSession(slug, sessionId).catch(() => {})
+    setIsCommitting(true)
+  }
 
   const commands: Command[] = [
     { id: 'open', title: 'Go to file', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
-    { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: () => setIsCommitting(true) },
+    { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: openCommit },
     { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory(file) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
@@ -427,7 +434,7 @@ function Workspace({ slug }: { slug: string }) {
       </BarGroup>
       {others.length > 0 && <People people={others} />}
       {sessionId ? (
-        <Button variant="primary" size="sm" isDisabled={!canCommit} onPress={() => setIsCommitting(true)}>
+        <Button variant="primary" size="sm" isDisabled={!canCommit} onPress={openCommit}>
           <GitCommitHorizontal size={14} />
           Commit{changedCount > 0 && ` ${changedCount}`}
         </Button>
@@ -598,6 +605,7 @@ function Workspace({ slug }: { slug: string }) {
         onClose={() => setPalette(null)}
       />
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
+      {sessionId && session && workspace.draft_descriptions && <DraftAhead slug={slug} session={session} />}
       {isCommitting && sessionId && session && <CommitDialog slug={slug} session={session} branch={branch} onClose={() => setIsCommitting(false)} />}
       {isResolving && sessionId && (
         <ResolveDialog slug={slug} session={sessionId} branch={branch} conflicts={conflicts} onClose={() => setIsResolving(false)} />

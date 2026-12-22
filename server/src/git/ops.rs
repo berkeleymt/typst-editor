@@ -798,8 +798,8 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
     Ok(files)
 }
 
-/// `changes` between `base` and `session` as text for a person or a model to
-/// read, at most about `max_bytes` of it, shared evenly by the files.
+/// `changes` between `base` and `session` as a git patch for a model to read,
+/// at most about `max_bytes` of it, shared evenly by the files.
 pub fn describe_changes(
     repo: &Repository,
     base: Oid,
@@ -812,20 +812,33 @@ pub fn describe_changes(
     for change in changes {
         let path = &change.path;
         let from = change.from.as_ref().unwrap_or(path);
-        let mut file = match change.kind {
-            ChangeKind::Added => format!("Added {path}\n"),
-            ChangeKind::Deleted => format!("Deleted {path}\n"),
-            ChangeKind::Renamed => format!("Renamed {from} to {path}\n"),
-            ChangeKind::Modified => format!("Changed {path}\n"),
+        let (old_name, new_name) = (format!("a/{from}"), format!("b/{path}"));
+        let mut file = format!("diff --git {old_name} {new_name}\n");
+        let (old_name, new_name) = match change.kind {
+            ChangeKind::Added => {
+                file.push_str("new file mode 100644\n");
+                ("/dev/null", new_name.as_str())
+            }
+            ChangeKind::Deleted => {
+                file.push_str("deleted file mode 100644\n");
+                (old_name.as_str(), "/dev/null")
+            }
+            ChangeKind::Renamed => {
+                file.push_str(&format!("rename from {from}\nrename to {path}\n"));
+                (old_name.as_str(), new_name.as_str())
+            }
+            ChangeKind::Modified => (old_name.as_str(), new_name.as_str()),
         };
         let old = read_file(repo, base, from)?.unwrap_or_default();
         let new = read_file(repo, session, path)?.unwrap_or_default();
         let mut patch = git2::Patch::from_buffers(&old, None, &new, None, None)?;
         let patch = patch.to_buf()?;
         let patch = String::from_utf8_lossy(&patch);
-        // Files that aren't text have no hunks.
         if let Some(hunks) = patch.find("\n@@") {
+            file.push_str(&format!("--- {old_name}\n+++ {new_name}\n"));
             file.push_str(&patch[hunks + 1..]);
+        } else if old != new {
+            file.push_str(&format!("Binary files {old_name} and {new_name} differ\n"));
         }
         if file.len() > share {
             file.truncate(file.floor_char_boundary(share));
@@ -836,7 +849,6 @@ pub fn describe_changes(
             break;
         }
         text.push_str(&file);
-        text.push('\n');
     }
     Ok(text)
 }
