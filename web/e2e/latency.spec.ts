@@ -9,7 +9,7 @@
 import type { Page } from '@playwright/test'
 
 import { handbook } from './support/documents.ts'
-import { expect, test } from './support/fixtures.ts'
+import { expect, LOADING, test } from './support/fixtures.ts'
 
 const BUDGET = {
   /** Typing in quick open until the matching file is listed. */
@@ -52,14 +52,14 @@ test('quick open, keystroke to preview, and a warm second visit stay within budg
   await page.keyboard.press('Control+p')
   await box.fill('main.typ')
   await page.keyboard.press('Enter')
-  await previewText(page).waitFor({ timeout: 90_000 })
-  await page.locator('.cm-content').click()
+  await previewText(page).waitFor(LOADING)
+  await person.content.click()
   await page.keyboard.press('Control+End')
   await page.keyboard.type('\n\nFirst')
-  await expect(page.locator('.typst-pages')).toContainText('First')
+  await expect(person.preview).toContainText('First')
   let started = performance.now()
   await page.keyboard.type(' zebra')
-  await expect(page.locator('.typst-pages')).toContainText('zebra', { timeout: 30_000 })
+  await expect(person.preview).toContainText('zebra', { timeout: 30_000 })
   const keystroke = performance.now() - started
 
   // A second visit: the compiler, fonts and built assets come from the browser.
@@ -72,7 +72,7 @@ test('quick open, keystroke to preview, and a warm second visit stay within budg
   })
   started = performance.now()
   await page.reload()
-  await previewText(page).waitFor({ timeout: 90_000 })
+  await previewText(page).waitFor(LOADING)
   const warm = performance.now() - started
 
   console.log(
@@ -90,7 +90,7 @@ for (const count of [12, 52] as const) {
     const { page } = person
     await person.open('main.typ')
     await page.getByRole('button', { name: 'Keep previewing this file' }).click()
-    await expect(page.locator('.typst-page')).toHaveCount(count, { timeout: 90_000 })
+    await expect(page.locator('.typst-page')).toHaveCount(count, LOADING)
     await person.switchTo('chapters/02.typ')
     await person.typeAtEndOf(1, ' ')
     await page.waitForTimeout(2000)

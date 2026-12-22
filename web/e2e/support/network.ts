@@ -1,10 +1,14 @@
 /** One browser's connection to everything, as a proxy that can stop passing data. */
 import { once } from 'node:events'
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
+import { Transform } from 'node:stream'
 
 export class Network {
   private readonly pairs = new Set<[Socket, Socket]>()
   private silent = false
+  private speed: { bytesPerMs: number; delayMs: number } | null = null
+  /** When what the browser is being sent has all gone through, at that speed. */
+  private busyUntil = 0
   private readonly server = createServer((browser) => this.accept(browser))
 
   /** Starts it and returns its address, for the browser's `proxy` option. */
@@ -26,9 +30,35 @@ export class Network {
     for (const pair of this.pairs) pair.forEach((socket) => socket.resume())
   }
 
+  /** Makes new and open connections share this much download speed, with this much delay before anything arrives. */
+  slowDown({ megabitsPerSecond, delayMs }: { megabitsPerSecond: number; delayMs: number }) {
+    this.speed = { bytesPerMs: megabitsPerSecond * 125, delayMs }
+  }
+
   stop() {
     this.server.close()
     for (const pair of this.pairs) pair.forEach((socket) => socket.destroy())
+  }
+
+  private delayed() {
+    return new Transform({
+      transform: (chunk: Buffer, _, done) => {
+        if (!this.speed) return done(null, chunk)
+        setTimeout(() => done(null, chunk), this.speed.delayMs)
+      },
+    })
+  }
+
+  private atSpeed() {
+    return new Transform({
+      transform: (chunk: Buffer, _, done) => {
+        if (!this.speed) return done(null, chunk)
+        const now = performance.now()
+        this.busyUntil = Math.max(now, this.busyUntil) + chunk.length / this.speed.bytesPerMs
+        const sent = this.busyUntil
+        setTimeout(() => done(null, chunk), sent - now)
+      },
+    })
   }
 
   /** The two steps of SOCKS5 that browsers use: no password, then an address to connect to. */
@@ -41,8 +71,8 @@ export class Network {
         const upstream = connect(request.readUInt16BE(request.length - 2), 'localhost')
         const pair: [Socket, Socket] = [browser, upstream]
         this.pairs.add(pair)
-        browser.pipe(upstream)
-        upstream.pipe(browser)
+        browser.pipe(this.delayed()).pipe(upstream)
+        upstream.pipe(this.atSpeed()).pipe(browser)
         for (const socket of pair) {
           socket.on('error', () => {})
           socket.on('close', () => {

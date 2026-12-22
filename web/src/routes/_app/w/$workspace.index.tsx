@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import {
@@ -19,6 +19,7 @@ import {
   prepareJumps,
   readFileNow,
   renamePath,
+  repoOwner,
   request,
   searchQuery,
   sessionQuery,
@@ -44,7 +45,7 @@ import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { BarGroup, Frame, Where } from '@/ui/frame'
-import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, TriangleAlert } from '@/ui/icons'
+import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, TriangleAlert } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
@@ -68,7 +69,6 @@ import { WorkspaceSettings } from '@/workspace/workspace-settings'
 const styles = stylex.create({
   tabRow: { display: 'flex', height: 38, flexShrink: 0, backgroundColor: color.strip },
   tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
-  rule: { width: 1, height: 16, marginInline: 4, backgroundColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
   readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
   settings: { display: 'flex', flexDirection: 'column', gap: 10 },
@@ -253,6 +253,17 @@ function Workspace({ slug }: { slug: string }) {
   // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
   const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
   const compiled = pinned.find(has) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+  // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
+  const hasArrived = useRef(false)
+  const arrive = useEffectEvent(() => {
+    if (!file && compiled) show(compiled)
+  })
+  const isLoaded = files !== undefined
+  useEffect(() => {
+    if (!isLoaded || hasArrived.current) return
+    hasArrived.current = true
+    arrive()
+  }, [isLoaded])
   const isPreviewShown = view !== 'write' && compiled !== null
   const isSourceShown = view !== 'read' || compiled === null
   const shown = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
@@ -361,6 +372,7 @@ function Workspace({ slug }: { slug: string }) {
   async function duplicate(path: string) {
     let copy = ''
     const done = await change(`Couldn't duplicate ${path}`, async (id) => {
+      await socket?.arrived(path)
       copy = await duplicateFile(slug, id, path)
     })
     if (done) tabs.openToStay(copy)
@@ -368,6 +380,7 @@ function Workspace({ slug }: { slug: string }) {
   async function downloadFile(path: string) {
     if (!at) return
     try {
+      await socket?.arrived(path)
       const bytes = sessionId ? await readFileNow(slug, sessionId, path) : await (await request(fileUrlAt(at, path))).arrayBuffer()
       saveAs(nameOf(path), bytes)
     } catch (e) {
@@ -417,7 +430,7 @@ function Workspace({ slug }: { slug: string }) {
   const isStuck = conflicts.length > 0 && changedCount === conflicts.length
 
   const commands: Command[] = [
-    { id: 'open', title: 'Go to file', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
+    { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
@@ -450,7 +463,7 @@ function Workspace({ slug }: { slug: string }) {
   function source() {
     if (!file) {
       return (
-        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => openPalette('files')}>Find a file</Button>}>
+        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => openPalette('files')}>Search files and text</Button>}>
           Pick one on the left.
         </EmptyState>
       )
@@ -503,10 +516,10 @@ function Workspace({ slug }: { slug: string }) {
         <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
           <PanelLeft size={15} />
         </IconToggle>
-        <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
+        <Where parents={[{ label: repoOwner(workspace.repo), link: { to: '/' } }]} here={workspace.name} />
       </BarGroup>
       <BarGroup>
-        <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => openPalette('files')}>
+        <IconButton label="Search files and text" keys="mod+p" size="sm" onPress={() => openPalette('files')}>
           <Search size={15} />
         </IconButton>
         <Popover
@@ -523,7 +536,7 @@ function Workspace({ slug }: { slug: string }) {
           }
         >
           <IconButton label="Editor settings" size="sm">
-            <Settings size={15} />
+            <Controls size={15} />
           </IconButton>
         </Popover>
         <Menu
@@ -563,6 +576,9 @@ function Workspace({ slug }: { slug: string }) {
           )}
         </>
       )}
+      <IconToggle plain label={isPreviewShown ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!compiled} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
+        <PanelRight size={15} />
+      </IconToggle>
     </>
   )
 
@@ -666,10 +682,6 @@ function Workspace({ slug }: { slug: string }) {
                 <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory(file)}>
                   <History size={15} />
                 </IconButton>
-                <span {...stylex.props(styles.rule)} />
-                <IconToggle plain label={view === 'split' ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!compiled} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
-                  <PanelRight size={15} />
-                </IconToggle>
               </div>
             </div>
             <KeptTextsBanner slug={slug} />
