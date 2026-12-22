@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
 import * as stylex from '@stylexjs/stylex'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button, Disclosure, DisclosurePanel, Heading } from 'react-aria-components'
 
 import type { ChangedFile } from '@/lib/api'
 import { contentQuery, type LogEntry, type Source } from '@/lib/history'
+import { imageOf, isSame } from '@/lib/images'
 import { Button as PushButton, IconButton } from '@/ui/button'
 import { Diff, PlainText } from '@/ui/diff'
 import { ChevronRight, History } from '@/ui/icons'
+import { ImageDiff } from '@/ui/image-diff'
 import { cls, shared } from '@/ui/styles'
 import { color, motion, text } from '@/ui/tokens.stylex'
 import { LineCounts } from '@/workspace/line-counts'
@@ -101,8 +103,10 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
 
 function Saved({ slug, id, path }: { slug: string; id: string; path: string }) {
   const { data, error } = useQuery(contentQuery(slug, { saved: id }, path))
+  const image = useMemo(() => imageOf(data, path), [data, path])
   if (error) return <Note>Couldn't load this text: {error.message}</Note>
   if (!data) return <Loading />
+  if (image) return <ImageDiff path={path} before={null} after={image} />
   return data.kind === 'text' ? <PlainText text={data.text} /> : <Note>This isn't a text file, so it can't be shown here.</Note>
 }
 
@@ -111,13 +115,18 @@ function Change({ slug, commit, parent, file }: { slug: string; commit: string; 
   const hasAfter = file.kind !== 'deleted'
   const before = useQuery({ ...contentQuery(slug, { commit: parent ?? '' }, file.from ?? file.path), enabled: hasBefore })
   const after = useQuery({ ...contentQuery(slug, { commit }, file.path), enabled: hasAfter })
+  const oldPath = file.from ?? file.path
+  const oldImage = useMemo(() => imageOf(before.data, oldPath), [before.data, oldPath])
+  const newImage = useMemo(() => imageOf(after.data, file.path), [after.data, file.path])
   const error = before.error ?? after.error
   if (error) return <Note>Couldn't load this file: {error.message}</Note>
   if ((hasBefore && !before.data) || (hasAfter && !after.data)) return <Loading />
 
+  if (file.from && isSame(before.data, after.data)) return <Note>Moved without other changes.</Note>
+  if ((oldImage || !hasBefore) && (newImage || !hasAfter)) return <ImageDiff path={file.path} before={oldImage} after={newImage} />
   if (before.data?.kind === 'binary' || after.data?.kind === 'binary') return <Note>This isn't a text file, so its changes can't be shown here.</Note>
   const old = before.data?.kind === 'text' ? before.data.text : ''
   const now = after.data?.kind === 'text' ? after.data.text : ''
-  if (old === now) return <Note>{file.from ? 'Moved without other changes.' : 'This file is empty.'}</Note>
+  if (old === now) return <Note>This file is empty.</Note>
   return <Diff before={old} after={now} />
 }
