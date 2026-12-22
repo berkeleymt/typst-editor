@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
-import { filesAtUrl, jumpToSourceAt, type PagePlace, type SourcePlace } from '@/lib/api'
+import { commitUrl, filesAtUrl, jumpToSourceAt, type PagePlace, prepareJumps, type SourcePlace } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
 import { contentQuery, filesAtQuery, logEntryQuery } from '@/lib/history'
 import { Preview } from '@/preview/preview'
@@ -115,6 +115,7 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
                 main={main}
                 live={null}
                 onClickPage={showSource}
+                onEnterPages={() => void prepareJumps(commitUrl(slug, commit), main)}
                 onProblems={setProblems}
               />
             </div>

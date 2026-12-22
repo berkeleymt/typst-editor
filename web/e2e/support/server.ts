@@ -133,6 +133,11 @@ export class Server {
     git(this.remote(repo), 'update-ref', 'refs/heads/main', 'main~1')
   }
 
+  /** The message of the newest commit on the default branch. */
+  newestMessage(repo: string): string {
+    return git(this.remote(repo), 'log', '-1', '--format=%B', 'main').toString()
+  }
+
   /** The file as it is on the repository's `main`. */
   read(repo: string, path: string): string {
     return git(this.remote(repo), 'show', `main:${path}`).toString()
