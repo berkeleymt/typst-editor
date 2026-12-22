@@ -215,7 +215,7 @@ const CHECK_FOR: Duration = Duration::from_secs(20);
 #[ts(export)]
 pub struct BrokenDocument {
     pub path: String,
-    #[ts(type = "Diagnostic")]
+    #[ts(as = "super::export::Diagnostic")]
     pub error: Value,
 }
 
