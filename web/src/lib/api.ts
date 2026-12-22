@@ -202,10 +202,10 @@ export const searchQuery = (at: string, q: string) =>
   })
 
 
-/** Each Typst file that uses other files, with those its own source names. Read again when a Typst file changes. */
+/** Each Typst file that uses other files, with those its own source names. Read again when a Typst file or a package's manifest changes. */
 export const usesQuery = (at: string, files: TreeEntry[]) =>
   queryOptions({
-    queryKey: ['uses', at, files.map(({ path, blob }) => (path.endsWith('.typ') ? `${path} ${blob}` : path)).join('\n')],
+    queryKey: ['uses', at, files.map(({ path, blob }) => (/(\.typ|\/typst\.toml)$/.test(path) ? `${path} ${blob}` : path)).join('\n')],
     queryFn: () => json<Record<string, string[]>>(`${at}/uses`),
     placeholderData: keepPreviousData,
     staleTime: Infinity,
