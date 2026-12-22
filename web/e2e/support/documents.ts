@@ -1,6 +1,34 @@
 /** Things to put in test documents. */
 import { gzipSync } from 'node:zlib'
 
+/** A handbook with contents, included chapters, math and tables: exactly 12 or 52 pages. */
+export function handbook(pages: 12 | 52): Record<string, string> {
+  const chapters = (pages - 1) / 3
+  const files: Record<string, string> = {}
+  let main = '#set page(numbering: "1")\n#set heading(numbering: "1.1")\n#outline(depth: 1)\n'
+  for (let c = 1; c <= Math.ceil(chapters); c++) {
+    const path = `chapters/${String(c).padStart(2, '0')}.typ`
+    main += `#pagebreak()\n#include "${path}"\n`
+    files[path] = `= Chapter ${c}\n`
+    // Four parts take three pages, and three take two.
+    const parts = c > chapters ? 3 : 4
+    for (let part = 1; part <= parts; part++) {
+      files[path] += `
+== Part ${part} of ${c}
+
+#lorem(${150 + ((c * 7 + part) % 5) * 10})
+
+$ sum_(i=0)^${c} x_i^${part} = integral_0^1 f(t) dif t $
+
+#table(columns: 3, [Desk], [Lead], [Time], ..range(12).map(i => [${c}.${part} item #i]))
+
+#lorem(80)
+`
+    }
+  }
+  return { 'main.typ': main, ...files }
+}
+
 /** A one-colour picture. */
 export const picture = (colour: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="${colour}"/></svg>`

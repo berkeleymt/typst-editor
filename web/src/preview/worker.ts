@@ -1,8 +1,8 @@
 /**
- * Compiles a workspace's Typst files off the main thread, so typing never
- * waits on a compile. Files are read lazily from the server (synchronously,
- * which a worker may do) and kept until their blob id changes; open files
- * come from the editor's live text instead.
+ * Compiles a workspace's Typst files and draws the pages off the main thread,
+ * so typing never waits on either. Files are read lazily from the server
+ * (synchronously, which a worker may do) and kept until their blob id
+ * changes; open files come from the editor's live text instead.
  */
 import type { FsAccessModel, PackageRegistry, PackageResolveContext, PackageSpec } from '@myriaddreamin/typst.ts/internal.types'
 import { createTypstCompiler, createTypstFontBuilder, type TypstCompiler } from '@myriaddreamin/typst.ts/compiler'
@@ -11,10 +11,10 @@ import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_
 
 import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
+import { PageDrawer } from './pages'
 import type { Diagnostic, DiagnosticPlace, FromWorker, ToWorker } from './protocol'
 
-const post = (message: FromWorker, transfer: Transferable[] = []) =>
-  (self as unknown as Worker).postMessage(message, transfer)
+const post = (message: FromWorker) => self.postMessage(message)
 
 let filesUrl = ''
 /** Blob id per workspace path (no leading slash). */
@@ -64,6 +64,7 @@ class Packages implements PackageRegistry {
 }
 
 const files = new WorkspaceFiles()
+const drawer = new PageDrawer()
 let compiler: TypstCompiler | undefined
 /** What the editor has for each open or lately open file. */
 const live = new Map<string, string>()
@@ -233,16 +234,16 @@ async function compile(id: number, main: string) {
     const vector = hasError ? undefined : (await world.vector({ diagnostics: 'full' })).result
     return { vector, diagnostics: diagnostics ?? [] }
   })
-  post(
-    { type: 'compiled', id, vector: vector ?? null, diagnostics: toDiagnostics(diagnostics), ms: performance.now() - started },
-    vector ? [vector.buffer] : [],
-  )
+  const pages = vector ? await drawer.draw(vector) : null
+  post({ type: 'compiled', id, pages, diagnostics: toDiagnostics(diagnostics), ms: performance.now() - started })
 }
 
+let latest = 0
 // One message at a time, in order: a compile must see the edits sent before it.
 let queue = Promise.resolve()
 self.onmessage = (event: MessageEvent<ToWorker>) => {
   const message = event.data
+  if (message.type === 'compile') latest = message.id
   queue = queue
     .then(async () => {
       switch (message.type) {
@@ -264,7 +265,9 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
           else if (live.delete(message.path)) changed(message.path)
           break
         case 'compile':
-          await compile(message.id, message.main)
+          // Let in what was typed during the last compile, and only compile the newest.
+          await new Promise((resolve) => setTimeout(resolve))
+          if (message.id === latest) await compile(message.id, message.main)
           break
       }
     })
