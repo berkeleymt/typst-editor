@@ -408,13 +408,11 @@ function Workspace({ slug }: { slug: string }) {
     () => new Map(session?.changes.flatMap(({ path, from }) => (from ? [[path, from] as const] : []))),
     [session],
   )
-  // A deleted file stays in the tree, crossed out, until that is committed, unless its name is a folder's now or the other way around.
-  const treeFiles = useMemo(() => {
-    const paths = (files ?? []).map((f) => f.path)
-    const isTaken = (path: string) => paths.some((other) => other === path || other.startsWith(`${path}/`) || path.startsWith(`${other}/`))
-    const deleted = [...changes].filter(([path, kind]) => kind === 'deleted' && !isTaken(path)).map(([path]) => path)
-    return [...paths, ...deleted]
-  }, [files, changes])
+  // A deleted file stays in the tree, crossed out, until that is committed.
+  const treeFiles = useMemo(
+    () => [...new Set([...(files ?? []).map((f) => f.path), ...[...changes].filter(([, kind]) => kind === 'deleted').map(([path]) => path)])],
+    [files, changes],
+  )
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
