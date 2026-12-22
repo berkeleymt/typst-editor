@@ -35,7 +35,7 @@ const STYLE = `
 class Sheets {
   /** The glyphs and clips every page points at. */
   private shared = document.createElement('div')
-  private sheets = new Map<number, HTMLElement>()
+  private sheets = new Map<string, HTMLElement>()
   private pages = document.createElement('div')
 
   constructor(host: HTMLElement) {
@@ -50,6 +50,7 @@ class Sheets {
   show({ order, added, shared }: Pages) {
     const unused = shared === null ? [] : this.share(sanitizedPages(shared))
     for (const { key, svg, width, height } of added) {
+      if (this.sheets.has(key)) continue
       const sheet = document.createElement('div')
       sheet.className = 'sheet'
       Object.assign(sheet.dataset, { width, height })
@@ -125,6 +126,10 @@ type Props = {
 
 /** How long one compile may take before the worker is taken to be stuck; as long as the server gives a PDF. */
 const COMPILE_LIMIT_MS = 30_000
+/** How long after the last change a new worker is started to replace a bloated one. */
+const REPLACE_AFTER_MS = 1000
+
+const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
@@ -176,10 +181,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   const [pagesShown, setPagesShown] = useState<'none' | 'current' | 'stale'>('none')
 
   useEffect(() => {
-    const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
-    worker.current = created
-    let drawn: Sheets | undefined
-    const send = (message: ToWorker) => created.postMessage(message)
+    sheets.current ??= new Sheets(container.current!)
+    let created = startWorker()
     let compiling = latest.current
     let timer: number | undefined
     // Without new pages the last good ones stay, but only those of the same document.
@@ -188,8 +191,45 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
       if (!isSame) sheets.current?.clear()
       setPagesShown(isSame ? 'stale' : 'none')
     }
+    // A new worker for the same document, which takes over once it has compiled it.
+    let next: Worker | undefined
+    let nextTimer: number | undefined
+    const dropNext = () => {
+      window.clearTimeout(nextTimer)
+      next?.terminate()
+      next = undefined
+    }
+    const startNext = () => {
+      const starting = (next = startWorker())
+      const send = (message: ToWorker) => starting.postMessage(message)
+      const sendTree = () => send({ type: 'tree', filesUrl: source.current.filesUrl, files: source.current.files.map(({ path, blob }) => ({ path, blob })) })
+      starting.onerror = dropNext
+      starting.onmessage = (event: MessageEvent<FromWorker>) => {
+        const { data } = event
+        if (data.type === 'ready') {
+          const { main, live } = source.current
+          sendTree()
+          if (live) send({ type: 'text', path: live.path, text: live.text.toString() })
+          send({ type: 'compile', id: latest.current, main })
+        } else if (data.type === 'failed') {
+          dropNext()
+        } else if (data.type === 'compiled') {
+          // Something changed meanwhile, or couldn't be read again: the current one knows better.
+          if (data.id !== latest.current || !data.pages) return dropNext()
+          next = undefined
+          created.terminate()
+          created = starting
+          listen()
+          // An autosave since then came without a compile.
+          sendTree()
+          receive(event)
+        }
+      }
+      send({ type: 'init' })
+    }
     const stop = (message: string) => {
       window.clearTimeout(timer)
+      dropNext()
       created.terminate()
       worker.current = null
       stopped.current = true
@@ -199,10 +239,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
       // What stopped it has been changed since.
       if (latest.current > compiling) revive.current()
     }
-    created.onerror = (event) => stop(event.message || "the compiler didn't load")
-    created.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+    const receive = ({ data }: MessageEvent<FromWorker>) => {
       if (data.type === 'ready') return setReady(true)
       if (data.type === 'failed') return stop(data.message)
+      dropNext()
       if (data.type === 'compiling') {
         compiling = data.id
         timer = window.setTimeout(() => stop('the document takes too long to compile'), COMPILE_LIMIT_MS)
@@ -214,20 +254,26 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
         setDiagnostics(data.diagnostics)
         setStatus({ state: 'ok', ms: data.ms })
       }
-      // A new worker starts over with all the pages.
       if (data.pages) {
-        drawn ??= sheets.current = new Sheets(container.current!)
         // The worker counts on these being known here, even if newer ones are on their way.
-        drawn.show(data.pages)
+        sheets.current?.show(data.pages)
         shown.current = data.id
         setPagesShown('current')
       } else if (current) {
         keepLast()
       }
+      if (data.bloated) nextTimer = window.setTimeout(startNext, REPLACE_AFTER_MS)
     }
-    send({ type: 'init' })
+    const listen = () => {
+      worker.current = created
+      created.onerror = (event) => stop(event.message || "the compiler didn't load")
+      created.onmessage = receive
+    }
+    listen()
+    created.postMessage({ type: 'init' } satisfies ToWorker)
     return () => {
       window.clearTimeout(timer)
+      dropNext()
       created.terminate()
       worker.current = null
       setReady(false)
@@ -236,7 +282,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
 
   // Compiles once after everything that changed together has been sent: a new
   // worker must not compile the saved text before it has the live text.
-  const source = useRef({ main, version })
+  const source = useRef({ filesUrl, files, main, version, live })
   const scheduled = useRef(false)
   const compile = useRef(() => {
     if (scheduled.current) return
@@ -253,8 +299,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
     })
   })
   useEffect(() => {
-    source.current = { main, version }
-  }, [main, version])
+    source.current = { filesUrl, files, main, version, live }
+  }, [filesUrl, files, main, version, live])
 
   // What a compile reads besides the live text. Saving the open file only catches
   // up with that text, so it changes nothing here.

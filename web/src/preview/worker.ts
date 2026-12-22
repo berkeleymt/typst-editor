@@ -5,6 +5,7 @@
  * changes; open files come from the editor's live text instead.
  */
 import type { FsAccessModel, PackageRegistry, PackageResolveContext, PackageSpec } from '@myriaddreamin/typst.ts/internal.types'
+import initCompiler from '@myriaddreamin/typst-ts-web-compiler'
 import { createTypstCompiler, createTypstFontBuilder, type TypstCompiler } from '@myriaddreamin/typst.ts/compiler'
 import { loadFonts, withAccessModel, withPackageRegistry } from '@myriaddreamin/typst.ts/options.init'
 import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url'
@@ -130,6 +131,23 @@ async function init() {
     beforeBuild: [loadFonts(bundledFonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages())],
   })
   compiler = created
+}
+
+/** How much the compiler's memory may grow. It keeps what it worked out for every earlier version of the document. */
+const GROWTH_LIMIT = 256 * 2 ** 20
+let firstSize = 0
+
+/** Whether a new worker should take over: a compiler can't give memory back. */
+async function bloated() {
+  // Already loaded, so this only returns it.
+  const size = (await initCompiler()).memory.buffer.byteLength
+  firstSize ||= size
+  if (size - firstSize < GROWTH_LIMIT) return false
+  // A new worker wouldn't know what was typed last in a closed file that isn't saved yet.
+  return [...closed.keys()].every((path) => {
+    const saved = files.readAll(`/${path}`)
+    return saved && new TextDecoder().decode(saved) === live.get(path)
+  })
 }
 
 type RawDiagnostic = { package: string; path: string; range: string; severity: string; message: string }
@@ -269,7 +287,8 @@ async function compile(id: number, main: string) {
     return { vector, diagnostics: diagnostics ?? [] }
   })
   const pages = vector ? await drawer.draw(vector) : null
-  post({ type: 'compiled', id, pages, diagnostics: toDiagnostics(diagnostics), ms: performance.now() - started })
+  const ms = performance.now() - started
+  post({ type: 'compiled', id, pages, diagnostics: toDiagnostics(diagnostics), ms, bloated: pages !== null && (await bloated()) })
 }
 
 let latest = 0

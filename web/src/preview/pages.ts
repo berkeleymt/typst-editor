@@ -9,11 +9,15 @@ import type { DrawnPage, Pages } from './protocol'
 
 const PAGE = '<g class="typst-page"'
 
+async function digest(text: string) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
 export class PageDrawer {
   private renderer: Promise<TypstRenderer> | undefined
   /** The pages last sent, by their SVG. */
-  private keys = new Map<string, number>()
-  private nextKey = 0
+  private keys = new Map<string, string>()
   private shared = ''
 
   private load() {
@@ -32,8 +36,8 @@ export class PageDrawer {
     const [head, ...pages] = svg.split(PAGE)
     if (pages.length > 0) pages.push(pages.pop()!.replace(/<script[^]*$/, ''))
 
-    const keys = new Map<string, number>()
-    const order: number[] = []
+    const keys = new Map<string, string>()
+    const order: string[] = []
     const added: DrawnPage[] = []
     const seen = new Map<string, number>()
     for (const page of pages) {
@@ -45,7 +49,7 @@ export class PageDrawer {
       const id = `${copy} ${body}`
       let key = this.keys.get(id)
       if (key === undefined) {
-        key = this.nextKey++
+        key = await digest(id)
         const size = (name: string) => Number(new RegExp(` data-page-${name}="([^"]*)"`).exec(body)?.[1])
         const [width, height] = [size('width'), size('height')]
         added.push({ key, width, height, svg: `<svg class="typst-doc" viewBox="0 0 ${width} ${height}">${PAGE}${body}</svg>` })
