@@ -23,7 +23,7 @@ pub async fn load_live_doc(db: &PgPool, session_id: Uuid, path: &str) -> Result<
     let Some((doc_id, snapshot)) = row else {
         return Ok(None);
     };
-    let updates: Vec<(Vec<u8>,)> = sqlx::query_as(
+    let updates = sqlx::query_scalar(
         "SELECT update FROM live_doc_updates WHERE session_id = $1 AND path = $2 ORDER BY id",
     )
     .bind(session_id)
@@ -33,7 +33,7 @@ pub async fn load_live_doc(db: &PgPool, session_id: Uuid, path: &str) -> Result<
     Ok(Some(StoredDoc {
         doc_id,
         snapshot,
-        updates: updates.into_iter().map(|(u,)| u).collect(),
+        updates,
     }))
 }
 
@@ -113,12 +113,12 @@ pub async fn delete_live_doc(db: &PgPool, session_id: Uuid, path: &str) -> Resul
 
 /// Paths with updates logged since their snapshot: edits that may not be in git yet.
 pub async fn live_docs_with_updates(db: &PgPool, session_id: Uuid) -> Result<Vec<String>> {
-    let rows: Vec<(String,)> =
-        sqlx::query_as("SELECT DISTINCT path FROM live_doc_updates WHERE session_id = $1")
+    Ok(
+        sqlx::query_scalar("SELECT DISTINCT path FROM live_doc_updates WHERE session_id = $1")
             .bind(session_id)
             .fetch_all(db)
-            .await?;
-    Ok(rows.into_iter().map(|(p,)| p).collect())
+            .await?,
+    )
 }
 
 /// Moves the live documents at `from`, or under it if it is a folder, to `to`,

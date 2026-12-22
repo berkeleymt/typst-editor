@@ -31,10 +31,30 @@ pub struct Oidc {
     /// Holds the issuer's signing keys as of the last discovery.
     client: RwLock<Client>,
     http: reqwest::Client,
-    issuer: String,
-    client_id: String,
-    client_secret: String,
-    redirect_url: String,
+    registration: Registration,
+}
+
+/// How the issuer knows this app.
+struct Registration {
+    issuer: IssuerUrl,
+    client_id: ClientId,
+    client_secret: ClientSecret,
+    redirect_url: RedirectUrl,
+}
+
+impl Registration {
+    /// A client with the signing keys the issuer has now.
+    async fn discover(&self, http: &reqwest::Client) -> Result<Client> {
+        let metadata = CoreProviderMetadata::discover_async(self.issuer.clone(), http)
+            .await
+            .with_context(|| format!("OIDC discovery at {}", *self.issuer))?;
+        Ok(CoreClient::from_provider_metadata(
+            metadata,
+            self.client_id.clone(),
+            Some(self.client_secret.clone()),
+        )
+        .set_redirect_uri(self.redirect_url.clone()))
+    }
 }
 
 pub struct AuthRequest {
@@ -62,20 +82,16 @@ impl Oidc {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(10))
             .build()?;
-        let (issuer, client_id, client_secret, redirect_url) = (
-            config.oidc_issuer.clone(),
-            config.oidc_client_id.clone(),
-            config.oidc_client_secret.clone(),
-            format!("{}/auth/callback", config.public_url),
-        );
-        let client = client(&http, &issuer, &client_id, &client_secret, &redirect_url).await?;
+        let registration = Registration {
+            issuer: IssuerUrl::new(config.oidc_issuer.clone())?,
+            client_id: ClientId::new(config.oidc_client_id.clone()),
+            client_secret: ClientSecret::new(config.oidc_client_secret.clone()),
+            redirect_url: RedirectUrl::new(format!("{}/auth/callback", config.public_url))?,
+        };
         Ok(Self {
-            client: RwLock::new(client),
+            client: RwLock::new(registration.discover(&http).await?),
             http,
-            issuer,
-            client_id,
-            client_secret,
-            redirect_url,
+            registration,
         })
     }
 
@@ -86,14 +102,7 @@ impl Oidc {
     /// Reads the issuer's signing keys again. Dex replaces them every few
     /// hours, so a token signed with a key we haven't seen is expected.
     async fn rediscover(&self) -> Result<Client> {
-        let client = client(
-            &self.http,
-            &self.issuer,
-            &self.client_id,
-            &self.client_secret,
-            &self.redirect_url,
-        )
-        .await?;
+        let client = self.registration.discover(&self.http).await?;
         *self.client.write().expect("not poisoned") = client.clone();
         Ok(client)
     }
@@ -163,7 +172,7 @@ impl Oidc {
 
     /// Reads the person's claims again. The refresh token returned replaces the one given.
     pub async fn refresh(&self, refresh_token: String) -> Result<Tokens, RefreshError> {
-        let unknown = |e: anyhow::Error| RefreshError::Unknown(e);
+        let unknown = RefreshError::Unknown;
         let response = self
             .client()
             .exchange_refresh_token(&RefreshToken::new(refresh_token))
@@ -191,24 +200,6 @@ impl Oidc {
 }
 
 /// Reads the claims we use from an ID token that has already been verified.
-async fn client(
-    http: &reqwest::Client,
-    issuer: &str,
-    client_id: &str,
-    client_secret: &str,
-    redirect_url: &str,
-) -> Result<Client> {
-    let metadata = CoreProviderMetadata::discover_async(IssuerUrl::new(issuer.to_owned())?, http)
-        .await
-        .with_context(|| format!("OIDC discovery at {issuer}"))?;
-    Ok(CoreClient::from_provider_metadata(
-        metadata,
-        ClientId::new(client_id.to_owned()),
-        Some(ClientSecret::new(client_secret.to_owned())),
-    )
-    .set_redirect_uri(RedirectUrl::new(redirect_url.to_owned())?))
-}
-
 fn user_claims(id_token: &CoreIdToken) -> Result<UserClaims> {
     #[derive(Deserialize)]
     struct Payload {
