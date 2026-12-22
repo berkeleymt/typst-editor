@@ -342,6 +342,12 @@ test('one change of a commit, or all it did to a file, is undone and later edits
   await shown(page).getByRole('button', { name: 'Undo change main.typ' }).click()
   await expect.poll(() => alice.savedText('main.typ')).toBe(rules('No phones.', 'No food.\n\n', 'Be early.'))
 
+  await expect(page.getByText('Commit to add it to main.').last()).toBeVisible()
+  await page.getByRole('button', { name: 'Open Changes' }).last().click()
+  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('main.typ')
+  await page.keyboard.press('Escape')
+  await look(page, 'Shorten the rules')
+
   // An edit in the same place isn't thrown away.
   await bob.replace('main.typ', rules('No phones at all.', '', 'Be early.'))
   await changes.first().click()
@@ -357,7 +363,7 @@ test('a deleted file is restored from the commit that deleted it', async ({ star
   await openHistory(alice)
   await look(page, 'Drop the rooms')
   await shown(page).getByRole('button', { name: 'Restore file chapters/rooms.typ' }).click()
-  await expect(page.getByText('Undid the change to chapters/rooms.typ')).toBeVisible()
+  await expect(page.getByText('Undid the change to rooms.typ')).toBeVisible()
   expect(await alice.savedText('chapters/rooms.typ')).toBe('Fifteen rooms.\n')
 })
 
@@ -483,7 +489,8 @@ test('the whole workspace is restored without committing it', async ({ startSess
   // Nothing was committed.
   await expect(versions(page).getByRole('row', { name: 'Rewrite' })).toHaveCount(1)
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Open workspace' }).click()
+  await page.getByRole('button', { name: 'Open Changes' }).click()
+  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('extra.typ')
   await expect(page).toHaveURL((url) => !url.searchParams.has('commit'))
 })
 
@@ -568,7 +575,7 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await expect(shown(page).getByRole('button', { name: 'Restore file chapters/rooms.typ' })).toHaveCount(0)
   await ours.getByRole('button', { name: 'Restore this' }).click()
   await confirmRestore(page)
-  await expect(page.getByText('Restored chapters/rooms.typ')).toBeVisible()
+  await expect(page.getByText('Restored rooms.typ')).toBeVisible()
   expect(await alice.savedText('chapters/rooms.typ')).toBe('Sixteen rooms.\n')
 })
 

@@ -364,10 +364,10 @@ function Workspace({ slug }: { slug: string }) {
     // The same place as before, now that the editor is a new one.
     if (file && !openCommit) setGoTo({ path: file, ...cursor.get() })
   }
-  /** The workspace as it is now, to work on. */
-  function editNow(path = file) {
+  /** The workspace as it is now, with what isn't committed. */
+  function openChanges(path?: string) {
     switchTo(true)
-    void navigate({ search: { file: path } })
+    void navigate({ search: { file: path, committing: true } })
   }
   const edit = useMutation({
     mutationFn: async () => {
@@ -585,7 +585,7 @@ function Workspace({ slug }: { slug: string }) {
         entry={opened.entry}
         isAbout={about ? (changed) => about.includes(changed.path) || (!!changed.from && about.includes(changed.from)) : undefined}
         onShowFile={(path) => showHistory({ path })}
-        onEdit={editNow}
+        onOpenChanges={openChanges}
         onBrowse={(commit) => void browseAt(commit)}
       />
     )

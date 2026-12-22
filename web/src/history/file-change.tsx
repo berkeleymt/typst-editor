@@ -71,7 +71,7 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
   const kind = settled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
   const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
   const isOnlyMoved = !!file.from && lines?.added === 0 && lines.removed === 0
-  const undo = onUndo && entry.kind === 'commit' && !settled && !isOnlyMoved ? (change?: ChangedLines) => onUndo({ path: file.path, commit: entry.id, change }) : undefined
+  const undo = onUndo && entry.kind === 'commit' && !settled && !isOnlyMoved ? (change?: ChangedLines) => onUndo({ path: file.path, commit: entry.id, change, wasAdded: file.kind === 'added' }) : undefined
   const undoLabel = file.kind === 'deleted' ? 'Restore file' : 'Undo change'
   const restore = onRestore && version ? () => onRestore({ path: file.path, source: version }) : undefined
   return (

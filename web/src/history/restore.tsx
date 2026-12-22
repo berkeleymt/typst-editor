@@ -8,8 +8,10 @@ import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
 
 export type Target = { path: string; source: Source } | { commit: string }
-/** What a commit did to a file, or one `change` of it. */
-export type Undo = { path: string; commit: string; change?: ChangedLines }
+/** What a commit did to a file, or one `change` of it. A file that it added goes away. */
+export type Undo = { path: string; commit: string; change?: ChangedLines; wasAdded?: boolean }
+
+const nameOf = (path: string) => path.split('/').at(-1)
 
 type Edited = { path: string; by: string[] }
 
@@ -33,8 +35,8 @@ type Props = {
   /** The entry being looked at, and one of its files. */
   entry: string
   path?: string
-  /** Opens the file for editing, or the workspace when not given. */
-  onEdit: (path?: string) => void
+  /** Opens the uncommitted changes, over a file if there is one. */
+  onOpenChanges: (path?: string) => void
 }
 
 function question(target: Target, edited?: Edited[]) {
@@ -57,7 +59,7 @@ function question(target: Target, edited?: Edited[]) {
  * Puts versions back into the workspace's session, as uncommitted changes.
  * `restore` and `undo` are missing for people who can only view.
  */
-export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (target: Target) => void; undo?: (what: Undo) => void; isRestoring: boolean; dialog: ReactNode } {
+export function useRestore({ slug, entry, path, onOpenChanges }: Props): { restore?: (target: Target) => void; undo?: (what: Undo) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const open = workspace?.sessions[0]?.id
@@ -76,28 +78,25 @@ export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (t
     toast({
       tone: 'ok',
       title,
-      detail: "It isn't on main until someone commits.",
-      action: {
-        label: file ? 'Open file' : 'Open workspace',
-        run: () => onEdit(file),
-      },
+      detail: 'Commit to add it to main.',
+      action: { label: 'Open Changes', run: () => onOpenChanges(file) },
     })
     await Promise.all(['log', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
   }
 
   const undo = useMutation({
-    mutationFn: async (what: Undo) => {
+    mutationFn: async ({ path, commit, change }: Undo) => {
       const { id } = await startSession(slug)
-      return undoInFile(slug, id, what)
+      return undoInFile(slug, id, { path, commit, change })
     },
-    onSuccess: async ({ path, changed }) => {
-      if (changed) await done(`Undid the change to ${path}`, path)
-      else toast({ tone: 'ok', title: `Already undone in ${path}` })
+    onSuccess: async ({ path, changed }, { wasAdded }) => {
+      if (changed) await done(`Undid the change to ${nameOf(path)}`, wasAdded ? undefined : path)
+      else toast({ tone: 'ok', title: `Already undone in ${nameOf(path)}` })
     },
     onError: (error, { path }) => {
       const overlaps = error instanceof ApiError && error.body?.overlaps
       const file = (error instanceof ApiError && error.body?.path) || path
-      const detail = overlaps ? `${file} was edited in the same place later. Nothing was changed.` : error.message
+      const detail = overlaps ? `${nameOf(file)} was edited in the same place later. Nothing was changed.` : error.message
       toast({ tone: 'bad', title: "Couldn't undo this change", detail })
     },
   })
@@ -114,7 +113,7 @@ export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (t
       await restoreWorkspace(slug, id, { commit: target.commit, ...check })
       return undefined
     },
-    onSuccess: (file) => done(file ? `Restored ${file}` : 'Restored the whole workspace', file),
+    onSuccess: (file) => done(file ? `Restored ${nameOf(file)}` : 'Restored the whole workspace', file),
     onError: (error, { target }) => {
       const edited = editedSince(error, target)
       if (edited) ask(target, edited)

@@ -33,14 +33,14 @@ type Props = {
   /** Whether a file is one the list is filtered to; those come first, and the others stay closed. */
   isAbout?: (file: ChangedFile) => boolean
   onShowFile: (path: string) => void
-  /** Goes to the workspace as it is now, at a file if there is one. */
-  onEdit: (path?: string) => void
+  /** Opens the uncommitted changes, over a file if there is one. */
+  onOpenChanges: (path?: string) => void
   onBrowse: (commit: string) => void
 }
 
 /** What one commit changed, or one saved text, file by file. */
-export function Entry({ slug, entry, isAbout, onShowFile, onEdit, onBrowse }: Props) {
-  const { restore: put, undo, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: filesOf(entry)[0]?.path, onEdit })
+export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrowse }: Props) {
+  const { restore: put, undo, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: filesOf(entry)[0]?.path, onOpenChanges })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
   const restore = isAside ? undefined : put
