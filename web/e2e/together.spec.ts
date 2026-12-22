@@ -371,6 +371,49 @@ test('a renamed file stays open and editable while the file list is still loadin
   await expect.poll(() => alice.savedText('moved.typ')).toBe('Alpha still here\nBravo\nCharlie')
 })
 
+test('a renamed file stays open when the file list is the first to say so', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  const { page } = bob
+  const held: (() => void)[] = []
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    server.onMessage((message) => {
+      // 5 says where a file went.
+      if (typeof message !== 'string' && message[0] === 5) held.push(() => ws.send(message))
+      else ws.send(message)
+    })
+  })
+  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+  await bob.typeAtEndOf(1, ' mine')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha mine\nBravo\nCharlie')
+  await alice.rename('main.typ', 'moved.typ')
+  await expect(page.getByText("main.typ isn't in this workspace.")).toBeVisible()
+  expect(held).toHaveLength(1)
+  held[0]()
+  await expect(page).toHaveURL(/moved\.typ/)
+  await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
+  await expect(page.locator('.cm-content')).toBeVisible()
+  await bob.undo()
+  await expectText([bob], 'moved.typ', FILES['main.typ'])
+})
+
+for (const place of ['a commit is open', 'only the preview is shown']) {
+  test(`a file renamed while ${place} is there under its new name afterwards`, async ({ startSession }) => {
+    const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+    const { page } = bob
+    await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+    if (place === 'a commit is open') {
+      await page.getByRole('button', { name: 'File history' }).click()
+      await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+    } else {
+      await page.getByRole('button', { name: 'Show only the preview' }).click()
+    }
+    await expect(page.locator('.cm-content')).toBeHidden()
+    await alice.rename('main.typ', 'moved.typ')
+    await expect(page).toHaveURL(/moved\.typ/)
+  })
+}
+
 test('offline edits are all sent after a swap that only one of two tabs saw', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
   await Promise.all([alice.open('third.typ'), bob.open('main.typ')])

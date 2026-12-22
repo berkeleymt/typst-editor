@@ -308,6 +308,8 @@ function Workspace({ slug }: { slug: string }) {
   const hasPages = compiled !== null || !!opened.main
   const isPreviewShown = view !== 'write' && hasPages
   const isSourceShown = view !== 'read' || !hasPages
+  // The new file list can come before word of where the file went, so a file missing from it is still followed.
+  const isFileInEditor = isSourceShown && exists && !compared && !openCommit
   const shownHere = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
   const shown = browsed || openCommit ? null : shownHere
   // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
@@ -798,6 +800,9 @@ function Workspace({ slug }: { slug: string }) {
           </StatusBar>
         }
       >
+        {socket && session && file && !isImage(file) && !isFileInEditor && (
+          <FollowRename key={`${file} ${exists}`} socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />
+        )}
         {isSourceShown && (
           <Pane>
             <div {...stylex.props(styles.tabRow)}>
@@ -826,10 +831,7 @@ function Workspace({ slug }: { slug: string }) {
               {openCommit ? (
                 commitPane()
               ) : compared && session ? (
-                <>
-                  {socket && file && exists && !isImage(file) && <FollowRename socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />}
-                  <ChangesPane slug={slug} session={session} jump={openJump} onEdit={show} />
-                </>
+                <ChangesPane slug={slug} session={session} jump={openJump} onEdit={show} />
               ) : (
                 source()
               )}
