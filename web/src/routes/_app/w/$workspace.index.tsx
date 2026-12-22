@@ -181,9 +181,10 @@ function Workspace({ slug }: { slug: string }) {
     pin(pinned.length > 0 || !compiled ? [] : [compiled])
   }
 
-  // After every render: the server starts only once a Typst file is on screen.
+  // After every render: the server starts only once a Typst file is on screen,
+  // and going to a definition needs the current `show`.
   useEffect(() => {
-    if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, editing: file })
+    if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, editing: file, open: show })
   })
 
   function switchTo(editing: boolean) {

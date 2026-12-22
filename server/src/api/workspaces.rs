@@ -66,6 +66,10 @@ pub fn routes() -> Router<AppState> {
             post(main_jump_to_source),
         )
         .route("/api/w/{workspace}/main/jump/page", post(main_jump_to_page))
+        .route(
+            "/api/w/{workspace}/main/jump/prepare",
+            post(main_prepare_jumps),
+        )
         .route("/api/w/{workspace}/history", get(history))
         .route("/api/w/{workspace}/log", get(log))
         .route("/api/w/{workspace}/log/people", get(log_people))
@@ -82,6 +86,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/w/{workspace}/history/{commit}/jump/page",
             post(jump_to_page_at),
+        )
+        .route(
+            "/api/w/{workspace}/history/{commit}/jump/prepare",
+            post(prepare_jumps_at),
         )
         .route(
             "/api/w/{workspace}/sessions/{session}/restore-all",
@@ -113,6 +121,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/w/{workspace}/sessions/{session}/jump/page",
             post(jump_to_page),
+        )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/jump/prepare",
+            post(prepare_jumps),
         )
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
         .route("/api/w/{workspace}/sessions/{session}/edits", get(edits))
@@ -724,7 +736,10 @@ async fn edits(
 /// saved when an earlier restore replaced it.
 #[derive(Deserialize)]
 struct Restore {
+    /// The file's name now, or the one it had in that version.
     path: String,
+    /// The file to restore it into, if the person was already told which.
+    into: Option<String>,
     commit: Option<String>,
     saved: Option<Uuid>,
     /// `as_of` from `edits`, read when the person opened the version. If
@@ -738,14 +753,21 @@ struct Restore {
 
 enum Restored {
     Done {
+        /// The file's name now, which it was restored under.
+        path: String,
         /// The id the replaced content was saved under; `None` if there was no file.
         kept: Option<Uuid>,
         /// The other files that went, to make room for this one.
         removed: Vec<String>,
     },
     /// The file already is that version: nobody edited anything.
-    Unchanged,
-    EditedBy(Vec<db::FileEditor>),
+    Unchanged {
+        path: String,
+    },
+    EditedBy {
+        path: String,
+        editors: Vec<db::FileEditor>,
+    },
     NoSuchVersion,
 }
 
@@ -759,6 +781,7 @@ async fn restore(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = &access.workspace;
     let path = clean_path(&request.path)?;
+    let into = request.into.as_deref().map(clean_path).transpose()?;
     let source = match (&request.commit, request.saved) {
         (Some(commit), None) => Ok(Oid::from_str(commit).map_err(|_| ApiError::NotFound)?),
         (None, Some(saved)) => Err(saved),
@@ -772,17 +795,46 @@ async fn restore(
         workspace.default_branch.clone(),
         session.branch.clone(),
     );
-    let (user_id, file) = (access.user.id.clone(), path.clone());
+    let (user_id, file) = (access.user.id.clone(), path);
     let workspace_id = workspace.id;
 
     let restored = state
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<Restored> = async {
+                let renames = db::session_renames(&db, session_id).await?;
+                let asked = file.clone();
+                let file = if let Some(into) = into {
+                    into
+                } else {
+                    let (branch, refname) = (branch.clone(), refname.clone());
+                    let renames = renames.clone();
+                    repo.run(move |r| {
+                        let tip = ops::ref_head(r, &refname)?;
+                        let is_here = |path: &str| -> anyhow::Result<bool> {
+                            Ok(ops::file_entry(r, tip, path)?.is_some())
+                        };
+                        if is_here(&file)? {
+                            return Ok(file);
+                        }
+                        let head = ops::branch_head(r, &branch)?;
+                        let Some(name) = ops::name_since(r, head, source.ok(), &file)? else {
+                            return Ok(file);
+                        };
+                        let mut moved = renames.into_iter().filter(|(from, _)| *from == name);
+                        let name = match (moved.next(), moved.next()) {
+                            (None, _) => name,
+                            (Some((_, to)), None) => to,
+                            // Another file got the name and moved too: no telling which is it.
+                            _ => return Ok(file),
+                        };
+                        Ok(if is_here(&name)? { name } else { file })
+                    })
+                    .await?
+                };
                 let version = match source {
                     Ok(commit) => {
                         let file = file.clone();
-                        let renames = db::session_renames(&db, session_id).await?;
                         repo.run(move |r| {
                             // Only history, as in `read_file_at`.
                             let head = ops::branch_head(r, &branch)?;
@@ -791,7 +843,7 @@ async fn restore(
                             {
                                 return Ok(None);
                             }
-                            if let Some(entry) = ops::file_entry(r, commit, &file)? {
+                            if let Some(entry) = ops::file_entry(r, commit, &asked)? {
                                 return Ok(Some(entry));
                             }
                             let renamed = renames.iter().find(|(_, to)| *to == file);
@@ -841,14 +893,17 @@ async fn restore(
                         }
                     }
                     if !others.is_empty() {
-                        return Ok(Restored::EditedBy(others));
+                        return Ok(Restored::EditedBy {
+                            path: file,
+                            editors: others,
+                        });
                     }
                 }
                 let Some(version) = version else {
                     return Ok(Restored::NoSuchVersion);
                 };
                 if current == Some(version) {
-                    return Ok(Restored::Unchanged);
+                    return Ok(Restored::Unchanged { path: file });
                 }
                 let (mut kept, mut removed) = (None, Vec::new());
                 let by = std::slice::from_ref(&user_id);
@@ -861,14 +916,19 @@ async fn restore(
                         removed.push(path.clone());
                     }
                 }
-                repo.run(move |r| ops::put_back(r, &refname, &[(file, Some(version))], &author))
+                let files = [(file.clone(), Some(version))];
+                repo.run(move |r| ops::put_back(r, &refname, &files, &author))
                     .await?;
-                Ok(Restored::Done { kept, removed })
+                Ok(Restored::Done {
+                    path: file,
+                    kept,
+                    removed,
+                })
             }
             .await;
             let reset = match &done {
-                Ok(Restored::Done { removed, .. }) => {
-                    let changed = removed.iter().cloned().chain([path]);
+                Ok(Restored::Done { path, removed, .. }) => {
+                    let changed = removed.iter().chain([path]).cloned();
                     Some(Reset::Paths(changed.collect()))
                 }
                 _ => None,
@@ -878,22 +938,23 @@ async fn restore(
         .await??;
 
     match restored {
-        Restored::Done { kept, .. } => {
+        Restored::Done { path, kept, .. } => {
             db::record_edit(&state.db, session.id).await?;
             let by = std::slice::from_ref(&access.user.id);
-            db::record_file_edits(&state.db, session.id, &request.path, by).await?;
+            db::record_file_edits(&state.db, session.id, &path, by).await?;
             let notice = json!({
                 "type": "restored",
-                "path": request.path,
+                "path": path,
                 "by": { "id": access.user.id, "name": access.user.name },
                 "saved": kept,
             });
             state.collab.notify(session.id, notice.to_string()).await;
-            Ok(Json(json!({ "saved": kept })))
+            Ok(Json(json!({ "path": path, "saved": kept })))
         }
-        Restored::Unchanged => Ok(Json(json!({ "saved": null }))),
-        Restored::EditedBy(editors) => Err(ApiError::Conflict(json!({
+        Restored::Unchanged { path } => Ok(Json(json!({ "path": path, "saved": null }))),
+        Restored::EditedBy { path, editors } => Err(ApiError::Conflict(json!({
             "error": "someone else has edited this file since you opened that version",
+            "path": path,
             "edited_by": editors,
         }))),
         Restored::NoSuchVersion => Err(ApiError::NotFound),
@@ -1199,9 +1260,9 @@ async fn history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<Vec<ops::HistoryEntry>>, ApiError> {
     let path = query.path.as_deref().map(clean_path).transpose()?;
-    let (repo, head) = main_now(&state, &access.workspace).await?;
+    let (repo, head) = main_fetched(&state, &access.workspace).await?;
     let entries = repo
-        .run(move |r| ops::history(r, head, path.as_deref(), 200))
+        .read_history(move |r, _| ops::history(r, head, path.as_deref(), 200))
         .await?;
     Ok(Json(entries))
 }
@@ -1270,6 +1331,34 @@ async fn session_now(
     Ok((repo, commit))
 }
 
+/// Looks at the remote before showing the default branch. What is here is
+/// shown if that fails or takes too long.
+async fn fetch_to_browse(workspace: &Workspace, repo: &RepoHandle) {
+    let fetched = async {
+        let (branch, token) = (workspace.default_branch.clone(), repo.token().await?);
+        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
+            .await
+    };
+    match tokio::time::timeout(BROWSE_FETCH, fetched).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("fetching before browsing: {e:#}"),
+        Err(_) => tracing::warn!("fetching before browsing takes too long"),
+    }
+}
+
+/// The default branch with pushes made outside the editor. An open session
+/// has it kept up to date in the background; without one, nothing else looks
+/// at the remote.
+async fn main_fetched(
+    state: &AppState,
+    workspace: &Workspace,
+) -> Result<(RepoHandle, Oid), ApiError> {
+    if db::open_sessions(&state.db, workspace.id).await?.is_empty() {
+        fetch_to_browse(workspace, &repo(state, workspace).await?).await;
+    }
+    main_now(state, workspace).await
+}
+
 /// The default branch as this server last saw it; fetched first if this
 /// server has never seen it.
 async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle, Oid), ApiError> {
@@ -1293,15 +1382,15 @@ async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle
     Ok((repo, commit))
 }
 
-/// Runs the Typst compiler over the files at `commit`, in a process of its own.
-async fn typst_job<T: serde::de::DeserializeOwned>(
+/// The Typst compiler over the files at `commit`, for a process of its own.
+fn typst_request(
     state: &AppState,
     (repo, commit): (RepoHandle, Oid),
     main: String,
     utc_offset: i16,
     task: Task,
-) -> Result<(T, Vec<u8>), ApiError> {
-    let request = process::Request {
+) -> process::Request {
+    process::Request {
         repo: repo.path().to_owned(),
         packages: state.packages.dir().to_owned(),
         job: process::Job {
@@ -1310,20 +1399,33 @@ async fn typst_job<T: serde::de::DeserializeOwned>(
             utc_offset,
             task,
         },
-    };
-    process::run(&request, state.config.typst_timeout)
-        .await
-        .map_err(|failure| match failure {
-            Failure::Document(diagnostics) => ApiError::Unprocessable(json!({
+    }
+}
+
+async fn jump<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    main: String,
+    task: Task,
+) -> Result<T, ApiError> {
+    let request = typst_request(state, at, main, 0, task);
+    Ok(process::ask(&request, state.config.typst_timeout).await?)
+}
+
+impl From<Failure> for ApiError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Document(diagnostics) => Self::Unprocessable(json!({
                 "error": "the document has errors",
                 "diagnostics": diagnostics,
             })),
-            Failure::Limit(message) => ApiError::Unprocessable(json!({
+            Failure::Limit(message) => Self::Unprocessable(json!({
                 "error": message,
                 "diagnostics": [],
             })),
             Failure::Other(e) => e.into(),
-        })
+        }
+    }
 }
 
 /// The session as it is right now, compiled to PDF by the server.
@@ -1345,8 +1447,9 @@ async fn pdf(
     let main = clean_path(&query.main)?;
     let name = main.rsplit('/').next().unwrap_or(&main);
     let name = name.strip_suffix(".typ").unwrap_or(name).to_owned();
-    let made = typst_job(state, at, main, query.utc_offset, Task::Pdf).await;
-    let ((), bytes) = match made {
+    let request = typst_request(state, at, main, query.utc_offset, Task::Pdf);
+    let made = process::pdf(&request, state.config.typst_timeout).await;
+    let bytes = match made.map_err(ApiError::from) {
         // A PDF is opened in a tab of its own, so its problems are for a person to read there.
         Err(ApiError::Unprocessable(details)) => {
             return Ok(
@@ -1423,8 +1526,7 @@ async fn source_place(
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     let place = request.place;
-    let (found, _) = typst_job(state, at, main, 0, Task::SourceAt(place)).await?;
-    Ok(Json(found))
+    Ok(Json(jump(state, at, main, Task::SourceAt(place)).await?))
 }
 
 #[derive(Deserialize)]
@@ -1453,8 +1555,36 @@ async fn page_place(
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
     let place = request.place;
-    let (found, _) = typst_job(state, at, main, 0, Task::PageOf(place)).await?;
-    Ok(Json(found))
+    Ok(Json(jump(state, at, main, Task::PageOf(place)).await?))
+}
+
+#[derive(Deserialize)]
+struct PrepareJumps {
+    main: String,
+}
+
+/// Someone may be about to click in the preview: compiles it ahead of that.
+async fn prepare_jumps(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<PrepareJumps>,
+) -> Result<StatusCode, ApiError> {
+    let at = session_now(&state, &access.workspace, session_id).await?;
+    prepare(&state, at, request).await
+}
+
+async fn prepare(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    request: PrepareJumps,
+) -> Result<StatusCode, ApiError> {
+    let main = clean_path(&request.main)?;
+    match jump::<()>(state, at, main, Task::Prepare).await {
+        // The preview already shows what is wrong with the document.
+        Ok(()) | Err(ApiError::Unprocessable(_)) => Ok(StatusCode::NO_CONTENT),
+        Err(e) => Err(e),
+    }
 }
 
 /// A commit of the default branch's history, by its id.
@@ -1534,6 +1664,16 @@ async fn jump_to_page_at(
 ) -> Result<Json<Option<export::PagePlace>>, ApiError> {
     let at = commit_now(&state, &access.workspace, &commit).await?;
     page_place(&state, at, request).await
+}
+
+async fn prepare_jumps_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+    Json(request): Json<PrepareJumps>,
+) -> Result<StatusCode, ApiError> {
+    let at = commit_now(&state, &access.workspace, &commit).await?;
+    prepare(&state, at, request).await
 }
 
 /// Who did something in the workspace's history. `id` is set when the name
@@ -1685,9 +1825,14 @@ async fn log(
         emails,
         author: query.author.clone(),
     };
-    let (repo, head) = main_now(&state, &access.workspace).await?;
+    // Later pages carry on from what the first one found.
+    let (repo, head) = if query.offset == 0 {
+        main_fetched(&state, &access.workspace).await?
+    } else {
+        main_now(&state, &access.workspace).await?
+    };
     let (commits, names) = repo
-        .run(move |r| ops::log(r, head, &filter, LOG_DEPTH))
+        .read_history(move |r, changes| ops::log(r, changes, head, &filter, LOG_DEPTH))
         .await?;
     let saved = db::workspace_saved_versions(
         &state.db,
@@ -1699,16 +1844,29 @@ async fn log(
     )
     .await?;
 
-    let mut entries: Vec<LogEntry> = commits
-        .into_iter()
-        .map(|commit| commit_entry(commit, &ids))
-        .collect();
-    entries.extend(saved.into_iter().map(saved_entry));
+    // Each with the time it is sorted by. Commits stay in the branch's order: one
+    // made by a computer whose clock is behind counts as made with the one before.
+    let mut entries: Vec<(i64, LogEntry)> = Vec::new();
+    let mut at = i64::MIN;
+    for commit in commits.into_iter().rev() {
+        at = at.max(commit.time);
+        entries.push((at, commit_entry(commit, &ids)));
+    }
+    entries.reverse();
+    entries.extend(saved.into_iter().map(|version| {
+        let entry = saved_entry(version);
+        (entry.time(), entry)
+    }));
     // Stable, so commits made in the same second stay in the branch's order.
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.time()));
+    entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
 
     let total = entries.len();
-    let entries: Vec<LogEntry> = entries.into_iter().skip(query.offset).take(limit).collect();
+    let entries: Vec<LogEntry> = entries
+        .into_iter()
+        .skip(query.offset)
+        .take(limit)
+        .map(|(_, entry)| entry)
+        .collect();
     let end = query.offset + entries.len();
     Ok(Json(LogPage {
         entries,
@@ -1724,7 +1882,9 @@ async fn log_people(
 ) -> Result<Json<Vec<LogAuthor>>, ApiError> {
     let ids = author_ids(&state).await?;
     let (repo, head) = main_now(&state, &access.workspace).await?;
-    let authors = repo.run(move |r| ops::authors(r, head, LOG_DEPTH)).await?;
+    let authors = repo
+        .read_history(move |r, _| ops::authors(r, head, LOG_DEPTH))
+        .await?;
     let replacers = db::workspace_replacers(&state.db, access.workspace.id).await?;
 
     let committed = authors.into_iter().map(|(name, email)| LogAuthor {
@@ -1749,7 +1909,9 @@ async fn log_paths(
     access: Access<Read>,
 ) -> Result<Json<BTreeSet<String>>, ApiError> {
     let (repo, head) = main_now(&state, &access.workspace).await?;
-    let mut paths = repo.run(move |r| ops::paths(r, head, LOG_DEPTH)).await?;
+    let mut paths = repo
+        .read_history(move |r, changes| ops::paths(r, changes, head, LOG_DEPTH))
+        .await?;
     paths.extend(db::workspace_saved_paths(&state.db, access.workspace.id).await?);
     Ok(Json(paths))
 }
@@ -1943,18 +2105,7 @@ async fn main_files(
 ) -> Result<Json<MainView>, ApiError> {
     let repo = repo(&state, &access.workspace).await?;
     let branch = access.workspace.default_branch.clone();
-    // Sessions are kept up to date in the background; without one, nothing
-    // else looks at the remote. What is here is shown if that takes too long.
-    let fetched = async {
-        let (branch, token) = (branch.clone(), repo.token().await?);
-        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
-            .await
-    };
-    match tokio::time::timeout(BROWSE_FETCH, fetched).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::warn!("fetching before browsing: {e:#}"),
-        Err(_) => tracing::warn!("fetching before browsing takes too long"),
-    }
+    fetch_to_browse(&access.workspace, &repo).await;
     let (commit, files) = repo
         .run(move |r| {
             let head = ops::branch_head(r, &branch)?;
@@ -2008,6 +2159,15 @@ async fn main_jump_to_page(
 ) -> Result<Json<Option<export::PagePlace>>, ApiError> {
     let at = main_now(&state, &access.workspace).await?;
     page_place(&state, at, request).await
+}
+
+async fn main_prepare_jumps(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Json(request): Json<PrepareJumps>,
+) -> Result<StatusCode, ApiError> {
+    let at = main_now(&state, &access.workspace).await?;
+    prepare(&state, at, request).await
 }
 
 #[derive(Deserialize)]
