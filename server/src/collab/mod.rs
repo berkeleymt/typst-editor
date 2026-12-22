@@ -6,7 +6,7 @@ mod wire;
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -265,9 +265,34 @@ struct LiveDoc {
     dirty: bool,
     /// The ids of the people who edited it since the last autosave.
     editors: Vec<String>,
+    /// The awareness clients each person last used, by user id. Kept after
+    /// they disconnect, since they come back with the same one.
+    cursors: HashMap<String, VecDeque<u64>>,
 }
 
+/// How many of someone's awareness clients to remember per document.
+const CURSORS_KEPT: usize = 32;
+
 impl LiveDoc {
+    /// Whether `client` is this person's to use, which it is from then on
+    /// unless someone else had it first.
+    fn claim_cursor(&mut self, user_id: &str, client: u64) -> bool {
+        let taken = |(owner, clients): (&String, &VecDeque<u64>)| {
+            owner != user_id && clients.contains(&client)
+        };
+        if self.cursors.iter().any(taken) {
+            return false;
+        }
+        let mine = self.cursors.entry(user_id.to_owned()).or_default();
+        if !mine.contains(&client) {
+            mine.push_back(client);
+            if mine.len() > CURSORS_KEPT {
+                mine.pop_front();
+            }
+        }
+        true
+    }
+
     fn text(&self) -> String {
         self.doc
             .get_or_insert_text(TEXT)
@@ -503,43 +528,30 @@ impl Session {
                 }
             }
             Kind::Awareness => {
-                let Some(doc) = self
-                    .docs
-                    .get(path)
-                    .filter(|d| d.subscribers.contains(&conn))
-                else {
+                let (Some(doc), Some(from)) = (
+                    self.docs
+                        .get_mut(path)
+                        .filter(|d| d.subscribers.contains(&conn)),
+                    self.conns.get_mut(&conn),
+                ) else {
                     return Ok(());
                 };
-                let Some(from) = self.conns.get(&conn) else {
+                let Some(cursor) = wire::cursor_as(frame.payload, &from.user.name)? else {
                     return Ok(());
                 };
-                // Someone who reconnects keeps their client id while their
-                // old connection may still be here; nobody else may use it.
-                let taken = |client: u64| {
-                    self.conns.values().any(|c| {
-                        c.user.id != from.user.id
-                            && c.awareness
-                                .get(path)
-                                .is_some_and(|(clients, _)| clients.contains_key(&client))
-                    })
-                };
-                let update = wire::awareness_as(frame.payload, &from.user.name, |id| !taken(id))?;
-                let clients = wire::awareness_clients(&update)?;
-                if clients.is_empty() {
+                if !doc.claim_cursor(&from.user.id, cursor.client) {
                     return Ok(());
                 }
-                let shown = wire::encode(Kind::Awareness, path, &update);
+                let shown = wire::encode(Kind::Awareness, path, &cursor.update);
+                let entry = from.awareness.entry(path.to_owned()).or_default();
+                entry.0.insert(cursor.client, cursor.clock);
+                entry.1 = cursor.update;
                 let others: Vec<ConnId> = doc
                     .subscribers
                     .iter()
                     .copied()
                     .filter(|c| *c != conn)
                     .collect();
-                if let Some(c) = self.conns.get_mut(&conn) {
-                    let entry = c.awareness.entry(path.to_owned()).or_default();
-                    entry.0.extend(clients);
-                    entry.1 = update;
-                }
                 for other in others {
                     self.send(other, shown.clone());
                 }
@@ -623,6 +635,7 @@ impl Session {
                 logged,
                 dirty: false,
                 editors: Vec::new(),
+                cursors: HashMap::new(),
             },
         );
         Ok(true)
