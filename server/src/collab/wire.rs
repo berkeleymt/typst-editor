@@ -2,6 +2,7 @@
 //! Integers and strings use lib0's encoding, like the Yjs payloads they carry.
 
 use anyhow::{Result, anyhow, bail};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -112,6 +113,40 @@ pub fn awareness_clients(update: &[u8]) -> Result<Vec<(u64, u64)>> {
     Ok(clients)
 }
 
+/// An awareness update with only the clients `allowed` lets through, each
+/// shown under `name`, whatever name the browser sent.
+pub fn awareness_as(update: &[u8], name: &str, allowed: impl Fn(u64) -> bool) -> Result<Vec<u8>> {
+    let mut reader = Reader(update);
+    let mut kept = 0;
+    let mut entries = Vec::new();
+    for _ in 0..reader.varuint()? {
+        let (id, clock) = (reader.varuint()?, reader.varuint()?);
+        let mut state: Value = serde_json::from_str(reader.string()?)?;
+        if !allowed(id) {
+            continue;
+        }
+        match &mut state {
+            Value::Null => {}
+            Value::Object(fields) => {
+                let user = fields.entry("user").or_insert_with(|| json!({}));
+                if !user.is_object() {
+                    *user = json!({});
+                }
+                user["name"] = name.into();
+            }
+            _ => bail!("an awareness state must be an object"),
+        }
+        write_varuint(&mut entries, id);
+        write_varuint(&mut entries, clock);
+        write_string(&mut entries, &state.to_string());
+        kept += 1;
+    }
+    let mut out = Vec::new();
+    write_varuint(&mut out, kept);
+    out.extend(entries);
+    Ok(out)
+}
+
 /// An awareness update that removes these clients, as y-protocols does when
 /// one goes away: a newer clock with the state `null`.
 pub fn awareness_removal(clients: impl ExactSizeIterator<Item = (u64, u64)>) -> Vec<u8> {
@@ -154,6 +189,35 @@ mod tests {
             assert_eq!(out, bytes);
             assert_eq!(Reader(&bytes).varuint().unwrap(), value);
         }
+    }
+
+    #[test]
+    fn awareness_is_shown_under_the_given_name() {
+        let update = |entries: &[(u64, &str)]| {
+            let mut out = Vec::new();
+            write_varuint(&mut out, entries.len() as u64);
+            for (id, state) in entries {
+                write_varuint(&mut out, *id);
+                write_varuint(&mut out, 1);
+                write_string(&mut out, state);
+            }
+            out
+        };
+        let sent = update(&[
+            (1, r#"{"cursor":5,"user":{"color":"red","name":"Oliver"}}"#),
+            (2, r#"{"user":"Oliver"}"#),
+            (3, "{}"),
+            (4, "null"),
+            (5, "{}"),
+        ]);
+        let shown = update(&[
+            (1, r#"{"cursor":5,"user":{"color":"red","name":"Vera"}}"#),
+            (2, r#"{"user":{"name":"Vera"}}"#),
+            (3, r#"{"user":{"name":"Vera"}}"#),
+            (4, "null"),
+        ]);
+        assert_eq!(awareness_as(&sent, "Vera", |id| id != 5).unwrap(), shown);
+        assert!(awareness_as(&update(&[(1, "7")]), "Vera", |_| true).is_err());
     }
 
     #[test]

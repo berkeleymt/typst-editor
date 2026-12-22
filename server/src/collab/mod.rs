@@ -510,7 +510,25 @@ impl Session {
                 else {
                     return Ok(());
                 };
-                let clients = wire::awareness_clients(frame.payload)?;
+                let Some(from) = self.conns.get(&conn) else {
+                    return Ok(());
+                };
+                // Someone who reconnects keeps their client id while their
+                // old connection may still be here; nobody else may use it.
+                let taken = |client: u64| {
+                    self.conns.values().any(|c| {
+                        c.user.id != from.user.id
+                            && c.awareness
+                                .get(path)
+                                .is_some_and(|(clients, _)| clients.contains_key(&client))
+                    })
+                };
+                let update = wire::awareness_as(frame.payload, &from.user.name, |id| !taken(id))?;
+                let clients = wire::awareness_clients(&update)?;
+                if clients.is_empty() {
+                    return Ok(());
+                }
+                let shown = wire::encode(Kind::Awareness, path, &update);
                 let others: Vec<ConnId> = doc
                     .subscribers
                     .iter()
@@ -520,10 +538,10 @@ impl Session {
                 if let Some(c) = self.conns.get_mut(&conn) {
                     let entry = c.awareness.entry(path.to_owned()).or_default();
                     entry.0.extend(clients);
-                    entry.1 = frame.payload.to_vec();
+                    entry.1 = update;
                 }
                 for other in others {
-                    self.send(other, bytes.to_vec());
+                    self.send(other, shown.clone());
                 }
             }
             // Only the server says where a file went.
