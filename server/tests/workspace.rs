@@ -1064,6 +1064,22 @@ async fn a_workspace_goes_by_its_repositorys_name() {
 }
 
 #[tokio::test]
+async fn the_pdf_shows_emoji() {
+    let app = App::start().await;
+    let files = [("main.typ", "🧠 2️⃣🟰\n"), ("plain.typ", "Brain\n")];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let pictures = async |main: &str| {
+        let path = format!("/api/w/docs/main/pdf?main={main}");
+        let pdf = ada.get(&path).await.ok().body;
+        pdf.windows(15).filter(|w| w == b"/Subtype /Image").count()
+    };
+    assert_eq!(pictures("plain.typ").await, 0);
+    assert!(pictures("main.typ").await >= 3);
+}
+
+#[tokio::test]
 async fn the_pdf_uses_fonts_from_the_workspace() {
     let app = App::start().await;
     let source = "#set text(font: \"Handbk Sans Mono\")\nHello\n";

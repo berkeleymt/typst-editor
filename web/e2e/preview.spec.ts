@@ -143,3 +143,24 @@ test('text under the mouse is highlighted, and the document is prepared for a cl
   await expect(link).not.toHaveCSS('fill', gray)
   await expect(otters).toHaveCSS('background-color', none)
 })
+
+test('emoji show once their font is here, which the other text does not wait for', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Brain: 🧠 2️⃣🟰\n' }, 'Alice')
+  const { page } = alice
+  // Playwright can't hold up what the service worker fetches.
+  await page.context().route('**/sw.js', (route) => route.fulfill({ status: 404 }))
+  const emojiFont: string = await (await page.request.get('/api/typst/emoji-font')).json()
+  let send = () => {}
+  const held = new Promise<void>((resolve) => (send = resolve))
+  await page.context().route(`**/api/typst/fonts/${emojiFont}`, async (route) => {
+    await held
+    await route.continue()
+  })
+
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Brain', { timeout: 90_000 })
+  const pictures = alice.preview.locator('image')
+  await expect(pictures).toHaveCount(0)
+  send()
+  await expect(pictures).toHaveCount(3)
+})

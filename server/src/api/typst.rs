@@ -20,6 +20,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/typst/fonts", get(font_names))
         .route("/api/typst/fonts/{name}", get(font))
+        .route("/api/typst/emoji-font", get(emoji_font_name))
         .route("/api/typst/packages/preview/{archive}", get(package))
 }
 
@@ -31,6 +32,12 @@ async fn font_names(_: CurrentUser) -> Json<Vec<&'static str>> {
             .map(|(name, _)| name.as_str())
             .collect(),
     )
+}
+
+/// Which of the fonts is the one for emoji. It is as large as all the others
+/// together, so the browser shows the pages before it has it.
+async fn emoji_font_name(_: CurrentUser) -> Json<&'static str> {
+    Json(typst::emoji_font_name())
 }
 
 async fn font(_: CurrentUser, Path(name): Path<String>) -> Result<Response, ApiError> {

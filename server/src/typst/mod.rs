@@ -10,9 +10,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use openidconnect::reqwest;
 
-/// The fonts bundled with Typst, as font files.
+/// Noto Color Emoji 2.051. Of its formats only this one, with bitmaps, is drawn
+/// by the browser's renderer as well as in PDFs.
+static EMOJI_FONT: &[u8] = include_bytes!("../../fonts/NotoColorEmoji.ttf");
+
+/// The fonts bundled with Typst and one for emoji, as font files.
 pub fn fonts() -> Vec<&'static [u8]> {
-    typst_assets::fonts().collect()
+    typst_assets::fonts().chain([EMOJI_FONT]).collect()
 }
 
 /// The same fonts, each under a name made from its contents, so a browser can
@@ -26,6 +30,14 @@ pub fn named_fonts() -> &'static [(String, &'static [u8])] {
             .map(|font| (hex::encode(&Sha256::digest(font)[..12]), font))
             .collect()
     })
+}
+
+/// The emoji font's name among `named_fonts`.
+pub fn emoji_font_name() -> &'static str {
+    let (name, _) = named_fonts()
+        .last()
+        .expect("the emoji font is the last one");
+    name
 }
 
 /// Whether a workspace file is a font that documents can use (`preview/worker.ts` agrees).
