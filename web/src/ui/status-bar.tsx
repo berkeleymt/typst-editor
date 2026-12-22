@@ -29,6 +29,11 @@ const styles = stylex.create({
   bad: { color: color.bad },
   warn: { color: color.warn },
   problems: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', padding: 4, outline: 'none' },
+  user: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink },
+  userHovered: { backgroundColor: color.hover },
+  userIcon: { flexShrink: 0, marginTop: 2 },
+  words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
+  where: { color: color.ink3, fontSize: text.small },
   mode: { fontSize: text.micro, fontWeight: 600, letterSpacing: '0.03em', backgroundColor: color.pressed, color: color.ink2 },
   insert: { backgroundColor: color.okSoft, color: color.ok },
   visual: { backgroundColor: color.accentSoft, color: color.accentText },
@@ -125,9 +130,9 @@ export function UsedBy({ users, onOpen }: { users: { path: string; through?: str
                       close()
                       onOpen(path)
                     }}
-                    className={(s) => cls(styles.problem, s.isHovered && styles.problemHovered, s.isFocusVisible && shared.focusInset)}
+                    className={(s) => cls(styles.user, s.isHovered && styles.userHovered, s.isFocusVisible && shared.focusInset)}
                   >
-                    <FileText size={15} {...stylex.props(styles.problemIcon)} />
+                    <FileText size={15} {...stylex.props(styles.userIcon)} />
                     <span {...stylex.props(shared.grow, styles.words)}>
                       <span>{path}</span>
                       {through && <span {...stylex.props(styles.where)}>through {through}</span>}
