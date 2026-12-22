@@ -105,6 +105,7 @@ API's JSON, from the Rust types; commit what it changes.
 | `GITHUB_WEBHOOK_SECRET` | Verifies deliveries to `/api/github/webhook` (the App's push events); unset, the webhook is off |
 | `SYNC_INTERVAL_SECS` | How often repositories with open sessions are checked for outside pushes; defaults to 30 |
 | `GIT_TIMEOUT_SECS` | How long the git remote may go silent before giving up on it; defaults to 20 |
+| `TYPST_TIMEOUT_SECS` | How long compiling one document may take; defaults to 30 |
 | `GROUP_RECHECK_SECS` | How often a signed-in person's groups are read again from the issuer; defaults to 300 |
 | `LIVE_TIMEOUT_SECS` | How long a browser in a session may be silent before it is taken to be gone; browsers send a heartbeat every 5 seconds. Defaults to 30 |
 | `OPENROUTER_API_KEY` | Drafts commit descriptions with a fast language model through [OpenRouter](https://openrouter.ai), sending changes, as people edit, only to a provider that doesn't keep them. A workspace's admins can turn it off for that workspace; unset, it is off everywhere |
