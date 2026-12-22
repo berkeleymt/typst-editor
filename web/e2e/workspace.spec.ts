@@ -72,6 +72,27 @@ test('folders start closed, except those of the open file, and stay as they were
   await isOpen('chapters', true)
 })
 
+test('two tabs on a workspace both have their open folders remembered', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'rooms/plan.typ': 'Plan', 'teams/list.typ': 'List' }, 'Alice')
+  const first = alice.page
+  await alice.open('main.typ')
+  const second = await first.context().newPage()
+  await second.goto(first.url())
+  const row = (page: typeof first, name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+  await row(first, 'teams').click()
+  await expect(row(first, 'teams')).toHaveAttribute('aria-expanded', 'true')
+  await row(second, 'drafts').click()
+  await expect(row(second, 'drafts')).toHaveAttribute('aria-expanded', 'true')
+  await row(first, 'teams').click()
+  await row(first, 'rooms').click()
+  await expect(row(first, 'rooms')).toHaveAttribute('aria-expanded', 'true')
+
+  await first.reload()
+  await expect(row(first, 'drafts')).toHaveAttribute('aria-expanded', 'true')
+  await expect(row(first, 'rooms')).toHaveAttribute('aria-expanded', 'true')
+  await expect(row(first, 'teams')).toHaveAttribute('aria-expanded', 'false')
+})
+
 test('Enter does not create a file while the search is still running', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Project overview' }, 'Alice')
   await alice.open('main.typ')
