@@ -9,9 +9,10 @@ use git2::{Oid, Repository};
 use serde::Serialize;
 
 use super::{
-    ChangeKind, ChangedFile, EDITED_BY_TRAILER, FORK_SEARCH, SETTLED_TRAILER, entry_at, file_entry,
-    list_files,
+    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, FORK_SEARCH, SETTLED_TRAILER, content_entry,
+    entry_at, file_entry, list_files,
 };
+use crate::git::parts;
 
 /// A conflict settled by a commit. Either original can be read at its commit
 /// and restored from it.
@@ -330,6 +331,95 @@ pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// One change of a commit to a file: lines `from` to `to` (counted from 0, the
+/// last one not included) took the place of `old_from` to `old_to` of the
+/// version before it.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub struct ChangedLines {
+    pub from: usize,
+    pub to: usize,
+    pub old_from: usize,
+    pub old_to: usize,
+}
+
+pub enum Undone {
+    /// The file without the change; `None` if there is no file without it.
+    To(Option<Entry>),
+    /// What the commit changed was edited since.
+    Overlaps,
+}
+
+/// The file `path` at `tip` without what `commit` changed in it, or without
+/// just `change`; `asked` is its name at `commit`. `None` if the commit
+/// didn't change it.
+pub fn undo(
+    repo: &Repository,
+    commit: Oid,
+    asked: &str,
+    change: Option<ChangedLines>,
+    tip: Oid,
+    path: &str,
+) -> Result<Option<Undone>> {
+    let commit = repo.find_commit(commit)?;
+    let files = commit_changes_of(repo, &commit)?;
+    let Some(file) = files.into_iter().find(|file| file.path == asked) else {
+        return Ok(None);
+    };
+    let after = file_entry(repo, commit.id(), asked)?;
+    let before = match (file.kind, commit.parent(0)) {
+        (ChangeKind::Added, _) | (_, Err(_)) => None,
+        (_, Ok(parent)) => {
+            let name = file.from.as_deref().unwrap_or(asked);
+            file_entry(repo, parent.id(), name)?
+        }
+    };
+    let now = file_entry(repo, tip, path)?;
+    if change.is_none() && (now == after || now == before) {
+        return Ok(Some(Undone::To(before)));
+    }
+    let mode = |entry: Option<Entry>| entry.map(|(_, mode)| mode);
+    let (mode_before, mode_after, mode_now) = (mode(before), mode(after), mode(now));
+    // What a link says is not text to merge with a file's.
+    let is_link = |(_, mode): &Entry| *mode == i32::from(git2::FileMode::Link);
+    let text = |entry: Option<Entry>| {
+        let entry = entry.filter(|entry| !is_link(entry))?;
+        let content = repo.find_blob(entry.0).ok()?.content().to_vec();
+        let text = String::from_utf8(content).ok()?;
+        (!text.contains('\0')).then_some(text)
+    };
+    let (Some(before), Some(after), Some(now)) = (text(before), text(after), text(now)) else {
+        return Ok(Some(Undone::Overlaps));
+    };
+    let without = match change {
+        Some(change) => match put_lines_back(&before, &after, change) {
+            Some(text) => text,
+            None => return Ok(None),
+        },
+        None => before,
+    };
+    let Some(undone) = parts::also(&after, &now, &without)? else {
+        return Ok(Some(Undone::Overlaps));
+    };
+    let mut entry = content_entry(repo, tip, path, undone.as_bytes())?;
+    if let (None, Some(mode)) = (change, mode_before)
+        && mode_now == mode_after
+    {
+        entry.1 = mode;
+    }
+    Ok(Some(Undone::To(Some(entry))))
+}
+
+/// `after` with one change taken back; `None` if there are no such lines.
+fn put_lines_back(before: &str, after: &str, change: ChangedLines) -> Option<String> {
+    let old: Vec<_> = before.split_inclusive('\n').collect();
+    let new: Vec<_> = after.split_inclusive('\n').collect();
+    let back = old.get(change.old_from..change.old_to)?;
+    new.get(change.from..change.to)?;
+    Some(parts::join(
+        &[&new[..change.from], back, &new[change.to..]].concat(),
+    ))
 }
 
 fn log_commit(

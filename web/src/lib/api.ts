@@ -40,6 +40,8 @@ export class ApiError extends Error {
     conflicts?: string[]
     /** Why a restore was refused: others edited the file, or these files. */
     edited_by?: FileEditor[]
+    /** The lines to undo a change in were edited since. */
+    overlaps?: boolean
     /** With `edited_by`: what the file is called now. */
     path?: string
     edited?: { path: string; edited_by: FileEditor[] }[]

@@ -8,13 +8,15 @@ import { contentQuery, type LogEntry, type Source } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
 import { Button as PushButton, IconButton } from '@/ui/button'
 import { Diff, PlainText } from '@/ui/diff'
-import { ChevronRight, History } from '@/ui/icons'
+import type { ChangedLines } from '@/lib/diff-rows'
+import { ChevronRight, History, MoreHorizontal, Undo as UndoIcon } from '@/ui/icons'
 import { ImageDiff } from '@/ui/image-diff'
+import { Menu } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, motion, text } from '@/ui/tokens.stylex'
 import { LineCounts } from '@/workspace/line-counts'
 import { Loading, Note } from './notes'
-import type { Target } from './restore'
+import type { Target, Undo } from './restore'
 import { SettledConflict } from './settled-conflict'
 
 const styles = stylex.create({
@@ -49,18 +51,18 @@ type Props = {
   onShowFile: (path: string) => void
   /** Missing for people who can only view. */
   onRestore?: (target: Target) => void
+  onUndo?: (what: Undo) => void
   isRestoring: boolean
 }
 
-/** Which version of the file this entry offers to put back: for a deleted file, the one before it was deleted. */
+/** Which version of the file this entry offers to put back. */
 function versionIn(entry: LogEntry, file: ChangedFile): Source | null {
   if (entry.kind === 'saved') return { saved: entry.id }
-  if (file.kind !== 'deleted') return { commit: entry.id }
-  return entry.parent ? { commit: entry.parent } : null
+  return file.kind === 'deleted' ? null : { commit: entry.id }
 }
 
 /** One file of an entry; its content is only read once it is open. */
-export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestore, isRestoring }: Props) {
+export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestore, onUndo, isRestoring }: Props) {
   const [open, setOpen] = useState(startsOpen)
   const settled = entry.kind === 'commit' && entry.resolved?.paths.includes(file.path) ? entry.resolved : null
   // Git doesn't say so when settling a conflict kept the file deleted.
@@ -69,6 +71,10 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
   const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
   const isPlain = entry.kind === 'saved' || (file.kind === 'modified' && !!lines)
   const kind = settled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : isPlain ? '' : kinds[file.kind]
+  const isOnlyMoved = !!file.from && lines?.added === 0 && lines.removed === 0
+  const undo = onUndo && entry.kind === 'commit' && !settled && !isOnlyMoved ? (change?: ChangedLines) => onUndo({ path: file.path, commit: entry.id, change, wasAdded: file.kind === 'added' }) : undefined
+  const undoLabel = file.kind === 'deleted' ? 'Restore file' : 'Undo change'
+  const restore = onRestore && version ? () => onRestore({ path: file.path, source: version }) : undefined
   return (
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
       <div {...stylex.props(styles.header)}>
@@ -83,10 +89,22 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
         <IconButton label="Show only this file's history" size="sm" side="left" onPress={() => onShowFile(file.path)}>
           <History size={15} />
         </IconButton>
-        {onRestore && version && (
-          <PushButton size="sm" aria-label={`Restore file ${file.path}`} isDisabled={isRestoring} onPress={() => onRestore({ path: file.path, source: version })}>
+        {undo && (
+          <PushButton size="sm" aria-label={`${undoLabel} ${file.path}`} isDisabled={isRestoring} onPress={() => undo()}>
+            {undoLabel}
+          </PushButton>
+        )}
+        {restore && !undo && (
+          <PushButton size="sm" aria-label={`Restore file ${file.path}`} isDisabled={isRestoring} onPress={restore}>
             Restore file
           </PushButton>
+        )}
+        {restore && undo && (
+          <Menu label={`More actions for ${file.path}`} align="end" entries={[{ label: 'Restore this version…', icon: <UndoIcon size={14} />, disabled: isRestoring, run: restore }]}>
+            <IconButton label={`More actions for ${file.path}`} size="sm">
+              <MoreHorizontal size={15} />
+            </IconButton>
+          </Menu>
         )}
       </div>
       <DisclosurePanel>
@@ -95,7 +113,7 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
         ) : settled ? (
           <SettledConflict slug={slug} commit={entry.id} conflict={settled} path={file.path} onRestore={onRestore} isRestoring={isRestoring} />
         ) : (
-          <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} />
+          <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} onUndo={isRestoring ? undefined : undo} />
         )}
       </DisclosurePanel>
     </Disclosure>
@@ -111,7 +129,7 @@ function Saved({ slug, id, path }: { slug: string; id: string; path: string }) {
   return data.kind === 'text' ? <PlainText text={data.text} /> : <Note>This isn't a text file, so it can't be shown here.</Note>
 }
 
-function Change({ slug, commit, parent, file }: { slug: string; commit: string; parent: string | null; file: ChangedFile }) {
+function Change({ slug, commit, parent, file, onUndo }: { slug: string; commit: string; parent: string | null; file: ChangedFile; onUndo?: (change: ChangedLines) => void }) {
   const hasBefore = file.kind !== 'added' && parent !== null
   const hasAfter = file.kind !== 'deleted'
   const before = useQuery({ ...contentQuery(slug, { commit: parent ?? '' }, file.from ?? file.path), enabled: hasBefore })
@@ -129,5 +147,5 @@ function Change({ slug, commit, parent, file }: { slug: string; commit: string; 
   const old = before.data?.kind === 'text' ? before.data.text : ''
   const now = after.data?.kind === 'text' ? after.data.text : ''
   if (old === now) return <Note>This file is empty.</Note>
-  return <Diff before={old} after={now} />
+  return <Diff before={old} after={now} onUndo={hasBefore && hasAfter ? onUndo : undefined} />
 }

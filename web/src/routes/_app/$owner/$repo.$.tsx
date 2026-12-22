@@ -400,7 +400,7 @@ function Workspace({ slug }: { slug: string }) {
     if (file && !openCommit) setGoTo({ path: file, ...cursor.get() })
   }
   /** The workspace as it is now, with the list of what isn't committed. */
-  function openUncommitted(path = file) {
+  function openUncommitted(path?: string) {
     switchTo(true)
     void navigate({ params: fileAt(path), search: { committing: true } })
   }

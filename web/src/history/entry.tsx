@@ -40,9 +40,10 @@ type Props = {
 
 /** What one commit changed, or one saved text, file by file. */
 export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrowse }: Props) {
-  const { restore: put, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: filesOf(entry)[0]?.path, onOpenChanges })
+  const { restore: put, undo, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: filesOf(entry)[0]?.path, onOpenChanges })
   // Other branches are only for looking at.
-  const restore = entry.kind === 'commit' && entry.aside ? undefined : put
+  const isAside = entry.kind === 'commit' && entry.aside
+  const restore = isAside ? undefined : put
   const at = new Date(entry.time * 1000)
   const all = filesOf(entry)
   const files = isAbout ? aboutFirst(all, isAbout) : all
@@ -55,7 +56,7 @@ export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrows
           {entry.summary}
         </h2>
         <span className={cls(styles.by, shared.truncate)}>
-          {entry.kind === 'saved' ? `Replaced by ${entry.author.name}` : entry.author.name}, {dayName(at)} at {timeOfDay(at)}
+          {entry.kind === 'saved' ? `Before ${entry.author.name} replaced it` : entry.author.name}, {dayName(at)} at {timeOfDay(at)}
         </span>
         {entry.kind === 'commit' && <span {...stylex.props(styles.id)}>{entry.id.slice(0, 7)}</span>}
         <span {...stylex.props(styles.space)} />
@@ -85,6 +86,7 @@ export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrows
             startsOpen={i < OPEN_AT_FIRST && (!about || about(file))}
             onShowFile={onShowFile}
             onRestore={restore}
+            onUndo={isAside ? undefined : undo}
             isRestoring={isRestoring}
           />
         ))}

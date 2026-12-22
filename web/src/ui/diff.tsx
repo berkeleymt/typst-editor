@@ -2,8 +2,9 @@ import * as stylex from '@stylexjs/stylex'
 import { Fragment, useMemo, useState } from 'react'
 import { Button } from 'react-aria-components'
 
-import { UnfoldVertical } from './icons'
-import { type DiffRow, diffRows, type Line } from '../lib/diff-rows'
+import { IconButton } from './button'
+import { Undo, UnfoldVertical } from './icons'
+import { type ChangedLines, type DiffRow, diffRows, type Line, linesIn } from '../lib/diff-rows'
 import { cls, shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
 
@@ -37,6 +38,16 @@ const styles = stylex.create({
     fontFamily: font.ui,
     color: color.ink3,
     backgroundColor: color.hover,
+  },
+  change: { position: 'relative' },
+  undo: {
+    position: 'absolute',
+    top: 0,
+    right: 6,
+    zIndex: 1,
+    borderRadius: radius.control,
+    backgroundColor: color.card,
+    opacity: { default: 0, [stylex.when.ancestor(':hover')]: 1, ':focus-within': 1, '@media (hover: none)': 1 },
   },
   foldHovered: { color: color.ink, backgroundColor: color.pressed },
 })
@@ -106,9 +117,11 @@ type Props = {
   layout?: 'unified' | 'split'
   /** For the two sides of a conflict in `split`: neither is the older one, so both are marked alike. */
   isConflict?: boolean
+  /** Offers to take back single changes, in `unified`. */
+  onUndo?: (change: ChangedLines) => void
 }
 
-export function Diff({ before, after, layout = 'unified', isConflict = false }: Props) {
+export function Diff({ before, after, layout = 'unified', isConflict = false, onUndo }: Props) {
   const found = useMemo(() => cutBlocks(diffRows(before, after)), [before, after])
   const [opened, setOpened] = useState<Set<number>>(new Set())
 
@@ -119,7 +132,7 @@ export function Diff({ before, after, layout = 'unified', isConflict = false }: 
           block.folded && !opened.has(block.start) ? (
             <Fold key={block.start} count={block.rows.length} onOpen={() => setOpened(new Set(opened).add(block.start))} />
           ) : (
-            <Fragment key={block.start}>{layout === 'split' ? splitRows(block, isConflict) : unifiedRows(block)}</Fragment>
+            <Fragment key={block.start}>{layout === 'split' ? splitRows(block, isConflict) : unifiedRows(block, onUndo)}</Fragment>
           ),
         )}
       </div>
@@ -148,7 +161,7 @@ function splitRows({ rows, start }: Block, isConflict: boolean) {
   ))
 }
 
-function unifiedRows({ rows, start }: Block) {
+function unifiedRows({ rows, start }: Block, onUndo: Props['onUndo']) {
   const out = []
   for (let i = 0; i < rows.length; ) {
     if (rows[i].same) {
@@ -156,11 +169,23 @@ function unifiedRows({ rows, start }: Block) {
       i++
       continue
     }
-    const run = []
-    const from = start + i
-    while (i < rows.length && !rows[i].same) run.push(rows[i++])
-    run.forEach((r, j) => r.before && out.push(<CodeLine key={`${from + j}-`} line={r.before} tone="removed" />))
-    run.forEach((r, j) => r.after && out.push(<CodeLine key={`${from + j}+`} line={r.after} tone="added" />))
+    const from = i
+    while (i < rows.length && !rows[i].same) i++
+    const run = rows.slice(from, i)
+    const change = linesIn(rows, from, i)
+    out.push(
+      <div key={start + from} {...stylex.props(styles.change, stylex.defaultMarker())}>
+        {run.map((r, j) => r.before && <CodeLine key={`${j}-`} line={r.before} tone="removed" />)}
+        {run.map((r, j) => r.after && <CodeLine key={`${j}+`} line={r.after} tone="added" />)}
+        {onUndo && (
+          <span {...stylex.props(styles.undo)}>
+            <IconButton label="Undo this change" size="sm" side="left" onPress={() => onUndo(change)}>
+              <Undo size={14} />
+            </IconButton>
+          </span>
+        )}
+      </div>,
+    )
   }
   return out
 }
