@@ -432,6 +432,180 @@ test('renaming a folder leaves its unticked deleted file unticked', async ({ sta
   await expect(gone).not.toBeChecked()
 })
 
+test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
+  const long = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n')
+  const [alice, bob] = await startSession({ 'main.typ': long, 'old.typ': 'One\nTwo', 'dir/moved.typ': 'Same' }, 'Alice', 'Bob')
+  const { page, session } = alice
+  const { api } = session
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(2, ' edited')
+  await expect.poll(() => alice.savedText('main.typ')).toContain('Line 2 edited')
+  const { request } = page.context()
+  expect((await request.delete(`${api}/files/old.typ`)).ok()).toBe(true)
+  expect((await request.put(`${api}/files/new.typ`, { data: 'A\nB\nC\n' })).ok()).toBe(true)
+  expect((await request.put(`${api}/files/data.bin`, { data: Buffer.from([0xff, 0xfe, 0x00]) })).ok()).toBe(true)
+  expect((await request.post(`${api}/rename`, { data: { from: 'dir/moved.typ', to: 'moved.typ' } })).ok()).toBe(true)
+
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const file = (name: string) => panel.getByRole('row', { name, exact: true })
+  const counts = (name: string) => file(name).getByRole('img', { name: /added, \d+ removed/ })
+  await expect(panel.getByLabel('What changed')).toBeFocused()
+  await expect(counts('main.typ')).toHaveAccessibleName('1 added, 1 removed')
+  await expect(counts('old.typ')).toHaveAccessibleName('0 added, 2 removed')
+  await expect(counts('new.typ')).toHaveAccessibleName('3 added, 0 removed')
+  await expect(counts('moved.typ')).toBeHidden()
+  await expect(file('moved.typ').getByRole('img', { name: 'moved from dir/moved.typ' })).toBeVisible()
+  await expect(counts('data.bin')).toBeHidden()
+
+  // All of them open in one tab, at the file that was clicked, and it stays ticked.
+  const changesIn = (path: string) => page.getByRole('region', { name: `Changes in ${path}` })
+  await file('main.typ').click()
+  await expect(changesIn('main.typ')).toContainText('Line 2 edited')
+  await expect(changesIn('main.typ')).toContainText('15 unchanged lines')
+  await expect(changesIn('moved.typ')).toContainText('Moved without other changes.')
+  await expect(changesIn('data.bin')).toContainText("This isn't a text file")
+  await expect(changesIn('old.typ')).toContainText('Two')
+  await expect(changesIn('old.typ').getByRole('button', { name: /^Edit file/ })).toBeHidden()
+  await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeChecked()
+
+  await page.setViewportSize({ width: 1400, height: 400 })
+  await file('old.typ').click()
+  await expect(changesIn('old.typ').getByText('Two')).toBeInViewport()
+  await expect(changesIn('data.bin').getByText("This isn't a text file")).not.toBeInViewport()
+  await file('data.bin').click()
+  await expect(changesIn('data.bin').getByText("This isn't a text file")).toBeInViewport()
+  await page.setViewportSize({ width: 1400, height: 850 })
+
+  // They follow what others type meanwhile.
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(3, ' by Bob')
+  await expect(changesIn('main.typ')).toContainText('Line 3 by Bob')
+  await expect(counts('main.typ')).toHaveAccessibleName('2 added, 2 removed')
+
+  // Editing the file leaves the list open.
+  await page.getByRole('button', { name: 'Edit file main.typ' }).click()
+  await expect(changesIn('main.typ')).toBeHidden()
+  await expect(page.locator('.cm-content')).toContainText('Line 2 edited')
+  await expect(file('main.typ')).toBeVisible()
+
+  await panel.getByRole('button', { name: 'Commit 5 files to main' }).click()
+  await expect(panel).toContainText('No changes')
+})
+
+test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' edited')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Main edited')
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const message = panel.getByLabel('What changed')
+  await expect(message).toBeFocused()
+  await page.locator('.cm-content').click()
+  await expect(message).not.toBeFocused()
+  await page.getByRole('button', { name: 'Commit 1', exact: true }).click()
+  await expect(message).toBeFocused()
+
+  await tick(panel, 'main.typ')
+  await panel.getByRole('row', { name: 'main.typ', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Changes in main.typ' })).toBeVisible()
+  await bob.rename('main.typ', 'moved.typ')
+  await expect(page.getByRole('region', { name: 'Changes in moved.typ' })).toBeVisible()
+  await expect(panel.getByRole('checkbox', { name: 'moved.typ', exact: true })).not.toBeChecked()
+  await page.getByRole('button', { name: 'Edit file moved.typ' }).click()
+  await expect(page.locator('.cm-content')).toContainText('Main edited')
+  await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
+})
+
+test("a folder's checkbox takes every changed file in it", async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'guides/a.typ': 'A', 'guides/b.typ': 'B', 'guides/same.typ': 'Same' }, 'Alice')
+  const { page, session } = alice
+  const { request } = page.context()
+  for (const path of ['main.typ', 'guides/a.typ', 'guides/b.typ']) {
+    expect((await request.put(`${session.api}/files/${path}`, { data: 'New' })).ok()).toBe(true)
+  }
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  await expect(panel.getByRole('row', { name: 'b.typ', exact: true })).toBeVisible()
+  await expect(panel.getByRole('row', { name: 'same.typ', exact: true })).toBeHidden()
+
+  await tick(panel, 'guides/b.typ')
+  await expect(panel.getByRole('checkbox', { name: 'guides', exact: true })).toHaveJSProperty('indeterminate', true)
+  await tick(panel, 'guides')
+  await expect(panel.getByRole('checkbox', { name: 'guides/b.typ', exact: true })).toBeChecked()
+  await tick(panel, 'guides')
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(page.getByText('Committed to main').last()).toBeVisible()
+  expect(server.read(session.repo, 'main.typ')).toBe('New')
+  expect(server.read(session.repo, 'guides/a.typ')).toBe('A')
+})
+
+test('a deleted file and the folder that took its name each have a row', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', notes: 'Old notes' }, 'Alice')
+  const { page, session: { api } } = alice
+  const request = page.context().request
+  expect((await request.delete(`${api}/files/notes`)).ok()).toBe(true)
+  expect((await request.put(`${api}/files/notes/a.typ`, { data: 'New notes' })).ok()).toBe(true)
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const rows = panel.getByRole('row', { name: 'notes', exact: true })
+  await expect(rows).toHaveCount(2)
+  await rows.last().click()
+  await expect(page).toHaveURL(/changes=notes(&|$)/)
+  await expect(panel.getByRole('row', { name: 'a.typ', exact: true })).toBeVisible()
+  await rows.first().click()
+  await expect(panel.getByRole('row', { name: 'a.typ', exact: true })).toBeHidden()
+})
+
+test('a deleted folder has no actions for the file that took its name', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes/a.typ': 'Old notes' }, 'Alice')
+  const { page, session: { api } } = alice
+  const request = page.context().request
+  expect((await request.delete(`${api}/files/notes/a.typ`)).ok()).toBe(true)
+  expect((await request.put(`${api}/files/notes`, { data: 'New notes' })).ok()).toBe(true)
+  await alice.open('main.typ')
+  const rows = page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'notes', exact: true })
+  await expect(rows).toHaveCount(2)
+  const rename = page.getByRole('menuitem', { name: 'Rename' })
+  await rows.first().click({ button: 'right' })
+  await expect(page.getByRole('menuitem', { name: 'New file' })).toBeVisible()
+  await expect(rename).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await rows.last().click({ button: 'right' })
+  await rename.click()
+  await expect(page.getByLabel('New name')).toHaveCount(1)
+  await page.getByLabel('New name').fill('moved.typ')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => alice.savedText('moved.typ')).toBe('New notes')
+})
+
+test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'guides/a.typ': 'A', 'guides/gone.typ': 'Gone' }, 'Alice')
+  const { page } = alice
+  await alice.remove('guides/gone.typ')
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const gone = panel.getByRole('checkbox', { name: 'guides/gone.typ', exact: true })
+  await expect(gone).toBeChecked()
+  await tick(panel, 'guides/gone.typ')
+
+  await page.getByText('Files', { exact: true }).click()
+  await page.getByRole('row', { name: 'guides', exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('docs')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('row', { name: 'docs', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  await expect(panel.getByRole('checkbox', { name: 'docs/a.typ', exact: true })).toBeChecked()
+  await expect(gone).not.toBeChecked()
+})
+
 test('committing one of two changed files leaves the other uncommitted', async ({ startSession, server }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { repo } = alice.session

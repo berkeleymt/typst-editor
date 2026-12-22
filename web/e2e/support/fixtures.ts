@@ -157,12 +157,14 @@ export class Person {
     if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
     await this.page.getByRole('button', { name: /^Commit/ }).click()
     const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
-    await this.seesSaved()
-    // Changes made through the API can reach the page a moment later.
+    // What was just typed or changed through the API can take a moment to be saved and to reach the page.
     const [id] = await this.sessionIds()
-    const { changes, settled } = await (await this.context.request.get(`${this.session.workspaceApi}/sessions/${id}`)).json()
-    const { size } = new Set([...changes.map((change: { path: string }) => change.path), ...settled])
-    await expect(panel.getByRole('button', { name: `Commit ${size} ${size === 1 ? 'file' : 'files'} to main`, exact: true })).toBeVisible()
+    await expect(async () => {
+      const { changes, settled } = await (await this.context.request.get(`${this.session.workspaceApi}/sessions/${id}`)).json()
+      const { size } = new Set([...changes.map((change: { path: string }) => change.path), ...settled])
+      expect(size).toBeGreaterThan(0)
+      await expect(panel.getByRole('button', { name: `Commit ${size} ${size === 1 ? 'file' : 'files'} to main`, exact: true })).toBeVisible({ timeout: 1000 })
+    }).toPass({ timeout: 20_000 })
     await panel.getByLabel('What changed').fill(message)
     if (paths.length > 0) {
       await tick(panel, 'All files')
