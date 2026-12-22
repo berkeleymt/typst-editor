@@ -17,7 +17,7 @@ import { color } from '@/ui/tokens.stylex'
 import { Loading, Note } from './notes'
 
 const styles = stylex.create({
-  screen: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, backgroundColor: color.panel, color: color.ink },
+  screen: { display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, height: '100%', minHeight: 0, backgroundColor: color.panel, color: color.ink },
   bar: { display: 'flex', alignItems: 'center', gap: 12, height: 44, flexShrink: 0, paddingInline: 12, backgroundColor: color.warnSoft, borderBottomWidth: 1, borderColor: color.line },
   when: { color: color.ink2 },
   panes: { display: 'flex', flexGrow: 1, minHeight: 0 },

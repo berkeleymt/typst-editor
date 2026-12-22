@@ -329,6 +329,13 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
 
   await page.getByRole('button', { name: 'Back to history' }).click()
   await expect(shown(page)).toHaveAccessibleName('Change main.typ, part.typ')
+
+  const location = page.getByRole('navigation', { name: 'Location' })
+  await shown(page).getByRole('button', { name: 'Browse this version' }).click()
+  await location.getByRole('link', { name: 'History' }).click()
+  await expect(shown(page)).toHaveAccessibleName('Change main.typ, part.typ')
+  await location.getByRole('link').last().click()
+  await expect(page).toHaveURL(new RegExp(`${alice.session.workspacePage}$`))
 })
 
 test("an old file that doesn't compile doesn't show another file's pages", async ({ startSession }) => {
