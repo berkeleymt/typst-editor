@@ -98,6 +98,11 @@ class RowLayout<T> extends ListLayout<T, RowOptions> {
     super.update(context)
   }
 
+  // Places every row, not only those in sight: End can't reach a row whose place is from before a folder above it opened.
+  protected layoutIfNeeded() {
+    super.layoutIfNeeded(new Rect(0, 0, Infinity, Infinity))
+  }
+
   getVisibleLayoutInfos(rect: Rect) {
     const named = this.naming !== null && this.virtualizer?.collection.getItem(this.naming) ? this.getLayoutInfo(this.naming) : null
     // The list doesn't know of the space above its first row.
