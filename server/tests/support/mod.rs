@@ -92,6 +92,28 @@ impl App {
         panic!("every port was taken:\n{}", app.log());
     }
 
+    /// How much memory each Typst process that is still running holds, in MiB.
+    pub fn typst_processes(&self) -> Vec<u64> {
+        let server = self.server.as_ref().unwrap().id().to_string();
+        let mut held = Vec::new();
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            // One that ended meanwhile has no status.
+            let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
+                continue;
+            };
+            let field = |name: &str| {
+                let value = status.lines().find_map(|l| l.strip_prefix(name))?;
+                Some(value.trim().trim_end_matches(" kB").to_owned())
+            };
+            if field("PPid:") == Some(server.clone())
+                && let Some(kib) = field("VmRSS:")
+            {
+                held.push(kib.parse::<u64>().unwrap() / 1024);
+            }
+        }
+        held
+    }
+
     /// Whether the server came up; `false` if its port is taken.
     async fn start_server(&mut self) -> bool {
         let log = std::fs::File::create(self.dir.path().join("server.log")).unwrap();
