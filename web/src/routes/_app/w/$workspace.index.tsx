@@ -45,7 +45,7 @@ import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { BarGroup, Frame, Where } from '@/ui/frame'
-import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings } from '@/ui/icons'
+import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
@@ -534,7 +534,7 @@ function Workspace({ slug }: { slug: string }) {
           }
         >
           <IconButton label="Editor settings" size="sm">
-            <Settings size={15} />
+            <Controls size={15} />
           </IconButton>
         </Popover>
         <Menu
