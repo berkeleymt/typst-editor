@@ -28,6 +28,8 @@ function AppLayout() {
   useEffect(() => {
     const tabs = new BroadcastChannel(SIGNED_OUT)
     tabs.onmessage = async () => {
+      // Everything fetched while signed in, revisions' text included.
+      queryClient.clear()
       queryClient.setQueryData(meQuery.queryKey, null)
       await router.navigate({ to: '/login' })
       // After the editor has closed, so nothing is written again.
@@ -37,7 +39,7 @@ function AppLayout() {
   }, [queryClient, router])
 
   async function signOut() {
-    if (hasUnsentText() && !window.confirm('Some of your edits are only on this device. Sign out and lose them?')) return
+    if (hasUnsentText() && !window.confirm('Some of your edits haven’t reached the server yet. Sign out and lose them?')) return
     await logout()
     const tabs = new BroadcastChannel(SIGNED_OUT)
     tabs.postMessage(null)

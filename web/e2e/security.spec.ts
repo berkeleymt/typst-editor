@@ -45,8 +45,9 @@ test('signing out leaves no document text in the browser', async ({ startSession
   await tab.locator('.cm-content').waitFor()
   await expect.poll(() => kept(page)).not.toEqual([])
 
-  // Text that never reached the server is lost by signing out, so that asks first.
-  await page.evaluate(() => localStorage.setItem('typst-editor:unsent:x', '["a.typ"]'))
+  // Text that hasn't reached the server is lost by signing out, so that asks
+  // first, also when it is only on its way.
+  await page.evaluate(() => localStorage.setItem('typst-editor:sending:x', ''))
   page.once('dialog', (dialog) => dialog.dismiss())
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.locator('.cm-content')).toBeVisible()

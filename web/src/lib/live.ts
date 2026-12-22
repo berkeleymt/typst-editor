@@ -154,12 +154,12 @@ export async function keepUnsentTexts(sessionId: string): Promise<KeptText[]> {
 }
 
 /** What this device keeps of documents, by the start of its localStorage key. */
-const KEPT_HERE = ['doc', 'unsent', 'kept', 'main'].map((kind) => `typst-editor:${kind}:`)
+const KEPT_HERE = ['doc', 'unsent', 'kept', 'main', 'sending'].map((kind) => `typst-editor:${kind}:`)
 
 /** Whether forgetting everything would lose text that exists nowhere else. */
 export function hasUnsentText(): boolean {
   return Object.keys(localStorage).some(
-    (key) => key.startsWith('typst-editor:unsent:') || key.startsWith('typst-editor:kept:'),
+    (key) => ['unsent', 'kept', 'sending'].some((kind) => key.startsWith(`typst-editor:${kind}:`)),
   )
 }
 
@@ -174,6 +174,20 @@ export async function forgetDocuments() {
   for (const { name } of await indexedDB.databases()) {
     if (name?.startsWith('typst-editor:')) indexedDB.deleteDatabase(name)
   }
+}
+
+/**
+ * Marks, for every tab, that this one has sent edits the server hasn't
+ * confirmed, so signing out elsewhere asks before deleting them.
+ */
+const sendingKey = `typst-editor:sending:${crypto.randomUUID()}`
+const sending = new Set<SessionSocket>()
+
+function noteSending(socket: SessionSocket, busy: boolean) {
+  if (busy) sending.add(socket)
+  else sending.delete(socket)
+  if (sending.size > 0) localStorage.setItem(sendingKey, '')
+  else localStorage.removeItem(sendingKey)
 }
 
 type Listener = () => void
@@ -454,6 +468,7 @@ export class SessionSocket extends Emitter {
           // Frames arrive in order: everything sent before that heartbeat is there.
           this.beforePing.forEach((path) => this.inFlight.delete(path))
           this.beforePing.clear()
+          noteSending(this, this.inFlight.size > 0)
           return
         }
         const message = JSON.parse(event.data)
@@ -525,6 +540,7 @@ export class SessionSocket extends Emitter {
     }
     this.inFlight.clear()
     this.beforePing.clear()
+    noteSending(this, false)
   }
 
   private reconnectNow = () => {
@@ -544,6 +560,7 @@ export class SessionSocket extends Emitter {
   noteLocalEdit(path: string, sent: boolean) {
     if (sent) {
       this.inFlight.add(path)
+      noteSending(this, true)
     } else if (!this.unsent.has(path)) {
       this.unsent.add(path)
       this.storeUnsent()
@@ -631,6 +648,7 @@ export class SessionSocket extends Emitter {
 
   close() {
     this.closed = true
+    noteSending(this, false)
     window.clearTimeout(this.timer)
     window.clearInterval(this.heartbeat)
     window.removeEventListener('online', this.reconnectNow)
