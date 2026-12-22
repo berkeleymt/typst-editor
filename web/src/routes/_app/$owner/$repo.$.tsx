@@ -52,7 +52,7 @@ import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { type ExtraTab, FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { BarGroup, Frame, Where } from '@/ui/frame'
-import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings } from '@/ui/icons'
+import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, TriangleAlert } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
@@ -245,6 +245,7 @@ function Workspace({ slug }: { slug: string }) {
     void navigate({ search: { changes: path, commit: path === 'all' ? openCommit : undefined }, replace: !!compared })
   }
   function startCommit() {
+    if (isStuck) return setIsResolving(true)
     setMessageFocus({})
     showChanges(compared ?? 'all')
   }
@@ -517,6 +518,8 @@ function Workspace({ slug }: { slug: string }) {
   const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
+  /** Nothing can be committed before a conflict is settled. */
+  const isStuck = conflicts.length > 0 && changedCount === conflicts.length
 
   function openByName(name: string) {
     const path = findByName((files ?? []).map((f) => f.path), name, file)
@@ -530,7 +533,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId && !browsed, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
     { id: 'changes', title: 'Show what changed', enabled: sessionId !== null, run: () => showChanges() },
-    { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
+    { id: 'resolve', title: 'Resolve conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory({ path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
     { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
@@ -682,8 +685,8 @@ function Workspace({ slug }: { slug: string }) {
       {others.length > 0 && <People people={others} />}
       {sessionId ? (
         <Button variant="primary" size="sm" isDisabled={!canCommit} onPress={startCommit}>
-          <GitCommitHorizontal size={14} />
-          Commit{changedCount > 0 && ` ${changedCount}`}
+          {isStuck ? <TriangleAlert size={14} /> : <GitCommitHorizontal size={14} />}
+          {isStuck ? `Resolve ${conflicts.length === 1 ? 'conflict' : 'conflicts'}` : `Commit${changedCount > 0 ? ` ${changedCount}` : ''}`}
         </Button>
       ) : (
         <>
@@ -745,6 +748,7 @@ function Workspace({ slug }: { slug: string }) {
                     messageFocus={messageFocus}
                     selected={compared}
                     onSelect={showChanges}
+                    onResolve={() => setIsResolving(true)}
                     onCommitted={() => compared && showChanges()}
                   />
                 ) : (
@@ -829,16 +833,19 @@ function Workspace({ slug }: { slug: string }) {
               </div>
             </div>
             <KeptTextsBanner slug={slug} />
-            {conflicts.length > 0 && !compared && !openCommit && (
+            {conflicts.length > 0 && !openCommit && !(isChanges && isTreeShown) && (
               <Banner
                 tone="warn"
                 action={
-                  <Button size="sm" onPress={() => setIsResolving(true)}>
-                    Resolve
-                  </Button>
+                  // While nothing else can be done, it is the main button.
+                  !isStuck && (
+                    <Button size="sm" onPress={() => setIsResolving(true)}>
+                      Resolve
+                    </Button>
+                  )
                 }
               >
-                {conflicts.length === 1 ? `${nameOf(conflicts[0].path)} was` : `${conflicts.length} files were`} also changed on {branch}. Settle{' '}
+                {conflicts.length === 1 ? `${nameOf(conflicts[0].path)} was` : `${conflicts.length} files were`} also changed on {branch}. Resolve{' '}
                 {conflicts.length === 1 ? 'it' : 'them'} before committing.
               </Banner>
             )}

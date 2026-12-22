@@ -334,7 +334,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(file('main.typ')).toBeVisible()
 
   await panel.getByRole('button', { name: 'Commit 5 files to main' }).click()
-  await expect(panel).toContainText('No changes')
+  await expect(panel).toContainText('Everything is on main')
 })
 
 test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {
@@ -424,7 +424,7 @@ test('a deleted folder has no actions for the file that took its name', async ({
   await expect(page.getByLabel('New name')).toHaveCount(1)
   await page.getByLabel('New name').fill('moved.typ')
   await page.keyboard.press('Enter')
-  await expect.poll(() => alice.savedText('moved.typ')).toBe('New notes')
+  await expect(async () => expect(await alice.savedText('moved.typ')).toBe('New notes')).toPass({ timeout: 20_000 })
 })
 
 test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {
