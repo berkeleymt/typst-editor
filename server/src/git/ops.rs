@@ -456,6 +456,7 @@ pub fn branch_commit(repo: &Repository, base: Oid) -> Result<Oid> {
     let editor = editor_signature()?;
     while commit.summary().ok().flatten() == Some(SESSION_BASE)
         && commit.author().email_bytes() == editor.email_bytes()
+        && commit.parent_count() == 1
     {
         commit = commit.parent(0)?;
     }
