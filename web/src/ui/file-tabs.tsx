@@ -59,10 +59,12 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
   return (
     <div
       onKeyDownCapture={(e) => {
-        // The tab with the focus is always the open one.
-        if (!selected || (e.key !== 'Delete' && e.key !== 'Backspace')) return
+        if (e.key !== 'Delete' && e.key !== 'Backspace') return
+        // With Ctrl (Alt on macOS) held, the arrow keys focus a tab without opening it.
+        const path = (e.target as HTMLElement).closest<HTMLElement>('[role=tab]')?.dataset.key
+        if (path === undefined) return
         e.preventDefault()
-        onClose(selected)
+        onClose(path)
       }}
       {...stylex.props(styles.keys)}
     >
