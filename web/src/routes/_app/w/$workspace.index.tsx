@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import {
@@ -252,6 +252,17 @@ function Workspace({ slug }: { slug: string }) {
   // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
   const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
   const compiled = pinned.find(has) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+  // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
+  const hasArrived = useRef(false)
+  const arrive = useEffectEvent(() => {
+    if (!file && compiled) show(compiled)
+  })
+  const isLoaded = files !== undefined
+  useEffect(() => {
+    if (!isLoaded || hasArrived.current) return
+    hasArrived.current = true
+    arrive()
+  }, [isLoaded])
   const isPreviewShown = view !== 'write' && compiled !== null
   const isSourceShown = view !== 'read' || compiled === null
   const shown = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
