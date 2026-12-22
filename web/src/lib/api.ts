@@ -29,7 +29,9 @@ export type Workspace = WorkspaceSummary & {
 
 export type FileEntry = { path: string; blob: string; size: number }
 export type ChangedFile = { path: string; kind: 'added' | 'modified' | 'deleted' }
-export type SessionView = EditSession & { files: FileEntry[]; changes: ChangedFile[] }
+/** A file changed both in the session and on the default branch; null means deleted or not text. */
+export type Conflict = { path: string; mine: string | null; theirs: string | null }
+export type SessionView = EditSession & { files: FileEntry[]; changes: ChangedFile[]; conflicts: Conflict[] }
 
 export class ApiError extends Error {
   status: number
@@ -125,3 +127,6 @@ export const renamePath = (slug: string, session: string, from: string, to: stri
 
 export const commitSession = (slug: string, session: string, message: string) =>
   json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message }))
+
+export const resolveConflict = (slug: string, session: string, path: string, keep: 'mine' | 'theirs') =>
+  json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, keep }))

@@ -6,6 +6,12 @@ CREATE TABLE users (
     avatar_url   text,
     -- The `groups` claim, refreshed on login and on token refresh.
     groups       jsonb NOT NULL DEFAULT '[]',
+    -- From the latest sign-in, encrypted. Kept per person, not per browser:
+    -- the issuer keeps one refresh token per person, so a sign-in on a second
+    -- device replaces the first device's.
+    refresh_token bytea,
+    -- When name and groups were last rechecked with the issuer.
+    refreshed_at timestamptz NOT NULL DEFAULT now(),
     created_at   timestamptz NOT NULL DEFAULT now(),
     last_seen_at timestamptz NOT NULL DEFAULT now()
 );
@@ -15,8 +21,6 @@ CREATE TABLE auth_sessions (
     id            text PRIMARY KEY,
     user_id       text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     -- AES-256-GCM sealed; lets groups stay current without a new login.
-    refresh_token bytea,
-    refreshed_at  timestamptz NOT NULL DEFAULT now(),
     expires_at    timestamptz NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now()
 );

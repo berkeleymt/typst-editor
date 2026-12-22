@@ -13,6 +13,8 @@ comemo = "0.5.1"
 flate2 = "1.1.11"
 futures-util = "0.3.34"
 git2 = { version = "0.22.0", default-features = false, features = ["https"] }
+hex = "0.4.3"
+hmac = "0.13.0"
 openidconnect = "4.1.0"
 rand = "0.10.5"
 serde = { version = "1.0.230", features = ["derive"] }

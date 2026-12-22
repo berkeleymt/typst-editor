@@ -1,5 +1,6 @@
 //! HTTP JSON routes. Thin: each one checks who is asking and calls into the other modules.
 
+mod github;
 mod typst;
 mod workspaces;
 
@@ -21,6 +22,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/me", get(me))
         .merge(workspaces::routes())
         .merge(typst::routes())
+        .merge(github::routes())
 }
 
 async fn readyz(State(state): State<AppState>) -> Result<&'static str, ApiError> {

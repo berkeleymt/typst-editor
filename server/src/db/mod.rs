@@ -61,15 +61,20 @@ pub async fn create_session(
     refresh_token: Option<&[u8]>,
     expires_at: OffsetDateTime,
 ) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO auth_sessions (id, user_id, refresh_token, expires_at) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(id)
-    .bind(user_id)
-    .bind(refresh_token)
-    .bind(expires_at)
-    .execute(db)
-    .await?;
+    let mut tx = db.begin().await?;
+    sqlx::query("INSERT INTO auth_sessions (id, user_id, expires_at) VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(user_id)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+    // Signing in replaces the person's refresh token at the issuer, for all their browsers.
+    sqlx::query("UPDATE users SET refresh_token = $2, refreshed_at = now() WHERE id = $1")
+        .bind(user_id)
+        .bind(refresh_token)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -84,16 +89,17 @@ pub async fn session_user(db: &PgPool, session_id: &str) -> Result<Option<User>>
     .await?)
 }
 
-/// Claims the session's refresh if it is due, so concurrent requests don't
-/// both redeem the same (single-use) refresh token.
+/// Claims the refresh of the session's person if it is due, so concurrent
+/// requests don't both redeem the same (single-use) refresh token.
 pub async fn claim_refresh(
     db: &PgPool,
     session_id: &str,
     every_secs: f64,
 ) -> Result<Option<Vec<u8>>> {
     let row: Option<(Option<Vec<u8>>,)> = sqlx::query_as(
-        "UPDATE auth_sessions SET refreshed_at = now()
-         WHERE id = $1 AND refreshed_at < now() - make_interval(secs => $2)
+        "UPDATE users SET refreshed_at = now()
+         WHERE id = (SELECT user_id FROM auth_sessions WHERE id = $1)
+           AND refreshed_at < now() - make_interval(secs => $2)
          RETURNING refresh_token",
     )
     .bind(session_id)
@@ -104,11 +110,14 @@ pub async fn claim_refresh(
 }
 
 pub async fn set_refresh_token(db: &PgPool, session_id: &str, token: &[u8]) -> Result<()> {
-    sqlx::query("UPDATE auth_sessions SET refresh_token = $2 WHERE id = $1")
-        .bind(session_id)
-        .bind(token)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE users SET refresh_token = $2
+         WHERE id = (SELECT user_id FROM auth_sessions WHERE id = $1)",
+    )
+    .bind(session_id)
+    .bind(token)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -117,6 +126,18 @@ pub async fn delete_session(db: &PgPool, session_id: &str) -> Result<()> {
         .bind(session_id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// Signs the session's person out everywhere.
+pub async fn delete_sessions_of_same_user(db: &PgPool, session_id: &str) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM auth_sessions
+         WHERE user_id = (SELECT user_id FROM auth_sessions WHERE id = $1)",
+    )
+    .bind(session_id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

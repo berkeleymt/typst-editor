@@ -1,4 +1,4 @@
-use std::{env, net::SocketAddr, path::PathBuf};
+use std::{env, net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -21,6 +21,10 @@ pub struct Config {
     pub admin_group: Option<String>,
     /// The `groups` value given edit access to each new workspace.
     pub staff_group: Option<String>,
+    /// How often to check repositories with open sessions for outside pushes.
+    pub sync_interval: Duration,
+    /// Verifies GitHub's webhook deliveries; without it the webhook is off.
+    pub github_webhook_secret: Option<String>,
     /// The built web app. Unset in development, where Vite serves it.
     pub static_dir: Option<PathBuf>,
 }
@@ -53,6 +57,15 @@ impl Config {
                 .unwrap_or_else(|_| "https://github.com/".into()),
             admin_group: env::var("ADMIN_GROUP").ok().filter(|g| !g.is_empty()),
             staff_group: env::var("STAFF_GROUP").ok().filter(|g| !g.is_empty()),
+            sync_interval: Duration::from_secs(
+                env::var("SYNC_INTERVAL_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(30),
+            ),
+            github_webhook_secret: env::var("GITHUB_WEBHOOK_SECRET")
+                .ok()
+                .filter(|s| !s.is_empty()),
             static_dir: env::var_os("STATIC_DIR").map(PathBuf::from),
         })
     }

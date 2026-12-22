@@ -4950,6 +4950,8 @@ dependencies = [
  "flate2",
  "futures-util",
  "git2",
+ "hex",
+ "hmac 0.13.0",
  "openidconnect",
  "rand 0.10.5",
  "serde",

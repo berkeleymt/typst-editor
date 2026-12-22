@@ -34,6 +34,7 @@ use crate::{
         RepoHandle,
         ops::{self, Author, Change, ChangedFile, Squash, TreeEntry},
     },
+    sync,
     typst::export::{self, ExportError},
 };
 
@@ -62,6 +63,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/resolve",
+            post(resolve),
+        )
 }
 
 #[derive(Serialize)]
@@ -220,6 +225,8 @@ struct SessionView {
     files: Vec<TreeEntry>,
     /// What committing would change on the default branch.
     changes: Vec<ChangedFile>,
+    /// Files also changed on the default branch that don't merge; they block committing.
+    conflicts: Vec<ops::Conflict>,
 }
 
 async fn show_session(
@@ -229,16 +236,22 @@ async fn show_session(
 ) -> Result<Json<SessionView>, ApiError> {
     let (session, repo, base) = session(&state, &access.workspace, session_id).await?;
     let refname = session.branch.clone();
-    let (files, changes) = repo
+    let branch = access.workspace.default_branch.clone();
+    let (files, changes, conflicts) = repo
         .run(move |r| {
             let tip = ops::ref_head(r, &refname)?;
-            Ok((ops::list_files(r, tip)?, ops::changed_files(r, base, tip)?))
+            Ok((
+                ops::list_files(r, tip)?,
+                ops::changed_files(r, base, tip)?,
+                ops::conflicts(r, &branch, base, tip)?,
+            ))
         })
         .await?;
     Ok(Json(SessionView {
         session,
         files,
         changes,
+        conflicts,
     }))
 }
 
@@ -330,17 +343,23 @@ async fn autosave(
         Change::Put { path, .. } | Change::Delete { path } => vec![path.clone()],
         Change::Rename { from, to } => vec![from.clone(), to.clone()],
     };
-    // Live edits go to git first, so a move carries them along.
-    state.collab.flush(&ctx).await?;
     let author = author(&access.user);
     let refname = session.branch.clone();
-    repo.run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
-        .await
+    // Live edits go to git first, so a move carries them along; afterwards live
+    // documents at those paths start again from what git has.
+    state
+        .collab
+        .exclusive(&ctx, move || async move {
+            let done = repo
+                .run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
+                .await;
+            let reset = done.is_ok().then_some(Reset::Paths(touched));
+            (done, reset)
+        })
+        .await?
         // The only ways this fails are ones the person caused: a missing
         // source or an existing target.
         .map_err(|e| bad(&e.to_string()))?;
-    // Live documents at those paths start again from what git now has.
-    state.collab.reset(&ctx, Reset::Paths(touched)).await?;
     db::record_edit(&state.db, session.id, &access.user.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -464,67 +483,95 @@ async fn commit(
     Json(request): Json<CommitRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = &access.workspace;
-    let (session, repo, base) = session(&state, workspace, session_id).await?;
+    let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    state.collab.flush(&ctx).await?;
 
     let mut message = request
         .message
         .map(|m| m.trim().to_owned())
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| session.title.clone());
-    // Credit everyone who edited, not only whoever clicked commit.
-    let co_authors: Vec<String> = db::contributors(&state.db, session.id)
-        .await?
-        .into_iter()
-        .filter(|(id, _, _)| *id != access.user.id)
-        .map(|(id, name, email)| {
-            format!(
-                "Co-authored-by: {name} <{}>",
-                email_or_placeholder(&id, email)
-            )
-        })
-        .collect();
-    if !co_authors.is_empty() {
-        message = format!("{message}\n\n{}", co_authors.join("\n"));
-    }
-
     let author = author(&access.user);
     let branch = workspace.default_branch.clone();
-    let refname = session.branch.clone();
-    let outcome = repo
-        .run(move |r| {
-            let tip = ops::ref_head(r, &refname)?;
-            let mut attempt = 1;
-            loop {
-                // Start from what the remote has now; this also drops a local
-                // commit whose push lost a race.
-                ops::fetch(r)?;
-                let outcome = ops::squash(r, &branch, base, tip, &author, &message)?;
-                let Squash::Committed(commit) = outcome else {
-                    return Ok(outcome);
-                };
-                match ops::push(r, &branch) {
-                    Ok(()) => {
-                        // The session carries on from the new commit.
-                        ops::set_ref(r, &refname, commit, "committed")?;
-                        return Ok(outcome);
-                    }
-                    Err(e) if attempt == PUSH_ATTEMPTS => {
-                        ops::fetch(r)?;
-                        return Err(e);
-                    }
-                    Err(_) => attempt += 1,
+    let (db, workspace_id, user_id) = (state.db.clone(), workspace.id, access.user.id.clone());
+
+    let outcome = state
+        .collab
+        .exclusive(&ctx, move || async move {
+            let outcome: anyhow::Result<Squash> = async {
+                // Read after the flush: it records who edited, and a sync may have moved the base.
+                let session = db::open_session(&db, workspace_id, session_id)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
+                let base = Oid::from_str(&session.base_commit)?;
+
+                // Credit everyone who edited, not only whoever clicked commit.
+                let co_authors: Vec<String> = db::contributors(&db, session.id)
+                    .await?
+                    .into_iter()
+                    .filter(|(id, _, _)| *id != user_id)
+                    .map(|(id, name, email)| {
+                        format!(
+                            "Co-authored-by: {name} <{}>",
+                            email_or_placeholder(&id, email)
+                        )
+                    })
+                    .collect();
+                if !co_authors.is_empty() {
+                    message = format!("{message}\n\n{}", co_authors.join("\n"));
                 }
+
+                let refname = session.branch.clone();
+                let outcome = repo
+                    .run(move |r| {
+                        let tip = ops::ref_head(r, &refname)?;
+                        let mut attempt = 1;
+                        loop {
+                            // Start from what the remote has now; this also drops a
+                            // local commit whose push lost a race.
+                            ops::fetch(r)?;
+                            let outcome = ops::squash(r, &branch, base, tip, &author, &message)?;
+                            let Squash::Committed(commit) = outcome else {
+                                return Ok(outcome);
+                            };
+                            match ops::push(r, &branch) {
+                                Ok(()) => {
+                                    // The session carries on from the new commit.
+                                    ops::set_ref(r, &refname, commit, "committed")?;
+                                    return Ok(outcome);
+                                }
+                                Err(e) if attempt == PUSH_ATTEMPTS => {
+                                    ops::fetch(r)?;
+                                    return Err(e);
+                                }
+                                Err(_) => attempt += 1,
+                            }
+                        }
+                    })
+                    .await?;
+                if let Squash::Committed(commit) = outcome {
+                    db::rebase_session(&db, session.id, &commit.to_string()).await?;
+                }
+                Ok(outcome)
             }
+            .await;
+            // The commit may have merged in changes from outside the session.
+            let reset = matches!(outcome, Ok(Squash::Committed(_))).then_some(Reset::Reconcile);
+            (outcome, reset)
         })
-        .await?;
+        .await??;
 
     match outcome {
         Squash::Committed(commit) => {
-            db::rebase_session(&state.db, session.id, &commit.to_string()).await?;
-            // The commit may have merged in changes from outside the session.
-            state.collab.reset(&ctx, Reset::Reconcile).await?;
+            // Other open sessions pick the commit up like any outside push.
+            sync::workspace_soon(
+                &state,
+                db::WorkspaceRepo {
+                    id: workspace.id,
+                    repo: workspace.repo.clone(),
+                    default_branch: workspace.default_branch.clone(),
+                },
+            );
             Ok(Json(json!({ "commit": commit.to_string() })))
         }
         Squash::NothingToCommit => Ok(Json(json!({ "commit": null }))),
@@ -533,6 +580,61 @@ async fn commit(
             "conflicts": paths,
         }))),
     }
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    path: String,
+    keep: KeepSide,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KeepSide {
+    Mine,
+    Theirs,
+}
+
+/// Settles a file changed both in the session and on the default branch.
+async fn resolve(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<Resolve>,
+) -> Result<StatusCode, ApiError> {
+    let workspace = &access.workspace;
+    let path = clean_path(&request.path)?;
+    let (session, repo, _) = session(&state, workspace, session_id).await?;
+    let ctx = ctx(&session, &repo);
+    let (db, workspace_id, branch) = (
+        state.db.clone(),
+        workspace.id,
+        workspace.default_branch.clone(),
+    );
+    let keep = match request.keep {
+        KeepSide::Mine => ops::Keep::Mine,
+        KeepSide::Theirs => ops::Keep::Theirs,
+    };
+    state
+        .collab
+        .exclusive(&ctx, move || async move {
+            let done: anyhow::Result<()> = async {
+                let session = db::open_session(&db, workspace_id, session_id)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
+                let base = Oid::from_str(&session.base_commit)?;
+                let (new_base, _) = repo
+                    .run(move |r| ops::resolve(r, &branch, base, &session.branch, &path, keep))
+                    .await?;
+                db::set_session_base(&db, session_id, &new_base.to_string()).await?;
+                Ok(())
+            }
+            .await;
+            let reset = done.is_ok().then_some(Reset::Reconcile);
+            (done, reset)
+        })
+        .await??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn repo(state: &AppState, workspace: &Workspace) -> Result<RepoHandle, ApiError> {

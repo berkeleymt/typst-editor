@@ -5,6 +5,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState, useSyncExter
 
 import { Editor } from '@/components/editor'
 import { FileTree } from '@/components/file-tree'
+import { ResolveDialog } from '@/components/resolve-dialog'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -62,6 +63,7 @@ function SessionPage() {
 
   const [vimMode, setVimMode] = useState(() => localStorage.getItem(VIM_KEY) === 'on')
   const [committing, setCommitting] = useState(false)
+  const [resolving, setResolving] = useState(false)
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
   // The preview follows the open file unless it is pinned to one.
   const [pinned, setPinned] = useState(() => localStorage.getItem(mainKey(id)))
@@ -170,6 +172,24 @@ function SessionPage() {
               {error}
             </p>
           )}
+          {session.conflicts.length > 0 && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 border-b border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+            >
+              <span>
+                {session.conflicts.length === 1
+                  ? `${session.conflicts[0].path} was also changed on ${workspace.default_branch}.`
+                  : `${session.conflicts.length} files were also changed on ${workspace.default_branch}.`}{' '}
+                Settle {session.conflicts.length === 1 ? 'it' : 'them'} before committing.
+              </span>
+              {canEdit && (
+                <Button size="sm" variant="outline" onClick={() => setResolving(true)}>
+                  Resolve
+                </Button>
+              )}
+            </div>
+          )}
           {file && exists && socket ? (
             <FilePane
               key={file}
@@ -192,6 +212,15 @@ function SessionPage() {
         )}
       </div>
 
+      {resolving && (
+        <ResolveDialog
+          slug={slug}
+          session={id}
+          branch={workspace.default_branch}
+          conflicts={session.conflicts}
+          onClose={() => setResolving(false)}
+        />
+      )}
       {committing && (
         <CommitDialog
           slug={slug}

@@ -4,6 +4,7 @@ mod collab;
 mod config;
 mod db;
 mod git;
+mod sync;
 mod typst;
 
 use std::sync::Arc;
@@ -54,6 +55,28 @@ async fn main() -> Result<()> {
             hourly.tick().await;
             if let Err(e) = db::delete_expired_sessions(&db).await {
                 tracing::warn!("deleting expired sessions: {e:#}");
+            }
+        }
+    });
+
+    // GitHub's webhook announces outside pushes right away; this catches any it misses.
+    tokio::spawn({
+        let state = state.clone();
+        async move {
+            let mut tick = tokio::time::interval(state.config.sync_interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                match db::workspaces_being_edited(&state.db).await {
+                    Ok(workspaces) => {
+                        for workspace in workspaces {
+                            if let Err(e) = sync::workspace(&state, &workspace).await {
+                                tracing::warn!(repo = %workspace.repo, "syncing: {e:#}");
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!("listing workspaces to sync: {e:#}"),
+                }
             }
         }
     });

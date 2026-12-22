@@ -204,3 +204,39 @@ pub async fn close_session(db: &PgPool, session_id: Uuid) -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// The session is now compared against `base_commit`; its contributors stay.
+pub async fn set_session_base(db: &PgPool, session_id: Uuid, base_commit: &str) -> Result<()> {
+    sqlx::query("UPDATE edit_sessions SET base_commit = $2 WHERE id = $1")
+        .bind(session_id)
+        .bind(base_commit)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct WorkspaceRepo {
+    pub id: Uuid,
+    pub repo: String,
+    pub default_branch: String,
+}
+
+/// Workspaces with at least one open session.
+pub async fn workspaces_being_edited(db: &PgPool) -> Result<Vec<WorkspaceRepo>> {
+    Ok(sqlx::query_as(
+        "SELECT w.id, w.repo, w.default_branch FROM workspaces w
+         WHERE EXISTS (SELECT 1 FROM edit_sessions s WHERE s.workspace_id = w.id AND s.status = 'open')",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
+pub async fn workspace_by_repo(db: &PgPool, repo: &str) -> Result<Option<WorkspaceRepo>> {
+    Ok(sqlx::query_as(
+        "SELECT id, repo, default_branch FROM workspaces WHERE lower(repo) = lower($1)",
+    )
+    .bind(repo)
+    .fetch_optional(db)
+    .await?)
+}

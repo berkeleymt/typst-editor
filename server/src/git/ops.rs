@@ -168,15 +168,8 @@ pub fn commit_changes(
                 if base.get_path(Path::new(to)).is_ok() {
                     bail!("{to} already exists");
                 }
-                let mode = if entry.kind() == Some(ObjectType::Tree) {
-                    FileMode::Tree
-                } else if entry.filemode() == i32::from(FileMode::BlobExecutable) {
-                    FileMode::BlobExecutable
-                } else {
-                    FileMode::Blob
-                };
                 update.remove(from)?;
-                update.upsert(to, entry.id(), mode)?;
+                update.upsert(to, entry.id(), file_mode(&entry))?;
             }
         }
     }
@@ -231,15 +224,12 @@ pub fn squash(
 
     let mut merged = repo.merge_trees(&base_tree, &head.tree()?, &session_tree, None)?;
     if merged.has_conflicts() {
-        let mut paths: Vec<String> = merged
-            .conflicts()?
-            .filter_map(|c| c.ok())
-            .filter_map(|c| c.our.or(c.their).or(c.ancestor))
-            .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
-            .collect();
-        paths.sort();
-        paths.dedup();
-        return Ok(Squash::Conflicts(paths));
+        return Ok(Squash::Conflicts(conflicting_paths(
+            repo,
+            head.id(),
+            base,
+            session,
+        )?));
     }
 
     let tree = repo.find_tree(merged.write_tree_to(repo)?)?;
@@ -248,7 +238,7 @@ pub fn squash(
         return Ok(Squash::NothingToCommit);
     }
     let author = signature(author)?;
-    let committer = Signature::now("BMT Typst", "typst@berkeley.mt")?;
+    let committer = editor_signature()?;
     let commit = repo.commit(
         Some(&branch_ref),
         &author,
@@ -258,6 +248,195 @@ pub fn squash(
         &[&head],
     )?;
     Ok(Squash::Committed(commit))
+}
+
+/// Brings a session up to date with a newer default-branch commit `head`.
+///
+/// Files the session hasn't changed take `head`'s version. Files it has
+/// changed are left exactly as they are, and so is what they are compared
+/// against: the returned base is a commit on top of `head` that still holds
+/// the old version of those files. Committing later merges the two, so an
+/// outside change to a file the session also changed shows up then, as a
+/// clean merge or a conflict.
+///
+/// Returns the session's new `(base, tip)`; its ref is moved to the tip.
+pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Result<(Oid, Oid)> {
+    let tip = repo.refname_to_id(session_ref)?;
+    let base_tree = repo.find_commit(base)?.tree()?;
+    let tip_tree = repo.find_commit(tip)?.tree()?;
+    let head_commit = repo.find_commit(head)?;
+    let head_tree = head_commit.tree()?;
+
+    let changed = changed_files(repo, base, tip)?;
+    if changed.is_empty() {
+        set_ref(repo, session_ref, head, "follow")?;
+        return Ok((head, head));
+    }
+
+    // `head`, with each file the session changed put back to `from`'s version.
+    let overlay = |from: &git2::Tree| -> Result<git2::Tree> {
+        let mut update = TreeUpdateBuilder::new();
+        for file in &changed {
+            let path = Path::new(&file.path);
+            match from.get_path(path) {
+                Ok(entry) => {
+                    update.upsert(&file.path, entry.id(), file_mode(&entry))?;
+                }
+                Err(_) if head_tree.get_path(path).is_ok() => {
+                    update.remove(&file.path)?;
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(repo.find_tree(update.create_updated(repo, &head_tree)?)?)
+    };
+    let new_base_tree = overlay(&base_tree)?;
+    let new_tip_tree = overlay(&tip_tree)?;
+
+    let sig = editor_signature()?;
+    let new_base = repo.commit(
+        None,
+        &sig,
+        &sig,
+        "Session base",
+        &new_base_tree,
+        &[&head_commit],
+    )?;
+    let new_tip = repo.commit(
+        None,
+        &sig,
+        &sig,
+        "Autosave",
+        &new_tip_tree,
+        &[&repo.find_commit(new_base)?],
+    )?;
+    set_ref(repo, session_ref, new_tip, "follow")?;
+    Ok((new_base, new_tip))
+}
+
+/// The two sides of a file that can't be merged at commit.
+#[derive(Debug, Serialize)]
+pub struct Conflict {
+    pub path: String,
+    /// The session's version; `None` if the session deleted it or it isn't text.
+    pub mine: Option<String>,
+    /// The default branch's version, likewise.
+    pub theirs: Option<String>,
+}
+
+/// The files that committing the session onto `branch` would conflict on.
+pub fn conflicts(
+    repo: &Repository,
+    branch: &str,
+    base: Oid,
+    session: Oid,
+) -> Result<Vec<Conflict>> {
+    let head = branch_head(repo, branch)?;
+    let text = |commit: Oid, path: &str| -> Result<Option<String>> {
+        Ok(read_file(repo, commit, path)?.and_then(|b| String::from_utf8(b).ok()))
+    };
+    conflicting_paths(repo, head, base, session)?
+        .into_iter()
+        .map(|path| {
+            Ok(Conflict {
+                mine: text(session, &path)?,
+                theirs: text(head, &path)?,
+                path,
+            })
+        })
+        .collect()
+}
+
+fn conflicting_paths(repo: &Repository, head: Oid, base: Oid, session: Oid) -> Result<Vec<String>> {
+    let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
+    let merged = repo.merge_trees(&tree(base)?, &tree(head)?, &tree(session)?, None)?;
+    let mut paths: Vec<String> = merged
+        .conflicts()?
+        .filter_map(|c| c.ok())
+        .filter_map(|c| c.our.or(c.their).or(c.ancestor))
+        .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+pub enum Keep {
+    /// The session's version replaces the default branch's.
+    Mine,
+    /// The session takes the default branch's version, dropping its own changes to the file.
+    Theirs,
+}
+
+/// Settles a conflict on `path` one way or the other, so the next commit
+/// goes through. Returns the session's new `(base, tip)`.
+pub fn resolve(
+    repo: &Repository,
+    branch: &str,
+    base: Oid,
+    session_ref: &str,
+    path: &str,
+    keep: Keep,
+) -> Result<(Oid, Oid)> {
+    let head_tree = repo.find_commit(branch_head(repo, branch)?)?.tree()?;
+    let base_commit = repo.find_commit(base)?;
+    let tip_commit = repo.find_commit(repo.refname_to_id(session_ref)?)?;
+
+    // `tree` with `path` as the default branch has it now.
+    let with_theirs = |tree: &git2::Tree| -> Result<git2::Tree> {
+        let mut update = TreeUpdateBuilder::new();
+        match head_tree.get_path(Path::new(path)) {
+            Ok(entry) => {
+                update.upsert(path, entry.id(), file_mode(&entry))?;
+            }
+            Err(_) if tree.get_path(Path::new(path)).is_ok() => {
+                update.remove(path)?;
+            }
+            Err(_) => {}
+        }
+        Ok(repo.find_tree(update.create_updated(repo, tree)?)?)
+    };
+
+    // Comparing against the default branch's version makes the session's
+    // version of the file the only change to it.
+    let new_base_tree = with_theirs(&base_commit.tree()?)?;
+    let new_tip_tree = match keep {
+        Keep::Mine => tip_commit.tree()?,
+        Keep::Theirs => with_theirs(&tip_commit.tree()?)?,
+    };
+    let sig = editor_signature()?;
+    let new_base = repo.commit(
+        None,
+        &sig,
+        &sig,
+        "Session base",
+        &new_base_tree,
+        &[&base_commit],
+    )?;
+    let new_tip = repo.commit(
+        None,
+        &sig,
+        &sig,
+        "Autosave",
+        &new_tip_tree,
+        &[&repo.find_commit(new_base)?],
+    )?;
+    set_ref(repo, session_ref, new_tip, "resolve")?;
+    Ok((new_base, new_tip))
+}
+
+fn file_mode(entry: &git2::TreeEntry) -> FileMode {
+    if entry.kind() == Some(ObjectType::Tree) {
+        FileMode::Tree
+    } else if entry.filemode() == i32::from(FileMode::BlobExecutable) {
+        FileMode::BlobExecutable
+    } else {
+        FileMode::Blob
+    }
+}
+
+fn editor_signature() -> Result<Signature<'static>> {
+    Ok(Signature::now("BMT Typst", "typst@berkeley.mt")?)
 }
 
 /// Pushes `branch`. Fails, changing nothing, if the remote has moved on.
@@ -559,5 +738,152 @@ mod tests {
         let tip = ref_head(&repo, &session).unwrap();
         squash(&repo, "main", base, tip, &author(), "Mine").unwrap();
         assert!(push(&repo, "main").is_err());
+    }
+
+    fn read(repo: &Repository, commit: Oid, path: &str) -> Option<String> {
+        read_file(repo, commit, path)
+            .unwrap()
+            .map(|b| String::from_utf8(b).unwrap())
+    }
+
+    #[test]
+    fn follow_updates_untouched_files_and_keeps_the_sessions_changes() {
+        let (_dir, _remote, repo) = fixture();
+        let (session, base) = start_session(&repo);
+        commit_changes(
+            &repo,
+            &session,
+            &[put("main.typ", "= Mine\n")],
+            &author(),
+            "autosave",
+        )
+        .unwrap();
+        let changes = [
+            put("lib/util.typ", "#let x = 2\n"),
+            put("new.typ", "outside"),
+        ];
+        let head =
+            commit_changes(&repo, "refs/heads/main", &changes, &author(), "outside").unwrap();
+
+        let (new_base, tip) = follow(&repo, base, &session, head).unwrap();
+        assert_eq!(ref_head(&repo, &session).unwrap(), tip);
+        // Untouched files follow main; the session's file is as the session left it.
+        assert_eq!(read(&repo, tip, "lib/util.typ").unwrap(), "#let x = 2\n");
+        assert_eq!(read(&repo, tip, "new.typ").unwrap(), "outside");
+        assert_eq!(read(&repo, tip, "main.typ").unwrap(), "= Mine\n");
+        // The session still changes exactly what it changed before.
+        assert_eq!(
+            changed_files(&repo, new_base, tip).unwrap(),
+            [ChangedFile {
+                path: "main.typ".into(),
+                kind: ChangeKind::Modified
+            }]
+        );
+        assert!(matches!(
+            squash(&repo, "main", new_base, tip, &author(), "Mine").unwrap(),
+            Squash::Committed(_)
+        ));
+    }
+
+    #[test]
+    fn follow_with_no_session_changes_just_moves_to_head() {
+        let (_dir, _remote, repo) = fixture();
+        let (session, base) = start_session(&repo);
+        let head = commit_changes(
+            &repo,
+            "refs/heads/main",
+            &[put("main.typ", "= Theirs\n")],
+            &author(),
+            "outside",
+        )
+        .unwrap();
+        assert_eq!(follow(&repo, base, &session, head).unwrap(), (head, head));
+    }
+
+    #[test]
+    fn follow_leaves_a_file_both_sides_changed_to_conflict_at_commit() {
+        let (_dir, _remote, repo) = fixture();
+        let (session, base) = start_session(&repo);
+        commit_changes(
+            &repo,
+            &session,
+            &[put("main.typ", "= Mine\n")],
+            &author(),
+            "autosave",
+        )
+        .unwrap();
+        let head = commit_changes(
+            &repo,
+            "refs/heads/main",
+            &[put("main.typ", "= Theirs\n")],
+            &author(),
+            "outside",
+        )
+        .unwrap();
+
+        let (new_base, tip) = follow(&repo, base, &session, head).unwrap();
+        assert_eq!(read(&repo, tip, "main.typ").unwrap(), "= Mine\n");
+        let found = conflicts(&repo, "main", new_base, tip).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "main.typ");
+        assert_eq!(found[0].mine.as_deref(), Some("= Mine\n"));
+        assert_eq!(found[0].theirs.as_deref(), Some("= Theirs\n"));
+    }
+
+    #[test]
+    fn follow_handles_files_the_session_added_and_deleted() {
+        let (_dir, _remote, repo) = fixture();
+        let (session, base) = start_session(&repo);
+        let changes = [
+            put("added.typ", "new"),
+            Change::Delete {
+                path: "lib/util.typ".into(),
+            },
+        ];
+        commit_changes(&repo, &session, &changes, &author(), "autosave").unwrap();
+        let head = commit_changes(
+            &repo,
+            "refs/heads/main",
+            &[put("other.typ", "x")],
+            &author(),
+            "outside",
+        )
+        .unwrap();
+
+        let (new_base, tip) = follow(&repo, base, &session, head).unwrap();
+        assert_eq!(paths(&repo, tip), ["added.typ", "main.typ", "other.typ"]);
+        assert_eq!(
+            paths(&repo, new_base),
+            ["lib/util.typ", "main.typ", "other.typ"]
+        );
+    }
+
+    #[test]
+    fn resolve_keeping_mine_or_theirs_lets_the_commit_through() {
+        for (keep, expected) in [(Keep::Mine, "= Mine\n"), (Keep::Theirs, "= Theirs\n")] {
+            let (_dir, _remote, repo) = fixture();
+            let (session, base) = start_session(&repo);
+            let mine = [put("main.typ", "= Mine\n"), put("extra.typ", "kept")];
+            commit_changes(&repo, &session, &mine, &author(), "autosave").unwrap();
+            commit_changes(
+                &repo,
+                "refs/heads/main",
+                &[put("main.typ", "= Theirs\n")],
+                &author(),
+                "outside",
+            )
+            .unwrap();
+
+            let (new_base, tip) = resolve(&repo, "main", base, &session, "main.typ", keep).unwrap();
+            assert!(conflicts(&repo, "main", new_base, tip).unwrap().is_empty());
+            let Squash::Committed(commit) =
+                squash(&repo, "main", new_base, tip, &author(), "Resolved").unwrap()
+            else {
+                panic!("expected a commit");
+            };
+            assert_eq!(read(&repo, commit, "main.typ").unwrap(), expected);
+            // The session's other changes are committed either way.
+            assert_eq!(read(&repo, commit, "extra.typ").unwrap(), "kept");
+        }
     }
 }

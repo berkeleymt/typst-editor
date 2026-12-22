@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -83,11 +84,14 @@ enum Cmd {
     Flush {
         done: oneshot::Sender<Result<()>>,
     },
-    Reset {
-        reset: Reset,
-        done: oneshot::Sender<Result<()>>,
+    Exclusive {
+        job: Job,
     },
 }
+
+/// Runs once the session's live edits are in git (or with why they aren't),
+/// and says how git changed underneath the live documents.
+type Job = Box<dyn FnOnce(Result<()>) -> BoxFuture<'static, Option<Reset>> + Send>;
 
 pub struct Collab {
     db: PgPool,
@@ -180,32 +184,45 @@ impl Collab {
     /// Writes every live edit to the session's git ref now.
     pub async fn flush(&self, ctx: &SessionCtx) -> Result<()> {
         let (done, result) = oneshot::channel();
-        self.ask(ctx, Cmd::Flush { done }, result).await
+        let sent = self.session(ctx).send(Cmd::Flush { done }).await;
+        sent.ok().context("the session task stopped")?;
+        result.await.context("the session task stopped")?
     }
 
-    /// Tells the session its files changed in git underneath the live documents.
-    pub async fn reset(&self, ctx: &SessionCtx, reset: Reset) -> Result<()> {
+    /// Runs `f` on the session's git ref with nothing else touching it: live
+    /// edits are written to git first, and no edit is applied until `f` is
+    /// done and the live documents match what it left in git.
+    pub async fn exclusive<T, Fut>(
+        &self,
+        ctx: &SessionCtx,
+        f: impl FnOnce() -> Fut + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = (T, Option<Reset>)> + Send + 'static,
+    {
         let (done, result) = oneshot::channel();
-        self.ask(ctx, Cmd::Reset { reset, done }, result).await
+        let job: Job = Box::new(move |flushed| {
+            Box::pin(async move {
+                let (value, reset) = match flushed {
+                    Ok(()) => {
+                        let (value, reset) = f().await;
+                        (Ok(value), reset)
+                    }
+                    Err(e) => (Err(e), None),
+                };
+                let _ = done.send(value);
+                reset
+            })
+        });
+        let sent = self.session(ctx).send(Cmd::Exclusive { job }).await;
+        sent.ok().context("the session task stopped")?;
+        result.await.context("the session task stopped")?
     }
 
     /// The session is closed: stop its task. Anyone still connected is cut off.
     pub fn close(&self, session_id: Uuid) {
         self.sessions.lock().unwrap().remove(&session_id);
-    }
-
-    async fn ask(
-        &self,
-        ctx: &SessionCtx,
-        cmd: Cmd,
-        result: oneshot::Receiver<Result<()>>,
-    ) -> Result<()> {
-        self.session(ctx)
-            .send(cmd)
-            .await
-            .ok()
-            .context("the session task stopped")?;
-        result.await.context("the session task stopped")?
     }
 }
 
@@ -331,10 +348,14 @@ impl Session {
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);
             }
-            Cmd::Reset { reset, done } => {
-                let result = self.reset(reset).await;
-                self.broadcast_all(TREE_CHANGED);
-                let _ = done.send(result);
+            Cmd::Exclusive { job } => {
+                let flushed = self.flush().await;
+                if let Some(reset) = job(flushed).await {
+                    if let Err(e) = self.reset(reset).await {
+                        tracing::error!(session = %self.ctx.id, "resetting live documents: {e:#}");
+                    }
+                    self.broadcast_all(TREE_CHANGED);
+                }
             }
         }
     }

@@ -74,7 +74,10 @@ async fn refresh_if_due(state: &AppState, session_id: &str) {
                     db::set_refresh_token(&state.db, session_id, &sealed).await?;
                 }
             }
-            Err(RefreshError::Refused) => db::delete_session(&state.db, session_id).await?,
+            // The issuer no longer vouches for them (left the server, or revoked).
+            Err(RefreshError::Refused) => {
+                db::delete_sessions_of_same_user(&state.db, session_id).await?
+            }
             Err(RefreshError::Unknown(e)) => return Err(e),
         }
         anyhow::Ok(())
