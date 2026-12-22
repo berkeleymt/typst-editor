@@ -495,3 +495,29 @@ for (const others of [0, 1]) {
     await expect.poll(() => alice.savedText('a.typ')).toBe(`/* First\nnew */\n\n${others ? 'Last' : '/* Last */'}\n`)
   })
 }
+
+test("undoing a commit's change while someone types in the changes keeps their text, and their own undo", async ({ startSession }) => {
+  const notes = (first: string, last: string) => `${first}\n\nBring a pencil.\n\n${last}\n`
+  const [alice, bob] = await startSession({ 'a.typ': notes('No phones.', 'Be on time.') }, 'Alice', 'Bob')
+  await alice.replace('a.typ', notes('No watches.', 'Be on time.'))
+  await alice.commit('Ban watches')
+  await openChanges(alice, { 'a.typ': notes('No watches.', 'Be early.') })
+  await line(alice.page, 'Be early.').click()
+  await alice.page.keyboard.press('End')
+  await alice.page.keyboard.type(' Please.')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(notes('No watches.', 'Be early. Please.'))
+
+  await bob.page.goto(bob.session.workspacePage)
+  await bob.page.getByRole('button', { name: /, history$/ }).click()
+  await bob.page.getByRole('row', { name: 'Ban watches' }).click()
+  await bob.page.getByRole('article').getByRole('button', { name: 'Undo change a.typ' }).click()
+  await expect(line(alice.page, 'No phones.')).toBeVisible()
+  expect(await alice.savedText('a.typ')).toBe(notes('No phones.', 'Be early. Please.'))
+
+  await line(alice.page, 'Be early. Please.').click()
+  await alice.page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(notes('No phones.', 'Be early.'))
+  await alice.page.keyboard.press('ControlOrMeta+z')
+  await alice.page.keyboard.press('ControlOrMeta+Shift+Z')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(notes('No phones.', 'Be early. Please.'))
+})
