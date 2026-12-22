@@ -41,6 +41,8 @@ pub struct Live {
     pub moved: HashMap<String, String>,
     /// Times the server said the file tree changed.
     pub tree_changes: usize,
+    /// Other things the server announced to the session, as JSON.
+    pub notices: Vec<serde_json::Value>,
     /// Cursor updates received, by file.
     pub awareness: Vec<(String, Vec<u8>)>,
 }
@@ -73,6 +75,7 @@ impl Live {
             closed: HashSet::new(),
             moved: HashMap::new(),
             tree_changes: 0,
+            notices: Vec::new(),
             awareness: Vec::new(),
         })
     }
@@ -204,8 +207,11 @@ impl Live {
     async fn receive(&mut self, message: Message) -> Result<()> {
         let bytes = match message {
             Message::Text(text) => {
-                if text.as_str().contains(r#""type":"tree""#) {
+                let notice: serde_json::Value = serde_json::from_str(text.as_str())?;
+                if notice["type"] == "tree" {
                     self.tree_changes += 1;
+                } else {
+                    self.notices.push(notice);
                 }
                 return Ok(());
             }

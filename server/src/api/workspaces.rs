@@ -19,6 +19,7 @@ use futures_util::{SinkExt, StreamExt};
 use git2::Oid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::ApiError;
@@ -76,6 +77,19 @@ pub fn routes() -> Router<AppState> {
             post(jump_to_page),
         )
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
+        .route("/api/w/{workspace}/sessions/{session}/edits", get(edits))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/restore",
+            post(restore),
+        )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/saved",
+            get(saved_versions),
+        )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/saved/{version}",
+            get(saved_version),
+        )
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
         .route(
             "/api/w/{workspace}/sessions/{session}/resolve",
@@ -421,6 +435,200 @@ async fn autosave(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct FileEdits {
+    /// The server's clock now. Sent back as `as_of` when restoring, to learn
+    /// whether anyone else has edited the file since.
+    #[serde(with = "time::serde::rfc3339")]
+    #[ts(type = "string")]
+    as_of: OffsetDateTime,
+    /// Everyone who edited the file in this session, latest first.
+    editors: Vec<db::FileEditor>,
+}
+
+/// Who has edited a file in the session, and when.
+async fn edits(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Query(query): Query<FileQuery>,
+) -> Result<Json<FileEdits>, ApiError> {
+    let path = clean_path(&query.path)?;
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    // Edits are recorded when they are saved; save what is pending first.
+    state.collab.flush(&ctx(&session, &repo)).await?;
+    let (as_of, editors) = db::file_editors(&state.db, session.id, &path).await?;
+    Ok(Json(FileEdits { as_of, editors }))
+}
+
+/// Which version to put back: one from the default branch's history, or one
+/// saved when an earlier restore replaced it.
+#[derive(Deserialize)]
+struct Restore {
+    path: String,
+    commit: Option<String>,
+    saved: Option<Uuid>,
+    /// `as_of` from `edits`, read when the person opened the version. If
+    /// someone else edited the file after it, the restore is refused...
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    as_of: Option<OffsetDateTime>,
+    /// ...unless they were warned and want it anyway.
+    #[serde(default)]
+    force: bool,
+}
+
+enum Restored {
+    /// The id the replaced content was saved under; `None` if nothing changed.
+    Done(Option<Uuid>),
+    EditedBy(Vec<db::FileEditor>),
+    NoSuchVersion,
+}
+
+/// Replaces a file with an older version of it. What it replaces is saved
+/// first, and everyone in the session is told.
+async fn restore(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<Restore>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = &access.workspace;
+    let path = clean_path(&request.path)?;
+    let source = match (&request.commit, request.saved) {
+        (Some(commit), None) => Ok(Oid::from_str(commit).map_err(|_| ApiError::NotFound)?),
+        (None, Some(saved)) => Err(saved),
+        _ => return Err(bad("send either `commit` or `saved`")),
+    };
+    let (session, repo, _) = session(&state, workspace, session_id).await?;
+    let ctx = ctx(&session, &repo);
+    let author = author(&access.user);
+    let (db, branch, refname) = (
+        state.db.clone(),
+        workspace.default_branch.clone(),
+        session.branch.clone(),
+    );
+    let (user_id, file) = (access.user.id.clone(), path.clone());
+
+    let restored = state
+        .collab
+        .exclusive(&ctx, move || async move {
+            let done: anyhow::Result<Restored> = async {
+                if let (Some(as_of), false) = (request.as_of, request.force) {
+                    let others =
+                        db::file_editors_since(&db, session_id, &file, as_of, &user_id).await?;
+                    if !others.is_empty() {
+                        return Ok(Restored::EditedBy(others));
+                    }
+                }
+                let content = match source {
+                    Ok(commit) => {
+                        let file = file.clone();
+                        repo.run(move |r| {
+                            // Only history, as in `read_file_at`.
+                            let head = ops::branch_head(r, &branch)?;
+                            if commit != head
+                                && !r.graph_descendant_of(head, commit).unwrap_or(false)
+                            {
+                                return Ok(None);
+                            }
+                            ops::read_file(r, commit, &file)
+                        })
+                        .await?
+                    }
+                    Err(saved) => db::saved_version_content(&db, session_id, saved).await?,
+                };
+                let Some(content) = content else {
+                    return Ok(Restored::NoSuchVersion);
+                };
+                let current = {
+                    let (refname, file) = (refname.clone(), file.clone());
+                    repo.run(move |r| ops::read_file(r, ops::ref_head(r, &refname)?, &file))
+                        .await?
+                };
+                if current.as_deref() == Some(content.as_slice()) {
+                    return Ok(Restored::Done(None));
+                }
+                let kept = match current {
+                    Some(current) => {
+                        Some(db::save_version(&db, session_id, &file, &current, &user_id).await?)
+                    }
+                    None => None,
+                };
+                let change = Change::Put {
+                    path: file,
+                    content,
+                };
+                repo.run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
+                    .await?;
+                Ok(Restored::Done(kept))
+            }
+            .await;
+            let changed = matches!(done, Ok(Restored::Done(_)));
+            (done, changed.then_some(Reset::Paths(vec![path])))
+        })
+        .await??;
+
+    match restored {
+        Restored::Done(kept) => {
+            db::record_edit(&state.db, session.id, &access.user.id).await?;
+            let notice = json!({
+                "type": "restored",
+                "path": request.path,
+                "by": { "id": access.user.id, "name": access.user.name },
+                "saved": kept,
+            });
+            state.collab.notify(session.id, notice.to_string()).await;
+            Ok(Json(json!({ "saved": kept })))
+        }
+        Restored::EditedBy(editors) => Err(ApiError::Conflict(json!({
+            "error": "someone else has edited this file since you opened that version",
+            "edited_by": editors,
+        }))),
+        Restored::NoSuchVersion => Err(ApiError::NotFound),
+    }
+}
+
+#[derive(Deserialize)]
+struct SavedQuery {
+    path: Option<String>,
+}
+
+/// What restores in this session replaced, newest first.
+async fn saved_versions(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Query(query): Query<SavedQuery>,
+) -> Result<Json<Vec<db::SavedVersion>>, ApiError> {
+    let path = query.path.as_deref().map(clean_path).transpose()?;
+    let (session, _, _) = session(&state, &access.workspace, session_id).await?;
+    Ok(Json(
+        db::saved_versions(&state.db, session.id, path.as_deref()).await?,
+    ))
+}
+
+async fn saved_version(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id, version)): Path<(String, Uuid, Uuid)>,
+) -> Result<Response, ApiError> {
+    let (session, _, _) = session(&state, &access.workspace, session_id).await?;
+    let content = db::saved_version_content(&state.db, session.id, version)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        content,
+    )
+        .into_response())
+}
+
 /// The session's websocket: live edits and cursors for the files a browser
 /// has open, and a nudge whenever the file tree changes.
 async fn live(
@@ -454,7 +662,7 @@ async fn relay(socket: WebSocket, mut connection: Connection) {
             out = connection.out.recv() => {
                 let message = match out {
                     Some(Out::Binary(bytes)) => Message::Binary(bytes.into()),
-                    Some(Out::Text(text)) => Message::Text(text.into()),
+                    Some(Out::Text(text)) => Message::Text(text.into_owned().into()),
                     // The session dropped this browser (closed, or it fell behind).
                     None => break,
                 };

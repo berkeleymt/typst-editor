@@ -178,14 +178,14 @@ impl App {
     }
 
     /// Changes a person's role on a workspace directly, which has no API yet.
-    pub async fn set_role(&self, slug: &str, subject_kind: &str, subject: &str, role: &str) {
+    pub async fn set_role(&self, slug: &str, subject_type: &str, subject: &str, role: &str) {
         let mut conn = PgConnection::connect(&self.db).await.unwrap();
         sqlx::query(
-            "INSERT INTO workspace_roles (workspace_id, subject_kind, subject, role)
+            "INSERT INTO workspace_roles (workspace_id, subject_type, subject, role)
              SELECT id, $2, $3, $4 FROM workspaces WHERE slug = $1",
         )
         .bind(slug)
-        .bind(subject_kind)
+        .bind(subject_type)
         .bind(subject)
         .bind(role)
         .execute(&mut conn)

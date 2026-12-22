@@ -5,6 +5,7 @@
 mod wire;
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
@@ -54,7 +55,7 @@ pub struct SessionCtx {
 /// A message for one browser.
 pub enum Out {
     Binary(Vec<u8>),
-    Text(&'static str),
+    Text(Cow<'static, str>),
 }
 
 /// The file tree may have changed; reload it.
@@ -88,6 +89,10 @@ enum Cmd {
     },
     Exclusive {
         job: Job,
+    },
+    /// Tell every browser in the session something (JSON text).
+    Notify {
+        text: String,
     },
     /// The session was discarded: drop everyone and stop.
     Close,
@@ -224,6 +229,14 @@ impl Collab {
         result.await.context("the session task stopped")?
     }
 
+    /// Tells every browser connected to the session something, as JSON text.
+    pub async fn notify(&self, session_id: Uuid, text: String) {
+        let session = self.sessions.lock().unwrap().get(&session_id).cloned();
+        if let Some(session) = session {
+            let _ = session.send(Cmd::Notify { text }).await;
+        }
+    }
+
     /// The session is closed: stop its task. Anyone still connected is cut off.
     pub async fn close(&self, session_id: Uuid) {
         let session = self.sessions.lock().unwrap().remove(&session_id);
@@ -250,6 +263,8 @@ struct LiveDoc {
     logged: usize,
     /// Edited since the last autosave to git.
     dirty: bool,
+    /// The ids of the people who edited it since the last autosave.
+    editors: Vec<String>,
 }
 
 impl LiveDoc {
@@ -355,6 +370,7 @@ impl Session {
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);
             }
+            Cmd::Notify { text } => self.broadcast_all(text),
             Cmd::Close => unreachable!("handled by `run`"),
             Cmd::Exclusive { job } => {
                 let flushed = self.flush().await;
@@ -462,6 +478,9 @@ impl Session {
                 db::append_live_update(&self.db, self.ctx.id, path, frame.payload).await?;
                 doc.logged += 1;
                 doc.dirty = true;
+                if !doc.editors.contains(&editor.id) {
+                    doc.editors.push(editor.id.clone());
+                }
                 let others: Vec<ConnId> = doc
                     .subscribers
                     .iter()
@@ -585,6 +604,7 @@ impl Session {
                 subscribers: HashSet::new(),
                 logged,
                 dirty: false,
+                editors: Vec::new(),
             },
         );
         Ok(true)
@@ -646,6 +666,8 @@ impl Session {
             db::compact_live_doc(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
             doc.logged = 0;
             doc.dirty = false;
+            let editors = std::mem::take(&mut doc.editors);
+            db::record_file_edits(&self.db, self.ctx.id, path, &editors).await?;
         }
         self.autosave = None;
         self.broadcast_all(TREE_CHANGED);
@@ -778,10 +800,11 @@ impl Session {
         self.deliver(conn, Out::Binary(bytes));
     }
 
-    fn broadcast_all(&mut self, text: &'static str) {
+    fn broadcast_all(&mut self, text: impl Into<Cow<'static, str>>) {
+        let text = text.into();
         let conns: Vec<ConnId> = self.conns.keys().copied().collect();
         for conn in conns {
-            self.deliver(conn, Out::Text(text));
+            self.deliver(conn, Out::Text(text.clone()));
         }
     }
 
