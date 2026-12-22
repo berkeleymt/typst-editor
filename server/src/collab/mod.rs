@@ -355,6 +355,9 @@ impl Session {
     async fn run(mut self, mut inbox: mpsc::Receiver<Cmd>) {
         if let Err(e) = self.recover().await {
             tracing::error!(session = %self.ctx.id, "recovering live edits: {e:#}");
+            // The edits are still in Postgres; try again shortly.
+            let now = Instant::now();
+            self.autosave = Some((now + AUTOSAVE_MAX, now));
         }
         loop {
             let due = self.autosave.map(|(due, _)| due);
