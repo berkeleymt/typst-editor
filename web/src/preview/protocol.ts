@@ -1,13 +1,30 @@
 /** Messages between the page and the Typst compiler worker. */
 
-export type Diagnostic = {
-  severity: 'error' | 'warning'
+export type DiagnosticPlace = {
   /** Path in the workspace, or the package it came from. */
   path: string
   /** Where it starts, both counted from 1. */
   line: number
   column: number
   message: string
+}
+
+export type Diagnostic = DiagnosticPlace & {
+  severity: 'error' | 'warning'
+  /** How Typst got there, innermost first: the import or call that led to it. */
+  trace: DiagnosticPlace[]
+}
+
+/** One page as SVG; `width` and `height` are in points. */
+export type DrawnPage = { key: number; svg: string; width: number; height: number }
+
+export type Pages = {
+  /** The key of each page, in order. A page keeps its key for as long as it looks the same. */
+  order: number[]
+  /** The pages that weren't there last time. */
+  added: DrawnPage[]
+  /** Glyphs, clips and styles the pages refer to, when they changed. */
+  shared: string | null
 }
 
 export type ToWorker =
@@ -25,4 +42,5 @@ export type FromWorker =
   /** Sent before each compile, since the worker can't say anything during one. */
   | { type: 'compiling'; id: number }
   | { type: 'failed'; message: string }
-  | { type: 'compiled'; id: number; vector: Uint8Array | null; diagnostics: Diagnostic[]; ms: number }
+  /** Each one builds on the one before, so none may be skipped. `pages` is null when there are errors. */
+  | { type: 'compiled'; id: number; pages: Pages | null; diagnostics: Diagnostic[]; ms: number }
