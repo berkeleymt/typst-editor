@@ -939,8 +939,9 @@ pub fn squash(
 
     let sides = sides(repo, head.id(), base, session, renames)?;
     let mut merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
-    if merged.has_conflicts() {
-        return Ok(Squash::Conflicts(conflicting_paths(repo, &sides)?));
+    let conflicting = conflicts_in(&merged, &sides)?;
+    if !conflicting.is_empty() {
+        return Ok(Squash::Conflicts(conflicting));
     }
 
     let tree = repo.find_tree(merged.write_tree_to(repo)?)?;
@@ -1218,12 +1219,27 @@ pub fn is_conflicting(
 
 fn conflicting_paths(repo: &Repository, sides: &Sides) -> Result<Vec<String>> {
     let merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
+    conflicts_in(&merged, sides)
+}
+
+fn conflicts_in(merged: &git2::Index, sides: &Sides) -> Result<Vec<String>> {
     let mut paths: Vec<String> = merged
         .conflicts()?
         .filter_map(|c| c.ok())
         .filter_map(|c| c.our.or(c.their).or(c.ancestor))
         .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
         .collect();
+    // Git misses some files that one side has where the other has a folder.
+    // Writing the merge would lose one of the two.
+    let all: HashSet<String> = merged
+        .iter()
+        .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
+        .collect();
+    let folders = all.iter().flat_map(|path| {
+        let ends = path.match_indices('/').map(|(end, _)| end);
+        ends.map(|end| &path[..end])
+    });
+    paths.extend(folders.filter(|f| all.contains(*f)).map(str::to_owned));
     paths.sort();
     paths.dedup();
     // A file the branch renamed is listed under its new name too, where the

@@ -917,3 +917,52 @@ async fn a_restore_still_warns_after_the_folder_is_renamed() {
         assert_eq!(warned["edited_by"][0]["name"], "Grace", "{path}");
     }
 }
+
+/// Turning a file into a folder isn't a clash with a push to other files.
+#[tokio::test]
+async fn a_file_made_into_a_folder_can_be_committed_after_a_push() {
+    let app = App::start().await;
+    let files = [("main.typ", "= Title\n"), ("chapters", "One file.\n")];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("chapters").await.ok();
+    session.write("chapters/one.typ", "One.\n").await.ok();
+    remote.push("Add a file", &[("other.typ", "Other.\n")]);
+    session.saved("other.typ", "Other.\n").await;
+    session.commit("Split").await.ok();
+    assert_eq!(remote.read("chapters/one.typ").unwrap(), "One.\n");
+}
+
+/// A file that takes the place of a folder doesn't delete one that someone
+/// adds to the folder meanwhile.
+#[tokio::test]
+async fn a_file_added_to_a_folder_restored_as_a_file_is_a_conflict() {
+    let app = App::start().await;
+    let files = [("main.typ", "= Title\n"), ("chapters", "One file.\n")];
+    let remote = app.workspace("docs", &files).await;
+    let then = remote.push("Edit", &[("main.typ", "= New title\n")]);
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("chapters").await.ok();
+    session.write("chapters/one.typ", "One.\n").await.ok();
+    session.commit("Split").await.ok();
+
+    let restore_all = format!("{}/restore-all", session.path);
+    let version = json!({ "commit": then.to_string() });
+    ada.post(&restore_all, version).await.ok();
+    remote.push(
+        "Add two",
+        &[("chapters/two.typ", "Two.\n"), ("other.typ", "Other.\n")],
+    );
+    session.saved("other.typ", "Other.\n").await;
+    let clash = session.commit("One file again").await;
+    let clash: Value = serde_json::from_slice(&clash.expect(StatusCode::CONFLICT).body).unwrap();
+    assert_eq!(clash["conflicts"], json!(["chapters"]), "{clash}");
+    assert_eq!(remote.read("chapters/two.typ").unwrap(), "Two.\n");
+    session.resolve("chapters", "theirs").await.ok();
+    assert_eq!(session.read("chapters/two.typ").await.text(), "Two.\n");
+    assert_eq!(session.read("chapters/one.typ").await.text(), "One.\n");
+}
