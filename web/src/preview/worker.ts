@@ -256,7 +256,9 @@ function withEscape(message: string, d: RawDiagnostic, lines: Line[]): string {
   const price = 'If this is a price or a plain $, type \\$ instead.'
   if (at === '$' && message.startsWith('unclosed delimiter')) return `${message}. ${price}`
   // In "$5 for one and $10 for two", the words between the prices are read as math. Typst's own hints are about math too.
-  const isAfterPrice = /(^|[^\\])\$\d[^$]*$/.test(sliceOf(line, 0, start.column))
+  // A dollar in a string or raw text is one already.
+  const before = sliceOf(line, 0, start.column).replace(/"(\\.|[^"\\])*"|`[^`]*`/g, '')
+  const isAfterPrice = /(^|[^\\])\$\.?\d[^$]*$/.test(before)
   if (isAfterPrice && message.startsWith('unknown variable')) return `${message.replace(/, hints?: .*/s, '')}. ${price}`
   return message
 }
