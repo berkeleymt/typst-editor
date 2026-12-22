@@ -266,3 +266,85 @@ for (const end of ['', '\n']) {
     await expect.poll(() => alice.savedText('a.typ')).toBe('Pasted\n')
   })
 }
+
+for (const end of ['', '\n']) {
+  test(`a paste over all of a new file is all there is in it, in a file ${end ? 'with' : 'without'} a line break at its end`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'A' }, 'Alice')
+    const { page } = alice
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await alice.open('a.typ')
+    await openChanges(alice, { 'new.typ': `One\nTwo${end}` })
+    await line(page, 'One').click()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.evaluate(() => navigator.clipboard.writeText('Pasted\nlines\n'))
+    await page.keyboard.press('ControlOrMeta+v')
+    await expect.poll(() => alice.savedText('new.typ')).toBe('Pasted\nlines\n')
+    await expect.poll(() => shown(page)).toEqual(['+Pasted', '+lines'])
+  })
+}
+
+test('an escaped dollar gets no closing one', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'New\n' })
+  await line(page, 'New').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' \\$5')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('New \\$5\n')
+})
+
+test('what undo leaves without changes can be redone', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\n', 'b.typ': 'Beta\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await alice.typeAtEndOf(1, ' more')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('One more\n')
+  expect((await page.context().request.put(`${alice.session.api}/files/b.typ`, { data: 'Beta new\n' })).ok()).toBe(true)
+  // Without loading the page again, which would lose what can be undone.
+  await (await alice.openChanges()).getByRole('row', { name: 'a.typ' }).click()
+  await line(page, 'One more').click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('One\n')
+  await expect(alice.page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+Shift+Z')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('One more\n')
+})
+
+test('undo keeps to the order of edits made in quick succession', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\n', 'b.typ': 'Beta\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'A\n', 'b.typ': 'B\n' })
+  await line(page, 'A').click()
+  await page.keyboard.press('End')
+  // All in one go, so well within the time that joins edits.
+  await page.locator('.cm-content').evaluate((dom) => {
+    const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+    for (const [after, insert] of [['A', '1'], ['B', '2'], ['A1', '3']]) {
+      const { doc } = view.state
+      const at = doc.toString().split('\n').indexOf(after) + 1
+      view.dispatch({ changes: { from: doc.line(at).to, insert }, userEvent: 'input.type' })
+    }
+  })
+  const saved = (a: string, b: string) => expect.poll(async () => [await alice.savedText('a.typ'), await alice.savedText('b.typ')]).toEqual([a, b])
+  await saved('A13\n', 'B2\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('A1\n', 'B2\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('A1\n', 'B\n')
+})
+
+test("replacing thousands of matches doesn't hold up the page", async ({ startSession }) => {
+  const rows = (word: string) => Array.from({ length: 5000 }, (_, i) => `The ${word} of line ${i}`).join('\n')
+  const [alice] = await startSession({ 'a.typ': `Old\n${rows('title')}\n` }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': `New\n${rows('title')}\n` })
+  await line(page, 'New').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.getByRole('textbox', { name: 'Find' }).fill('title')
+  await page.getByRole('textbox', { name: 'Replace' }).fill('heading')
+  await page.getByRole('button', { name: 'replace all' }).click()
+  await expect.poll(() => alice.savedText('a.typ')).toBe(`New\n${rows('heading')}\n`)
+})

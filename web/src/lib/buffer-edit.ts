@@ -18,9 +18,9 @@ export type Edit = {
   lead?: number
 }
 
-/** The edit without what the ones before it in the same text already replaced; null if nothing is left of it. */
-export function afterEdits(edit: Edit, before: Edit[]): Edit | null {
-  const from = Math.max(edit.at, ...before.map(({ at, remove }) => at + remove))
+/** The edit without what the one before it in the same text already replaced; null if nothing is left of it. */
+export function afterEdit(edit: Edit, before: Edit | undefined): Edit | null {
+  const from = before ? Math.max(edit.at, before.at + before.remove) : edit.at
   if (from === edit.at) return edit
   const remove = Math.max(edit.at + edit.remove - from, 0)
   return remove > 0 || edit.insert ? { ...edit, at: from, remove } : null
@@ -77,7 +77,12 @@ function rowsOf(section: Section): Row[] {
   found.set(section, rows)
   return rows
 }
-const currentRows = (section: Section) => rowsOf(section).filter((row) => row.isCurrent)
+const foundCurrent = new WeakMap<Section, Row[]>()
+function currentRows(section: Section): Row[] {
+  let rows = foundCurrent.get(section)
+  if (!rows) foundCurrent.set(section, (rows = rowsOf(section).filter((row) => row.isCurrent)))
+  return rows
+}
 
 export type Place = { path: string; offset: number }
 

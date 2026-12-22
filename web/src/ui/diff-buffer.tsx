@@ -12,7 +12,7 @@ import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'rea
 import { createPortal } from 'react-dom'
 import * as Y from 'yjs'
 
-import { afterEdits, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
+import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
 import { escapes } from '@/lib/editor-setup'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
@@ -295,6 +295,9 @@ function follow(sections: Section[], files: BufferFile[]) {
 type Typed = { path: string; edits: Edit[] }
 const typed = StateEffect.define<Typed[]>()
 
+/** With more changes at once than this, as in replacing everywhere, the files are compared again right away: drawing each change in place takes longer. */
+const MOST_IN_PLACE = 50
+
 const NOT_HERE = "Removed lines can't be changed"
 
 /** Turns what is typed in the buffer into edits of the files it shows. */
@@ -306,6 +309,8 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   const { head } = tr.startState.selection.main
 
   const changes: { from: number; to: number; insert: string; start: number; end: number; edits: { path: string; edit: Edit }[] }[] = []
+  const ends = sections.map(endOf)
+  const lastEdits = new Map<string, Edit>()
   let isBetweenFiles = false
   let isClipped = false
   tr.changes.iterChanges((from, to, start, end, inserted) => {
@@ -315,14 +320,15 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     let left = insert
     const edits: { path: string; edit: Edit }[] = []
     sections.forEach((section, i) => {
-      if (section.from > to || endOf(section) < from || !('live' in section.file && section.file.live)) return
+      if (section.from > to || ends[i] < from || !('live' in section.file && section.file.live)) return
       const { path } = section.file
       const whole = editIn(section, from, to, left, i === sections.length - 1)
       // On both sides of a removed line is the same line break.
-      const edit = whole && afterEdits(whole, changes.flatMap((c) => c.edits.filter((e) => e.path === path).map((e) => e.edit)))
+      const edit = whole && afterEdit(whole, lastEdits.get(path))
       if (edit !== whole) isClipped = true
       if (!edit) return
       edits.push({ path, edit })
+      lastEdits.set(path, edit)
       left = ''
     })
     changes.push({ from, to, insert, start, end, edits: left ? [] : edits })
@@ -343,12 +349,17 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
 
   // From the end on, so that each edit's place still counts for the ones after it.
   const byFile = new Map<string, Edit[]>()
-  for (const { edits } of changes.toReversed()) for (const { path, edit } of edits) byFile.set(path, [...(byFile.get(path) ?? []), edit])
+  for (const { edits } of changes.toReversed()) {
+    for (const { path, edit } of edits) {
+      if (!byFile.has(path)) byFile.set(path, [])
+      byFile.get(path)!.push(edit)
+    }
+  }
   const textNow = (section: Section) => (byFile.get(section.file.path) ?? []).reduce(applyEdit, section.source ?? '')
   const effect = typed.of([...byFile].map(([path, edits]) => ({ path, edits })))
 
-  let inPlace: Section[] | null = isClipped ? null : sections
-  for (const { from, to, insert, edits } of changes.toReversed()) {
+  let inPlace: Section[] | null = isClipped || changes.length > MOST_IN_PLACE ? null : sections
+  for (const { from, to, insert, edits } of inPlace ? changes.toReversed() : []) {
     const section = edits.length === 1 && sections.find((s) => s.file.path === edits[0].path)
     inPlace = section && inPlace ? editInPlace(inPlace, from, to, insert, textNow(section)) : null
   }
