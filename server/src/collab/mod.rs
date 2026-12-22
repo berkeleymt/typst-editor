@@ -829,15 +829,13 @@ fn set_text(doc: &Doc, text: &str) -> Result<bool> {
     if current == text {
         return Ok(false);
     }
+    // Without a newline at its end, a last line that text is added after would
+    // count as changed, and could be matched with a later copy of itself.
+    let common = common_prefix(&current, text);
+    let parts = changed_parts(&current[common..], &text[common..])?;
     // Last change first, so the offsets of those before it stay right.
-    for (at, old, new) in changed_parts(&current, text)?.into_iter().rev() {
-        // Offsets are in UTF-8 bytes (yrs's default), cut at character boundaries.
-        let prefix: usize = old
-            .chars()
-            .zip(new.chars())
-            .take_while(|(a, b)| a == b)
-            .map(|(a, _)| a.len_utf8())
-            .sum();
+    for (at, old, new) in parts.into_iter().rev() {
+        let prefix = common_prefix(old, new);
         let suffix: usize = old[prefix..]
             .chars()
             .rev()
@@ -845,7 +843,7 @@ fn set_text(doc: &Doc, text: &str) -> Result<bool> {
             .take_while(|(a, b)| a == b)
             .map(|(a, _)| a.len_utf8())
             .sum();
-        let start = (at + prefix) as u32;
+        let start = (common + at + prefix) as u32;
         let removed = old.len() - prefix - suffix;
         if removed > 0 {
             shared.remove_range(&mut txn, start, removed as u32);
@@ -856,6 +854,16 @@ fn set_text(doc: &Doc, text: &str) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// How much the two start with in common, in UTF-8 bytes (yrs's offsets), cut
+/// at a character boundary.
+fn common_prefix(a: &str, b: &str) -> usize {
+    a.chars()
+        .zip(b.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum()
 }
 
 /// The lines that differ, as (offset in `old`, old text, new text), in order.

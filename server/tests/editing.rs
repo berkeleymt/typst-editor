@@ -168,6 +168,33 @@ async fn text_typed_offline_stays_in_place_when_a_push_changes_both_ends() {
     assert_eq!(g.text("main.typ"), merged);
 }
 
+/// A push adds a copy of the last line, which has no newline. Grace's offline
+/// edit to the line stays in the line she edited.
+#[tokio::test]
+async fn text_deleted_offline_goes_from_its_own_line_when_a_push_adds_a_copy_of_it() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "Alpha\nBravo")]).await;
+    app.idp.person("grace", &[STAFF]);
+    let grace = app.sign_in("grace").await;
+    let session = grace.start_session("docs").await;
+    let mut g = session.live().await;
+    g.open("main.typ").await;
+    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
+    let mut offline = g.take("main.typ");
+    g.vanish();
+    support::live::edit(&mut offline, |t, txn| t.remove_range(txn, 7, 1));
+
+    let pushed = "Alpha\nBravo\n\nAlpha\nBravo";
+    remote.push("Copy", &[("main.typ", pushed)]);
+    session.saved("main.typ", pushed).await;
+
+    let mut g = session.live().await;
+    g.reopen("main.typ", offline, &doc_id).await;
+    session
+        .saved("main.typ", "Alpha\nBavo\n\nAlpha\nBravo")
+        .await;
+}
+
 /// A push changes the file Ada has open. Her cursor stays where it was: what
 /// she types next lands where she was typing, not at the top of the file.
 #[tokio::test]
