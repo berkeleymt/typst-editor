@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useSyncExternalStore } from 'react'
+import { type ComponentProps, type Ref, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
@@ -8,20 +8,23 @@ import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
 import type { LiveFile, SessionSocket } from '../lib/live'
 import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
-import { CodeEditor } from '../ui/code-editor'
+import { relative } from '../lsp/files'
+import { CodeEditor, type EditorHandle } from '../ui/code-editor'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
 import { personColor } from '../ui/person'
+import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
-  imagePane: { display: 'grid', placeItems: 'center', height: '100%', overflow: 'auto', padding: 24 },
-  image: { maxWidth: '100%', maxHeight: '100%' },
+  imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.window },
+  // White in both themes, like the page: dark drawings on a transparent background stay readable.
+  image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', backgroundColor: 'white', outline: `1px solid ${color.lineStrong}` },
 })
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'text' | 'awareness' | 'language' | 'compareTo'>
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'awareness' | 'language' | 'compareTo'>
 
 export const ImageView = ({ src, path }: { src: string; path: string }) => (
   <div {...stylex.props(styles.imagePane)}>
@@ -60,7 +63,14 @@ export function CommittedSource({ workspace, commit, path, ...editor }: Committe
   return shared && <CodeEditor {...editor} text={shared.doc.getText('content')} awareness={shared.awareness} />
 }
 
+export type LiveSourceHandle = {
+  path: string
+  /** Writes an `#image(…)` for each path below the cursor's line. */
+  insertImages: (paths: string[]) => void
+}
+
 type LiveProps = EditorOptions & {
+  handle?: Ref<LiveSourceHandle>
   socket: SessionSocket
   path: string
   /** The file on the default branch that this one is marked as different from: the commit, and its path there. */
@@ -72,7 +82,20 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor }: LiveProps) {
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ...editor }: LiveProps) {
+  const inside = useRef<EditorHandle>(null)
+  useImperativeHandle(
+    handle,
+    () => ({
+      path,
+      insertImages: (images) => {
+        const folder = path.split('/').slice(0, -1)
+        const calls = images.map((image) => `#image("${relative(folder, image).replace(/[\\"]/g, '\\$&')}")`)
+        inside.current?.insertLine(calls.join('\n'))
+      },
+    }),
+    [path],
+  )
   const { data: me } = useSuspenseQuery(meQuery)
   const { data: original } = useQuery({
     ...baseFileQuery(socket.workspace, socket.sessionId, base.commit, base.path),
@@ -90,8 +113,8 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
 
   // Your name and color beside your cursor in other people's editors.
   const user = useMemo(() => {
-    const color = personColor(me?.id ?? '')
-    return { name: me?.name ?? 'Someone', color, colorLight: `color-mix(in oklab, ${color} 25%, transparent)` }
+    const own = personColor(me?.id ?? '')
+    return { name: me?.name ?? 'Someone', color: own, colorLight: `color-mix(in oklab, ${own} 25%, transparent)` }
   }, [me])
   useEffect(() => {
     if (!awareness) return
@@ -107,7 +130,7 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
   }, [onLiveText, path, text])
 
   if (state === 'gone') return <NotText path={path} />
-  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return text && awareness && <CodeEditor {...editor} handle={inside} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
 function useLiveFile(socket: SessionSocket, path: string, onMoved: (to: string) => void) {
