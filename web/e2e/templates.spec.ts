@@ -31,4 +31,13 @@ test('a template lists what uses it, and its empty preview offers those document
   await users.filter({ hasText: 'poster.typ' }).click()
   await expect.poll(() => alice.text()).toContain('Seven owls')
   await expect(page.getByRole('button', { name: /^Used by/ })).toBeHidden()
+
+  // Beside a pinned preview that fills the window, the file opened comes into view.
+  await alice.open('lib/colors.typ')
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect(page.locator('.cm-editor')).toBeHidden()
+  await page.getByRole('button', { name: 'Used by 3 files' }).click()
+  await users.filter({ hasText: 'poster.typ' }).click()
+  await expect.poll(() => alice.text()).toContain('Seven owls')
+  await expect(page.locator('.cm-editor')).toBeVisible()
 })

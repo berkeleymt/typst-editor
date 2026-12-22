@@ -350,6 +350,11 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo({ ...place })
     if (place.path !== file) void navigate({ search: { file: place.path } })
   }
+  function openUser(path: string) {
+    // A pinned preview doesn't follow the file, which would stay out of sight.
+    if (view === 'read' && pinned.some(has)) setView('split')
+    show(path)
+  }
   const openProblem = ({ place }: Problem) => place && openAt(place)
   async function showInPreview() {
     if (!compiled || !file || !at) return
@@ -580,7 +585,7 @@ function Workspace({ slug }: { slug: string }) {
             )}
             <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
-            <UsedBy users={users} onOpen={show} />
+            <UsedBy users={users} onOpen={openUser} />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
         }
