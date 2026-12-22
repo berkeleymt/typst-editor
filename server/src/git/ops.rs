@@ -448,6 +448,35 @@ pub fn put_back(
     Ok(())
 }
 
+/// Copies the file `path` beside itself, under a name that is free, and returns
+/// that name: `intro-copy.typ`, then `intro-copy-2.typ`. `None` if there is no
+/// such file. No spaces in it, as path completions can't read those.
+pub fn duplicate_file(
+    repo: &Repository,
+    refname: &str,
+    path: &str,
+    author: &Author,
+) -> Result<Option<String>> {
+    let tip = ref_head(repo, refname)?;
+    let Some(entry) = file_entry(repo, tip, path)? else {
+        return Ok(None);
+    };
+    let tree = repo.find_commit(tip)?.tree()?;
+    let name_at = path.rfind('/').map_or(0, |slash| slash + 1);
+    let (stem, ending) = match path[name_at..].rfind('.') {
+        Some(dot) if dot > 0 => path.split_at(name_at + dot),
+        _ => (path, ""),
+    };
+    let mut copy = format!("{stem}-copy{ending}");
+    let mut n = 2;
+    while entry_at(&tree, &copy).is_some() {
+        copy = format!("{stem}-copy-{n}{ending}");
+        n += 1;
+    }
+    put_back(repo, refname, &[(copy.clone(), Some(entry))], author)?;
+    Ok(Some(copy))
+}
+
 /// The files in the folder `path` at `commit`, with their content; none if
 /// `path` isn't a folder there.
 pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
@@ -1759,6 +1788,35 @@ mod tests {
         // A file named like the folder it moved to is a conflict, not an error.
         let (listed, files) = commit("notes/main.typ", false, "notes", FileMode::Blob);
         assert_eq!((listed, files), (vec!["notes".to_owned()], None));
+    }
+
+    #[test]
+    fn a_duplicate_is_the_same_kind_of_file_under_a_free_name() {
+        let (_dir, _remote, repo) = fixture();
+        let main = "refs/heads/main";
+        let link = (repo.blob(b"main.typ").unwrap(), FileMode::Link.into());
+        let script = (repo.blob(b"make").unwrap(), FileMode::BlobExecutable.into());
+        let files = [
+            ("a.b/link.typ".to_owned(), Some(link)),
+            ("a.b/run".to_owned(), Some(script)),
+            ("a.b/run-copy/inside.typ".to_owned(), Some(link)),
+            (".hidden".to_owned(), Some(link)),
+        ];
+        put_back(&repo, main, &files, &author()).unwrap();
+
+        let duplicate = |path: &str| duplicate_file(&repo, main, path, &author()).unwrap();
+        let entry = |path: &str| file_entry(&repo, ref_head(&repo, main).unwrap(), path).unwrap();
+        for (path, copy, same) in [
+            ("a.b/link.typ", "a.b/link-copy.typ", link),
+            ("a.b/link.typ", "a.b/link-copy-2.typ", link),
+            ("a.b/run", "a.b/run-copy-2", script),
+            (".hidden", ".hidden-copy", link),
+        ] {
+            assert_eq!(duplicate(path).as_deref(), Some(copy));
+            assert_eq!(entry(copy), Some(same));
+        }
+        assert_eq!(duplicate("a.b"), None);
+        assert_eq!(duplicate("missing.typ"), None);
     }
 
     #[test]
