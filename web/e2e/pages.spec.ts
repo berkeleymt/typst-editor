@@ -25,7 +25,7 @@ test("a file with an error doesn't show the last file's pages", async ({ startSe
   await expect(alice.preview.getByText('Badger')).not.toBeAttached()
 })
 
-test.fail('a link to another place in the document scrolls there', async ({ startSession }) => {
+test('a link to another place in the document scrolls there', async ({ startSession }) => {
   const [alice] = await startSession(
     { 'main.typ': '#link(<target>)[Go there]\n#pagebreak()\n#pagebreak()\n#pagebreak()\n= Walrus <target>' },
     'Alice',

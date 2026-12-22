@@ -17,7 +17,7 @@ pub async fn workspace(state: &AppState, workspace: &WorkspaceRepo) -> Result<()
     let branch = workspace.default_branch.clone();
     let token = repo.token().await?;
     let head = repo
-        .run(move |r| {
+        .run_remote(move |r| {
             ops::fetch(r, &branch, &token)?;
             ops::branch_head(r, &branch)
         })

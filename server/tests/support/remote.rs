@@ -11,14 +11,18 @@ pub struct Remote {
 
 impl Remote {
     pub fn create(path: &Path, files: &[(&str, &str)]) -> Self {
+        let remote = Self::create_empty(path);
+        remote.push("Initial files", files);
+        remote
+    }
+
+    pub fn create_empty(path: &Path) -> Self {
         std::fs::create_dir_all(path).unwrap();
         let repo = Repository::init_bare(path).unwrap();
         repo.set_head("refs/heads/main").unwrap();
-        let remote = Self {
+        Self {
             path: path.to_owned(),
-        };
-        remote.push("Initial files", files);
-        remote
+        }
     }
 
     fn repo(&self) -> Repository {
@@ -123,6 +127,15 @@ impl Remote {
 
     pub fn delete_ref(&self, name: &str) {
         self.repo().find_reference(name).unwrap().delete().unwrap();
+    }
+
+    /// Makes the repository run `script` as a git hook.
+    pub fn hook(&self, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let hooks = self.repo().path().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join(name), script).unwrap();
+        std::fs::set_permissions(hooks.join(name), PermissionsExt::from_mode(0o755)).unwrap();
     }
 
     /// The commits on `main`, newest first.

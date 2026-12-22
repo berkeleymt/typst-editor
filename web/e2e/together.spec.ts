@@ -95,6 +95,23 @@ test('leaving a file takes your cursor out of it', async ({ startSession }) => {
   await expect(cursors).toHaveCount(1)
 })
 
+test('everyone sees each other\'s cursors again right after a reconnect', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await alice.goToEndOf(1)
+  await bob.goToEndOf(2)
+  const seenBy = (person: typeof alice) => person.page.locator('.cm-ySelectionCaret')
+  await expect(seenBy(alice)).toHaveCount(1)
+  await expect(seenBy(bob)).toHaveCount(1)
+  await bob.goOffline()
+  await expect(seenBy(alice)).toHaveCount(0)
+  await expect(seenBy(bob)).toHaveCount(0)
+  await bob.goOnline()
+  // Nobody moves. Cursors are also announced every 15 seconds or so, which is too late.
+  await expect(seenBy(bob)).toHaveCount(1, { timeout: 5_000 })
+  await expect(seenBy(alice)).toHaveCount(1, { timeout: 5_000 })
+})
+
 test('switching vim keys on or off keeps one undo history', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.open('main.typ')
@@ -270,6 +287,79 @@ test('offline edits are sent again when the connection drops while they are bein
   await lost
   await bob.open('other.typ')
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
+})
+
+for (const change of ['renamed', 'deleted'] as const) {
+  test(`text on its way when a colleague ${change} the file is not lost`, async ({ startSession }) => {
+    const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+    await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+    bob.network.goSilent()
+    await bob.typeAtEndOf(1, ' late')
+    const { request } = alice.page.context()
+    const { api } = alice.session
+    const response =
+      change === 'renamed'
+        ? await request.post(`${api}/rename`, { data: { from: 'main.typ', to: 'moved.typ' } })
+        : await request.delete(`${api}/files/main.typ`)
+    expect(response.ok()).toBe(true)
+    bob.network.recover()
+    const text = 'Alpha late\nBravo\nCharlie'
+    if (change === 'renamed') await expect.poll(() => alice.savedText('moved.typ')).toBe(text)
+    // Kept on Bob's device to show him, as for text typed offline.
+    else await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text }])
+  })
+}
+
+test('offline text from a deleted file is not lost when the browser has no room to keep it', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' offline')
+  await bob.page.evaluate(() => {
+    for (let size = 4_000_000; size >= 1; size = Math.floor(size / 2)) {
+      try {
+        for (let i = 0; ; i++) localStorage.setItem(`filler-${size}-${i}`, 'x'.repeat(size))
+      } catch {
+        // Full for this size; fill the rest with smaller ones.
+      }
+    }
+  })
+  const file = `${alice.session.api}/files/main.typ`
+  expect((await alice.page.context().request.delete(file)).ok()).toBe(true)
+  const refused = bob.page.waitForEvent('pageerror')
+  await bob.goOnline()
+  await refused
+  await bob.page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) if (key.startsWith('filler')) localStorage.removeItem(key)
+  })
+  await bob.open('other.typ')
+  await expect
+    .poll(() => bob.keptTexts())
+    .toEqual([{ path: 'main.typ', text: 'Alpha offline\nBravo\nCharlie' }])
+})
+
+test('text from a file deleted twice is kept both times', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  const { request } = alice.page.context()
+  const file = `${alice.session.api}/files/main.typ`
+  const deleteWhileTyping = async () => {
+    bob.network.goSilent()
+    await bob.typeAtEndOf(1, ' late')
+    expect((await request.delete(file)).ok()).toBe(true)
+    bob.network.recover()
+  }
+  await deleteWhileTyping()
+  await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'First late' }])
+  expect((await request.put(file, { data: 'Second' })).ok()).toBe(true)
+  await bob.open('main.typ')
+  await deleteWhileTyping()
+  await expect
+    .poll(() => bob.keptTexts())
+    .toEqual([
+      { path: 'main.typ', text: 'First late' },
+      { path: 'main.typ', text: 'Second late' },
+    ])
 })
 
 test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession }) => {
