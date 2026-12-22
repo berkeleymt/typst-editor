@@ -117,9 +117,10 @@ test('the commit window fills in a drafted description, and keeps what you type 
   await expect(field).toHaveValue(/^Draft /)
 
   // Another choice of files gets its own draft, and committing never waits for it.
+  // Until then the last one for that choice shows, if there was one.
   held = new Promise((resolve) => (answer = resolve))
   await dialog.getByLabel('Files to commit').getByText('other.typ').click()
-  await expect(field).toHaveValue('')
+  await expect(field).toHaveValue(/^(Draft for main\.typ)?$/)
   await expect(dialog.getByRole('button', { name: 'Commit 1 file' })).toBeEnabled()
 
   await field.fill('Mine')

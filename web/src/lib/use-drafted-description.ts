@@ -22,7 +22,8 @@ export function useDraftedDescription({ slug, session, paths }: Drafted): { text
   const chosen = paths.toSorted()
   const isChosen = (f: { path: string }) => chosen.includes(f.path)
   const version = [session.base_commit, session.files.filter(isChosen).map((f) => f.blob), session.changes.filter(isChosen)]
-  const about = ['drafted-description', slug, session.id, chosen]
+  // As text, because a list in a key also matches longer lists that start with it.
+  const about = ['drafted-description', slug, session.id, JSON.stringify(chosen)]
   const cache = useQueryClient().getQueryCache()
   const { data, isLoading } = useQuery({
     queryKey: [...about, version],
