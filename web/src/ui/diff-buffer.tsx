@@ -70,17 +70,66 @@ function kept(old: Section[], next: Section[]) {
   return pairs
 }
 
-/** The changes from one text to another by whole lines, so that a cursor in a line that stays is still in it after. */
-function lineChanges(old: string, next: string) {
-  const changes: { from: number; to: number; insert: string }[] = []
-  const lines = (text: string) => text.split(/(?<=\n)/)
-  let at = 0
-  for (const { added, removed, value } of diffArrays(lines(old), lines(next))) {
-    const text = value.join('')
-    if (added) changes.push({ from: at, to: at, insert: text })
-    if (removed) changes.push({ from: at, to: at + text.length, insert: '' })
-    if (!added) at += text.length
+type Change = { from: number; to: number; insert: string }
+
+/**
+ * The changes from one text to another by whole lines, so that a cursor in a
+ * line that stays is still in it after. Each file is compared with itself only.
+ */
+function lineChanges(old: Section[], next: Section[]): Change[] {
+  const changes: Change[] = []
+  const replace = (from: number, to: number, insert: string) => {
+    const last = changes.at(-1)
+    if (last?.to === from) {
+      last.to = to
+      last.insert += insert
+    } else if (from < to || insert) changes.push({ from, to, insert })
   }
+  // A removed line isn't the same as a current one with its text.
+  const linesIn = (section: Section) => section.lines.map(({ kind, text }) => `${kind === 'removed' ? '-' : '+'}${text}\n`)
+  const textIn = (lines: string[]) => lines.map((line) => line.slice(1)).join('')
+  let i = 0
+  let at = 0
+  const drop = (until: number) => {
+    for (; i < until; i++) {
+      const end = endOf(old[i]) + 1
+      replace(at, end, '')
+      at = end
+    }
+  }
+  for (const section of next) {
+    const match = old.findIndex((s, n) => n >= i && s.file.path === section.file.path)
+    const lines = linesIn(section)
+    if (match < 0) {
+      replace(at, at, textIn(lines))
+      continue
+    }
+    drop(match)
+    const before = linesIn(old[i])
+    const parts = diffArrays(before, lines, { timeout: 100 }) ?? [
+      { removed: true, added: false, value: before },
+      { removed: false, added: true, value: lines },
+    ]
+    for (const { added, removed, value } of parts) {
+      const text = textIn(value)
+      if (added) replace(at, at, text)
+      else {
+        if (removed) replace(at, at + text.length, '')
+        at += text.length
+      }
+    }
+    i++
+  }
+  drop(old.length)
+
+  // The last line has no line break after it in the buffer.
+  const end = at - 1
+  const last = changes.at(-1)
+  if (at > 0 && last?.to === at) {
+    if (last.from === at) Object.assign(last, { from: end, to: end, insert: `\n${last.insert.slice(0, -1)}` })
+    else if (last.insert) Object.assign(last, { to: end, insert: last.insert.slice(0, -1) })
+    else Object.assign(last, { from: Math.max(last.from - 1, 0), to: end })
+  } else if (at === 0 && last) last.insert = last.insert.slice(0, -1)
   return changes
 }
 
@@ -373,7 +422,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     const stale = old.filter((_, i) => !isOldKept.has(i)).flatMap((section) => foldsIn(editor.state, section.from, endOf(section)))
     if (stale.length > 0) editor.dispatch({ effects: stale.map((fold) => unfoldEffect.of(fold)) })
 
-    const changes = editor.state.changes(lineChanges(editor.state.doc.toString(), built.text))
+    const changes = editor.state.changes(lineChanges(old, built.sections))
     const cursor = changes.mapPos(editor.state.selection.main.head)
     const folds = foldsOf(built.sections.filter((_, j) => !isKept.has(j))).filter(({ value }) => cursor <= value.from || cursor >= value.to)
     editor.dispatch({ changes, effects: [setDrawn.of(draw(built, headerOf)), ...folds] })
