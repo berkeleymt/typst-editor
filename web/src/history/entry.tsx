@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 
 import type { ChangedFile } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
-import { aboutFirst, type LogEntry } from '@/lib/history'
+import { aboutFirst, filesOf, type LogEntry } from '@/lib/history'
 import { Avatar } from '@/ui/avatar'
 import { Button } from '@/ui/button'
 import { shared } from '@/ui/styles'
@@ -35,9 +35,10 @@ type Props = {
 
 /** What one commit changed, or one saved text, file by file. */
 export function Entry({ slug, entry, isAbout, onShowFile, onRestored }: Props) {
-  const { restore, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: entry.files[0]?.path, onRestored })
+  const { restore, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: filesOf(entry)[0]?.path, onRestored })
   const at = new Date(entry.time * 1000)
-  const files = isAbout ? aboutFirst(entry.files, isAbout) : entry.files
+  const all = filesOf(entry)
+  const files = isAbout ? aboutFirst(all, isAbout) : all
   const about = isAbout && files.some(isAbout) ? isAbout : undefined
   return (
     <article aria-label={entry.summary} {...stylex.props(styles.root)}>
