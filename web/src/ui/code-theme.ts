@@ -67,7 +67,13 @@ const look = EditorView.theme({
 
   // Below dialogs, which can open while one shows.
   '.cm-tooltip': { ...floating, zIndex: '30', overflow: 'hidden', fontFamily: font.ui, fontSize: text.body },
-  '.cm-tooltip.cm-lsp-signature-tooltip': { boxSizing: 'border-box', maxWidth: 'min(30em, var(--editor-width))' },
+  '.cm-tooltip.cm-lsp-signature-tooltip': {
+    boxSizing: 'border-box',
+    maxWidth: 'min(30em, var(--editor-width))',
+    overflowY: 'auto',
+    overflowWrap: 'anywhere',
+    outline: 'none',
+  },
   '.cm-tooltip-autocomplete > ul': { padding: '4px', fontFamily: `${font.code} !important`, maxHeight: '260px' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 8px !important', borderRadius: radius.inner },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: color.pressed, color: color.ink },

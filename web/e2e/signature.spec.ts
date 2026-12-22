@@ -41,14 +41,38 @@ test("a function's parameters close on Escape and on a click outside the editor"
   await page.keyboard.press('Escape')
   await expect(popup(alice)).toHaveCount(0)
 
+  // Also when the answer is still on its way.
+  await page.keyboard.press('Control+Shift+Space')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(1_000)
+  await expect(popup(alice)).toHaveCount(0)
+
   await askFor(alice)
-  // Scrolling it or clicking in it isn't leaving.
-  await popup(alice).click()
-  await page.waitForTimeout(500)
-  await expect(popup(alice)).toBeVisible()
   await page.getByText('Files', { exact: true }).click()
   await expect(popup(alice)).toHaveCount(0)
 
   // It still works after being closed.
   await askFor(alice)
+})
+
+test("a function's parameters can be scrolled and copied from", async ({ startSession }) => {
+  const [alice] = await startSession(FILE, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await askFor(alice)
+  await popup(alice).hover()
+  await page.mouse.wheel(0, 60)
+  await expect.poll(() => popup(alice).evaluate((e) => e.scrollTop)).toBeGreaterThan(0)
+
+  await popup(alice).dblclick()
+  await expect.poll(() => page.evaluate(() => getSelection()!.toString().trim())).not.toBe('')
+  await expect(popup(alice)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(popup(alice)).toHaveCount(0)
+  await expect(alice.page.locator('.cm-content')).toBeFocused()
+
+  await askFor(alice)
+  await popup(alice).click()
+  await page.getByText('Files', { exact: true }).click()
+  await expect(popup(alice)).toHaveCount(0)
 })
