@@ -1,4 +1,4 @@
-import { expect, test } from './support/fixtures.ts'
+import { expect, test, tick } from './support/fixtures.ts'
 
 const LONG = 'invitations/a-letter-to-every-school-that-came-last-year.typ'
 
@@ -49,4 +49,59 @@ test('a template lists what uses it, and its empty preview offers those document
   await users.filter({ hasText: 'poster.typ' }).click()
   await expect.poll(() => alice.text()).toContain('Seven owls')
   await expect(page.locator('.cm-editor')).toBeVisible()
+})
+
+test('a commit that breaks another document says so first', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  await alice.open('lib/colors.typ')
+  await alice.replaceText('#let amber = orange')
+  await alice.open('poster.typ')
+  await alice.replaceText('#import "lib/colors.typ": amber\n#text(amber)[Eight owls]')
+
+  const panel = await alice.openChanges()
+  const warning = panel.getByRole('button', { name: /won’t compile$/ })
+  const errors = panel.getByRole('list', { name: 'Errors this causes' }).getByRole('button')
+  await panel.getByLabel('What changed').fill('Rename gold')
+  // The poster is fixed in the same commit, and the handbook isn't.
+  await expect(warning).toHaveText('2 files won’t compile')
+  await expect(errors).toHaveCount(0)
+  await warning.click()
+  await expect(errors).toHaveText([/^unresolved import.*lib\/style\.typ:1Also stops handbook\.typ$/])
+  await tick(panel, 'poster.typ')
+  await expect(warning).toHaveText('3 files won’t compile')
+  await expect(errors).toHaveText([/lib\/style\.typ:1/, /poster\.typ:1$/])
+
+  // An error opens its line, also in the file that is open already.
+  await errors.filter({ hasText: /poster\.typ:1$/ }).click()
+  await expect(panel).toBeHidden()
+  await alice.openChanges()
+  await warning.click()
+  await errors.filter({ hasText: 'lib/style.typ' }).click()
+  await expect(panel).toBeHidden()
+  await expect.poll(() => alice.text()).toContain('#let note(body)')
+  await alice.replaceText('#import "colors.typ": amber\n#let note(body) = text(amber, body)')
+  await alice.openChanges()
+  await expect(warning).toHaveText('1 file won’t compile')
+  await tick(panel, 'poster.typ')
+  await expect(warning).toBeHidden()
+  await expect(panel.getByRole('button', { name: 'Commit 3 files to main' })).toBeVisible()
+
+  // What was just typed isn't saved yet, and closing the list doesn't hide what stops the commit.
+  await page.keyboard.press('Escape')
+  await alice.replaceText('#let nothing = 1')
+  await alice.openChanges()
+  await panel.getByRole('button', { name: /^Commit/ }).click()
+  await page.keyboard.press('Escape')
+  await expect(warning).toHaveText('1 file won’t compile')
+  await expect(page.getByText('Committed to main')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await alice.replaceText('#import "colors.typ": amber\n#let note(body) = text(amber, body)')
+  await expect.poll(() => alice.savedText('lib/style.typ')).toContain('amber, body')
+
+  await alice.openChanges()
+  await tick(panel, 'poster.typ')
+  await expect(warning).toHaveText('1 file won’t compile')
+  await panel.getByRole('button', { name: 'Commit anyway' }).click()
+  await expect(page.getByText('Committed to main')).toBeVisible()
 })

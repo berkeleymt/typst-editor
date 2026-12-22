@@ -18,6 +18,7 @@ export type { User } from './generated/User'
 export type { WorkspaceSummary } from './generated/WorkspaceSummary'
 export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
+import type { Checked } from './generated/Checked'
 import type { DraftedDescription } from './generated/DraftedDescription'
 import type { FileEditor } from './generated/FileEditor'
 import type { MainView } from './generated/MainView'
@@ -169,6 +170,10 @@ export const saveSession = (slug: string, session: string) => json<void>(`${sess
 /** A description of a commit of `paths` as last saved, drafted by a model; null if there is none. */
 export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
   json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ paths }), signal })
+
+/** Compiles everything a commit of `paths` could affect; finds what works now and wouldn't after it. */
+export const checkDocuments = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
+  json<Checked>(`${sessionUrl(slug, session)}/check`, { ...post({ paths }), signal })
 
 export const commitSession = (slug: string, session: string, message: string, paths: string[]) =>
   json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, paths }))

@@ -737,6 +737,11 @@ function Workspace({ slug }: { slug: string }) {
                 if (compared) closeChanges()
                 else setIsCommitOpen(false)
               }}
+              onHeld={() => setIsCommitOpen(true)}
+              onOpenAt={(path, line) => {
+                openAt({ path, line: line ?? 1, column: 1 })
+                if (path === file && !compared && !openCommit) setIsCommitOpen(false)
+              }}
             />
             {isStuck && (
               <Button variant="primary" size="sm" onPress={() => setIsResolving(true)}>
