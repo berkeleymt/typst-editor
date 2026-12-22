@@ -293,7 +293,6 @@ for (const change of ['renamed', 'deleted'] as const) {
   })
 }
 
-<<<<<<< HEAD
 test('offline edits made in two tabs are both sent after closing them', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
@@ -339,8 +338,6 @@ for (const change of ['sent', 'kept if the file was deleted'] as const) {
   })
 }
 
-||||||| f347dbe
-=======
 test('offline text from a deleted file is not lost when the browser has no room to keep it', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
@@ -369,7 +366,6 @@ test('offline text from a deleted file is not lost when the browser has no room 
     .toEqual([{ path: 'main.typ', text: 'Alpha offline\nBravo\nCharlie' }])
 })
 
->>>>>>> devin/1797907626-in-flight-when-moved
 test('text from a file deleted twice is kept both times', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
   await bob.open('main.typ')
