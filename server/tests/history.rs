@@ -675,3 +675,28 @@ async fn restoring_only_the_executable_bit_can_be_committed() {
     session.commit("Script again").await.ok();
     assert!(remote.is_executable_at(remote.head(), "run.sh"));
 }
+
+/// Main takes the session's image but not its executable bit, then goes back.
+#[tokio::test]
+async fn a_reverted_image_stays_reverted_when_main_also_changed_its_mode() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let (old, new) = (b"\0old".as_slice(), b"\0new".as_slice());
+    remote.push_bytes("New", &[("a.png", new)]);
+    let restored = remote.make_executable("New runs", "a.png").to_string();
+    remote.push_bytes("Old", &[("a.png", old)]);
+    let runs = remote.make_executable("Runs", "a.png");
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let body = json!({ "path": "a.png", "commit": restored });
+    let restore = format!("{}/restore", session.path);
+    ada.post(&restore, body).await.ok();
+    session.write("main.typ", "= Mine\n").await.ok();
+
+    remote.push_bytes("Same image", &[("a.png", new), ("one.typ", b"1\n")]);
+    session.saved("one.typ", "1\n").await;
+    remote.commit_tree_of("Back", runs);
+    session.commit("Mine").await.ok();
+    assert_eq!(remote.read_bytes("a.png").unwrap(), old);
+}
