@@ -14,9 +14,9 @@ type Edited = { path: string; by: string[] }
 /** What others changed since the version was opened, when that is why a restore was refused. */
 function editedSince(error: unknown, target: Target): Edited[] | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null
-  const { edited, edited_by } = error.body ?? {}
+  const { edited, edited_by, path } = error.body ?? {}
   if (edited) return edited.map((file) => ({ path: file.path, by: file.edited_by.map((p) => p.name) }))
-  if (edited_by && 'path' in target) return [{ path: target.path, by: edited_by.map((p) => p.name) }]
+  if (edited_by && 'path' in target) return [{ path: path ?? target.path, by: edited_by.map((p) => p.name) }]
   return null
 }
 
@@ -59,13 +59,15 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
       const { id } = await startSession(slug)
       // Without that time, any edit by someone else counts as later, so nothing is replaced unasked.
       const check = { as_of: opened.data?.as_of ?? new Date(0).toISOString(), force }
-      if ('path' in target) await restoreFile(slug, id, { path: target.path, ...target.source, ...check })
-      else await restoreWorkspace(slug, id, { commit: target.commit, ...check })
-      return id
+      if ('path' in target) {
+        const { path } = await restoreFile(slug, id, { path: target.path, ...target.source, ...check })
+        return { session: id, file: path }
+      }
+      await restoreWorkspace(slug, id, { commit: target.commit, ...check })
+      return { session: id }
     },
-    onSuccess: async (session, { target }) => {
+    onSuccess: async ({ session, file }) => {
       onRestored()
-      const file = 'path' in target ? target.path : undefined
       toast({
         tone: 'ok',
         title: file ? `Restored ${file}` : 'Restored the whole workspace',

@@ -842,6 +842,60 @@ async fn a_renamed_file_can_be_restored_to_before_its_rename() {
     ada.post(&restore, body).await.expect(StatusCode::NOT_FOUND);
 }
 
+/// The history lists a version under the name the file had then. It goes back
+/// into the file under its name now, not beside it.
+#[tokio::test]
+async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let first_text = "First.\nAnd more.\n";
+    remote.push("First", &[("draft.typ", first_text)]);
+    let first = remote.head().to_string();
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let restore = format!("{}/restore", session.path);
+    let by_old_name = json!({ "path": "draft.typ", "commit": first });
+
+    session.rename("draft.typ", "essay.typ").await.ok();
+    session.commit("Rename the draft").await.ok();
+    let second_text = "Second.\nAnd more.\n";
+    session.write("essay.typ", second_text).await.ok();
+    session.commit("Edit the essay").await.ok();
+    let restored = ada.post(&restore, by_old_name.clone()).await.json();
+    assert_eq!(restored["path"], "essay.typ");
+    assert_eq!(session.read("essay.typ").await.text(), first_text);
+    let saved = restored["saved"].clone();
+
+    // Also through a rename that isn't committed, and warned about under the new name.
+    session.rename("essay.typ", "paper.typ").await.ok();
+    let edits = format!("{}/edits?path=draft.typ", session.path);
+    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    graces.write("paper.typ", "Grace's.\n").await.ok();
+    let mut warned = by_old_name.clone();
+    warned["as_of"] = opened;
+    let refused = ada.post(&restore, warned).await;
+    let refused = refused.expect(StatusCode::CONFLICT);
+    let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(refused["path"], "paper.typ");
+    let body = json!({ "path": "essay.typ", "saved": saved });
+    assert_eq!(ada.post(&restore, body).await.json()["path"], "paper.typ");
+    assert_eq!(session.read("paper.typ").await.text(), second_text);
+    let files = session.files().await;
+    let old = ["draft.typ", "essay.typ"].map(str::to_owned);
+    assert!(!old.iter().any(|name| files.contains(name)), "{files:?}");
+
+    // A deleted file comes back under the name it had.
+    session.remove("paper.typ").await.ok();
+    session.commit("Delete the paper").await.ok();
+    let restored = ada.post(&restore, by_old_name).await.json();
+    assert_eq!(restored["path"], "draft.typ");
+    assert_eq!(session.read("draft.typ").await.text(), first_text);
+}
+
 /// Grace edits a file and commits it, or deletes it, while Ada looks at an old
 /// version: Ada is warned before she puts that version back, as she is while
 /// Grace's edits are uncommitted.

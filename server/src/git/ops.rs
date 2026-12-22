@@ -1682,6 +1682,54 @@ pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<
     Ok(Some(name))
 }
 
+/// What a file that isn't at `head` any more is called there: `path` is its name
+/// at `commit`, or its last one if `commit` is `None` or not on the branch
+/// itself. `None` if it was deleted.
+pub fn name_since(
+    repo: &Repository,
+    head: Oid,
+    commit: Option<Oid>,
+    path: &str,
+) -> Result<Option<String>> {
+    // The commits after the one to start from, latest first.
+    let mut later = Vec::new();
+    let mut since_last = None;
+    let mut at = repo.find_commit(head)?;
+    loop {
+        if since_last.is_none() && file_entry(repo, at.id(), path)?.is_some() {
+            since_last = Some(later.len());
+            if commit.is_none() {
+                break;
+            }
+        }
+        if Some(at.id()) == commit {
+            since_last = Some(later.len());
+            break;
+        }
+        let Ok(parent) = at.parent(0) else {
+            break;
+        };
+        later.push(std::mem::replace(&mut at, parent));
+    }
+    later.truncate(since_last.unwrap_or(0));
+
+    let mut name = path.to_owned();
+    for commit in later.iter().rev() {
+        if file_entry(repo, commit.id(), &name)?.is_some() {
+            continue;
+        }
+        let changes = commit_changes_of(repo, commit)?;
+        let Some(renamed) = changes
+            .into_iter()
+            .find(|file| file.from.as_deref() == Some(&*name))
+        else {
+            return Ok(None);
+        };
+        name = renamed.path;
+    }
+    Ok(Some(name))
+}
+
 /// What `commit` changed relative to the commit before it on the branch. A
 /// file moved without much editing is one renamed file.
 pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec<ChangedFile>> {
