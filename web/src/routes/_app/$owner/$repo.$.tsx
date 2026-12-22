@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueries, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import {
@@ -358,7 +358,8 @@ function Workspace({ slug }: { slug: string }) {
     if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: show })
   })
 
-  useEffect(() => jumps.update({ version: browsed, has, open: show }))
+  // Before the editor of a new version takes over, so that the place in the old one is known.
+  useLayoutEffect(() => jumps.update({ version: browsed, shown: file, has, open: show }))
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)

@@ -690,3 +690,40 @@ test('an old version and the current files each have places of their own for Ctr
   await page.keyboard.press('Control+o')
   await expect(alice.content).toHaveText('one')
 })
+
+for (const editing of [true, false]) {
+  test(`Ctrl+O goes to the file that was open before an old version, ${editing ? 'while' : 'without'} editing`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'one.typ': 'one', 'two.typ': 'two\nmore', 'three.typ': 'three' }, 'Alice')
+    const { page } = alice
+    const line = page.locator('.cm-activeLine')
+    await alice.useVim()
+    await alice.open('one.typ')
+    if (!editing) {
+      await alice.chooseFromMore('Stop editing')
+      await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+    }
+    await alice.content.click()
+    await page.keyboard.type(':e two.typ')
+    await page.keyboard.press('Enter')
+    await expect(alice.content).toContainText('more')
+    await alice.content.click()
+    // Not a jump of its own, as G would be.
+    await page.keyboard.press('j')
+    await expect(line).toHaveText('more')
+
+    await openList(page)
+    await browseAt(page, 'Change one.typ, two.typ, three.typ')
+    const backToNow = page.getByRole('button', { name: 'Back to now' })
+    await alice.fileRow('three.typ').click()
+    await expect(alice.content).toHaveText('three')
+    await backToNow.click()
+    await expect(backToNow).toHaveCount(0)
+    await expect(alice.content).toHaveText('three')
+
+    await alice.content.click()
+    await page.keyboard.press('Control+o')
+    await expect(line).toHaveText('more')
+    await page.keyboard.press('Control+i')
+    await expect(alice.content).toHaveText('three')
+  })
+}
