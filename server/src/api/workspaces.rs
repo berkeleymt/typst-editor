@@ -515,9 +515,10 @@ async fn autosave(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
+    // The file whose change this person made; a rename moves what is recorded.
     let put = match &change {
-        Change::Put { path, .. } => Some(path.clone()),
-        _ => None,
+        Change::Put { path, .. } | Change::Delete { path } => Some(path.clone()),
+        Change::Rename { .. } => None,
     };
     let reset = match &change {
         Change::Put { path, .. } | Change::Delete { path } => Reset::Paths(vec![path.clone()]),

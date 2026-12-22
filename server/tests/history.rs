@@ -539,3 +539,45 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
         .await
         .expect(StatusCode::NOT_FOUND);
 }
+
+/// Grace edits a file and commits it, or deletes it, while Ada looks at an old
+/// version: Ada is warned before she puts that version back, as she is while
+/// Grace's edits are uncommitted.
+#[tokio::test]
+async fn a_restore_warns_about_edits_that_were_committed_or_deleted_the_file() {
+    let app = App::start().await;
+    let files = [("a.typ", "= A\n"), ("b.typ", "= B\n")];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let original = remote.head().to_string();
+    let edits = format!("{}/edits?path=a.typ", session.path);
+    let restore = format!("{}/restore", session.path);
+    let restore_all = format!("{}/restore-all", session.path);
+
+    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    graces.write("a.typ", "= Grace's A\n").await.ok();
+    graces.commit("Grace's").await.ok();
+    graces.remove("b.typ").await.ok();
+
+    for path in ["a.typ", "b.typ"] {
+        let body = json!({ "path": path, "commit": original, "as_of": opened });
+        let warned = ada.post(&restore, body).await.expect(StatusCode::CONFLICT);
+        let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+        assert_eq!(warned["edited_by"][0]["name"], "Grace", "{path}");
+    }
+    let body = json!({ "commit": original, "as_of": opened });
+    let warned = ada.post(&restore_all, body).await;
+    let warned: Value = serde_json::from_slice(&warned.expect(StatusCode::CONFLICT).body).unwrap();
+    assert_eq!(support::names(&warned["edited"]), ["a.typ", "b.typ"]);
+
+    // Not about edits from before she opened it.
+    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    assert_eq!(ada.get(&edits).await.json()["editors"], json!([]));
+    let body = json!({ "path": "a.typ", "commit": original, "as_of": opened });
+    assert!(ada.post(&restore, body).await.json()["saved"].is_string());
+}
