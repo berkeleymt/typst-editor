@@ -3,7 +3,8 @@ import { type MouseEvent, useMemo, useRef, useState } from 'react'
 import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
 
 import { Avatar } from './avatar'
-import { ChevronRight, CircleAlert, FilePlus, FileText, Folder, FolderOpen, Image, Pencil, Trash2, Undo, Upload } from './icons'
+import { ChevronRight, CircleAlert, Copy, Download, FilePlus, FileText, Folder, FolderOpen, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
+import { isMac, matches } from '../lib/commands'
 import { buildTree, type TreeNode } from '../lib/tree'
 import { IconButton } from './button'
 import { type MenuEntry, useContextMenu } from './menu'
@@ -74,6 +75,9 @@ const marks = {
   conflict: { letter: '!', name: 'also changed on the main branch', style: styles.conflict },
 }
 
+const RENAME_KEYS = 'f2'
+const DELETE_KEYS = isMac ? 'mod+backspace' : 'delete'
+
 const NEW = '\0new'
 type Naming = { kind: 'new'; dir: string } | { kind: 'rename' | 'move'; path: string }
 
@@ -98,12 +102,26 @@ type Props = {
   onKeep?: (path: string) => void
   onCreate: (path: string) => void
   onRename: (from: string, to: string) => void
+  onDuplicate?: (path: string) => void
+  onDownload?: (path: string) => void
+  onHistory?: (path: string, isFolder: boolean) => void
   onDelete: (path: string) => void
   onDiscard?: (path: string) => void
   onUpload: (dir: string, files: File[]) => void
 }
 
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+const pathAt = (target: EventTarget) => (target as Element).closest<HTMLElement>('[data-key]')?.dataset.key ?? ''
+
+async function copyPath(path: string) {
+  try {
+    await navigator.clipboard.writeText(path)
+    toast({ tone: 'ok', title: 'Path copied', detail: path })
+  } catch {
+    toast({ tone: 'bad', title: "Couldn't copy the path", detail: "The browser didn't allow it." })
+  }
+}
+
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name)
 
 function foldersIn(nodes: TreeNode[]): string[] {
@@ -115,7 +133,7 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
   return at === dir ? [{ name: '', path: NEW }, ...mapped] : mapped
 }
 
-export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
+export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
   const picker = useRef<HTMLInputElement>(null)
@@ -169,27 +187,34 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
   }
 
   function openMenu(event: MouseEvent) {
-    const path = (event.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key ?? ''
-    if (!canEdit || path === NEW) return
+    const path = pathAt(event.target)
+    if (path === NEW || (!path && !canEdit)) return
     const isFile = files.includes(path)
     const isGone = !isTaken(path)
     const dir = isFile ? parentOf(path) : path
-    const entries: MenuEntry[] = [
-      { label: 'New file', icon: <FilePlus size={14} />, run: () => startNew(dir) },
-      { label: 'Upload files', icon: <Upload size={14} />, run: () => startUpload(dir) },
-    ]
-    const more: MenuEntry[] = []
-    if (path && !isGone) {
-      more.push(
-        { label: 'Rename', icon: <Pencil size={14} />, run: () => setNaming({ kind: 'rename', path }) },
-        { label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ kind: 'move', path }) },
+    const groups: MenuEntry[][] = [[], [], [], []]
+    const [edit, take, add, remove] = groups
+    if (canEdit && path && !isGone) {
+      edit.push({ label: 'Rename', icon: <Pencil size={14} />, keys: RENAME_KEYS, run: () => setNaming({ kind: 'rename', path }) })
+      if (isFile && onDuplicate) edit.push({ label: 'Duplicate', icon: <Copy size={14} />, run: () => onDuplicate(path) })
+      edit.push({ label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ kind: 'move', path }) })
+    }
+    if (canEdit && isFile && onDiscard && changes?.has(path)) {
+      edit.push({ label: 'Discard changes', icon: <Undo size={14} />, danger: true, run: () => onDiscard(path) })
+    }
+    if (path) {
+      take.push({ label: 'Copy path', icon: <Link size={14} />, run: () => void copyPath(path) })
+      if (isFile && !isGone && onDownload) take.push({ label: 'Download', icon: <Download size={14} />, run: () => onDownload(path) })
+      if (onHistory) take.push({ label: isFile ? 'File history' : 'Folder history', icon: <History size={14} />, run: () => onHistory(path, !isFile) })
+    }
+    if (canEdit) {
+      add.push(
+        { label: 'New file', icon: <FilePlus size={14} />, run: () => startNew(dir) },
+        { label: 'Upload files', icon: <Upload size={14} />, run: () => startUpload(dir) },
       )
-      if (isFile) more.push({ label: 'Delete', icon: <Trash2 size={14} />, danger: true, run: () => onDelete(path) })
+      if (isFile && !isGone) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete(path) })
     }
-    if (isFile && onDiscard && changes?.has(path)) {
-      more.push({ label: 'Discard changes', icon: <Undo size={14} />, danger: true, run: () => onDiscard(path) })
-    }
-    if (more.length > 0) entries.push('separator', ...more)
+    const entries = groups.filter((group) => group.length > 0).flatMap((group, i) => (i > 0 ? ['separator' as const, ...group] : group))
     context.show(event, entries)
   }
 
@@ -291,11 +316,20 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
         {...stylex.props(styles.tree, tight && styles.tightTree, bare && styles.bareTree)}
         onContextMenu={openMenu}
         onDoubleClick={(e) => {
-          const path = (e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key
-          if (path && files.includes(path)) onKeep?.(path)
+          const path = pathAt(e.target)
+          if ( files.includes(path)) onKeep?.(path)
         }}
         onKeyDownCapture={(e) => {
-          if (!(e.target instanceof HTMLInputElement)) return
+          if (!(e.target instanceof HTMLInputElement)) {
+            const path = pathAt(e.target)
+            if (!canEdit || !path || !isTaken(path)) return
+            if (matches(e, RENAME_KEYS)) setNaming({ kind: 'rename', path })
+            else if (matches(e, DELETE_KEYS) && files.includes(path)) onDelete(path)
+            else return
+            e.preventDefault()
+            e.stopPropagation()
+            return
+          }
           // Caught here, before the tree takes arrows, space and letters as moves.
           e.stopPropagation()
           // Enter and Escape belong to the input method while it is composing.

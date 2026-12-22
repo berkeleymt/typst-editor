@@ -8,6 +8,7 @@ import {
   ApiError,
   commitUrl,
   deleteFile,
+  duplicateFile,
   fileUrlAt,
   jumpToPage,
   jumpToSource,
@@ -16,7 +17,9 @@ import {
   type PagePlace,
   pdfUrl,
   prepareJumps,
+  readFileNow,
   renamePath,
+  request,
   searchQuery,
   sessionQuery,
   sessionUrl,
@@ -85,6 +88,14 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
 
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
+function saveAs(name: string, bytes: ArrayBuffer) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([bytes]))
+  link.download = name
+  link.click()
+  // Some browsers read it only after the click.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+}
 const never = () => () => {}
 const nobody: Present[] = []
 
@@ -307,6 +318,23 @@ function Workspace({ slug }: { slug: string }) {
     if (await change(`Couldn't create ${path}`, (id) => writeFile(slug, id, path, ''))) tabs.openToStay(path)
   }
 
+  async function duplicate(path: string) {
+    let copy = ''
+    const done = await change(`Couldn't duplicate ${path}`, async (id) => {
+      copy = await duplicateFile(slug, id, path)
+    })
+    if (done) tabs.openToStay(copy)
+  }
+  async function downloadFile(path: string) {
+    if (!at) return
+    try {
+      const bytes = sessionId ? await readFileNow(slug, sessionId, path) : await (await request(fileUrlAt(at, path))).arrayBuffer()
+      saveAs(nameOf(path), bytes)
+    } catch (e) {
+      failed(`Couldn't download ${path}`, e)
+    }
+  }
+
   async function showInSource(place: PagePlace) {
     if (!compiled || !at) return
     const found = await jumpToSource(at, compiled, place)
@@ -317,6 +345,7 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo({ ...place })
     if (place.path !== file) void navigate({ search: { file: place.path } })
   }
+  const openProblem = ({ place }: Problem) => place && openAt(place)
   async function showInPreview() {
     if (!compiled || !file || !at) return
     if (view === 'write') setView('split')
@@ -515,6 +544,9 @@ function Workspace({ slug }: { slug: string }) {
                   onRename={async (from, to) => {
                     if (await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to))) moved(from, to)
                   }}
+                  onDuplicate={(path) => void duplicate(path)}
+                  onDownload={(path) => void downloadFile(path)}
+                  onHistory={(path, isFolder) => (isFolder ? void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { folder: path } }) : showHistory(path))}
                   onDelete={setDeleting}
                   onUpload={(dir, uploads) =>
                     void change("Couldn't upload", (id) =>
@@ -542,7 +574,7 @@ function Workspace({ slug }: { slug: string }) {
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
+            <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -593,6 +625,8 @@ function Workspace({ slug }: { slug: string }) {
                 onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
+                open={file}
+                onOpenProblem={openProblem}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>

@@ -1,7 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
-import { type MouseEvent, type ReactNode, useRef, useState } from 'react'
-import { Menu as AriaMenu, MenuItem, MenuTrigger, Popover as AriaPopover, type PopoverProps, Separator } from 'react-aria-components'
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Menu as AriaMenu, MenuItem, MenuTrigger, Popover as AriaPopover, type PopoverProps, Separator, Text } from 'react-aria-components'
+import { flushSync } from 'react-dom'
 
+import { isMac } from '../lib/commands'
 import { Check } from './icons'
 import { Kbd } from './kbd'
 import { cls, shared } from './styles'
@@ -33,6 +35,7 @@ const styles = stylex.create({
   icon: { display: 'grid', color: color.ink3 },
   danger: { color: color.bad },
   separator: { height: 1, marginBlock: 4, marginInline: -4, backgroundColor: color.line },
+  compact: { gap: 7, height: 26, paddingInline: 7, fontSize: text.small },
   spot: { position: 'fixed', width: 0, height: 0 },
   at: (left: number, top: number) => ({ left, top }),
 })
@@ -61,9 +64,9 @@ export type MenuEntry =
     }
   | 'separator'
 
-function Entries({ entries, label }: { entries: MenuEntry[]; label: string }) {
+function Entries({ entries, label, autoFocus }: { entries: MenuEntry[]; label: string; autoFocus?: boolean }) {
   return (
-    <AriaMenu aria-label={label} className={cls(floating.list)}>
+    <AriaMenu aria-label={label} {...(autoFocus && { autoFocus })} className={cls(floating.list)}>
       {entries.map((entry, i) =>
         entry === 'separator' ? (
           <Separator key={i} className={cls(styles.separator)} />
@@ -74,11 +77,13 @@ function Entries({ entries, label }: { entries: MenuEntry[]; label: string }) {
             isDisabled={entry.disabled}
             onAction={entry.run}
             className={(s) =>
-              cls(floating.item, s.isFocused && floating.itemActive, entry.danger && styles.danger, s.isDisabled && shared.disabled)
+              cls(floating.item, styles.compact, s.isFocused && floating.itemActive, entry.danger && styles.danger, s.isDisabled && shared.disabled)
             }
           >
             {entry.icon && <span {...stylex.props(styles.icon, entry.danger && styles.danger)}>{entry.icon}</span>}
-            <span {...stylex.props(shared.grow)}>{entry.label}</span>
+            <Text slot="label" {...stylex.props(shared.grow)}>
+              {entry.label}
+            </Text>
             {entry.checked && <Check size={14} />}
             {entry.keys && <Kbd keys={entry.keys} />}
           </MenuItem>
@@ -108,6 +113,19 @@ export function useContextMenu(label: string) {
   const [open, setOpen] = useState(false)
   const spot = useRef<HTMLSpanElement>(null)
 
+  // While the menu is open, a layer behind it takes every click. A right click
+  // elsewhere closes the menu before the browser looks up what was clicked, so
+  // that the thing under the pointer can open its own menu.
+  useEffect(() => {
+    if (!open) return
+    const closeFirst = (event: PointerEvent) => {
+      const isRightClick = event.button === 2 || (isMac && event.button === 0 && event.ctrlKey)
+      if (isRightClick && !(event.target as Element).closest('[role=menu]')) flushSync(() => setOpen(false))
+    }
+    document.addEventListener('pointerdown', closeFirst, true)
+    return () => document.removeEventListener('pointerdown', closeFirst, true)
+  }, [open])
+
   const show = (event: MouseEvent, entries: MenuEntry[]) => {
     event.preventDefault()
     setAt({ x: event.clientX, y: event.clientY, entries })
@@ -120,6 +138,7 @@ export function useContextMenu(label: string) {
         <Entries
           entries={at.entries.map((e) => (e === 'separator' ? e : { ...e, run: () => (setOpen(false), e.run?.()) }))}
           label={label}
+          autoFocus
         />
       </Floating>
     </>
