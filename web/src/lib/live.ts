@@ -262,7 +262,10 @@ export class LiveFile extends Emitter {
       return
     }
     // Opened from the same saved copy, which may not have had the last edits yet.
-    if (this.docId === copy.docId) Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(copy.doc))
+    if (this.docId === copy.docId) {
+      // Named as coming from elsewhere, so undo here doesn't take back what others typed.
+      Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(copy.doc), copy.stored)
+    }
     localStorage.setItem(this.cacheKey, copy.docId)
     void copy.stored.destroy()
     copy.awareness.destroy()
