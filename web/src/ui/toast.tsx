@@ -18,6 +18,9 @@ const queue = new ToastQueue<Toast>({ maxVisibleToasts: 3 })
 /** Says how something went once the person has moved on. Failures, and what `stays`, stay until closed. */
 export const toast = (content: Toast) => queue.add(content, content.tone === 'ok' && !content.stays ? { timeout: content.action ? 10_000 : 5000 } : undefined)
 
+export const toastError = (title: string, error: unknown) =>
+  toast({ tone: 'bad', title, detail: error instanceof Error ? error.message : String(error) })
+
 const rise = stylex.keyframes({ from: { opacity: 0, translate: '0 10px' } })
 
 const styles = stylex.create({

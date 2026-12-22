@@ -6,7 +6,7 @@ import { hasUnsentText, SIGNED_OUT } from '../lib/live'
 import { Avatar } from '../ui/avatar'
 import { Button } from '../ui/button'
 import { Menu } from '../ui/menu'
-import { toast } from '../ui/toast'
+import { toastError } from '../ui/toast'
 
 const styles = stylex.create({ name: { marginInlineStart: 2 } })
 
@@ -20,7 +20,7 @@ export function AccountMenu() {
     try {
       await logout()
     } catch (e) {
-      toast({ tone: 'bad', title: "Couldn't sign you out", detail: e instanceof Error ? e.message : String(e) })
+      toastError("Couldn't sign you out", e)
       return
     }
     const tabs = new BroadcastChannel(SIGNED_OUT)
