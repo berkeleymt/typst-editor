@@ -1,4 +1,4 @@
-/** What a document can make the editor do to whoever opens it. */
+/** What a document or a link can make the editor do to whoever opens it. */
 import { expect, test } from './support/fixtures.ts'
 
 // Covers the whole page, so any click on the preview lands on it.
@@ -28,4 +28,12 @@ test('links in a document never run script for whoever clicks them', async ({ st
   await expect
     .poll(() => page.locator('.typst-pages use').evaluateAll((uses) => uses.filter((use) => use.getBoundingClientRect().width > 0).length))
     .toBeGreaterThan(5)
+})
+
+test('signing in never sends anyone to another site', async ({ signIn, baseURL }) => {
+  const { page } = await signIn('Alice')
+  for (const path of ['//example.org/', '/\\example.org/', '/\t/example.org/', '/\n/example.org/']) {
+    await page.goto(`/auth/login?return_to=${encodeURIComponent(path)}`)
+    expect(new URL(page.url()).origin, JSON.stringify(path)).toBe(new URL(baseURL!).origin)
+  }
 })
