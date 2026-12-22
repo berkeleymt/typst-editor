@@ -1,5 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -877,7 +878,7 @@ pub struct LogFilter {
     pub path: Option<String>,
     /// Only commits that changed something in this folder.
     pub folder: Option<String>,
-    /// Only commits by an author with one of these email addresses or this name.
+    /// Only commits by an author with one of these (lowercase) email addresses or this name.
     pub emails: Option<Vec<String>>,
     pub author: Option<String>,
 }
@@ -980,7 +981,7 @@ pub fn log(
             let by_email = filter
                 .emails
                 .as_ref()
-                .is_some_and(|emails| emails.contains(&entry.email));
+                .is_some_and(|emails| emails.contains(&entry.email.to_lowercase()));
             let by_name = filter.author.as_ref() == Some(&entry.author);
             keep &= by_email || by_name;
         }
@@ -989,6 +990,27 @@ pub fn log(
         }
     }
     Ok((commits, names))
+}
+
+/// The name and email of everyone who wrote the branch's last `limit` commits
+/// leading up to `from`, latest first.
+pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String, String)>> {
+    let mut seen = HashSet::new();
+    let mut authors = Vec::new();
+    let mut next = Some(repo.find_commit(from)?);
+    for _ in 0..limit {
+        let Some(commit) = next else { break };
+        let author = commit.author();
+        let who = (
+            author.name().unwrap_or("Unknown").to_owned(),
+            author.email().unwrap_or_default().to_owned(),
+        );
+        if seen.insert(who.clone()) {
+            authors.push(who);
+        }
+        next = commit.parent(0).ok();
+    }
+    Ok(authors)
 }
 
 /// The commits leading up to `from`, newest first; with `path`, only those
