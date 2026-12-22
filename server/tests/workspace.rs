@@ -141,6 +141,38 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
     );
 }
 
+/// Such a mark in front of `= Title` would make it plain text instead of a heading.
+#[tokio::test]
+async fn a_byte_order_mark_is_not_part_of_the_document() {
+    let app = App::start().await;
+    let check = "#context assert.eq(query(heading).len(), 1)\n";
+    let marked = format!("\u{feff}= Title\n{check}");
+    let including = format!("#include \"part.typ\"\n{check}");
+    let files = [
+        ("main.typ", marked.as_str()),
+        ("part.typ", "\u{feff}= Part\n"),
+        ("including.typ", &including),
+    ];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for main in ["main.typ", "including.typ"] {
+        let pdf = ada
+            .get(&format!("/api/w/docs/main/pdf?main={main}"))
+            .await
+            .ok();
+        assert!(pdf.body.starts_with(b"%PDF"), "{main}");
+    }
+
+    // The editor counts the mark as a character, so the title's T is its fourth.
+    let title = json!({ "main": "main.typ", "path": "main.typ", "line": 1, "column": 4 });
+    let page = ada.post("/api/w/docs/main/jump/page", title).await.json();
+    let (x, y) = (page["x"].as_f64().unwrap(), page["y"].as_f64().unwrap());
+    let click = json!({ "main": "main.typ", "page": 1, "x": x + 1.0, "y": y - 1.0 });
+    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    assert_eq!((&source["line"], &source["column"]), (&json!(1), &json!(4)));
+}
+
 #[tokio::test]
 async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     let app = App::start().await;
