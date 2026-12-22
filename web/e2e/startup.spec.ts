@@ -71,16 +71,19 @@ test('an include that never finishes downloading only holds up the preview until
     { 'main.typ': '= Demo\n', 'stuck.typ': '#include "chapter.typ"\n', 'chapter.typ': 'Chapter\n' },
     'Alice',
   )
+  await person.page.clock.install()
   await person.open('main.typ')
   await expect(person.preview).toContainText('Demo', { timeout: 90_000 })
 
+  const { clock } = person.page
   let stuck = 0
   await person.page.context().route('**/files/chapter.typ', () => void stuck++)
   await person.switchTo('stuck.typ')
   await expect.poll(() => stuck).toBeGreaterThan(0)
   await person.replaceText('Without the chapter')
-  // The compiler is started again once it has taken too long, 30 seconds.
-  await expect(person.preview).toContainText('Without the chapter', { timeout: 60_000 })
+  // The compiler is started again once it has taken too long.
+  await clock.fastForward(30_000)
+  await expect(person.preview).toContainText('Without the chapter')
 })
 
 test("a workspace's fonts are read together, and kept for the next visit", async ({ startSession }) => {

@@ -39,6 +39,6 @@ mine_version: string | null,
 folder: Side | null, 
 /**
  * The file cut into what merges by itself and what is to be settled;
- * `None` if either side isn't text.
+ * `None` if either side isn't text or is a link.
  */
 parts: Array<Part> | null, };
