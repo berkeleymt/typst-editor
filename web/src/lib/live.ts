@@ -146,6 +146,9 @@ function keep(sessionId: string, kept: KeptText) {
   writeList(keptKey(sessionId), [...others, kept])
 }
 
+/** Whether this device has edits of a session that may not have reached the server. */
+export const hasUnsentEdits = (sessionId: string) => unsentMarks(sessionId).length > 0
+
 /**
  * Sets aside every unsent edit of a session that can't take them any more and
  * returns all its kept texts. For a page that finds the session gone (404)
@@ -157,18 +160,30 @@ export async function keepUnsentTexts(
   reason: KeptText['reason'] = 'discarded',
 ): Promise<KeptText[]> {
   for (const path of new Set(unsentMarks(sessionId).map((mark) => mark.path))) {
+    // Another tab can still be typing; an edit made after these marks were read keeps its own.
+    const marks = unsentMarks(sessionId).filter((mark) => mark.path === path)
     const docId = localStorage.getItem(docKey(sessionId, path))
     if (docId) {
       const doc = new Y.Doc()
       const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
       await stored.whenSynced
-      keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
-      await stored.clearData()
+      try {
+        keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
+      } catch {
+        // No room for it: the saved copy and its marks stay.
+        doc.destroy()
+        continue
+      }
+      // Only a discarded session's copies are of no more use to other tabs.
+      if (reason === 'discarded') await stored.clearData()
       doc.destroy()
     }
-    localStorage.removeItem(docKey(sessionId, path))
+    if (reason === 'discarded') localStorage.removeItem(docKey(sessionId, path))
+    writeList(
+      unsentKey(sessionId),
+      unsentMarks(sessionId).filter((mark) => !marks.some((kept) => sameMark(mark, kept))),
+    )
   }
-  localStorage.removeItem(unsentKey(sessionId))
   return keptTexts(sessionId)
 }
 

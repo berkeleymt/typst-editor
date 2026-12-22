@@ -27,7 +27,7 @@ import {
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { keepUnsentTexts, keptTexts, SessionSocket } from '@/lib/live'
+import { hasUnsentEdits, keepUnsentTexts, SessionSocket } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
@@ -216,19 +216,19 @@ function Workspace({ slug }: { slug: string }) {
   }, [connection])
 
   const liveId = workspace.sessions[0]?.id
-  const lowered = useEffectEvent(async (id: string) => {
+  const lowered = useEffectEvent((id: string) => {
+    const hasUnsent = hasUnsentEdits(id)
+    void keepUnsentTexts(id, 'read-only')
+    if (!isEditing && !hasUnsent) return
     if (isEditing) switchTo(false)
-    const before = keptTexts(id).length
-    const isKept = (await keepUnsentTexts(id, 'read-only')).length > before
-    if (!isEditing && !isKept) return
     toast({
       tone: 'bad',
       title: 'You can only view this workspace now',
-      detail: isKept ? "Your last edits couldn't be sent. They are kept in this browser." : undefined,
+      detail: hasUnsent ? "Your last edits couldn't be sent. They are kept in this browser." : undefined,
     })
   })
   useEffect(() => {
-    if (!canEdit && liveId) void lowered(liveId)
+    if (!canEdit && liveId) lowered(liveId)
   }, [canEdit, liveId])
 
   /** Runs a file operation, then reloads the tree. Says whether it worked. */

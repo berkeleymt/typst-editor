@@ -45,7 +45,22 @@ test('edits that were not sent are kept when someone may only view from now on',
   await bob.goOnline()
   await expect(bob.page.getByText('You can only view this workspace now')).toBeVisible()
   await expect(bob.page.getByText('They are kept in this browser')).toBeVisible()
-  expect(await bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
+  await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
+})
+
+test('a text too big to keep holds up neither the others nor the notice', async ({ startSession, server }) => {
+  const big = 'x'.repeat(79).concat('\n').repeat(80_000)
+  const [, bob] = await startSession({ ...FILES, 'big.typ': big }, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  await bob.switchTo('big.typ')
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' big')
+  await bob.switchTo('main.typ')
+  await bob.typeAtEndOf(1, ' small')
+  server.setOthersRole(bob.session.workspace, 'view')
+  await bob.goOnline()
+  await expect(bob.page.getByText('They are kept in this browser')).toBeVisible()
+  await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'Alpha small\nBravo\nCharlie' }])
 })
 
 test('someone signed out elsewhere is told, and their edits are sent once they sign in', async ({ startSession }) => {
