@@ -71,13 +71,13 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
       onRestored()
       toast({
         tone: 'ok',
-        title: file ? `Restored ${file}` : 'Restored the whole workspace',
-        detail: "It isn't on main until someone commits.",
+        title: file ? `Restored ${file.split('/').at(-1)}` : 'Restored the whole workspace',
+        detail: 'Commit to add it to main.',
         action: {
-          label: file ? 'Open file' : 'Open workspace',
+          label: 'Open Changes',
           run: () => {
             rememberEditing(slug, true)
-            void navigate({ to: '/w/$workspace', params: { workspace: slug }, search: { file } })
+            void navigate({ to: '/w/$workspace', params: { workspace: slug }, search: { file, changes: file ?? 'all' } })
           },
         },
       })
