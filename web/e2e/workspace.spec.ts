@@ -562,7 +562,7 @@ test('a new folder takes an uploaded image, which goes into the open document', 
   await page.getByRole('menuitem', { name: 'Insert in main.typ' }).click()
   await expect.poll(() => alice.text()).toBe('#let cover() = {\n  1\n}\n#image("../pictures/map.png")\nEnd')
 
-  const code = '#let snippet = ```text\nexample\n```\n'
+  const code = '#let snippet = ```text\nexample\n```\n#let sample = (`a\n(b`, "c\n(d")\n'
   const sample = '\n\n````text\n``` {\n````'
   await page.locator('.cm-content').click()
   await page.keyboard.press('Control+a')
