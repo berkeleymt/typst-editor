@@ -13,6 +13,8 @@ use git2::{
 };
 use serde::Serialize;
 
+use super::parts::{Part, parts};
+
 /// Refs the editor owns. Never pushed.
 pub fn session_ref(session_id: &str) -> String {
     format!("refs/editor/sessions/{session_id}")
@@ -1213,7 +1215,7 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     Ok((new_base, new_tip))
 }
 
-/// The versions of a file that can't be merged at commit. When all three are
+/// The versions of a file that can't be merged at commit. When both sides are
 /// text, the changes that really clash can be settled one by one and sent
 /// back as merged text; otherwise it is one side or the other.
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -1237,6 +1239,9 @@ pub struct Conflict {
     /// the folder is on. That side's text is `None`; taking it takes the
     /// folder and drops the other side's file.
     pub folder: Option<Side>,
+    /// The file cut into what merges by itself and what is to be settled;
+    /// `None` if either side isn't text.
+    pub parts: Option<Vec<Part>>,
 }
 
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -1265,24 +1270,34 @@ pub fn conflicts(
         let blob = repo.find_blob(tree.get_path(Path::new(path)).ok()?.id());
         String::from_utf8(blob.ok()?.content().to_vec()).ok()
     };
-    Ok(conflicting_paths(repo, &sides)?
+    conflicting_paths(repo, &sides)?
         .into_iter()
-        .map(|path| Conflict {
-            base: text(&sides.base, &path),
-            mine: text(&sides.session, &path),
-            theirs: text(&sides.head, &path),
-            theirs_version: version(&sides.head, &path),
-            mine_version: version(&sides.session, &path),
-            folder: if is_folder(&sides.head, &path) {
-                Some(Side::Theirs)
-            } else if is_folder(&sides.session, &path) {
-                Some(Side::Mine)
-            } else {
-                None
-            },
-            path,
+        .map(|path| {
+            let base = text(&sides.base, &path);
+            let mine = text(&sides.session, &path);
+            let theirs = text(&sides.head, &path);
+            let parts = match (&mine, &theirs) {
+                (Some(mine), Some(theirs)) => Some(parts(base.as_deref(), mine, theirs)?),
+                _ => None,
+            };
+            Ok(Conflict {
+                base,
+                mine,
+                theirs,
+                parts,
+                theirs_version: version(&sides.head, &path),
+                mine_version: version(&sides.session, &path),
+                folder: if is_folder(&sides.head, &path) {
+                    Some(Side::Theirs)
+                } else if is_folder(&sides.session, &path) {
+                    Some(Side::Mine)
+                } else {
+                    None
+                },
+                path,
+            })
         })
-        .collect())
+        .collect()
 }
 
 /// Whether committing the session onto `branch` would conflict on `path`.

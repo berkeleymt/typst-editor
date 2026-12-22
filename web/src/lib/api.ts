@@ -1,3 +1,4 @@
+import type { Conflict } from './generated/Conflict'
 import { queryOptions } from '@tanstack/react-query'
 
 // The server's JSON, as types generated from the Rust ones by `cargo test`.
@@ -25,6 +26,8 @@ import type { SourcePlace } from './generated/SourcePlace'
 import type { User } from './generated/User'
 import type { WorkspaceList } from './generated/WorkspaceList'
 import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
+
+import { encodePath } from '@/typst/files'
 
 export class ApiError extends Error {
   status: number
@@ -101,16 +104,13 @@ export const changeWorkspaceSettings = (slug: string, settings: { draft_descript
 export const commitUrl = (slug: string, commit: string) => `/api/w/${slug}/history/${commit}`
 export const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
 
-/** Each path segment encoded, slashes kept. */
-export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
-
 /** Where the preview reads a session's files from. */
 export const filesUrl = (slug: string, session: string) => `${sessionUrl(slug, session)}/files`
 
 /** Where the preview reads the files of a commit from. */
 export const filesAtUrl = (slug: string, commit: string) => `${commitUrl(slug, commit)}/files`
 
-export const fileUrl = (slug: string, session: string, path: string) => `${filesUrl(slug, session)}/${encodePath(path)}`
+export const fileUrl = (slug: string, session: string, path: string) => fileUrlAt(sessionUrl(slug, session), path)
 
 export const fileUrlAt = (at: string, path: string) => `${at}/files/${encodePath(path)}`
 
@@ -135,17 +135,10 @@ export const sessionQuery = (slug: string, session: string) =>
     queryFn: () => json<SessionView>(sessionUrl(slug, session)),
   })
 
-/** Puts one file back to what the default branch has. */
-export const discardFile = (slug: string, session: string, path: string) =>
-  json<unknown>(`${sessionUrl(slug, session)}/discard`, post({ path }))
-
-export const readFile = (slug: string, session: string, path: string) =>
-  request(fileUrl(slug, session, path)).then((r) => r.arrayBuffer())
-
 /** The file with what was just typed in it: asking who edited it has the server save that first. */
 export async function readFileNow(slug: string, session: string, path: string) {
   await request(`${sessionUrl(slug, session)}/edits?path=${encodeURIComponent(path)}`)
-  return readFile(slug, session, path)
+  return (await request(fileUrl(slug, session, path))).arrayBuffer()
 }
 
 export const writeFile = (slug: string, session: string, path: string, content: BodyInit) =>
@@ -168,8 +161,13 @@ export const draftDescription = (slug: string, session: string, paths: string[],
 export const commitSession = (slug: string, session: string, message: string, paths: string[]) =>
   json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, paths }))
 
-export const resolveConflict = (slug: string, session: string, path: string, keep: 'mine' | 'theirs') =>
-  json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, keep }))
+/** Settles a conflict as it was shown: a 409 means that either side has changed since. */
+export const resolveConflict = (slug: string, session: string, conflict: Conflict, choice: { keep: 'mine' | 'theirs' } | { text: string }) => {
+  const { path, folder, mine_version, theirs_version } = conflict
+  // A folder has no version.
+  const seen = folder === 'theirs' ? { mine_version } : { mine_version, theirs_version }
+  return json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, ...choice, ...seen }))
+}
 
 /** The file's text at a commit, or null if it didn't exist then or isn't text. */
 export const fileAtQuery = (slug: string, commit: string, path: string) =>
@@ -177,7 +175,7 @@ export const fileAtQuery = (slug: string, commit: string, path: string) =>
     queryKey: ['file-at', slug, commit, path],
     queryFn: async () => {
       try {
-        const bytes = await request(`${filesAtUrl(slug, commit)}/${encodePath(path)}`).then((r) => r.arrayBuffer())
+        const bytes = await request(fileUrlAt(commitUrl(slug, commit), path)).then((r) => r.arrayBuffer())
         return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       } catch {
         return null
@@ -216,10 +214,6 @@ export const searchQuery = (at: string, q: string) =>
 /** The source behind a spot in the preview, or null (a package, a gap, a document with errors). */
 export const jumpToSource = (at: string, main: string, place: PagePlace) =>
   json<SourcePlace | null>(`${at}/jump/source`, post({ main, ...place })).catch(() => null)
-
-/** The same, in the files of a commit. */
-export const jumpToSourceAt = (slug: string, commit: string, main: string, place: PagePlace) =>
-  json<SourcePlace | null>(`/api/w/${slug}/history/${commit}/jump/source`, post({ main, ...place })).catch(() => null)
 
 /** Has the server compile the document now, so that the first jump doesn't wait for it. */
 export const prepareJumps = (at: string, main: string) => json(`${at}/jump/prepare`, post({ main })).catch(() => null)
