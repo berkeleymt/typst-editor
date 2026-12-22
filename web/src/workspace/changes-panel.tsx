@@ -56,6 +56,18 @@ type Props = {
   onCommitted: () => void
 }
 
+/** The session's uncommitted files, and which of them the next commit takes. */
+export function picksOf(session: SessionView, renames: ReadonlyMap<string, string>, left: ReadonlySet<string>) {
+  const clashing = new Set(session.conflicts.map((c) => c.path))
+  const paths = uncommittedPaths(session)
+  const allowed = paths.filter((path) => !clashing.has(path))
+  // Someone else can rename a file after it was unticked.
+  const isLeft = (path: string) => left.has(path) || left.has(renames.get(path) ?? path)
+  const picked = allowed.filter((path) => !isLeft(path))
+  const version = [session.base_commit, ...session.files.filter((f) => picked.includes(f.path)).map((f) => f.blob)].join()
+  return { paths, clashing, allowed, picked, version }
+}
+
 /** Everything that isn't on the default branch yet, in the sidebar; the files you tick go there as one commit. */
 export function ChangesPanel({ heading, slug, session, branch, changes, renames, isSaving, form, onForm, messageFocus, selected, onSelect, onCommitted }: Props) {
   const queryClient = useQueryClient()
@@ -63,20 +75,14 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
   const tick = (paths: string[], isTicked: boolean) => setLeft(isTicked ? new Set([...left].filter((path) => !paths.some((p) => p === path || renames.get(p) === path))) : new Set([...left, ...paths]))
 
-  const clashing = new Set(session.conflicts.map((c) => c.path))
-  const paths = uncommittedPaths(session)
+  const { paths, clashing, allowed, picked, version } = picksOf(session, renames, left)
   const notes = new Map<string, string>()
   for (const { path, from } of session.changes) if (from) notes.set(path, `Was ${from}`)
   // Settled by taking the branch's version: nothing changes, but the commit records it.
   for (const path of session.settled) if (!changes.has(path)) notes.set(path, `Same as ${branch}, conflict settled`)
   for (const path of clashing) notes.set(path, 'Settle its conflict first')
-  const allowed = paths.filter((path) => !clashing.has(path))
-  // Someone else can rename a file after it was unticked.
-  const isLeft = (path: string) => left.has(path) || left.has(renames.get(path) ?? path)
-  const picked = allowed.filter((path) => !isLeft(path))
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 
-  const version = [session.base_commit, ...session.files.filter((f) => picked.includes(f.path)).map((f) => f.blob)].join()
   const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [], version })
   const message = typed ?? draft ?? ''
 

@@ -1,7 +1,7 @@
 /*
  * Every icon in the app, under names of our own, so the icon set is this file's choice alone.
  */
-import { DotsThree, IconContext, type IconProps, SidebarSimple } from '@phosphor-icons/react'
+import { DotsThree, IconContext, type IconProps, SidebarSimple, SlidersHorizontal } from '@phosphor-icons/react'
 import type { ReactNode } from 'react'
 
 export {
@@ -31,6 +31,7 @@ export {
   WarningDiamond as FileWarning,
   Folder,
   FolderOpen,
+  GitBranch,
   GitCommit as GitCommitHorizontal,
   ClockCounterClockwise as History,
   Image,
@@ -72,3 +73,6 @@ export const PanelRight = (props: IconProps) => <SidebarSimple mirrored {...prop
 
 /** Bold, as its dots all but vanish at the regular weight. */
 export const MoreHorizontal = (props: IconProps) => <DotsThree weight="bold" {...props} />
+
+/** Two upright sliders, the left one set higher. Phosphor only has the pair lying down. */
+export const Controls = (props: IconProps) => <SlidersHorizontal {...props} style={{ transform: 'scaleX(-1) rotate(90deg)' }} />

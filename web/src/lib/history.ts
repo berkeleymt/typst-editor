@@ -11,14 +11,12 @@ import type { MainView } from './generated/MainView'
 
 export type { LogAuthor, LogEntry }
 
-/** Which part of the workspace's history to list; everything given has to match. */
+/** Which part of the workspace's history to list. */
 export type HistoryFilter = {
   path?: string
   folder?: string
-  /** A person's id. */
-  person?: string
-  /** The name of someone who only commits from outside, and has no id. */
-  author?: string
+  /** Words to find in the description, the author's name, the files or the id. */
+  q?: string
 }
 
 export const logQuery = (slug: string, filter: HistoryFilter) =>
@@ -41,19 +39,6 @@ export const logEntryQuery = (slug: string, id: string) =>
     staleTime: Infinity,
   })
 
-export const logPeopleQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['log-people', slug],
-    queryFn: () => json<LogAuthor[]>(`/api/w/${slug}/log/people`),
-  })
-
-/** Every file that has been in the workspace, deleted ones too. */
-export const logPathsQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['log-paths', slug],
-    queryFn: () => json<string[]>(`/api/w/${slug}/log/paths`),
-  })
-
 /** Every file in the workspace at a commit. */
 export const filesAtQuery = (slug: string, commit: string) =>
   queryOptions({
@@ -65,7 +50,7 @@ export const filesAtQuery = (slug: string, commit: string) =>
 /** Where a version of a file is kept. Neither kind ever changes. */
 export type Source = { commit: string } | { saved: string }
 
-export type Content = { kind: 'text'; text: string } | { kind: 'binary' } | { kind: 'missing' }
+export type Content = { kind: 'text'; text: string } | { kind: 'binary'; bytes: ArrayBuffer } | { kind: 'missing' }
 
 async function readContent(url: string): Promise<Content> {
   let bytes: ArrayBuffer
@@ -78,7 +63,7 @@ async function readContent(url: string): Promise<Content> {
   try {
     return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
   } catch {
-    return { kind: 'binary' }
+    return { kind: 'binary', bytes }
   }
 }
 
