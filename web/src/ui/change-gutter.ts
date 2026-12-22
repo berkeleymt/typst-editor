@@ -55,18 +55,18 @@ const triangle = { content: '""', position: 'absolute', inset: '0', backgroundCo
 const look = EditorView.theme({
   // As wide with nothing to show, so the text doesn't move when something changes.
   // A triangle above the first line reaches past the gutter.
-  '.cm-changeGutter': { width: '6px', overflow: 'visible' },
+  '.cm-changeGutter': { width: '8px', overflow: 'visible' },
   '.cm-changeGutter .cm-gutterElement': { position: 'relative' },
-  '.cm-change': { position: 'absolute', insetBlock: '0', left: '0', width: '3px', zIndex: '1' },
-  '.cm-change:hover': { width: '5px' },
+  '.cm-change': { position: 'absolute', insetBlock: '0', left: '0', width: '6px', zIndex: '1' },
+  '.cm-change:hover': { width: '8px' },
   // Easier to hit than the mark itself: reaches over the space left of the line numbers.
-  '.cm-change::after': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '12px' },
+  '.cm-change::after': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '14px' },
   '.cm-change-added': { backgroundColor: color.ok },
   '.cm-change-changed': { backgroundColor: color.changedBar },
-  '.cm-change-removed, .cm-change-removedBelow': { width: '6px', height: '8px' },
-  '.cm-change-removed:hover, .cm-change-removedBelow:hover': { width: '8px' },
+  '.cm-change-removed, .cm-change-removedBelow': { width: '8px', height: '10px' },
+  '.cm-change-removed:hover, .cm-change-removedBelow:hover': { width: '10px' },
   '.cm-change-removed::before, .cm-change-removedBelow::before': triangle,
-  '.cm-change-removed': { insetBlock: '-4px auto' },
+  '.cm-change-removed': { insetBlock: '-5px auto' },
   '.cm-change-removedBelow': { insetBlock: 'auto 0' },
 })
 
