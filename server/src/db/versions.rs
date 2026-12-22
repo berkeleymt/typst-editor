@@ -231,6 +231,38 @@ pub async fn workspace_saved_versions(
     .await?)
 }
 
+/// One of the workspace's saved versions, from any session it has had.
+pub async fn workspace_saved_version(
+    db: &PgPool,
+    workspace_id: Uuid,
+    version: Uuid,
+) -> Result<Option<SavedEntry>> {
+    Ok(sqlx::query_as(
+        "SELECT v.id, v.session_id, v.path, u.id AS user_id, u.name AS user_name, v.created_at
+         FROM saved_versions v
+         JOIN edit_sessions s ON s.id = v.session_id
+         JOIN users u ON u.id = v.replaced_by
+         WHERE s.workspace_id = $1 AND v.id = $2",
+    )
+    .bind(workspace_id)
+    .bind(version)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Every path the workspace has a saved version of.
+pub async fn workspace_saved_paths(db: &PgPool, workspace_id: Uuid) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT v.path
+         FROM saved_versions v
+         JOIN edit_sessions s ON s.id = v.session_id
+         WHERE s.workspace_id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await?)
+}
+
 /// The id and name of everyone whose action left a saved version in the workspace.
 pub async fn workspace_replacers(db: &PgPool, workspace_id: Uuid) -> Result<Vec<(String, String)>> {
     Ok(sqlx::query_as(
