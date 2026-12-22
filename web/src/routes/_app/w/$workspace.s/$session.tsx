@@ -87,16 +87,23 @@ function SessionPage() {
   const [pinned, setPinned] = useState(() => localStorage.getItem(mainKey(id)))
   const [error, setError] = useState<string | null>(null)
 
-  // The workspace too: the server drops the connection when someone's role is lowered.
-  const refresh = useCallback(() => {
-    void queryClient.invalidateQueries(workspaceQuery(slug))
-    return queryClient.invalidateQueries(sessionQuery(slug, id))
-  }, [queryClient, slug, id])
+  const refresh = useCallback(() => queryClient.invalidateQueries(sessionQuery(slug, id)), [queryClient, slug, id])
   const socket = useResource(
     () => new SessionSocket(slug, id, refresh),
     (socket) => socket.close(),
     [slug, id, refresh],
   )
+  // The server drops the connection when someone's role is lowered, so ask for it again after one.
+  useEffect(() => {
+    let away = false
+    return socket.subscribe(() => {
+      const connection = socket.getConnection()
+      if (connection === 'offline') away = true
+      if (connection !== 'connected' || !away) return
+      away = false
+      void queryClient.invalidateQueries(workspaceQuery(slug))
+    })
+  }, [socket, queryClient, slug])
   const open = (path: string | undefined) => {
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
