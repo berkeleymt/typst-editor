@@ -174,16 +174,26 @@ test('the original lines in an open change can be selected and copied', async ({
     })
     return [box[side], box.y] as const
   }
+  /** Drags across the first two of the lines. */
+  const select = async (expected: string) => {
+    await page.mouse.move(...(await edge(0, 'left')))
+    await page.mouse.down()
+    await page.mouse.move(...(await edge(1, 'right')), { steps: 5 })
+    await page.mouse.up()
+    expect(await page.evaluate(() => String(getSelection()).trim())).toBe(expected)
+  }
   await page.waitForTimeout(300)
-  await page.mouse.move(...(await edge(0, 'left')))
-  await page.mouse.down()
-  await page.mouse.move(...(await edge(1, 'right')), { steps: 5 })
-  await page.mouse.up()
+  await select('Two\nThree')
   // Someone else typing leaves the selection alone.
   await bob.typeAtEndOf(3, '!')
   await expect(alice.content).toContainText('Five!!')
   await page.keyboard.press('ControlOrMeta+c')
   expect((await page.evaluate(() => navigator.clipboard.readText())).trim()).toBe('Two\nThree')
+
+  // The cursor is elsewhere, so keys must not edit there.
+  const text = await alice.text()
+  for (const key of ['ArrowLeft', 'Backspace', 'Delete', 'Enter', 'x', 'ControlOrMeta+a', 'Backspace']) await page.keyboard.press(key)
+  expect(await alice.text()).toBe(text)
 
   await page.keyboard.press('Escape')
   await expect(old).toHaveCount(0)
@@ -194,6 +204,13 @@ test('the original lines in an open change can be selected and copied', async ({
   await old.last().click()
   await page.keyboard.type('?')
   await expect(alice.content).toContainText('One??')
+
+  // Typing reaches the text again after closing it from its bar, too.
+  await select('One\nTwo')
+  await page.locator('.cm-oldBar').click()
+  await expect(old).toHaveCount(0)
+  await page.keyboard.type('?')
+  await expect(alice.content).toContainText('One???')
 })
 
 test('Escape closes an open change', async ({ startSession }) => {

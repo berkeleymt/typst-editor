@@ -171,6 +171,8 @@ class Actions extends WidgetType {
 
 const roots = new WeakMap<HTMLElement, Root>()
 
+const isFind = ({ key, ctrlKey, metaKey, altKey, shiftKey }: KeyboardEvent) => key.toLowerCase() === 'f' && (ctrlKey || metaKey) && !altKey && !shiftKey
+
 type Piece = { text: string; classes: string; changed: boolean }
 
 /** The lines as they were. One widget for all, as a selection can't reach from one widget into another. */
@@ -194,9 +196,9 @@ class OldLines extends WidgetType {
     return other.first === this.first && other.more === this.more && other.isEdited === this.isEdited && JSON.stringify(other.lines) === JSON.stringify(this.lines)
   }
 
-  /** Keys do the same here as in the rest of the editor. */
+  /** Other keys would move or delete at the cursor, which is elsewhere while these lines have the focus. */
   ignoreEvent(event: Event) {
-    return event.type !== 'keydown'
+    return !(event instanceof KeyboardEvent && event.type === 'keydown' && (event.key === 'Escape' || isFind(event)))
   }
 
   toDOM(view: EditorView) {
@@ -257,6 +259,14 @@ const besideLines = ViewPlugin.define((view) => {
     },
   }
 })
+
+/** Gives the editor the focus back when what had it in an open change goes away, whoever closed it. */
+const keepFocus = ViewPlugin.define((view) => ({
+  update({ startState, state }) {
+    if (startState.field(field) === state.field(field) || !view.contentDOM.querySelector(':focus')) return
+    queueMicrotask(() => document.activeElement === document.body && view.focus())
+  },
+}))
 
 function element(tag: string, className: string, content = '') {
   const dom = document.createElement(tag)
@@ -321,6 +331,7 @@ export const openChange: Extension = [
   field,
   keymap.of([{ key: 'Escape', run: closeIfOpen }]),
   besideLines,
+  keepFocus,
   look,
   gutterWidgetClass.of((_, widget) => (isOldLines(widget) ? oldLineGutter : null)),
   lineNumberWidgetMarker.of((_, widget) => (isOldLines(widget) ? new OldNumbers(widget.first, widget.lines.length) : null)),
