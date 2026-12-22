@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 type Tabs = {
   paths: string[]
@@ -19,10 +19,24 @@ function withFile(tabs: Tabs, path: string): Tabs {
   return { ...tabs, paths: isReplacing ? paths.map((p) => (p === passing ? path : p)) : [...paths, path], passing: path }
 }
 
+// Kept for this browser tab, so that they are still there after a look at the history.
+const storageKey = (workspace: string) => `typst-editor:tabs:${workspace}`
+const none: Tabs = { paths: [], passing: null, shown: undefined }
+const remembered = (workspace: string): Tabs => JSON.parse(sessionStorage.getItem(storageKey(workspace)) ?? 'null') ?? none
+
+/** The file that was showing when this browser tab last had the workspace open. */
+export const lastShown = (workspace: string) => remembered(workspace).shown
+
 /** The open files. The address says which one is showing; `show` changes it. */
-export function useFileTabs(file: string | undefined, show: (path: string | undefined) => void) {
-  const [tabs, setTabs] = useState<Tabs>({ paths: file ? [file] : [], passing: null, shown: file })
+export function useFileTabs(workspace: string, file: string | undefined, show: (path: string | undefined) => void) {
+  const [tabs, setTabs] = useState<Tabs>(() => {
+    if (!file) return none
+    const before = remembered(workspace)
+    // A file opened by its address stays.
+    return before.paths.includes(file) ? { ...before, shown: file } : { paths: [...before.paths, file], passing: before.passing, shown: file }
+  })
   if (tabs.shown !== file) setTabs({ ...(file ? withFile(tabs, file) : tabs), shown: file })
+  useEffect(() => sessionStorage.setItem(storageKey(workspace), JSON.stringify(tabs)), [workspace, tabs])
 
   return {
     paths: tabs.paths,

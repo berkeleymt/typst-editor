@@ -37,13 +37,16 @@ const MOST_EDITS = 200
 
 const endWithNewline = (text: string) => (text === '' || text.endsWith('\n') ? text : `${text}\n`)
 
+/** The lines of a text that is empty or ends with a newline, without the empty one after the last newline. */
+const linesOf = (text: string) => text.split('\n').slice(0, -1)
+
 type Part = { count: number; added: boolean; removed: boolean }
 
 function compare(before: string, doc: Text): Part[] {
   // A missing final newline isn't a change worth showing.
   const old = endWithNewline(before)
   const now = endWithNewline(doc.toString())
-  return diffLines(old, now, { maxEditLength: MOST_EDITS }) ?? roughly(old.split('\n'), now.split('\n'))
+  return diffLines(old, now, { maxEditLength: MOST_EDITS }) ?? roughly(linesOf(old), linesOf(now))
 }
 
 /** Everything between the first and the last difference, as one change. */

@@ -4,6 +4,7 @@ import { HistoryScreen } from '@/history/history-screen'
 import type { HistoryFilter } from '@/lib/history'
 import { IconButton } from '@/ui/button'
 import { X } from '@/ui/icons'
+import { lastShown } from '@/workspace/use-file-tabs'
 
 type Search = HistoryFilter & {
   /** The open entry: a commit's or a saved text's id. */
@@ -33,7 +34,7 @@ function HistoryPage() {
       filter={filter}
       selected={entry}
       back={
-        <IconButton label="Close history" size="sm" onPress={() => navigate({ to: '/w/$workspace', params: { workspace } })}>
+        <IconButton label="Close history" size="sm" onPress={() => navigate({ to: '/w/$workspace', params: { workspace }, search: { file: lastShown(workspace) } })}>
           <X size={15} />
         </IconButton>
       }
