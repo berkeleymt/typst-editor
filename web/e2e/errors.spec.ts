@@ -64,3 +64,9 @@ test('an error inside a package is marked where the document uses it', async ({ 
   await page.getByRole('button', { name: '1 error' }).click()
   await expect(page.getByRole('dialog', { name: 'Problems' })).toContainText(/expected length, found integer.*lib\.typ:1.*from main\.typ:2/)
 })
+
+test('an error is underlined in the right place after an emoji and an unusual line break', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': 'One\u2028🦡 two\n🦡 #missing\n' }, 'Alice')
+  await person.open('main.typ')
+  await expect(person.page.locator('.cm-lintRange-error')).toHaveText('missing', { timeout: 60_000 })
+})

@@ -152,20 +152,38 @@ function rootOf(d: RawDiagnostic) {
   return `${UniversePackages.ROOT}${name}/${version}`
 }
 
-/** The lines of the file a diagnostic is in, as the compiler read them. */
-function linesOf(d: RawDiagnostic): string[] {
+/** The text of the file a diagnostic is in, as the compiler read it. */
+function textOf(d: RawDiagnostic): string {
   const path = rootOf(d) + d.path
-  return (live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))).split('\n')
+  return live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))
 }
 
-/** Part of a line by Typst's columns, which count characters; JavaScript would count an emoji as two. */
-const sliceOf = (line: string | undefined, from: number, to: number) => [...(line ?? '')].slice(from, to).join('')
+type Spot = { line: number; column: number }
+
+/**
+ * Where in the text one of Typst's places is. It counts characters, where
+ * JavaScript would count an emoji as two, and has more kinds of line break than the editor.
+ */
+function offsetOf(text: string, { line, column }: Spot): number | undefined {
+  const breaks = [...text.matchAll(/\r\n|[\n\v\f\r\x85\u2028\u2029]/g)]
+  if (line > breaks.length) return undefined
+  const start = line === 0 ? 0 : breaks[line - 1].index + breaks[line - 1][0].length
+  const written = text.slice(start, breaks[line]?.index)
+  return start + [...written].slice(0, column).join('').length
+}
+
+/** One of Typst's places as the editor counts it, from 1. */
+function editorSpot(text: string, spot: Spot): Spot {
+  const before = text.slice(0, offsetOf(text, spot) ?? 0).split(/\r\n?|\n/)
+  return { line: before.length, column: before[before.length - 1].length + 1 }
+}
 
 /** The path or package name a diagnostic is about, if it is written out there in quotes. */
 function quotedAt(d: RawDiagnostic): string | undefined {
   const { start, end } = spanOf(d)
   if (start.line !== end.line) return undefined
-  return /^"([^"\\]*)"$/.exec(sliceOf(linesOf(d)[start.line], start.column, end.column))?.[1]
+  const text = textOf(d)
+  return /^"([^"\\]*)"$/.exec(text.slice(offsetOf(text, start), offsetOf(text, end)))?.[1]
 }
 
 /** A path written in the file `from`, as a path from the root. */
@@ -208,16 +226,16 @@ function explain(d: RawDiagnostic): string {
 function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   const list: Diagnostic[] = []
   for (const d of raw) {
-    const { start, end } = spanOf(d)
-    const lines = linesOf(d)
-    const columnOf = ({ line, column }: typeof start) => sliceOf(lines[line], 0, column).length + 1
+    const span = spanOf(d)
+    const text = textOf(d)
+    const [start, end] = [editorSpot(text, span.start), editorSpot(text, span.end)]
     const place: DiagnosticPlace = {
       path: d.path.replace(/^\//, ''),
       package: d.package || undefined,
-      line: start.line + 1,
-      column: columnOf(start),
-      endLine: end.line + 1,
-      endColumn: columnOf(end),
+      line: start.line,
+      column: start.column,
+      endLine: end.line,
+      endColumn: end.column,
       message: explain(d),
     }
     // After each error come the places that led to it, as hints.

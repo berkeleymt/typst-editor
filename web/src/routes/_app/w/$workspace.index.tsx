@@ -79,7 +79,6 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
 
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
-const NO_PROBLEMS: Problem[] = []
 const never = () => () => {}
 
 /** The workspace's files: the default branch, read only, until Edit joins the session everyone edits in. */
@@ -138,7 +137,7 @@ function Workspace({ slug }: { slug: string }) {
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
   const [zoom, setZoom] = useState(1)
-  const [found, setFound] = useState<Problem[]>([])
+  const [problems, setProblems] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
   const [relative, setRelative] = useStoredSwitch('typst-editor:relative-numbers')
@@ -290,7 +289,6 @@ function Workspace({ slug }: { slug: string }) {
   ]
   useCommands(commands)
 
-  const problems = compiled ? found : NO_PROBLEMS
   const marks = useMemo(() => marksIn(problems, file), [problems, file])
   const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
 
@@ -514,7 +512,7 @@ function Workspace({ slug }: { slug: string }) {
                 live={sessionId ? liveText : null}
                 onClickPage={(place) => void showInSource(place)}
                 reveal={reveal}
-                onProblems={setFound}
+                onProblems={setProblems}
                 zoom={zoom}
                 actions={
                   <>

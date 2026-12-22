@@ -116,7 +116,7 @@ type Props = {
   onClickPage?: (place: PagePlace) => void
   /** Scroll to this spot and mark it; a new object each time. */
   reveal?: PagePlace | null
-  /** Called with everything wrong with the document after each compile. */
+  /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
   onProblems?: (problems: Problem[]) => void
   zoom?: number
   /** Buttons at the end of the header. */
@@ -350,6 +350,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
     return found
   }, [diagnostics, failure])
   useEffect(() => onProblems?.(problems), [onProblems, problems])
+  useEffect(() => () => onProblems?.([]), [onProblems])
   const isBlank = pagesShown === 'none' && problems.some((p) => p.severity === 'error')
 
   return (
