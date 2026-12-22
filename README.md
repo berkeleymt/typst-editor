@@ -73,12 +73,13 @@ test there rather than a unit test.
 
 `pnpm e2e` runs the browser tests in `web/e2e` against the real app. It builds
 the web app and the server, then starts Postgres, a Dex where each test browser
-is a different person, and the server on :3100 with its own database and local git
-remotes, so it doesn't touch your development data. Tests set up through the API and
+is a different person, and three servers from :3100 up, each with its own database and
+local git remotes, so it doesn't touch your development data. The tests that measure
+speed run last in CI, one at a time. Tests set up through the API and
 use `web/e2e/support/fixtures.ts` for everything that depends on how the screens
 look. `pnpm e2e -g "undo"` runs one test and `pnpm e2e --ui` steps through them.
-When a test fails, `pnpm exec playwright show-report` has the video and trace of
-every browser and the server's log; CI keeps the same report as an artifact.
+When a test fails, `pnpm exec playwright show-report` has a screenshot and
+the trace of every browser and the server's log; CI keeps the same report as an artifact.
 
 `web/e2e/random.spec.ts` has two or three people do random things in random
 order: type, delete, undo, switch files, go offline, stall, reload, rename,

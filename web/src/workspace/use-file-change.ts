@@ -48,6 +48,7 @@ export function useFileChange(slug: string, session: SessionView, path: string, 
     images,
     isUnchanged: useMemo(() => isSame(old, now), [old, now]),
     isBinary: (isImage(path) && !withImages) || old?.kind === 'binary' || now?.kind === 'binary',
+    isLoading: base.isLoading || current.isLoading,
     error: base.error ?? current.error,
   }
 }

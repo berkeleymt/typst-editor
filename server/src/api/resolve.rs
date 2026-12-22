@@ -2,14 +2,14 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     routing::post,
 };
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, bad, clean_path, ctx, session, session_again};
+use super::{ApiError, bad, clean_path, ctx, files::MAX_FILE_BYTES, session, session_again};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -21,7 +21,8 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new().route(
         "/api/w/{workspace}/sessions/{session}/resolve",
-        post(resolve),
+        // As JSON, a text can take twice its size: a line break is two characters.
+        post(resolve).layer(DefaultBodyLimit::max(2 * MAX_FILE_BYTES)),
     )
 }
 
@@ -101,7 +102,7 @@ async fn resolve(
                 let (session, base) = session_again(&db, workspace_id, session_id).await?;
                 let (refname, file) = (session.branch.clone(), path.clone());
                 let renames = db::session_renames(&db, session_id).await?;
-                let (resolved, before, after, started_from, folder) = repo
+                let (resolved, before, mode, after, started_from, folder) = repo
                     .run(move |r| {
                         let tip = ops::ref_head(r, &refname)?;
                         // Where the session has a folder, taking the other side
@@ -114,11 +115,12 @@ async fn resolve(
                         // Nothing to settle: taking a side would drop the other's
                         // changes that merge cleanly.
                         if !ops::is_conflicting(r, &branch, base, tip, &renames, &file)? {
-                            return Ok((Resolved::Stale, None, None, None, folder));
+                            return Ok((Resolved::Stale, None, 0, None, None, folder));
                         }
                         let name_before = ops::name_before(r, base, tip, &renames, &file)?;
                         let started_from = ops::started_from(r, base, &name_before)?;
                         let before = ops::read_file(r, tip, &file)?;
+                        let mode = ops::mode_at(r, tip, &file)?;
                         let seen = ops::Seen {
                             mine: mine_version.as_deref(),
                             theirs: theirs_seen.as_ref().map(|seen| seen.as_deref()),
@@ -134,7 +136,7 @@ async fn resolve(
                             seen,
                         )?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
-                        Ok((resolved, before, after, started_from, folder))
+                        Ok((resolved, before, mode, after, started_from, folder))
                     })
                     .await?;
                 let mut kept = None;
@@ -146,6 +148,7 @@ async fn resolve(
                         session_id,
                         &path,
                         before.as_deref(),
+                        mode,
                         started_from.as_deref(),
                         &user_id,
                     )
@@ -181,7 +184,7 @@ async fn resolve(
             "main has a folder with this name; rename the file, or take main's version",
         )),
         Resolved::NotText => Err(bad(
-            "a deleted file or one that isn't text can only be settled by keeping one side",
+            "a deleted file, a link or one that isn't text can only be settled by keeping one side",
         )),
     }
 }
