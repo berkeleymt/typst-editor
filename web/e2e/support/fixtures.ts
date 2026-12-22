@@ -132,6 +132,14 @@ export class Person {
     if (this.vim) await this.page.keyboard.press('Escape')
   }
 
+  /** Puts this in at the end of a line all at once. Undo takes typing back in parts if it paused on the way. */
+  async insertAtEndOf(line: number, text: string) {
+    await this.goToEndOf(line)
+    if (this.vim) await this.page.keyboard.press('A')
+    await this.page.keyboard.insertText(text)
+    if (this.vim) await this.page.keyboard.press('Escape')
+  }
+
   /** Types wherever the cursor is now. */
   async type(text: string) {
     await this.page.keyboard.type(text, { delay: 15 })
