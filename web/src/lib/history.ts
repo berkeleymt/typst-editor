@@ -99,8 +99,9 @@ export const editsQuery = (slug: string, session: string, entry: string, path: s
 /** `as_of` makes it fail if others edited what it would replace since then, unless `force`d. */
 type Check = { as_of: string; force: boolean }
 
-export const restoreFile = (slug: string, session: string, version: { path: string } & Source & Check) =>
-  json<{ saved: string | null }>(`${sessionUrl(slug, session)}/restore`, post(version))
+/** Answers with the file's name now: it may have been renamed since that version. `into` insists on one. */
+export const restoreFile = (slug: string, session: string, version: { path: string; into?: string } & Source & Check) =>
+  json<{ path: string; saved: string | null }>(`${sessionUrl(slug, session)}/restore`, post(version))
 
 export const restoreWorkspace = (slug: string, session: string, version: { commit: string } & Check) =>
   json<{ files: { path: string; saved: string | null }[] }>(`${sessionUrl(slug, session)}/restore-all`, post(version))

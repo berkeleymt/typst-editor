@@ -29,8 +29,9 @@ to the default branch, follow pushes made elsewhere, and see a file's history.
   (0.14.2 today: typst.ts 0.7.0 in `web/`, the `typst` crate in `server/`).
   Completion, hover and go-to-definition come from tinymist, running in a second
   worker as WebAssembly (`tinymist-web` 0.14.20, the last release on Typst 0.14.2,
-  installed from its GitHub release because npm only has an old build). It isn't
-  given Typst Universe packages yet, so it knows nothing about names imported from them.
+  installed from its GitHub release because npm only has an old build). It can't
+  read files whose path has a space, `#`, `%` or a non-English letter, so names
+  imported from them aren't suggested.
 - `Dockerfile`: one image; the server also serves the built web app.
 
 ## Development
@@ -72,6 +73,16 @@ use `web/e2e/support/fixtures.ts` for everything that depends on how the screens
 look. `pnpm e2e -g "undo"` runs one test and `pnpm e2e --ui` steps through them.
 When a test fails, `pnpm exec playwright show-report` has the video and trace of
 every browser and the server's log; CI keeps the same report as an artifact.
+
+`web/e2e/random.spec.ts` has two or three people do random things in random
+order: type, delete, undo, switch files, go offline, stall, reload, rename,
+delete files, commit, push from outside, crash the server. Then it checks that
+everyone and the server have the same text, that nothing nobody deleted is gone
+(or, if its file was deleted, it is kept on its author's device), that undo only
+took back the person's own text, and that a commit has exactly the session. CI
+plays a few fixed seeds. `E2E_RUNS=50 pnpm e2e random` plays 50 new ones, as does
+the Random e2e workflow, run by hand. A failure prints what happened and the
+command that plays it again, like `E2E_SEED=120 pnpm e2e random`.
 
 `cargo test` also rewrites `web/src/lib/generated/`, the TypeScript types of the
 API's JSON, from the Rust types; commit what it changes.
