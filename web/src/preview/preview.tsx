@@ -49,6 +49,8 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
+  // The first compile of the file being previewed; pages from before it are another file's.
+  const first = useRef(0)
   // The renderer can only draw one document at a time; newer pages wait their turn.
   const drawing = useRef<Promise<unknown>>(Promise.resolve())
   const [ready, setReady] = useState(false)
@@ -74,7 +76,7 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
             // Skip pages that a newer compile has already replaced.
             if (id !== latest.current || !container.current) return
             const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
-            if (container.current) shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
+            if (container.current && id >= first.current) shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
           })
           .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
       }
@@ -86,6 +88,11 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
       setReady(false)
     }
   }, [])
+
+  useEffect(() => {
+    first.current = latest.current + 1
+    if (container.current) shadowOf(container.current).replaceChildren()
+  }, [filesUrl, main])
 
   const compile = useRef(() => {})
   useEffect(() => {
