@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
-import { commitUrl, filesAtUrl, jumpToSourceAt, type PagePlace, prepareJumps, type SourcePlace } from '@/lib/api'
+import { commitUrl, filesAtUrl, jumpToSource, type PagePlace, prepareJumps, type SourcePlace } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
 import { contentQuery, filesAtQuery, logEntryQuery } from '@/lib/history'
 import { foldersKey } from '@/lib/live'
@@ -64,7 +64,7 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
   }
   async function showSource(place: PagePlace) {
     if (!main) return
-    const found = await jumpToSourceAt(slug, commit, main, place)
+    const found = await jumpToSource(commitUrl(slug, commit), main, place)
     if (found) openAt(found)
   }
 

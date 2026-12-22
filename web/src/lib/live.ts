@@ -945,12 +945,3 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 }
-
-const COLORS = ['#e11d48', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#2563eb', '#7c3aed', '#c026d3']
-
-/** A stable cursor colour per person. */
-export function userColor(id: string) {
-  let hash = 0
-  for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
-  return COLORS[hash % COLORS.length]
-}
