@@ -15,13 +15,20 @@ import { keymap } from '@codemirror/view'
 
 import { fileUri } from '@/typst/files'
 
-import { completeFiles } from './files'
 import { typstCode, typstSyntax } from '../lib/typst-syntax'
 import { sanitizedPages } from '../preview/sanitize'
+import { completeFiles } from './files'
 import { hoverDocs } from './hover'
 import type { Refresh, Setup } from './worker'
 
 const ROOT = 'file:///w/'
+
+/** Documentation is written by whoever wrote the file, so it is cleaned as pages are. */
+function safeHTML(html: string) {
+  const holder = document.createElement('div')
+  holder.append(sanitizedPages(html))
+  return holder.innerHTML
+}
 
 const uriOf = (path: string) => fileUri(`/w/${path}`)
 
@@ -35,13 +42,6 @@ type Server = {
   /** The file the editor had open at the last update. */
   editing?: string
 }
-/** Documentation is written by whoever wrote the file, so it is cleaned as pages are. */
-function safeHTML(html: string) {
-  const holder = document.createElement('div')
-  holder.append(sanitizedPages(html))
-  return holder.innerHTML
-}
-
 let current: Server | null = null
 
 function start(key: string, filesUrl: string): Server {
