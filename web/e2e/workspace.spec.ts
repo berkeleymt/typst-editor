@@ -1,6 +1,7 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
 import { readFileSync } from 'node:fs'
 
+import { png } from './support/documents.ts'
 import { expect, expectText, LOADING, test, tick } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
@@ -194,16 +195,32 @@ test('a narrow title bar with many people in it keeps the file tree button click
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('closing the history brings back the open files', async ({ startSession }) => {
+test('open files stay in their tabs while a commit is looked at', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
   await alice.open('other.typ')
   await alice.typeAtEndOf(1, '!')
   await alice.open('main.typ')
-  await alice.chooseFromMore('History')
-  await expect(page).toHaveURL(/\/history/)
-  await page.getByRole('navigation', { name: 'Location' }).getByRole('link', { name: alice.session.workspace }).click()
-  await expect(alice.content).toContainText('Main')
+  await page.getByRole('button', { name: /, history$/ }).click()
+  await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/, /Change main/])
+  // Closing the file behind it leaves the commit open.
+  await page.getByRole('button', { name: 'Close main.typ' }).click()
+  await expect(page.getByRole('article')).toBeVisible()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /Change main/])
+  await page.getByRole('button', { name: /^Close Change main/ }).click()
+  await expect(alice.content).toContainText('Other')
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/])
+})
+
+test('open files are still there after a visit to the list of workspaces', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('other.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.open('main.typ')
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').first().click()
+  await page.getByRole('link', { name: alice.session.workspacePage.split('/').at(-1)! }).click()
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
 
@@ -232,10 +249,7 @@ test("a new workspace takes its repository's name, also in its address", async (
   await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
   await page.goto(`/W/${name.toLowerCase()}/history`)
-  await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
-  await expect(location).toHaveText(`bmt/${name}/History`)
-  await location.getByRole('link', { name: 'bmt', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
 })
 
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
@@ -456,6 +470,40 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
 })
 
+test('an open image keeps its shape, and is never larger than it is or than fits', async ({ startSession }) => {
+  const [{ page, session }] = await startSession(
+    { 'main.typ': '', 'wide.png': png(2400, 600), 'tall.png': png(600, 2400), 'small.png': png(40, 40) },
+    'Alice',
+  )
+  const size = async (path: string) => {
+    await page.goto(session.page(path))
+    const image = page.getByRole('img', { name: path })
+    await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth)).toBeTruthy()
+    const { width, height } = (await image.boundingBox())!
+    return [Math.round(width), Math.round(height)]
+  }
+  expect(await size('wide.png')).toEqual([480, 120])
+  expect(await size('tall.png')).toEqual([120, 480])
+  expect(await size('small.png')).toEqual([40, 40])
+
+  await page.setViewportSize({ width: 1280, height: 400 })
+  const [width, height] = await size('tall.png')
+  expect(height).toBeLessThan(400)
+  expect(Math.abs(height / width - 4)).toBeLessThan(0.1)
+})
+
+test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const branch = (person: typeof alice) => person.page.getByRole('button', { name: /, history$/ })
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  await expect(branch(alice)).toHaveText('main')
+  await alice.typeAtEndOf(1, ' changed')
+  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main*')
+  await alice.commit('Change main')
+  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main')
+})
+
 test("a file's menu duplicates, downloads, copies its path and shows its history", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
   const { page } = alice
@@ -500,13 +548,12 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await expect(row('renamed.typ')).toHaveCount(0)
 
   await choose('drafts', 'Folder history')
-  await expect(page).toHaveURL(/\/history\?folder=drafts/)
-  await expect(files).toHaveCount(0)
-  await page.goBack()
+  const history = page.getByRole('dialog', { name: 'History' })
+  await expect(history.getByTitle('drafts', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
   await choose('intro.typ', 'File history')
-  await expect(page).toHaveURL(/\/history\?path=drafts(\/|%2F)intro\.typ/)
-  await expect(files).toHaveCount(0)
-  await page.goBack()
+  await expect(history.getByTitle('drafts/intro.typ', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
 
   // Without a session, only what changes nothing.
   await page.getByRole('button', { name: 'More', exact: true }).click()
@@ -580,6 +627,12 @@ test('a line shows under the title of the files while they are scrolled', async 
   await expect(header).toHaveCSS('box-shadow', 'none')
 })
 
+test('a file whose ending is also the name of an object method is listed', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes.constructor': 'Notes' }, 'Alice')
+  await alice.open('main.typ')
+  await expect(alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'notes.constructor' })).toBeVisible()
+})
+
 test('the bottom bar shows where the cursor is after switching files', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
@@ -624,6 +677,36 @@ test('a right click elsewhere moves the open menu there', async ({ startSession 
   await expect(page.getByLabel('New name')).toHaveValue('other.typ')
 })
 
+test('the open tab scrolls into view, clear of where the tabs fade out', async ({ startSession }) => {
+  const names = Array.from({ length: 10 }, (_, i) => `chapter-number-${i}.typ`)
+  const [alice] = await startSession(Object.fromEntries(names.map((name) => [name, name])), 'Alice')
+  const { page } = alice
+  // Files opened by their address keep their tabs.
+  for (const name of names) await alice.open(name)
+  const tabs = page.getByRole('tablist', { name: 'Open files' })
+  const tab = (name: string) => tabs.getByRole('tab', { name })
+  const mask = () => tabs.evaluate((list) => {
+    const style = getComputedStyle(list.parentElement!)
+    return [style.getPropertyValue('--fade-left'), style.getPropertyValue('--fade-right')]
+  })
+  await expect(tab(names[9])).toBeInViewport({ ratio: 1 })
+  await expect.poll(mask).toEqual(['32px', '0px'])
+  await alice.switchTo(names[0])
+  await expect(tab(names[0])).toBeInViewport({ ratio: 1 })
+  await expect.poll(mask).toEqual(['0px', '32px'])
+  await alice.switchTo(names[5])
+  await expect(tab(names[5])).toBeInViewport({ ratio: 1 })
+  await expect.poll(mask).toEqual(['32px', '32px'])
+
+  // A row hardly wider than the tab still shows all of it.
+  await alice.switchTo(names[9])
+  await tabs.evaluate((list) => {
+    list.parentElement!.style.width = `${list.querySelector<HTMLElement>('[aria-selected=true]')!.offsetWidth + 10}px`
+  })
+  await expect.poll(() => tabs.evaluate((list) => list.parentElement!.clientWidth)).toBeLessThan(240)
+  await expect(tab(names[9]).getByRole('button')).toBeInViewport({ ratio: 1 })
+})
+
 test('a copy or download has what was just typed, also when that is slow to arrive', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
@@ -656,4 +739,16 @@ test('a copy or download has what was just typed, also when that is slow to arri
   await page.getByRole('menuitem', { name: 'Duplicate' }).click()
   await expect(page).toHaveURL(/main-copy\.typ/)
   await expect(editor).toHaveText('Again. Typed. Main')
+})
+
+test('the file tree shows a deleted file beside the folder that took its name, and the other way around', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', forms: 'A file', 'notes/old.typ': 'Old' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.remove('forms')
+  await alice.replace('forms/waiver.typ', 'Waiver')
+  await alice.remove('notes/old.typ')
+  await alice.replace('notes', 'A file now')
+
+  const names = alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row')
+  await expect(names).toHaveText([/^forms$/, /^waiver\.typA$/, /^notes$/, /^old\.typD$/, /^formsD$/, /^main\.typ$/, /^notesA$/])
 })

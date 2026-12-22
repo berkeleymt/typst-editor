@@ -191,7 +191,7 @@ export class Person {
 
   /** Waits until the page says that everything typed here is saved. */
   async seesSaved() {
-    await this.page.getByText('Saved', { exact: true }).waitFor()
+    await this.page.getByRole('button', { name: /, history$/ }).locator('[aria-busy=false]').waitFor()
   }
 
   /** Commits these files to the default branch, or every changed file if none are named, in the sidebar. */
@@ -333,7 +333,7 @@ type Fixtures = {
   /** Signs someone new in, in a browser of their own. */
   signIn: (name: string) => Promise<Browser>
   /** Signs these people in to one new session on a new repository with these files. */
-  startSession: (files: Record<string, string>, ...names: string[]) => Promise<Person[]>
+  startSession: (files: Record<string, string | Buffer>, ...names: string[]) => Promise<Person[]>
 }
 
 export const test = base.extend<Fixtures, { server: Server }>({

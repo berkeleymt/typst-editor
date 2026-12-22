@@ -20,9 +20,10 @@ export function useDraftedDescription({ slug, session, paths, version }: Drafted
       draftDescription(slug, session, chosen, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])),
     enabled: chosen.length > 0,
     placeholderData: (old, query) => (hashKey([query?.queryKey[3]]) === hashKey([chosen]) ? old : undefined),
-    // The files may have changed by the next time the window opens.
-    gcTime: 0,
-    staleTime: Infinity,
+    // Asked for again the next time only if there was none.
+    staleTime: (query) => (query.state.data?.text ? Infinity : 0),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   })
   return { text: data?.text ?? null, isPending: isLoading }
