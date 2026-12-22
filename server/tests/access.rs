@@ -13,14 +13,12 @@ use support::{ADMINS, App, STAFF};
 #[tokio::test]
 async fn signing_in_keeps_working_when_the_issuer_rotates_its_keys() {
     let app = App::start().await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     assert_eq!(ada.get("/api/me").await.json()["name"], "Ada");
 
     app.idp.rotate_keys();
 
-    let grace = app.sign_in("grace").await;
+    let grace = app.staff("grace").await;
     assert_eq!(grace.get("/api/me").await.json()["name"], "Grace");
 
     // Ada's groups are read again with a token signed by the new key.
@@ -80,7 +78,7 @@ async fn losing_access_ends_an_open_editor() {
     // Whoever still has access was never interrupted.
     graces.append("main.typ", "from grace").await;
     kept.saved("main.typ", "hello\nfrom grace").await;
-    reader.listen(std::time::Duration::from_secs(1)).await;
+    reader.listen(Duration::from_secs(1)).await;
     assert_eq!(reader.received, 0);
 }
 

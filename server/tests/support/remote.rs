@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use git2::{Oid, Repository, Signature};
+use git2::{Oid, Repository, Signature, Tree};
 
 pub struct Remote {
     path: PathBuf,
@@ -31,8 +31,7 @@ impl Remote {
 
     /// Someone else pushes a commit to `main` that writes `files`.
     pub fn push(&self, message: &str, files: &[(&str, &str)]) -> Oid {
-        let files: Vec<(&str, &[u8])> = files.iter().map(|(p, c)| (*p, c.as_bytes())).collect();
-        self.push_bytes(message, &files)
+        self.push_as("Someone Else", message, files)
     }
 
     /// The same, by a named author.
@@ -54,15 +53,7 @@ impl Remote {
         let time = git2::Time::new(seconds, 0);
         let who = Signature::new("Someone", email, &time).unwrap();
         let tree = parent.tree().unwrap();
-        repo.commit(
-            Some("refs/heads/main"),
-            &who,
-            &who,
-            message,
-            &tree,
-            &[&parent],
-        )
-        .unwrap()
+        add_commit(&repo, &who, message, &tree)
     }
 
     fn push_bytes_as(&self, author: &str, message: &str, files: &[(&str, &[u8])]) -> Oid {
@@ -101,16 +92,7 @@ impl Remote {
             repo.find_tree(empty).unwrap()
         });
         let who = Signature::now(author, "else@example.org").unwrap();
-        let parents: Vec<_> = parent.iter().collect();
-        repo.commit(
-            Some("refs/heads/main"),
-            &who,
-            &who,
-            message,
-            &tree,
-            &parents,
-        )
-        .unwrap()
+        add_commit(&repo, &who, message, &tree)
     }
 
     /// Someone else pushes a commit to `main` that deletes `path`.
@@ -121,16 +103,7 @@ impl Remote {
         index.read_tree(&parent.tree().unwrap()).unwrap();
         index.remove(Path::new(path), 0).unwrap();
         let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
-        let who = Signature::now("Someone Else", "else@example.org").unwrap();
-        repo.commit(
-            Some("refs/heads/main"),
-            &who,
-            &who,
-            message,
-            &tree,
-            &[&parent],
-        )
-        .unwrap()
+        add_commit(&repo, &someone(), message, &tree)
     }
 
     /// Someone else moves a file and leaves it reading `content`.
@@ -146,10 +119,7 @@ impl Remote {
             .create_updated(&repo, &parent.tree().unwrap())
             .unwrap();
         let tree = repo.find_tree(tree).unwrap();
-        let who = Signature::now("Someone Else", "else@example.org").unwrap();
-        let head = Some("refs/heads/main");
-        repo.commit(head, &who, &who, "Rename", &tree, &[&parent])
-            .unwrap()
+        add_commit(&repo, &someone(), "Rename", &tree)
     }
 
     pub fn head(&self) -> Oid {
@@ -214,7 +184,6 @@ impl Remote {
         self.read_at(self.head(), path)
     }
 
-    /// A file's content at `commit`, if it is there.
     /// Someone else pushes a commit to `main` that makes `path` executable.
     pub fn make_executable(&self, message: &str, path: &str) -> Oid {
         let repo = self.repo();
@@ -225,27 +194,14 @@ impl Remote {
         entry.mode = 0o100755;
         index.add(&entry).unwrap();
         let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
-        let who = Signature::now("Someone Else", "else@example.org").unwrap();
-        repo.commit(
-            Some("refs/heads/main"),
-            &who,
-            &who,
-            message,
-            &tree,
-            &[&parent],
-        )
-        .unwrap()
+        add_commit(&repo, &someone(), message, &tree)
     }
 
     /// Someone else pushes a commit to `main` with the files `commit` has.
     pub fn commit_tree_of(&self, message: &str, commit: Oid) -> Oid {
         let repo = self.repo();
-        let parent = repo.find_commit(self.head()).unwrap();
         let tree = repo.find_commit(commit).unwrap().tree().unwrap();
-        let who = Signature::now("Someone Else", "else@example.org").unwrap();
-        let main = Some("refs/heads/main");
-        repo.commit(main, &who, &who, message, &tree, &[&parent])
-            .unwrap()
+        add_commit(&repo, &someone(), message, &tree)
     }
 
     /// Someone else pushes a commit to `main` that makes `path` a link to `target`.
@@ -259,10 +215,7 @@ impl Remote {
             .create_updated(&repo, &parent.tree().unwrap())
             .unwrap();
         let tree = repo.find_tree(tree).unwrap();
-        let who = Signature::now("Someone Else", "else@example.org").unwrap();
-        let main = Some("refs/heads/main");
-        repo.commit(main, &who, &who, message, &tree, &[&parent])
-            .unwrap()
+        add_commit(&repo, &someone(), message, &tree)
     }
 
     /// Whether `path` is a link at `commit`.
@@ -280,6 +233,7 @@ impl Remote {
         entry.filemode() == 0o100755
     }
 
+    /// A file's content at `commit`, if it is there.
     pub fn read_at(&self, commit: Oid, path: &str) -> Option<String> {
         self.read_bytes_at(commit, path)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -315,4 +269,17 @@ pub struct Commit {
     pub email: String,
     pub message: String,
     pub parents: usize,
+}
+
+fn someone() -> Signature<'static> {
+    Signature::now("Someone Else", "else@example.org").unwrap()
+}
+
+/// Puts a commit of `tree` on top of `main`.
+fn add_commit(repo: &Repository, who: &Signature, message: &str, tree: &Tree) -> Oid {
+    let main = repo.find_reference("refs/heads/main").ok();
+    let parent = main.map(|main| main.peel_to_commit().unwrap());
+    let parents: Vec<_> = parent.iter().collect();
+    repo.commit(Some("refs/heads/main"), who, who, message, tree, &parents)
+        .unwrap()
 }
