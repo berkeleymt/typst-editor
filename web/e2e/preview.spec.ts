@@ -136,6 +136,20 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   await expect(zoom).toHaveText('120%')
 })
 
+test('the way back from only the preview stays in reach in a narrow window', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Sixteen badgers.\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('badgers', { timeout: 90_000 })
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await page.setViewportSize({ width: 400, height: 600 })
+  await expect(page.getByRole('button', { name: 'Zoom in' })).toBeHidden()
+  await page.getByRole('button', { name: /^Zoom: / }).click()
+  await page.getByRole('menuitem', { name: '50%' }).click()
+  await page.getByRole('button', { name: 'Show the source again' }).click()
+  await expect(page.getByRole('button', { name: 'Show only the preview' })).toBeVisible()
+})
+
 test("the preview's name and pages change together, and pages that take long leave no old ones behind", async ({ startSession }) => {
   const [alice] = await startSession({ 'badgers.typ': 'Sixteen badgers.\n', 'otters.typ': 'Twelve otters.\n', 'foxes.typ': 'Nine foxes.\n' }, 'Alice')
   const { page } = alice

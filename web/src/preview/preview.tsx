@@ -177,10 +177,12 @@ const ZOOM_PERCENTS = [50, 75, 100, 125, 150, 200]
 const MOST_LISTED = 50
 
 const styles = stylex.create({
-  root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+  root: { containerType: 'inline-size', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
   pages: { transitionProperty: 'opacity', transitionDuration: motion.move },
   zoomed: (zoom: number) => ({ width: 'max-content', minWidth: '100%', '--point': `${zoom}px` }),
+  // The zoom's menu and the buttons after it stay in reach in a narrow pane.
+  roomy: { display: { default: 'contents', '@container (max-width: 280px)': 'none' } },
   // Wide enough for three digits, so that the buttons beside it stay put.
   percent: { minWidth: '4ch', textAlign: 'center', fontVariantNumeric: 'tabular-nums' },
   marker: {
@@ -245,9 +247,9 @@ function OutOfDate({ errors, file, onOpen }: { errors: Problem[]; file?: string;
   if (!isShown) return null
   return (
     <DialogTrigger>
-      <Button variant="ghost" size="sm">
+      <Button variant="ghost" size="sm" aria-label="Out of date">
         <CircleAlert size={13} {...stylex.props(styles.bad)} />
-        Out of date
+        <span {...stylex.props(styles.roomy)}>Out of date</span>
       </Button>
       <Floating placement="bottom end" maxHeight={320}>
         <Dialog aria-label="Why the preview is out of date" className={cls(styles.popup)}>
@@ -586,9 +588,11 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
             Starting…
           </span>
         )}
-        <IconButton label="Zoom out" size="sm" onPress={() => zoomBy(1 / ZOOM_STEP)}>
-          <ZoomOut size={15} />
-        </IconButton>
+        <span {...stylex.props(styles.roomy)}>
+          <IconButton label="Zoom out" size="sm" onPress={() => zoomBy(1 / ZOOM_STEP)}>
+            <ZoomOut size={15} />
+          </IconButton>
+        </span>
         {percent !== null && (
           <Menu
             label="Zoom"
@@ -604,9 +608,11 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
             </Button>
           </Menu>
         )}
-        <IconButton label="Zoom in" size="sm" onPress={() => zoomBy(ZOOM_STEP)}>
-          <ZoomIn size={15} />
-        </IconButton>
+        <span {...stylex.props(styles.roomy)}>
+          <IconButton label="Zoom in" size="sm" onPress={() => zoomBy(ZOOM_STEP)}>
+            <ZoomIn size={15} />
+          </IconButton>
+        </span>
         {actions}
       </PaneHeader>
       <div ref={scroller} {...stylex.props(styles.scroller)}>
