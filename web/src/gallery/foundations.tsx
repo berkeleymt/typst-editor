@@ -24,6 +24,7 @@ const styles = stylex.create({
   size: (fontSize: string, fontWeight: number) => ({ fontSize, fontWeight }),
   tight: { letterSpacing: '-0.02em', lineHeight: '28px' },
   code: { fontFamily: font.code },
+  inline: { fontFamily: font.inline },
   icons: { display: 'flex', gap: 20, color: color.ink2 },
   shape: { display: 'grid', placeItems: 'center', width: 96, height: 64, backgroundColor: color.card, color: color.ink2, fontSize: text.small, boxShadow: `inset 0 0 0 1px ${color.lineStrong}` },
   round: (borderRadius: string) => ({ borderRadius }),
@@ -89,7 +90,7 @@ export function Foundations() {
       <Section title="Code colors">
         <Swatches list={code} />
       </Section>
-      <Section title="Type" note="One font for the interface, one for source and paths. Try others with Fonts, at the top.">
+      <Section title="Type" note="One font for the interface, one for source, and a narrower one for code inside text.">
         <div>
           {(
             [
@@ -108,10 +109,13 @@ export function Foundations() {
           <div {...stylex.props(styles.type)}>
             <span {...stylex.props(styles.typeName)}>Source</span>
             <span {...stylex.props(styles.code)}>#set page(margin: 1in) -&gt; != &gt;= 0O 1lI</span>
+            <span>
+              Code inside text: <span {...stylex.props(styles.inline)}>handbook/arrival.typ</span> at <span {...stylex.props(styles.inline)}>4f1c09e</span>
+            </span>
           </div>
         </div>
       </Section>
-      <Section title="Icons" note="Lucide, 16px beside text and 14px inside small controls.">
+      <Section title="Icons" note="Phosphor, 16px beside text and 14px inside small controls.">
         <div {...stylex.props(styles.icons)}>
           {[Folder, FileText, File, Image, Search, History, GitCommitHorizontal, Users, PanelLeft, Settings].map((Icon, i) => (
             <Icon key={i} size={16} />
