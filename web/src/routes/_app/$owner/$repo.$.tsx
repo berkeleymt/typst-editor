@@ -361,7 +361,11 @@ function Workspace({ slug }: { slug: string }) {
     if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: show })
   })
 
-  useEffect(() => jumps.update({ has, open: show }))
+  function jumpTo(path: string) {
+    if (view === 'read') setView('split')
+    show(path)
+  }
+  useEffect(() => jumps.update({ has, open: jumpTo }))
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)

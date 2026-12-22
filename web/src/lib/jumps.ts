@@ -52,7 +52,7 @@ export class Jumps {
 
   /** `path` is about to be shown instead of the open file. */
   leaveFor(path: string | undefined) {
-    if (this.next?.path === path) return
+    if (this.next && this.next.path === path) return
     this.next = null
     if (this.view && path !== this.path) this.add(this.view.state, this.view.state.selection.main.head)
   }

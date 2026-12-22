@@ -154,6 +154,26 @@ for (const vim of [false, true]) {
       await expect(page.getByRole('img', { name: 'dot.svg' })).toBeVisible()
       await page.keyboard.press('Control+-')
       await isAt('two.typ', 'tres')
+
+      // The source comes back for it when only the preview is shown.
+      await page.getByRole('button', { name: 'Show only the preview' }).click()
+      await expect(alice.content).toBeHidden()
+      await page.keyboard.press('Control+-')
+      await isAt('one.typ', 'two')
+    })
+
+    test('⌃- opens the only file again after it is closed', async ({ startSession }) => {
+      const [alice] = await startSession({ 'one.typ': 'one\ntwo' }, 'Alice')
+      const { page } = alice
+      await onMac(page)
+      if (vim) await alice.useVim()
+      await alice.open('one.typ')
+      await alice.goToEndOf(2)
+      await (await command(alice, 'Close this file')).click()
+      await expect(alice.content).toBeHidden()
+      await page.keyboard.press('Control+-')
+      await expect(page.locator('.cm-activeLine')).toHaveText('two')
+      await expect(alice.content).toBeFocused()
     })
   })
 }
