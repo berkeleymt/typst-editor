@@ -413,7 +413,6 @@ function Workspace({ slug }: { slug: string }) {
           align="end"
           entries={[
             { label: 'History', icon: <History size={14} />, run: () => showHistory() },
-            { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
             ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
             ...(workspace.role === 'admin'
               ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
@@ -573,6 +572,9 @@ function Workspace({ slug }: { slug: string }) {
                 onProblems={setProblems}
                 actions={
                   <>
+                    <IconButton label="Export PDF" size="sm" onPress={exportPdf}>
+                      <Download size={15} />
+                    </IconButton>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
                       <Pin size={14} />
                     </IconToggle>

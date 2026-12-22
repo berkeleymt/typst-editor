@@ -143,3 +143,16 @@ test('text under the mouse is highlighted, and the document is prepared for a cl
   await expect(link).not.toHaveCSS('fill', gray)
   await expect(otters).toHaveCSS('background-color', none)
 })
+
+test('the PDF is exported from the button above the preview', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '= Handbook\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Handbook', { timeout: 90_000 })
+
+  const exported = page.context().waitForEvent('response', (response) => response.url().includes('/pdf?main=main.typ'))
+  await page.getByRole('button', { name: 'Export PDF' }).click()
+  const response = await exported
+  expect(response.status()).toBe(200)
+  expect(response.headers()['content-type']).toBe('application/pdf')
+})
