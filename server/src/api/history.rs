@@ -64,6 +64,9 @@ enum LogEntry {
         #[serde(skip)]
         message: String,
         files: Vec<ChangedFile>,
+        /// What the file asked about was called in it, or what it was moved
+        /// away from; `null` when not asking about one.
+        path: Option<String>,
         /// How many lines it added to and removed from each text file, by path.
         lines: ops::LineCounts,
         resolved: Option<Box<ops::ResolvedConflict>>,
@@ -170,6 +173,7 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         summary: commit.summary,
         message: commit.message,
         files: commit.files,
+        path: commit.path,
         lines: ops::LineCounts::new(),
         resolved: commit.resolved.map(Box::new),
         branches: Vec::new(),
