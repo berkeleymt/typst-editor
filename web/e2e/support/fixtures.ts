@@ -6,6 +6,7 @@
  */
 import { type BrowserContext, expect, type Page, test as base } from '@playwright/test'
 
+import { Network } from './network.ts'
 import { Server } from './server.ts'
 
 export { expect }
@@ -13,18 +14,27 @@ export { expect }
 export class Person {
   readonly name: string
   readonly page: Page
+  readonly network: Network
   private readonly context: BrowserContext
+  private vim = false
   readonly session: Session
 
-  constructor(name: string, page: Page, session: Session) {
+  constructor(name: string, { page, network }: Browser, session: Session) {
     this.name = name
     this.page = page
+    this.network = network
     this.context = page.context()
     this.session = session
   }
 
   private get content() {
     return this.page.locator('.cm-content')
+  }
+
+  /** Uses vim keys from the next `open` on. */
+  async useVim() {
+    await this.page.addInitScript(() => localStorage.setItem('typst-editor:vim', 'on'))
+    this.vim = true
   }
 
   /** Loads the session's page with this file open. */
@@ -59,7 +69,9 @@ export class Person {
   /** Types at the end of a line, one key at a time. */
   async typeAtEndOf(line: number, text: string) {
     await this.goToEndOf(line)
+    if (this.vim) await this.page.keyboard.press('A')
     await this.type(text)
+    if (this.vim) await this.page.keyboard.press('Escape')
   }
 
   /** Types wherever the cursor is now. */
@@ -73,16 +85,24 @@ export class Person {
   }
 
   async undo() {
-    await this.content.press('Control+z')
+    await this.content.press(this.vim ? 'u' : 'Control+z')
+  }
+
+  async redo() {
+    await this.content.press(this.vim ? 'Control+r' : 'Control+Shift+Z')
   }
 
   async goOffline() {
     await this.context.setOffline(true)
-    await this.page.getByText('Offline').waitFor()
+    await this.seesOffline()
   }
 
   async goOnline() {
     await this.context.setOffline(false)
+  }
+
+  async seesOffline(timeout?: number) {
+    await this.page.getByText('Offline').waitFor({ timeout })
   }
 
   /** Waits until the page says that everything typed here is saved. */
@@ -97,8 +117,26 @@ export class Person {
     expect((await response.json()).commit).not.toBeNull()
   }
 
-  /** Replaces the whole file, as restoring an old version does. */
-  async restore(path: string, content: string) {
+  /** Finds the newest version in the open file's history that shows `text`, and restores it. */
+  async restoreVersionWith(text: string) {
+    await this.page.getByRole('button', { name: 'History' }).click()
+    const history = this.page.getByRole('dialog')
+    const versions = history.getByRole('listitem').getByRole('button')
+    await versions.first().waitFor()
+    for (const version of await versions.all()) {
+      await version.click()
+      const restore = history.getByRole('button', { name: 'Restore this version' })
+      await expect(restore).toBeEnabled()
+      if (!(await history.innerText()).includes(text)) continue
+      await restore.click()
+      await history.waitFor({ state: 'hidden' })
+      return
+    }
+    throw new Error(`no version in the history shows "${text}"`)
+  }
+
+  /** Replaces the whole file through the API, as an upload does. */
+  async replace(path: string, content: string) {
     const response = await this.context.request.put(`${this.session.api}/files/${path}`, { data: content })
     expect(response.ok(), await response.text()).toBe(true)
   }
@@ -135,9 +173,11 @@ export async function expectText(people: Person[], path: string, text: string) {
   await expect.poll(() => people[0].savedText(path), { message: `${path} as saved` }).toBe(text)
 }
 
+type Browser = { page: Page; network: Network }
+
 type Fixtures = {
   /** Signs someone new in, in a browser of their own. */
-  signIn: (name: string) => Promise<Page>
+  signIn: (name: string) => Promise<Browser>
   /** Signs these people in to one new session on a new repository with these files. */
   startSession: (files: Record<string, string>, ...names: string[]) => Promise<Person[]>
 }
@@ -158,9 +198,12 @@ export const test = base.extend<Fixtures, { server: Server }>({
   ],
 
   signIn: async ({ browser, server }, provide, testInfo) => {
-    const open: { name: string; page: Page }[] = []
+    const open: (Browser & { name: string })[] = []
     await provide(async (name) => {
+      const network = new Network()
       const context = await browser.newContext({
+        // Without the bypass, browsers never use a proxy for localhost.
+        proxy: { server: await network.start(), bypass: '<-loopback>' },
         // The tests' Dex signs in whoever this names.
         extraHTTPHeaders: { 'X-Remote-User': name },
         recordVideo: { dir: testInfo.outputPath('videos') },
@@ -168,13 +211,14 @@ export const test = base.extend<Fixtures, { server: Server }>({
       const response = await context.request.get('/auth/login')
       expect(response.ok(), `signing ${name} in`).toBe(true)
       const page = await context.newPage()
-      open.push({ name, page })
-      return page
+      open.push({ name, page, network })
+      return { page, network }
     })
 
     const failed = testInfo.status !== testInfo.expectedStatus
-    for (const { name, page } of open) {
+    for (const { name, page, network } of open) {
       await page.context().close()
+      network.stop()
       if (failed) await testInfo.attach(`${name}'s browser`, { path: await page.video()!.path() })
       else await page.video()!.delete()
     }
@@ -187,16 +231,16 @@ export const test = base.extend<Fixtures, { server: Server }>({
       const repo = `bmt/${slug}`
       server.createRemote(repo, files)
 
-      const pages: Page[] = []
-      for (const name of names) pages.push(await signIn(name))
-      const { request } = pages[0].context()
+      const browsers: Browser[] = []
+      for (const name of names) browsers.push(await signIn(name))
+      const { request } = browsers[0].page.context()
       const created = await request.post('/api/workspaces', { data: { slug, name: slug, repo } })
       expect(created.ok(), await created.text()).toBe(true)
       const started = await request.post(`/api/w/${slug}/sessions`, { data: {} })
       expect(started.ok(), await started.text()).toBe(true)
 
       const session = new Session(slug, repo, (await started.json()).id)
-      return pages.map((page, i) => new Person(names[i], page, session))
+      return browsers.map((browser, i) => new Person(names[i], browser, session))
     })
   },
 })

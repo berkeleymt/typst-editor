@@ -1,6 +1,8 @@
 /** Several people in one session: whatever happens, everyone ends up with the same text. */
 import { expect, expectText, test } from './support/fixtures.ts'
 
+// `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
+
 const FILES = {
   'main.typ': 'Alpha\nBravo\nCharlie',
   'other.typ': 'Other',
@@ -33,16 +35,42 @@ test('deleting text removes it for everyone, and for whoever comes later', async
   await expectText([carol], 'main.typ', 'Alpha\nBr\nCharlie')
 })
 
-test('undo takes back only your own typing', async ({ startSession }) => {
-  const people = await startSession(FILES, 'Alice', 'Bob')
-  const [alice, bob] = people
-  await Promise.all(people.map((p) => p.open('main.typ')))
-  await alice.typeAtEndOf(1, ' one')
-  await bob.typeAtEndOf(3, ' two')
-  await expectText(people, 'main.typ', 'Alpha one\nBravo\nCharlie two')
-  await alice.undo()
-  await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie two')
-})
+for (const keys of ['normal', 'vim']) {
+  const known = keys === 'vim' ? test.fail : test
+  known(`undo and redo touch only your own edits (${keys} keys)`, async ({ startSession }) => {
+    const people = await startSession(FILES, 'Alice', 'Bob')
+    const [alice, bob] = people
+    if (keys === 'vim') await alice.useVim()
+    await Promise.all(people.map((p) => p.open('main.typ')))
+    await Promise.all([alice.typeAtEndOf(1, ' one'), bob.typeAtEndOf(3, ' two')])
+    await expectText(people, 'main.typ', 'Alpha one\nBravo\nCharlie two')
+    await alice.undo()
+    await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie two')
+    // Nothing of hers is left to undo.
+    await alice.undo()
+    await bob.typeAtEndOf(2, ' three')
+    await expectText(people, 'main.typ', 'Alpha\nBravo three\nCharlie two')
+    await alice.redo()
+    await expectText(people, 'main.typ', 'Alpha one\nBravo three\nCharlie two')
+  })
+
+  test.fail(`undo and redo still work after switching files and back (${keys} keys)`, async ({ startSession }) => {
+    const people = await startSession(FILES, 'Alice', 'Bob')
+    const [alice, bob] = people
+    if (keys === 'vim') await alice.useVim()
+    await Promise.all(people.map((p) => p.open('main.typ')))
+    await alice.typeAtEndOf(1, ' one')
+    await expect.poll(() => bob.text()).toBe('Alpha one\nBravo\nCharlie')
+    await alice.switchTo('other.typ')
+    await bob.typeAtEndOf(3, ' two')
+    await alice.switchTo('main.typ')
+    await expectText(people, 'main.typ', 'Alpha one\nBravo\nCharlie two')
+    await alice.undo()
+    await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie two')
+    await alice.redo()
+    await expectText(people, 'main.typ', 'Alpha one\nBravo\nCharlie two')
+  })
+}
 
 test('edits made offline merge with everyone else\'s on reconnecting', async ({ startSession }) => {
   const people = await startSession(FILES, 'Alice', 'Bob')
@@ -56,6 +84,20 @@ test('edits made offline merge with everyone else\'s on reconnecting', async ({ 
   expect(await bob.text()).toBe('Alp\nBravo\nCharlie offline')
   await bob.goOnline()
   await expectText(people, 'main.typ', 'Alp\nBravo online\nCharlie offline')
+})
+
+test('a silent network drop shows as offline, and everything merges once it is over', async ({ startSession }) => {
+  const people = await startSession(FILES, 'Alice', 'Bob')
+  const [alice, bob] = people
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  bob.network.goSilent()
+  await bob.typeAtEndOf(1, ' silent')
+  await alice.typeAtEndOf(2, ' meanwhile')
+  await bob.seesOffline(60_000)
+  await bob.typeAtEndOf(3, ' offline')
+  await expectText([alice], 'main.typ', 'Alpha\nBravo meanwhile\nCharlie')
+  bob.network.recover()
+  await expectText(people, 'main.typ', 'Alpha silent\nBravo meanwhile\nCharlie offline')
 })
 
 test('a server crash loses nothing, and editing carries on', async ({ startSession, server }) => {
@@ -132,12 +174,24 @@ test('an outside push to the open file leaves the cursor in place', async ({ sta
   await expectText([bob], 'main.typ', 'Alpha pushed\nBravo here\nCharlie')
 })
 
-test('restoring the open file leaves the cursor in place', async ({ startSession }) => {
+test('replacing the open file leaves the cursor in place', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await bob.goToEndOf(2)
-  await alice.restore('main.typ', 'Alpha restored\nBravo\nCharlie')
-  await expect.poll(() => bob.text()).toBe('Alpha restored\nBravo\nCharlie')
+  await alice.replace('main.typ', 'Alpha replaced\nBravo\nCharlie')
+  await expect.poll(() => bob.text()).toBe('Alpha replaced\nBravo\nCharlie')
   await bob.type(' here')
-  await expectText([alice, bob], 'main.typ', 'Alpha restored\nBravo here\nCharlie')
+  await expectText([alice, bob], 'main.typ', 'Alpha replaced\nBravo here\nCharlie')
+})
+
+test.fail("restoring an old version keeps a colleague's newer text in the file's history", async ({ startSession }) => {
+  const people = await startSession(FILES, 'Alice', 'Bob')
+  const [alice, bob] = people
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  await bob.typeAtEndOf(2, ' newest')
+  await expectText(people, 'main.typ', 'Alpha\nBravo newest\nCharlie')
+  await alice.restoreVersionWith('Bravo')
+  await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie')
+  await bob.restoreVersionWith('Bravo newest')
+  await expectText(people, 'main.typ', 'Alpha\nBravo newest\nCharlie')
 })
