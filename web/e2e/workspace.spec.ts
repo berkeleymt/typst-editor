@@ -403,6 +403,18 @@ test('the cursor stays in its line of the changes while its file changes', async
   await put('a.typ', 'Alpha new\nLast')
   await expect(page.locator('.cm-line', { hasText: 'Last' })).toBeVisible()
   expect(await current()).toBe('One')
+
+  // A selection up to there doesn't take in lines added after it.
+  await page.locator('.cm-line', { hasText: 'Alpha new' }).click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+ArrowDown')
+  const selected = () => page.evaluate(() => getSelection()?.toString())
+  const before = await selected()
+  await put('a.typ', 'Alpha new\nLast\nLater')
+  await expect(page.locator('.cm-line', { hasText: 'Later' })).toBeVisible()
+  expect(before).toContain('Last')
+  expect(await selected()).not.toContain('Later')
 })
 
 test('finding text at the end of folded lines shows it', async ({ startSession }) => {
