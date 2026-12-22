@@ -574,7 +574,11 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
     editor.dispatch({ ...redraw(editor.state, files, source, move, isUndo ? EditorSelection.single(0) : undefined), scrollIntoView: isUndo })
   }
   const textChanged = useEffectEvent((event: Y.YTextEvent) => {
-    if (view.current) changed(view.current, event.target, event.transaction.origin instanceof Y.UndoManager)
+    if (!view.current) return
+    const isUndo = event.transaction.origin instanceof Y.UndoManager
+    changed(view.current, event.target, isUndo)
+    const file = isUndo && files.find((f) => 'live' in f && f.live === event.target)
+    if (file) onEdit?.([file.path])
   })
   useEffect(() => {
     const texts = files.flatMap((file) => ('live' in file && file.live ? [file.live] : []))
