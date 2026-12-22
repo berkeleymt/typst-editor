@@ -40,9 +40,22 @@ export const color = stylex.defineVars({
   okSoft: 'light-dark(oklch(0.55 0.13 152 / 12%), oklch(0.79 0.13 152 / 14%))',
   warn: 'light-dark(oklch(0.5 0.105 70), oklch(0.83 0.125 84))',
   warnSoft: 'light-dark(oklch(0.75 0.15 80 / 18%), oklch(0.83 0.125 84 / 14%))',
+  /** The name of what was edited. */
+  changed: 'light-dark(#b36b00, #fbb032)',
   bad: 'light-dark(oklch(0.51 0.185 26), oklch(0.75 0.135 22))',
   badSoft: 'light-dark(oklch(0.55 0.19 26 / 10%), oklch(0.7 0.16 22 / 16%))',
   badFill: 'light-dark(oklch(0.53 0.19 26), oklch(0.54 0.18 26))',
+
+  // Diffs, in the colors of diffs.com: bars and line numbers, then what is behind a line, its number, and the words that differ.
+  diffAdded: 'light-dark(#0dbe4e, #5ecc71)',
+  diffAddedLine: 'light-dark(rgb(13 190 78 / 12%), rgb(94 204 113 / 20%))',
+  diffAddedNumber: 'light-dark(rgb(13 190 78 / 9%), rgb(94 204 113 / 15%))',
+  diffAddedWord: 'light-dark(rgb(13 190 78 / 15%), rgb(94 204 113 / 20%))',
+  diffDeleted: 'light-dark(#ff2e3f, #ff6762)',
+  diffDeletedLine: 'light-dark(rgb(255 46 63 / 12%), rgb(255 103 98 / 20%))',
+  diffDeletedNumber: 'light-dark(rgb(255 46 63 / 9%), rgb(255 103 98 / 15%))',
+  diffDeletedWord: 'light-dark(rgb(255 46 63 / 15%), rgb(255 103 98 / 20%))',
+  diffEdited: 'light-dark(#f59e0b, #fbb032)',
 
   scrim: 'light-dark(oklch(0.25 0 0 / 28%), oklch(0.06 0 0 / 58%))',
 })
