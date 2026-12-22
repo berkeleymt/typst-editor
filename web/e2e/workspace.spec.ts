@@ -313,7 +313,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(page.getByRole('button', { name: 'Edit file old.typ' })).toBeHidden()
   await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeChecked()
 
-  await page.setViewportSize({ width: 1400, height: 300 })
+  await page.setViewportSize({ width: 1400, height: 380 })
   await file('old.typ').click()
   await expect(buffer.getByText('Two')).toBeInViewport()
   await file('data.bin').click()
@@ -423,7 +423,7 @@ test('the cursor stays in its line of the changes while its file changes', async
   await put('a.typ', 'Alpha new')
   await put('b.typ', 'One\nTwo new\nThree')
   await alice.open('a.typ')
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=b.typ`)
+  await page.goto(`${alice.session.page('a.typ')}?changes=b.typ`)
   await page.locator('.cm-line', { hasText: 'Two new' }).click()
   await put('b.typ', 'One\nTwo new\nThree more')
   await expect(page.locator('.cm-line', { hasText: 'Three more' })).toBeVisible()
@@ -456,7 +456,7 @@ test('finding text at the end of folded lines shows it', async ({ startSession }
   const { page, session: { api } } = alice
   expect((await page.context().request.put(`${api}/files/main.typ`, { data: `New\n${rest}\nAppendix` })).ok()).toBe(true)
   await alice.open('main.typ')
-  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=main.typ`)
+  await page.goto(`${alice.session.page('main.typ')}?changes=main.typ`)
   await expect(page.getByRole('button', { name: 'unchanged lines' })).toBeVisible()
   await page.locator('.cm-line', { hasText: 'New' }).click()
   await page.keyboard.press('ControlOrMeta+f')
@@ -473,7 +473,7 @@ test('a copy of a changed file shows all its lines and leaves the folds of the o
   const text = ['Title', ...rows].join('\n')
   await put('b.typ', text)
   await alice.open('b.typ')
-  await page.goto(`${new URL(page.url()).pathname}?file=b.typ&changes=b.typ`)
+  await page.goto(`${alice.session.page('b.typ')}?changes=b.typ`)
   const fold = page.getByRole('button', { name: 'unchanged lines' })
   await expect(fold).toBeVisible()
   const words = await fold.textContent()
@@ -490,7 +490,7 @@ test('replacing every row of a big new file does not freeze the changes', async 
   const put = async (data: string) => expect((await page.context().request.put(`${api}/files/data.csv`, { data })).ok()).toBe(true)
   await put(rows('old'))
   await alice.open('main.typ')
-  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=data.csv`)
+  await page.goto(`${alice.session.page('main.typ')}?changes=data.csv`)
   await expect(page.locator('.cm-line').getByText('old 0', { exact: true })).toBeVisible()
   await page.evaluate(() => {
     const w = window as unknown as { longest: number }
