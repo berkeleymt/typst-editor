@@ -24,6 +24,17 @@ export async function until(url: string, stopped = () => false) {
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=Outsider', '-c', 'user.email=outsider@localhost', ...args], { cwd })
 
+function psql(database: string, ...commands: string[]) {
+  execFileSync(
+    'docker',
+    [
+      ...['compose', 'exec', '-T', 'postgres', 'psql', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'typst', '-d', database],
+      ...commands.flatMap((command) => ['-c', command]),
+    ],
+    { cwd: ROOT, stdio: ['ignore', 'ignore', 'pipe'] },
+  )
+}
+
 export class Server {
   private readonly dir = mkdtempSync(join(tmpdir(), 'typst-e2e-'))
   readonly log = join(this.dir, 'server.log')
@@ -31,14 +42,7 @@ export class Server {
   private process: ChildProcess | null = null
 
   constructor() {
-    execFileSync(
-      'docker',
-      [
-        ...['compose', 'exec', '-T', 'postgres', 'psql', '-q', '-U', 'typst', '-d', 'postgres'],
-        ...['-c', `DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`, '-c', `CREATE DATABASE ${DATABASE}`],
-      ],
-      { cwd: ROOT, stdio: ['ignore', 'ignore', 'pipe'] },
-    )
+    psql('postgres', `DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`, `CREATE DATABASE ${DATABASE}`)
   }
 
   async start() {
@@ -89,17 +93,30 @@ export class Server {
     this.push(repo, files)
   }
 
-  /** Pushes these files to the repository from outside the editor. */
-  push(repo: string, files: Record<string, string>) {
+  /** Pushes these files to the repository from outside the editor; `null` deletes one. */
+  push(repo: string, files: Record<string, string | null>) {
     const work = this.workTree(repo)
     if (git(work, 'ls-remote', 'origin', 'main').length > 0) git(work, 'pull', '-q', 'origin', 'main')
     for (const [path, content] of Object.entries(files)) {
+      if (content === null) {
+        rmSync(join(work, path))
+        continue
+      }
       mkdirSync(dirname(join(work, path)), { recursive: true })
       writeFileSync(join(work, path), content)
     }
     git(work, 'add', '-A')
     git(work, 'commit', '-q', '-m', `Change ${Object.keys(files).join(', ')}`)
     git(work, 'push', '-q', 'origin', 'main')
+  }
+
+  /**
+   * Gives everyone but the person who made the workspace this role in it, or none.
+   * Directly in the database, because nothing in the app does this yet.
+   */
+  setOthersRole(workspace: string, role: 'view' | null) {
+    const theirs = `subject_type = 'group' AND workspace_id = (SELECT id FROM workspaces WHERE slug = '${workspace}')`
+    psql(DATABASE, role ? `UPDATE workspace_roles SET role = '${role}' WHERE ${theirs}` : `DELETE FROM workspace_roles WHERE ${theirs}`)
   }
 
   /** Makes a branch at the head of `main`, outside the editor. */

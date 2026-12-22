@@ -185,6 +185,36 @@ impl Remote {
     }
 
     /// A file's content at `commit`, if it is there.
+    /// Someone else pushes a commit to `main` that makes `path` executable.
+    pub fn make_executable(&self, message: &str, path: &str) -> Oid {
+        let repo = self.repo();
+        let parent = repo.find_commit(self.head()).unwrap();
+        let mut index = git2::Index::new().unwrap();
+        index.read_tree(&parent.tree().unwrap()).unwrap();
+        let mut entry = index.get_path(Path::new(path), 0).unwrap();
+        entry.mode = 0o100755;
+        index.add(&entry).unwrap();
+        let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
+        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        repo.commit(
+            Some("refs/heads/main"),
+            &who,
+            &who,
+            message,
+            &tree,
+            &[&parent],
+        )
+        .unwrap()
+    }
+
+    /// Whether `path` is an executable file at `commit`.
+    pub fn is_executable_at(&self, commit: Oid, path: &str) -> bool {
+        let repo = self.repo();
+        let tree = repo.find_commit(commit).unwrap().tree().unwrap();
+        let entry = tree.get_path(Path::new(path)).unwrap();
+        entry.filemode() == 0o100755
+    }
+
     pub fn read_at(&self, commit: Oid, path: &str) -> Option<String> {
         self.read_bytes_at(commit, path)
             .map(|b| String::from_utf8_lossy(&b).into_owned())

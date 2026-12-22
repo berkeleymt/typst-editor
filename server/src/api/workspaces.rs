@@ -39,7 +39,10 @@ use crate::{
         ops::{self, Author, Change, ChangedFile, Resolved, Squash, TreeEntry},
     },
     sync,
-    typst::export::{self, ExportError},
+    typst::{
+        export,
+        process::{self, Failure, Task},
+    },
 };
 
 /// Uploads (images, fonts) go through the same route as text.
@@ -552,13 +555,10 @@ async fn rename(
         })
         .await?
     };
-    let change = Change::Rename {
-        from: from.clone(),
-        to: to.clone(),
-    };
+    let change = Change::Rename { from, to };
     let done = autosave(&state, &access, session_id, change).await?;
     db::record_renames(&state.db, session.id, &moved).await?;
-    db::move_file_edits(&state.db, session.id, &from, &to).await?;
+    db::move_file_edits(&state.db, session.id, &moved).await?;
     // Moving a file is a change to it, whoever typed in it before.
     let by = std::slice::from_ref(&access.user.id);
     for (_, now) in &moved {
@@ -1017,6 +1017,9 @@ impl Allowed {
 /// minutes to notice that the network went away, in either direction.
 const PING: &str = "ping";
 const PONG: &str = "pong";
+/// A browser asking whether its edits arrived. Unlike a heartbeat, which must
+/// be answered at once, this waits its turn behind them.
+const RECEIVED: &str = "received?";
 
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
     let (mut to_browser, mut from_browser) = socket.split();
@@ -1048,6 +1051,9 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                         if to_browser.send(Message::Text(PONG.into())).await.is_err() {
                             break;
                         }
+                    }
+                    Some(Ok(Message::Text(text))) if text.as_str() == RECEIVED => {
+                        frames.confirm().await;
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}
@@ -1103,7 +1109,7 @@ struct SearchQuery {
     q: String,
 }
 
-/// Searches the session's text files, including edits not committed yet.
+/// Searches the session's text files as they are right now.
 async fn search(
     State(state): State<AppState>,
     access: Access<Read>,
@@ -1114,9 +1120,9 @@ async fn search(
     if needle.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let (repo, commit) = session_now(&state, &access.workspace, session_id).await?;
     let hits = repo
-        .run(move |r| ops::search(r, ops::ref_head(r, &session.branch)?, &needle, 200))
+        .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
 }
@@ -1125,6 +1131,9 @@ async fn search(
 struct PdfQuery {
     /// The file to compile.
     main: String,
+    /// The person's time zone, in minutes ahead of UTC, for dates in the document.
+    #[serde(default)]
+    utc_offset: i16,
 }
 
 /// The session as it is right now, edits not yet autosaved included.
@@ -1191,37 +1200,37 @@ async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle
     Ok((repo, commit))
 }
 
-/// Runs the Typst compiler over the files at `commit`, off the async runtime.
-async fn typst_job<T: Send + 'static>(
+/// Runs the Typst compiler over the files at `commit`, in a process of its own.
+async fn typst_job<T: serde::de::DeserializeOwned>(
     state: &AppState,
     (repo, commit): (RepoHandle, Oid),
     main: String,
-    f: impl FnOnce(&export::Job) -> Result<T, ExportError> + Send + 'static,
-) -> Result<T, ApiError> {
-    let (path, packages, runtime) = (
-        repo.path().to_owned(),
-        state.packages.clone(),
-        tokio::runtime::Handle::current(),
-    );
-    let done = tokio::task::spawn_blocking(move || {
-        f(&export::Job {
-            repo: &path,
-            commit,
-            main: &main,
-            packages: &packages,
-            runtime: &runtime,
+    utc_offset: i16,
+    task: Task,
+) -> Result<(T, Vec<u8>), ApiError> {
+    let request = process::Request {
+        repo: repo.path().to_owned(),
+        packages: state.packages.dir().to_owned(),
+        job: process::Job {
+            commit: commit.to_string(),
+            main,
+            utc_offset,
+            task,
+        },
+    };
+    process::run(&request, state.config.typst_timeout)
+        .await
+        .map_err(|failure| match failure {
+            Failure::Document(diagnostics) => ApiError::Unprocessable(json!({
+                "error": "the document has errors",
+                "diagnostics": diagnostics,
+            })),
+            Failure::Limit(message) => ApiError::Unprocessable(json!({
+                "error": message,
+                "diagnostics": [],
+            })),
+            Failure::Other(e) => e.into(),
         })
-    })
-    .await
-    .map_err(anyhow::Error::from)?;
-    match done {
-        Ok(value) => Ok(value),
-        Err(ExportError::Document(diagnostics)) => Err(ApiError::Unprocessable(json!({
-            "error": "the document has errors",
-            "diagnostics": diagnostics,
-        }))),
-        Err(ExportError::Other(e)) => Err(e.into()),
-    }
 }
 
 /// The session as it is right now, compiled to PDF by the server.
@@ -1232,11 +1241,15 @@ async fn export_pdf(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = session_now(&state, &access.workspace, session_id).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
-async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Response, ApiError> {
-    let main = clean_path(main)?;
+async fn pdf(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    query: &PdfQuery,
+) -> Result<Response, ApiError> {
+    let main = clean_path(&query.main)?;
     let name = main
         .rsplit('/')
         .next()
@@ -1247,7 +1260,7 @@ async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Resp
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let bytes = typst_job(state, at, main, export::pdf).await?;
+    let ((), bytes) = typst_job(state, at, main, query.utc_offset, Task::Pdf).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/pdf".to_owned()),
         (
@@ -1283,7 +1296,7 @@ async fn source_place(
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     let place = request.place;
-    let found = typst_job(state, at, main, move |job| export::source_at(job, &place)).await?;
+    let (found, _) = typst_job(state, at, main, 0, Task::SourceAt(place)).await?;
     Ok(Json(found))
 }
 
@@ -1313,7 +1326,7 @@ async fn page_place(
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
     let place = request.place;
-    let found = typst_job(state, at, main, move |job| export::page_of(job, &place)).await?;
+    let (found, _) = typst_job(state, at, main, 0, Task::PageOf(place)).await?;
     Ok(Json(found))
 }
 
@@ -1373,7 +1386,7 @@ async fn pdf_at(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = commit_now(&state, &access.workspace, &commit).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
 async fn jump_to_source_at(
@@ -1865,7 +1878,7 @@ async fn main_pdf(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = main_now(&state, &access.workspace).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
 async fn main_jump_to_source(
@@ -2225,15 +2238,22 @@ async fn resolve(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
                 let (refname, file) = (session.branch.clone(), path.clone());
-                let (resolved, before, after, started_from) = repo
+                let (resolved, before, after, started_from, folder) = repo
                     .run(move |r| {
                         let started_from = ops::started_from(r, base, &file)?;
                         let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         let tip = ops::ref_head(r, &refname)?;
+                        // Where the session has a folder, taking the other side
+                        // replaces every file in it.
+                        let folder = if replaces {
+                            ops::folder_files(r, tip, &file)?
+                        } else {
+                            Vec::new()
+                        };
                         // Nothing to settle: taking a side would drop the other's
                         // changes that merge cleanly.
                         if !ops::is_conflicting(r, &branch, base, tip, &file)? {
-                            return Ok((Resolved::Stale, None, None, None));
+                            return Ok((Resolved::Stale, None, None, None, folder));
                         }
                         let seen = ops::Seen {
                             mine: mine_version.as_deref(),
@@ -2241,7 +2261,7 @@ async fn resolve(
                         };
                         let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
-                        Ok((resolved, before, after, started_from))
+                        Ok((resolved, before, after, started_from, folder))
                     })
                     .await?;
                 let mut kept = None;
@@ -2267,6 +2287,9 @@ async fn resolve(
                             db::save_version(&db, session_id, &path, &before, &user_id).await?,
                         );
                     }
+                    for (file, content) in &folder {
+                        db::save_version(&db, session_id, file, content, &user_id).await?;
+                    }
                 }
                 Ok((resolved, kept))
             }
@@ -2282,6 +2305,9 @@ async fn resolve(
             "error": "the file changed since this was decided, or no longer conflicts; look again",
             "stale": true,
         }))),
+        Resolved::Folder => Err(bad(
+            "main has a folder with this name; rename the file, or take main's version",
+        )),
         Resolved::NotText => Err(bad(
             "a deleted file or one that isn't text can only be settled by keeping one side",
         )),
