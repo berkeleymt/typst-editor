@@ -29,8 +29,9 @@ to the default branch, follow pushes made elsewhere, and see a file's history.
   (0.14.2 today: typst.ts 0.7.0 in `web/`, the `typst` crate in `server/`).
   Completion, hover and go-to-definition come from tinymist, running in a second
   worker as WebAssembly (`tinymist-web` 0.14.20, the last release on Typst 0.14.2,
-  installed from its GitHub release because npm only has an old build). It isn't
-  given Typst Universe packages yet, so it knows nothing about names imported from them.
+  installed from its GitHub release because npm only has an old build). It can't
+  read files whose path has a space, `#`, `%` or a non-English letter, so names
+  imported from them aren't suggested.
 - `Dockerfile`: one image; the server also serves the built web app.
 
 ## Development
