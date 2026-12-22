@@ -1,5 +1,6 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
 import { readFileSync } from 'node:fs'
+import type { Locator } from '@playwright/test'
 
 import { png } from './support/documents.ts'
 import { expect, expectText, LOADING, test, tick } from './support/fixtures.ts'
@@ -1170,6 +1171,10 @@ test('a file or folder dropped where it already is, or in itself, stays there', 
   expect(moves).toHaveLength(1)
 })
 
+/** Rows ignore the mouse while the list scrolls, and Playwright scrolls it more to get at them. */
+const stoppedScrolling = (row: Locator) =>
+  expect.poll(() => row.evaluate((el) => getComputedStyle(el).pointerEvents)).not.toBe('none')
+
 test('a file can be dragged to a closed folder that was scrolled out of sight', async ({ startSession }) => {
   const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
   const [alice] = await startSession({ ...many, 'forms/old/rooms.typ': 'Rooms' }, 'Alice')
@@ -1183,6 +1188,7 @@ test('a file can be dragged to a closed folder that was scrolled out of sight', 
   await page.mouse.wheel(0, 5000)
   await expect(row('forms')).not.toBeInViewport()
 
+  await stoppedScrolling(row('part-69.typ'))
   await row('part-69.typ').hover()
   await page.mouse.down()
   await row('part-68.typ').hover()
@@ -1245,6 +1251,7 @@ test('a file goes to the folder that scrolled under a still pointer', async ({ s
   await page.mouse.wheel(0, 5000)
   await expect(row('forms')).not.toBeInViewport()
 
+  await stoppedScrolling(row('part-69.typ'))
   await row('part-69.typ').hover()
   await page.mouse.down()
   await page.mouse.move(x - 4, y)
@@ -1252,8 +1259,35 @@ test('a file goes to the folder that scrolled under a still pointer', async ({ s
   await tree.evaluate((list) => list.scrollTo(0, 0))
   await expect(row('forms')).toBeInViewport()
   // Browsers keep reporting a drag that stays put.
-  await page.mouse.move(x, y)
-  await page.mouse.move(x, y)
+  await expect(async () => {
+    await page.mouse.move(x, y)
+    await expect(row('forms')).toHaveAttribute('data-drop-target', 'true', { timeout: 200 })
+  }).toPass()
   await page.mouse.up()
   await expect.poll(() => alice.savedText('forms/part-69.typ')).toBe('Part')
+})
+
+test('a folder dropped on itself at the edge of the list stays there', async ({ startSession }) => {
+  const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
+  const [alice] = await startSession({ ...many, 'forms/old/rooms.typ': 'Rooms' }, 'Alice')
+  const { page } = alice
+  await alice.open('part-10.typ')
+  const tree = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => tree.getByRole('row', { name, exact: true })
+  const distance = (await row('old').boundingBox())!.y - (await tree.boundingBox())!.y
+  await tree.evaluate((list, top) => list.scrollTo(0, top), distance)
+  await expect(row('forms')).not.toBeInViewport()
+
+  await stoppedScrolling(row('old'))
+  await row('old').hover({ position: { x: 80, y: 8 } })
+  await page.mouse.down()
+  for (const x of [84, 90, 94]) await row('old').hover({ position: { x, y: 10 } })
+  await page.mouse.up()
+  await tree.evaluate((list) => list.scrollTo(0, 0))
+  await expect(row('forms')).toBeInViewport({ ratio: 1 })
+  await stoppedScrolling(row('part-11.typ'))
+  // The next one works, so the one before had its chance.
+  await row('part-11.typ').dragTo(row('rooms.typ'))
+  await expect.poll(() => alice.savedText('forms/old/part-11.typ')).toBe('Part')
+  expect(await alice.savedText('forms/old/rooms.typ')).toBe('Rooms')
 })

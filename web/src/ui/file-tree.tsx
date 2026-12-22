@@ -334,10 +334,11 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     getItems: (keys) => [...keys].map((key) => ({ [DRAG_TYPE]: String(key) })),
     acceptedDragTypes: [DRAG_TYPE],
     getDropOperation: (target) => {
+      // React Aria tries the top when a folder refuses, but the pointer isn't there.
+      if (target.type === 'root' && pointedDir.current) return 'cancel'
       // In Safari, React Aria scrolls the list, and only over what takes the drop. dropIn still refuses it.
       if (isAtEdge.current) return 'move'
-      // React Aria tries the top when a folder refuses, but the pointer isn't there.
-      if (target.type === 'root') return !pointedDir.current && canDropIn('') ? 'move' : 'cancel'
+      if (target.type === 'root') return canDropIn('') ? 'move' : 'cancel'
       const id = String(target.key)
       return target.dropPosition === 'on' && id.endsWith('/') && canDropIn(pathOf(id)) ? 'move' : 'cancel'
     },
