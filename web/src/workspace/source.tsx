@@ -13,12 +13,12 @@ import { CodeEditor, type EditorHandle } from '../ui/code-editor'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
 import { personColor } from '../ui/person'
+import { shared } from '../ui/styles'
 import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
   imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.window },
-  // White in both themes, like the page: dark drawings on a transparent background stay readable.
-  image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', backgroundColor: 'white', outline: `1px solid ${color.lineStrong}` },
+  image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', outline: `1px solid ${color.lineStrong}` },
 })
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
@@ -28,7 +28,7 @@ type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' |
 
 export const ImageView = ({ src, path }: { src: string; path: string }) => (
   <div {...stylex.props(styles.imagePane)}>
-    <img src={src} alt={path} {...stylex.props(styles.image)} />
+    <img src={src} alt={path} {...stylex.props(shared.checkered, styles.image)} />
   </div>
 )
 

@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
 
+import { shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
@@ -9,7 +10,6 @@ const styles = stylex.create({
   figure: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 8, minWidth: 0 },
   caption: { display: 'flex', flexWrap: 'wrap', columnGap: 8, fontSize: text.small, color: color.ink3 },
   label: { fontWeight: 500, color: color.ink },
-  // Checkered, so that what is transparent shows, whatever the image's own colors.
   image: {
     maxWidth: '100%',
     maxHeight: 400,
@@ -17,9 +17,6 @@ const styles = stylex.create({
     outlineWidth: 1,
     outlineStyle: 'solid',
     outlineColor: color.line,
-    backgroundColor: 'oklch(1 0 0)',
-    backgroundImage: 'repeating-conic-gradient(oklch(0.93 0 0) 0 25%, transparent 0 50%)',
-    backgroundSize: '16px 16px',
   },
 })
 
@@ -60,7 +57,7 @@ function Figure({ image, alt, label }: FigureProps) {
             alt={alt}
             onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => setDrawn({ src, size: `${naturalWidth} × ${naturalHeight}` })}
             onError={() => setDrawn({ src, size: null })}
-            {...stylex.props(styles.image)}
+            {...stylex.props(shared.checkered, styles.image)}
           />
         )
       )}
