@@ -555,13 +555,10 @@ async fn rename(
         })
         .await?
     };
-    let change = Change::Rename {
-        from: from.clone(),
-        to: to.clone(),
-    };
+    let change = Change::Rename { from, to };
     let done = autosave(&state, &access, session_id, change).await?;
     db::record_renames(&state.db, session.id, &moved).await?;
-    db::move_file_edits(&state.db, session.id, &from, &to).await?;
+    db::move_file_edits(&state.db, session.id, &moved).await?;
     // Moving a file is a change to it, whoever typed in it before.
     let by = std::slice::from_ref(&access.user.id);
     for (_, now) in &moved {
