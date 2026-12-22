@@ -355,19 +355,19 @@ export const test = base.extend<Fixtures, { server: Server }>({
 
   startSession: async ({ server, signIn }, provide) => {
     await provide(async (files, ...names) => {
-      const slug = `test-${crypto.randomUUID().slice(0, 8)}`
-      const repo = `bmt/${slug}`
+      const workspace = `test-${crypto.randomUUID().slice(0, 8)}`
+      const repo = `bmt/${workspace}`
       server.createRemote(repo, files)
 
       const browsers: Browser[] = []
       for (const name of names) browsers.push(await signIn(name))
       const { request } = browsers[0].page.context()
-      const created = await request.post('/api/workspaces', { data: { slug, name: slug, repo } })
+      const created = await request.post('/api/workspaces', { data: { repo } })
       expect(created.ok(), await created.text()).toBe(true)
-      const started = await request.post(`/api/w/${slug}/sessions`, { data: {} })
+      const started = await request.post(`/api/w/${workspace}/sessions`, { data: {} })
       expect(started.ok(), await started.text()).toBe(true)
 
-      const session = new Session(slug, repo, (await started.json()).id)
+      const session = new Session(workspace, repo, (await started.json()).id)
       return browsers.map((browser, i) => new Person(names[i], browser, session))
     })
   },
