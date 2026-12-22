@@ -56,8 +56,7 @@ test('a file deleted here and changed on main is settled by picking a side', asy
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  const row = page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'other.typ' })
-  await row.click({ button: 'right' })
+  await alice.fileRow('other.typ').click({ button: 'right' })
   await page.getByRole('menuitem', { name: /Delete/ }).click()
   await page.getByRole('button', { name: 'Delete file' }).click()
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
