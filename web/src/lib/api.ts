@@ -157,6 +157,10 @@ export const deleteFile = (slug: string, session: string, path: string) =>
 export const renamePath = (slug: string, session: string, from: string, to: string) =>
   json<void>(`${sessionUrl(slug, session)}/rename`, post({ from, to }))
 
+/** Copies a file beside itself; the server picks a free name and answers with it. */
+export const duplicateFile = (slug: string, session: string, path: string) =>
+  json<string>(`${sessionUrl(slug, session)}/duplicate`, post({ path }))
+
 /** A description of a commit of `paths`, drafted by a model; null if there is none. */
 export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
   json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ paths }), signal })

@@ -102,7 +102,7 @@ type Props = {
   onKeep?: (path: string) => void
   onCreate: (path: string) => void
   onRename: (from: string, to: string) => void
-  onDuplicate?: (from: string, to: string) => void
+  onDuplicate?: (path: string) => void
   onDownload?: (path: string) => void
   onHistory?: (path: string, isFolder: boolean) => void
   onDelete: (path: string) => void
@@ -173,17 +173,6 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
   const isTaken = (path: string) =>
     files.some((other) => (other === path || other.startsWith(`${path}/`)) && changes?.get(other) !== 'deleted')
 
-  /** `intro.typ` gives `intro-copy.typ`, then `intro-copy-2.typ`. No spaces: completions can't read such paths. */
-  function copyName(path: string) {
-    const name = path.slice(path.lastIndexOf('/') + 1)
-    const dot = name.lastIndexOf('.')
-    const [stem, ending] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
-    for (let n = 1; ; n++) {
-      const copy = join(parentOf(path), `${stem}-copy${n > 1 ? `-${n}` : ''}${ending}`)
-      if (!isTaken(copy)) return copy
-    }
-  }
-
   function finish(value: string) {
     const name = value.trim().replace(/^\/+|\/+$/g, '')
     setNaming(null)
@@ -207,7 +196,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
     const [edit, take, add, remove] = groups
     if (canEdit && path && !isGone) {
       edit.push({ label: 'Rename', icon: <Pencil size={14} />, keys: RENAME_KEYS, run: () => setNaming({ kind: 'rename', path }) })
-      if (isFile && onDuplicate) edit.push({ label: 'Duplicate', icon: <Copy size={14} />, run: () => onDuplicate(path, copyName(path)) })
+      if (isFile && onDuplicate) edit.push({ label: 'Duplicate', icon: <Copy size={14} />, run: () => onDuplicate(path) })
       edit.push({ label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ kind: 'move', path }) })
     }
     if (canEdit && isFile && onDiscard && changes?.has(path)) {

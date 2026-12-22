@@ -315,9 +315,11 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
 
   await choose('drafts', 'Folder history')
   await expect(page).toHaveURL(/\/history\?folder=drafts/)
+  await expect(files).toHaveCount(0)
   await page.goBack()
   await choose('intro.typ', 'File history')
   await expect(page).toHaveURL(/\/history\?path=drafts(\/|%2F)intro\.typ/)
+  await expect(files).toHaveCount(0)
   await page.goBack()
 
   // Without a session, only what changes nothing.
