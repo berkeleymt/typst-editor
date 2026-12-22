@@ -1,13 +1,13 @@
 export type TreeNode = { name: string; path: string; children?: TreeNode[] }
 
-/** Nests file paths into folders, folders first and then by name. */
-export function buildTree(paths: string[]): TreeNode[] {
+/** Nests file paths into folders, folders first and then by name. `emptyFolders` are there without a file in them. */
+export function buildTree(paths: string[], emptyFolders: string[] = []): TreeNode[] {
   const root: TreeNode = { name: '', path: '', children: [] }
-  for (const path of paths) {
+  const add = (path: string, endsInFile: boolean) => {
     let dir = root
     const parts = path.split('/')
     parts.forEach((name, i) => {
-      const isFile = i === parts.length - 1
+      const isFile = endsInFile && i === parts.length - 1
       let node = dir.children!.find((n) => n.name === name && !!n.children === !isFile)
       if (!node) {
         node = { name, path: parts.slice(0, i + 1).join('/'), children: isFile ? undefined : [] }
@@ -16,6 +16,8 @@ export function buildTree(paths: string[]): TreeNode[] {
       dir = node
     })
   }
+  for (const path of paths) add(path, true)
+  for (const path of emptyFolders) add(path, false)
   const sort = (nodes: TreeNode[]) => {
     nodes.sort((a, b) => Number(!!b.children) - Number(!!a.children) || a.name.localeCompare(b.name))
     nodes.forEach((n) => n.children && sort(n.children))

@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import {
@@ -34,6 +34,7 @@ import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
+import { IMAGE } from '@/lsp/files'
 import { Preview } from '@/preview/preview'
 import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
 import { People } from '@/ui/avatar'
@@ -56,7 +57,7 @@ import { color, radius } from '../../../ui/tokens.stylex'
 import { CommitDialog } from '@/workspace/commit-dialog'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
-import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
+import { CommittedSource, ImageView, isImage, LiveSource, type LiveSourceHandle, useKeptOpen } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { movedPath, useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
@@ -159,6 +160,8 @@ function Workspace({ slug }: { slug: string }) {
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
+  // Git keeps no empty folders, so one is only here until it has a file.
+  const [newFolders, setNewFolders] = useState<string[]>([])
 
   const show = (path: string | undefined) => {
     // A jump is for one visit; opening another file by hand forgets it.
@@ -288,6 +291,38 @@ function Workspace({ slug }: { slug: string }) {
     if (await change(`Couldn't create ${path}`, (id) => writeFile(slug, id, path, ''))) tabs.openToStay(path)
   }
 
+  // The document that images can be put in.
+  const typing = sessionId && exists && isSourceShown && file.endsWith('.typ') ? file : null
+  const openSource = useRef<LiveSourceHandle>(null)
+  function insertImages(paths: string[], into: string) {
+    if (openSource.current?.path === into) openSource.current.insertImages(paths)
+    else toast({ tone: 'bad', title: `Open ${into} to insert the image` })
+  }
+
+  const inFolder = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`)
+  async function rename(from: string, to: string) {
+    const isEmptyFolder = !treeFiles.some((path) => inFolder(path, from))
+    if (!isEmptyFolder && !(await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to)))) return
+    setNewFolders((old) => old.map((path) => movedPath(path, from, to)))
+    moved(from, to)
+  }
+  function remove(path: string) {
+    if (treeFiles.some((other) => inFolder(other, path))) setDeleting(path)
+    else setNewFolders((old) => old.filter((other) => !inFolder(other, path)))
+  }
+
+  async function upload(dir: string, uploads: File[]) {
+    const paths = uploads.map((f) => (dir ? `${dir}/${f.name}` : f.name))
+    if (!(await change("Couldn't upload", (id) => Promise.all(uploads.map((f, i) => writeFile(slug, id, paths[i], f)))))) return
+    const images = paths.filter((path) => IMAGE.test(path))
+    toast({
+      tone: 'ok',
+      title: uploads.length === 1 ? `${uploads[0].name} uploaded` : `${uploads.length} files uploaded`,
+      detail: dir ? `To the folder ${dir}` : 'Not in any folder',
+      action: images.length > 0 && typing ? { label: `Insert in ${nameOf(typing)}`, run: () => insertImages(images, typing) } : undefined,
+    })
+  }
+
   async function duplicate(path: string) {
     let copy = ''
     const done = await change(`Couldn't duplicate ${path}`, async (id) => {
@@ -340,6 +375,7 @@ function Workspace({ slug }: { slug: string }) {
     () => [...new Set([...(files ?? []).map((f) => f.path), ...[...changes].filter(([, kind]) => kind === 'deleted').map(([path]) => path)])],
     [files, changes],
   )
+  const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
@@ -396,6 +432,7 @@ function Workspace({ slug }: { slug: string }) {
         <LiveSource
           key={file}
           {...editorOptions}
+          handle={openSource}
           socket={socket}
           path={file}
           base={{ commit: session.base_commit, path: renames.get(file) ?? file }}
@@ -519,18 +556,15 @@ function Workspace({ slug }: { slug: string }) {
                   onSelect={show}
                   onKeep={tabs.keep}
                   onCreate={(path) => void createFile(path)}
-                  onRename={async (from, to) => {
-                    if (await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to))) moved(from, to)
-                  }}
+                  emptyFolders={emptyFolders}
+                  onCreateFolder={(path) => setNewFolders((old) => [...old, path])}
+                  onRename={(from, to) => void rename(from, to)}
                   onDuplicate={(path) => void duplicate(path)}
                   onDownload={(path) => void downloadFile(path)}
                   onHistory={(path, isFolder) => (isFolder ? void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { folder: path } }) : showHistory(path))}
-                  onDelete={setDeleting}
-                  onUpload={(dir, uploads) =>
-                    void change("Couldn't upload", (id) =>
-                      Promise.all(uploads.map((f) => writeFile(slug, id, dir ? `${dir}/${f.name}` : f.name, f))),
-                    )
-                  }
+                  onDelete={remove}
+                  onUpload={(dir, uploads) => void upload(dir, uploads)}
+                  insertImage={typing ? { name: nameOf(typing), run: (path) => insertImages([path], typing) } : undefined}
                 />
               </Pane>
               <ResizeHandle label="Resize files" side="left" width={treeWidth} min={150} max={420} onResize={setTreeWidth} />

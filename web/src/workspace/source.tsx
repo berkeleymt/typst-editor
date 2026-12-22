@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useSyncExternalStore } from 'react'
+import { type ComponentProps, type Ref, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
@@ -8,7 +8,8 @@ import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
 import type { LiveFile, SessionSocket } from '../lib/live'
 import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
-import { CodeEditor } from '../ui/code-editor'
+import { relative } from '../lsp/files'
+import { CodeEditor, type EditorHandle } from '../ui/code-editor'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
 import { personColor } from '../ui/person'
@@ -21,7 +22,7 @@ const styles = stylex.create({
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'text' | 'awareness' | 'language' | 'compareTo'>
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'awareness' | 'language' | 'compareTo'>
 
 export const ImageView = ({ src, path }: { src: string; path: string }) => (
   <div {...stylex.props(styles.imagePane)}>
@@ -60,7 +61,14 @@ export function CommittedSource({ workspace, commit, path, ...editor }: Committe
   return shared && <CodeEditor {...editor} text={shared.doc.getText('content')} awareness={shared.awareness} />
 }
 
+export type LiveSourceHandle = {
+  path: string
+  /** Writes an `#image(…)` for each path below the cursor's line. */
+  insertImages: (paths: string[]) => void
+}
+
 type LiveProps = EditorOptions & {
+  handle?: Ref<LiveSourceHandle>
   socket: SessionSocket
   path: string
   /** The file on the default branch that this one is marked as different from: the commit, and its path there. */
@@ -72,7 +80,20 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor }: LiveProps) {
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ...editor }: LiveProps) {
+  const inside = useRef<EditorHandle>(null)
+  useImperativeHandle(
+    handle,
+    () => ({
+      path,
+      insertImages: (images) => {
+        const folder = path.split('/').slice(0, -1)
+        const calls = images.map((image) => `#image("${relative(folder, image).replace(/[\\"]/g, '\\$&')}")`)
+        inside.current?.insertLine(calls.join('\n'))
+      },
+    }),
+    [path],
+  )
   const { data: me } = useSuspenseQuery(meQuery)
   const { data: original } = useQuery({
     ...baseFileQuery(socket.workspace, socket.sessionId, base.commit, base.path),
@@ -120,7 +141,7 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
   }, [state, file])
 
   if (state === 'gone') return <NotText path={path} />
-  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return text && awareness && <CodeEditor {...editor} handle={inside} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
 const keptOpen = new WeakMap<SessionSocket, Map<string, LiveFile>>()
