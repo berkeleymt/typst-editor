@@ -74,6 +74,12 @@ const look = EditorView.theme({
     overflowWrap: 'anywhere',
     outline: 'none',
   },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+    boxSizing: 'border-box',
+    // Less the popup's border.
+    minWidth: 'min(250px, calc(var(--editor-width) - 2px))',
+    maxWidth: 'min(700px, calc(var(--editor-width) - 2px))',
+  },
   '.cm-tooltip-autocomplete > ul': { padding: '4px', fontFamily: `${font.code} !important`, maxHeight: '260px' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 8px !important', borderRadius: radius.inner },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: color.pressed, color: color.ink },

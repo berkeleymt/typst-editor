@@ -1,4 +1,5 @@
 /** What shows while you fill in a function's arguments. */
+import type { Locator } from '@playwright/test'
 import { expect, type Person, test } from './support/fixtures.ts'
 
 const popup = ({ page }: Person) => page.locator('.cm-lsp-signature-tooltip')
@@ -15,22 +16,32 @@ async function askFor(person: Person) {
 
 const FILE = { 'main.typ': `${'\n'.repeat(6)}#table(columns: 2, align: center, )` }
 
-test("a function's parameters don't cover the panels beside the editor", async ({ startSession }) => {
+/** Whether a popup covers nothing beside the editor. */
+async function isInside({ page }: Person, shown: Locator) {
+  const editor = (await page.locator('.cm-editor').boundingBox())!
+  const box = (await shown.boundingBox())!
+  return box.x >= editor.x - 1 && box.x + box.width <= editor.x + editor.width + 1
+}
+
+test("popups don't cover the panels beside the editor", async ({ startSession }) => {
   const [alice] = await startSession(FILE, 'Alice')
+  const { page } = alice
   await alice.open('main.typ')
-  // The second is narrower than the popup would like to be.
+  // The second is narrower than the popups would like to be.
   for (const width of [1400, 900]) {
-    await alice.page.setViewportSize({ width, height: 850 })
+    await page.setViewportSize({ width, height: 850 })
     await askFor(alice)
-    const editor = (await alice.page.locator('.cm-editor').boundingBox())!
-    await expect
-      .poll(async () => {
-        const box = (await popup(alice).boundingBox())!
-        return box.x >= editor.x - 1 && box.x + box.width <= editor.x + editor.width + 1
-      })
-      .toBe(true)
-    await alice.page.keyboard.press('Escape')
+    await expect.poll(() => isInside(alice, popup(alice))).toBe(true)
+    await page.keyboard.press('Escape')
   }
+
+  const completions = page.locator('.cm-tooltip-autocomplete')
+  await alice.goToEndOf(3)
+  await page.keyboard.type('#ta')
+  await expect(completions).toContainText('table')
+  await expect.poll(() => isInside(alice, completions)).toBe(true)
+  await page.setViewportSize({ width: 1400, height: 850 })
+  await expect.poll(() => isInside(alice, completions)).toBe(true)
 })
 
 test("a function's parameters close on Escape and on a click outside the editor", async ({ startSession }) => {
