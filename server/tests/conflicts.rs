@@ -728,6 +728,9 @@ async fn a_folder_in_the_session_can_replace_a_file_pushed_in_its_place() {
     conflict(&session, "forms").await;
 
     session.resolve("forms", "mine").await.ok();
+    // Following main again doesn't bring the settled conflict back.
+    remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
+    session.saved("other.typ", "Main's other.\n").await;
     session.commit("Forms are a folder").await.ok();
     assert_eq!(
         remote.read("forms/consent.typ").as_deref(),
