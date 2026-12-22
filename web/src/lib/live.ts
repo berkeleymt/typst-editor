@@ -165,12 +165,15 @@ export function onKeptChange(listener: () => void) {
   }
 }
 
+/** Someone without access may have come by an address in another capitalization, and the server won't say which is right. */
+const isSameWorkspace = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase()
+
 /** The texts kept from every session of a workspace, newest first. */
 export function keptInWorkspace(workspace: string): KeptText[] {
   return Object.keys(localStorage)
     .filter((key) => key.startsWith(keptKey('')))
     .flatMap((key) => readList<KeptText>(key))
-    .filter((kept) => kept.workspace === workspace)
+    .filter((kept) => isSameWorkspace(kept.workspace, workspace))
     .sort((a, b) => b.at - a.at)
 }
 
@@ -254,7 +257,7 @@ export async function unsentInWorkspace(workspace: string): Promise<UnsentText[]
     if (!key.startsWith(unsentKey(''))) continue
     const sessionId = key.slice(unsentKey('').length)
     const marks = unsentMarks(sessionId)
-    if (!marks.some((mark) => mark.workspace === workspace)) continue
+    if (!marks.some((mark) => isSameWorkspace(mark.workspace, workspace))) continue
     for (const [docId, path] of new Map(marks.map((mark) => [mark.docId, mark.path]))) {
       const doc = new Y.Doc()
       const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)

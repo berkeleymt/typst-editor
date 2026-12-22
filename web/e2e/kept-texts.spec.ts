@@ -66,7 +66,8 @@ test('text typed offline is shown to someone who lost access while the editor wa
   await page.goto('about:blank')
   server.setOthersRole(bob.session.workspace, null)
   await bob.goOnline()
-  await page.goto(address)
+  // An address in another capitalization is the same workspace.
+  await page.goto(address.replace(bob.session.workspace, bob.session.workspace.toUpperCase()))
   await page.getByRole('button', { name: 'Show your unsent edits' }).click()
   await expect(page.getByRole('listitem', { name: 'main.typ' })).toContainText('Alpha unsent')
 
