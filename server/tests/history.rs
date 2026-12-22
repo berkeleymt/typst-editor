@@ -376,6 +376,14 @@ async fn the_workspace_has_one_history() {
     assert_eq!(journal["entries"].as_array().unwrap().len(), 3);
     assert_eq!(journal["names"], json!(["journal.typ", "notes.typ"]));
     assert_eq!(all["names"], json!([]));
+    let called = |log: &Value| -> Vec<Value> {
+        let entries = log["entries"].as_array().unwrap();
+        entries.iter().map(|e| e["path"].clone()).collect()
+    };
+    assert_eq!(
+        called(&journal),
+        ["journal.typ", "journal.typ", "notes.typ"]
+    );
     // Under a name it no longer has, up to the rename that ended it.
     assert_eq!(
         summaries(&log("?path=notes.typ").await["entries"]),

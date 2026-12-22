@@ -152,9 +152,10 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
   const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
   const names = log.data?.pages[0].names ?? []
   /** What a commit did to what the history is of, summed. */
-  const linesOf = ({ files, lines }: LogCommit) => {
-    const isShown = (file: string | null) => file !== null && (isAbout(file) || names.includes(file))
-    const counts = files.filter(({ path, from }) => isShown(path) || isShown(from)).flatMap(({ path }) => lines[path] ?? [])
+  const linesOf = ({ files, lines, path: name }: LogCommit) => {
+    // A commit that moves the file away can put another one in its place.
+    const shown = name ? [files.find((file) => file.path === name) ?? files.find((file) => file.from === name)] : files.filter(({ path, from }) => isAbout(path) || (from !== null && isAbout(from)))
+    const counts = shown.flatMap((file) => (file && lines[file.path]) ?? [])
     return { added: sum(counts.map((count) => count.added)), removed: sum(counts.map((count) => count.removed)) }
   }
   const top = working && !q && (!about || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null

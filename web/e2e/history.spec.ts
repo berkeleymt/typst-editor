@@ -143,6 +143,25 @@ test('commits are found by their words, person, files and id', async ({ startSes
   await expect(versions(page)).toBeHidden()
 })
 
+test("a file's history counts only its own lines, also when another file had its old name", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main.\n', 'draft.typ': 'One.\nTwo.\nThree.\n' }, 'Alice')
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.commit('Finish the draft')
+  await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nGray.\n')
+  await alice.commit('Start another draft')
+  await alice.replace('final.typ', 'One.\nTwo.\nThree.\nFour.\n')
+  await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nPink.\n')
+  await alice.rename('draft.typ', 'notes.typ')
+  await alice.commit('Edit both')
+
+  const { page } = alice
+  await openHistory(alice)
+  await expect(version(page, 'Edit both').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await alice.chooseForFile('final.typ', 'File history')
+  await expect(version(page, 'Edit both').getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
+})
+
 test('text that a restore replaced is in the history', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await bob.replace('main.typ', "Bob's draft.\n")
