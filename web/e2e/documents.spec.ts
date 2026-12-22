@@ -64,6 +64,9 @@ test('the preview notices files added, renamed and deleted after it first asked 
   await person.rename('other.typ', 'part.typ')
   await expect(page.getByText('1 error', { exact: true })).toBeHidden()
 
+  // Also while it is open.
+  await page.getByRole('button', { name: 'Pin preview' }).click()
+  await person.switchTo('part.typ')
   await person.remove('part.typ')
   await expect(page.getByText('1 error', { exact: true })).toBeVisible()
 })

@@ -68,7 +68,7 @@ let compiler: TypstCompiler | undefined
 /** What the editor has for each open or lately open file. */
 const live = new Map<string, string>()
 /** Files closed since, with the blob saved at that time. */
-const closed = new Map<string, string | undefined>()
+const closed = new Map<string, string>()
 
 /** Makes Typst read this file again, or take the editor's text if it has some. */
 function changed(path: string) {
@@ -82,7 +82,7 @@ function setTree(next: typeof tree) {
   tree = next
   for (const [path, blob] of closed) {
     // Until the autosave lands, the saved content lacks what was typed last.
-    if (next.has(path) && next.get(path) === blob) continue
+    if (next.get(path) === blob) continue
     closed.delete(path)
     live.delete(path)
     compiler?.unmapShadow(`/${path}`)
@@ -164,7 +164,8 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
           changed(message.path)
           break
         case 'close':
-          if (live.has(message.path)) closed.set(message.path, tree.get(message.path))
+          if (tree.has(message.path)) closed.set(message.path, tree.get(message.path)!)
+          else if (live.delete(message.path)) changed(message.path)
           break
         case 'compile':
           await compile(message.id, message.main)
