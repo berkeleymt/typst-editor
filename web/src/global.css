@@ -20,8 +20,8 @@
   }
   body {
     font: 14px/21px 'IBM Plex Sans Variable', system-ui, sans-serif;
-    background: light-dark(oklch(0.966 0 0), oklch(0.17 0 0));
-    color: light-dark(oklch(0.24 0.0045 262), oklch(0.93 0 0));
+    background: light-dark(oklch(0.957 0.0035 255), oklch(0.185 0.005 255));
+    color: light-dark(oklch(0.25 0.007 255), oklch(0.93 0.0015 255));
   }
   button,
   input,
@@ -58,7 +58,7 @@
     outline-offset: 2px;
   }
   ::placeholder {
-    color: light-dark(oklch(0.53 0.0042 262), oklch(0.65 0.0036 262));
+    color: light-dark(oklch(0.53 0.007 255), oklch(0.66 0.004 255));
     opacity: 1;
   }
   @media (prefers-reduced-motion: reduce) {
@@ -80,7 +80,7 @@
 /* What shows where the keyboard is. Clear while the pointer was used last. */
 :root {
   --focus-ring: light-dark(oklch(0.6 0.13 258), oklch(0.66 0.12 258));
-  --focus-row: light-dark(oklch(0.3 0.012 262 / 6%), oklch(1 0 0 / 6%));
+  --focus-row: light-dark(oklch(0.3 0.0105 255 / 6%), oklch(0.95 0.005 255 / 7%));
 }
 :root[data-pointer] {
   --focus-ring: transparent;
