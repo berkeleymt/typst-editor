@@ -25,9 +25,11 @@ export class Jumps {
 
   /** Where the cursor starts in a new editor for `path`. */
   startIn(path: string, length: number) {
-    const offset = this.next?.path === path ? Math.min(this.next.offset, length) : 0
+    // The file being left can get an editor once more, when the source was hidden.
+    if (this.next?.path !== path) return 0
+    const { offset } = this.next
     this.next = null
-    return offset
+    return Math.min(offset, length)
   }
 
   /** `view` is where jumps are made from now on. */

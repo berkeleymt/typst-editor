@@ -169,7 +169,7 @@ for (const vim of [false, true]) {
       if (vim) await alice.useVim()
       await alice.open('one.typ')
       await alice.goToEndOf(2)
-      await (await command(alice, 'Close this file')).click()
+      await page.getByRole('button', { name: 'Close one.typ' }).click()
       await expect(alice.content).toBeHidden()
       await page.keyboard.press('Control+-')
       await expect(page.locator('.cm-activeLine')).toHaveText('two')
