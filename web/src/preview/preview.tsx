@@ -601,6 +601,9 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
             label="Zoom"
             align="end"
             entries={[
+              { label: 'Zoom in', run: () => zoomBy(ZOOM_STEP) },
+              { label: 'Zoom out', run: () => zoomBy(1 / ZOOM_STEP) },
+              'separator',
               { label: 'Fit to width', checked: zoom === null, run: () => setZoom(null) },
               'separator',
               ...ZOOM_PERCENTS.map((choice) => ({ label: `${choice}%`, checked: zoom !== null && percent === choice, run: () => setZoom((choice / 100) * ACTUAL_SIZE) })),
