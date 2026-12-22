@@ -501,16 +501,23 @@ function LivePane(props: FilePaneProps) {
     [workspace, session, path],
   )
   const { data: me } = useSuspenseQuery(meQuery)
+  const queryClient = useQueryClient()
+  const [moves, setMoves] = useState(0)
   const file = useResource<LiveFile>(
     () => socket.open(path),
     (file) => socket.release(file),
-    [socket, path],
+    [socket, path, moves],
   )
 
   const state = useSyncExternalStore(
     file?.subscribe ?? (() => () => {}),
     () => file?.state ?? 'loading',
   )
+  // The file was renamed. If another has its name now, this is still here after the tree is loaded again, and shows that one.
+  useEffect(() => {
+    if (state !== 'moved') return
+    void queryClient.invalidateQueries(sessionQuery(workspace, session)).then(() => setMoves((moves) => moves + 1))
+  }, [state, queryClient, workspace, session])
   const text = state === 'ready' ? file?.text : null
   const awareness = state === 'ready' ? file?.awareness : null
 

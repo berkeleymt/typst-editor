@@ -341,6 +341,19 @@ test('offline edits in two files follow them when a colleague swaps their names'
   await expect.poll(() => alice.savedText('main.typ')).toBe('Other')
 })
 
+test('the open file shows what is there now after a colleague swapped its name with another', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('third.typ'), bob.open('main.typ')])
+  await bob.goOffline()
+  await alice.rename('main.typ', 'swap.typ')
+  await alice.rename('other.typ', 'main.typ')
+  await alice.rename('swap.typ', 'other.typ')
+  await bob.goOnline()
+  await expect(bob.page.locator('.cm-content')).toHaveText('Other')
+  await bob.typeAtEndOf(1, ' here')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Other here')
+})
+
 test('offline edits are all sent after a swap that only one of two tabs saw', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
   await Promise.all([alice.open('third.typ'), bob.open('main.typ')])
