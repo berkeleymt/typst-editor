@@ -27,6 +27,7 @@ pub struct RepoHandle {
     jobs: mpsc::Sender<Job>,
     remote_jobs: mpsc::Sender<Job>,
     path: Arc<PathBuf>,
+    changes: Arc<ops::ChangesCache>,
     /// `owner/name`, and the App to authenticate as, when the remote is GitHub.
     github: Option<(Arc<github::GithubApp>, Arc<str>)>,
 }
@@ -39,6 +40,7 @@ impl RepoHandle {
     ) -> Self {
         Self {
             path: Arc::new(local.path().to_owned()),
+            changes: Arc::default(),
             jobs: worker(local),
             remote_jobs: worker(remote),
             github,
@@ -65,6 +67,17 @@ impl RepoHandle {
         F: FnOnce(&Repository) -> Result<T> + Send + 'static,
     {
         run_on(&self.jobs, f).await
+    }
+
+    /// For reading many commits: on a thread and a repository handle of its
+    /// own, so that nothing waits for it.
+    pub async fn read_history<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Repository, &ops::ChangesCache) -> Result<T> + Send + 'static,
+    {
+        let (path, changes) = (self.path.clone(), self.changes.clone());
+        tokio::task::spawn_blocking(move || f(&Repository::open_bare(&*path)?, &changes)).await?
     }
 
     /// For work that fetches or pushes.
@@ -171,5 +184,38 @@ impl Repos {
             .entry(workspace_id)
             .or_insert_with(|| RepoHandle::spawn(local, remote, github))
             .clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The history is still being read when the other work is asked for, and
+    /// only finishes once that is done.
+    #[tokio::test]
+    async fn reading_history_holds_up_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Repository::init_bare(dir.path()).unwrap();
+        let remote = Repository::open_bare(dir.path()).unwrap();
+        let repo = RepoHandle::spawn(local, remote, None);
+
+        let (reading, started) = oneshot::channel();
+        let (finish, finished) = mpsc::channel();
+        let history = tokio::spawn({
+            let repo = repo.clone();
+            async move {
+                repo.read_history(move |_, _| {
+                    let _ = reading.send(());
+                    Ok(finished.recv_timeout(std::time::Duration::from_secs(20))?)
+                })
+                .await
+            }
+        });
+        started.await.unwrap();
+        repo.run(|_| Ok(())).await.unwrap();
+        repo.run_remote(|_| Ok(())).await.unwrap();
+        let _ = finish.send(());
+        history.await.unwrap().unwrap();
     }
 }
