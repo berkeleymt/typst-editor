@@ -86,7 +86,7 @@ export function TextField({ label, hint, error, placeholder, multiline, code, ..
         {multiline ? (
           <TextArea placeholder={placeholder} className={(s) => cls(...fieldLook(s), styles.area, code && shared.code)} />
         ) : (
-          <AriaInput placeholder={placeholder} className={(s) => cls(...fieldLook(s), code && shared.code)} />
+          <AriaInput placeholder={placeholder} className={(s) => cls(...fieldLook(s), code && shared.inlineCode)} />
         )}
       </FieldParts>
     </AriaTextField>
