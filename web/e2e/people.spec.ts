@@ -1,5 +1,5 @@
 /** Who someone is: what they may do, and what they are called. */
-import { expect, expectText, Person, test } from './support/fixtures.ts'
+import { expect, expectText, test } from './support/fixtures.ts'
 
 const FILES = {
   'main.typ': 'Alpha\nBravo\nCharlie',
@@ -51,7 +51,7 @@ test('edits that were not sent are kept when someone may only view from now on',
 
 test('edits kept from two tabs are not sent when their owner may edit again', async ({ startSession, server }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+  const tab = await bob.openTab()
   await Promise.all([bob.open('main.typ'), tab.open('main.typ')])
   await bob.goOffline()
   await tab.seesOffline()
