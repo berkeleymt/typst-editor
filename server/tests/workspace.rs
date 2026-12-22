@@ -686,3 +686,27 @@ async fn a_crowd_pressing_edit_at_once_all_get_in() {
     assert_eq!(ids.len(), 1, "more than one session was started");
     app.anonymous().get("/readyz").await.ok();
 }
+
+#[tokio::test]
+async fn a_folder_cannot_be_moved_into_itself() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let before = session.files().await;
+
+    for to in ["lib/sub", "lib/sub/deeper"] {
+        let refused = session.rename("lib", to).await;
+        refused.expect(StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(session.files().await, before);
+    assert_eq!(session.view().await["changes"], json!([]));
+
+    // A name that only starts the same is another folder.
+    session.rename("lib", "library").await.ok();
+    assert_eq!(
+        session.files().await,
+        ["library/style.typ", "main.typ", "notes.typ"]
+    );
+}
