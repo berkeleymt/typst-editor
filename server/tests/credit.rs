@@ -66,6 +66,37 @@ async fn a_commit_credits_only_those_who_edited_its_files() {
     assert_eq!(co_authors(&remote.log()[0].message), [] as [&str; 0]);
 }
 
+/// Renaming or deleting a file is that person's change, and a renamed file
+/// chosen by its old name still credits those who edited it.
+#[tokio::test]
+async fn renaming_and_deleting_earn_credit() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let commit = format!("{}/commit", session.path);
+    let credits_grace = |message: &str| {
+        let credited = co_authors(message);
+        credited.len() == 1 && credited[0].starts_with("Grace <")
+    };
+
+    graces.rename("a.typ", "renamed.typ").await.ok();
+    let old_name = json!({ "message": "Rename", "paths": ["a.typ"] });
+    ada.post(&commit, old_name).await.ok();
+    assert_eq!(remote.read("renamed.typ").as_deref(), Some("A.\n"));
+    assert!(credits_grace(&remote.log()[0].message));
+
+    let delete = format!("{}/files/b.typ", graces.path);
+    grace.delete(&delete).await.ok();
+    session.commit("Delete").await.ok();
+    assert_eq!(remote.read("b.typ"), None);
+    assert!(credits_grace(&remote.log()[0].message));
+}
+
 /// Restoring a file to the version it already has is not an edit.
 #[tokio::test]
 async fn a_restore_that_changes_nothing_earns_no_credit() {
@@ -130,6 +161,9 @@ async fn settling_a_conflict_credits_whoever_wrote_the_result() {
     let credited = co_authors(&head.message);
     assert_eq!(credited.len(), 1, "{:?}", head.message);
     assert!(credited[0].starts_with("Grace <"), "{credited:?}");
+    // The session's side stays Ada's: Grace only put the two together.
+    let history = ada.get("/api/w/docs/history?path=a.typ").await.json();
+    assert_eq!(history[0]["resolved"]["ours_by"], json!(["Ada"]));
     let read = trailers(&head.message);
     assert!(
         read.contains(&"Settled-conflict: a.typ".to_owned()),

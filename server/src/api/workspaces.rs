@@ -502,6 +502,11 @@ async fn rename(
     let done = autosave(&state, &access, session_id, change).await?;
     db::record_renames(&state.db, session.id, &moved).await?;
     db::move_file_edits(&state.db, session.id, &from, &to).await?;
+    // Moving a file is a change to it, whoever typed in it before.
+    let by = std::slice::from_ref(&access.user.id);
+    for (_, now) in &moved {
+        db::record_file_edits(&state.db, session.id, now, by).await?;
+    }
     Ok(done)
 }
 
@@ -515,9 +520,10 @@ async fn autosave(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
+    // The file whose change this person made; a rename records its own.
     let put = match &change {
-        Change::Put { path, .. } => Some(path.clone()),
-        _ => None,
+        Change::Put { path, .. } | Change::Delete { path } => Some(path.clone()),
+        Change::Rename { .. } => None,
     };
     let reset = match &change {
         Change::Put { path, .. } | Change::Delete { path } => Reset::Paths(vec![path.clone()]),
@@ -1736,7 +1742,16 @@ async fn commit(
 
                 // Credit everyone who edited the files being committed, not
                 // only whoever clicked commit.
-                let co_authors: Vec<String> = db::editors_of(&db, session.id, paths.as_deref())
+                // A renamed file may be chosen by its old name; its editors
+                // are kept under the new one.
+                let renames = db::session_renames(&db, session.id).await?;
+                let edited: Option<Vec<String>> = paths.as_ref().map(|paths| {
+                    let other_side = renames.iter().filter_map(|(from, to)| {
+                        (paths.contains(from) || paths.contains(to)).then_some([from, to])
+                    });
+                    paths.iter().chain(other_side.flatten()).cloned().collect()
+                });
+                let co_authors: Vec<String> = db::editors_of(&db, session.id, edited.as_deref())
                     .await?
                     .into_iter()
                     .filter(|(id, _, _)| *id != user_id)
@@ -1751,7 +1766,6 @@ async fn commit(
 
                 let refname = session.branch.clone();
                 let token = repo.token().await?;
-                let renames = db::session_renames(&db, session.id).await?;
                 let mut settled = db::settled_conflicts(&db, session.id).await?;
                 let outcome = repo
                     .run(move |r| {

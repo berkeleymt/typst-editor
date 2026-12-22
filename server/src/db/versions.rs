@@ -356,9 +356,15 @@ pub async fn record_settled_conflict(
     base_version: Option<&str>,
     settled_by: &str,
 ) -> Result<()> {
+    // Kept from the first settlement, like `ours`: later editors, such as
+    // whoever writes the merged text, didn't write the session's side.
     sqlx::query(
-        "INSERT INTO settled_conflicts (session_id, path, ours, base_version, settled_by)
-         VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO settled_conflicts
+             (session_id, path, ours, base_version, settled_by, edited_by)
+         VALUES ($1, $2, $3, $4, $5, ARRAY(
+             SELECT u.name FROM file_edits e JOIN users u ON u.id = e.user_id
+             WHERE e.session_id = $1 AND e.path = $2
+             ORDER BY e.last_edit_at DESC))
          ON CONFLICT DO NOTHING",
     )
     .bind(session_id)
@@ -376,27 +382,23 @@ pub async fn settled_conflicts(
     db: &PgPool,
     session_id: Uuid,
 ) -> Result<Vec<crate::git::ops::Settled>> {
-    let rows: Vec<(String, Option<Vec<u8>>, Option<String>)> = sqlx::query_as(
-        "SELECT path, ours, base_version FROM settled_conflicts
+    type Row = (String, Option<Vec<u8>>, Option<String>, Vec<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT path, ours, base_version, edited_by FROM settled_conflicts
          WHERE session_id = $1 ORDER BY path",
     )
     .bind(session_id)
     .fetch_all(db)
     .await?;
-    let mut settled = Vec::new();
-    for (path, ours, base_version) in rows {
-        let edited_by = file_editors(db, session_id, &path)
-            .await?
-            .1
-            .into_iter()
-            .map(|editor| editor.name)
-            .collect();
-        settled.push(crate::git::ops::Settled {
-            path,
-            ours,
-            base_version,
-            edited_by,
-        });
-    }
-    Ok(settled)
+    Ok(rows
+        .into_iter()
+        .map(
+            |(path, ours, base_version, edited_by)| crate::git::ops::Settled {
+                path,
+                ours,
+                base_version,
+                edited_by,
+            },
+        )
+        .collect())
 }
