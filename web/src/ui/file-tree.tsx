@@ -118,7 +118,6 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
 export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
-  const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
   const context = useContextMenu('File actions')
@@ -276,7 +275,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={title} flush={tight} scrolled={scrolled}>
+      <PaneHeader flush title={title}>
         {canEdit && (
           <>
             <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
@@ -290,7 +289,6 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
       </PaneHeader>
       <div
         {...stylex.props(styles.tree, tight && styles.tightTree, bare && styles.bareTree)}
-        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         onContextMenu={openMenu}
         onDoubleClick={(e) => {
           const path = (e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key
