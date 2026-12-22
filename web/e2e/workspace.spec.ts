@@ -199,8 +199,8 @@ test('closing the history brings back the open files', async ({ startSession }) 
   await alice.open('main.typ')
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'History' }).click()
-  await expect(page).toHaveURL(/history=latest/)
-  await page.getByRole('radio', { name: 'Files' }).click()
+  await expect(page).toHaveURL(/\/history/)
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').last().click()
   await expect(page.locator('.cm-content')).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
@@ -228,10 +228,10 @@ test("a new workspace takes its repository's name, also in its address", async (
   await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
   await page.goto(`/W/${name.toLowerCase()}/history`)
-  await expect(page).toHaveURL(new RegExp(`/w/${name}\\?.*history=latest`))
+  await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
 })
 
-test('the sidebar counts the changed lines of each file, and opens them beside the preview', async ({ startSession }) => {
+test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
   const long = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n')
   const [alice, bob] = await startSession({ 'main.typ': long, 'old.typ': 'One\nTwo', 'dir/moved.typ': 'Same' }, 'Alice', 'Bob')
   const { page, session } = alice
@@ -253,14 +253,27 @@ test('the sidebar counts the changed lines of each file, and opens them beside t
   await expect(file('old.typ')).toHaveAccessibleName(/0 added, 2 removed/)
   await expect(file('new.typ')).toHaveAccessibleName(/3 added, 0 removed/)
   await expect(file('moved.typ')).not.toHaveAccessibleName(/added,/)
+  await expect(file('moved.typ')).toContainText('moved from dir')
   await expect(file('data.bin')).not.toHaveAccessibleName(/added,/)
 
-  // Opening a file's changes doesn't untick it.
+  // All of them open in one tab, at the file that was clicked, and it stays ticked.
   const changesIn = (path: string) => page.getByRole('region', { name: `Changes in ${path}` })
   await file('main.typ').click()
   await expect(changesIn('main.typ')).toContainText('Line 2 edited')
   await expect(changesIn('main.typ')).toContainText('15 unchanged lines')
+  await expect(changesIn('moved.typ')).toContainText('Moved without other changes.')
+  await expect(changesIn('data.bin')).toContainText("This isn't a text file")
+  await expect(changesIn('old.typ')).toContainText('Two')
+  await expect(changesIn('old.typ').getByRole('button', { name: /^Edit file/ })).toBeHidden()
   await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeChecked()
+
+  await page.setViewportSize({ width: 1400, height: 400 })
+  await file('old.typ').click()
+  await expect(changesIn('old.typ').getByText('Two')).toBeInViewport()
+  await expect(changesIn('data.bin').getByText("This isn't a text file")).not.toBeInViewport()
+  await file('data.bin').click()
+  await expect(changesIn('data.bin').getByText("This isn't a text file")).toBeInViewport()
+  await page.setViewportSize({ width: 1400, height: 850 })
 
   // They follow what others type meanwhile.
   await bob.open('main.typ')
@@ -268,17 +281,8 @@ test('the sidebar counts the changed lines of each file, and opens them beside t
   await expect(changesIn('main.typ')).toContainText('Line 3 by Bob')
   await expect(file('main.typ')).toHaveAccessibleName(/2 added, 2 removed/)
 
-  await file('moved.typ').click()
-  await expect(changesIn('moved.typ')).toContainText('Moved without other changes.')
-  await file('data.bin').click()
-  await expect(changesIn('data.bin')).toContainText("This isn't a text file")
-  await file('old.typ').click()
-  await expect(changesIn('old.typ')).toContainText('Two')
-  await expect(page.getByRole('button', { name: 'Edit file' })).toBeHidden()
-
   // Editing the file leaves the list open.
-  await file('main.typ').click()
-  await page.getByRole('button', { name: 'Edit file' }).click()
+  await page.getByRole('button', { name: 'Edit file main.typ' }).click()
   await expect(changesIn('main.typ')).toBeHidden()
   await expect(page.locator('.cm-content')).toContainText('Line 2 edited')
   await expect(file('main.typ')).toBeVisible()

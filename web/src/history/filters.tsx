@@ -9,7 +9,7 @@ import { SearchSelect, type SearchOption } from '@/ui/search-select'
 import { personOf } from './person'
 
 const styles = stylex.create({
-  row: { display: 'flex', gap: 6, paddingBlock: 6, paddingInlineStart: 8, paddingInlineEnd: 2, flexShrink: 0 },
+  row: { display: 'flex', gap: 6, padding: 8, flexShrink: 0 },
 })
 
 const ALL = 'all'

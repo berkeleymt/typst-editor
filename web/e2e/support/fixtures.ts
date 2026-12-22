@@ -154,8 +154,7 @@ export class Person {
 
   /** Commits these files to the default branch, or every changed file if none are named, in the sidebar. */
   async commit(message: string, ...paths: string[]) {
-    const url = this.page.url()
-    if (!url.includes(`${this.session.workspacePage}?`) || url.includes('history=')) await this.page.goto(this.session.link())
+    if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
     await this.page.getByRole('button', { name: /^Commit/ }).click()
     const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
     const files = panel.getByRole('group', { name: 'Files to commit' })

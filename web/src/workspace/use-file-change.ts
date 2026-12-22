@@ -6,6 +6,9 @@ import { countLines } from '@/lib/diff-rows'
 import { type Content, sessionContentQuery } from '@/lib/history'
 import { isImage } from './source'
 
+/** The changed files, then those whose conflict was settled without changing them. */
+export const uncommittedPaths = ({ changes, settled }: SessionView) => [...new Set([...changes.map((c) => c.path), ...settled])]
+
 /** A changed file's text before the session and now; undefined until read, and for a file that isn't text. */
 export function useFileChange(slug: string, session: SessionView, path: string, { enabled = true } = {}) {
   const change = session.changes.find((c) => c.path === path)

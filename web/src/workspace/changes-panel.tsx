@@ -13,7 +13,7 @@ import { cls, shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
 import { color, text } from '@/ui/tokens.stylex'
 import { LineCounts } from './line-counts'
-import { useFileChange } from './use-file-change'
+import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
@@ -70,13 +70,12 @@ export function ChangesPanel({ slug, session, branch, isSaving, form, onForm, is
   const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
 
   const clashing = new Set(session.conflicts.map((c) => c.path))
-  const rows = [
-    ...session.changes.map(({ path, kind, from }) => ({ path, about: from ? movedFrom(from, path) : kinds[kind] })),
+  const rows = uncommittedPaths(session).map((path) => {
+    const change = session.changes.find((c) => c.path === path)
     // Settled by taking the branch's version: nothing changes, but the commit records it.
-    ...session.settled
-      .filter((path) => !session.changes.some((c) => c.path === path))
-      .map((path) => ({ path, about: `same as ${branch}, conflict settled` })),
-  ]
+    if (!change) return { path, about: `same as ${branch}, conflict settled` }
+    return { path, about: change.from ? movedFrom(change.from, path) : kinds[change.kind] }
+  })
   const allowed = rows.map((r) => r.path).filter((path) => !clashing.has(path))
   const picked = allowed.filter((path) => !left.has(path))
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`

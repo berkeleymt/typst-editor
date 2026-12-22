@@ -56,7 +56,7 @@ type Props = {
   onKeep?: (path: string) => void
   onSelect: (path: string) => void
   onClose: (path: string) => void
-  /** Something other than a file, like an old version, open in a tab after the files. It is the selected one. */
+  /** Something other than a file, open in a tab after the files. It is the selected one. */
   extra?: { name: string; icon: ReactNode; onClose: () => void }
 }
 
