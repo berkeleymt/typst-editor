@@ -345,7 +345,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(page.getByRole('button', { name: 'Edit file old.typ' })).toBeHidden()
   await expect(panel).toBeHidden()
 
-  await page.setViewportSize({ width: 1400, height: 300 })
+  await page.setViewportSize({ width: 1400, height: 380 })
   await alice.openChanges()
   await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeChecked()
   await file('old.typ').click()
