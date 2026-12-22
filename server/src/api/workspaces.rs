@@ -1109,7 +1109,7 @@ struct SearchQuery {
     q: String,
 }
 
-/// Searches the session's text files, including edits not committed yet.
+/// Searches the session's text files as they are right now.
 async fn search(
     State(state): State<AppState>,
     access: Access<Read>,
@@ -1120,9 +1120,9 @@ async fn search(
     if needle.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let (repo, commit) = session_now(&state, &access.workspace, session_id).await?;
     let hits = repo
-        .run(move |r| ops::search(r, ops::ref_head(r, &session.branch)?, &needle, 200))
+        .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
 }
