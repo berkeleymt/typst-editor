@@ -321,6 +321,7 @@ function Workspace({ slug }: { slug: string }) {
   async function duplicate(path: string) {
     let copy = ''
     const done = await change(`Couldn't duplicate ${path}`, async (id) => {
+      await socket?.arrived(path)
       copy = await duplicateFile(slug, id, path)
     })
     if (done) tabs.openToStay(copy)
@@ -328,6 +329,7 @@ function Workspace({ slug }: { slug: string }) {
   async function downloadFile(path: string) {
     if (!at) return
     try {
+      await socket?.arrived(path)
       const bytes = sessionId ? await readFileNow(slug, sessionId, path) : await (await request(fileUrlAt(at, path))).arrayBuffer()
       saveAs(nameOf(path), bytes)
     } catch (e) {
