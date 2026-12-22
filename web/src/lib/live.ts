@@ -104,6 +104,8 @@ export type Present = {
 /** How often to send a heartbeat, and how long the server may stay silent. */
 const HEARTBEAT_MS = 5_000
 const SILENCE_MS = 15_000
+/** How long a request for a file waits for what was typed in it to arrive. */
+const ARRIVAL_MS = 10_000
 
 function readList<T>(key: string): T[] {
   try {
@@ -711,6 +713,7 @@ export class SessionSocket extends Emitter {
           resent?.forEach((marks, docId) => this.noteCaughtUp(docId, marks))
           this.askReceived()
           this.storeSending()
+          this.emit()
           return
         }
         const message = JSON.parse(event.data)
@@ -784,6 +787,31 @@ export class SessionSocket extends Emitter {
     this.inFlight = new Map()
     this.resent = new Map()
     this.ws.send('received?')
+  }
+
+  /**
+   * Settles once the server has everything typed here in the file at `path`.
+   * Requests don't go through the socket and can overtake what was just typed,
+   * so one that needs the file's current text waits for this first.
+   */
+  async arrived(path: string): Promise<void> {
+    // Also known for a file that is no longer open, whose last edits can still be on their way.
+    const docId = localStorage.getItem(docKey(this.sessionId, path))
+    if (!docId) return
+    const isOnItsWay = () => [this.unsent, this.inFlight, this.asked?.inFlight].some((docIds) => docIds?.has(docId))
+    if (!isOnItsWay()) return
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        stop()
+        reject(new Error("What you typed last hasn't reached the server yet."))
+      }, ARRIVAL_MS)
+      const stop = this.subscribe(() => {
+        if (isOnItsWay()) return
+        window.clearTimeout(timer)
+        stop()
+        resolve()
+      })
+    })
   }
 
   /** The socket is gone: edits that may not have arrived count as unsent. */
