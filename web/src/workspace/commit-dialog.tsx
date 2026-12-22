@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '../lib/api'
+import { useDraftedDescription } from '../lib/use-drafted-description'
 import { Button } from '../ui/button'
 import { Checkbox } from '../ui/choice'
 import { Dialog } from '../ui/dialog'
@@ -37,7 +38,8 @@ type Props = { slug: string; session: SessionView; branch: string; onClose: () =
 /** Puts the files you tick on the default branch, as one commit. */
 export function CommitDialog({ slug, session, branch, onClose }: Props) {
   const queryClient = useQueryClient()
-  const [message, setMessage] = useState('')
+  // Null until something is typed; a draft never replaces what was.
+  const [typed, setTyped] = useState<string | null>(null)
   // What was unticked, so that a file that changes while this is open is ticked.
   const [left, setLeft] = useState<Set<string>>(new Set())
 
@@ -52,6 +54,9 @@ export function CommitDialog({ slug, session, branch, onClose }: Props) {
   const allowed = rows.map((r) => r.path).filter((path) => !clashing.has(path))
   const picked = allowed.filter((path) => !left.has(path))
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
+
+  const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [] })
+  const message = typed ?? draft ?? ''
 
   const commit = useMutation({
     mutationFn: () => commitSession(slug, session.id, message.trim() || suggested, picked),
@@ -82,7 +87,15 @@ export function CommitDialog({ slug, session, branch, onClose }: Props) {
       }
     >
       <div {...stylex.props(styles.form)}>
-        <TextField label="What changed" multiline autoFocus placeholder={suggested} value={message} onChange={setMessage} />
+        <TextField
+          label="What changed"
+          hint={typed === null && draft ? 'Drafted for you. Edit it as you like.' : undefined}
+          multiline
+          autoFocus
+          placeholder={suggested}
+          value={message}
+          onChange={setTyped}
+        />
         <div role="group" aria-label="Files to commit" {...stylex.props(styles.files)}>
           <div {...stylex.props(styles.file)}>
             <Checkbox

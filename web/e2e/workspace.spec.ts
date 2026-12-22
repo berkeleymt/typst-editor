@@ -69,3 +69,37 @@ test("a colleague's name can be read on the first line", async ({ startSession }
   const top = (await bob.page.locator('.cm-scroller').boundingBox())!.y
   expect((await name.boundingBox())!.y).toBeGreaterThanOrEqual(top)
 })
+
+test('the commit window fills in a drafted description, and keeps what you type instead', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  let answer = () => {}
+  let held = Promise.resolve()
+  await page.route('**/draft', async (route) => {
+    await held
+    const { paths } = route.request().postDataJSON() as { paths: string[] }
+    await route.fulfill({ json: { text: `Draft for ${paths.join(' and ')}` } })
+  })
+  for (const path of ['main.typ', 'other.typ']) {
+    await alice.open(path)
+    await alice.typeAtEndOf(1, ' more')
+    await expect.poll(() => alice.savedText(path)).toMatch(/ more$/)
+  }
+
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const dialog = page.getByRole('dialog')
+  const field = dialog.getByLabel('What changed')
+  await expect(field).toHaveValue('Draft for main.typ and other.typ')
+
+  // Another choice of files gets its own draft, and committing never waits for it.
+  held = new Promise((resolve) => (answer = resolve))
+  await dialog.getByText('other.typ').click()
+  await expect(field).toHaveValue('')
+  await expect(dialog.getByRole('button', { name: 'Commit 1 file' })).toBeEnabled()
+
+  await field.fill('Mine')
+  answer()
+  await dialog.getByText('other.typ').click()
+  await page.waitForTimeout(500)
+  await expect(field).toHaveValue('Mine')
+})
