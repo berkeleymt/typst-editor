@@ -109,3 +109,25 @@ test('errors name the missing file, and one in an included file counts once', as
   await expect(page.getByText('from main.typ:1:')).toBeVisible()
   await expect(page.getByText('1 error', { exact: true })).toBeVisible()
 })
+
+test('several missing files are each named where they are used', async ({ startSession }) => {
+  const [person] = await startSession(
+    {
+      'main.typ':
+        '#let asset = "logo.png"\n' +
+        '#context [🦡 #image("a.png")]\n' +
+        '#context image(\n"//maps two/b.png")\n' +
+        '#context image(asset)\n' +
+        '#context { import "@preview/banner:0.1.0": * }\n',
+    },
+    'Alice',
+  )
+  const { page } = person
+  await page.context().route('**/api/typst/packages/preview/banner-*', (route) => route.fulfill({ status: 503 }))
+  await person.open('main.typ')
+  await expect(page.getByText('file not found (searched at a.png)')).toBeVisible(FIRST)
+  await expect(page.getByText('file not found (searched at maps two/b.png)')).toBeVisible()
+  // Only the import is blamed on the download.
+  await expect(page.getByText("couldn't download @preview/banner:0.1.0")).toHaveCount(1)
+  await expect(page.getByText('4 errors', { exact: true })).toBeVisible()
+})

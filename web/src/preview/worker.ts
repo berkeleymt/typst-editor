@@ -109,23 +109,48 @@ async function init() {
 
 type RawDiagnostic = { package: string; path: string; range: string; severity: string; message: string }
 
-/** The quoted path at a diagnostic, as a path from the root, if there is one. */
-function quotedPath({ package: from, path, range }: RawDiagnostic): string | undefined {
-  if (from) return undefined
-  const text = live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))
-  const [line, column] = range.split(':').map(Number)
-  const quoted = /^"([^"\\]*)"/.exec(text.split('\n')[line]?.slice(column) ?? '')?.[1]
-  return quoted === undefined ? undefined : new URL(encodePath(quoted), `file://${encodePath(path)}`).pathname
+/** Where a diagnostic starts, counted from 0. The compiler reports `line:column-line:column`. */
+function startOf({ range }: RawDiagnostic) {
+  const [line, column] = range.split('-')[0].split(':').map(Number)
+  return { line: line || 0, column: column || 0 }
+}
+
+/** The path or package name written in quotes at a diagnostic, if there is one. */
+function quotedAt(d: RawDiagnostic): string | undefined {
+  if (d.package) return undefined
+  const text = live.get(d.path.slice(1)) ?? new TextDecoder().decode(files.readAll(d.path))
+  const { line, column } = startOf(d)
+  // Typst counts characters; JavaScript would count an emoji as two.
+  const rest = [...(text.split('\n')[line] ?? '')].slice(column).join('')
+  return /^"([^"\\]*)"/.exec(rest)?.[1]
+}
+
+/** A path written in the file `from`, as a path from the root. */
+function resolvePath(from: string, path: string) {
+  const parts: string[] = []
+  for (const part of (path.startsWith('/') ? path : `${from}/../${path}`).split('/')) {
+    if (part === '..') parts.pop()
+    else if (part && part !== '.') parts.push(part)
+  }
+  return `/${parts.join('/')}`
+}
+
+/** Which of the missing files a diagnostic is about, if that is certain. */
+function missingAt(d: RawDiagnostic): string | undefined {
+  const missing = [...files.missing]
+  const quoted = quotedAt(d)
+  const spec = /^@preview\/([^:]+):(.+)$/.exec(quoted ?? '')
+  const folder = spec && `${UniversePackages.ROOT}${spec[1]}/${spec[2]}/`
+  const written = quoted === undefined ? undefined : resolvePath(d.path, quoted)
+  const found = missing.find((path) => (folder ? path.startsWith(folder) : path === written))
+  return found ?? (missing.length === 1 ? missing[0] : undefined)
 }
 
 /** The compiler calls every file that isn't there a directory; says what is really wrong. */
 function explain(d: RawDiagnostic): string {
   const wrong = 'failed to load file (is a directory)'
   if (!d.message.startsWith(wrong)) return d.message
-  const missing = [...files.missing]
-  const failed = missing.filter(inUniverse).map((path) => universe.failed(path))
-  const quoted = quotedPath(d)
-  const path = missing.find((path) => encodePath(path) === quoted) ?? (missing.length === 1 ? missing[0] : undefined)
+  const path = missingAt(d)
   let actual = 'file not found'
   if (path && inUniverse(path)) {
     const name = universe.failed(path)
@@ -133,8 +158,6 @@ function explain(d: RawDiagnostic): string {
   } else if (path) {
     if ([...tree.keys()].some((file) => file.startsWith(`${path.slice(1)}/`))) return d.message
     actual = `file not found (searched at ${path.slice(1)})`
-  } else if (failed.some(Boolean) && quoted === undefined) {
-    actual = `couldn't download ${failed.filter(Boolean).join(', ')}; the next edit tries again`
   }
   return actual + d.message.slice(wrong.length)
 }
@@ -142,12 +165,11 @@ function explain(d: RawDiagnostic): string {
 function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   const list: Diagnostic[] = []
   for (const d of raw) {
-    // The compiler reports `line:column-line:column`, counted from 0.
-    const [line, column] = d.range.split('-')[0].split(':').map(Number)
+    const { line, column } = startOf(d)
     const place: DiagnosticPlace = {
       path: d.package ? `${d.package}: ${d.path}` : d.path.replace(/^\//, ''),
-      line: (line || 0) + 1,
-      column: (column || 0) + 1,
+      line: line + 1,
+      column: column + 1,
       message: explain(d),
     }
     // After each error come the places that led to it, as hints.
