@@ -1,20 +1,14 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
 import { readFileSync } from 'node:fs'
 
-import { expect, expectText, test, tick } from './support/fixtures.ts'
+import { expect, expectText, LOADING, test, tick } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'drafts/end.typ': 'End' }, 'Alice')
   await alice.open('drafts/intro.typ')
-  const files = alice.page.getByRole('treegrid', { name: 'Files' })
-  const choose = async (row: string, action: string) => {
-    await files.getByRole('row', { name: row }).click({ button: 'right' })
-    await alice.page.getByRole('menuitem', { name: action, exact: true }).click()
-  }
-
   const keep = alice.page.getByRole('button', { name: 'Keep previewing this file' })
   await keep.click()
-  await choose('drafts', 'Rename')
+  await alice.chooseForFile('drafts', 'Rename')
   await alice.page.getByLabel('New name').fill('chapters')
   await alice.page.keyboard.press('Enter')
   await expect(alice.page).toHaveURL(/chapters(\/|%2F)intro\.typ/)
@@ -22,9 +16,9 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   // The pinned preview follows too.
   await alice.open('main.typ')
   await expect(keep).toHaveAttribute('aria-pressed', 'true')
-  await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
+  await expect(alice.preview.getByText('Intro')).toBeAttached(LOADING)
 
-  await choose('end.typ', 'Move')
+  await alice.chooseForFile('end.typ', 'Move')
   await alice.page.getByLabel('New path').fill('end.typ')
   await alice.page.keyboard.press('Enter')
   // Reading it before it has moved fails rather than giving another text.
@@ -32,10 +26,9 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   expect(await alice.savedText('chapters/intro.typ')).toBe('Intro')
 
   // Until the move is committed, the branch still has the file under its old name.
-  await alice.page.getByRole('button', { name: 'More', exact: true }).click()
-  await alice.page.getByRole('menuitem', { name: 'Stop editing' }).click()
-  await expect(files.getByRole('row', { name: 'drafts' })).toBeVisible()
-  await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
+  await alice.chooseFromMore('Stop editing')
+  await expect(alice.fileRow('drafts')).toBeVisible()
+  await expect(alice.preview.getByText('Intro')).toBeAttached(LOADING)
 })
 
 test('icons beside a name too long to fit line up with the others', async ({ startSession }) => {
@@ -150,8 +143,7 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   const { page } = alice
   await alice.open('main.typ')
   const openSettings = async () => {
-    await page.getByRole('button', { name: 'More', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'Workspace settings…' }).click()
+    await alice.chooseFromMore('Workspace settings…')
     return page.getByRole('dialog', { name: 'Workspace settings' }).getByRole('switch', { name: 'Draft commit descriptions' })
   }
   const drafts = await openSettings()
@@ -170,25 +162,24 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
 test('you see who else is here, and which file each has open', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  const row = (name: string) => alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name })
   const here = alice.page.getByRole('group', { name: 'People here' })
-  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
-  await expect(row('main.typ').getByRole('img', { name: 'Alice' })).toHaveCount(0)
+  await expect(alice.fileRow('main.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await expect(alice.fileRow('main.typ').getByRole('img', { name: 'Alice' })).toHaveCount(0)
   await expect(here.getByRole('img', { name: 'Bob' }).first()).toBeVisible()
 
-  await bob.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'other.typ' }).click()
-  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
-  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
+  await bob.fileRow('other.typ').click()
+  await expect(alice.fileRow('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await expect(alice.fileRow('main.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
 
   // With only the preview shown, it's the file in the preview.
   await bob.page.getByRole('button', { name: 'Keep previewing this file' }).click()
-  await bob.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' }).click()
-  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await bob.fileRow('main.typ').click()
+  await expect(alice.fileRow('main.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
   await bob.page.getByRole('button', { name: 'Show only the preview' }).click()
-  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await expect(alice.fileRow('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
 
   await bob.page.close()
-  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
+  await expect(alice.fileRow('other.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
   await expect(here).toHaveCount(0)
 })
 
@@ -209,11 +200,10 @@ test('closing the history brings back the open files', async ({ startSession }) 
   await alice.open('other.typ')
   await alice.typeAtEndOf(1, '!')
   await alice.open('main.typ')
-  await page.getByRole('button', { name: 'More', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'History' }).click()
+  await alice.chooseFromMore('History')
   await expect(page).toHaveURL(/\/history/)
   await page.getByRole('navigation', { name: 'Location' }).getByRole('link', { name: alice.session.workspace }).click()
-  await expect(page.locator('.cm-content')).toContainText('Main')
+  await expect(alice.content).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
 
@@ -675,6 +665,35 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await expect(page.getByRole('menuitem')).toHaveText(['Copy path', 'Download', 'File history'])
 })
 
+test('the row a menu was opened on is outlined until the menu closes', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+  const seesOutlined = async (outlined: string[]) => {
+    for (const name of ['main.typ', 'drafts', 'intro.typ']) {
+      await expect(row(name)).toHaveCSS('outline-style', outlined.includes(name) ? 'solid' : 'none')
+    }
+  }
+
+  await seesOutlined([])
+  await row('intro.typ').click({ button: 'right' })
+  await seesOutlined(['intro.typ'])
+  await expect(row('main.typ')).toHaveAttribute('aria-selected', 'true')
+
+  // The layer behind the menu covers the tree, so this clicks at a place, not on the row.
+  const drafts = (await row('drafts').boundingBox())!
+  await page.mouse.click(drafts.x + 40, drafts.y + drafts.height / 2, { button: 'right' })
+  await seesOutlined(['drafts'])
+  await page.keyboard.press('Escape')
+  await seesOutlined([])
+
+  await row('main.typ').click({ button: 'right' })
+  await seesOutlined(['main.typ'])
+  await page.getByRole('menuitem', { name: 'Copy path', exact: true }).click()
+  await seesOutlined([])
+})
+
 test('arriving without a file opens the one in the preview, and closing it leaves none open', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'notes.typ': 'Notes' }, 'Alice')
   const { page } = alice
@@ -709,6 +728,17 @@ test('a line shows under the title of the files while they are scrolled', async 
   await expect(header).not.toHaveCSS('box-shadow', 'none')
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
+})
+
+test('the bottom bar shows where the cursor is after switching files', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.goToEndOf(3)
+  await expect(page.getByText('Ln 3, Col 6')).toBeVisible()
+  await page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'other.typ' }).click()
+  await expect(page.locator('.cm-content')).toHaveText('Other')
+  await expect(page.getByText('Ln 1, Col 1')).toBeVisible()
 })
 
 test('a right click elsewhere moves the open menu there', async ({ startSession }) => {
