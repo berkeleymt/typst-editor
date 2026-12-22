@@ -533,6 +533,7 @@ function Workspace({ slug }: { slug: string }) {
   )
   const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
+  /** False for a moment after an edit is saved, until the list of changes has it. */
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
   /** Nothing can be committed before a conflict is settled. */
   const isStuck = conflicts.length > 0 && changedCount === conflicts.length
@@ -555,8 +556,8 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'text', title: 'Search text in every file', shortcut: 'mod+shift+f', run: () => openPalette('text') },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId && !browsed, run: () => edit.mutate() },
-    { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
-    { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: canCommit || isCommitOpen, run: () => setIsCommitOpen(!isCommitOpen) },
+    { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: sessionId !== null, run: startCommit },
+    { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: sessionId !== null, run: () => setIsCommitOpen(!isCommitOpen) },
     { id: 'resolve', title: 'Resolve conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory({ path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
