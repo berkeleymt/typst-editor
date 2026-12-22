@@ -16,7 +16,9 @@ pub type Uses = BTreeMap<String, BTreeSet<String>>;
 
 /// Reads from the source which files each Typst file uses. Any string that
 /// names a file counts, whether it is imported, included, read or handed to a
-/// function that does; a path put together while compiling is missed.
+/// function that does; a path put together while compiling is missed. In a
+/// package's file, `/` is the package when it is imported as one and the
+/// workspace when it is opened by path, so what either leads to counts.
 pub fn uses(repo: &Repository, commit: Oid) -> Result<Uses> {
     let paths: HashSet<String> = list_files(repo, commit)?
         .into_iter()
@@ -31,7 +33,7 @@ pub fn uses(repo: &Repository, commit: Oid) -> Result<Uses> {
         };
         let mut strings = HashSet::new();
         strings_in(&typst::syntax::parse(text), &mut strings);
-        let root = root_of(path, &paths);
+        let roots = BTreeSet::from(["", package_root(path, &paths)]);
         let mut used = BTreeSet::new();
         for string in strings {
             let found = match string.parse::<PackageSpec>() {
@@ -43,7 +45,10 @@ pub fn uses(repo: &Repository, commit: Oid) -> Result<Uses> {
                         files
                     }
                 },
-                _ => resolve(root, path, &string).into_iter().collect(),
+                _ => roots
+                    .iter()
+                    .filter_map(|root| resolve(root, path, &string))
+                    .collect(),
             };
             used.extend(found.into_iter().filter(|f| f != path && paths.contains(f)));
         }
@@ -81,8 +86,8 @@ fn strings_in(node: &SyntaxNode, found: &mut HashSet<String>) {
     }
 }
 
-/// The folder `/` stands for in the file at `path`: its package's, or the workspace's (empty).
-fn root_of<'a>(path: &'a str, paths: &HashSet<String>) -> &'a str {
+/// The folder of the package that the file at `path` is in; empty if it isn't in one.
+fn package_root<'a>(path: &'a str, paths: &HashSet<String>) -> &'a str {
     let ends: Vec<usize> = path.match_indices('/').map(|(end, _)| end).collect();
     // `packages/<name>/<version>` before `packages/<name>`.
     let folders = [2, 1].map(|depth| ends.get(depth).map(|&end| &path[..end]));
