@@ -116,9 +116,52 @@ impl Live {
         assert!(answered, "the server never answered for {path}");
     }
 
+    /// Which document on the server each open file is a copy of. A browser
+    /// throws its saved copy away when this changes.
+    pub fn doc_id(&self, path: &str) -> Option<&[u8]> {
+        self.doc_ids.get(path).map(Vec::as_slice)
+    }
+
+    /// A cursor just after the first `needle` in the file, held the way the
+    /// editor holds one: relative to the text around it.
+    pub fn cursor_after(&self, path: &str, needle: &str) -> yrs::StickyIndex {
+        let at = self.text(path).find(needle).expect("the text is there") + needle.len();
+        let doc = &self.docs[path];
+        let text = doc.get_or_insert_text("content");
+        yrs::IndexedSequence::sticky_index(
+            &text,
+            &doc.transact_mut(),
+            at as u32,
+            yrs::Assoc::Before,
+        )
+        .expect("a position in the text")
+    }
+
+    /// Where that cursor is now.
+    pub fn resolve(&self, path: &str, cursor: &yrs::StickyIndex) -> u32 {
+        let doc = &self.docs[path];
+        cursor
+            .get_offset(&doc.transact())
+            .expect("the cursor's text still exists")
+            .index
+    }
+
     /// Hands over this browser's copy of a file, for reconnecting with it.
     pub fn take(&mut self, path: &str) -> Doc {
         self.docs.remove(path).expect("an open file")
+    }
+
+    /// Loses the connection and edits the browser's copy of a file while offline.
+    /// Gives the document the copy belongs to, and the copy.
+    pub fn leave_and_edit(
+        mut self,
+        path: &str,
+        edit: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut),
+    ) -> (Vec<u8>, Doc) {
+        let doc_id = self.doc_id(path).expect("an open file").to_vec();
+        let mut doc = self.take(path);
+        self::edit(&mut doc, edit);
+        (doc_id, doc)
     }
 
     pub fn text(&self, path: &str) -> String {
@@ -170,6 +213,10 @@ impl Live {
             .send(Message::Binary(frame.into()))
             .await
             .unwrap();
+    }
+
+    async fn send_text(&mut self, text: &str) {
+        self.socket.send(Message::Text(text.into())).await.unwrap();
     }
 
     /// Waits until this browser's copy of `path` reads `expected`.
@@ -275,19 +322,13 @@ impl Live {
 
     /// The heartbeat a browser sends every few seconds.
     pub async fn ping(&mut self) {
-        self.socket
-            .send(Message::Text("ping".into()))
-            .await
-            .unwrap();
+        self.send_text("ping").await;
     }
 
     /// Says which file this browser shows.
     pub async fn look_at(&mut self, path: Option<&str>) {
         let message = serde_json::json!({ "type": "looking", "path": path });
-        self.socket
-            .send(Message::Text(message.to_string().into()))
-            .await
-            .unwrap();
+        self.send_text(&message.to_string()).await;
     }
 
     /// Who is here as the server last said: ids with the files they have open.
@@ -304,10 +345,7 @@ impl Live {
 
     /// Asks to hear once every edit sent so far is stored.
     pub async fn ask_received(&mut self) {
-        self.socket
-            .send(Message::Text("received?".into()))
-            .await
-            .unwrap();
+        self.send_text("received?").await;
     }
 
     /// Drops the connection without a goodbye, as a lost network does.
@@ -356,14 +394,6 @@ pub fn awareness(client: u64, clock: u64, state: &str) -> Vec<u8> {
     out
 }
 
-impl Live {
-    /// Which document on the server each open file is a copy of. A browser
-    /// throws its saved copy away when this changes.
-    pub fn doc_id(&self, path: &str) -> Option<&[u8]> {
-        self.doc_ids.get(path).map(Vec::as_slice)
-    }
-}
-
 /// Edits a browser's copy of a file; returns the update it would send.
 pub fn edit(doc: &mut Doc, edit: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut)) -> Vec<u8> {
     let before = doc.transact().state_vector();
@@ -371,30 +401,4 @@ pub fn edit(doc: &mut Doc, edit: impl FnOnce(&yrs::TextRef, &mut yrs::Transactio
     let mut txn = doc.transact_mut();
     edit(&text, &mut txn);
     txn.encode_diff_v1(&before)
-}
-
-impl Live {
-    /// A cursor just after the first `needle` in the file, held the way the
-    /// editor holds one: relative to the text around it.
-    pub fn cursor_after(&self, path: &str, needle: &str) -> yrs::StickyIndex {
-        let at = self.text(path).find(needle).expect("the text is there") + needle.len();
-        let doc = &self.docs[path];
-        let text = doc.get_or_insert_text("content");
-        yrs::IndexedSequence::sticky_index(
-            &text,
-            &doc.transact_mut(),
-            at as u32,
-            yrs::Assoc::Before,
-        )
-        .expect("a position in the text")
-    }
-
-    /// Where that cursor is now.
-    pub fn resolve(&self, path: &str, cursor: &yrs::StickyIndex) -> u32 {
-        let doc = &self.docs[path];
-        cursor
-            .get_offset(&doc.transact())
-            .expect("the cursor's text still exists")
-            .index
-    }
 }
