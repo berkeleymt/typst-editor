@@ -497,6 +497,12 @@ pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(S
 }
 
 /// Identifies the content of `path` at `commit`; `None` if it isn't there.
+/// The file mode of `path` at `commit`; a plain file's if there is nothing.
+pub fn mode_at(repo: &Repository, commit: Oid, path: &str) -> Result<i32> {
+    let entry = entry_at(&tree_of(repo, commit)?, path);
+    Ok(entry.map_or(FileMode::Blob.into(), |(_, mode)| mode))
+}
+
 pub fn file_version(repo: &Repository, commit: Oid, path: &str) -> Result<Option<String>> {
     Ok(version_in(&tree_of(repo, commit)?, path))
 }
@@ -791,6 +797,8 @@ pub struct Settled {
     pub path_before: String,
     /// The session's version before it was settled; `None` if it had deleted the file.
     pub ours: Option<Vec<u8>>,
+    /// The file mode of `ours`.
+    pub ours_mode: i32,
     /// Identifies the version the session's edits started from; `None` if
     /// the file didn't exist then.
     pub base_version: Option<String>,
@@ -907,15 +915,8 @@ pub fn squash(
     // The settled ones go last: where one was a file and is now a folder the
     // session has since edited in, the file is what the session's side had.
     for file in settled {
-        let mode = [&session_tree, &head.tree()?, &fork_tree]
-            .iter()
-            // A folder there now says nothing about the file `ours` was.
-            .filter_map(|tree| tree.get_path(Path::new(&file.path)).ok())
-            .find(|e| e.kind() != Some(ObjectType::Tree))
-            .map_or(FileMode::Blob, |e| file_mode(&e))
-            .into();
         let entry = match &file.ours {
-            Some(content) => Some((repo.blob(content)?, mode)),
+            Some(content) => Some((repo.blob(content)?, file.ours_mode)),
             // No file, but it can be a folder the session kept.
             None => {
                 entry_at(&session_tree, &file.path).filter(|_| is_folder(&session_tree, &file.path))
@@ -1141,10 +1142,7 @@ pub fn conflicts(
 ) -> Result<Vec<Conflict>> {
     let head = branch_head(repo, branch)?;
     let sides = sides(repo, head, base, session, renames)?;
-    let version = |tree: &git2::Tree, path: &str| {
-        let entry = tree.get_path(Path::new(path)).ok()?;
-        Some(entry.id().to_string())
-    };
+    let version = |tree: &git2::Tree, path: &str| entry_at(tree, path).map(entry_version);
     let text = |tree: &git2::Tree, path: &str| -> Option<String> {
         let blob = repo.find_blob(tree.get_path(Path::new(path)).ok()?.id());
         String::from_utf8(blob.ok()?.content().to_vec()).ok()
@@ -1290,13 +1288,16 @@ pub fn resolve(
 
     // The choice was made looking at an older text than the session has now.
     if let Some(mine) = seen.mine
-        && file_version(repo, tip, path)?.as_deref() != Some(mine)
+        && entry_at(&tip_commit.tree()?, path)
+            .map(entry_version)
+            .as_deref()
+            != Some(mine)
     {
         return Ok(Resolved::Stale);
     }
     // Or at an older version than the default branch has now (`None`: the
     // file was deleted there).
-    let theirs_version = theirs.map(|(id, _)| id.to_string());
+    let theirs_version = theirs.map(entry_version);
     let theirs_seen = match &keep {
         Keep::Merged { theirs_version, .. } => Some(Some(theirs_version.as_str())),
         _ => seen.theirs,
@@ -1333,7 +1334,7 @@ pub fn resolve(
             let is_executable = |tree: &git2::Tree, path: &str| {
                 plain_file(tree, path).is_some_and(|(_, mode)| mode == FileMode::BlobExecutable)
             };
-            let was = is_executable(&base_commit.tree()?, path_before);
+            let was = is_executable(&base_commit.tree()?, theirs_path);
             let mine = is_executable(&tree, path);
             // Whichever side changed it.
             let is_kept = if mine == was {
@@ -1453,6 +1454,11 @@ fn with_entries<'r>(
 fn entry_at(tree: &git2::Tree, path: &str) -> Option<Entry> {
     let entry = tree.get_path(Path::new(path)).ok()?;
     Some((entry.id(), entry.filemode()))
+}
+
+/// Identifies what a tree has at a path. A file and a link can have the same content.
+fn entry_version((id, mode): Entry) -> String {
+    format!("{id}-{mode:o}")
 }
 
 fn is_link(tree: &git2::Tree, path: &str) -> bool {
