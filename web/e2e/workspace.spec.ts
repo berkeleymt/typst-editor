@@ -248,6 +248,19 @@ test('a narrow title bar with many people in it keeps the file tree button click
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
+test('the list of changes fits in a narrow window', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 600 })
+  const panel = await alice.openChanges()
+  await expect(panel).toBeInViewport({ ratio: 1 })
+  await tick(panel, 'main.typ')
+  await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).not.toBeChecked()
+})
+
 test('open files stay in their tabs while a commit is looked at', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
