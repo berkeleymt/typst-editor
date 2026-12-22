@@ -151,6 +151,7 @@ pub fn routes() -> Router<AppState> {
             get(saved_version),
         )
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
+        .route("/api/w/{workspace}/sessions/{session}/check", post(check))
         .route(
             "/api/w/{workspace}/sessions/{session}/draft",
             post(draft_description),
@@ -2423,7 +2424,7 @@ async fn commit(
 }
 
 #[derive(Deserialize)]
-struct DraftRequest {
+struct ChosenFiles {
     /// The changed files that would be committed.
     paths: Vec<String>,
 }
@@ -2436,12 +2437,63 @@ struct DraftedDescription {
     text: Option<String>,
 }
 
+/// Finds the documents that a commit of the chosen files would break. Commits nothing.
+async fn check(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<ChosenFiles>,
+) -> Result<Json<process::Checked>, ApiError> {
+    let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
+    state.collab.flush(&ctx(&live, &repo)).await?;
+    // Read after the flush: a sync may have moved the base.
+    let (live, repo, recorded) = session(&state, &access.workspace, session_id).await?;
+    let renames = db::session_renames(&state.db, live.id).await?;
+    let found = repo
+        .run(move |r| {
+            let tip = ops::ref_head(r, &live.branch)?;
+            let base = ops::session_base(r, recorded, tip)?;
+            let changed = ops::changed_files(r, base, tip)?;
+            let mut paths = ops::with_needed(request.paths, &changed, &renames);
+            paths.retain(|p| changed.iter().any(|f| f.path == *p));
+            let Some(chosen) = ops::select(r, base, tip, &paths)? else {
+                return Ok(None);
+            };
+            // A deleted file is only used by what still names it, which the earlier uses tell.
+            let uses = [ops::uses(r, base)?, ops::uses(r, chosen)?];
+            let mut documents = Vec::new();
+            for path in ops::reached(&uses, &paths) {
+                if path.ends_with(".typ")
+                    && ops::read_file(r, base, &path)?.is_some()
+                    && ops::read_file(r, chosen, &path)?.is_some()
+                {
+                    documents.push(path);
+                }
+            }
+            Ok(Some(((base, chosen), documents)))
+        })
+        .await?;
+    let Some((commits, documents)) = found else {
+        return Ok(Json(process::Checked::default()));
+    };
+    let packages = state.packages.dir().to_owned();
+    let timeout = state.config.typst_timeout;
+    let checked = process::check(
+        repo.path().to_owned(),
+        packages,
+        commits,
+        documents,
+        timeout,
+    );
+    Ok(Json(checked.await?))
+}
+
 /// Drafts the description of a commit of the chosen files. Commits nothing.
 async fn draft_description(
     State(state): State<AppState>,
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
-    Json(request): Json<DraftRequest>,
+    Json(request): Json<ChosenFiles>,
 ) -> Result<Json<DraftedDescription>, ApiError> {
     let none = Json(DraftedDescription { text: None });
     let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
