@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import * as stylex from '@stylexjs/stylex'
-import { type ReactNode, useCallback, useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 
 import type { ChangedFile } from '@/lib/api'
 import { type HistoryFilter, type LogEntry, logEntryQuery, logQuery } from '@/lib/history'
@@ -14,11 +14,23 @@ import { Entry } from './entry'
 import { Filters } from './filters'
 import { personOf } from './person'
 
+const NARROW = '@media (max-width: 760px)'
+
 const styles = stylex.create({
-  screen: { display: 'flex', height: '100%', minHeight: 0, backgroundColor: color.panel, color: color.ink },
-  side: { display: 'flex', flexDirection: 'column', width: 320, flexShrink: 0, minHeight: 0, borderRightWidth: 1, borderColor: color.line },
+  screen: { display: 'flex', flexDirection: { default: 'row', [NARROW]: 'column' }, flexGrow: 1, minWidth: 0, height: '100%', minHeight: 0, overflowY: { default: 'visible', [NARROW]: 'auto' }, backgroundColor: color.panel, color: color.ink },
+  side: {
+    display: 'flex',
+    flexDirection: 'column',
+    width: { default: 320, [NARROW]: '100%' },
+    height: { default: 'auto', [NARROW]: '40%' },
+    flexShrink: 0,
+    minHeight: { default: 0, [NARROW]: 200 },
+    borderRightWidth: { default: 1, [NARROW]: 0 },
+    borderBottomWidth: { default: 0, [NARROW]: 1 },
+    borderColor: color.line,
+  },
   list: { flexGrow: 1, minHeight: 0 },
-  detail: { flexGrow: 1, minWidth: 0, minHeight: 0 },
+  detail: { flexGrow: 1, minWidth: 0, minHeight: { default: 0, [NARROW]: 260 } },
   center: { display: 'grid', placeItems: 'center', height: '100%', color: color.ink3 },
 })
 
@@ -49,15 +61,13 @@ type Props = {
   filter: HistoryFilter
   /** The open entry's id; the newest one when not given. */
   selected?: string
-  /** A link back to the workspace. */
-  back: ReactNode
   onFilter: (filter: HistoryFilter) => void
   onSelect: (id: string) => void
   onBrowse: (commit: string) => void
 }
 
 /** Everything that happened in a workspace: the list on the left, what the chosen entry changed on the right. */
-export function HistoryScreen({ slug, filter, selected, back, onFilter, onSelect, onBrowse }: Props) {
+export function HistoryScreen({ slug, filter, selected, onFilter, onSelect, onBrowse }: Props) {
   const log = useInfiniteQuery(logQuery(slug, filter))
   const { data, hasNextPage, isFetching, fetchNextPage } = log
   const entries = useMemo(() => {
@@ -83,9 +93,7 @@ export function HistoryScreen({ slug, filter, selected, back, onFilter, onSelect
   return (
     <div {...stylex.props(styles.screen)}>
       <section aria-label="History" {...stylex.props(styles.side)}>
-        <PaneHeader title="History" lined>
-          {back}
-        </PaneHeader>
+        <PaneHeader title="History" lined />
         <Filters slug={slug} filter={filter} onChange={onFilter} />
         <div {...stylex.props(styles.list)}>
           {log.isPending ? (
