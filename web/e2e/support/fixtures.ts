@@ -152,11 +152,6 @@ export class Person {
     throw new Error(`no version in the history shows "${text}"`)
   }
 
-  async rename(from: string, to: string) {
-    const response = await this.context.request.post(`${this.session.api}/rename`, { data: { from, to } })
-    expect(response.ok(), await response.text()).toBe(true)
-  }
-
   async delete(path: string) {
     const response = await this.context.request.delete(`${this.session.api}/files/${path}`)
     expect(response.ok(), await response.text()).toBe(true)
