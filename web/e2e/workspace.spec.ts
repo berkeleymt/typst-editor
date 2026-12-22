@@ -344,3 +344,36 @@ test('a line shows under the title of the files while they are scrolled', async 
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
 })
+
+test('a right click elsewhere moves the open menu there', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('drafts/intro.typ')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const menu = page.getByRole('menu', { name: 'File actions' })
+  // By position: a menu that is open hides the rows from assistive technology.
+  const spotIn = async (name: string, left: number) => {
+    const box = (await files.getByRole('row', { name, exact: true }).boundingBox())!
+    return { x: box.x + left, y: box.y + box.height / 2 }
+  }
+  // Each is further left, as the open menu covers what is below and to the right.
+  const spots = [await spotIn('drafts', 60), await spotIn('other.typ', 40), await spotIn('drafts', 20)]
+
+  for (const [i, { x, y }] of spots.entries()) {
+    await page.mouse.click(x, y, { button: 'right' })
+    await expect(menu).toHaveCount(1)
+    await expect(menu.getByRole('menuitem', { name: 'Folder history' })).toHaveCount(i === 1 ? 0 : 1)
+    await expect.poll(async () => Math.abs((await menu.boundingBox())!.y - y)).toBeLessThan(12)
+  }
+  // It has the keyboard, and a plain click still only closes it.
+  await page.keyboard.press('ArrowDown')
+  await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeFocused()
+  const { x, y } = await spotIn('other.typ', 10)
+  await page.mouse.click(x, y)
+  await expect(menu).toHaveCount(0)
+  await expect(page).toHaveURL(/intro\.typ/)
+
+  await page.mouse.click(x, y, { button: 'right' })
+  await menu.getByRole('menuitem', { name: 'Rename' }).click()
+  await expect(page.getByLabel('New name')).toHaveValue('other.typ')
+})

@@ -1,7 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
-import { type MouseEvent, type ReactNode, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { Menu as AriaMenu, MenuItem, MenuTrigger, Popover as AriaPopover, type PopoverProps, Separator, Text } from 'react-aria-components'
+import { flushSync } from 'react-dom'
 
+import { isMac } from '../lib/commands'
 import { Check } from './icons'
 import { Kbd } from './kbd'
 import { cls, shared } from './styles'
@@ -62,9 +64,9 @@ export type MenuEntry =
     }
   | 'separator'
 
-function Entries({ entries, label }: { entries: MenuEntry[]; label: string }) {
+function Entries({ entries, label, autoFocus }: { entries: MenuEntry[]; label: string; autoFocus?: boolean }) {
   return (
-    <AriaMenu aria-label={label} className={cls(floating.list)}>
+    <AriaMenu aria-label={label} {...(autoFocus && { autoFocus })} className={cls(floating.list)}>
       {entries.map((entry, i) =>
         entry === 'separator' ? (
           <Separator key={i} className={cls(styles.separator)} />
@@ -111,6 +113,19 @@ export function useContextMenu(label: string) {
   const [open, setOpen] = useState(false)
   const spot = useRef<HTMLSpanElement>(null)
 
+  // While the menu is open, a layer behind it takes every click. A right click
+  // elsewhere closes the menu before the browser looks up what was clicked, so
+  // that the thing under the pointer can open its own menu.
+  useEffect(() => {
+    if (!open) return
+    const closeFirst = (event: PointerEvent) => {
+      const isRightClick = event.button === 2 || (isMac && event.button === 0 && event.ctrlKey)
+      if (isRightClick && !(event.target as Element).closest('[role=menu]')) flushSync(() => setOpen(false))
+    }
+    document.addEventListener('pointerdown', closeFirst, true)
+    return () => document.removeEventListener('pointerdown', closeFirst, true)
+  }, [open])
+
   const show = (event: MouseEvent, entries: MenuEntry[]) => {
     event.preventDefault()
     setAt({ x: event.clientX, y: event.clientY, entries })
@@ -123,6 +138,7 @@ export function useContextMenu(label: string) {
         <Entries
           entries={at.entries.map((e) => (e === 'separator' ? e : { ...e, run: () => (setOpen(false), e.run?.()) }))}
           label={label}
+          autoFocus
         />
       </Floating>
     </>
