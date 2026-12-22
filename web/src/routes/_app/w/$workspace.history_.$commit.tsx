@@ -5,6 +5,7 @@ import { AccountMenu } from '@/components/account-menu'
 import { BrowseVersion } from '@/history/browse-version'
 import { workspaceQuery } from '@/lib/api'
 import { Frame, Where } from '@/ui/frame'
+import { lastShown } from '@/workspace/use-file-tabs'
 
 export const Route = createFileRoute('/_app/w/$workspace/history_/$commit')({
   validateSearch: (search: Record<string, unknown>): { file?: string } => ({
@@ -26,7 +27,7 @@ function VersionPage() {
           <Where
             parents={[
               { label: 'BMT Typst', link: { to: '/' } },
-              { label: data.name, link: { to: '/w/$workspace', params: { workspace } } },
+              { label: data.name, link: { to: '/w/$workspace', params: { workspace }, search: { file: lastShown(workspace) } } },
               { label: 'History', link: { to: '/w/$workspace/history', params: { workspace }, search: { entry: commit } } },
             ]}
             here={commit.slice(0, 7)}

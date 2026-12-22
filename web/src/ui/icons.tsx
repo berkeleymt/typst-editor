@@ -35,6 +35,7 @@ export {
   Image,
   Info,
   TextItalic as Italic,
+  Lock,
   Minus,
   Monitor,
   Moon,

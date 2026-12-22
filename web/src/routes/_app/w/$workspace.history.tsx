@@ -6,6 +6,7 @@ import { HistoryScreen } from '@/history/history-screen'
 import { workspaceQuery } from '@/lib/api'
 import type { HistoryFilter } from '@/lib/history'
 import { Frame, Where } from '@/ui/frame'
+import { lastShown } from '@/workspace/use-file-tabs'
 
 type Search = HistoryFilter & {
   /** The open entry: a commit's or a saved text's id. */
@@ -38,7 +39,7 @@ function HistoryPage() {
           <Where
             parents={[
               { label: 'BMT Typst', link: { to: '/' } },
-              { label: data.name, link: { to: '/w/$workspace', params: { workspace } } },
+              { label: data.name, link: { to: '/w/$workspace', params: { workspace }, search: { file: lastShown(workspace) } } },
             ]}
             here="History"
           />

@@ -205,7 +205,8 @@ function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   for (const d of raw) {
     const { line, column } = spanOf(d).start
     const place: DiagnosticPlace = {
-      path: d.package ? `${d.package}: ${d.path}` : d.path.replace(/^\//, ''),
+      path: d.path.replace(/^\//, ''),
+      package: d.package || undefined,
       line: line + 1,
       column: column + 1,
       message: explain(d),

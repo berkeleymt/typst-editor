@@ -10,6 +10,7 @@ import type * as Y from 'yjs'
 
 import { typstSyntax } from '../lib/typst-syntax'
 import { codeTheme } from './code-theme'
+import { readOnlyText } from './read-only'
 import { editorSetup } from '../lib/editor-setup'
 import { sharedUndo, undoManagerFor } from '../lib/undo'
 
@@ -22,7 +23,8 @@ type Props = {
   text: Y.Text
   /** Carries everyone's cursors. */
   awareness: Awareness
-  readOnly?: boolean
+  /** Only to read. The words answer someone who tries to type. */
+  readOnly?: string
   vimKeys?: boolean
   /** Line numbers count from the cursor, for vim's `5j`. */
   relativeNumbers?: boolean
@@ -60,7 +62,7 @@ function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   )
 }
 
-export function CodeEditor({ text, awareness, readOnly = false, vimKeys = false, relativeNumbers = false, language, autoFocus = true, goTo, onEdit, onCursor, onVimMode }: Props) {
+export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, autoFocus = true, goTo, onEdit, onCursor, onVimMode }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const keys = useRef(new Compartment())
@@ -82,13 +84,13 @@ export function CodeEditor({ text, awareness, readOnly = false, vimKeys = false,
         doc: text.toString(),
         extensions: [
           // Before editorSetup, so vim's keys win over the default keymap.
+          readOnly === undefined ? [] : readOnlyText(readOnly),
           keys.current.of(vimAtStart()),
           sharedUndo(text),
           numbers.current.of(isRelative.current ? fromCursor : []),
           editorSetup,
           keymap.of([indentWithTab]),
           EditorView.lineWrapping,
-          EditorState.readOnly.of(readOnly),
           typstSyntax,
           codeTheme,
           yCollab(text, awareness, { undoManager: undoManagerFor(text) }),

@@ -1,8 +1,10 @@
 /** Messages between the page and the Typst compiler worker. */
 
 export type DiagnosticPlace = {
-  /** Path in the workspace, or the package it came from. */
+  /** Path in the workspace, or in `package`. */
   path: string
+  /** The package it came from, if not the workspace. */
+  package?: string
   /** Where it starts, both counted from 1. */
   line: number
   column: number

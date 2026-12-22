@@ -73,7 +73,7 @@ const marks = {
 }
 
 const NEW = '\0new'
-type Naming = { kind: 'new'; dir: string } | { kind: 'rename'; path: string }
+type Naming = { kind: 'new'; dir: string } | { kind: 'rename' | 'move'; path: string }
 
 type Props = {
   title: string
@@ -155,9 +155,10 @@ export function FileTree({ title, files, selected, changes, renames, people, can
     const name = value.trim().replace(/^\/+|\/+$/g, '')
     setNaming(null)
     if (!name || !naming) return
-    const from = naming.kind === 'rename' ? naming.path : null
-    const to = join(naming.kind === 'new' ? naming.dir : parentOf(naming.path), name)
+    const from = naming.kind === 'new' ? null : naming.path
+    const to = naming.kind === 'move' ? name : join(naming.kind === 'new' ? naming.dir : parentOf(naming.path), name)
     if (to === from) return
+    if (from !== null && to.startsWith(`${from}/`)) return void toast({ tone: 'bad', title: `${from} can't go inside itself` })
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
     if (from === null) onCreate(to)
     else onRename(from, to)
@@ -167,24 +168,24 @@ export function FileTree({ title, files, selected, changes, renames, people, can
     const path = (event.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key ?? ''
     if (!canEdit || path === NEW) return
     const isFile = files.includes(path)
-    const isDeleted = changes?.get(path) === 'deleted'
+    const isGone = !isTaken(path)
     const dir = isFile ? parentOf(path) : path
     const entries: MenuEntry[] = [
       { label: 'New file', icon: <FilePlus size={14} />, run: () => startNew(dir) },
       { label: 'Upload files', icon: <Upload size={14} />, run: () => startUpload(dir) },
     ]
-    if (isFile) {
-      entries.push(
-        'separator',
-        ...(isDeleted
-          ? []
-          : [
-              { label: 'Rename', icon: <Pencil size={14} />, run: () => setNaming({ kind: 'rename', path }) },
-              { label: 'Delete', icon: <Trash2 size={14} />, danger: true, run: () => onDelete(path) },
-            ]),
-        ...(onDiscard && changes?.has(path) ? [{ label: 'Discard changes', icon: <Undo size={14} />, danger: true, run: () => onDiscard(path) }] : []),
+    const more: MenuEntry[] = []
+    if (path && !isGone) {
+      more.push(
+        { label: 'Rename', icon: <Pencil size={14} />, run: () => setNaming({ kind: 'rename', path }) },
+        { label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ kind: 'move', path }) },
       )
+      if (isFile) more.push({ label: 'Delete', icon: <Trash2 size={14} />, danger: true, run: () => onDelete(path) })
     }
+    if (isFile && onDiscard && changes?.has(path)) {
+      more.push({ label: 'Discard changes', icon: <Undo size={14} />, danger: true, run: () => onDiscard(path) })
+    }
+    if (more.length > 0) entries.push('separator', ...more)
     context.show(event, entries)
   }
 
@@ -193,9 +194,10 @@ export function FileTree({ title, files, selected, changes, renames, people, can
       // The field appears because the person asked to type a name.
       autoFocus
       defaultValue={initial}
-      aria-label={naming?.kind === 'rename' ? 'New name' : 'File name'}
+      aria-label={naming?.kind === 'move' ? 'New path' : naming?.kind === 'rename' ? 'New name' : 'File name'}
       placeholder="name.typ"
       onFocus={(e) => {
+        if (naming?.kind === 'move') return e.target.setSelectionRange(0, parentOf(initial).length)
         // Select the name without its ending, which rarely changes.
         const dot = initial.lastIndexOf('.')
         e.target.setSelectionRange(0, dot > 0 ? dot : initial.length)
@@ -210,7 +212,7 @@ export function FileTree({ title, files, selected, changes, renames, people, can
     const change = changes?.get(node.path)
     const changeName = change && (renames?.has(node.path) ? `${marks[change].name} from ${renames.get(node.path)}` : marks[change].name)
     const here = people?.get(node.path) ?? []
-    const isNaming = node.path === NEW || (naming?.kind === 'rename' && naming.path === node.path)
+    const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path)
     const changedInside = node.children && changes && [...changes.keys()].some((path) => path.startsWith(`${node.path}/`))
     return (
       <TreeItem
@@ -236,7 +238,7 @@ export function FileTree({ title, files, selected, changes, renames, people, can
                 )}
                 <Icon size={15} {...stylex.props(styles.icon)} />
                 {isNaming ? (
-                  nameField(node.name)
+                  nameField(naming?.kind === 'move' ? node.path : node.name)
                 ) : (
                   <span {...stylex.props(shared.truncate, shared.grow, change === 'deleted' && styles.deleted)}>{node.name}</span>
                 )}

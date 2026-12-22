@@ -99,7 +99,7 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
           </div>
           {main && (
             <div {...stylex.props(styles.pane, styles.divided)}>
-              <Preview filesUrl={filesAtUrl(slug, commit)} files={tree.data.files} main={main} live={null} onClickPage={showSource} />
+              <Preview filesUrl={filesAtUrl(slug, commit)} files={tree.data.files} version={commit} main={main} live={null} onClickPage={showSource} />
             </div>
           )}
         </div>
@@ -134,5 +134,5 @@ function OldText({ content, goTo }: { content: string; goTo: SourcePlace | null 
       doc.destroy()
     }
   }, [content])
-  return shown && <CodeEditor text={shown.text} awareness={shown.awareness} readOnly autoFocus={false} goTo={goTo} />
+  return shown && <CodeEditor text={shown.text} awareness={shown.awareness} readOnly="This is an old version, so it can't be changed" autoFocus={false} goTo={goTo} />
 }

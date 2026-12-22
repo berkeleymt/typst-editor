@@ -1,0 +1,141 @@
+import * as stylex from '@stylexjs/stylex'
+import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
+import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useSyncExternalStore } from 'react'
+import { Awareness } from 'y-protocols/awareness'
+import * as Y from 'yjs'
+
+import { fileAtQuery, meQuery } from '../lib/api'
+import type { LiveFile, SessionSocket } from '../lib/live'
+import { useResource } from '../lib/use-resource'
+import { typstLanguage } from '../lsp/client'
+import { CodeEditor } from '../ui/code-editor'
+import { EmptyState } from '../ui/feedback'
+import { FileText } from '../ui/icons'
+import { personColor } from '../ui/person'
+
+const styles = stylex.create({
+  imagePane: { display: 'grid', placeItems: 'center', height: '100%', overflow: 'auto', padding: 24 },
+  image: { maxWidth: '100%', maxHeight: '100%' },
+})
+
+const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
+export const isImage = (path: string) => IMAGE.test(path)
+
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'text' | 'awareness' | 'language'>
+
+export const ImageView = ({ src, path }: { src: string; path: string }) => (
+  <div {...stylex.props(styles.imagePane)}>
+    <img src={src} alt={path} {...stylex.props(styles.image)} />
+  </div>
+)
+
+const NotText = ({ path }: { path: string }) => (
+  <EmptyState icon={<FileText size={20} />} title="Not a text file">
+    {path} can't be shown here.
+  </EmptyState>
+)
+
+type CommittedProps = EditorOptions & { workspace: string; commit: string; path: string }
+
+/** A file as it is at a commit. */
+export function CommittedSource({ workspace, commit, path, ...editor }: CommittedProps) {
+  const { data: text } = useQuery({
+    ...fileAtQuery(workspace, commit, path),
+    // When the branch moves, the old text stays until the new one is here.
+    placeholderData: (old, query) => (query?.queryKey[3] === path ? old : undefined),
+  })
+  const shared = useResource(
+    () => {
+      if (typeof text !== 'string') return null
+      const doc = new Y.Doc()
+      doc.getText('content').insert(0, text)
+      return { doc, awareness: new Awareness(doc) }
+    },
+    // This stops the awareness's timer too.
+    (shared) => shared?.doc.destroy(),
+    [text],
+  )
+
+  if (text === null) return <NotText path={path} />
+  return shared && <CodeEditor {...editor} text={shared.doc.getText('content')} awareness={shared.awareness} />
+}
+
+type LiveProps = EditorOptions & {
+  socket: SessionSocket
+  path: string
+  /** Reports the file's live text while it is open, for the preview. */
+  onLiveText: (live: { path: string; text: Y.Text } | null) => void
+  /** Someone renamed the file. */
+  onMoved: (to: string) => void
+}
+
+/** A file of the session, edited together with everyone else who has it open. */
+export function LiveSource({ socket, path, onLiveText, onMoved, ...editor }: LiveProps) {
+  const { data: me } = useSuspenseQuery(meQuery)
+  // tinymist starts when the first Typst file is opened.
+  const language = useMemo(
+    () => (path.endsWith('.typ') ? typstLanguage(socket.workspace, socket.sessionId, path) : undefined),
+    [socket, path],
+  )
+  const file = useResource(
+    () => socket.open(path),
+    (file) => socket.release(file),
+    [socket, path],
+  )
+  const state = useSyncExternalStore(
+    file?.subscribe ?? (() => () => {}),
+    () => file?.state ?? 'loading',
+  )
+  const text = state === 'ready' ? file?.text : null
+  const awareness = state === 'ready' ? file?.awareness : null
+
+  // Your name and color beside your cursor in other people's editors.
+  const user = useMemo(() => {
+    const color = personColor(me?.id ?? '')
+    return { name: me?.name ?? 'Someone', color, colorLight: `color-mix(in oklab, ${color} 25%, transparent)` }
+  }, [me])
+  useEffect(() => {
+    if (!awareness) return
+    awareness.setLocalState({ user })
+    // The file may be kept open after this; your cursor isn't in it any more.
+    return () => awareness.setLocalState(null)
+  }, [awareness, user])
+
+  useEffect(() => {
+    if (!text) return
+    onLiveText({ path, text })
+    return () => onLiveText(null)
+  }, [onLiveText, path, text])
+
+  const moved = useEffectEvent((to: string) => onMoved(to))
+  useEffect(() => {
+    if (state === 'moved' && file?.movedTo) moved(file.movedTo)
+  }, [state, file])
+
+  if (state === 'gone') return <NotText path={path} />
+  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} />
+}
+
+/** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */
+export function useKeptOpen(socket: SessionSocket | null, path: string | undefined) {
+  const kept = useRef(new WeakMap<SessionSocket, Map<string, LiveFile>>())
+  useEffect(() => {
+    if (!socket || !path) return
+    const files = kept.current.get(socket) ?? new Map<string, LiveFile>()
+    kept.current.set(socket, files)
+    const keep = (path: string) => {
+      const file = socket.open(path)
+      if (files.get(path) === file) return socket.release(file)
+      files.set(path, file)
+      const stop = file.subscribe(() => {
+        if (file.state !== 'gone' && file.state !== 'moved') return
+        // Another file can be made at this path later, or already have its name.
+        stop()
+        if (files.get(path) === file) files.delete(path)
+        if (file.movedTo) keep(file.movedTo)
+        socket.release(file)
+      })
+    }
+    keep(path)
+  }, [socket, path])
+}
