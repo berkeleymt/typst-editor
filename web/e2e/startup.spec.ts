@@ -77,3 +77,36 @@ test('an include that never finishes downloading only holds up the preview until
   // The compiler is started again once it has taken too long, 30 seconds.
   await expect(person.preview).toContainText('Without the chapter', { timeout: 60_000 })
 })
+
+test("a workspace's fonts are read together, and kept for the next visit", async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': '= Demo\n' }, 'Alice')
+  const { page } = person
+  const { request } = page.context()
+  const [name] = (await (await request.get('/api/typst/fonts')).json()) as string[]
+  const font = await (await request.get(`/api/typst/fonts/${name}`)).body()
+  const count = 12
+  // Bytes after the end make each a different file.
+  for (let i = 0; i < count; i++) await person.replace(`fonts/${i}.ttf`, Buffer.concat([font, Buffer.from([i])]))
+
+  let [asked, underway, most] = [0, 0, 0]
+  const isFont = (url: string) => /\/files\/fonts\/\d+\.ttf$/.test(new URL(url).pathname)
+  page.on('request', (request) => {
+    if (!isFont(request.url())) return
+    asked++
+    most = Math.max(most, ++underway)
+  })
+  page.on('requestfinished', (request) => {
+    if (isFont(request.url())) underway--
+  })
+  person.network.slowDown({ megabitsPerSecond: 100, delayMs: 150 })
+  await person.open('main.typ')
+  await expect(person.preview).toContainText('Demo', { timeout: 90_000 })
+  expect(asked).toBe(count)
+  expect(most).toBeGreaterThan(1)
+
+  const kept = () => page.evaluate(async () => (await (await caches.open('typst-editor-v1')).keys()).filter(({ url }) => url.includes('/kept/')).length)
+  await expect.poll(kept).toBe(count)
+  await page.reload()
+  await expect(person.preview).toContainText('Demo')
+  expect(asked, 'asked for again on a second visit').toBe(count)
+})

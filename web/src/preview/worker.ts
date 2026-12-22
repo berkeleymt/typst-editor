@@ -108,6 +108,16 @@ async function loadWorkspaceFonts() {
   if (!compiler || wanted === loadedFonts) return
   const builder = createTypstFontBuilder()
   await builder.init({ getModule: () => compilerWasm })
+  // Together, and from the last visit where possible: a workspace can have dozens, and every document waits for them.
+  await Promise.all(
+    paths.map(async (path) => {
+      const blob = tree.get(path)!
+      if (cache.get(`/${path}`)?.blob === blob) return
+      const response = await fetchKept(`${filesUrl}/${encodePath(path)}`, `/kept/${blob}`).catch(() => null)
+      const data = await response?.arrayBuffer().catch(() => null)
+      if (data) cache.set(`/${path}`, { blob, data: new Uint8Array(data) })
+    }),
+  )
   let complete = true
   for (const path of paths) {
     const data = files.readAll(`/${path}`)
