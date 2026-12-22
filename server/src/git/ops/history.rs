@@ -121,6 +121,8 @@ pub struct LogCommit {
     /// The whole description, which `summary` is the first paragraph of.
     pub message: String,
     pub files: Vec<ChangedFile>,
+    /// What the file asked about was called in it.
+    pub path: Option<String>,
     pub resolved: Option<ResolvedConflict>,
 }
 
@@ -351,6 +353,7 @@ fn log_commit(
             .to_owned(),
         message: String::from_utf8_lossy(commit.message_bytes()).into_owned(),
         files: changes.of(repo, commit)?.to_vec(),
+        path: path.map(str::to_owned),
         resolved: resolved_conflict(repo, commit, path),
     })
 }

@@ -26,6 +26,11 @@ joins: string | null,
  */
 time: number, author: LogAuthor, summary: string, files: Array<ChangedFile>, 
 /**
+ * What the file asked about was called in it, or what it was moved
+ * away from; `null` when not asking about one.
+ */
+path: string | null, 
+/**
  * How many lines it added to and removed from each text file, by path.
  */
 lines: { [key in string]: LineCount }, resolved: ResolvedConflict | null, 
