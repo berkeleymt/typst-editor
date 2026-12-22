@@ -100,3 +100,44 @@ test('a file named like a built-in property can be settled', async ({ startSessi
   await expect(dialog).toHaveCount(0)
   await expectText([alice], 'constructor', 'Text pushed')
 })
+
+test('Resolve is the main button until something can be committed, and a commit says what is left', async ({ startSession, server }, info) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' here')
+  await expectText([alice], 'main.typ', 'Main here')
+  server.push(repo, { 'main.typ': 'Main pushed' })
+
+  const resolve = page.getByRole('button', { name: 'Resolve conflict', exact: true })
+  await expect(resolve).toHaveCount(1)
+  await expect(page.getByRole('button', { name: /^Commit/ })).toHaveCount(0)
+  const dialog = page.getByRole('dialog')
+  await page.keyboard.press('Control+s')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Later' }).click()
+
+  // The list of changes offers the same.
+  await page.getByRole('radiogroup', { name: 'Sidebar' }).getByText('Changes', { exact: true }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  await expect(panel.getByRole('button', { name: 'Resolve conflict' })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('stuck.png') })
+
+  // Another file can go in without it.
+  await alice.replace('other.typ', 'Other here')
+  await page.getByRole('button', { name: 'Commit 2', exact: true }).click()
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(page.getByText('1 file. 1 more still to commit.')).toBeVisible()
+  expect(server.read(repo, 'main.typ')).toBe('Main pushed')
+
+  await panel.getByRole('button', { name: 'Resolve conflict' }).click()
+  await dialog.getByRole('region', { name: 'This session' }).getByRole('button', { name: 'Use this' }).click()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(page.getByText("You're done: everything here is on main.")).toBeVisible()
+  await expect(panel).toContainText('Everything is on main')
+  await page.screenshot({ path: info.outputPath('done.png') })
+  expect(server.read(repo, 'main.typ')).toBe('Main here')
+})

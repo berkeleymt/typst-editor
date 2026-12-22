@@ -6,9 +6,10 @@ import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } fr
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
 import { Checkbox } from '@/ui/choice'
-import { EmptyState } from '@/ui/feedback'
+import { Banner, EmptyState } from '@/ui/feedback'
 import { TextField } from '@/ui/field'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
+import { Check } from '@/ui/icons'
 import { PaneHeader } from '@/ui/pane'
 import { toast } from '@/ui/toast'
 import { color } from '@/ui/tokens.stylex'
@@ -53,11 +54,12 @@ type Props = {
   /** The file whose changes are open. */
   selected: string | null
   onSelect: (path: string) => void
+  onResolve: () => void
   onCommitted: () => void
 }
 
 /** Everything that isn't on the default branch yet, in the sidebar; the files you tick go there as one commit. */
-export function ChangesPanel({ heading, slug, session, branch, changes, renames, isSaving, form, onForm, messageFocus, selected, onSelect, onCommitted }: Props) {
+export function ChangesPanel({ heading, slug, session, branch, changes, renames, isSaving, form, onForm, messageFocus, selected, onSelect, onResolve, onCommitted }: Props) {
   const queryClient = useQueryClient()
   const { typed, left } = form
   const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
@@ -69,7 +71,7 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   for (const { path, from } of session.changes) if (from) notes.set(path, `Was ${from}`)
   // Settled by taking the branch's version: nothing changes, but the commit records it.
   for (const path of session.settled) if (!changes.has(path)) notes.set(path, `Same as ${branch}, conflict settled`)
-  for (const path of clashing) notes.set(path, 'Settle its conflict first')
+  for (const path of clashing) notes.set(path, 'Resolve its conflict first')
   const allowed = paths.filter((path) => !clashing.has(path))
   // Someone else can rename a file after it was unticked.
   const isLeft = (path: string) => left.has(path) || left.has(renames.get(path) ?? path)
@@ -81,11 +83,11 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   const message = typed ?? draft ?? ''
 
   const commit = useMutation({
-    mutationFn: () => commitSession(slug, session.id, message.trim() || suggested, picked),
-    onSuccess: ({ commit }) => {
+    mutationFn: ({ picked }: { picked: string[]; rest: number }) => commitSession(slug, session.id, message.trim() || suggested, picked),
+    onSuccess: ({ commit }, { picked, rest }) => {
       onForm(emptyForm)
       onCommitted()
-      if (commit) toast({ tone: 'ok', title: `Committed to ${branch}`, detail: countOf(picked.length) })
+      if (commit) toast({ tone: 'ok', title: `Committed to ${branch}`, detail: rest === 0 ? `You're done: everything here is on ${branch}.` : `${countOf(picked.length)}. ${rest} more still to commit.` })
       else toast({ tone: 'ok', title: 'Nothing to commit', detail: `${branch} already has these changes.` })
     },
     // Also after a failure: what stopped it, like a new conflict, shows once this is read again.
@@ -104,7 +106,7 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
     return (
       <section aria-label="Changes" {...stylex.props(styles.root)}>
         <PaneHeader flush bare title={heading} />
-        <EmptyState title={isSaving ? 'Saving…' : 'No changes'}>{isSaving ? 'What you typed shows up here in a moment.' : `Everything here is on ${branch}.`}</EmptyState>
+        <EmptyState icon={isSaving ? undefined : <Check size={20} />} title={isSaving ? 'Saving…' : `Everything is on ${branch}`}>{isSaving ? 'What you typed shows up here in a moment.' : 'What you change next shows up here.'}</EmptyState>
       </section>
     )
   }
@@ -136,15 +138,22 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
           onSelect={onSelect}
         />
       </div>
+      {clashing.size > 0 && (
+        <Banner tone="warn" action={allowed.length > 0 && <Button size="sm" onPress={onResolve}>Resolve</Button>}>
+          {clashing.size === 1 ? `${nameOf([...clashing][0])} was` : `${clashing.size} files were`} also changed on {branch}.
+        </Banner>
+      )}
       <div ref={formRef} {...stylex.props(styles.form)}>
-        <TextField
-          label="What changed"
-          hint={typed === null && draft ? 'Drafted for you. Edit it as you like.' : undefined}
-          multiline
-          placeholder={suggested}
-          value={message}
-          onChange={(typed) => onForm((old) => ({ ...old, typed }))}
-        />
+        {allowed.length > 0 && (
+          <TextField
+            label="What changed"
+            hint={typed === null && draft ? 'Drafted for you. Edit it as you like.' : undefined}
+            multiline
+            placeholder={suggested}
+            value={message}
+            onChange={(typed) => onForm((old) => ({ ...old, typed }))}
+          />
+        )}
         {commit.error && (
           <p role="alert" {...stylex.props(styles.error)}>
             {conflicts
@@ -152,9 +161,15 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
               : `Couldn't commit: ${commit.error.message}`}
           </p>
         )}
-        <Button variant="primary" isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate()}>
-          Commit {countOf(picked.length)} to {branch}
-        </Button>
+        {allowed.length > 0 ? (
+          <Button variant="primary" isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate({ picked, rest: paths.length - picked.length })}>
+            Commit {countOf(picked.length)} to {branch}
+          </Button>
+        ) : (
+          <Button variant="primary" onPress={onResolve}>
+            Resolve {clashing.size === 1 ? 'conflict' : 'conflicts'}
+          </Button>
+        )}
       </div>
     </section>
   )
