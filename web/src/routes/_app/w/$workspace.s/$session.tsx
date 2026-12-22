@@ -153,8 +153,9 @@ function SessionPage() {
     setPinned(next)
   }
 
-  // After every render: the server starts only once a Typst file is on screen.
-  useEffect(() => updateLanguage(slug, id, { files: session.files, editing: file }))
+  // After every render: the server starts only once a Typst file is on screen,
+  // and going to a definition needs the current `open`.
+  useEffect(() => updateLanguage(slug, id, { files: session.files, editing: file, open }))
 
   async function showInSource(place: PagePlace) {
     if (!main) return
