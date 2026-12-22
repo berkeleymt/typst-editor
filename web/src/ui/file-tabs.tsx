@@ -52,8 +52,19 @@ const styles = stylex.create({
   dot: { width: 6, height: 6, borderRadius: radius.full, backgroundColor: color.ink3 },
 })
 
-/** The tab that isn't a file's, among paths. */
-const EXTRA = '\0extra'
+/** A tab that isn't a file's. */
+export type ExtraTab = {
+  id: string
+  name: string
+  icon: ReactNode
+  isPassing?: boolean
+  onKeep?: () => void
+  onSelect?: () => void
+  onClose: () => void
+}
+
+/** Keeps these apart from the paths. */
+const EXTRA = '\0'
 
 type Props = {
   paths: string[]
@@ -66,8 +77,10 @@ type Props = {
   onKeep?: (path: string) => void
   onSelect: (path: string) => void
   onClose: (path: string) => void
-  /** Something other than a file, open in a tab after the files. It is the selected one. */
-  extra?: { name: string; icon: ReactNode; onClose: () => void }
+  /** Tabs after the files. */
+  extras?: ExtraTab[]
+  /** The id of the one that is showing, instead of a file. */
+  extra?: string
 }
 
 /** Fades the tabs out on a side where there are more, and keeps the selected one clear of that. */
@@ -109,13 +122,16 @@ function useScroller(selected: string | undefined) {
 }
 
 /** The files that are open, as a code editor shows them: joined to the text below. */
-export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose, extra }: Props) {
+export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose, extras = [], extra }: Props) {
   const names = paths.map((path) => path.split('/').at(-1)!)
-  const showing = extra ? EXTRA : selected
+  const showing = extra === undefined ? selected : EXTRA + extra
   const scroller = useScroller(showing)
   const items = paths.map((id, i) => ({ id, name: names[i] }))
-  if (extra) items.push({ id: EXTRA, name: extra.name })
-  const close = (id: string) => (id === EXTRA ? extra?.onClose() : onClose(id))
+  const extraOf = new Map(extras.map((tab) => [EXTRA + tab.id, tab]))
+  for (const [id, { name }] of extraOf) items.push({ id, name })
+  const close = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onClose() : onClose(id))
+  const keep = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onKeep?.() : onKeep?.(id))
+  const select = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onSelect?.() : onSelect(id))
   return (
     <div
       onKeyDownCapture={(e) => {
@@ -128,11 +144,12 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
       }}
       {...stylex.props(styles.keys)}
     >
-      <Tabs selectedKey={showing ?? ''} onSelectionChange={(key) => key !== EXTRA && onSelect(String(key))} className={cls(styles.tabs)}>
+      <Tabs selectedKey={showing ?? ''} onSelectionChange={(key) => select(String(key))} className={cls(styles.tabs)}>
         <div ref={scroller} {...stylex.props(styles.scroller)}>
-          <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, extra]} className={cls(styles.list)}>
+          <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, extras]} className={cls(styles.list)}>
             {({ id, name }) => {
               const isChanged = !!changed?.has(id)
+              const other = extraOf.get(id)
               return (
                 <Tab
                   className={(s) =>
@@ -141,15 +158,15 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
                 >
                   {(s) => (
                     <>
-                      {id === EXTRA && <span {...stylex.props(styles.icon)}>{extra?.icon}</span>}
+                      {other && <span {...stylex.props(styles.icon)}>{other.icon}</span>}
                       <span
-                        {...stylex.props(shared.truncate, id === passing && styles.passing)}
+                        {...stylex.props(shared.truncate, (id === passing || other?.isPassing) && styles.passing)}
                         onAuxClick={(e) => e.button === 1 && close(id)}
-                        onDoubleClick={() => id !== EXTRA && onKeep?.(id)}
+                        onDoubleClick={() => keep(id)}
                       >
                         {name}
                         {/* Two files of the same name are told apart by their folder. */}
-                        {id !== EXTRA && names.filter((n) => n === name).length > 1 && (
+                        {!other && names.filter((n) => n === name).length > 1 && (
                           <span {...stylex.props(styles.folder)}> {id.split('/').slice(0, -1).join('/') || '/'}</span>
                         )}
                       </span>
