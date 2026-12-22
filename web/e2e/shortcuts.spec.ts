@@ -54,6 +54,15 @@ for (const vim of [false, true]) {
       await expect(changes).toBeVisible()
       await page.keyboard.press('Control+Shift+g')
       await expect(changes).toBeHidden()
+
+      // With nothing to commit it can still be open, from the history.
+      await alice.deleteLastCharacters(1, ' day'.length)
+      await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeHidden()
+      await page.getByRole('button', { name: /, history$/ }).click()
+      await page.getByRole('row', { name: 'No changes' }).click()
+      await expect(changes).toBeVisible()
+      await page.keyboard.press('Control+Shift+g')
+      await expect(changes).toBeHidden()
     })
 
     test('⌘⌥B hides and shows the preview', async ({ startSession }) => {
@@ -123,6 +132,14 @@ for (const vim of [false, true]) {
       await expect(page.getByText('Ln 3,')).toBeVisible()
       await page.keyboard.press('Meta+l')
       await expect.poll(() => page.evaluate(() => getSelection()?.toString().trim())).toBe('Welcome')
+
+      // It works in the list of changes too.
+      await alice.typeAtEndOf(1, ' day')
+      await (await alice.openChanges()).getByRole('row', { name: /^main\.typ/ }).click()
+      const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+      await buffer.click()
+      await page.keyboard.press('Control+g')
+      await expect(page.getByRole('textbox', { name: 'Go to line' })).toBeFocused()
     })
   })
 }

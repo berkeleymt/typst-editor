@@ -548,7 +548,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId && !browsed, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
-    { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: canCommit, run: () => setIsCommitOpen(!isCommitOpen) },
+    { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: canCommit || isCommitOpen, run: () => setIsCommitOpen(!isCommitOpen) },
     { id: 'resolve', title: 'Resolve conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory({ path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },

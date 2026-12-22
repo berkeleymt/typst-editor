@@ -1,5 +1,5 @@
 import { codeFolding, foldedRanges, foldEffect, foldKeymap, unfoldEffect } from '@codemirror/language'
-import { highlightSelectionMatches } from '@codemirror/search'
+import { gotoLine, highlightSelectionMatches } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, type Extension, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, type DecorationSet, drawSelection, EditorView, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
@@ -385,7 +385,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorState.allowMultipleSelections.of(true),
-    keymap.of([...defaultKeys, ...searchKeys, ...foldKeymap]),
+    keymap.of([{ key: 'Ctrl-g', run: gotoLine }, ...defaultKeys, ...searchKeys, ...foldKeymap]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,
