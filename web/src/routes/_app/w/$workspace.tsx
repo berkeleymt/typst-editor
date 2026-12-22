@@ -7,7 +7,7 @@ export const Route = createFileRoute('/_app/w/$workspace')({
   beforeLoad: async ({ context, params, location }) => {
     const { name } = await context.queryClient.ensureQueryData(workspaceQuery(params.workspace))
     if (name !== params.workspace) {
-      throw redirect({ href: location.href.replace(/^\/w\/[^/?#]+/, `/w/${name}`), replace: true })
+      throw redirect({ href: location.href.replace(/^\/w\/[^/?#]+/i, `/w/${name}`), replace: true })
     }
   },
 })

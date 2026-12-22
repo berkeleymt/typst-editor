@@ -183,6 +183,6 @@ test("a new workspace takes its repository's name, also in its address", async (
   await page.goto(`/w/${name.toLowerCase()}?file=main.typ`)
   await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
-  await page.goto(`/w/${name.toLowerCase()}/history`)
+  await page.goto(`/W/${name.toLowerCase()}/history`)
   await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
 })
