@@ -78,13 +78,12 @@ export class Network {
         this.pairs.add(pair)
         browser.pipe(this.delayed()).pipe(upstream)
         upstream.pipe(this.atSpeed()).pipe(browser)
-        for (const socket of pair) {
-          socket.on('error', () => {})
-          socket.on('close', () => {
-            this.pairs.delete(pair)
-            pair.forEach((s) => s.destroy())
-          })
-        }
+        browser.on('close', () => {
+          this.pairs.delete(pair)
+          upstream.destroy()
+        })
+        // Not when it closes: the last of what it sent can still be on its way to the browser, which `pipe` ends after that.
+        upstream.on('error', () => browser.destroy())
         browser.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
         if (this.silent) pair.forEach((socket) => socket.pause())
       })
