@@ -1,4 +1,4 @@
-import { ChangeSet, type EditorState, type Extension, Facet, StateField, type Text } from '@codemirror/state'
+import { ChangeSet, type EditorState, type Extension, Facet, StateField, type Text, type Transaction } from '@codemirror/state'
 import { diffLines } from 'diff'
 
 /** Lines that differ from the original. */
@@ -86,15 +86,18 @@ export function changeAt(state: EditorState, line: number, isBelow = false): Cha
   )
 }
 
-/** What is left of a change after an edit: the first change with any of the original lines it had, or of its new ones, now `first` to `last`. */
-export const leftOf = (state: EditorState, { lineBefore, before }: Change, first: number, last: number): Change | undefined =>
-  state
+/** What is left of a change after an edit: the first change with any of its new lines, now `first` to `last`, or of the original lines it had. */
+export function leftOf({ startState, state }: Transaction, { lineBefore, before }: Change, first: number, last: number): Change | undefined {
+  // In another original, the same lines may have other numbers.
+  const isSameOriginal = startState.facet(original) === state.facet(original)
+  return state
     .field(changes)
     .find(
       (change) =>
-        (change.lineBefore < lineBefore + before.length && lineBefore < change.lineBefore + change.before.length) ||
-        (change.line <= last && first < change.line + change.count),
+        (change.line <= last && first < change.line + change.count) ||
+        (isSameOriginal && change.lineBefore < lineBefore + before.length && lineBefore < change.lineBefore + change.before.length),
     )
+}
 
 /** Puts the original lines back in place of a change. */
 export function revert(state: EditorState, { line, count, before }: Change): ChangeSet {

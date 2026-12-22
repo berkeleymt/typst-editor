@@ -1,4 +1,5 @@
 import { foldedRanges, unfoldEffect } from '@codemirror/language'
+import { searchPanelOpen } from '@codemirror/search'
 import { type EditorState, type Extension, type Range, RangeSet, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMarker, gutterWidgetClass, keymap, lineNumberWidgetMarker, ViewPlugin, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
@@ -18,9 +19,6 @@ const MOST_LINES_BY_WORD = 200
 
 /** Original lines shown at most; all of them are on the page at once, so many would be slow. */
 const MOST_OLD_LINES = 400
-
-/** Opening more lines than this is not animated. */
-const MOST_SLIDING = 30
 
 type Open = { at: number; change: Change; look: DecorationSet; gutter: RangeSet<GutterMarker> }
 
@@ -45,19 +43,17 @@ const newLine = Decoration.line({ class: 'cm-newLine' })
 const newLineBesideActions = Decoration.line({ class: 'cm-newLine cm-besideActions' })
 const newText = Decoration.mark({ class: 'cm-newText' })
 
-/** `slides` when it was just opened, not when it follows an edit. */
-function openAt(state: EditorState, change: Change, slides: boolean): Open {
+function openAt(state: EditorState, change: Change): Open {
   const { doc } = state
   const { count, before, lineBefore } = change
   const at = startOf(state, change)
   const words = count + before.length > MOST_LINES_BY_WORD ? [] : before.map((line, i) => (i < count ? changedWords(line, doc.line(change.line + i).text) : null))
   const shown = before.slice(0, MOST_OLD_LINES).map((line, i): Span[] => words[i]?.before ?? [{ text: line, changed: false }])
   const place = { block: true, side: change.line > doc.lines ? 1 : -1 }
-  const slide = slides && shown.length <= MOST_SLIDING
   const widgets: WidgetType[] = [
     new Actions(!state.readOnly),
   ]
-  if (before.length > 0) widgets.push(new OldLines(lineBefore + 1, colored(state.facet(original) ?? '', lineBefore, shown), before.length - shown.length, count > 0, slide))
+  if (before.length > 0) widgets.push(new OldLines(lineBefore + 1, colored(state.facet(original) ?? '', lineBefore, shown), before.length - shown.length, count > 0))
   const look: Range<Decoration>[] = widgets.map((widget) => Decoration.widget({ widget, ...place }).range(at))
   const gutter: Range<GutterMarker>[] = []
   for (let i = 0; i < count; i++) {
@@ -79,7 +75,7 @@ function openAt(state: EditorState, change: Change, slides: boolean): Open {
 const field = StateField.define<Open | null>({
   create: () => null,
   update(open, tr) {
-    for (const effect of tr.effects) if (effect.is(show)) return effect.value && openAt(tr.state, effect.value, true)
+    for (const effect of tr.effects) if (effect.is(show)) return effect.value && openAt(tr.state, effect.value)
     if (!open || tr.startState.field(changes) === tr.state.field(changes)) return open
     // Follows the change while people type in it, and closes once nothing is different.
     const { doc } = tr.startState
@@ -87,8 +83,8 @@ const field = StateField.define<Open | null>({
     const lineAt = (at: number, side: number) => tr.state.doc.lineAt(tr.changes.mapPos(at, side)).number
     const first = lineAt(open.at, -1)
     const last = lineAt(count > 0 ? doc.line(line + count - 1).to : open.at, 1)
-    const change = changeAt(tr.state, first, line > doc.lines) ?? leftOf(tr.state, open.change, first, last)
-    return change ? openAt(tr.state, change, false) : null
+    const change = changeAt(tr.state, first, line > doc.lines) ?? leftOf(tr, open.change, first, last)
+    return change ? openAt(tr.state, change) : null
   },
   provide: (self) => [
     EditorView.decorations.from(self, (open) => open?.look ?? Decoration.none),
@@ -115,7 +111,7 @@ export function toggleChange(view: EditorView, change: Change) {
 export const closeChange = (view: EditorView) => view.dispatch({ effects: show.of(null) })
 
 function closeIfOpen(view: EditorView) {
-  if (!view.state.field(field)) return false
+  if (!view.state.field(field) || searchPanelOpen(view.state)) return false
   closeChange(view)
   return true
 }
@@ -184,22 +180,20 @@ class OldLines extends WidgetType {
   private readonly more: number
   /** There are new lines in their place. */
   readonly isEdited: boolean
-  private slides: boolean
 
-  constructor(first: number, lines: Piece[][], more: number, isEdited: boolean, slides: boolean) {
+  constructor(first: number, lines: Piece[][], more: number, isEdited: boolean) {
     super()
     this.first = first
     this.lines = lines
     this.more = more
     this.isEdited = isEdited
-    this.slides = slides
   }
 
   eq(other: OldLines) {
     return other.first === this.first && other.more === this.more && other.isEdited === this.isEdited && JSON.stringify(other.lines) === JSON.stringify(this.lines)
   }
 
-  toDOM(view: EditorView) {
+  toDOM() {
     const dom = element('div', 'cm-oldLines')
     for (const pieces of this.lines) {
       const line = dom.appendChild(element('div', 'cm-oldLine'))
@@ -211,31 +205,11 @@ class OldLines extends WidgetType {
     }
     dom.firstElementChild!.classList.add('cm-besideActions')
     if (this.more > 0) dom.append(element('div', 'cm-moreOldLines', `${this.more} more deleted ${this.more === 1 ? 'line' : 'lines'}`))
-    if (this.slides) slideOpen(view, dom)
-    // Not again when it is scrolled out of sight and back.
-    this.slides = false
     return dom
   }
 }
 
 export const isOldLines = (widget: WidgetType): widget is OldLines => widget instanceof OldLines
-
-function slideOpen(view: EditorView, dom: HTMLElement) {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  view.requestMeasure({
-    key: dom,
-    read: () => dom.offsetHeight,
-    write(height) {
-      const sliding = dom.animate([{ height: '0', overflow: 'hidden' }, { height: `${height}px`, overflow: 'hidden' }], { duration: 120, easing: 'ease-out' })
-      // The gutters are beside the lines only after the editor has measured them.
-      const follow = () => {
-        view.requestMeasure()
-        if (sliding.playState === 'running') requestAnimationFrame(follow)
-      }
-      follow()
-    },
-  })
-}
 
 class OldNumbers extends GutterMarker {
   private readonly first: number

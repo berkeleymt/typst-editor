@@ -204,6 +204,16 @@ test('Escape closes an open change', async ({ startSession }) => {
   await page.keyboard.press('Escape')
   await expect.poll(() => alice.openedChange()).toEqual(closed)
 
+  // Find is closed first.
+  await alice.clickMark(1)
+  await page.keyboard.press('Control+f')
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.cm-search')).toHaveCount(0)
+  expect(await alice.openedChange()).toEqual(opened)
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.openedChange()).toEqual(closed)
+
   await alice.toggleVim()
   await alice.clickMark(1)
   await page.keyboard.press('i')
@@ -211,4 +221,17 @@ test('Escape closes an open change', async ({ startSession }) => {
   await expect.poll(() => alice.openedChange()).toEqual(opened)
   await page.keyboard.press('Escape')
   await expect.poll(() => alice.openedChange()).toEqual(closed)
+})
+
+test('an open change closes when the default branch gets it too', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'A\nB\nB2\nC\nD\nE\n' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.deleteLastCharacters(3, '\nB\nB2'.length)
+  await alice.typeAtEndOf(3, '!')
+  await expect.poll(() => alice.markedLines()).toEqual(['2 removed', '3 changed'])
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: ['B', 'B2'], after: [] })
+  server.push(alice.session.repo, { 'main.typ': 'A\nC\nD\nE\n' })
+  await expect.poll(() => alice.markedLines()).toEqual(['3 changed'])
+  expect(await alice.openedChange()).toEqual({ before: [], after: [] })
 })
