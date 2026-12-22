@@ -52,10 +52,15 @@ export class Person {
 
   /** Moves to another file without loading the page again, so it works offline. */
   async switchTo(path: string) {
-    // None if the open file was renamed or deleted.
+    // None if the open file was deleted.
     const before = await this.page.$('.cm-content')
-    await this.page.evaluate((url) => window.history.pushState({}, '', url), this.session.page(path))
-    await before?.waitForElementState('hidden')
+    const isThere = await this.page.evaluate((url) => {
+      // A page whose file was renamed goes to the new name by itself.
+      if (new URL(url, location.href).searchParams.get('file') === new URL(location.href).searchParams.get('file')) return true
+      window.history.pushState({}, '', url)
+      return false
+    }, this.session.page(path))
+    if (!isThere) await before?.waitForElementState('hidden')
     await this.content.waitFor()
   }
 
