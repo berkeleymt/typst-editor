@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef } from 'react'
-import { Button as Pressable } from 'react-aria-components'
+import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef, useState } from 'react'
+import { Button as Pressable, Disclosure, DisclosurePanel } from 'react-aria-components'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
@@ -12,10 +12,11 @@ import { Checkbox } from '@/ui/choice'
 import { EmptyState } from '@/ui/feedback'
 import { TextField } from '@/ui/field'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
+import { ChevronRight, TriangleAlert } from '@/ui/icons'
 import { PaneHeader } from '@/ui/pane'
-import { shared } from '@/ui/styles'
+import { cls, shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
-import { color, radius, text } from '@/ui/tokens.stylex'
+import { color, motion, radius, text } from '@/ui/tokens.stylex'
 import { LineCounts } from './line-counts'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
@@ -25,11 +26,16 @@ const styles = stylex.create({
   form: { display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0, padding: 12, borderTopWidth: 1, borderColor: color.line },
   error: { color: color.bad },
   checking: { color: color.ink3, fontSize: text.small },
-  broken: { display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto', flexShrink: 0, padding: 8, borderRadius: radius.control, backgroundColor: color.warnSoft },
-  brokenTitle: { paddingInline: 4, color: color.warn, fontWeight: 550 },
-  document: { display: 'flex', flexDirection: 'column', width: '100%', paddingBlock: 4, paddingInline: 4, borderRadius: radius.inner, textAlign: 'start', overflowWrap: 'anywhere' },
-  documentHovered: { backgroundColor: color.hover },
-  why: { color: color.ink2, fontSize: text.small },
+  broken: { flexShrink: 0, marginInline: -6 },
+  brokenTitle: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', paddingBlock: 4, paddingInline: 6, borderRadius: radius.control, textAlign: 'start' },
+  hovered: { backgroundColor: color.hover },
+  warn: { flexShrink: 0, color: color.warn },
+  chevron: { flexShrink: 0, color: color.ink3, transitionProperty: 'rotate', transitionDuration: motion.quick },
+  chevronOpen: { rotate: '90deg' },
+  errors: { maxHeight: 240, overflowY: 'auto' },
+  cause: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingBlock: 6, paddingInlineStart: 27, paddingInlineEnd: 6, borderRadius: radius.control, textAlign: 'start', overflowWrap: 'anywhere' },
+  place: { color: color.accentText, fontSize: text.small },
+  stops: { color: color.ink3, fontSize: text.small },
 })
 
 const nameOf = (path: string) => path.split('/').at(-1)!
@@ -166,9 +172,13 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
               : `Couldn't commit: ${commit.error.message}`}
           </p>
         )}
-        {broken.length > 0 && <Broken documents={broken} onOpenAt={onOpenAt} />}
+        {broken.length > 0 && (
+          <div role="alert">
+            <Broken documents={broken} has={(path) => session.files.some((f) => f.path === path)} onOpenAt={onOpenAt} />
+          </div>
+        )}
         {isWaiting && <p {...stylex.props(styles.checking)}>Checking the files this affects…</p>}
-        <Button variant="primary" isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate()}>
+        <Button variant={broken.length > 0 ? 'secondary' : 'primary'} isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate()}>
           {broken.length > 0 ? 'Commit anyway' : `Commit ${countOf(picked.length)} to ${branch}`}
         </Button>
       </div>
@@ -176,33 +186,52 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   )
 }
 
-function Broken({ documents, onOpenAt }: { documents: BrokenDocument[]; onOpenAt: Props['onOpenAt'] }) {
-  const title = documents.length === 1 ? 'This breaks a file that works now' : `This breaks ${documents.length} files that work now`
+/** One line, which opens to show each error once, with every file it stops. */
+function Broken({ documents, has, onOpenAt }: { documents: BrokenDocument[]; has: (path: string) => boolean; onOpenAt: Props['onOpenAt'] }) {
+  const [isOpen, setIsOpen] = useState(false)
+  const errors = new Map<string, { error: BrokenDocument['error']; paths: string[] }>()
+  for (const { path, error } of documents) {
+    const key = JSON.stringify([error.path ?? path, error.line, error.message])
+    const known = errors.get(key)
+    if (known) known.paths.push(path)
+    else errors.set(key, { error, paths: [path] })
+  }
   return (
-    <div role="alert" {...stylex.props(styles.broken)}>
-      <p {...stylex.props(styles.brokenTitle)}>{title}</p>
-      <ul aria-label="Files this breaks">
-        {documents.map(({ path, error }) => {
-          // Not a file here, like one of a package from Typst Universe.
-          const isElsewhere = !error.path || error.path.startsWith('@')
-          const where = [error.path !== path && error.path, error.line && `line ${error.line}`].filter(Boolean).join(', ')
-          return (
-            <li key={path}>
-              <Pressable
-                onPress={() => isElsewhere ? onOpenAt(path, null) : onOpenAt(error.path ?? path, error.line)}
-                className={(s) => stylex.props(styles.document, s.isHovered && styles.documentHovered, s.isFocusVisible && shared.focusInset).className ?? ''}
-              >
-                <span>{path}</span>
-                <span {...stylex.props(styles.why)}>
-                  {where && `${where}: `}
-                  {error.message}
-                </span>
-              </Pressable>
-            </li>
-          )
-        })}
-      </ul>
-    </div>
+    <Disclosure isExpanded={isOpen} onExpandedChange={setIsOpen} className={cls(styles.broken)}>
+      <Pressable slot="trigger" className={(s) => cls(styles.brokenTitle, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)}>
+        <TriangleAlert size={15} {...stylex.props(styles.warn)} />
+        <span {...stylex.props(shared.grow)}>
+          {countOf(documents.length)} won’t compile
+        </span>
+        <ChevronRight size={14} {...stylex.props(styles.chevron, isOpen && styles.chevronOpen)} />
+      </Pressable>
+      <DisclosurePanel>
+        <ul aria-label="Errors this causes" {...stylex.props(styles.errors)}>
+          {[...errors].map(([key, { error, paths }]) => {
+            // Not a file here, like one of a package from Typst Universe.
+            const isElsewhere = !error.path || !has(error.path)
+            const place = error.path && (error.line ? `${error.path}:${error.line}` : error.path)
+            const others = paths.filter((path) => path !== error.path)
+            return (
+              <li key={key}>
+                <Pressable
+                  onPress={() => (isElsewhere ? onOpenAt(paths[0], null) : onOpenAt(error.path!, error.line))}
+                  className={(s) => cls(styles.cause, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)}
+                >
+                  <span>{error.message}</span>
+                  {place && <span {...stylex.props(styles.place)}>{place}</span>}
+                  {others.length > 0 && (
+                    <span {...stylex.props(styles.stops)}>
+                      {others.length < paths.length ? 'Also stops' : 'Stops'} {others.join(', ')}
+                    </span>
+                  )}
+                </Pressable>
+              </li>
+            )
+          })}
+        </ul>
+      </DisclosurePanel>
+    </Disclosure>
   )
 }
 
