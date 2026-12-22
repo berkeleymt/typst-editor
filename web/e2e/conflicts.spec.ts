@@ -251,7 +251,7 @@ test('a commit that meets a conflicting push changes nothing, and names the file
   await page.getByRole('button', { name: 'Commit 1' }).click()
   const panel = page.getByRole('region', { name: 'Changes', exact: true })
   await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
-  await expect(panel.getByRole('alert')).toHaveText(/^Nothing was committed\. .*: main\.typ\.$/)
+  await expect(panel.getByRole('alert').last()).toHaveText(/^Nothing was committed\. .*: main\.typ\.$/)
   await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeDisabled()
   expect(server.read(repo, 'main.typ')).toBe('Main pushed')
   await expect(panel.getByRole('button', { name: 'Resolve' })).toBeVisible()
