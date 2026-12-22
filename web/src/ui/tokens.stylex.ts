@@ -41,7 +41,7 @@ export const color = stylex.defineVars({
   warn: 'light-dark(oklch(0.5 0.105 70), oklch(0.83 0.125 84))',
   warnSoft: 'light-dark(oklch(0.75 0.15 80 / 18%), oklch(0.83 0.125 84 / 14%))',
   /** The name of what was edited. */
-  changed: 'light-dark(oklch(0.55 0.115 88), oklch(0.85 0.14 92))',
+  changed: 'light-dark(#b36b00, #fbb032)',
   bad: 'light-dark(oklch(0.51 0.185 26), oklch(0.75 0.135 22))',
   badSoft: 'light-dark(oklch(0.55 0.19 26 / 10%), oklch(0.7 0.16 22 / 16%))',
   badFill: 'light-dark(oklch(0.53 0.19 26), oklch(0.54 0.18 26))',
@@ -55,7 +55,7 @@ export const color = stylex.defineVars({
   diffDeletedLine: 'light-dark(rgb(255 46 63 / 12%), rgb(255 103 98 / 20%))',
   diffDeletedNumber: 'light-dark(rgb(255 46 63 / 9%), rgb(255 103 98 / 15%))',
   diffDeletedWord: 'light-dark(rgb(255 46 63 / 15%), rgb(255 103 98 / 20%))',
-  diffEdited: 'light-dark(#d5a910, #ffd452)',
+  diffEdited: 'light-dark(#f59e0b, #fbb032)',
 
   scrim: 'light-dark(oklch(0.25 0 0 / 28%), oklch(0.06 0 0 / 58%))',
 })
