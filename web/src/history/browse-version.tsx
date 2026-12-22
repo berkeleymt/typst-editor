@@ -134,5 +134,5 @@ function OldText({ content, goTo }: { content: string; goTo: SourcePlace | null 
       doc.destroy()
     }
   }, [content])
-  return shown && <CodeEditor text={shown.text} awareness={shown.awareness} readOnly autoFocus={false} goTo={goTo} />
+  return shown && <CodeEditor text={shown.text} awareness={shown.awareness} readOnly="This is an old version, so it can't be changed" autoFocus={false} goTo={goTo} />
 }

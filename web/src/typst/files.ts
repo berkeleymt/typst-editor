@@ -2,6 +2,12 @@
 
 export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
+/**
+ * The `file:` URI of a path from the root, written as tinymist writes it: in
+ * WebAssembly it takes a URI's path as is, without decoding, so the two must match.
+ */
+export const fileUri = (path: string) => new URL(`file://${path.replace(/[%#?]/g, encodeURIComponent)}`).href
+
 /** Waits for the answer, which only a worker may do. `data` is there only when the status is 200. */
 export function fetchSync(url: string): { status: number; data?: Uint8Array } {
   const request = new XMLHttpRequest()

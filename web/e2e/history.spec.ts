@@ -349,7 +349,7 @@ test("an old file that doesn't compile doesn't show another file's pages", async
   const preview = page.locator('.typst-pages')
   await expect(preview).toContainText('badgers', { timeout: 60_000 })
   await page.getByRole('row', { name: 'broken.typ' }).click()
-  await expect(page.getByText('1 error')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('list', { name: 'Problems' })).toBeVisible({ timeout: 60_000 })
   await expect(preview).not.toContainText('badgers')
 })
 
