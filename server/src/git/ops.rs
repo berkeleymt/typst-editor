@@ -538,8 +538,16 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
 /// Whether `head` has all of the session's change to `path`. A file both
 /// added is the branch's, also if only one of the two can run.
 fn is_settled(base: &git2::Tree, session: &git2::Tree, head: &git2::Tree, path: &str) -> bool {
+    let now = regular_file(session, path);
     entry_at(session, path) == entry_at(head, path)
-        || (entry_id(base, path).is_none() && entry_id(session, path) == entry_id(head, path))
+        || (regular_file(base, path).is_none() && now.is_some() && now == regular_file(head, path))
+}
+
+/// The content of `path` if it is a file that isn't a link.
+fn regular_file(tree: &git2::Tree, path: &str) -> Option<Oid> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let regular = matches!(file_mode(&entry), FileMode::Blob | FileMode::BlobExecutable);
+    (regular && entry.kind() == Some(ObjectType::Blob)).then(|| entry.id())
 }
 
 fn entry_id(tree: &git2::Tree, path: &str) -> Option<Oid> {
@@ -557,9 +565,9 @@ fn with_shared_changes(
 ) -> Result<Option<Oid>> {
     // The same content is shared as a whole, also if it isn't text. Only
     // whether the file can run may still differ.
-    let (was, now) = (entry_id(base, path), entry_id(session, path));
-    if was.is_some() && was != now && now == entry_id(head, path) {
-        return Ok(now.filter(|id| repo.find_blob(*id).is_ok()));
+    let (was, now) = (regular_file(base, path), regular_file(session, path));
+    if was.is_some() && now.is_some() && was != now && now == regular_file(head, path) {
+        return Ok(now);
     }
     let text = |tree: &git2::Tree| -> Option<git2::Blob> {
         let entry = tree.get_path(Path::new(path)).ok()?;

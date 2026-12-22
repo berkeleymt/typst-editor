@@ -700,3 +700,37 @@ async fn a_reverted_image_stays_reverted_when_main_also_changed_its_mode() {
     session.commit("Mine").await.ok();
     assert_eq!(remote.read_bytes("a.png").unwrap(), old);
 }
+
+/// The session and main put files with the same content in the same place,
+/// where a folder or nothing was: a file that can and can't run are the same
+/// change, a link and a file are not.
+#[tokio::test]
+async fn main_adding_the_same_content_as_a_restored_file_is_followed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    remote.push("Script", &[("build", "go\n")]);
+    remote.make_executable("Runs", "build");
+    let original = remote.link("Link", "link.typ", "main.typ").to_string();
+    remote.delete("No link", "link.typ");
+    remote.delete("No script", "build");
+    remote.push("Folder", &[("build/a.typ", "A.\n")]);
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let restore = format!("{}/restore", session.path);
+    for path in ["build", "link.typ"] {
+        let body = json!({ "path": path, "commit": original });
+        ada.post(&restore, body).await.ok();
+    }
+
+    remote.delete("No folder", "build/a.typ");
+    let files = &[
+        ("build", "go\n"),
+        ("link.typ", "main.typ"),
+        ("one.typ", "1\n"),
+    ];
+    remote.push("The same", files);
+    session.saved("one.typ", "1\n").await;
+    let changes = session.view().await["changes"].clone();
+    assert_eq!(support::names(&changes), ["link.typ"]);
+}
