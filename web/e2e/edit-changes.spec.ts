@@ -237,6 +237,23 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test('moving many lines at once moves them all, unless a removed line is in the way', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'Old\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  const pairs = (a: string, b: string) => Array.from({ length: 30 }, () => `${a}\n${b}\n`).join('')
+  await openChanges(alice, { 'a.typ': pairs('pick', 'skip') })
+  await line(page, 'pick').first().dblclick()
+  await page.keyboard.press('ControlOrMeta+Shift+L')
+  await page.keyboard.press('Alt+ArrowUp')
+  await expect(page.getByText("Removed lines can't be changed")).toBeVisible()
+  await page.keyboard.press('Alt+ArrowDown')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(pairs('skip', 'pick'))
+  await page.keyboard.type('took')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(pairs('skip', 'took'))
+  await expect.poll(() => shown(page)).toContain('-Old')
+})
+
 test('replacing one by one skips removed lines', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'title = Old\n' }, 'Alice')
   const { page } = alice

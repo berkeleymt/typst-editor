@@ -371,7 +371,8 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   }
   if (inPlace) return [tr, { effects: [setDrawn.of(draw(inPlace, source, true)), effect] }]
   // It would move the removed line instead, into the text.
-  if (tr.isUserEvent('move.line')) return { effects: sayAtCursor(NOT_HERE) }
+  const isInTheWay = () => isClipped || !changes.every(({ from, to, insert, edits }) => edits.length === 1 && editInPlace(sections, from, to, insert, ''))
+  if (tr.isUserEvent('move.line') && isInTheWay()) return { effects: sayAtCursor(NOT_HERE) }
 
   const files = sections.map((section): BufferFile => ('note' in section.file ? section.file : { ...section.file, after: textNow(section) }))
   const moved = ({ path, offset }: Place) => ({ path, offset: (byFile.get(path) ?? []).reduce(moveThrough, offset) })
