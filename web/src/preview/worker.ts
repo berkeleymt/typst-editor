@@ -10,7 +10,7 @@ import { createTypstCompiler, createTypstFontBuilder, type TypstCompiler } from 
 import { loadFonts, withAccessModel, withPackageRegistry } from '@myriaddreamin/typst.ts/options.init'
 import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url'
 
-import { fetchKept } from '@/lib/kept'
+import { fetchBlob, fetchKept } from '@/lib/kept'
 import { quiet } from '@/lib/quiet'
 import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
@@ -113,9 +113,8 @@ async function loadWorkspaceFonts() {
     paths.map(async (path) => {
       const blob = tree.get(path)!
       if (cache.get(`/${path}`)?.blob === blob) return
-      const response = await fetchKept(`${filesUrl}/${encodePath(path)}`, `/kept/${blob}`).catch(() => null)
-      const data = await response?.arrayBuffer().catch(() => null)
-      if (data) cache.set(`/${path}`, { blob, data: new Uint8Array(data) })
+      const data = await fetchBlob(`${filesUrl}/${encodePath(path)}`, blob).catch(() => null)
+      if (data) cache.set(`/${path}`, { blob, data })
     }),
   )
   let complete = true
