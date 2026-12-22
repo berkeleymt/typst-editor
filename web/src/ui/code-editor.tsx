@@ -103,6 +103,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
   const modeChanged = useEffectEvent((mode: string) => onVimMode?.(mode))
   const start = useEffectEvent((editor: EditorView) => {
     if (autoFocus) editor.focus()
+    cursorMoved(placeOf(editor.state))
   })
   const vimAtStart = useEffectEvent(() => (vimKeys ? vim() : []))
   const comparedAtStart = useEffectEvent(() => compareWith(compareTo ?? null))
