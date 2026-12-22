@@ -172,22 +172,23 @@ export class Person {
     expect(response.ok(), await response.text()).toBe(true)
   }
 
-  /** Finds the newest version in the open file's history that shows `text`, and restores it. */
-  async restoreVersionWith(text: string) {
+  /** Finds the newest version in the history of `path`, the open file, that shows `text`, restores it, and goes back to the file. */
+  async restoreVersionWith(path: string, text: string) {
     await this.page.getByRole('button', { name: 'File history' }).click()
-    const history = this.page.getByRole('dialog')
-    const versions = history.getByRole('listitem').getByRole('button')
+    const versions = this.page.getByRole('listbox', { name: 'Versions' }).getByRole('option')
     await versions.first().waitFor()
     for (const version of await versions.all()) {
       await version.click()
-      const restore = history.getByRole('button', { name: 'Restore this version' })
+      const shown = this.page.getByRole('article')
+      await expect.poll(async () => (await version.innerText()).includes((await shown.getAttribute('aria-label'))!)).toBe(true)
+      const restore = shown.getByRole('button', { name: `Restore file ${path}` })
       await expect(restore).toBeEnabled()
-      if (!(await history.innerText()).includes(text)) continue
+      if (!(await shown.innerText()).includes(text)) continue
       await restore.click()
-      await history.waitFor({ state: 'hidden' })
+      await this.page.getByRole('button', { name: 'Open file' }).click()
       return
     }
-    throw new Error(`no version in the history shows "${text}"`)
+    throw new Error(`no version of ${path} in the history shows "${text}"`)
   }
 
   async delete(path: string) {

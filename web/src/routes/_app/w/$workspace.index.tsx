@@ -4,7 +4,6 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ComponentProps, useCallback, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
-import { HistoryDialog } from '@/components/history-dialog'
 import {
   ApiError,
   commitUrl,
@@ -147,7 +146,6 @@ function Workspace({ slug }: { slug: string }) {
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
   const [isCommitting, setIsCommitting] = useState(false)
   const [isResolving, setIsResolving] = useState(false)
-  const [isShowingHistory, setIsShowingHistory] = useState(false)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
 
@@ -157,7 +155,7 @@ function Workspace({ slug }: { slug: string }) {
     void navigate({ search: { file: path }, replace: !file })
   }
   const tabs = useFileTabs(slug, file, show)
-  const showHistory = () => void navigate({ to: '/w/$workspace/history', params: { workspace: slug } })
+  const showHistory = (path?: string) => void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { path } })
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
@@ -291,8 +289,8 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: () => setIsCommitting(true) },
     { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
-    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => setIsShowingHistory(true) },
-    { id: 'all-history', title: 'Show history of the workspace', run: showHistory },
+    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory(file) },
+    { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists, run: () => void showInPreview() },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!compiled, run: () => void exportPdf() },
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
@@ -378,7 +376,7 @@ function Workspace({ slug }: { slug: string }) {
           label="More"
           align="end"
           entries={[
-            { label: 'History', icon: <History size={14} />, run: showHistory },
+            { label: 'History', icon: <History size={14} />, run: () => showHistory() },
             { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
             ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
             ...(workspace.role === 'admin'
@@ -490,7 +488,7 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.tabRow)}>
               <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={tabs.close} />
               <div {...stylex.props(styles.tabActions)}>
-                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => setIsShowingHistory(true)}>
+                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory(file)}>
                   <History size={15} />
                 </IconButton>
                 <span {...stylex.props(styles.rule)} />
@@ -559,9 +557,6 @@ function Workspace({ slug }: { slug: string }) {
       {isCommitting && sessionId && session && <CommitDialog slug={slug} session={session} branch={branch} onClose={() => setIsCommitting(false)} />}
       {sessionId && (
         <ResolveDialog key={sessionId} slug={slug} session={sessionId} branch={branch} conflicts={conflicts} isOpen={isResolving} onClose={() => setIsResolving(false)} />
-      )}
-      {isShowingHistory && file && (
-        <HistoryDialog slug={slug} session={sessionId ?? ''} branch={branch} path={file} canEdit={sessionId !== null} onClose={() => setIsShowingHistory(false)} />
       )}
       <ConfirmDialog
         isOpen={deleting !== null}

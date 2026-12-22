@@ -205,6 +205,19 @@ test('a file is restored from the history, and what it replaced is kept', async 
   await expect.poll(() => alice.savedText('main.typ')).toBe("Bob's draft.\n")
 })
 
+test("the clock above a file opens the file's history", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('chapters/rooms.typ', 'Twelve rooms.\n')
+  await alice.commit('Count the rooms')
+  await alice.open('main.typ')
+
+  const { page } = alice
+  await page.getByRole('button', { name: 'File history' }).click()
+  await expect(page).toHaveURL((url) => url.pathname === `${alice.session.workspacePage}/history` && url.searchParams.get('path') === 'main.typ')
+  await expect(version(page, 'Change main.typ, chapters/rooms.typ')).toBeVisible()
+  await expect(version(page, 'Count the rooms')).toHaveCount(0)
+})
+
 test('the whole workspace is restored without committing it', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.replace('main.typ', '= New\n')

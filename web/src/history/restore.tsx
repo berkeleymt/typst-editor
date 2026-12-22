@@ -3,6 +3,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
 import { ApiError, startSession, workspaceQuery } from '@/lib/api'
+import { rememberEditing } from '@/lib/editing'
 import { editsQuery, restoreFile, restoreWorkspace, type Source } from '@/lib/history'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
@@ -61,9 +62,8 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
       const check = { as_of: opened.data?.as_of ?? new Date(0).toISOString(), force }
       if ('path' in target) await restoreFile(slug, id, { path: target.path, ...target.source, ...check })
       else await restoreWorkspace(slug, id, { commit: target.commit, ...check })
-      return id
     },
-    onSuccess: async (session, { target }) => {
+    onSuccess: async (_, { target }) => {
       onRestored()
       const file = 'path' in target ? target.path : undefined
       toast({
@@ -72,7 +72,10 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
         detail: "It isn't on main until someone commits.",
         action: {
           label: file ? 'Open file' : 'Open workspace',
-          run: () => void navigate({ to: '/w/$workspace/s/$session', params: { workspace: slug, session }, search: { file } }),
+          run: () => {
+            rememberEditing(slug, true)
+            void navigate({ to: '/w/$workspace', params: { workspace: slug }, search: { file } })
+          },
         },
       })
       await Promise.all(['log', 'log-paths', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
