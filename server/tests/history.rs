@@ -69,18 +69,11 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
     assert_eq!(g.notices[0]["saved"], saved);
 
     // What it replaced is listed, with all of Grace's text, for anyone in the session.
-    let list = graces.get("saved?path=main.typ").await.json();
-    assert_eq!(list.as_array().unwrap().len(), 1);
+    let list = grace.log("docs", "saved", "path=main.typ").await;
+    assert_eq!(list.len(), 1);
     assert_eq!(list[0]["id"], saved);
-    assert_eq!(list[0]["replaced_by"], "Ada");
-    let kept = grace
-        .get(&format!(
-            "{}/saved/{}",
-            graces.path,
-            saved.as_str().unwrap()
-        ))
-        .await;
-    assert_eq!(kept.text(), full);
+    assert_eq!(list[0]["author"]["name"], "Ada");
+    assert_eq!(grace.saved("docs", &saved).await, full);
 
     // Grace puts her text back; that in turn keeps what it replaces.
     let back = graces
@@ -90,8 +83,7 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
     assert!(back["saved"].is_string());
     a.shows("main.typ", full).await;
     session.saved("main.typ", full).await;
-    let list = session.get("saved").await.json();
-    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(ada.log("docs", "saved", "").await.len(), 2);
 }
 
 #[tokio::test]
@@ -140,7 +132,7 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
         .post(&restore, theirs)
         .await
         .expect(StatusCode::FORBIDDEN);
-    viewer.get(&format!("{}/saved", session.path)).await.ok();
+    assert_eq!(viewer.log("docs", "saved", "").await.len(), 1);
 }
 
 fn summaries(entries: &Value) -> Vec<String> {
@@ -626,7 +618,7 @@ async fn the_history_shows_outside_pushes_in_order() {
     assert_eq!(log(&person).await, ["Clock behind"]);
 
     remote.push("One more", &[("main.typ", "= More\n")]);
-    let of_file = ada.get("/api/w/docs/history?path=main.typ").await.json();
+    let of_file = ada.log("docs", "commit", "path=main.typ").await;
     assert_eq!(of_file[0]["summary"], "One more");
 }
 
@@ -721,12 +713,9 @@ async fn a_file_that_became_a_folder_can_be_restored_and_back() {
     assert_eq!(session.read("notes").await.text(), "A file.\n");
     assert_eq!(session.read("b/x.typ").await.text(), "In b.\n");
     for (path, was) in [("notes/a.typ", "Grace's.\nMore.\n"), ("b", "A file now.\n")] {
-        let saved = ada
-            .get(&format!("{}/saved?path={path}", session.path))
-            .await
-            .json();
-        let id = saved[0]["id"].as_str().unwrap();
-        let content = ada.get(&format!("/api/w/docs/saved/{id}")).await.text();
+        let query = format!("path={path}");
+        let saved = ada.log("docs", "saved", &query).await;
+        let content = ada.saved("docs", &saved[0]["id"]).await;
         assert_eq!(content, was, "{path}");
     }
 
