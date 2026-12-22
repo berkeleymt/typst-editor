@@ -13,7 +13,7 @@ const styles = stylex.create({
   grow: { flexGrow: 1, minWidth: 'min-content' },
   body: { display: 'flex', flexGrow: 1, minHeight: 0, paddingInline: 8 },
   last: { paddingBottom: 8 },
-  islands: { display: 'flex', flexGrow: 1, minWidth: 0, minHeight: 0 },
+  islands: { display: 'flex', flexGrow: 1, flexBasis: 0, minWidth: 0, minHeight: 0 },
   sheet: {
     display: 'flex',
     flexGrow: 1,

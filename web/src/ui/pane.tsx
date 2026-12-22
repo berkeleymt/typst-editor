@@ -14,7 +14,8 @@ const styles = stylex.create({
   },
   grow: { flexGrow: 1, flexBasis: 0 },
   hidden: { display: 'none' },
-  fixed: (width: number) => ({ width, flexShrink: 0 }),
+  // Gives way when the window is too narrow, instead of pushing the rest out.
+  fixed: (width: number) => ({ width }),
   header: { display: 'flex', alignItems: 'center', gap: 4, height: 38, paddingInlineStart: 12, paddingInlineEnd: 6, flexShrink: 0 },
   lined: { height: 41, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.strip },
   flush: { height: 38, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.strip },

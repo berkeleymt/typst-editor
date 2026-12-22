@@ -21,7 +21,8 @@ const styles = stylex.create({
     fontVariantNumeric: 'tabular-nums',
   },
   flush: { height: 32, gap: 10, paddingInline: 8, borderTopWidth: 1, borderColor: color.line },
-  bare: { borderTopWidth: 0 },
+  // The room below matches what the eye sees between the text and the panels above.
+  bare: { height: 36, paddingBottom: 4, borderTopWidth: 0 },
   item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap' },
   hovered: { backgroundColor: color.hover, color: color.ink },
   space: { flexGrow: 1 },

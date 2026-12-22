@@ -143,3 +143,14 @@ test('text under the mouse is highlighted, and the document is prepared for a cl
   await expect(link).not.toHaveCSS('fill', gray)
   await expect(otters).toHaveCSS('background-color', none)
 })
+
+test('the preview gives way in a narrow window, instead of pushing the rest out', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Sixteen badgers.' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await expect(page.locator('.typst-pages')).toContainText('badgers', { timeout: 90_000 })
+
+  await page.setViewportSize({ width: 540, height: 850 })
+  await expect(page.getByRole('button', { name: 'Show only the preview' })).toBeInViewport({ ratio: 1 })
+  expect(await page.evaluate(() => [...document.querySelectorAll('#root > *')].map((el) => el.scrollWidth - el.clientWidth))).toEqual([0])
+})
