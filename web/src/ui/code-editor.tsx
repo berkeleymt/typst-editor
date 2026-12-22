@@ -8,6 +8,7 @@ import { yCollab } from 'y-codemirror.next'
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
+import { typstFolding } from '../lib/typst-folding'
 import { typstSyntax } from '../lib/typst-syntax'
 import { changeGutter, compareWith } from './change-gutter'
 import { codeTheme } from './code-theme'
@@ -101,6 +102,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
           keymap.of([indentWithTab]),
           EditorView.lineWrapping,
           typstSyntax,
+          typstFolding,
           codeTheme,
           yCollab(text, awareness, { undoManager: undoManagerFor(text) }),
           language ?? [],
