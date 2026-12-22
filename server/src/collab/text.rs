@@ -1,0 +1,154 @@
+//! The text inside a Yjs document.
+
+use anyhow::Result;
+use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update, updates::decoder::Decode};
+
+use crate::git::ops::changed_lines;
+
+/// The shared text inside each document; the web app uses the same name.
+pub const TEXT: &str = "content";
+
+pub fn content(doc: &Doc) -> String {
+    doc.get_or_insert_text(TEXT).get_string(&doc.transact())
+}
+
+/// The document's whole state, as one update.
+pub fn whole(doc: &Doc) -> Vec<u8> {
+    doc.transact()
+        .encode_state_as_update_v1(&StateVector::default())
+}
+
+pub fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Makes the document read `text` by replacing only the parts that differ, so
+/// that edits made elsewhere to the rest of it still land where they were
+/// typed. Says whether anything changed.
+pub fn set_text(doc: &Doc, text: &str) -> Result<bool> {
+    let shared = doc.get_or_insert_text(TEXT);
+    let mut txn = doc.transact_mut();
+    let current = shared.get_string(&txn);
+    if current == text {
+        return Ok(false);
+    }
+    // Without a newline at its end, a last line that text is added after would
+    // count as changed, and could be matched with a later copy of itself. So
+    // both get one for now.
+    let with_newline = |text: &str| {
+        let end = if text.ends_with('\n') { "" } else { "\n" };
+        format!("{text}{end}")
+    };
+    let (old, new) = (with_newline(&current), with_newline(text));
+    let parts = changed_parts(&old, &new)?;
+    if old != current {
+        shared.insert(&mut txn, current.len() as u32, "\n");
+    }
+    // Last change first, so the offsets of those before it stay right.
+    for (at, old, new) in parts.into_iter().rev() {
+        // Offsets are in UTF-8 bytes (yrs's default), cut at character boundaries.
+        let prefix: usize = old
+            .chars()
+            .zip(new.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        let suffix: usize = old[prefix..]
+            .chars()
+            .rev()
+            .zip(new[prefix..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        let start = (at + prefix) as u32;
+        let removed = old.len() - prefix - suffix;
+        if removed > 0 {
+            shared.remove_range(&mut txn, start, removed as u32);
+        }
+        let inserted = &new[prefix..new.len() - suffix];
+        if !inserted.is_empty() {
+            shared.insert(&mut txn, start, inserted);
+        }
+    }
+    if new != text {
+        shared.remove_range(&mut txn, text.len() as u32, 1);
+    }
+    Ok(true)
+}
+
+/// The lines that differ, as (offset in `old`, old text, new text), in order.
+/// Lines changed one for one are separate parts.
+fn changed_parts<'a>(old: &'a str, new: &'a str) -> Result<Vec<(usize, &'a str, &'a str)>> {
+    let (old_at, new_at) = (line_offsets(old), line_offsets(new));
+    let changed = changed_lines(old.as_bytes(), new.as_bytes())?.into_iter();
+    Ok(changed
+        .map(|(o, n)| {
+            let old_text = &old[old_at[o.start]..old_at[o.end]];
+            (
+                old_at[o.start],
+                old_text,
+                &new[new_at[n.start]..new_at[n.end]],
+            )
+        })
+        .collect())
+}
+
+/// Where each line starts, and where the last one ends.
+fn line_offsets(text: &str) -> Vec<usize> {
+    let mut end = 0;
+    std::iter::once(0)
+        .chain(text.split_inclusive('\n').map(|line| {
+            end += line.len();
+            end
+        }))
+        .collect()
+}
+
+/// Applies a browser's update and says whether it changed the document.
+/// Deleting text adds nothing to the state vector, only to the delete set,
+/// so both are compared.
+pub fn apply_update(doc: &Doc, update: &[u8]) -> Result<bool> {
+    let before = doc.transact().snapshot();
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(update)?)?;
+    Ok(doc.transact().snapshot() != before)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The update a browser would send for `edit`, and the browser's document after it.
+    fn edit(browser: &Doc, edit: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut)) -> Vec<u8> {
+        let before = browser.transact().state_vector();
+        let text = browser.get_or_insert_text("content");
+        let mut txn = browser.transact_mut();
+        edit(&text, &mut txn);
+        txn.encode_diff_v1(&before)
+    }
+
+    #[test]
+    fn a_deletion_alone_counts_as_a_change() {
+        let browser = Doc::new();
+        let server = Doc::new();
+        let typed = edit(&browser, |text, txn| text.insert(txn, 0, "hello world"));
+        assert!(apply_update(&server, &typed).unwrap());
+
+        let deleted = edit(&browser, |text, txn| text.remove_range(txn, 5, 6));
+        assert!(apply_update(&server, &deleted).unwrap());
+        assert_eq!(content(&server), "hello");
+    }
+
+    #[test]
+    fn a_resend_is_not_a_change() {
+        let browser = Doc::new();
+        let server = Doc::new();
+        let typed = edit(&browser, |text, txn| text.insert(txn, 0, "hello world"));
+        let deleted = edit(&browser, |text, txn| text.remove_range(txn, 0, 6));
+        assert!(apply_update(&server, &typed).unwrap());
+        assert!(apply_update(&server, &deleted).unwrap());
+        assert!(!apply_update(&server, &typed).unwrap());
+        assert!(!apply_update(&server, &deleted).unwrap());
+        assert_eq!(content(&server), "world");
+    }
+}
