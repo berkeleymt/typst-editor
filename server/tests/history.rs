@@ -594,6 +594,30 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
         .expect(StatusCode::NOT_FOUND);
 }
 
+/// What is remembered from reading the history once still gives the right
+/// answer the next time, also after another commit.
+#[tokio::test]
+async fn reading_the_history_again_gives_the_same_commits() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    remote.push("Notes", &[("notes.typ", "Notes.\n")]);
+    session.saved("notes.typ", "Notes.\n").await;
+
+    let log = "/api/w/docs/log";
+    let first = ada.get(log).await.json();
+    assert_eq!(support::names(&first["entries"][0]["files"]), ["notes.typ"]);
+    assert_eq!(ada.get(log).await.json(), first);
+
+    session.write("main.typ", "= After\n").await.ok();
+    session.commit("After").await.ok();
+    let after = ada.get(log).await.json();
+    assert_eq!(support::names(&after["entries"][0]["files"]), ["main.typ"]);
+    assert_eq!(after["entries"][1], first["entries"][0]);
+}
+
 /// A path that was a file is a folder now, and the other way round: restoring
 /// one file or everything puts back what was there, and saves what goes.
 #[tokio::test]
@@ -840,6 +864,82 @@ async fn a_renamed_file_can_be_restored_to_before_its_rename() {
     // Before it was there under any name.
     let body = json!({ "path": "paper.typ", "commit": before_it });
     ada.post(&restore, body).await.expect(StatusCode::NOT_FOUND);
+}
+
+/// The history lists a version under the name the file had then. It goes back
+/// into the file under its name now, not beside it.
+#[tokio::test]
+async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let first_text = "First.\nAnd more.\n";
+    // Another file had the later name then.
+    let files = [("draft.typ", first_text), ("essay.typ", "Another.\n")];
+    remote.push("First", &files);
+    let first = remote.head().to_string();
+    remote.delete("Drop the other", "essay.typ");
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let restore = format!("{}/restore", session.path);
+    let by_old_name = json!({ "path": "draft.typ", "commit": first });
+
+    session.rename("draft.typ", "essay.typ").await.ok();
+    session.commit("Rename the draft").await.ok();
+    let second_text = "Second.\nAnd more.\n";
+    session.write("essay.typ", second_text).await.ok();
+    session.commit("Edit the essay").await.ok();
+    let restored = ada.post(&restore, by_old_name.clone()).await.json();
+    assert_eq!(restored["path"], "essay.typ");
+    assert_eq!(session.read("essay.typ").await.text(), first_text);
+    let saved = restored["saved"].clone();
+
+    // Also through a rename that isn't committed, and warned about under the new name.
+    session.rename("essay.typ", "paper.typ").await.ok();
+    let edits = format!("{}/edits?path=draft.typ", session.path);
+    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    graces.write("paper.typ", "Grace's.\n").await.ok();
+    let mut warned = by_old_name.clone();
+    warned["as_of"] = opened;
+    let refused = ada.post(&restore, warned).await;
+    let refused = refused.expect(StatusCode::CONFLICT);
+    let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(refused["path"], "paper.typ");
+    // Going ahead replaces the file she was warned about, also if there is a
+    // new one under the old name by then.
+    graces.write("draft.typ", "New.\n").await.ok();
+    let mut confirmed = by_old_name.clone();
+    confirmed["into"] = refused["path"].clone();
+    confirmed["force"] = json!(true);
+    ada.post(&restore, confirmed).await.ok();
+    assert_eq!(session.read("paper.typ").await.text(), first_text);
+    assert_eq!(session.read("draft.typ").await.text(), "New.\n");
+    session.remove("draft.typ").await.ok();
+    let body = json!({ "path": "essay.typ", "saved": saved });
+    assert_eq!(ada.post(&restore, body).await.json()["path"], "paper.typ");
+    assert_eq!(session.read("paper.typ").await.text(), second_text);
+    let files = session.files().await;
+    let old = ["draft.typ", "essay.typ"].map(str::to_owned);
+    assert!(!old.iter().any(|name| files.contains(name)), "{files:?}");
+
+    // Two files were moved away from the name: neither is replaced.
+    session.write("essay.typ", "Unrelated.\n").await.ok();
+    session.rename("essay.typ", "a.typ").await.ok();
+    let restored = ada.post(&restore, by_old_name.clone()).await.json();
+    assert_eq!(restored["path"], "draft.typ");
+    assert_eq!(session.read("a.typ").await.text(), "Unrelated.\n");
+    assert_eq!(session.read("paper.typ").await.text(), second_text);
+    session.remove("draft.typ").await.ok();
+
+    // A deleted file comes back under the name it had.
+    session.remove("paper.typ").await.ok();
+    session.commit("Delete the paper").await.ok();
+    let restored = ada.post(&restore, by_old_name).await.json();
+    assert_eq!(restored["path"], "draft.typ");
+    assert_eq!(session.read("draft.typ").await.text(), first_text);
 }
 
 /// Grace edits a file and commits it, or deletes it, while Ada looks at an old
