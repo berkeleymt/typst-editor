@@ -1,9 +1,10 @@
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
+import { history, historyKeymap } from '@codemirror/commands'
 import { presentableDiff } from '@codemirror/merge'
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, EditorView, keymap } from '@codemirror/view'
 import { useEffect, useEffectEvent, useRef } from 'react'
 
+import { defaultKeys } from '../lib/editor-setup'
 import { typstSyntax } from '../lib/typst-syntax'
 import { codeTheme } from './code-theme'
 import { color, text } from './tokens.stylex'
@@ -52,7 +53,7 @@ export function ClashText({ label, initial, against, onChange }: Props) {
       parent: parent.current!,
       doc: initial,
       extensions: [
-        isReadOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [history(), keymap.of([...defaultKeymap, ...historyKeymap])],
+        isReadOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [history(), keymap.of([...defaultKeys, ...historyKeymap])],
         EditorView.contentAttributes.of({ 'aria-label': label }),
         EditorView.lineWrapping,
         typstSyntax,

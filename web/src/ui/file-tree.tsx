@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { type MouseEvent, type ReactNode, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Button, Collection, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, Virtualizer } from 'react-aria-components'
 
 import { Avatar } from './avatar'
@@ -155,6 +155,9 @@ type Props = {
   tight?: boolean
   /** Straight on the window, with no line under the title until the list is scrolled. */
   bare?: boolean
+  /** Goes to this file's row, then calls `onWent`. */
+  goTo?: string | null
+  onWent?: () => void
   onSelect: (path: string) => void
   /** The mouse is over this file now, or over none. */
   onPoint?: (path: string | null) => void
@@ -198,6 +201,10 @@ function foldersIn(nodes: TreeNode[]): string[] {
   return nodes.flatMap((n) => (n.children ? [n.path, ...foldersIn(n.children)] : []))
 }
 
+function rowsShown(nodes: TreeNode[], closed: Set<string>): string[] {
+  return nodes.flatMap((n) => [n.path, ...(n.children && !closed.has(n.path) ? rowsShown(n.children, closed) : [])])
+}
+
 function withNew(nodes: TreeNode[], dir: string, isFolder: boolean, at = ''): TreeNode[] {
   const mapped = nodes.map((n) => (n.children ? { ...n, children: withNew(n.children, dir, isFolder, n.path) } : n))
   return at === dir ? [{ id: isFolder ? folderId(NEW) : NEW, name: '', path: NEW, children: isFolder ? [] : undefined }, ...mapped] : mapped
@@ -209,7 +216,7 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, onSelect, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, goTo, onWent, onSelect, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
   const [scrolled, setScrolled] = useState(false)
@@ -232,6 +239,28 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const beside = selected ? parentOf(selected) : ''
   const target = folder ?? (folders.includes(beside) ? beside : '')
   const expanded = folders.filter((path) => !closed.has(path))
+
+  const root = useRef<HTMLDivElement>(null)
+  // Its folders open before the row is looked for.
+  if (goTo && [...closed].some((path) => goTo.startsWith(`${path}/`))) setClosed(new Set([...closed].filter((path) => !goTo.startsWith(`${path}/`))))
+  const goToRow = useEffectEvent((path: string) => {
+    const list = root.current?.querySelector<HTMLElement>('[role=treegrid]')
+    onWent?.()
+    const index = rowsShown(base, closed).indexOf(path)
+    if (!list || index < 0) return
+    // Only the rows in sight exist, so it is scrolled to by where it will be.
+    const top = TOP + index * ROW_HEIGHT
+    if (top < list.scrollTop || top + ROW_HEIGHT > list.scrollTop + list.clientHeight) list.scrollTop = top - (list.clientHeight - ROW_HEIGHT) / 2
+    const focus = (tries: number) => {
+      const row = list.querySelector<HTMLElement>(`[data-key="${CSS.escape(path)}"]`)
+      if (row) row.focus()
+      else if (tries > 0) requestAnimationFrame(() => focus(tries - 1))
+    }
+    focus(20)
+  })
+  useEffect(() => {
+    if (goTo) goToRow(goTo)
+  }, [goTo])
 
   function point(path: string | null) {
     if (path === pointed.current) return
@@ -437,7 +466,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   }
 
   return (
-    <div {...stylex.props(styles.root)}>
+    <div ref={root} {...stylex.props(styles.root)}>
       <PaneHeader title={heading ?? title} flush={tight} bare={bare} scrolled={scrolled}>
         {actions}
         {canEdit && (

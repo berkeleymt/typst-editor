@@ -1,3 +1,4 @@
+import { gotoLine } from '@codemirror/search'
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueries, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
@@ -33,7 +34,7 @@ import { Entry } from '@/history/entry'
 import { type HistoryAbout, HistoryMenu } from '@/history/history-menu'
 import { Loading } from '@/history/notes'
 import { useCommit } from '@/history/use-commit'
-import { type Command, useCommands } from '@/lib/commands'
+import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, logEntryQuery } from '@/lib/history'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
@@ -47,6 +48,7 @@ import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
 import { People } from '@/ui/avatar'
 import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
+import type { EditorHandle } from '@/ui/code-editor'
 import { ConfirmDialog } from '@/ui/dialog'
 import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { type ExtraTab, FileTabs } from '@/ui/file-tabs'
@@ -54,7 +56,7 @@ import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { BarGroup, Frame, Where } from '@/ui/frame'
 import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, TriangleAlert } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
-import { Palette } from '@/ui/palette'
+import { Palette, type PaletteMode } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
@@ -191,6 +193,7 @@ function Workspace({ slug }: { slug: string }) {
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
 
   const [isTreeShown, setIsTreeShown] = useState(true)
+  const [treeGoTo, setTreeGoTo] = useState<string | null>(null)
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
@@ -200,8 +203,8 @@ function Workspace({ slug }: { slug: string }) {
   const [relative, setRelative] = useStoredSwitch('typst-editor:relative-numbers')
   const [vimMode, setVimMode] = useState('normal')
 
-  const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
-  function openPalette(mode: 'files' | 'commands') {
+  const [palette, setPalette] = useState<PaletteMode | null>(null)
+  function openPalette(mode: PaletteMode) {
     announceTyping()
     setPalette(mode)
   }
@@ -424,6 +427,7 @@ function Workspace({ slug }: { slug: string }) {
   // The document that images can be put in.
   const typing = sessionId && file && shown === file && isSourceShown && file.endsWith('.typ') ? file : null
   const openSource = useRef<LiveSourceHandle>(null)
+  const editor = useRef<EditorHandle>(null)
   function insertImages(paths: string[], into: string) {
     if (openSource.current?.path === into) openSource.current.insertImages(paths)
     else toast({ tone: 'bad', title: `Open ${into} to insert the image` })
@@ -531,25 +535,35 @@ function Workspace({ slug }: { slug: string }) {
     show(path)
   }
 
-  const commands: Command[] = [
+  const togglePreview = () => setView(isPreviewShown ? 'write' : 'split')
+  function goToInTree() {
+    if (!file) return
+    setIsTreeShown(true)
+    setTreeGoTo(file)
+  }
+
+  const ownCommands: Command[] = [
     { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open', 'e', 'edit'], run: () => openPalette('files'), runWith: openByName },
+    { id: 'text', title: 'Search text in every file', shortcut: 'mod+shift+f', run: () => openPalette('text') },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId && !browsed, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
-    { id: 'changes', title: 'Show what changed', enabled: canCommit, run: () => setIsCommitOpen(true) },
+    { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: canCommit, run: () => setIsCommitOpen(!isCommitOpen) },
     { id: 'resolve', title: 'Resolve conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory({ path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
     { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !openCommit, run: () => void showInPreview() },
+    { id: 'preview', title: isPreviewShown ? 'Hide the preview' : 'Show the preview', shortcut: 'mod+alt+b', enabled: hasPages, run: togglePreview },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: hasPages, run: exportPdf },
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
     { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
+    { id: 'in-tree', title: 'Go to the open file in the file tree', shortcut: 'mod+shift+e', enabled: !!file && treeFiles.includes(file), run: goToInTree },
+    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(gotoLine) },
     { id: 'close', title: 'Close this file', ex: ['q', 'quit', 'wq', 'x'], enabled: !!compared || !!openCommit || !!file, run: () => (openCommit ? commitTabs.close(openCommit) : compared ? closeChanges() : file && tabs.close(file)) },
     { id: 'vim', title: vim ? 'Turn vim keys off' : 'Turn vim keys on', run: () => setVim(!vim) },
     { id: 'stop', title: 'Stop editing', enabled: !!sessionId, run: () => switchTo(false) },
   ]
-  useCommands(commands)
 
   // A commit's pages are of other files than the ones listed here.
   const hasCommitPages = !!opened.version && !!opened.main
@@ -581,13 +595,14 @@ function Workspace({ slug }: { slug: string }) {
       )
     }
     if (isImage(file)) return <ImageView src={fileUrlAt(at, file)} path={file} />
-    if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
+    if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} editor={editor} workspace={slug} commit={main.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
       socket &&
       session && (
         <LiveSource
           key={file}
           {...editorOptions}
+          editor={editor}
           handle={openSource}
           socket={socket}
           path={file}
@@ -613,6 +628,16 @@ function Workspace({ slug }: { slug: string }) {
     onClose: () => commitTabs.close(id),
   }))
   if (compared) extraTabs.push({ id: 'changes', name: 'Uncommitted changes', icon: <GitCommitHorizontal size={14} />, onClose: closeChanges })
+
+  const isFileShowing = !openCommit && !compared
+  const allTabs = [
+    ...tabs.paths.map((path) => ({ name: nameOf(path), run: () => (path === file && isFileShowing ? undefined : show(path)) })),
+    ...extraTabs.map(({ name, onSelect }) => ({ name, run: () => onSelect?.() })),
+  ]
+  // Elsewhere than on macOS, Alt has the tabs in Zed and VS Code too.
+  const toTabs = allTabs.slice(0, 9).map(({ name, run }, i): Command => ({ id: `tab-${i + 1}`, title: `Go to tab ${i + 1}: ${name}`, shortcut: `${isMac ? 'ctrl' : 'alt'}+${i + 1}`, run }))
+  const commands = [...ownCommands, ...toTabs]
+  useCommands(commands)
 
   function commitPane() {
     if (opened.error) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{opened.error.message}</EmptyState>
@@ -725,7 +750,7 @@ function Workspace({ slug }: { slug: string }) {
           )}
         </>
       )}
-      <IconToggle plain label={isPreviewShown ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!hasPages} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
+      <IconToggle plain label={isPreviewShown ? 'Hide preview' : 'Show preview'} keys="mod+alt+b" size="sm" isDisabled={!hasPages} isSelected={isPreviewShown} onChange={togglePreview}>
         <PanelRight size={15} />
       </IconToggle>
     </>
@@ -763,6 +788,8 @@ function Workspace({ slug }: { slug: string }) {
                   bare
                   files={treeFiles}
                   selected={file}
+                  goTo={treeGoTo}
+                  onWent={() => setTreeGoTo(null)}
                   changes={sessionId ? changes : undefined}
                   renames={renames}
                   errors={errorFiles}
