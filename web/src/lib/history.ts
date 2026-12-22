@@ -6,6 +6,7 @@ import type { FileEdits } from './generated/FileEdits'
 import type { LogAuthor } from './generated/LogAuthor'
 import type { LogEntry } from './generated/LogEntry'
 import type { LogPage } from './generated/LogPage'
+import type { MainView } from './generated/MainView'
 
 export type { LogAuthor, LogEntry }
 
@@ -50,6 +51,14 @@ export const logPathsQuery = (slug: string) =>
   queryOptions({
     queryKey: ['log-paths', slug],
     queryFn: () => json<string[]>(`/api/w/${slug}/log/paths`),
+  })
+
+/** Every file in the workspace at a commit. */
+export const filesAtQuery = (slug: string, commit: string) =>
+  queryOptions({
+    queryKey: ['files-at', slug, commit],
+    queryFn: () => json<MainView>(filesAtUrl(slug, commit)),
+    staleTime: Infinity,
   })
 
 /** Where a version of a file is kept. Neither kind ever changes. */

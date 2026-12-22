@@ -303,3 +303,44 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await expect(page.getByText('Restored chapters/rooms.typ')).toBeVisible()
   expect(await alice.savedText('chapters/rooms.typ')).toBe('Sixteen rooms.\n')
 })
+
+test('the whole workspace can be browsed as it was, with its preview', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Zoo guide.\n#include "part.typ"\n', 'part.typ': 'Sixteen badgers.\n' }, 'Alice')
+  await alice.replace('part.typ', 'Forty otters.\n')
+  await alice.commit('Swap the animals')
+
+  const { page } = alice
+  await openHistory(alice)
+  await version(page, 'Change main.typ, part.typ').click()
+  await shown(page).getByRole('button', { name: 'Browse this version' }).click()
+
+  const preview = page.locator('.typst-pages')
+  await expect(preview).toContainText('badgers', { timeout: 60_000 })
+  await expect(preview).not.toContainText('otters')
+
+  await page.getByRole('row', { name: 'part.typ' }).click()
+  const editor = page.locator('.cm-content')
+  await expect(editor).toContainText('Sixteen badgers.')
+  await expect(preview).toContainText('Zoo guide.')
+  await editor.click()
+  await page.keyboard.type('Changed ')
+  await expect(editor).toHaveText('Sixteen badgers.')
+  expect(await alice.savedText('part.typ')).toBe('Forty otters.\n')
+
+  await page.getByRole('button', { name: 'Back to history' }).click()
+  await expect(shown(page)).toHaveAccessibleName('Change main.typ, part.typ')
+})
+
+test("an old file that doesn't compile doesn't show another file's pages", async ({ startSession }) => {
+  const [alice] = await startSession({ 'good.typ': 'Sixteen badgers.\n', 'broken.typ': '#include "gone.typ"\n' }, 'Alice')
+
+  const { page } = alice
+  await openHistory(alice)
+  await shown(page).getByRole('button', { name: 'Browse this version' }).click()
+  await page.getByRole('row', { name: 'good.typ' }).click()
+  const preview = page.locator('.typst-pages')
+  await expect(preview).toContainText('badgers', { timeout: 60_000 })
+  await page.getByRole('row', { name: 'broken.typ' }).click()
+  await expect(page.getByText('1 error')).toBeVisible({ timeout: 60_000 })
+  await expect(preview).not.toContainText('badgers')
+})

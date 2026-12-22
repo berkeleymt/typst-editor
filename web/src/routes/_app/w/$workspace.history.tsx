@@ -40,6 +40,7 @@ function HistoryPage() {
       // Replaced, so going back leaves the history instead of stepping through everything looked at.
       onFilter={(filter) => navigate({ search: filter, replace: true })}
       onSelect={(id) => navigate({ search: (old) => ({ ...old, entry: id }), replace: true })}
+      onBrowse={(commit) => navigate({ to: '/w/$workspace/history/$commit', params: { workspace, commit } })}
     />
   )
 }
