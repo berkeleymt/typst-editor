@@ -81,8 +81,8 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
   }, [isSettled])
 
   const parts = useMemo(
-    () => (conflict && conflict.mine !== null && conflict.theirs !== null ? partsOf(conflict.base, conflict.mine, conflict.theirs) : null),
-    [conflict],
+    () => (isOpen && conflict && conflict.mine !== null && conflict.theirs !== null ? partsOf(conflict.base, conflict.mine, conflict.theirs) : null),
+    [isOpen, conflict],
   )
 
   const settle = useMutation({
@@ -93,11 +93,13 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
     onSettled: () => queryClient.invalidateQueries(sessionQuery(slug, session)),
   })
 
-  if (!conflict) return null
+  if (!isOpen || !conflict) return null
 
   const { path } = conflict
-  const draft = drafts[path] ?? { choices: {} }
-  const change = (next: (old: Draft) => Draft) => setDrafts((all) => ({ ...all, [path]: next(all[path] ?? { choices: {} }) }))
+  // A file can be called `constructor`, which every object has.
+  const draftIn = (all: Record<string, Draft>): Draft => (Object.hasOwn(all, path) ? all[path] : { choices: {} })
+  const draft = draftIn(drafts)
+  const change = (next: (old: Draft) => Draft) => setDrafts((all) => ({ ...all, [path]: next(draftIn(all)) }))
   const clashes = parts?.filter((p) => p.kind === 'clash') ?? []
   const left = parts ? clashes.filter((c) => !draft.choices[c.key]?.pick).length : draft.whole ? 0 : 1
   const by = conflict.edited_by.map((p) => p.name).join(', ')
