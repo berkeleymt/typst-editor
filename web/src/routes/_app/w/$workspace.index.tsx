@@ -4,7 +4,6 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ComponentProps, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
-import { ResolveDialog } from '@/components/resolve-dialog'
 import {
   ApiError,
   commitUrl,
@@ -57,6 +56,7 @@ import { CommitDialog } from '@/workspace/commit-dialog'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
 import { CommittedSource, ImageView, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
+import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { movedPath, useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
@@ -607,8 +607,8 @@ function Workspace({ slug }: { slug: string }) {
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
       {sessionId && session && workspace.draft_descriptions && <DraftAhead slug={slug} session={session} />}
       {isCommitting && sessionId && session && <CommitDialog slug={slug} session={session} branch={branch} onClose={() => setIsCommitting(false)} />}
-      {isResolving && sessionId && (
-        <ResolveDialog slug={slug} session={sessionId} branch={branch} conflicts={conflicts} onClose={() => setIsResolving(false)} />
+      {sessionId && (
+        <ResolveDialog key={sessionId} slug={slug} session={sessionId} branch={branch} conflicts={conflicts} isOpen={isResolving} onClose={() => setIsResolving(false)} />
       )}
       <ConfirmDialog
         isOpen={deleting !== null}
