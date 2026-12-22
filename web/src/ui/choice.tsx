@@ -32,6 +32,7 @@ const styles = stylex.create({
   },
   boxHovered: { boxShadow: `inset 0 0 0 1px ${color.ink3}` },
   boxOn: { backgroundColor: color.accent, boxShadow: 'none' },
+  quiet: { width: 14, height: 14, backgroundColor: 'transparent', color: color.ink2 },
   track: {
     flexShrink: 0,
     width: 28,
@@ -89,7 +90,8 @@ const styles = stylex.create({
 type Labelled<T> = Omit<T, 'className' | 'style' | 'children'> & { children: ReactNode }
 
 /** Without children it needs an `aria-label`. */
-export function Checkbox({ children, ...props }: Partial<Labelled<CheckboxProps>>) {
+/** `quiet` has no fill, for a column of them next to other things. */
+export function Checkbox({ children, quiet, ...props }: Partial<Labelled<CheckboxProps>> & { quiet?: boolean }) {
   return (
     <AriaCheckbox {...props} className={(s) => cls(styles.row, s.isDisabled && shared.disabled)}>
       {(s) => (
@@ -97,12 +99,13 @@ export function Checkbox({ children, ...props }: Partial<Labelled<CheckboxProps>
           <span
             {...stylex.props(
               styles.box,
+              quiet && styles.quiet,
               s.isHovered && styles.boxHovered,
-              (s.isSelected || s.isIndeterminate) && styles.boxOn,
+              !quiet && (s.isSelected || s.isIndeterminate) && styles.boxOn,
               s.isFocusVisible && shared.focus,
             )}
           >
-            {s.isIndeterminate ? <Minus size={12} weight="bold" /> : s.isSelected && <Check size={12} weight="bold" />}
+            {s.isIndeterminate ? <Minus size={quiet ? 10 : 12} weight="bold" /> : s.isSelected && <Check size={quiet ? 10 : 12} weight="bold" />}
           </span>
           {children}
         </>
