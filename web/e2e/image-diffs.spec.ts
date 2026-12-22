@@ -39,6 +39,17 @@ test('a commit shows the images it added, and old and new of those it changed', 
   await expectDrawn(page, 'new.png', 1)
   await expectDrawn(page, 'old.svg', 40)
   await expect(page.getByText("This image can't be shown.")).toBeVisible()
+
+  // A changed file says so only when it has no line counts.
+  await alice.open('main.typ')
+  await alice.replace('new.png', Buffer.concat([PIXEL, Buffer.from([0])]))
+  await alice.replace('main.typ', 'More')
+  await alice.commit('Change the pixel')
+  await openNewest(alice)
+  const file = (name: string) => page.getByRole('article').getByRole('heading', { name })
+  await expect(file('new.png')).toContainText('Changed')
+  await expect(file('main.typ').getByRole('img', { name: '1 added, 1 removed' })).toBeVisible()
+  await expect(file('main.typ')).not.toContainText('Changed')
 })
 
 test('a settled conflict about an image shows both versions and the result', async ({ startSession, server }) => {
