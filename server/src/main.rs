@@ -4,6 +4,7 @@ mod collab;
 mod config;
 mod db;
 mod git;
+mod typst;
 
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ pub struct AppState {
     pub oidc: Arc<auth::Oidc>,
     pub repos: Arc<git::Repos>,
     pub collab: Arc<collab::Collab>,
+    pub packages: Arc<typst::PackageCache>,
 }
 
 #[tokio::main]
@@ -43,6 +45,7 @@ async fn main() -> Result<()> {
         oidc,
         repos,
         collab: collab::Collab::new(db.clone()),
+        packages: Arc::new(typst::PackageCache::new(config.data_dir.join("packages"))),
     };
 
     tokio::spawn(async move {

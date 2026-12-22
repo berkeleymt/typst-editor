@@ -1,5 +1,6 @@
 //! HTTP JSON routes. Thin: each one checks who is asking and calls into the other modules.
 
+mod typst;
 mod workspaces;
 
 use axum::{
@@ -19,6 +20,7 @@ pub fn routes() -> Router<AppState> {
         .route("/readyz", get(readyz))
         .route("/api/me", get(me))
         .merge(workspaces::routes())
+        .merge(typst::routes())
 }
 
 async fn readyz(State(state): State<AppState>) -> Result<&'static str, ApiError> {

@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import type * as Y from 'yjs'
 import { type FormEvent, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
 import { Editor } from '@/components/editor'
@@ -29,6 +30,7 @@ import {
 } from '@/lib/api'
 import { type LiveFile, SessionSocket, userColor } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
+import { Preview } from '@/preview/preview'
 
 type Search = { file?: string }
 
@@ -46,6 +48,7 @@ export const Route = createFileRoute('/_app/w/$workspace/s/$session')({
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 const VIM_KEY = 'typst-editor:vim'
+const mainKey = (session: string) => `typst-editor:main:${session}`
 
 function SessionPage() {
   const { workspace: slug, session: id } = Route.useParams()
@@ -58,6 +61,9 @@ function SessionPage() {
 
   const [vimMode, setVimMode] = useState(() => localStorage.getItem(VIM_KEY) === 'on')
   const [committing, setCommitting] = useState(false)
+  const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
+  // The preview follows the open file unless it is pinned to one.
+  const [pinned, setPinned] = useState(() => localStorage.getItem(mainKey(id)))
   const [error, setError] = useState<string | null>(null)
 
   const refresh = useCallback(() => queryClient.invalidateQueries(sessionQuery(slug, id)), [queryClient, slug, id])
@@ -86,7 +92,17 @@ function SessionPage() {
     })
   }
 
-  const exists = file && session.files.some((f) => f.path === file)
+  const has = (path: string | null | undefined) => !!path && session.files.some((f) => f.path === path)
+  const exists = has(file)
+  const main =
+    (has(pinned) && pinned) || (exists && file?.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+
+  function togglePin() {
+    const next = pinned ? null : main
+    if (next) localStorage.setItem(mainKey(id), next)
+    else localStorage.removeItem(mainKey(id))
+    setPinned(next)
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -97,6 +113,17 @@ function SessionPage() {
         <span className="text-muted-foreground">/</span>
         <span className="truncate font-medium">{session.title}</span>
         {socket && <SyncStatus socket={socket} />}
+        {main && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={togglePin}
+            aria-pressed={!!pinned}
+            title={pinned ? 'The preview stays on this file. Click to follow the open file.' : 'Keep previewing this file while you open others.'}
+          >
+            {pinned ? `Preview pinned: ${main}` : 'Pin preview'}
+          </Button>
+        )}
         <Button variant="ghost" size="sm" onClick={toggleVim} aria-pressed={vimMode}>
           Vim {vimMode ? 'on' : 'off'}
         </Button>
@@ -135,13 +162,14 @@ function SessionPage() {
               {error}
             </p>
           )}
-          {exists && socket ? (
+          {file && exists && socket ? (
             <FilePane
               key={file}
               socket={socket}
               path={file}
               readOnly={!canEdit}
               vimMode={vimMode}
+              onLiveText={setLiveText}
             />
           ) : (
             <p className="m-auto text-sm text-muted-foreground">
@@ -149,6 +177,11 @@ function SessionPage() {
             </p>
           )}
         </section>
+        {main && (
+          <section className="min-w-0 flex-1 border-l">
+            <Preview workspace={slug} session={id} files={session.files} main={main} live={liveText} />
+          </section>
+        )}
       </div>
 
       {committing && (
@@ -216,9 +249,11 @@ type FilePaneProps = {
   path: string
   readOnly: boolean
   vimMode: boolean
+  /** Reports the file's live text while it is open, for the preview. */
+  onLiveText: (live: { path: string; text: Y.Text } | null) => void
 }
 
-function FilePane({ socket, path, readOnly, vimMode }: FilePaneProps) {
+function FilePane({ socket, path, readOnly, vimMode, onLiveText }: FilePaneProps) {
   if (IMAGE.test(path)) {
     return (
       <div className="grid flex-1 place-items-center overflow-auto p-6">
@@ -226,10 +261,10 @@ function FilePane({ socket, path, readOnly, vimMode }: FilePaneProps) {
       </div>
     )
   }
-  return <LivePane socket={socket} path={path} readOnly={readOnly} vimMode={vimMode} />
+  return <LivePane socket={socket} path={path} readOnly={readOnly} vimMode={vimMode} onLiveText={onLiveText} />
 }
 
-function LivePane({ socket, path, readOnly, vimMode }: FilePaneProps) {
+function LivePane({ socket, path, readOnly, vimMode, onLiveText }: FilePaneProps) {
   const { data: me } = useSuspenseQuery(meQuery)
   const file = useResource<LiveFile>(
     () => socket.open(path),
@@ -252,6 +287,11 @@ function LivePane({ socket, path, readOnly, vimMode }: FilePaneProps) {
   useEffect(() => {
     awareness?.setLocalStateField('user', user)
   }, [awareness, user])
+  useEffect(() => {
+    if (!text) return
+    onLiveText({ path, text })
+    return () => onLiveText(null)
+  }, [onLiveText, path, text])
 
   if (state === 'gone') {
     return <p className="m-auto text-sm text-muted-foreground">{path} isn't a text file, so it can't be edited here.</p>
