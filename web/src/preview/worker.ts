@@ -97,14 +97,16 @@ function setTree(next: typeof tree) {
   for (const path of cache.keys()) if (!next.has(path.slice(1))) cache.delete(path)
 }
 
-/** The font files Typst has now, by blob id: the bundled ones and the workspace's. */
 let bundledFonts: Uint8Array[] = []
+/** The fonts Typst has now: how many bundled ones, and the blob ids of the workspace's. */
 let loadedFonts = ''
 const isFont = (path: string) => /\.(ttf|otf|ttc|otc)$/i.test(path)
 
-async function loadWorkspaceFonts() {
+const wantedFonts = (paths: string[]) => [bundledFonts.length, ...paths.map((path) => tree.get(path))].join()
+
+async function updateFonts() {
   const paths = [...tree.keys()].filter(isFont)
-  const wanted = paths.map((path) => tree.get(path)).join()
+  const wanted = wantedFonts(paths)
   if (!compiler || wanted === loadedFonts) return
   const builder = createTypstFontBuilder()
   await builder.init({ getModule: () => compilerWasm })
@@ -130,12 +132,44 @@ async function loadWorkspaceFonts() {
   if (complete) loadedFonts = wanted
 }
 
+const fontUrl = (name: string) => `/api/typst/fonts/${name}`
+
+async function fetchFont(url: string) {
+  const response = await fetchKept(url)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+/** Where to get the emoji font, while it isn't here or on its way. */
+let emojiFontUrl: string | undefined
+
+/** Gets the emoji font without holding up the pages, then draws them again with it. */
+async function loadEmojiFont() {
+  const url = emojiFontUrl
+  if (!url) return
+  emojiFontUrl = undefined
+  try {
+    bundledFonts.push(await fetchFont(url))
+  } catch {
+    // The next compile tries again.
+    emojiFontUrl = url
+    return
+  }
+  enqueue(async () => {
+    // A newer compile that is on its way will have the font too.
+    if (lastCompiled?.id === latest) await compile(lastCompiled.id, lastCompiled.target)
+  })
+}
+
 async function loadFontFiles() {
   // The same font files the server's PDF export uses.
-  const names: string[] = await fetch('/api/typst/fonts').then((r) => r.json())
-  bundledFonts = await Promise.all(
-    names.map((name) => fetchKept(`/api/typst/fonts/${name}`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
-  )
+  const [names, emoji] = await Promise.all([
+    fetch('/api/typst/fonts').then((r): Promise<string[]> => r.json()),
+    fetch('/api/typst/emoji-font').then((r): Promise<string> => r.json()),
+  ])
+  // Not there without HTTPS; reading fails when the browser's storage is full or blocked.
+  const isKept = await self.caches?.match(fontUrl(emoji)).catch(() => undefined)
+  if (!isKept) emojiFontUrl = fontUrl(emoji)
+  bundledFonts = await Promise.all(names.filter((name) => isKept || name !== emoji).map((name) => fetchFont(fontUrl(name))))
 }
 
 async function init() {
@@ -153,6 +187,7 @@ async function init() {
     beforeBuild: [loadFonts(bundledFonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages())],
   })
   compiler = created
+  loadedFonts = wantedFonts([])
 }
 
 /** How much the compiler's memory may grow. It keeps what it worked out for every earlier version of the document. */
@@ -323,13 +358,16 @@ function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   return list
 }
 
+let lastCompiled: { id: number; target: Target } | undefined
+
 async function compile(id: number, target: Target) {
   if (!compiler) return
+  lastCompiled = { id, target }
   const { main } = target
   post({ type: 'compiling', id })
   const started = performance.now()
   await loadFilesOf(main)
-  await loadWorkspaceFonts()
+  await updateFonts()
   // Look again for what wasn't there: a file that failed to load, a package that failed to download.
   for (const path of files.missing) if (!live.has(path.slice(1))) compiler.unmapShadow(path)
   files.missing.clear()
@@ -345,40 +383,43 @@ async function compile(id: number, target: Target) {
   const pages = vector ? await drawer.draw(vector) : null
   const ms = performance.now() - started
   post({ type: 'compiled', id, target, pages, diagnostics: toDiagnostics(diagnostics), ms, bloated: pages !== null && (await bloated()) })
+  void loadEmojiFont()
 }
 
 let latest = 0
 // One message at a time, in order: a compile must see the edits sent before it.
 let queue = Promise.resolve()
+function enqueue(job: () => Promise<void>) {
+  queue = queue.then(job).catch((e) => post({ type: 'failed', message: e instanceof Error ? e.message : String(e) }))
+}
+
 self.onmessage = (event: MessageEvent<ToWorker>) => {
   const message = event.data
   if (message.type === 'compile') latest = message.id
-  queue = queue
-    .then(async () => {
-      switch (message.type) {
-        case 'init':
-          await init()
-          post({ type: 'ready' })
-          break
-        case 'tree':
-          filesUrl = message.filesUrl
-          setTree(new Map(message.files.map((f) => [f.path, f.blob])))
-          break
-        case 'text':
-          closed.delete(message.path)
-          live.set(message.path, message.text)
-          changed(message.path)
-          break
-        case 'close':
-          if (tree.has(message.path)) closed.set(message.path, tree.get(message.path)!)
-          else if (live.delete(message.path)) changed(message.path)
-          break
-        case 'compile':
-          // Let in what was typed during the last compile, and only compile the newest.
-          await new Promise((resolve) => setTimeout(resolve))
-          if (message.id === latest) await compile(message.id, message.target)
-          break
-      }
-    })
-    .catch((e) => post({ type: 'failed', message: e instanceof Error ? e.message : String(e) }))
+  enqueue(async () => {
+    switch (message.type) {
+      case 'init':
+        await init()
+        post({ type: 'ready' })
+        break
+      case 'tree':
+        filesUrl = message.filesUrl
+        setTree(new Map(message.files.map((f) => [f.path, f.blob])))
+        break
+      case 'text':
+        closed.delete(message.path)
+        live.set(message.path, message.text)
+        changed(message.path)
+        break
+      case 'close':
+        if (tree.has(message.path)) closed.set(message.path, tree.get(message.path)!)
+        else if (live.delete(message.path)) changed(message.path)
+        break
+      case 'compile':
+        // Let in what was typed during the last compile, and only compile the newest.
+        await new Promise((resolve) => setTimeout(resolve))
+        if (message.id === latest) await compile(message.id, message.target)
+        break
+    }
+  })
 }

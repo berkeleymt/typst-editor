@@ -21,11 +21,14 @@ test('the compiler and fonts are sent compressed, and kept even where the servic
   await person.open('main.typ')
   await expect(person.preview).toContainText('Demo', { timeout: 90_000 })
   expect([...encodings.keys()].some((url) => url.includes('web_compiler'))).toBe(true)
-  expect([...encodings].filter(([, encoding]) => encoding !== 'br')).toEqual([])
 
   // Keeping them finishes a moment after the preview starts.
   const kept = () => page.evaluate(async () => (await (await caches.open('typst-editor-v1')).keys()).map(({ url }) => url))
   await expect.poll(async () => (await kept()).filter(isLarge).length).toBeGreaterThanOrEqual(encodings.size)
+  // The emoji font comes after the pages.
+  const emojiFont: string = await (await page.request.get('/api/typst/emoji-font')).json()
+  await expect.poll(async () => (await kept()).some((url) => url.endsWith(emojiFont))).toBe(true)
+  expect([...encodings].filter(([, encoding]) => encoding !== 'br')).toEqual([])
   const asked: string[] = []
   page.on('request', (request) => {
     if (isLarge(request.url())) asked.push(request.url())
