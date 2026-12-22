@@ -330,12 +330,14 @@ pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, Expo
         }))
 }
 
-/// The line a byte is on in a data file, counted from 0.
+/// The line a byte is on in a data file, counted from 0. Lines end in `\n`,
+/// `\r\n` or `\r`; the CSV reader puts the start of a row after `\r\n` on its `\n`.
 fn line_of(bytes: &[u8], at: usize) -> usize {
     let before = &bytes[..at.min(bytes.len())];
-    let line = before.iter().filter(|&&b| b == b'\n').count();
-    // The CSV reader puts the start of a row after `\r\n` on its `\n`.
-    line + usize::from(before.ends_with(b"\r") && bytes.get(at) == Some(&b'\n'))
+    let ends_line = |&(i, &byte): &(usize, &u8)| {
+        byte == b'\n' || (byte == b'\r' && before.get(i + 1) != Some(&b'\n'))
+    };
+    before.iter().enumerate().filter(ends_line).count()
 }
 
 fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {

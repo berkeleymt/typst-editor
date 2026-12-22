@@ -244,6 +244,8 @@ async fn what_keeps_a_pdf_from_being_made_is_readable() {
         ("marked.csv", "\u{feff}a,b\nc\nx,y\n"),
         ("windows.typ", "#csv(\"windows.csv\")\n"),
         ("windows.csv", "a,b\r\nc\r\n"),
+        ("mac.typ", "#csv(\"mac.csv\")\n"),
+        ("mac.csv", "a,b\rc\r"),
     ];
     app.workspace("docs", &files).await;
     app.idp.person("ada", &[STAFF]);
@@ -253,6 +255,7 @@ async fn what_keeps_a_pdf_from_being_made_is_readable() {
         ("table", "data.json, line 3: failed to parse JSON"),
         ("marked", "marked.csv, line 2: failed to parse CSV"),
         ("windows", "windows.csv, line 2: failed to parse CSV"),
+        ("mac", "mac.csv, line 2: failed to parse CSV"),
     ] {
         let answer = ada
             .get(&format!("/api/w/docs/main/pdf?main={main}.typ"))
