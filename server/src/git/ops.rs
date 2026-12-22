@@ -106,6 +106,40 @@ pub fn with_both_sides(
     paths
 }
 
+/// `paths`, with everything that has to be committed along with them: the
+/// other side of renamed files, and deletions that make room for a chosen file
+/// (of a file named like a folder it is in, or of files in a folder that had
+/// its name).
+pub fn with_needed(
+    mut paths: Vec<String>,
+    changed: &[ChangedFile],
+    renames: &[(String, String)],
+) -> Vec<String> {
+    let inside = |path: &str, folder: &str| {
+        path.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    loop {
+        let before = paths.len();
+        paths = with_both_sides(paths, changed, renames);
+        for file in changed {
+            let makes_room = matches!(file.kind, ChangeKind::Deleted)
+                && !paths.contains(&file.path)
+                && changed.iter().any(|put| {
+                    !matches!(put.kind, ChangeKind::Deleted)
+                        && paths.contains(&put.path)
+                        && (inside(&put.path, &file.path) || inside(&file.path, &put.path))
+                });
+            if makes_room {
+                paths.push(file.path.clone());
+            }
+        }
+        if paths.len() == before {
+            return paths;
+        }
+    }
+}
+
 pub struct Author {
     pub name: String,
     pub email: String,
@@ -400,7 +434,7 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
     let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
     let (base_tree, session_tree, head_tree) = (tree(base)?, tree(session)?, tree(head)?);
     for file in changed_files(repo, base, session)? {
-        if entry_id(&session_tree, &file.path) == entry_id(&head_tree, &file.path)
+        if entry_at(&session_tree, &file.path) == entry_at(&head_tree, &file.path)
             || with_shared_changes(repo, &base_tree, &session_tree, &head_tree, &file.path)?
                 .is_some()
         {
@@ -724,6 +758,10 @@ pub fn squash(
     let mut ours_tree = fork_tree.clone();
     for (path, entry) in &files {
         let entry = entry.map(|(id, mode)| (id, i32::from(mode)));
+        // The session had a folder there, not nothing: its files are in place.
+        if entry.is_none() && is_folder(&ours_tree, path) {
+            continue;
+        }
         ours_tree = with_entry(repo, &ours_tree, path, entry)?;
     }
     let summary = message.lines().next().unwrap_or_default();
@@ -780,15 +818,15 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let mut base_update = TreeUpdateBuilder::new();
     let mut changed: Vec<ChangedFile> = Vec::new();
     for file in changed_files(repo, base, tip)? {
-        let (path, tip_id) = (&file.path, entry_id(&tip_tree, &file.path));
-        if tip_id == entry_id(&head_tree, path) {
+        let (path, tip_entry) = (&file.path, entry_at(&tip_tree, &file.path));
+        if tip_entry == entry_at(&head_tree, path) {
             continue;
         }
         if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {
-            if Some(shared) == tip_id {
+            let mode = file_mode(&base_tree.get_path(Path::new(path))?);
+            if Some((shared, i32::from(mode))) == tip_entry {
                 continue;
             }
-            let mode = file_mode(&base_tree.get_path(Path::new(path))?);
             base_update.upsert(path, shared, mode)?;
         }
         changed.push(file);

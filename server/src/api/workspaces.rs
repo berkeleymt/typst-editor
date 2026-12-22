@@ -1860,7 +1860,7 @@ async fn commit(
                         let (refname, renames) = (session.branch.clone(), renames.clone());
                         let both = repo.run(move |r| {
                             let changed = ops::changed_files(r, base, ops::ref_head(r, &refname)?)?;
-                            Ok(ops::with_both_sides(paths, &changed, &renames))
+                            Ok(ops::with_needed(paths, &changed, &renames))
                         });
                         Some(both.await?)
                     }
@@ -1888,7 +1888,7 @@ async fn commit(
                         // Only the session's changed files can be chosen; a renamed
                         // one goes with both its old and new path.
                         let paths = match paths {
-                            Some(mut paths) => {
+                            Some(paths) => {
                                 let changed = ops::changed_files(r, base, tip)?;
                                 let known = |p: &String| {
                                     changed.iter().any(|f| f.path == *p)
@@ -1897,19 +1897,10 @@ async fn commit(
                                 if !paths.iter().all(known) {
                                     return Ok(None);
                                 }
-                                // A file in a folder kept over a file of that name
-                                // goes with the deletion of that file.
-                                for file in &settled {
-                                    let folder = format!("{}/", file.path);
-                                    if !paths.contains(&file.path)
-                                        && paths.iter().any(|p| p.starts_with(&folder))
-                                    {
-                                        paths.push(file.path.clone());
-                                    }
-                                }
+                                let paths = ops::with_needed(paths, &changed, &renames);
                                 // Only the chosen files' settled conflicts are recorded.
                                 settled.retain(|f| paths.contains(&f.path));
-                                Some(ops::with_both_sides(paths, &changed, &renames))
+                                Some(paths)
                             }
                             None => None,
                         };

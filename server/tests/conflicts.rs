@@ -983,6 +983,30 @@ async fn one_file_of_a_folder_kept_over_a_file_can_be_committed() {
     assert!(ada.post(&commit, body).await.json()["commit"].is_string());
     assert_eq!(remote.read("notes/a.typ").unwrap(), "A.\n");
     assert_eq!(remote.read("notes/b.typ"), None);
-    assert_eq!(remote.parents(remote.head()).len(), 2);
+    // The merge's other side is what the session had.
+    let sides = remote.parents(remote.head());
+    assert_eq!(sides.len(), 2);
+    assert_eq!(remote.read_at(sides[1], "notes/a.typ").unwrap(), "A.\n");
     assert_eq!(session.read("notes/b.typ").await.text(), "B.\n");
+}
+
+/// Moving a file away and putting a folder in its place: committing a file of
+/// that folder takes the move along, so the moved file is never missing.
+#[tokio::test]
+async fn a_file_put_where_a_moved_file_was_is_committed_with_the_move() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("notes", "Notes.\n")]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("notes", "archive.typ").await.ok();
+    session.write("notes/a.typ", "A.\n").await.ok();
+    session.write("notes/b.typ", "B.\n").await.ok();
+
+    let commit = format!("{}/commit", session.path);
+    let body = json!({ "message": "A", "paths": ["notes/a.typ"] });
+    ada.post(&commit, body).await.ok();
+    assert_eq!(remote.read("notes/a.typ").unwrap(), "A.\n");
+    assert_eq!(remote.read("archive.typ").unwrap(), "Notes.\n");
+    assert_eq!(remote.read("notes/b.typ"), None);
 }
