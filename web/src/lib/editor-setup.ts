@@ -1,5 +1,5 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
-import { defaultKeymap } from '@codemirror/commands'
+import { defaultKeymap, deleteCharBackward } from '@codemirror/commands'
 import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
@@ -8,6 +8,7 @@ import {
   crosshairCursor,
   drawSelection,
   dropCursor,
+  EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
   highlightSpecialChars,
@@ -15,6 +16,24 @@ import {
   lineNumbers,
   rectangularSelection,
 } from '@codemirror/view'
+
+/** Whether a character at `pos` is escaped, by an odd number of backslashes before it. */
+const isEscaped = (state: EditorState, pos: number) =>
+  /\\*$/.exec(state.sliceDoc(state.doc.lineAt(pos).from, pos))![0].length % 2 === 1
+
+/** Types an escaped character as it is, before closeBrackets can pair it: `\$` is a dollar sign, not the start of math. */
+const plainEscapes = EditorView.inputHandler.of((view, from, to, text, insert) => {
+  const { state } = view
+  if (from !== to || state.selection.ranges.length > 1 || !/^[$"()[\]{}]$/.test(text) || !isEscaped(state, from)) return false
+  view.dispatch(insert())
+  return true
+})
+
+/** Deletes an escaped bracket alone, before closeBrackets takes the closing one of the brackets around it too. */
+const deleteEscaped = (view: EditorView) => {
+  const { ranges, main } = view.state.selection
+  return ranges.length === 1 && main.empty && main.head > 0 && isEscaped(view.state, main.head - 1) && deleteCharBackward(view)
+}
 
 /** CodeMirror's basicSetup without its undo history, which counts other people's edits as yours. See `sharedUndo`. */
 export const editorSetup: Extension = [
@@ -28,11 +47,12 @@ export const editorSetup: Extension = [
   indentOnInput(),
   syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
   bracketMatching(),
+  plainEscapes,
   closeBrackets(),
   autocompletion(),
   rectangularSelection(),
   crosshairCursor(),
   highlightActiveLine(),
   highlightSelectionMatches(),
-  keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
+  keymap.of([{ key: 'Backspace', run: deleteEscaped }, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
 ]
