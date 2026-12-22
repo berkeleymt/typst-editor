@@ -66,6 +66,10 @@ pub fn routes() -> Router<AppState> {
             post(main_jump_to_source),
         )
         .route("/api/w/{workspace}/main/jump/page", post(main_jump_to_page))
+        .route(
+            "/api/w/{workspace}/main/jump/prepare",
+            post(main_prepare_jumps),
+        )
         .route("/api/w/{workspace}/history", get(history))
         .route("/api/w/{workspace}/log", get(log))
         .route("/api/w/{workspace}/log/people", get(log_people))
@@ -82,6 +86,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/w/{workspace}/history/{commit}/jump/page",
             post(jump_to_page_at),
+        )
+        .route(
+            "/api/w/{workspace}/history/{commit}/jump/prepare",
+            post(prepare_jumps_at),
         )
         .route(
             "/api/w/{workspace}/sessions/{session}/restore-all",
@@ -113,6 +121,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/w/{workspace}/sessions/{session}/jump/page",
             post(jump_to_page),
+        )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/jump/prepare",
+            post(prepare_jumps),
         )
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
         .route("/api/w/{workspace}/sessions/{session}/edits", get(edits))
@@ -1268,15 +1280,15 @@ async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle
     Ok((repo, commit))
 }
 
-/// Runs the Typst compiler over the files at `commit`, in a process of its own.
-async fn typst_job<T: serde::de::DeserializeOwned>(
+/// The Typst compiler over the files at `commit`, for a process of its own.
+fn typst_request(
     state: &AppState,
     (repo, commit): (RepoHandle, Oid),
     main: String,
     utc_offset: i16,
     task: Task,
-) -> Result<(T, Vec<u8>), ApiError> {
-    let request = process::Request {
+) -> process::Request {
+    process::Request {
         repo: repo.path().to_owned(),
         packages: state.packages.dir().to_owned(),
         job: process::Job {
@@ -1285,20 +1297,33 @@ async fn typst_job<T: serde::de::DeserializeOwned>(
             utc_offset,
             task,
         },
-    };
-    process::run(&request, state.config.typst_timeout)
-        .await
-        .map_err(|failure| match failure {
-            Failure::Document(diagnostics) => ApiError::Unprocessable(json!({
+    }
+}
+
+async fn jump<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    main: String,
+    task: Task,
+) -> Result<T, ApiError> {
+    let request = typst_request(state, at, main, 0, task);
+    Ok(process::ask(&request, state.config.typst_timeout).await?)
+}
+
+impl From<Failure> for ApiError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Document(diagnostics) => Self::Unprocessable(json!({
                 "error": "the document has errors",
                 "diagnostics": diagnostics,
             })),
-            Failure::Limit(message) => ApiError::Unprocessable(json!({
+            Failure::Limit(message) => Self::Unprocessable(json!({
                 "error": message,
                 "diagnostics": [],
             })),
             Failure::Other(e) => e.into(),
-        })
+        }
+    }
 }
 
 /// The session as it is right now, compiled to PDF by the server.
@@ -1328,7 +1353,8 @@ async fn pdf(
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let ((), bytes) = typst_job(state, at, main, query.utc_offset, Task::Pdf).await?;
+    let request = typst_request(state, at, main, query.utc_offset, Task::Pdf);
+    let bytes = process::pdf(&request, state.config.typst_timeout).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/pdf".to_owned()),
         (
@@ -1364,8 +1390,7 @@ async fn source_place(
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     let place = request.place;
-    let (found, _) = typst_job(state, at, main, 0, Task::SourceAt(place)).await?;
-    Ok(Json(found))
+    Ok(Json(jump(state, at, main, Task::SourceAt(place)).await?))
 }
 
 #[derive(Deserialize)]
@@ -1394,8 +1419,36 @@ async fn page_place(
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
     let place = request.place;
-    let (found, _) = typst_job(state, at, main, 0, Task::PageOf(place)).await?;
-    Ok(Json(found))
+    Ok(Json(jump(state, at, main, Task::PageOf(place)).await?))
+}
+
+#[derive(Deserialize)]
+struct PrepareJumps {
+    main: String,
+}
+
+/// Someone may be about to click in the preview: compiles it ahead of that.
+async fn prepare_jumps(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<PrepareJumps>,
+) -> Result<StatusCode, ApiError> {
+    let at = session_now(&state, &access.workspace, session_id).await?;
+    prepare(&state, at, request).await
+}
+
+async fn prepare(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    request: PrepareJumps,
+) -> Result<StatusCode, ApiError> {
+    let main = clean_path(&request.main)?;
+    match jump::<()>(state, at, main, Task::Prepare).await {
+        // The preview already shows what is wrong with the document.
+        Ok(()) | Err(ApiError::Unprocessable(_)) => Ok(StatusCode::NO_CONTENT),
+        Err(e) => Err(e),
+    }
 }
 
 /// A commit of the default branch's history, by its id.
@@ -1475,6 +1528,16 @@ async fn jump_to_page_at(
 ) -> Result<Json<Option<export::PagePlace>>, ApiError> {
     let at = commit_now(&state, &access.workspace, &commit).await?;
     page_place(&state, at, request).await
+}
+
+async fn prepare_jumps_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+    Json(request): Json<PrepareJumps>,
+) -> Result<StatusCode, ApiError> {
+    let at = commit_now(&state, &access.workspace, &commit).await?;
+    prepare(&state, at, request).await
 }
 
 /// Who did something in the workspace's history. `id` is set when the name
@@ -1949,6 +2012,15 @@ async fn main_jump_to_page(
 ) -> Result<Json<Option<export::PagePlace>>, ApiError> {
     let at = main_now(&state, &access.workspace).await?;
     page_place(&state, at, request).await
+}
+
+async fn main_prepare_jumps(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Json(request): Json<PrepareJumps>,
+) -> Result<StatusCode, ApiError> {
+    let at = main_now(&state, &access.workspace).await?;
+    prepare(&state, at, request).await
 }
 
 #[derive(Deserialize)]
