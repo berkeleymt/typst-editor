@@ -333,15 +333,23 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     Ok((new_base, new_tip))
 }
 
-/// The two sides of a file that can't be merged at commit.
+/// The versions of a file that can't be merged at commit. When all three are
+/// text, the changes that really clash can be settled one by one and sent
+/// back as merged text; otherwise it is one side or the other.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct Conflict {
     pub path: String,
+    /// The version both sides started from; `None` if the file didn't exist
+    /// then or isn't text.
+    pub base: Option<String>,
     /// The session's version; `None` if the session deleted it or it isn't text.
     pub mine: Option<String>,
     /// The default branch's version, likewise.
     pub theirs: Option<String>,
+    /// Identifies the default branch's version, to send back when settling
+    /// with merged text; `None` if the default branch deleted the file.
+    pub theirs_version: Option<String>,
 }
 
 /// The files that committing the session onto `branch` would conflict on.
@@ -358,9 +366,15 @@ pub fn conflicts(
     conflicting_paths(repo, head, base, session)?
         .into_iter()
         .map(|path| {
+            let head_tree = repo.find_commit(head)?.tree()?;
             Ok(Conflict {
+                base: text(base, &path)?,
                 mine: text(session, &path)?,
                 theirs: text(head, &path)?,
+                theirs_version: head_tree
+                    .get_path(Path::new(&path))
+                    .ok()
+                    .map(|entry| entry.id().to_string()),
                 path,
             })
         })
@@ -386,10 +400,24 @@ pub enum Keep {
     Mine,
     /// The session takes the default branch's version, dropping its own changes to the file.
     Theirs,
+    /// Text put together from both, against the default branch's version
+    /// `theirs_version` (see `Conflict`).
+    Merged {
+        text: String,
+        theirs_version: String,
+    },
 }
 
-/// Settles a conflict on `path` one way or the other, so the next commit
-/// goes through. Returns the session's new `(base, tip)`.
+pub enum Resolved {
+    /// The session's new base; its ref has moved to the settled version.
+    Done(Oid),
+    /// The default branch's version is no longer the one the text was merged against.
+    Stale,
+    /// One side deleted the file or it isn't text, so there is nothing to merge into.
+    NotText,
+}
+
+/// Settles a conflict on `path`, so the next commit goes through.
 pub fn resolve(
     repo: &Repository,
     branch: &str,
@@ -397,10 +425,25 @@ pub fn resolve(
     session_ref: &str,
     path: &str,
     keep: Keep,
-) -> Result<(Oid, Oid)> {
-    let head_tree = repo.find_commit(branch_head(repo, branch)?)?.tree()?;
+) -> Result<Resolved> {
+    let head = branch_head(repo, branch)?;
+    let head_tree = repo.find_commit(head)?.tree()?;
     let base_commit = repo.find_commit(base)?;
-    let tip_commit = repo.find_commit(repo.refname_to_id(session_ref)?)?;
+    let tip = repo.refname_to_id(session_ref)?;
+    let tip_commit = repo.find_commit(tip)?;
+
+    if let Keep::Merged { theirs_version, .. } = &keep {
+        let theirs = head_tree.get_path(Path::new(path)).ok().map(|e| e.id());
+        if theirs.map(|id| id.to_string()).as_ref() != Some(theirs_version) {
+            return Ok(Resolved::Stale);
+        }
+        let is_text = |commit: Oid| -> Result<bool> {
+            Ok(read_file(repo, commit, path)?.is_some_and(|b| String::from_utf8(b).is_ok()))
+        };
+        if !is_text(head)? || !is_text(tip)? {
+            return Ok(Resolved::NotText);
+        }
+    }
 
     // `tree` with `path` as the default branch has it now.
     let with_theirs = |tree: &git2::Tree| -> Result<git2::Tree> {
@@ -423,6 +466,13 @@ pub fn resolve(
     let new_tip_tree = match keep {
         Keep::Mine => tip_commit.tree()?,
         Keep::Theirs => with_theirs(&tip_commit.tree()?)?,
+        Keep::Merged { text, .. } => {
+            let tree = tip_commit.tree()?;
+            let mode = file_mode(&tree.get_path(Path::new(path))?);
+            let mut update = TreeUpdateBuilder::new();
+            update.upsert(path, repo.blob(text.as_bytes())?, mode)?;
+            repo.find_tree(update.create_updated(repo, &tree)?)?
+        }
     };
     let sig = editor_signature()?;
     let new_base = repo.commit(
@@ -442,7 +492,7 @@ pub fn resolve(
         &[&repo.find_commit(new_base)?],
     )?;
     set_ref(repo, session_ref, new_tip, "resolve")?;
-    Ok((new_base, new_tip))
+    Ok(Resolved::Done(new_base))
 }
 
 fn file_mode(entry: &git2::TreeEntry) -> FileMode {
@@ -985,7 +1035,12 @@ mod tests {
             )
             .unwrap();
 
-            let (new_base, tip) = resolve(&repo, "main", base, &session, "main.typ", keep).unwrap();
+            let Resolved::Done(new_base) =
+                resolve(&repo, "main", base, &session, "main.typ", keep).unwrap()
+            else {
+                panic!("expected the conflict to be settled");
+            };
+            let tip = repo.refname_to_id(&session).unwrap();
             assert!(conflicts(&repo, "main", new_base, tip).unwrap().is_empty());
             let Squash::Committed(commit) =
                 squash(&repo, "main", new_base, tip, &author(), "Resolved").unwrap()

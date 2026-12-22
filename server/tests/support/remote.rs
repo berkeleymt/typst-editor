@@ -27,6 +27,12 @@ impl Remote {
 
     /// Someone else pushes a commit to `main` that writes `files`.
     pub fn push(&self, message: &str, files: &[(&str, &str)]) -> Oid {
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(p, c)| (*p, c.as_bytes())).collect();
+        self.push_bytes(message, &files)
+    }
+
+    /// The same, for files that aren't text.
+    pub fn push_bytes(&self, message: &str, files: &[(&str, &[u8])]) -> Oid {
         let repo = self.repo();
         let parent = repo
             .find_reference("refs/heads/main")
@@ -34,7 +40,7 @@ impl Remote {
             .map(|r| r.peel_to_commit().unwrap());
         let mut tree = parent.as_ref().map(|c| c.tree().unwrap());
         for (path, content) in files {
-            let blob = repo.blob(content.as_bytes()).unwrap();
+            let blob = repo.blob(content).unwrap();
             let mut index = git2::Index::new().unwrap();
             if let Some(tree) = &tree {
                 index.read_tree(tree).unwrap();
@@ -97,11 +103,15 @@ impl Remote {
 
     /// A file's content on `main`, if it is there.
     pub fn read(&self, path: &str) -> Option<String> {
+        self.read_bytes(path)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    pub fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
         let repo = self.repo();
         let tree = repo.find_commit(self.head()).unwrap().tree().unwrap();
         let entry = tree.get_path(Path::new(path)).ok()?;
-        let blob = repo.find_blob(entry.id()).unwrap();
-        Some(String::from_utf8_lossy(blob.content()).into_owned())
+        Some(repo.find_blob(entry.id()).unwrap().content().to_vec())
     }
 
     /// Every ref in the repository; the editor must only ever move `main`.

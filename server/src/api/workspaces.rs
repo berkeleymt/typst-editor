@@ -32,7 +32,7 @@ use crate::{
     db::{self, EditSession, User},
     git::{
         RepoHandle,
-        ops::{self, Author, Change, ChangedFile, Squash, TreeEntry},
+        ops::{self, Author, Change, ChangedFile, Resolved, Squash, TreeEntry},
     },
     sync,
     typst::export::{self, ExportError},
@@ -780,10 +780,15 @@ async fn commit(
     }
 }
 
+/// Either `keep` (one whole side) or `text` with `theirs_version` (the two
+/// put together, against the version of the default branch's copy that the
+/// conflict was shown with).
 #[derive(Deserialize)]
 struct Resolve {
     path: String,
-    keep: KeepSide,
+    keep: Option<KeepSide>,
+    text: Option<String>,
+    theirs_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -809,30 +814,47 @@ async fn resolve(
         workspace.id,
         workspace.default_branch.clone(),
     );
-    let keep = match request.keep {
-        KeepSide::Mine => ops::Keep::Mine,
-        KeepSide::Theirs => ops::Keep::Theirs,
+    let keep = match (request.keep, request.text, request.theirs_version) {
+        (Some(KeepSide::Mine), None, None) => ops::Keep::Mine,
+        (Some(KeepSide::Theirs), None, None) => ops::Keep::Theirs,
+        (None, Some(text), Some(theirs_version)) => ops::Keep::Merged {
+            text,
+            theirs_version,
+        },
+        _ => return Err(bad("send either `keep`, or `text` with `theirs_version`")),
     };
-    state
+    let resolved = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<()> = async {
+            let done: anyhow::Result<Resolved> = async {
                 let session = db::open_session(&db, workspace_id, session_id)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
-                let (new_base, _) = repo
+                let resolved = repo
                     .run(move |r| ops::resolve(r, &branch, base, &session.branch, &path, keep))
                     .await?;
-                db::set_session_base(&db, session_id, &new_base.to_string()).await?;
-                Ok(())
+                if let Resolved::Done(new_base) = resolved {
+                    db::set_session_base(&db, session_id, &new_base.to_string()).await?;
+                }
+                Ok(resolved)
             }
             .await;
-            let reset = done.is_ok().then_some(Reset::Reconcile);
+            let reset = matches!(done, Ok(Resolved::Done(..))).then_some(Reset::Reconcile);
             (done, reset)
         })
         .await??;
-    Ok(StatusCode::NO_CONTENT)
+    match resolved {
+        Resolved::Done(..) => Ok(StatusCode::NO_CONTENT),
+        // The session view has the new versions to merge again.
+        Resolved::Stale => Err(ApiError::Conflict(json!({
+            "error": "the file changed again on the default branch; merge against its new version",
+            "stale": true,
+        }))),
+        Resolved::NotText => Err(bad(
+            "a deleted file or one that isn't text can only be settled by keeping one side",
+        )),
+    }
 }
 
 async fn repo(state: &AppState, workspace: &Workspace) -> Result<RepoHandle, ApiError> {
