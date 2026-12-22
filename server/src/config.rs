@@ -56,67 +56,26 @@ impl Config {
 
         Ok(Self {
             // The cluster is IPv6-only; `[::]` also takes IPv4 on Linux.
-            bind: env::var("BIND")
-                .unwrap_or_else(|_| "[::]:3000".into())
-                .parse()
-                .context("BIND")?,
+            bind: var_or("BIND", "[::]:3000").parse().context("BIND")?,
             database_url: var("DATABASE_URL")?,
             public_url: var("PUBLIC_URL")?.trim_end_matches('/').to_owned(),
-            oidc_issuer: env::var("OIDC_ISSUER")
-                .unwrap_or_else(|_| "https://id.berkeley.mt".into()),
-            oidc_client_id: env::var("OIDC_CLIENT_ID").unwrap_or_else(|_| "typst".into()),
+            oidc_issuer: var_or("OIDC_ISSUER", "https://id.berkeley.mt"),
+            oidc_client_id: var_or("OIDC_CLIENT_ID", "typst"),
             oidc_client_secret: var("OIDC_CLIENT_SECRET")?,
             secret_key: key.try_into().expect("length checked"),
             data_dir: env::var_os("DATA_DIR").map_or_else(|| "data".into(), PathBuf::from),
-            git_remote_base: env::var("GIT_REMOTE_BASE")
-                .unwrap_or_else(|_| "https://github.com/".into()),
-            admin_group: env::var("ADMIN_GROUP").ok().filter(|g| !g.is_empty()),
-            staff_group: env::var("STAFF_GROUP").ok().filter(|g| !g.is_empty()),
-            github_app: match (
-                env::var("GITHUB_APP_ID"),
-                env::var("GITHUB_APP_PRIVATE_KEY"),
-            ) {
-                (Ok(id), Ok(key)) if !id.is_empty() && !key.is_empty() => Some((id, key)),
-                _ => None,
-            },
-            group_recheck: Duration::from_secs(
-                env::var("GROUP_RECHECK_SECS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(300),
-            ),
-            live_timeout: Duration::from_secs(
-                env::var("LIVE_TIMEOUT_SECS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(30),
-            ),
-            typst_timeout: Duration::from_secs(
-                env::var("TYPST_TIMEOUT_SECS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(30),
-            ),
-            sync_interval: Duration::from_secs(
-                env::var("SYNC_INTERVAL_SECS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(30),
-            ),
-            git_timeout: Duration::from_secs(
-                env::var("GIT_TIMEOUT_SECS")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(20),
-            ),
-            github_webhook_secret: env::var("GITHUB_WEBHOOK_SECRET")
-                .ok()
-                .filter(|s| !s.is_empty()),
-            openrouter_api_key: env::var("OPENROUTER_API_KEY")
-                .ok()
-                .filter(|s| !s.is_empty()),
-            openrouter_url: env::var("OPENROUTER_URL")
-                .unwrap_or_else(|_| "https://openrouter.ai/api/v1".into()),
+            git_remote_base: var_or("GIT_REMOTE_BASE", "https://github.com/"),
+            admin_group: optional("ADMIN_GROUP"),
+            staff_group: optional("STAFF_GROUP"),
+            github_app: optional("GITHUB_APP_ID").zip(optional("GITHUB_APP_PRIVATE_KEY")),
+            group_recheck: seconds("GROUP_RECHECK_SECS", 300),
+            live_timeout: seconds("LIVE_TIMEOUT_SECS", 30),
+            typst_timeout: seconds("TYPST_TIMEOUT_SECS", 30),
+            sync_interval: seconds("SYNC_INTERVAL_SECS", 30),
+            git_timeout: seconds("GIT_TIMEOUT_SECS", 20),
+            github_webhook_secret: optional("GITHUB_WEBHOOK_SECRET"),
+            openrouter_api_key: optional("OPENROUTER_API_KEY"),
+            openrouter_url: var_or("OPENROUTER_URL", "https://openrouter.ai/api/v1"),
             static_dir: env::var_os("STATIC_DIR").map(PathBuf::from),
         })
     }
@@ -128,4 +87,18 @@ impl Config {
 
 fn var(name: &str) -> Result<String> {
     env::var(name).with_context(|| format!("{name} is not set"))
+}
+
+fn var_or(name: &str, default: &str) -> String {
+    env::var(name).unwrap_or_else(|_| default.into())
+}
+
+/// Set to nothing is the same as not set.
+fn optional(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn seconds(name: &str, default: u64) -> Duration {
+    let set = env::var(name).ok().and_then(|s| s.parse().ok());
+    Duration::from_secs(set.unwrap_or(default))
 }
