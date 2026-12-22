@@ -439,6 +439,7 @@ async fn discard_session(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     let (ctx, db, session_id) = (ctx(&session, &repo), state.db.clone(), session.id);
+    let (workspace_id, user_id) = (access.workspace.id, access.user.id.clone());
     // In a task of its own, so that it is seen through even if the request is
     // dropped: a closed session with people still in it would lose their edits.
     tokio::spawn(async move {
@@ -448,6 +449,27 @@ async fn discard_session(
             .collab
             .exclusive(&ctx, move || async move {
                 let closed: anyhow::Result<()> = async {
+                    // As with one file, what is dropped can still be put back.
+                    let session = db::open_session(&db, workspace_id, session_id)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
+                    let base = Oid::from_str(&session.base_commit)?;
+                    let refname = session.branch.clone();
+                    let dropped = repo
+                        .run(move |r| {
+                            let tip = ops::ref_head(r, &refname)?;
+                            let mut dropped = Vec::new();
+                            for file in ops::changed_files(r, base, tip)? {
+                                if let Some(content) = ops::read_file(r, tip, &file.path)? {
+                                    dropped.push((file.path, content));
+                                }
+                            }
+                            Ok(dropped)
+                        })
+                        .await?;
+                    for (path, content) in &dropped {
+                        db::save_version(&db, session_id, path, content, &user_id).await?;
+                    }
                     db::close_session(&db, session_id).await?;
                     repo.run(move |r| ops::delete_ref(r, &session.branch)).await
                 }
