@@ -4,7 +4,7 @@ import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useSyn
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
-import { fileAtQuery, meQuery } from '../lib/api'
+import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
 import type { LiveFile, SessionSocket } from '../lib/live'
 import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
@@ -21,7 +21,7 @@ const styles = stylex.create({
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'text' | 'awareness' | 'language'>
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'text' | 'awareness' | 'language' | 'compareTo'>
 
 export const ImageView = ({ src, path }: { src: string; path: string }) => (
   <div {...stylex.props(styles.imagePane)}>
@@ -63,6 +63,8 @@ export function CommittedSource({ workspace, commit, path, ...editor }: Committe
 type LiveProps = EditorOptions & {
   socket: SessionSocket
   path: string
+  /** The file on the default branch that this one is marked as different from: the commit, and its path there. */
+  base: { commit: string; path: string }
   /** Reports the file's live text while it is open, for the preview. */
   onLiveText: (live: { path: string; text: Y.Text } | null) => void
   /** Someone renamed the file. */
@@ -70,8 +72,13 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ socket, path, onLiveText, onMoved, ...editor }: LiveProps) {
+export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor }: LiveProps) {
   const { data: me } = useSuspenseQuery(meQuery)
+  const { data: original } = useQuery({
+    ...baseFileQuery(socket.workspace, socket.sessionId, base.commit, base.path),
+    // Until the new one is here, so the marks don't blink.
+    placeholderData: (old) => old,
+  })
   // tinymist starts when the first Typst file is opened.
   const language = useMemo(
     () => (path.endsWith('.typ') ? typstLanguage(socket.workspace, socket.sessionId, path) : undefined),
@@ -113,7 +120,7 @@ export function LiveSource({ socket, path, onLiveText, onMoved, ...editor }: Liv
   }, [state, file])
 
   if (state === 'gone') return <NotText path={path} />
-  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} />
+  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
 /** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */

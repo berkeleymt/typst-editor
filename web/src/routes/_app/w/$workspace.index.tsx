@@ -356,12 +356,14 @@ function Workspace({ slug }: { slug: string }) {
     if (isImage(file)) return <ImageView src={fileUrlAt(at, file)} path={file} />
     if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
-      socket && (
+      socket &&
+      session && (
         <LiveSource
           key={file}
           {...editorOptions}
           socket={socket}
           path={file}
+          base={{ commit: session.base_commit, path: renames.get(file) ?? file }}
           onLiveText={setLiveText}
           onEdit={() => tabs.keep(file)}
           onMoved={(to) => followOpenFile(sessionId, file, to)}
