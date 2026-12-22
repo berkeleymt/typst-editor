@@ -1297,8 +1297,6 @@ pub struct LogFilter {
     pub author: Option<String>,
 }
 
-/// What `commit` changed relative to the commit before it on the branch. A
-/// file moved without much editing is one renamed file.
 /// The files each commit changed, kept once worked out: comparing thousands of
 /// commits takes seconds, and a commit never changes.
 #[derive(Default)]
@@ -1315,6 +1313,8 @@ impl ChangesCache {
     }
 }
 
+/// What `commit` changed relative to the commit before it on the branch. A
+/// file moved without much editing is one renamed file.
 pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec<ChangedFile>> {
     let old = match commit.parent(0) {
         Ok(parent) => Some(parent.tree()?),
