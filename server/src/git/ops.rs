@@ -662,44 +662,52 @@ fn with_shared_changes(
     Ok(Some(repo.blob(&lines.concat())?))
 }
 
-/// Some lines (counted from 0) of a text replaced by others.
+/// Lines of a text, counted from 0.
+type LineRange = std::ops::Range<usize>;
+
+/// Some lines of a text replaced by others.
 #[derive(PartialEq)]
 struct LineEdit<'a> {
-    replaced: std::ops::Range<usize>,
+    replaced: LineRange,
     with: Vec<&'a [u8]>,
 }
 
 /// What turns `old` into `new`, from top to bottom.
 fn line_edits<'a>(old: &[u8], new: &'a [u8]) -> Result<Vec<LineEdit<'a>>> {
+    let lines = lines(new);
+    let changed = changed_lines(old, new)?.into_iter();
+    Ok(changed
+        .map(|(replaced, with)| LineEdit {
+            replaced,
+            with: lines[with].to_vec(),
+        })
+        .collect())
+}
+
+/// The lines of `old` that differ and those of `new` in their place, from top
+/// to bottom. Neighbouring lines that were each replaced by
+/// one are separate, so that one of them can be taken without the other.
+pub fn changed_lines(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
     let mut options = git2::DiffOptions::new();
-    options.context_lines(0).interhunk_lines(0);
+    options.context_lines(0).interhunk_lines(0).force_text(true);
     let patch = git2::Patch::from_buffers(old, None, new, None, Some(&mut options))?;
-    let new = lines(new);
     // Hunks count lines from 1, and an empty side is given as the line before it.
     let range = |start: u32, count: u32| {
         let start = start as usize - usize::from(count > 0);
         start..start + count as usize
     };
-    let mut edits = Vec::new();
+    let mut changed = Vec::new();
     for index in 0..patch.num_hunks() {
         let (hunk, _) = patch.hunk(index)?;
-        let replaced = range(hunk.old_start(), hunk.old_lines());
-        let with = &new[range(hunk.new_start(), hunk.new_lines())];
-        if replaced.len() == with.len() {
-            // Neighbouring lines, each replaced by one: separate edits, so that
-            // one of them can be shared without the other.
-            edits.extend(replaced.zip(with).map(|(line, with)| LineEdit {
-                replaced: line..line + 1,
-                with: vec![*with],
-            }));
+        let old = range(hunk.old_start(), hunk.old_lines());
+        let new = range(hunk.new_start(), hunk.new_lines());
+        if old.len() == new.len() {
+            changed.extend(old.zip(new).map(|(old, new)| (old..old + 1, new..new + 1)));
         } else {
-            edits.push(LineEdit {
-                replaced,
-                with: with.to_vec(),
-            });
+            changed.push((old, new));
         }
     }
-    Ok(edits)
+    Ok(changed)
 }
 
 /// The text's lines, each with its line ending.
