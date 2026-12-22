@@ -13,6 +13,7 @@ const styles = stylex.create({
     backgroundColor: color.panel,
   },
   grow: { flexGrow: 1, flexBasis: 0 },
+  hidden: { display: 'none' },
   fixed: (width: number) => ({ width, flexShrink: 0 }),
   header: { display: 'flex', alignItems: 'center', gap: 4, height: 38, paddingInlineStart: 12, paddingInlineEnd: 6, flexShrink: 0 },
   lined: { height: 41, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.window },
@@ -49,12 +50,14 @@ type PaneProps = {
   raised?: boolean
   /** In pixels; takes the space that's left when not given. */
   width?: number
+  /** Out of sight, with what is in it still running. */
+  hidden?: boolean
   children: ReactNode
 }
 
-export function Pane({ raised, width, children }: PaneProps) {
+export function Pane({ raised, width, hidden, children }: PaneProps) {
   return (
-    <div {...stylex.props(styles.pane, raised && styles.raised, width === undefined ? styles.grow : styles.fixed(width))}>{children}</div>
+    <div {...stylex.props(styles.pane, raised && styles.raised, width === undefined ? styles.grow : styles.fixed(width), hidden && styles.hidden)}>{children}</div>
   )
 }
 

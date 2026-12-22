@@ -61,6 +61,7 @@ export function Pieces() {
                 files={list}
                 selected={file}
                 changes={changes}
+                errors={new Set(['handbook/arrival.typ'])}
                 people={new Map([['handbook/closing.typ', [priya]], ['handbook/arrival.typ', people.slice(0, 2)]])}
                 canEdit
                 onSelect={setFile}
@@ -106,6 +107,7 @@ export function Pieces() {
               { value: 'saved', label: 'Saved' },
               { value: 'saving', label: 'Saving' },
               { value: 'offline', label: 'Offline' },
+              { value: 'signed-out', label: 'Signed out' },
             ]}
           />
         </Row>
@@ -117,7 +119,13 @@ export function Pieces() {
             {vim && <VimMode mode={mode} />}
             <SyncStatus state={sync} />
             <StatusSpace />
-            <Problems count={2} onPress={() => {}} />
+            <Problems
+              problems={[
+                { severity: 'error', message: 'expected expression', where: 'handbook/arrival.typ:12', place: {} },
+                { severity: 'warning', message: 'unknown font family: garamond', where: 'main.typ:3', place: {} },
+              ]}
+              onOpen={() => {}}
+            />
             <StatusItem>Line 1, column 1</StatusItem>
           </StatusBar>
         </Panel>
