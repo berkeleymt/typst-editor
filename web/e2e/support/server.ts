@@ -138,6 +138,11 @@ export class Server {
     return git(this.remote(repo), 'show', `main:${path}`).toString()
   }
 
+  /** Every file on the repository's `main`. */
+  files(repo: string): string[] {
+    return git(this.remote(repo), 'ls-tree', '-r', '--name-only', 'main').toString().split('\n').filter(Boolean)
+  }
+
   private remote(repo: string) {
     return join(this.dir, 'remotes', repo)
   }
