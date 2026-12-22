@@ -317,8 +317,8 @@ function Workspace({ slug }: { slug: string }) {
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
   function openCommit() {
-    // The window shows what is saved. If this fails, the next autosave does it.
-    if (isUnsaved && sessionId) void saveSession(slug, sessionId).catch(() => {})
+    // The window shows what is saved, described without waiting. If this fails, the next autosave does it.
+    if (sessionId) void saveSession(slug, sessionId).catch(() => {})
     setIsCommitting(true)
   }
 

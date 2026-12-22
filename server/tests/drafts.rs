@@ -30,7 +30,18 @@ async fn app(model: &Model) -> App {
     app
 }
 
+/// A draft that doesn't wait its turn, as when the Commit window opens.
 async fn draft(session: &Session<'_>, paths: &[&str]) -> Value {
+    save(session).await;
+    draft_ahead(session, paths).await
+}
+
+async fn save(session: &Session<'_>) {
+    let url = format!("{}/save", session.path);
+    session.person.post(&url, json!({})).await.ok();
+}
+
+async fn draft_ahead(session: &Session<'_>, paths: &[&str]) -> Value {
     let url = format!("{}/draft", session.path);
     let answer = session.person.post(&url, json!({ "paths": paths })).await;
     answer.json()["text"].clone()
@@ -65,10 +76,6 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
         .ok();
     let rename = json!({ "from": "parking.typ", "to": "venue/parking.typ" });
     ada.post(&format!("{}/rename", session.path), rename)
-        .await
-        .ok();
-    // The window saves what is still being typed when it opens.
-    ada.post(&format!("{}/save", session.path), json!({}))
         .await
         .ok();
 
@@ -329,4 +336,43 @@ async fn without_a_key_there_are_no_drafts() {
     let session = ada.start_session("docs").await;
     session.write("snacks.typ", "Fruit.\n").await.ok();
     assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);
+}
+
+#[tokio::test]
+async fn files_that_keep_changing_are_described_every_ten_seconds() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let paths = ["snacks.typ"];
+
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+    model.says("Offer fruit");
+    let start = Instant::now();
+    assert_eq!(draft_ahead(&session, &paths).await, "Offer fruit");
+
+    // A later draft waits its turn, then describes the newest text.
+    session.write("snacks.typ", "Cake.\n").await.ok();
+    model.says("Offer pie");
+    let (text, ()) = tokio::join!(draft_ahead(&session, &paths), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        session.write("snacks.typ", "Pie.\n").await.ok();
+    });
+    assert_eq!(text, "Offer pie");
+    assert!(start.elapsed() >= Duration::from_secs(9));
+    let asked = model.asked();
+    assert_eq!(asked.len(), 2);
+    assert!(sent(&asked[1]).contains("+Pie."), "{}", sent(&asked[1]));
+
+    // Saving on purpose doesn't leave it waiting.
+    session.write("snacks.typ", "Soup.\n").await.ok();
+    model.says("Offer soup");
+    let start = Instant::now();
+    let (text, ()) = tokio::join!(draft_ahead(&session, &paths), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        save(&session).await;
+    });
+    assert_eq!(text, "Offer soup");
+    assert!(start.elapsed() < Duration::from_secs(5));
 }

@@ -1,10 +1,10 @@
-import { hashKey, useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { draftDescription, type SessionView } from './api'
 
 type Drafted = { slug: string; session: SessionView; paths: string[] }
 
-/** Past this the server has given up too; it stops waiting for the model sooner. */
-const TIMEOUT_MS = 8000
+/** Past this the server has given up too: it may wait 10 seconds before it asks the model again. */
+const TIMEOUT_MS = 20_000
 
 /** The changed files that can be committed now: all but those with a conflict to settle first. */
 export function committable({ changes, settled, conflicts }: SessionView): string[] {
@@ -20,14 +20,21 @@ export function committable({ changes, settled, conflicts }: SessionView): strin
  */
 export function useDraftedDescription({ slug, session, paths }: Drafted): { text: string | null; isPending: boolean } {
   const chosen = paths.toSorted()
-  const version = [session.base_commit, ...session.files.filter((f) => chosen.includes(f.path)).map((f) => f.blob)].join()
+  const isChosen = (f: { path: string }) => chosen.includes(f.path)
+  const version = [session.base_commit, session.files.filter(isChosen).map((f) => f.blob), session.changes.filter(isChosen)]
+  const about = ['drafted-description', slug, session.id, chosen]
+  const cache = useQueryClient().getQueryCache()
   const { data, isLoading } = useQuery({
-    queryKey: ['drafted-description', slug, session.id, chosen, version],
+    queryKey: [...about, version],
     queryFn: ({ signal }) =>
       draftDescription(slug, session.id, chosen, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])),
     enabled: chosen.length > 0,
-    placeholderData: (old, query) => (hashKey([query?.queryKey[3]]) === hashKey([chosen]) ? old : undefined),
-    gcTime: 0,
+    placeholderData: () =>
+      cache
+        .findAll({ queryKey: about })
+        .map((q) => q.state as { data?: { text: string | null }; dataUpdatedAt: number })
+        .filter((s) => s.data?.text)
+        .toSorted((a, b) => b.dataUpdatedAt - a.dataUpdatedAt)[0]?.data,
     // Without a draft, the next time the window opens asks again.
     staleTime: ({ state }) => (state.data?.text ? Infinity : 0),
     refetchOnWindowFocus: false,

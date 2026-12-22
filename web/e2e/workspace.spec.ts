@@ -129,6 +129,17 @@ test('the commit window fills in a drafted description, and keeps what you type 
   await expect(field).toHaveValue('Mine')
 })
 
+test('the drafted description follows a file that is no longer a move', async ({ startSession }) => {
+  const [alice] = await startSession({ 'intro.typ': 'Intro', 'other.typ': 'Other' }, 'Alice')
+  let drafts = 0
+  await alice.page.route('**/draft', (route) => route.fulfill({ json: { text: `Draft ${++drafts}` } }))
+  await alice.open('other.typ')
+  await alice.rename('intro.typ', 'moved.typ')
+  await expect.poll(() => drafts).toBe(1)
+  await alice.replace('intro.typ', 'Intro')
+  await expect.poll(() => drafts).toBe(2)
+})
+
 test("an admin turns drafted descriptions off in the workspace's settings", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
