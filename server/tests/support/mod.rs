@@ -443,6 +443,26 @@ impl Person {
         self.session(slug, created["id"].as_str().expect("the session's id"))
     }
 
+    /// Where the default branch is read without a session: the address of its latest commit.
+    pub async fn browse(&self, slug: &str) -> String {
+        let main = self.get(&format!("/api/w/{slug}/main")).await.json();
+        let commit = main["commit"].as_str().unwrap();
+        format!("/api/w/{slug}/history/{commit}")
+    }
+
+    /// The entries of one kind (`commit` or `saved`) in the workspace's history, newest first.
+    pub async fn log(&self, slug: &str, kind: &str, query: &str) -> Vec<Value> {
+        let page = self.get(&format!("/api/w/{slug}/log?{query}")).await.json();
+        let entries = page["entries"].as_array().unwrap().iter();
+        entries.filter(|e| e["kind"] == kind).cloned().collect()
+    }
+
+    /// What was kept as the saved version `id`.
+    pub async fn saved(&self, slug: &str, id: &Value) -> String {
+        let id = id.as_str().unwrap();
+        self.get(&format!("/api/w/{slug}/saved/{id}")).await.text()
+    }
+
     /// A session someone else started.
     pub fn session(&self, slug: &str, id: &str) -> Session<'_> {
         Session {

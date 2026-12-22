@@ -113,6 +113,39 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   await expect(page.getByRole('button', { name: 'Fit to width' })).toHaveCount(0)
 })
 
+test("the preview's name and pages change together, and pages that take long leave no old ones behind", async ({ startSession }) => {
+  const [alice] = await startSession({ 'badgers.typ': 'Sixteen badgers.\n', 'otters.typ': 'Twelve otters.\n', 'foxes.typ': 'Nine foxes.\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('badgers.typ')
+  await expect(alice.preview).toContainText('badgers', { timeout: 90_000 })
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name })
+
+  // What the pane says and shows in every frame, whenever that changes.
+  const seen = await alice.preview.evaluateHandle((pages) => {
+    const list: string[] = []
+    const look = () => {
+      const words = pages.shadowRoot!.querySelector('.pages')!.textContent!.match(/badgers|otters|foxes/)?.[0] ?? 'nothing'
+      const name = pages.parentElement!.previousElementSibling!.textContent!.match(/\w+(?=\.typ)/)![0]
+      if (list.at(-1) !== `${name}: ${words}`) list.push(`${name}: ${words}`)
+      requestAnimationFrame(look)
+    }
+    look()
+    return list
+  })
+  await row('otters.typ').click()
+  await expect(alice.preview).toContainText('otters')
+  await row('badgers.typ').click()
+  await expect(alice.preview).toContainText('badgers')
+
+  // Its text can't be read for now.
+  alice.network.goSilent()
+  await row('foxes.typ').click()
+  await expect.poll(async () => (await seen.jsonValue()).at(-1)).toBe('foxes: nothing')
+  alice.network.recover()
+  await expect(alice.preview).toContainText('foxes')
+  for (const moment of await seen.jsonValue()) expect(['badgers: badgers', 'otters: otters', 'foxes: foxes', 'badgers: nothing', 'otters: nothing', 'foxes: nothing']).toContain(moment)
+})
+
 test('text under the mouse is highlighted, and the document is prepared for a click', async ({ startSession }) => {
   const main = '= Handbook <top>\n\nSixteen badgers.\n\nTwelve otters.\n\n#link("https://example.com")[Elsewhere]\n'
   const [alice] = await startSession({ 'main.typ': main }, 'Alice')
