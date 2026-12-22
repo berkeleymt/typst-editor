@@ -55,6 +55,8 @@ pub struct Job<'a> {
     pub repo: &'a Path,
     pub commit: Oid,
     pub main: &'a str,
+    /// Where `datetime.today()` is, in minutes ahead of UTC.
+    pub utc_offset: i16,
     pub packages: &'a PackageCache,
     pub runtime: &'a Handle,
 }
@@ -66,6 +68,7 @@ impl Job<'_> {
             // Our own handle on the clone: reading objects doesn't need the repository's worker.
             repo: Mutex::new(Repository::open_bare(self.repo)?),
             commit: self.commit,
+            utc_offset: self.utc_offset,
             packages: self.packages,
             runtime: self.runtime,
             files: Mutex::default(),
@@ -381,6 +384,7 @@ struct SessionWorld<'a> {
     main: FileId,
     repo: Mutex<Repository>,
     commit: Oid,
+    utc_offset: i16,
     packages: &'a PackageCache,
     runtime: &'a Handle,
     files: Mutex<HashMap<FileId, FileResult<Bytes>>>,
@@ -515,7 +519,11 @@ impl World for SessionWorld<'_> {
     }
 
     fn today(&self, offset: Option<i64>) -> Option<Datetime> {
-        let now = OffsetDateTime::now_utc() + time::Duration::hours(offset.unwrap_or(0));
+        let offset = match offset {
+            Some(hours) => time::Duration::hours(hours),
+            None => time::Duration::minutes(self.utc_offset.into()),
+        };
+        let now = OffsetDateTime::now_utc() + offset;
         Datetime::from_ymd(now.year(), now.month().into(), now.day())
     }
 }

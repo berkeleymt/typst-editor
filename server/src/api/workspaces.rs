@@ -1109,7 +1109,7 @@ struct SearchQuery {
     q: String,
 }
 
-/// Searches the session's text files, including edits not committed yet.
+/// Searches the session's text files as they are right now.
 async fn search(
     State(state): State<AppState>,
     access: Access<Read>,
@@ -1120,9 +1120,9 @@ async fn search(
     if needle.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let (repo, commit) = session_now(&state, &access.workspace, session_id).await?;
     let hits = repo
-        .run(move |r| ops::search(r, ops::ref_head(r, &session.branch)?, &needle, 200))
+        .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
 }
@@ -1131,6 +1131,9 @@ async fn search(
 struct PdfQuery {
     /// The file to compile.
     main: String,
+    /// The person's time zone, in minutes ahead of UTC, for dates in the document.
+    #[serde(default)]
+    utc_offset: i16,
 }
 
 /// The session as it is right now, edits not yet autosaved included.
@@ -1174,6 +1177,7 @@ async fn typst_job<T: serde::de::DeserializeOwned>(
     state: &AppState,
     (repo, commit): (RepoHandle, Oid),
     main: String,
+    utc_offset: i16,
     task: Task,
 ) -> Result<(T, Vec<u8>), ApiError> {
     let request = process::Request {
@@ -1182,6 +1186,7 @@ async fn typst_job<T: serde::de::DeserializeOwned>(
         job: process::Job {
             commit: commit.to_string(),
             main,
+            utc_offset,
             task,
         },
     };
@@ -1208,11 +1213,15 @@ async fn export_pdf(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = session_now(&state, &access.workspace, session_id).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
-async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Response, ApiError> {
-    let main = clean_path(main)?;
+async fn pdf(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    query: &PdfQuery,
+) -> Result<Response, ApiError> {
+    let main = clean_path(&query.main)?;
     let name = main
         .rsplit('/')
         .next()
@@ -1223,7 +1232,7 @@ async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Resp
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let ((), bytes) = typst_job(state, at, main, Task::Pdf).await?;
+    let ((), bytes) = typst_job(state, at, main, query.utc_offset, Task::Pdf).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/pdf".to_owned()),
         (
@@ -1259,7 +1268,7 @@ async fn source_place(
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     let place = request.place;
-    let (found, _) = typst_job(state, at, main, Task::SourceAt(place)).await?;
+    let (found, _) = typst_job(state, at, main, 0, Task::SourceAt(place)).await?;
     Ok(Json(found))
 }
 
@@ -1289,7 +1298,7 @@ async fn page_place(
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
     let place = request.place;
-    let (found, _) = typst_job(state, at, main, Task::PageOf(place)).await?;
+    let (found, _) = typst_job(state, at, main, 0, Task::PageOf(place)).await?;
     Ok(Json(found))
 }
 
@@ -1349,7 +1358,7 @@ async fn pdf_at(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = commit_now(&state, &access.workspace, &commit).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
 async fn jump_to_source_at(
@@ -1830,7 +1839,7 @@ async fn main_pdf(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = main_now(&state, &access.workspace).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
 async fn main_jump_to_source(
