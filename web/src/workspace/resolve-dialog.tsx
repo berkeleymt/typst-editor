@@ -3,7 +3,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Button as AriaButton } from 'react-aria-components'
 
-import { ApiError, type Conflict, resolveConflict, sessionQuery } from '../lib/api'
+import { ApiError, type ConflictView, type Keep, resolveConflict, sessionQuery } from '../lib/api'
+import type { Side as SideContent } from '../lib/generated/Side'
 import { type Choice, type Choices, type Clash, type Keyed, type Pick, settledText, shownText, withKeys } from '../lib/clashes'
 import { Button } from '../ui/button'
 import { ClashText } from '../ui/clash-text'
@@ -55,24 +56,21 @@ const styles = stylex.create({
   error: { color: color.bad },
 })
 
-type FileConflict = Conflict & { edited_by: { id: string; name: string }[] }
 type Whole = 'mine' | 'theirs'
-/** How a file is settled. */
-type Answer = { keep: Whole } | { text: string }
 /**
  * What someone picked so far: a version of each part, or of the whole file when it can't be split into parts,
  * with `of` the versions that was picked from.
  */
 type Draft = { choices: Choices } | { whole: Whole; of: string }
 
-const keyFiles = (conflicts: FileConflict[], before?: Map<string, Keyed>) =>
-  new Map(conflicts.flatMap(({ path, parts, ...versions }) => (parts ? [[path, withKeys({ parts, ...versions }, before?.get(path))]] : [])))
+const keyFiles = (conflicts: ConflictView[], before?: Map<string, Keyed>) =>
+  new Map(conflicts.flatMap((c) => (c.kind === 'texts' ? [[c.path, withKeys(c, before?.get(c.path))]] : [])))
 
 type Props = {
   slug: string
   session: string
   branch: string
-  conflicts: FileConflict[]
+  conflicts: ConflictView[]
   isOpen: boolean
   onClose: () => void
 }
@@ -91,7 +89,6 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
     files = keyFiles(conflicts, files)
     setKeyed({ conflicts, files })
   }
-  const parts = (conflict && files.get(conflict.path)?.parts) ?? null
 
   const isSettled = isOpen && conflicts.length === 0
   const finish = useEffectEvent(() => {
@@ -104,7 +101,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
 
 
   const settle = useMutation({
-    mutationFn: ({ conflict, ...choice }: { conflict: FileConflict } & Answer) =>
+    mutationFn: ({ conflict, ...choice }: { conflict: ConflictView } & Keep) =>
       resolveConflict(slug, session, conflict, choice),
     onSuccess: (_, { conflict }) => setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([path]) => path !== conflict.path))),
     // Also after a failure, which can mean that the file has changed.
@@ -114,14 +111,15 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
   if (!isOpen || !conflict) return null
 
   const { path } = conflict
+  const parts = files.get(path)?.parts ?? []
   // A file can be called `constructor`, which every object has.
   const draftIn = (all: Record<string, Draft>): Draft => (Object.hasOwn(all, path) ? all[path] : { choices: {} })
   const choicesIn = (draft: Draft) => ('choices' in draft ? draft.choices : {})
   const draft = draftIn(drafts)
   const choices = choicesIn(draft)
-  const versions = JSON.stringify([conflict.mine_version, conflict.theirs_version, conflict.folder])
+  const versions = JSON.stringify([conflict.mine_version, conflict.theirs_version])
   const whole = 'whole' in draft && draft.of === versions ? draft.whole : undefined
-  const clashes = parts?.filter((p) => p.kind === 'clash') ?? []
+  const clashes = parts.filter((p) => p.kind === 'clash')
   const picked = clashes.filter((c) => choices[c.key]?.pick).length
   const by = conflict.edited_by.map((p) => p.name).join(', ')
 
@@ -131,9 +129,9 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
       return { ...all, [path]: { choices: { ...old, ...Object.fromEntries(keys.map((key) => [key, { ...old[key], ...choice }])) } } }
     })
 
-  let answer: Answer | null = null
-  if (!parts) answer = whole ? { keep: whole } : null
-  else if (picked === clashes.length) answer = { text: settledText(parts, choices) }
+  let answer: Keep | null = null
+  if (conflict.kind === 'sides') answer = whole ? { keep: whole } : null
+  else if (picked === clashes.length) answer = { keep: 'merged', text: settledText(parts, choices) }
 
   const failed = settle.error && settle.variables?.conflict.path === path ? settle.error : null
   const isStale = failed instanceof ApiError && failed.status === 409
@@ -145,7 +143,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
           {isStale ? `${path} changed in the meantime. Check the versions below and settle it again.` : `Couldn't settle ${path}: ${failed.message}`}
         </p>
       )}
-      {parts ? (
+      {conflict.kind === 'texts' ? (
         <>
           <div {...stylex.props(styles.top)}>
             <p {...stylex.props(styles.note)}>
@@ -180,7 +178,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
           )}
         </>
       ) : (
-        <WholeSides conflict={conflict} branch={branch} by={by} picked={whole} onPick={(whole) => setDrafts((all) => ({ ...all, [path]: { whole, of: versions } }))} />
+        <WholeSides path={path} mine={conflict.mine} theirs={conflict.theirs} branch={branch} by={by} picked={whole} onPick={(whole) => setDrafts((all) => ({ ...all, [path]: { whole, of: versions } }))} />
       )}
     </div>
   )
@@ -275,26 +273,23 @@ function ClashSides({ clash, number, count, branch, by, choice, onChoose }: Clas
   )
 }
 
-type WholeProps = { conflict: FileConflict; branch: string; by: string; picked?: Whole; onPick: (side: Whole) => void }
+type WholeProps = { path: string; mine: SideContent; theirs: SideContent; branch: string; by: string; picked?: Whole; onPick: (side: Whole) => void }
+
+const notShown = { deleted: 'Deleted.', folder: 'A folder with this name.', binary: "Not a text file, so it can't be shown here." }
 
 /** For what can't be put together from text: a deleted file, a folder, a link, an image. */
-function WholeSides({ conflict, branch, by, picked, onPick }: WholeProps) {
-  const { folder, path } = conflict
-  const about = (side: Whole) => {
-    const value = conflict[side]
-    if (folder === side) return <p {...stylex.props(styles.about)}>A folder with this name.</p>
-    if (value !== null) {
-      return (
-        <div {...stylex.props(styles.tall)}>
-          <ClashText key={value} label={side === 'mine' ? "This session's version" : `${branch}'s version`} initial={shownText(value)} />
-        </div>
-      )
-    }
-    return <p {...stylex.props(styles.about)}>{conflict[`${side}_version`] === null ? 'Deleted.' : "Not a text file, so it can't be shown here."}</p>
-  }
+function WholeSides({ path, mine, theirs, branch, by, picked, onPick }: WholeProps) {
+  const about = (side: SideContent, label: string) =>
+    side.kind === 'text' ? (
+      <div {...stylex.props(styles.tall)}>
+        <ClashText key={side.text} label={label} initial={shownText(side.text)} />
+      </div>
+    ) : (
+      <p {...stylex.props(styles.about)}>{notShown[side.kind]}</p>
+    )
   const side = (own: Whole) => ({ isPicked: picked === own, isDropped: !!picked && picked !== own, onPick: () => onPick(own) })
   // Keeping the file would delete the branch's folder.
-  const isStuck = folder === 'theirs'
+  const isStuck = theirs.kind === 'folder'
   return (
     <>
       <p {...stylex.props(styles.note)}>
@@ -304,11 +299,11 @@ function WholeSides({ conflict, branch, by, picked, onPick }: WholeProps) {
       </p>
       <div role="group" aria-label={path} {...stylex.props(styles.sides)}>
         <Side title="This session" by={by} {...side('mine')} onPick={isStuck ? undefined : side('mine').onPick}>
-          {about('mine')}
+          {about(mine, "This session's version")}
         </Side>
         <div />
         <Side title={`On ${branch}`} {...side('theirs')}>
-          {about('theirs')}
+          {about(theirs, `${branch}'s version`)}
         </Side>
       </div>
     </>

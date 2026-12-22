@@ -391,7 +391,7 @@ async fn discard_file(
                                 &path,
                                 &path,
                                 ops::Keep::Theirs,
-                                ops::Seen::default(),
+                                None,
                             )
                         })
                         .await?;
