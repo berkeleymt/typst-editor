@@ -94,34 +94,39 @@ pub async fn session_user(db: &PgPool, session_id: &str) -> Result<Option<User>>
 }
 
 /// Claims the refresh of the session's person if it is due, so concurrent
-/// requests don't both redeem the same (single-use) refresh token.
+/// requests don't both redeem the same (single-use) refresh token. Returns
+/// whose it is and the token.
 pub async fn claim_refresh(
     db: &PgPool,
     session_id: &str,
     every_secs: f64,
-) -> Result<Option<Vec<u8>>> {
-    let row: Option<(Option<Vec<u8>>,)> = sqlx::query_as(
+) -> Result<Option<(String, Vec<u8>)>> {
+    let row: Option<(String, Option<Vec<u8>>)> = sqlx::query_as(
         "UPDATE users SET refreshed_at = now()
          WHERE id = (SELECT user_id FROM auth_sessions WHERE id = $1)
            AND refreshed_at < now() - make_interval(secs => $2)
-         RETURNING refresh_token",
+         RETURNING id, refresh_token",
     )
     .bind(session_id)
     .bind(every_secs)
     .fetch_optional(db)
     .await?;
-    Ok(row.and_then(|r| r.0))
+    Ok(row.and_then(|(user_id, token)| Some((user_id, token?))))
 }
 
-pub async fn set_refresh_token(db: &PgPool, session_id: &str, token: &[u8]) -> Result<()> {
-    sqlx::query(
-        "UPDATE users SET refresh_token = $2
-         WHERE id = (SELECT user_id FROM auth_sessions WHERE id = $1)",
-    )
-    .bind(session_id)
-    .bind(token)
-    .execute(db)
-    .await?;
+/// Puts `new` in place of `old`, unless signing in has replaced it since.
+pub async fn replace_refresh_token(
+    db: &PgPool,
+    user_id: &str,
+    old: &[u8],
+    new: &[u8],
+) -> Result<()> {
+    sqlx::query("UPDATE users SET refresh_token = $3 WHERE id = $1 AND refresh_token = $2")
+        .bind(user_id)
+        .bind(old)
+        .bind(new)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -133,13 +138,15 @@ pub async fn delete_session(db: &PgPool, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Signs the session's person out everywhere.
-pub async fn delete_sessions_of_same_user(db: &PgPool, session_id: &str) -> Result<()> {
+/// Signs the person out everywhere, now that `token` was refused, unless
+/// signing in has replaced it since.
+pub async fn delete_sessions_with_token(db: &PgPool, user_id: &str, token: &[u8]) -> Result<()> {
     sqlx::query(
         "DELETE FROM auth_sessions
-         WHERE user_id = (SELECT user_id FROM auth_sessions WHERE id = $1)",
+         WHERE user_id = (SELECT id FROM users WHERE id = $1 AND refresh_token = $2)",
     )
-    .bind(session_id)
+    .bind(user_id)
+    .bind(token)
     .execute(db)
     .await?;
     Ok(())
