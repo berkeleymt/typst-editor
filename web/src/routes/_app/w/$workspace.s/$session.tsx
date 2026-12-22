@@ -5,6 +5,8 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState, useSyncExter
 
 import { Editor } from '@/components/editor'
 import { FileTree } from '@/components/file-tree'
+import { HistoryDialog } from '@/components/history-dialog'
+import { Search } from '@/components/search'
 import { ResolveDialog } from '@/components/resolve-dialog'
 import { Button } from '@/components/ui/button'
 import {
@@ -64,6 +66,7 @@ function SessionPage() {
   const [vimMode, setVimMode] = useState(() => localStorage.getItem(VIM_KEY) === 'on')
   const [committing, setCommitting] = useState(false)
   const [resolving, setResolving] = useState(false)
+  const [showingHistory, setShowingHistory] = useState(false)
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
   // The preview follows the open file unless it is pinned to one.
   const [pinned, setPinned] = useState(() => localStorage.getItem(mainKey(id)))
@@ -127,6 +130,11 @@ function SessionPage() {
             {pinned ? `Preview pinned: ${main}` : 'Pin preview'}
           </Button>
         )}
+        {file && exists && (
+          <Button variant="ghost" size="sm" onClick={() => setShowingHistory(true)}>
+            History
+          </Button>
+        )}
         {main && (
           <Button asChild variant="ghost" size="sm">
             <a href={pdfUrl(slug, id, main)} target="_blank" rel="noreferrer">
@@ -143,7 +151,9 @@ function SessionPage() {
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="w-64 shrink-0 border-r">
+        <aside className="flex w-64 shrink-0 flex-col border-r">
+          <Search slug={slug} session={id} onOpen={open} />
+          <div className="min-h-0 flex-1">
           <FileTree
             files={session.files}
             changes={session.changes}
@@ -165,6 +175,7 @@ function SessionPage() {
               change(() => Promise.all(files.map((f) => writeFile(slug, id, dir ? `${dir}/${f.name}` : f.name, f))))
             }
           />
+          </div>
         </aside>
         <section className="flex min-w-0 flex-1 flex-col">
           {error && (
@@ -212,6 +223,16 @@ function SessionPage() {
         )}
       </div>
 
+      {showingHistory && file && (
+        <HistoryDialog
+          slug={slug}
+          session={id}
+          branch={workspace.default_branch}
+          path={file}
+          canEdit={canEdit}
+          onClose={() => setShowingHistory(false)}
+        />
+      )}
       {resolving && (
         <ResolveDialog
           slug={slug}

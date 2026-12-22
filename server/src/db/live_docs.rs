@@ -111,25 +111,33 @@ pub async fn delete_live_docs_except(db: &PgPool, session_id: Uuid, keep: &[Stri
     Ok(())
 }
 
-/// Forgets the live documents at `path`, or under it if it is a folder.
-pub async fn delete_live_docs_under(db: &PgPool, session_id: Uuid, path: &str) -> Result<()> {
+/// Forgets the live documents at `path`, or under it if it is a folder, except `keep`.
+pub async fn delete_live_docs_under(
+    db: &PgPool,
+    session_id: Uuid,
+    path: &str,
+    keep: &[String],
+) -> Result<()> {
     let folder = format!("{path}/");
     let mut tx = db.begin().await?;
     sqlx::query(
         "DELETE FROM live_doc_updates
-         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
+         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3)) AND path <> ALL($4)",
     )
     .bind(session_id)
     .bind(path)
     .bind(&folder)
+    .bind(keep)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "DELETE FROM live_docs WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
+        "DELETE FROM live_docs
+         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3)) AND path <> ALL($4)",
     )
     .bind(session_id)
     .bind(path)
     .bind(&folder)
+    .bind(keep)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

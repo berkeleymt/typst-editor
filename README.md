@@ -5,8 +5,8 @@ co-editing, automatic sync with GitHub, and history. Sign-in goes through
 id.berkeley.mt.
 
 Status: early. You can sign in, add a workspace for a repository, edit its
-files together live in a session with a live preview, export a PDF, and
-commit to the default branch. History and search come next.
+files together live in a session with a live preview, export a PDF, commit
+to the default branch, follow pushes made elsewhere, and see a file's history.
 
 ## Layout
 
@@ -63,7 +63,7 @@ Checks, as CI runs them:
 | `OIDC_CLIENT_ID` | Defaults to `typst` |
 | `OIDC_CLIENT_SECRET` | The client's secret at the issuer |
 | `SECRET_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`); encrypts stored refresh tokens |
-| `DATA_DIR` | Where workspace clones are kept; defaults to `data` |
+| `DATA_DIR` | Where workspace clones and the package cache are kept; defaults to `data`. Needs to survive restarts: session autosaves live in the clones |
 | `GIT_REMOTE_BASE` | Prefix for a workspace's `owner/name`; defaults to `https://github.com/` |
 | `ADMIN_GROUP` | The `groups` value whose members may add workspaces |
 | `STAFF_GROUP` | The `groups` value given edit access to each new workspace |

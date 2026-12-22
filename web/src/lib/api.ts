@@ -130,3 +130,36 @@ export const commitSession = (slug: string, session: string, message: string) =>
 
 export const resolveConflict = (slug: string, session: string, path: string, keep: 'mine' | 'theirs') =>
   json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, keep }))
+
+export type HistoryEntry = { commit: string; author: string; time: number; summary: string }
+
+export const historyQuery = (slug: string, path: string) =>
+  queryOptions({
+    queryKey: ['history', slug, path],
+    queryFn: () => json<HistoryEntry[]>(`/api/w/${slug}/history?path=${encodeURIComponent(path)}`),
+  })
+
+/** The file's text at a commit, or null if it didn't exist then or isn't text. */
+export const fileAtQuery = (slug: string, commit: string, path: string) =>
+  queryOptions({
+    queryKey: ['file-at', slug, commit, path],
+    queryFn: async () => {
+      try {
+        const bytes = await request(`/api/w/${slug}/history/${commit}/files/${encodePath(path)}`).then((r) => r.arrayBuffer())
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      } catch {
+        return null
+      }
+    },
+    // A commit never changes.
+    staleTime: Infinity,
+  })
+
+export type SearchHit = { path: string; line: number; text: string }
+
+export const searchQuery = (slug: string, session: string, q: string) =>
+  queryOptions({
+    queryKey: ['search', slug, session, q],
+    queryFn: () => json<SearchHit[]>(`${sessionUrl(slug, session)}/search?q=${encodeURIComponent(q)}`),
+    enabled: q.trim().length > 1,
+  })

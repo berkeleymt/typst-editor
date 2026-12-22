@@ -618,16 +618,24 @@ impl Session {
             Reset::Paths(paths) => {
                 for changed in &paths {
                     let folder = format!("{changed}/");
-                    let gone: Vec<String> = self
+                    let open: Vec<String> = self
                         .docs
                         .keys()
                         .filter(|p| *p == changed || p.starts_with(&folder))
                         .cloned()
                         .collect();
-                    for path in gone {
-                        self.drop_doc(&path);
+                    for path in &open {
+                        match self.read_from_git(path).await? {
+                            None => self.drop_doc(path),
+                            // Overwritten (an upload, a restored version): an edit like any other.
+                            Some(text) => self.replace_text(path, &text).await?,
+                        }
                     }
-                    db::delete_live_docs_under(&self.db, self.ctx.id, changed).await?;
+                    let keep: Vec<String> = open
+                        .into_iter()
+                        .filter(|p| self.docs.contains_key(p))
+                        .collect();
+                    db::delete_live_docs_under(&self.db, self.ctx.id, changed, &keep).await?;
                 }
             }
             Reset::Reconcile => {

@@ -233,6 +233,9 @@ importers:
       codemirror:
         specifier: ^6.0.2
         version: 6.0.2
+      diff:
+        specifier: ^9.0.0
+        version: 9.0.0
       lib0:
         specifier: ^0.2.121
         version: 0.2.121

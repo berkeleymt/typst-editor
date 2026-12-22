@@ -47,6 +47,11 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/workspaces", get(list).post(create))
         .route("/api/w/{workspace}", get(show))
+        .route("/api/w/{workspace}/history", get(history))
+        .route(
+            "/api/w/{workspace}/history/{commit}/files/{*path}",
+            get(read_file_at),
+        )
         .route("/api/w/{workspace}/sessions", post(start_session))
         .route(
             "/api/w/{workspace}/sessions/{session}",
@@ -61,6 +66,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/w/{workspace}/sessions/{session}/ws", get(live))
         .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
+        .route("/api/w/{workspace}/sessions/{session}/search", get(search))
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
         .route(
@@ -413,6 +419,78 @@ async fn relay(socket: WebSocket, mut connection: Connection) {
             },
         }
     }
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    /// Only commits that changed this file.
+    path: Option<String>,
+}
+
+/// What has been committed to the default branch, newest first.
+async fn history(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<Vec<ops::HistoryEntry>>, ApiError> {
+    let path = query.path.as_deref().map(clean_path).transpose()?;
+    let repo = repo(&state, &access.workspace).await?;
+    let branch = access.workspace.default_branch.clone();
+    let entries = repo
+        .run(move |r| ops::history(r, ops::branch_head(r, &branch)?, path.as_deref(), 200))
+        .await?;
+    Ok(Json(entries))
+}
+
+/// A file as it was at a commit on the default branch.
+async fn read_file_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit, path)): Path<(String, String, String)>,
+) -> Result<Response, ApiError> {
+    let path = clean_path(&path)?;
+    let commit = Oid::from_str(&commit).map_err(|_| ApiError::NotFound)?;
+    let repo = repo(&state, &access.workspace).await?;
+    let branch = access.workspace.default_branch.clone();
+    let content = repo
+        .run(move |r| {
+            // Only history, not whatever else the clone holds (other sessions' autosaves).
+            let head = ops::branch_head(r, &branch)?;
+            if commit != head && !r.graph_descendant_of(head, commit).unwrap_or(false) {
+                return Ok(None);
+            }
+            ops::read_file(r, commit, &path)
+        })
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        content,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+/// Searches the session's text files, including edits not committed yet.
+async fn search(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<Vec<ops::SearchHit>>, ApiError> {
+    let needle = query.q.trim().to_owned();
+    if needle.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let hits = repo
+        .run(move |r| ops::search(r, ops::ref_head(r, &session.branch)?, &needle, 200))
+        .await?;
+    Ok(Json(hits))
 }
 
 #[derive(Deserialize)]

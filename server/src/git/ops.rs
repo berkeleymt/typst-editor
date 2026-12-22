@@ -454,6 +454,93 @@ fn editor_signature() -> Result<Signature<'static>> {
     Ok(Signature::now("BMT Typst", "typst@berkeley.mt")?)
 }
 
+#[derive(Debug, Serialize)]
+pub struct HistoryEntry {
+    pub commit: String,
+    pub author: String,
+    /// Seconds since the Unix epoch.
+    pub time: i64,
+    /// The first line of the message.
+    pub summary: String,
+}
+
+/// The commits leading up to `from`, newest first; with `path`, only those
+/// that changed that file. Follows first parents, so a merge counts once.
+pub fn history(
+    repo: &Repository,
+    from: Oid,
+    path: Option<&str>,
+    limit: usize,
+) -> Result<Vec<HistoryEntry>> {
+    let blob_at = |commit: &git2::Commit| -> Option<Oid> {
+        let entry = commit.tree().ok()?.get_path(Path::new(path?)).ok()?;
+        Some(entry.id())
+    };
+    let mut entries = Vec::new();
+    let mut next = Some(repo.find_commit(from)?);
+    while let Some(commit) = next {
+        if entries.len() >= limit {
+            break;
+        }
+        let parent = commit.parent(0).ok();
+        let changed = path.is_none() || blob_at(&commit) != parent.as_ref().and_then(blob_at);
+        if changed {
+            let author = commit.author();
+            entries.push(HistoryEntry {
+                commit: commit.id().to_string(),
+                author: author.name().unwrap_or("Unknown").to_owned(),
+                time: commit.time().seconds(),
+                summary: commit
+                    .summary()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
+        }
+        next = parent;
+    }
+    Ok(entries)
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct SearchHit {
+    pub path: String,
+    /// Counted from 1.
+    pub line: usize,
+    pub text: String,
+}
+
+/// Lines containing `query` (ignoring case) in the text files at `commit`.
+pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    let query = query.to_lowercase();
+    let mut hits = Vec::new();
+    for file in list_files(repo, commit)? {
+        let blob = repo.find_blob(Oid::from_str(&file.blob)?)?;
+        if blob.is_binary() {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(blob.content()) else {
+            continue;
+        };
+        for (index, line) in text.lines().enumerate() {
+            if line.to_lowercase().contains(&query) {
+                // Long lines are cut so one minified file can't flood the results.
+                let text: String = line.trim().chars().take(200).collect();
+                hits.push(SearchHit {
+                    path: file.path.clone(),
+                    line: index + 1,
+                    text,
+                });
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
 /// Pushes `branch`. Fails, changing nothing, if the remote has moved on.
 pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
     let mut rejected = None;
@@ -900,5 +987,60 @@ mod tests {
             // The session's other changes are committed either way.
             assert_eq!(read(&repo, commit, "extra.typ").unwrap(), "kept");
         }
+    }
+
+    #[test]
+    fn history_of_a_file_lists_only_commits_that_changed_it() {
+        let (_dir, _remote, repo) = fixture();
+        let main = "refs/heads/main";
+        commit_changes(
+            &repo,
+            main,
+            &[put("main.typ", "= Two\n")],
+            &author(),
+            "Edit main\n\nBody",
+        )
+        .unwrap();
+        commit_changes(
+            &repo,
+            main,
+            &[put("lib/util.typ", "#let x = 3\n")],
+            &author(),
+            "Edit util",
+        )
+        .unwrap();
+        let head = branch_head(&repo, "main").unwrap();
+
+        let summaries = |path| -> Vec<String> {
+            history(&repo, head, path, 50)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.summary)
+                .collect()
+        };
+        assert_eq!(summaries(None), ["Edit util", "Edit main", "Initial"]);
+        assert_eq!(summaries(Some("main.typ")), ["Edit main", "Initial"]);
+        assert_eq!(summaries(Some("lib/util.typ")), ["Edit util", "Initial"]);
+        assert!(summaries(Some("missing.typ")).is_empty());
+        assert_eq!(history(&repo, head, None, 2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn search_finds_lines_ignoring_case() {
+        let (_dir, _remote, repo) = fixture();
+        let head = branch_head(&repo, "main").unwrap();
+        assert_eq!(
+            search(&repo, head, "TITLE", 50).unwrap(),
+            [SearchHit {
+                path: "main.typ".into(),
+                line: 1,
+                text: "= Title".into()
+            }]
+        );
+        assert_eq!(
+            search(&repo, head, "let", 50).unwrap()[0].path,
+            "lib/util.typ"
+        );
+        assert!(search(&repo, head, "absent", 50).unwrap().is_empty());
     }
 }
