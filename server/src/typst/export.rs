@@ -232,22 +232,15 @@ fn letters_near<'a>(
                 // Glyphs go from left to right, so right-to-left text has its last letter first.
                 let start_of = |glyph: Option<&Glyph>| glyph.map(|glyph| glyph.range().start);
                 let is_reversed = start_of(text.glyphs.first()) > start_of(text.glyphs.last());
-                let Some(from_page) = to_page.invert().map(|inverse| click.transform(inverse))
-                else {
-                    continue;
-                };
                 let mut x = pos.x;
                 for glyph in &text.glyphs {
                     let (left, right) = (x, x + glyph.x_advance.at(text.size));
                     x = right;
                     let (top, bottom) = (pos.y - text.size, pos.y);
-                    // The text can be turned or mirrored on the page, so look from where it's upright.
-                    let nearest = Point::new(
-                        from_page.x.clamp(left.min(right), left.max(right)),
-                        from_page.y.clamp(top, bottom),
-                    );
-                    let gap = click - nearest.transform(to_page);
-                    let (across, down) = (gap.x.abs().to_pt(), gap.y.abs().to_pt());
+                    // The text can be turned or mirrored on the page.
+                    let corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+                        .map(|(x, y)| Point::new(x, y).transform(to_page));
+                    let (down, across) = gaps(click, corners);
                     if down > REACH {
                         continue;
                     }
@@ -276,6 +269,37 @@ fn letters_near<'a>(
             _ => {}
         }
     }
+}
+
+/// How far `click` is above or below the box with these corners, given in order around it,
+/// and how far to its side at the box's nearest height, in points.
+fn gaps(click: Point, corners: [Point; 4]) -> (f64, f64) {
+    let click = (click.x.to_pt(), click.y.to_pt());
+    let corners = corners.map(|corner| (corner.x.to_pt(), corner.y.to_pt()));
+    let low = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+    let high = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let row = click.1.clamp(low, high);
+
+    // Where the box starts and ends at that height.
+    let (mut start, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (i, &a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % corners.len()];
+        if row < a.1.min(b.1) || row > a.1.max(b.1) {
+            continue;
+        }
+        let xs = if a.1 == b.1 {
+            [a.0, b.0]
+        } else {
+            [a.0 + (b.0 - a.0) * (row - a.1) / (b.1 - a.1); 2]
+        };
+        start = xs.into_iter().fold(start, f64::min);
+        end = xs.into_iter().fold(end, f64::max);
+    }
+    let across = (start - click.0).max(click.0 - end).max(0.0);
+    ((row - click.1).abs(), across)
 }
 
 /// Where the text at `place` ends up on the pages, if anywhere. Blocking.

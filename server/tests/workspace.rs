@@ -164,6 +164,8 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
         (50.0, 155.0, 3, mirrored + 8),
         // Just below the lowest corner of the turned letter.
         (176.0, 316.0, 4, column(4, "M]")),
+        // Within reach above or below it, though its closest point is further up.
+        (220.0, 345.0, 4, column(4, "M]")),
         // Beside upright text, in the empty space a turned letter leaves around itself.
         (135.0, 304.0, 5, column(5, "Beside") + 6),
     ] {
