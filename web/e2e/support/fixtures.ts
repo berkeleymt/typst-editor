@@ -89,7 +89,7 @@ export class Person {
     const before = await this.page.$('.cm-content')
     const isThere = await this.page.evaluate((url) => {
       // A page whose file was renamed goes to the new name by itself.
-      if (new URL(url, location.href).searchParams.get('file') === new URL(location.href).searchParams.get('file')) return true
+      if (decodeURI(new URL(url, location.href).pathname) === decodeURI(location.pathname)) return true
       window.history.pushState({}, '', url)
       return false
     }, this.session.page(path))
@@ -129,6 +129,14 @@ export class Person {
     await this.goToEndOf(line)
     if (this.vim) await this.page.keyboard.press('A')
     await this.type(text)
+    if (this.vim) await this.page.keyboard.press('Escape')
+  }
+
+  /** Puts this in at the end of a line all at once. Undo takes typing back in parts if it paused on the way. */
+  async insertAtEndOf(line: number, text: string) {
+    await this.goToEndOf(line)
+    if (this.vim) await this.page.keyboard.press('A')
+    await this.page.keyboard.insertText(text)
     if (this.vim) await this.page.keyboard.press('Escape')
   }
 
@@ -194,11 +202,17 @@ export class Person {
     await this.page.getByRole('button', { name: /, history$/ }).locator('[aria-busy=false]').waitFor()
   }
 
-  /** Commits these files to the default branch, or every changed file if none are named, in the sidebar. */
+  /** The list of what isn't committed, which the button at the top opens once there is something. */
+  async openChanges() {
+    await this.page.getByRole('button', { name: /uncommitted changes?$/ }).click()
+    return this.page.getByRole('dialog', { name: 'Changes', exact: true })
+  }
+
+  /** Commits these files to the default branch, or every changed file if none are named. */
   async commit(message: string, ...paths: string[]) {
-    if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
-    await this.page.getByRole('button', { name: /^Commit/ }).click()
-    const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
+    const { pathname } = new URL(this.page.url())
+    if (!pathname.startsWith(this.session.workspacePage)) await this.page.goto(this.session.link())
+    const panel = await this.openChanges()
     // What was just typed or changed through the API can take a moment to be saved and to reach the page.
     const [id] = await this.sessionIds()
     await expect(async () => {
@@ -214,7 +228,6 @@ export class Person {
     }
     await panel.getByRole('button', { name: /^Commit \d+ files? to main$/ }).click()
     await expect(this.page.getByText('Committed to main').last()).toBeVisible()
-    await this.page.getByRole('radiogroup', { name: 'Sidebar' }).getByText('Files', { exact: true }).click()
   }
 
   /** Commits every change through the API, and gives null when the default branch already has all of it. */
@@ -275,9 +288,12 @@ export class Person {
     await ok(this.context.request.delete(`${this.session.api}/files/${path}`))
   }
 
-  /** The file as the server has saved it to the session's git ref. */
-  async savedText(path: string): Promise<string> {
-    return (await ok(this.context.request.get(`${this.session.api}/files/${path}`))).text()
+  /** The file as the server has saved it to the session's git ref, or null while it has no such file. */
+  async savedText(path: string): Promise<string | null> {
+    // Not an error: one would end `expect.poll` instead of having it look again.
+    const response = await this.context.request.get(`${this.session.api}/files/${path}`)
+    if (response.status() === 404) return null
+    return (await ok(Promise.resolve(response))).text()
   }
 
   /** Texts this browser kept because their file went away before they could be sent. */
@@ -305,17 +321,17 @@ export class Session {
     this.workspaceApi = `/api/w/${workspace}`
     this.api = `${this.workspaceApi}/sessions/${id}`
     this.id = id
-    this.workspacePage = `/w/${workspace}`
+    this.workspacePage = `/${repo}`
   }
 
   /** The workspace with this file open, for reading or editing as before. */
   page(file: string) {
-    return `${this.workspacePage}?file=${encodeURIComponent(file)}`
+    return `${this.workspacePage}/${file.split('/').map(encodeURIComponent).join('/')}`
   }
 
   /** Opens the workspace, and the file if named, for editing, whatever this browser did before. */
   link(file?: string) {
-    return `${this.workspacePage}/s/${this.id}${file ? `?file=${encodeURIComponent(file)}` : ''}`
+    return `/w/${this.workspace}/s/${this.id}${file ? `?file=${encodeURIComponent(file)}` : ''}`
   }
 }
 
@@ -333,14 +349,14 @@ type Fixtures = {
   /** Signs someone new in, in a browser of their own. */
   signIn: (name: string) => Promise<Browser>
   /** Signs these people in to one new session on a new repository with these files. */
-  startSession: (files: Record<string, string>, ...names: string[]) => Promise<Person[]>
+  startSession: (files: Record<string, string | Buffer>, ...names: string[]) => Promise<Person[]>
 }
 
 export const test = base.extend<Fixtures, { server: Server }>({
   server: [
     // oxlint-disable-next-line no-empty-pattern
-    async ({}, provide) => {
-      const server = new Server()
+    async ({}, provide, { parallelIndex }) => {
+      const server = new Server(parallelIndex)
       try {
         await server.start()
         await provide(server)
@@ -351,8 +367,10 @@ export const test = base.extend<Fixtures, { server: Server }>({
     { scope: 'worker', auto: true },
   ],
 
+  baseURL: ({ server }, provide) => provide(server.url),
+
   signIn: async ({ browser, server }, provide, testInfo) => {
-    const open: (Browser & { name: string })[] = []
+    const open: Browser[] = []
     await provide(async (name) => {
       const network = new Network()
       const context = await browser.newContext({
@@ -360,23 +378,19 @@ export const test = base.extend<Fixtures, { server: Server }>({
         proxy: { server: await network.start(), bypass: '<-loopback>' },
         // The tests' Dex signs in whoever this names.
         extraHTTPHeaders: { 'X-Remote-User': name },
-        recordVideo: { dir: testInfo.outputPath('videos') },
       })
       const response = await context.request.get('/auth/login')
       expect(response.ok(), `signing ${name} in`).toBe(true)
       const page = await context.newPage()
-      open.push({ name, page, network })
+      open.push({ page, network })
       return { page, network }
     })
 
-    const failed = testInfo.status !== testInfo.expectedStatus
-    for (const { name, page, network } of open) {
+    for (const { page, network } of open) {
       await page.context().close()
       network.stop()
-      if (failed) await testInfo.attach(`${name}'s browser`, { path: await page.video()!.path() })
-      else await page.video()!.delete()
     }
-    if (failed) await testInfo.attach('server.log', { path: server.log, contentType: 'text/plain' })
+    if (testInfo.status !== testInfo.expectedStatus) await testInfo.attach('server.log', { path: server.log, contentType: 'text/plain' })
   },
 
   startSession: async ({ server, signIn }, provide) => {

@@ -18,6 +18,8 @@ pub enum Part {
         theirs: String,
         /// Its first line in the session's version, from 0.
         at: usize,
+        /// The same in the default branch's version.
+        theirs_at: usize,
     },
 }
 
@@ -75,7 +77,7 @@ impl Parts {
     }
 
     /// Lines that are the same in both versions at either end aren't in doubt.
-    fn clash(&mut self, mine: &[&str], theirs: &[&str], at: usize) {
+    fn clash(&mut self, mine: &[&str], theirs: &[&str], at: usize, theirs_at: usize) {
         let same = |(a, b): &(&&str, &&str)| a == b;
         let start = mine.iter().zip(theirs).take_while(same).count();
         let (common, mine) = mine.split_at(start);
@@ -89,6 +91,7 @@ impl Parts {
             mine: mine.concat(),
             theirs: theirs.concat(),
             at: at + start,
+            theirs_at: theirs_at + start,
         });
         self.agree(after);
     }
@@ -111,7 +114,8 @@ fn compare(parts: &mut Parts, mine: &str, theirs: &str) -> Result<()> {
     for change in changes {
         parts.agree(&mine[done..change.from]);
         let theirs = &theirs[change.new_from..change.new_to];
-        parts.clash(&mine[change.from..change.to], theirs, change.from);
+        let mine = &mine[change.from..change.to];
+        parts.clash(mine, theirs, change.from, change.new_from);
         done = change.to;
     }
     parts.agree(&mine[done..]);
@@ -161,7 +165,7 @@ fn merge(parts: &mut Parts, base: &str, mine: &str, theirs: &str) -> Result<()> 
         } else if last_other.is_none() || ours == others {
             parts.agree(ours);
         } else {
-            parts.clash(ours, others, mine_from);
+            parts.clash(ours, others, mine_from, theirs_from);
         }
     }
     parts.agree(&base[base_done..]);
@@ -178,9 +182,14 @@ mod tests {
         Part::Agreed { text: text.into() }
     }
 
-    fn clash(mine: &str, theirs: &str, at: usize) -> Part {
+    fn clash(mine: &str, theirs: &str, at: usize, theirs_at: usize) -> Part {
         let (mine, theirs) = (mine.into(), theirs.into());
-        Part::Clash { mine, theirs, at }
+        Part::Clash {
+            mine,
+            theirs,
+            at,
+            theirs_at,
+        }
     }
 
     fn cut(base: &str, mine: &str, theirs: &str) -> Vec<Part> {
@@ -204,7 +213,7 @@ mod tests {
         let (mine, theirs) = ("My heading\nCaption\n", "Heading\nNew caption\n");
         assert_eq!(
             cut("Heading\nCaption\n", mine, theirs),
-            [clash(mine, theirs, 0)]
+            [clash(mine, theirs, 0, 0)]
         );
     }
 
@@ -214,7 +223,7 @@ mod tests {
             cut("a\nb\nc\n", "new\nmine\nend\n", "new\ntheirs\nmore\nend\n"),
             [
                 agreed("new\n"),
-                clash("mine\n", "theirs\nmore\n", 1),
+                clash("mine\n", "theirs\nmore\n", 1, 1),
                 agreed("end\n")
             ]
         );
@@ -231,7 +240,7 @@ mod tests {
     fn a_repeated_line_added_where_the_other_side_added_one_is_a_clash() {
         assert_eq!(
             cut("A\nB\nC\n", "A\nA\nB\n", "A\nX\nB\n"),
-            [agreed("A\n"), clash("A\n", "X\n", 1), agreed("B\n")]
+            [agreed("A\n"), clash("A\n", "X\n", 1, 1), agreed("B\n")]
         );
     }
 
@@ -266,13 +275,13 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         let rest = agreed(&format!("{rows}New caption\n"));
         // Not `assert_eq`, which would print the whole file.
-        assert!(cut == [clash("My heading\n", "Their heading\n", 0), rest]);
+        assert!(cut == [clash("My heading\n", "Their heading\n", 0, 0), rest]);
     }
 
     #[test]
     fn without_a_base_every_difference_is_a_clash() {
         let cut = parts(None, "a\nmine\nb\n", "a\nb\nmore\n").unwrap();
-        let (mine, more) = (clash("mine\n", "", 1), clash("", "more\n", 3));
+        let (mine, more) = (clash("mine\n", "", 1, 1), clash("", "more\n", 3, 2));
         assert_eq!(cut, [agreed("a\n"), mine, agreed("b\n"), more]);
     }
 
@@ -310,6 +319,20 @@ mod tests {
             let clashes = cut.iter().any(|part| matches!(part, Part::Clash { .. }));
             let merged = git_merge(&base, &mine, &theirs);
             assert_eq!(clashes, merged.is_none());
+            for part in &cut {
+                if let Part::Clash {
+                    mine: text,
+                    theirs: other,
+                    at,
+                    theirs_at,
+                } = part
+                {
+                    let is_at = |file: &str, at: usize, text: &str| {
+                        lines(file)[at..].concat().starts_with(text)
+                    };
+                    assert!(is_at(&mine, *at, text) && is_at(&theirs, *theirs_at, other));
+                }
+            }
             if let Some(merged) = merged {
                 clean += 1;
                 assert_eq!(
