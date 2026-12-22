@@ -775,6 +775,38 @@ async fn keeping_a_folder_keeps_the_files_nobody_edited() {
     assert_eq!(recorded("forms/consent.typ"), "Consent.\n");
 }
 
+/// Main replaces a folder with a file and then takes that back, leaving out a
+/// file nobody edited here: the session's next commit doesn't bring it back.
+#[tokio::test]
+async fn a_file_main_drops_from_a_folder_stays_gone_after_a_clash() {
+    let app = App::start().await;
+    let files = [
+        ("main.typ", "= Title\n"),
+        ("forms/waiver.typ", "Waiver.\n"),
+        ("forms/consent.typ", "Consent.\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("forms/waiver.typ", "Mine.\n").await.ok();
+    remote.push("A file instead", &[("forms", "A file.\n")]);
+    conflict(&session, "forms").await;
+    remote.push("Another", &[("main.typ", "= Another\n")]);
+    session.saved("main.typ", "= Another\n").await;
+    remote.push("The folder again", &[("forms/waiver.typ", "Waiver.\n")]);
+
+    let followed = support::eventually(async || {
+        support::names(&session.view().await["changes"]) == ["forms/waiver.typ"]
+    })
+    .await;
+    assert!(followed, "{}", session.view().await);
+    session.commit("My waiver").await.ok();
+    assert_eq!(remote.read("forms/waiver.typ").unwrap(), "Mine.\n");
+    assert_eq!(remote.read("forms/consent.typ"), None);
+}
+
 /// Main deletes the file that the session's folder was settled against, then
 /// puts it back: that is a new clash, not one already settled.
 #[tokio::test]

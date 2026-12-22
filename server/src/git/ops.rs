@@ -532,6 +532,14 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
     Ok(false)
 }
 
+/// Whether `tree` has a file where `path` needs a folder.
+fn is_blocked(tree: &git2::Tree, path: &str) -> bool {
+    path.match_indices('/').any(|(end, _)| {
+        let folder = &path[..end];
+        entry_at(tree, folder).is_some() && !is_folder(tree, folder)
+    })
+}
+
 /// Whether `head` has all of the session's change to `path`. A file both
 /// added is the branch's, also if only one of the two can run.
 fn is_settled(base: &git2::Tree, session: &git2::Tree, head: &git2::Tree, path: &str) -> bool {
@@ -991,6 +999,14 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
         {
             continue;
         }
+        // Kept only as part of a folder that clashed with a file (see `overlay`),
+        // which is gone from `head` now: what became of it there goes.
+        if entry_at(&base_tree, path).is_none()
+            && !is_blocked(&head_tree, path)
+            && started_from(repo, base, path)? == file_version(repo, tip, path)?
+        {
+            continue;
+        }
         if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {
             let mode = file_mode(&base_tree.get_path(Path::new(path))?);
             if Some((shared, i32::from(mode))) == tip_entry {
@@ -1049,6 +1065,17 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
         let compared = entry_id(&base_tree, &file.path).map(|id| id.to_string());
         if let Some(version) = version.filter(|version| Some(version) != compared.as_ref()) {
             marks.push((version, file.path.clone()));
+        }
+    }
+    // The unedited files of a folder kept whole are marked with what they are, to
+    // tell them from the session's edits once the clash is gone.
+    let diff = repo.diff_tree_to_tree(Some(&new_base_tree), Some(&new_tip_tree), None)?;
+    for file in diff.deltas().map(|delta| delta.new_file()) {
+        let Some(path) = file.path().and_then(Path::to_str) else {
+            continue;
+        };
+        if !changed.iter().any(|f| f.path == path) {
+            marks.push((file.id().to_string(), path.to_owned()));
         }
     }
     let sig = editor_signature()?;
@@ -1274,7 +1301,9 @@ pub fn resolve(
         }
     };
     let mut marks = started_from_marks(repo, base)?;
-    marks.retain(|(_, marked)| marked != path);
+    // Keeping a folder keeps every file in it, edited or not.
+    let inside = format!("{path}/");
+    marks.retain(|(_, marked)| marked != path && !marked.starts_with(&inside));
     let sig = editor_signature()?;
     let new_base = repo.commit(
         None,
