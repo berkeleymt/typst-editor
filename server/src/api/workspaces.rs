@@ -59,23 +59,11 @@ pub fn routes() -> Router<AppState> {
         .route("/api/workspaces", get(list).post(create))
         .route("/api/w/{workspace}", get(show).patch(change_settings))
         .route("/api/w/{workspace}/main", get(main_files))
-        .route("/api/w/{workspace}/main/search", get(main_search))
-        .route("/api/w/{workspace}/main/pdf", get(main_pdf))
-        .route(
-            "/api/w/{workspace}/main/jump/source",
-            post(main_jump_to_source),
-        )
-        .route("/api/w/{workspace}/main/jump/page", post(main_jump_to_page))
-        .route(
-            "/api/w/{workspace}/main/jump/prepare",
-            post(main_prepare_jumps),
-        )
-        .route("/api/w/{workspace}/history", get(history))
         .route("/api/w/{workspace}/log", get(log))
         .route("/api/w/{workspace}/log/people", get(log_people))
         .route("/api/w/{workspace}/log/paths", get(log_paths))
         .route("/api/w/{workspace}/log/{entry}", get(log_entry))
-        .route("/api/w/{workspace}/saved/{version}", get(workspace_saved))
+        .route("/api/w/{workspace}/saved/{version}", get(saved_version))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
         .route("/api/w/{workspace}/history/{commit}/search", get(search_at))
         .route("/api/w/{workspace}/history/{commit}/pdf", get(pdf_at))
@@ -143,14 +131,6 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/w/{workspace}/sessions/{session}/discard",
             post(discard_file),
-        )
-        .route(
-            "/api/w/{workspace}/sessions/{session}/saved",
-            get(saved_versions),
-        )
-        .route(
-            "/api/w/{workspace}/sessions/{session}/saved/{version}",
-            get(saved_version),
         )
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
         .route(
@@ -1130,41 +1110,6 @@ async fn discard_file(
     ))
 }
 
-#[derive(Deserialize)]
-struct SavedQuery {
-    path: Option<String>,
-}
-
-/// What restores in this session replaced, newest first.
-async fn saved_versions(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, session_id)): Path<(String, Uuid)>,
-    Query(query): Query<SavedQuery>,
-) -> Result<Json<Vec<db::SavedVersion>>, ApiError> {
-    let path = query.path.as_deref().map(clean_path).transpose()?;
-    let (session, _, _) = session(&state, &access.workspace, session_id).await?;
-    Ok(Json(
-        db::saved_versions(&state.db, session.id, path.as_deref()).await?,
-    ))
-}
-
-async fn saved_version(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, session_id, version)): Path<(String, Uuid, Uuid)>,
-) -> Result<Response, ApiError> {
-    session(&state, &access.workspace, session_id).await?;
-    let content = db::saved_version_content(&state.db, access.workspace.id, version)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        content,
-    )
-        .into_response())
-}
-
 /// The session's websocket: live edits and cursors for the files a browser
 /// has open, and a nudge whenever the file tree changes.
 async fn live(
@@ -1311,26 +1256,6 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
             _ = tokio::time::sleep_until(heard + timeout) => break,
         }
     }
-}
-
-#[derive(Deserialize)]
-struct HistoryQuery {
-    /// Only commits that changed this file.
-    path: Option<String>,
-}
-
-/// What has been committed to the default branch, newest first.
-async fn history(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Query(query): Query<HistoryQuery>,
-) -> Result<Json<Vec<ops::HistoryEntry>>, ApiError> {
-    let path = query.path.as_deref().map(clean_path).transpose()?;
-    let (repo, head) = main_fetched(&state, &access.workspace).await?;
-    let entries = repo
-        .read_history(move |r, _| ops::history(r, head, path.as_deref(), 200))
-        .await?;
-    Ok(Json(entries))
 }
 
 /// A file as it was at a commit on the default branch.
@@ -2000,7 +1925,7 @@ async fn log_entry(
 }
 
 /// A saved version's content, from any session the workspace has had.
-async fn workspace_saved(
+async fn saved_version(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, version)): Path<(String, Uuid)>,
@@ -2182,58 +2107,6 @@ async fn main_files(
         commit: commit.to_string(),
         files,
     }))
-}
-
-async fn main_search(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Query(query): Query<SearchQuery>,
-) -> Result<Json<Vec<ops::SearchHit>>, ApiError> {
-    let needle = query.q.trim().to_owned();
-    if needle.is_empty() {
-        return Ok(Json(Vec::new()));
-    }
-    let (repo, commit) = main_now(&state, &access.workspace).await?;
-    let hits = repo
-        .run(move |r| ops::search(r, commit, &needle, 200))
-        .await?;
-    Ok(Json(hits))
-}
-
-async fn main_pdf(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Query(query): Query<PdfQuery>,
-) -> Result<Response, ApiError> {
-    let at = main_now(&state, &access.workspace).await?;
-    pdf(&state, at, &query).await
-}
-
-async fn main_jump_to_source(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Json(request): Json<JumpToSource>,
-) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
-    let at = main_now(&state, &access.workspace).await?;
-    source_place(&state, at, request).await
-}
-
-async fn main_jump_to_page(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Json(request): Json<JumpToPage>,
-) -> Result<Json<Option<export::PagePlace>>, ApiError> {
-    let at = main_now(&state, &access.workspace).await?;
-    page_place(&state, at, request).await
-}
-
-async fn main_prepare_jumps(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Json(request): Json<PrepareJumps>,
-) -> Result<StatusCode, ApiError> {
-    let at = main_now(&state, &access.workspace).await?;
-    prepare(&state, at, request).await
 }
 
 #[derive(Deserialize)]
