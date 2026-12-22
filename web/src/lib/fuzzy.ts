@@ -3,7 +3,7 @@
  * null if it doesn't. Higher is better: runs of consecutive letters and
  * matches at the start of a word or path segment count for more.
  */
-export function fuzzyScore(query: string, text: string): number | null {
+function fuzzyScore(query: string, text: string): number | null {
   const q = query.toLowerCase()
   const t = text.toLowerCase()
   let score = 0
