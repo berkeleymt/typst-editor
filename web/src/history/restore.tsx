@@ -2,11 +2,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 
 import { ApiError, startSession, workspaceQuery } from '@/lib/api'
-import { editsQuery, restoreFile, restoreWorkspace, type Source } from '@/lib/history'
+import type { ChangedLines } from '@/lib/diff-rows'
+import { editsQuery, restoreFile, restoreWorkspace, type Source, undoInFile } from '@/lib/history'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
 
 export type Target = { path: string; source: Source } | { commit: string }
+/** What a commit did to a file, or one `change` of it. */
+export type Undo = { path: string; commit: string; change?: ChangedLines }
 
 type Edited = { path: string; by: string[] }
 
@@ -34,24 +37,70 @@ type Props = {
   onEdit: (path?: string) => void
 }
 
+function question(target: Target, edited?: Edited[]) {
+  const confirm = 'path' in target ? 'Restore file' : 'Restore workspace'
+  if (edited) return { title: 'Replace newer edits?', description: describe(edited), confirm }
+  if ('path' in target)
+    return {
+      title: `Restore this version of ${target.path}?`,
+      description: 'The whole file goes back to this version for everyone editing, without any later edits. What it replaces stays in the history as a saved copy.',
+      confirm,
+    }
+  return {
+    title: 'Restore the whole workspace?',
+    description: 'Every file goes back to how it was in this version, for everyone editing. What it replaces stays in the history as saved copies.',
+    confirm,
+  }
+}
+
 /**
  * Puts versions back into the workspace's session, as uncommitted changes.
- * `restore` is missing for people who can only view.
+ * `restore` and `undo` are missing for people who can only view.
  */
-export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (target: Target) => void; isRestoring: boolean; dialog: ReactNode } {
+export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (target: Target) => void; undo?: (what: Undo) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const open = workspace?.sessions[0]?.id
   // The server's time when this version was opened, which later edits by others are told by.
   // A restore doesn't move it: edits to the version's other files are still later ones.
   const opened = useQuery({ ...editsQuery(slug, open ?? '', entry, path ?? ''), enabled: !!open && !!path })
-  const [question, setQuestion] = useState<{ target: Target; edited?: Edited[] } | null>(null)
+  const [asked, setAsked] = useState<{ target: Target; edited?: Edited[] } | null>(null)
   const [isAsking, setAsking] = useState(false)
 
   const ask = (target: Target, edited?: Edited[]) => {
-    setQuestion({ target, edited })
+    setAsked({ target, edited })
     setAsking(true)
   }
+
+  const done = async (title: string, file?: string) => {
+    toast({
+      tone: 'ok',
+      title,
+      detail: "It isn't on main until someone commits.",
+      action: {
+        label: file ? 'Open file' : 'Open workspace',
+        run: () => onEdit(file),
+      },
+    })
+    await Promise.all(['log', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
+  }
+
+  const undo = useMutation({
+    mutationFn: async (what: Undo) => {
+      const { id } = await startSession(slug)
+      return undoInFile(slug, id, what)
+    },
+    onSuccess: async ({ path, changed }) => {
+      if (changed) await done(`Undid the change to ${path}`, path)
+      else toast({ tone: 'ok', title: `Already undone in ${path}` })
+    },
+    onError: (error, { path }) => {
+      const overlaps = error instanceof ApiError && error.body?.overlaps
+      const file = (error instanceof ApiError && error.body?.path) || path
+      const detail = overlaps ? `${file} was edited in the same place later. Nothing was changed.` : error.message
+      toast({ tone: 'bad', title: "Couldn't undo this change", detail })
+    },
+  })
 
   const run = useMutation({
     mutationFn: async ({ target, force, into }: { target: Target; force: boolean; into?: string }) => {
@@ -65,18 +114,7 @@ export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (t
       await restoreWorkspace(slug, id, { commit: target.commit, ...check })
       return undefined
     },
-    onSuccess: async (file) => {
-      toast({
-        tone: 'ok',
-        title: file ? `Restored ${file}` : 'Restored the whole workspace',
-        detail: "It isn't on main until someone commits.",
-        action: {
-          label: file ? 'Open file' : 'Open workspace',
-          run: () => onEdit(file),
-        },
-      })
-      await Promise.all(['log', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
-    },
+    onSuccess: (file) => done(file ? `Restored ${file}` : 'Restored the whole workspace', file),
     onError: (error, { target }) => {
       const edited = editedSince(error, target)
       if (edited) ask(target, edited)
@@ -84,26 +122,21 @@ export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (t
     },
   })
 
-  const isFile = !!question && 'path' in question.target
-  const dialog = question && (
+  const isFile = !!asked && 'path' in asked.target
+  const dialog = asked && (
     <ConfirmDialog
       isOpen={isAsking}
       onOpenChange={setAsking}
-      title={question.edited ? 'Replace newer edits?' : 'Restore the whole workspace?'}
-      description={
-        question.edited
-          ? describe(question.edited)
-          : 'Every file goes back to how it was in this version, for everyone editing. What it replaces stays in the history as saved copies.'
-      }
-      confirm={isFile ? 'Restore file' : 'Restore workspace'}
-      onConfirm={() => run.mutate({ target: question.target, force: !!question.edited, into: isFile ? question.edited?.[0].path : undefined })}
+      {...question(asked.target, asked.edited)}
+      onConfirm={() => run.mutate({ target: asked.target, force: !!asked.edited, into: isFile ? asked.edited?.[0].path : undefined })}
     />
   )
 
   const canEdit = !!workspace && workspace.role !== 'view'
   return {
-    restore: canEdit ? (target) => ('path' in target ? run.mutate({ target, force: false }) : ask(target)) : undefined,
-    isRestoring: run.isPending || opened.isLoading,
+    restore: canEdit ? (target) => ask(target) : undefined,
+    undo: canEdit ? (what) => undo.mutate(what) : undefined,
+    isRestoring: run.isPending || undo.isPending || opened.isLoading,
     dialog,
   }
 }

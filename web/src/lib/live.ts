@@ -74,7 +74,7 @@ export type SessionNotice =
        * `discarded`: someone dropped the file's uncommitted changes.
        * Either way what was there before is saved under `saved`.
        */
-      type: 'restored' | 'discarded'
+      type: 'restored' | 'undone' | 'discarded'
       path: string
       /** For `discarded`: the name the file went back to if that undid a rename. */
       from?: string | null
@@ -726,7 +726,7 @@ export class SessionSocket extends Emitter {
         } else if (message.type === 'people') {
           this.people = message.people
           this.emit()
-        } else if (message.type === 'restored' || message.type === 'discarded' || message.type === 'restored_all') {
+        } else if (message.type === 'restored' || message.type === 'undone' || message.type === 'discarded' || message.type === 'restored_all') {
           this.notices = [...this.notices, { ...message, at: Date.now() }]
           this.emit()
         }

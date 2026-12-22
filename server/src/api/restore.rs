@@ -87,6 +87,12 @@ struct Restore {
     /// ...unless they were warned and want it anyway.
     #[serde(default)]
     force: bool,
+    /// Take back only what `commit` changed in the file, and keep what was
+    /// edited since. `path` is its name in that commit.
+    #[serde(default)]
+    undo: bool,
+    /// With `undo`: only this one of its changes.
+    change: Option<ops::ChangedLines>,
 }
 
 enum Restored {
@@ -105,6 +111,10 @@ enum Restored {
     EditedBy {
         path: String,
         editors: Vec<db::FileEditor>,
+    },
+    /// What was to be undone has been edited since.
+    Overlaps {
+        path: String,
     },
     NoSuchVersion,
 }
@@ -179,6 +189,10 @@ async fn restore(
         (None, Some(saved)) => Err(saved),
         _ => return Err(bad("send either `commit` or `saved`")),
     };
+    let (undo, change) = (request.undo, request.change);
+    if undo && source.is_err() {
+        return Err(bad("only a commit can be undone"));
+    }
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
     let author = author(&access.user);
@@ -205,10 +219,29 @@ async fn restore(
                         .await?
                 };
                 let version = match source {
+                    Ok(commit) if undo => {
+                        let (refname, file) = (refname.clone(), file.clone());
+                        let name = file.clone();
+                        let undone = repo.run(move |r| {
+                            if !in_history(r, ops::branch_head(r, &branch)?, commit) {
+                                return Ok(None);
+                            }
+                            let tip = ops::ref_head(r, &refname)?;
+                            ops::undo(r, commit, &asked, change, tip, &name)
+                        });
+                        match undone.await? {
+                            Some(ops::Undone::To(version)) => Some(version),
+                            Some(ops::Undone::Overlaps) => {
+                                return Ok(Restored::Overlaps { path: file });
+                            }
+                            None => None,
+                        }
+                    }
                     Ok(commit) => {
                         let file = file.clone();
                         repo.run(move |r| entry_at(r, &branch, commit, &asked, &file, &renames))
                             .await?
+                            .map(Some)
                     }
                     Err(saved) => {
                         match db::saved_version_content(&db, workspace_id, saved).await? {
@@ -216,7 +249,8 @@ async fn restore(
                                 let (refname, file) = (refname.clone(), file.clone());
                                 repo.run(move |r| {
                                     let tip = ops::ref_head(r, &refname)?;
-                                    ops::content_entry(r, tip, &file, &content).map(Some)
+                                    ops::content_entry(r, tip, &file, &content)
+                                        .map(|v| Some(Some(v)))
                                 })
                                 .await?
                             }
@@ -235,7 +269,7 @@ async fn restore(
                     })
                     .await?
                 };
-                if let (Some(as_of), false) = (request.as_of, request.force) {
+                if let (Some(as_of), false) = (request.as_of, request.force || undo) {
                     // Also of what goes to make room for the file.
                     let mut others: Vec<db::FileEditor> = Vec::new();
                     for path in replaced.iter().map(|(path, _)| path).chain([&file]) {
@@ -257,7 +291,7 @@ async fn restore(
                 let Some(version) = version else {
                     return Ok(Restored::NoSuchVersion);
                 };
-                if current == Some(version) {
+                if current == version {
                     return Ok(Restored::Unchanged { path: file });
                 }
                 let (mut kept, mut removed) = (None, Vec::new());
@@ -270,7 +304,7 @@ async fn restore(
                         removed.push(path.clone());
                     }
                 }
-                let files = [(file.clone(), Some(version))];
+                let files = [(file.clone(), version)];
                 repo.run(move |r| ops::put_back(r, &refname, &files, &author))
                     .await?;
                 Ok(Restored::Done {
@@ -296,15 +330,24 @@ async fn restore(
             db::record_edit(&state.db, session.id).await?;
             db::record_file_edit(&state.db, session.id, &path, &access.user.id).await?;
             let notice = json!({
-                "type": "restored",
+                "type": if undo { "undone" } else { "restored" },
                 "path": path,
                 "by": { "id": access.user.id, "name": access.user.name },
                 "saved": kept,
             });
             state.collab.notify(session.id, notice.to_string()).await;
-            Ok(Json(json!({ "path": path, "saved": kept })))
+            Ok(Json(
+                json!({ "path": path, "saved": kept, "changed": true }),
+            ))
         }
-        Restored::Unchanged { path } => Ok(Json(json!({ "path": path, "saved": null }))),
+        Restored::Unchanged { path } => Ok(Json(
+            json!({ "path": path, "saved": null, "changed": false }),
+        )),
+        Restored::Overlaps { path } => Err(ApiError::Conflict(json!({
+            "error": "these lines have been edited since that commit",
+            "path": path,
+            "overlaps": true,
+        }))),
         Restored::EditedBy { path, editors } => Err(ApiError::Conflict(json!({
             "error": "someone else has edited this file since you opened that version",
             "path": path,

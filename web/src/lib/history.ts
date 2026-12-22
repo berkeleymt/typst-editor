@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { encodePath } from '@/typst/files'
+import type { ChangedLines } from './diff-rows'
 import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
 import type { FileEdits } from './generated/FileEdits'
@@ -97,6 +98,10 @@ type Check = { as_of: string; force: boolean }
 /** Answers with the file's name now: it may have been renamed since that version. `into` insists on one. */
 export const restoreFile = (slug: string, session: string, version: { path: string; into?: string } & Source & Check) =>
   json<{ path: string; saved: string | null }>(`${sessionUrl(slug, session)}/restore`, post(version))
+
+/** Takes back what a commit did to a file, or one `change` of it, and keeps later edits. Fails if those are in the same lines. */
+export const undoInFile = (slug: string, session: string, what: { path: string; commit: string; change?: ChangedLines }) =>
+  json<{ path: string; changed: boolean }>(`${sessionUrl(slug, session)}/restore`, post({ ...what, undo: true }))
 
 export const restoreWorkspace = (slug: string, session: string, version: { commit: string } & Check) =>
   json<{ files: { path: string; saved: string | null }[] }>(`${sessionUrl(slug, session)}/restore-all`, post(version))

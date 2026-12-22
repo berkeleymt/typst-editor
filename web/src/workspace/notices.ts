@@ -19,7 +19,9 @@ export function useNoticeToasts(slug: string, socket: SessionSocket | null) {
       ? `${notice.by.name} restored the whole workspace to an earlier version`
       : notice.type === 'restored'
         ? `${notice.by.name} restored ${notice.path} to an earlier version`
-        : `${notice.by.name} discarded the changes in ${notice.path}`
+        : notice.type === 'undone'
+          ? `${notice.by.name} undid an earlier change to ${notice.path}`
+          : `${notice.by.name} discarded the changes in ${notice.path}`
     const search = all ? {} : { path: notice.path, entry: notice.saved ?? undefined }
     toast({
       tone: 'ok',
