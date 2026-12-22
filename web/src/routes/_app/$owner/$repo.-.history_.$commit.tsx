@@ -1,24 +1,22 @@
-import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 
 import { AccountMenu } from '@/components/account-menu'
 import { BrowseVersion } from '@/history/browse-version'
-import { repoOwner, workspaceQuery } from '@/lib/api'
+import { workspaceQuery } from '@/lib/api'
 import { Frame, Where } from '@/ui/frame'
 import { lastShown } from '@/workspace/use-file-tabs'
 
-export const Route = createFileRoute('/_app/w/$workspace/history_/$commit')({
+export const Route = createFileRoute('/_app/$owner/$repo/-/history_/$commit')({
   validateSearch: (search: Record<string, unknown>): { file?: string } => ({
     file: typeof search.file === 'string' && search.file ? search.file : undefined,
   }),
-  loader: ({ context, params }) => context.queryClient.ensureQueryData(workspaceQuery(params.workspace)),
+  loader: ({ context, params }) => context.queryClient.ensureQueryData(workspaceQuery(params.repo)),
   component: VersionPage,
 })
 
 function VersionPage() {
-  const { workspace, commit } = Route.useParams()
+  const { owner, repo, commit } = Route.useParams()
   const { file } = Route.useSearch()
-  const { data } = useSuspenseQuery(workspaceQuery(workspace))
   const navigate = useNavigate({ from: Route.fullPath })
   return (
     <Frame
@@ -27,9 +25,9 @@ function VersionPage() {
           <Where
             parents={[
               { label: 'BMT Typst', link: { to: '/' } },
-              { label: repoOwner(data.repo) },
-              { label: data.name, link: { to: '/w/$workspace', params: { workspace }, search: { file: lastShown(workspace) } } },
-              { label: 'History', link: { to: '/w/$workspace/history', params: { workspace }, search: { entry: commit } } },
+              { label: owner },
+              { label: repo, link: { to: '/$owner/$repo/$', params: { owner, repo, _splat: lastShown(repo) } } },
+              { label: 'History', link: { to: '/$owner/$repo/-/history', params: { owner, repo }, search: { entry: commit } } },
             ]}
             here={commit.slice(0, 7)}
           />
@@ -39,11 +37,11 @@ function VersionPage() {
     >
       <BrowseVersion
         key={commit}
-        slug={workspace}
+        slug={repo}
         commit={commit}
         file={file}
         onOpen={(file) => navigate({ search: { file }, replace: true })}
-        onClose={() => navigate({ to: '/w/$workspace/history', params: { workspace }, search: { entry: commit } })}
+        onClose={() => navigate({ to: '/$owner/$repo/-/history', params: { owner, repo }, search: { entry: commit } })}
       />
     </Frame>
   )

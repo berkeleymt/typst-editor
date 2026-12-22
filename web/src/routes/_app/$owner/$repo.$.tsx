@@ -18,7 +18,6 @@ import {
   pdfUrl,
   prepareJumps,
   renamePath,
-  repoOwner,
   searchQuery,
   sessionQuery,
   sessionUrl,
@@ -69,11 +68,8 @@ const styles = stylex.create({
   loading: { display: 'grid', placeItems: 'center', flexGrow: 1, color: color.ink3 },
 })
 
-export const Route = createFileRoute('/_app/w/$workspace/')({
-  validateSearch: (search: Record<string, unknown>): { file?: string } => ({
-    file: typeof search.file === 'string' ? search.file : undefined,
-  }),
-  loader: async ({ context: { queryClient }, params: { workspace: slug } }) => {
+export const Route = createFileRoute('/_app/$owner/$repo/$')({
+  loader: async ({ context: { queryClient }, params: { repo: slug } }) => {
     const workspace = await queryClient.ensureQueryData(workspaceQuery(slug))
     const session = wasEditing(slug) && workspace.role !== 'view' ? workspace.sessions[0] : undefined
     await (session ? queryClient.ensureQueryData(sessionQuery(slug, session.id)) : queryClient.ensureQueryData(mainQuery(slug)))
@@ -88,13 +84,14 @@ const nobody: Present[] = []
 
 /** The workspace's files: the default branch, read only, until Edit joins the session everyone edits in. */
 function WorkspacePage() {
-  const { workspace: slug } = Route.useParams()
+  const { repo: slug } = Route.useParams()
   // Nothing that is open in one workspace carries over to another.
   return <Workspace key={slug} slug={slug} />
 }
 
 function Workspace({ slug }: { slug: string }) {
-  const { file } = Route.useSearch()
+  const { owner, _splat } = Route.useParams()
+  const file = _splat || undefined
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
   const { data: workspace, error: refused } = useSuspenseQuery(workspaceQuery(slug))
@@ -153,10 +150,10 @@ function Workspace({ slug }: { slug: string }) {
   const show = (path: string | undefined) => {
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
-    void navigate({ search: { file: path }, replace: !file })
+    void navigate({ params: (old) => ({ ...old, _splat: path }), replace: !file })
   }
   const tabs = useFileTabs(slug, file, show)
-  const showHistory = (path?: string) => void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { path } })
+  const showHistory = (path?: string) => void navigate({ to: '/$owner/$repo/-/history', params: { owner, repo: slug }, search: { path } })
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
@@ -286,7 +283,7 @@ function Workspace({ slug }: { slug: string }) {
   function openAt(place: SourcePlace) {
     if (view === 'read') setView('split')
     setGoTo({ ...place })
-    if (place.path !== file) void navigate({ search: { file: place.path } })
+    if (place.path !== file) void navigate({ params: (old) => ({ ...old, _splat: place.path }) })
   }
   async function showInPreview() {
     if (!compiled || !file || !at) return
@@ -386,7 +383,7 @@ function Workspace({ slug }: { slug: string }) {
         <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
           <PanelLeft size={15} />
         </IconToggle>
-        <Where parents={[{ label: 'Workspaces', link: { to: '/' } }, { label: repoOwner(workspace.repo) }]} here={workspace.name} />
+        <Where parents={[{ label: 'Workspaces', link: { to: '/' } }, { label: owner }]} here={workspace.name} />
       </BarGroup>
       <BarGroup>
         <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => openPalette('files')}>

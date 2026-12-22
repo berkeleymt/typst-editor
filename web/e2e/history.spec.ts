@@ -15,7 +15,7 @@ const version = (page: Page, summary: string) => versions(page).getByRole('optio
 const shown = (page: Page) => page.getByRole('article')
 
 async function openHistory({ page, session }: Person, search = '') {
-  await page.goto(`${session.workspacePage}/history${search}`)
+  await page.goto(`${session.workspacePage}/-/history${search}`)
   await versions(page).waitFor()
 }
 
@@ -30,7 +30,7 @@ async function pushAndSync(server: Server, { page, session }: Person, ...pushes:
   for (const files of pushes) server.push(session.repo, files)
   const newest = `Change ${Object.keys(pushes.at(-1)!).join(', ')}`
   await expect
-    .poll(async () => (await (await page.request.get(`/api${session.workspacePage}/log?limit=1`)).json()).entries[0].summary)
+    .poll(async () => (await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()).entries[0].summary)
     .toBe(newest)
 }
 
@@ -293,7 +293,7 @@ test("the clock above a file opens the file's history", async ({ startSession })
 
   const { page } = alice
   await page.getByRole('button', { name: 'File history' }).click()
-  await expect(page).toHaveURL((url) => url.pathname === `${alice.session.workspacePage}/history` && url.searchParams.get('path') === 'main.typ')
+  await expect(page).toHaveURL((url) => url.pathname === `${alice.session.workspacePage}/-/history` && url.searchParams.get('path') === 'main.typ')
   await expect(version(page, 'Change main.typ, chapters/rooms.typ')).toBeVisible()
   await expect(version(page, 'Count the rooms')).toHaveCount(0)
 })

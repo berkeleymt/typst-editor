@@ -1,9 +1,8 @@
-import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 
 import { AccountMenu } from '@/components/account-menu'
 import { HistoryScreen } from '@/history/history-screen'
-import { repoOwner, workspaceQuery } from '@/lib/api'
+import { workspaceQuery } from '@/lib/api'
 import type { HistoryFilter } from '@/lib/history'
 import { Frame, Where } from '@/ui/frame'
 import { lastShown } from '@/workspace/use-file-tabs'
@@ -15,7 +14,7 @@ type Search = HistoryFilter & {
 
 const word = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
 
-export const Route = createFileRoute('/_app/w/$workspace/history')({
+export const Route = createFileRoute('/_app/$owner/$repo/-/history')({
   validateSearch: (search: Record<string, unknown>): Search => ({
     path: word(search.path),
     folder: word(search.folder),
@@ -23,14 +22,13 @@ export const Route = createFileRoute('/_app/w/$workspace/history')({
     author: word(search.author),
     entry: word(search.entry),
   }),
-  loader: ({ context, params }) => context.queryClient.ensureQueryData(workspaceQuery(params.workspace)),
+  loader: ({ context, params }) => context.queryClient.ensureQueryData(workspaceQuery(params.repo)),
   component: HistoryPage,
 })
 
 function HistoryPage() {
-  const { workspace } = Route.useParams()
+  const { owner, repo } = Route.useParams()
   const { entry, ...filter } = Route.useSearch()
-  const { data } = useSuspenseQuery(workspaceQuery(workspace))
   const navigate = useNavigate({ from: Route.fullPath })
   return (
     <Frame
@@ -39,8 +37,8 @@ function HistoryPage() {
           <Where
             parents={[
               { label: 'BMT Typst', link: { to: '/' } },
-              { label: repoOwner(data.repo) },
-              { label: data.name, link: { to: '/w/$workspace', params: { workspace }, search: { file: lastShown(workspace) } } },
+              { label: owner },
+              { label: repo, link: { to: '/$owner/$repo/$', params: { owner, repo, _splat: lastShown(repo) } } },
             ]}
             here="History"
           />
@@ -49,13 +47,13 @@ function HistoryPage() {
       }
     >
       <HistoryScreen
-        slug={workspace}
+        slug={repo}
         filter={filter}
         selected={entry}
         // Replaced, so going back leaves the history instead of stepping through everything looked at.
         onFilter={(filter) => navigate({ search: filter, replace: true })}
         onSelect={(id) => navigate({ search: (old) => ({ ...old, entry: id }), replace: true })}
-        onBrowse={(commit) => navigate({ to: '/w/$workspace/history/$commit', params: { workspace, commit } })}
+        onBrowse={(commit) => navigate({ to: '/$owner/$repo/-/history/$commit', params: { owner, repo, commit } })}
       />
     </Frame>
   )
