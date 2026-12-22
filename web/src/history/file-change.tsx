@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
 import * as stylex from '@stylexjs/stylex'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button, Disclosure, DisclosurePanel, Heading } from 'react-aria-components'
 
 import type { ChangedFile } from '@/lib/api'
 import { contentQuery, type LogEntry, type Source } from '@/lib/history'
+import { imageOf, isSame } from '@/lib/images'
 import { Button as PushButton, IconButton } from '@/ui/button'
 import { Diff, PlainText } from '@/ui/diff'
 import { ChevronRight, History } from '@/ui/icons'
+import { ImageDiff } from '@/ui/image-diff'
 import { cls, shared } from '@/ui/styles'
 import { color, motion, text } from '@/ui/tokens.stylex'
 import { Loading, Note } from './notes'
@@ -59,11 +61,11 @@ function versionIn(entry: LogEntry, file: ChangedFile): Source | null {
 /** One file of an entry; its content is only read once it is open. */
 export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestore, isRestoring }: Props) {
   const [open, setOpen] = useState(startsOpen)
-  const isSettled = entry.kind === 'commit' && !!entry.resolved?.paths.includes(file.path)
+  const settled = entry.kind === 'commit' && entry.resolved?.paths.includes(file.path) ? entry.resolved : null
   // Git doesn't say so when settling a conflict kept the file deleted.
-  const result = useQuery({ ...contentQuery(slug, { commit: entry.id }, file.path), enabled: isSettled })
-  const version = isSettled && result.data?.kind !== 'text' && result.data?.kind !== 'binary' ? null : versionIn(entry, file)
-  const kind = isSettled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
+  const result = useQuery({ ...contentQuery(slug, { commit: entry.id }, file.path), enabled: !!settled })
+  const version = settled && result.data?.kind !== 'text' && result.data?.kind !== 'binary' ? null : versionIn(entry, file)
+  const kind = settled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
   return (
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
       <div {...stylex.props(styles.header)}>
@@ -86,8 +88,8 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
       <DisclosurePanel>
         {!open ? null : entry.kind === 'saved' ? (
           <Saved slug={slug} id={entry.id} path={file.path} />
-        ) : entry.resolved?.paths.includes(file.path) ? (
-          <SettledConflict slug={slug} commit={entry.id} conflict={entry.resolved} path={file.path} onRestore={onRestore} isRestoring={isRestoring} />
+        ) : settled ? (
+          <SettledConflict slug={slug} commit={entry.id} conflict={settled} path={file.path} onRestore={onRestore} isRestoring={isRestoring} />
         ) : (
           <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} />
         )}
@@ -98,8 +100,10 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
 
 function Saved({ slug, id, path }: { slug: string; id: string; path: string }) {
   const { data, error } = useQuery(contentQuery(slug, { saved: id }, path))
+  const image = useMemo(() => imageOf(data, path), [data, path])
   if (error) return <Note>Couldn't load this text: {error.message}</Note>
   if (!data) return <Loading />
+  if (image) return <ImageDiff path={path} before={null} after={image} />
   return data.kind === 'text' ? <PlainText text={data.text} /> : <Note>This isn't a text file, so it can't be shown here.</Note>
 }
 
@@ -108,13 +112,18 @@ function Change({ slug, commit, parent, file }: { slug: string; commit: string; 
   const hasAfter = file.kind !== 'deleted'
   const before = useQuery({ ...contentQuery(slug, { commit: parent ?? '' }, file.from ?? file.path), enabled: hasBefore })
   const after = useQuery({ ...contentQuery(slug, { commit }, file.path), enabled: hasAfter })
+  const oldPath = file.from ?? file.path
+  const oldImage = useMemo(() => imageOf(before.data, oldPath), [before.data, oldPath])
+  const newImage = useMemo(() => imageOf(after.data, file.path), [after.data, file.path])
   const error = before.error ?? after.error
   if (error) return <Note>Couldn't load this file: {error.message}</Note>
   if ((hasBefore && !before.data) || (hasAfter && !after.data)) return <Loading />
 
+  if (file.from && isSame(before.data, after.data)) return <Note>Moved without other changes.</Note>
+  if ((oldImage || !hasBefore) && (newImage || !hasAfter)) return <ImageDiff path={file.path} before={oldImage} after={newImage} />
   if (before.data?.kind === 'binary' || after.data?.kind === 'binary') return <Note>This isn't a text file, so its changes can't be shown here.</Note>
   const old = before.data?.kind === 'text' ? before.data.text : ''
   const now = after.data?.kind === 'text' ? after.data.text : ''
-  if (old === now) return <Note>{file.from ? 'Moved without other changes.' : 'This file is empty.'}</Note>
+  if (old === now) return <Note>This file is empty.</Note>
   return <Diff before={old} after={now} />
 }

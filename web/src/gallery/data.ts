@@ -1,5 +1,4 @@
 import type { ChangeKind } from '../ui/file-tree'
-import type { Version } from '../ui/history'
 import type { Person } from '../ui/person'
 
 export const people: Person[] = [
@@ -71,15 +70,3 @@ export const olderText = arrival
   .replace('"8:15"', '"8:30"')
   .replace('  ("7:30", "Volunteers arrive", "North entrance"),\n', '')
   .replace('- Lost and found: see @closing\n', '')
-
-const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000)
-
-export const versions: Version[] = [
-  { id: 'c1', summary: 'Resolved a conflict', author: theo, at: hoursAgo(0.3) },
-  { id: 's1', summary: 'Saved copy of handbook/arrival.typ', author: theo, at: hoursAgo(0.7), saved: true },
-  { id: '1', summary: 'Open the doors earlier', author: mina, at: hoursAgo(2) },
-  { id: 's2', summary: 'Saved copy of handbook/closing.typ', author: priya, at: hoursAgo(25), saved: true },
-  { id: '2', summary: 'Add the seating formula', author: theo, at: hoursAgo(26) },
-  { id: '3', summary: 'List who to call', author: priya, at: hoursAgo(74) },
-  { id: '4', summary: 'Split the handbook into chapters', author: jonah, at: hoursAgo(170) },
-]

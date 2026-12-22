@@ -3,6 +3,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
+import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +21,24 @@ export async function until(url: string, stopped = () => false) {
   }
   throw new Error(`${url} did not come up`)
 }
+
+async function freePort() {
+  const server = createServer().listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address() as { port: number }
+  server.close()
+  await once(server, 'close')
+  return port
+}
+
+const isListening = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = connect(port, '127.0.0.1')
+    socket.once('error', () => resolve(false)).once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+  })
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=Outsider', '-c', 'user.email=outsider@localhost', ...args], { cwd })
@@ -40,6 +59,8 @@ export class Server {
   readonly log = join(this.dir, 'server.log')
   private readonly secretKey = randomBytes(32).toString('base64')
   private process: ChildProcess | null = null
+  private readonly remotesUrl = `${this.dir}/remotes/`
+  private daemon: ChildProcess | null = null
 
   constructor() {
     psql('postgres', `DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`, `CREATE DATABASE ${DATABASE}`)
@@ -47,6 +68,7 @@ export class Server {
 
   async start() {
     if (await fetch(APP_URL).then(() => true, () => false)) throw new Error(`something is already running on ${APP_URL}`)
+    this.daemon ??= await this.takePushes()
     const log = openSync(this.log, 'a')
     const child = spawn(join(ROOT, 'server/target/debug/typst-editor'), {
       stdio: ['ignore', log, log],
@@ -62,7 +84,8 @@ export class Server {
         OIDC_CLIENT_SECRET: 'dev-secret',
         SECRET_KEY: this.secretKey,
         DATA_DIR: join(this.dir, 'data'),
-        GIT_REMOTE_BASE: `${this.dir}/remotes/`,
+        GIT_REMOTE_BASE: this.remotesUrl,
+        XDG_CONFIG_HOME: join(this.dir, 'config'),
         ADMIN_GROUP: 'authors',
         STAFF_GROUP: 'authors',
         SYNC_INTERVAL_SECS: '1',
@@ -71,6 +94,30 @@ export class Server {
     closeSync(log)
     this.process = child
     await until(`${APP_URL}/healthz`, () => child.exitCode !== null)
+  }
+
+  /**
+   * Has the server's pushes go through a `git daemon`: unlike a remote that is
+   * a folder on the same disk, it runs the repository's hooks. Fetches don't,
+   * as every workspace fetches each second and that is too much for a daemon.
+   */
+  private async takePushes() {
+    mkdirSync(this.remotesUrl)
+    const port = await freePort()
+    const daemon = spawn(
+      'git',
+      ['daemon', '--reuseaddr', '--export-all', '--enable=receive-pack', '--listen=127.0.0.1', `--port=${port}`, `--base-path=${this.remotesUrl}`],
+      // In a group of its own, to stop it together with the processes it starts.
+      { stdio: 'ignore', detached: true },
+    )
+    const deadline = Date.now() + 30_000
+    while (!(await isListening(port))) {
+      if (daemon.exitCode !== null || Date.now() > deadline) throw new Error('git daemon did not come up')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    mkdirSync(join(this.dir, 'config/git'), { recursive: true })
+    writeFileSync(join(this.dir, 'config/git/config'), `[url "git://127.0.0.1:${port}/"]\n\tpushInsteadOf = ${this.remotesUrl}\n`)
+    return daemon
   }
 
   /** Stops it the hard way, as a crash would: nothing gets a chance to be saved. */
@@ -116,7 +163,9 @@ export class Server {
    */
   setOthersRole(workspace: string, role: 'view' | 'edit' | null) {
     const theirs = `subject_type = 'group' AND workspace_id = (SELECT id FROM workspaces WHERE name = '${workspace}')`
-    psql(DATABASE, role ? `UPDATE workspace_roles SET role = '${role}' WHERE ${theirs}` : `DELETE FROM workspace_roles WHERE ${theirs}`)
+    // Without a role, theirs goes to a group nobody is in, so that it can be given back.
+    const change = role ? `role = '${role}', subject = replace(subject, 'was:', '')` : "subject = 'was:' || subject"
+    psql(DATABASE, `UPDATE workspace_roles SET ${change} WHERE ${theirs}`)
   }
 
   /** Makes a branch at the head of `main`, outside the editor. */
@@ -131,6 +180,16 @@ export class Server {
   /** Force-pushes `main` back to before its newest commit. */
   dropNewestCommit(repo: string) {
     git(this.remote(repo), 'update-ref', 'refs/heads/main', 'main~1')
+  }
+
+  /** Makes the repository refuse every push with this message, as branch protection does. */
+  refusePushes(repo: string, message: string) {
+    mkdirSync(join(this.remote(repo), 'hooks'), { recursive: true })
+    writeFileSync(this.pushHook(repo), `#!/bin/sh\necho '${message}'\nexit 1\n`, { mode: 0o755 })
+  }
+
+  acceptPushes(repo: string) {
+    rmSync(this.pushHook(repo))
   }
 
   /** The message of the newest commit on the default branch. */
@@ -152,12 +211,21 @@ export class Server {
     return join(this.dir, 'remotes', repo)
   }
 
+  private pushHook(repo: string) {
+    return join(this.remote(repo), 'hooks/pre-receive')
+  }
+
   private workTree(repo: string) {
     return join(this.dir, 'work', repo)
   }
 
   async dispose() {
     await this.kill()
+    if (this.daemon?.exitCode === null) {
+      const exited = once(this.daemon, 'exit')
+      process.kill(-this.daemon.pid!, 'SIGKILL')
+      await exited
+    }
     rmSync(this.dir, { recursive: true, force: true })
   }
 }

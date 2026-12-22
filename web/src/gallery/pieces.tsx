@@ -9,12 +9,11 @@ import { CodeEditor } from '../ui/code-editor'
 import { Diff } from '../ui/diff'
 import { FileTabs } from '../ui/file-tabs'
 import { FileTree } from '../ui/file-tree'
-import { VersionList } from '../ui/history'
 import { Palette } from '../ui/palette'
 import { Pane, ResizeHandle } from '../ui/pane'
-import { Problems, StatusBar, StatusItem, StatusSpace, type Sync, SyncStatus, VimMode } from '../ui/status-bar'
+import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, VimMode } from '../ui/status-bar'
 import { toast } from '../ui/toast'
-import { changes, files, mineText, olderText, people, priya, theo, versions } from './data'
+import { changes, files, mineText, olderText, people, priya, theo } from './data'
 import { Panel, Row, Section } from './frame'
 import { sampleDoc } from './sample-doc'
 
@@ -41,9 +40,8 @@ export function Pieces() {
   const [vim, setVim] = useState(true)
   const [mode, setMode] = useState('normal')
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
-  const [sync, setSync] = useState<Sync>('saved')
+  const [sync, setSync] = useState<'connected' | 'offline' | 'signed-out'>('connected')
   const [layout, setLayout] = useState<'unified' | 'split'>('unified')
-  const [version, setVersion] = useState('1')
   const doc = useResource(
     () => sampleDoc(mineText, { person: theo, after: 'pick up' }),
     (doc) => doc.dispose(),
@@ -67,6 +65,9 @@ export function Pieces() {
                 onSelect={setFile}
                 onCreate={(path) => setList([...list, path])}
                 onRename={(from, to) => setList(list.map((p) => (p === from ? to : p)))}
+                onDuplicate={(path) => setList([...list, path.replace(/(\.[^./]*)?$/, '-copy$1')])}
+                onDownload={() => {}}
+                onHistory={() => {}}
                 onDelete={(path) => setList(list.filter((p) => p !== path))}
                 onUpload={(dir, added) => setList([...list, ...added.map((f) => (dir ? `${dir}/${f.name}` : f.name))])}
               />
@@ -104,8 +105,7 @@ export function Pieces() {
             value={sync}
             onChange={setSync}
             options={[
-              { value: 'saved', label: 'Saved' },
-              { value: 'saving', label: 'Saving' },
+              { value: 'connected', label: 'Connected' },
               { value: 'offline', label: 'Offline' },
               { value: 'signed-out', label: 'Signed out' },
             ]}
@@ -117,12 +117,12 @@ export function Pieces() {
           </div>
           <StatusBar>
             {vim && <VimMode mode={mode} />}
-            <SyncStatus state={sync} />
+            {sync !== 'connected' && <SyncProblem state={sync} />}
             <StatusSpace />
             <Problems
               problems={[
-                { severity: 'error', message: 'expected expression', where: 'handbook/arrival.typ:12', place: {} },
-                { severity: 'warning', message: 'unknown font family: garamond', where: 'main.typ:3', place: {} },
+                { severity: 'error', message: 'expected expression', where: { path: 'handbook/arrival.typ', line: 12 }, place: {} },
+                { severity: 'warning', message: 'unknown font family: garamond', where: { path: 'main.typ', line: 3 }, place: {} },
               ]}
               onOpen={() => {}}
             />
@@ -155,12 +155,6 @@ export function Pieces() {
           <div {...stylex.props(styles.tall)}>
             <Diff before={olderText} after={mineText} layout={layout} />
           </div>
-        </Panel>
-      </Section>
-
-      <Section title="Versions" note="The arrow keys move through them.">
-        <Panel>
-          <VersionList versions={versions} selected={version} onSelect={setVersion} />
         </Panel>
       </Section>
     </>

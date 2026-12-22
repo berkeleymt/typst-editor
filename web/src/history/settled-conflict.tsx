@@ -1,10 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import * as stylex from '@stylexjs/stylex'
+import { useMemo } from 'react'
 
 import type { ResolvedConflict } from '@/lib/generated/ResolvedConflict'
 import { type Content, contentQuery } from '@/lib/history'
+import { imageOf } from '@/lib/images'
 import { Button } from '@/ui/button'
 import { Diff, PlainText } from '@/ui/diff'
+import { ImageDiff } from '@/ui/image-diff'
 import { shared } from '@/ui/styles'
 import { color } from '@/ui/tokens.stylex'
 import { Loading, Note } from './notes'
@@ -34,6 +37,9 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
   const ours = useQuery(contentQuery(slug, { commit: conflict.ours }, path))
   const theirs = useQuery(contentQuery(slug, { commit: conflict.theirs }, path))
   const result = useQuery(contentQuery(slug, { commit }, path))
+  const oursImage = useMemo(() => imageOf(ours.data, path), [ours.data, path])
+  const theirsImage = useMemo(() => imageOf(theirs.data, path), [theirs.data, path])
+  const resultImage = useMemo(() => imageOf(result.data, path), [result.data, path])
   const error = ours.error ?? theirs.error ?? result.error
   if (error) return <Note>Couldn't load this conflict: {error.message}</Note>
   if (!ours.data || !theirs.data || !result.data) return <Loading />
@@ -65,13 +71,17 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
         {side(conflict.ours_by, 'In the editor', conflict.ours, ours.data)}
         {side(conflict.theirs_by, 'On main', conflict.theirs, theirs.data, true)}
       </div>
-      {isBinary ? (
+      {oursImage || theirsImage ? (
+        <ImageDiff path={path} before={oursImage} after={theirsImage} labels={['In the editor', 'On main']} />
+      ) : isBinary ? (
         <Note>This isn't a text file, so its versions can't be shown here.</Note>
       ) : (
         <Diff before={textOf(ours.data)} after={textOf(theirs.data)} layout="split" isConflict />
       )}
       <h4 {...stylex.props(styles.result)}>Committed result</h4>
-      {result.data.kind === 'text' ? (
+      {resultImage ? (
+        <ImageDiff path={path} before={null} after={resultImage} />
+      ) : result.data.kind === 'text' ? (
         <PlainText text={result.data.text} />
       ) : (
         <Note>{result.data.kind === 'missing' ? 'The file was deleted.' : "This isn't a text file, so it can't be shown here."}</Note>

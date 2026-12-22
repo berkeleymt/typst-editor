@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
-import { ApiError, encodePath, filesAtUrl, json, post, request, sessionUrl } from './api'
+import { encodePath } from '@/typst/files'
+import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
 import type { FileEdits } from './generated/FileEdits'
 import type { LogAuthor } from './generated/LogAuthor'
@@ -10,14 +11,12 @@ import type { MainView } from './generated/MainView'
 
 export type { LogAuthor, LogEntry }
 
-/** Which part of the workspace's history to list; everything given has to match. */
+/** Which part of the workspace's history to list. */
 export type HistoryFilter = {
   path?: string
   folder?: string
-  /** A person's id. */
-  person?: string
-  /** The name of someone who only commits from outside, and has no id. */
-  author?: string
+  /** Words to find in the description, the author's name, the files or the id. */
+  q?: string
 }
 
 export const logQuery = (slug: string, filter: HistoryFilter) =>
@@ -40,19 +39,6 @@ export const logEntryQuery = (slug: string, id: string) =>
     staleTime: Infinity,
   })
 
-export const logPeopleQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['log-people', slug],
-    queryFn: () => json<LogAuthor[]>(`/api/w/${slug}/log/people`),
-  })
-
-/** Every file that has been in the workspace, deleted ones too. */
-export const logPathsQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['log-paths', slug],
-    queryFn: () => json<string[]>(`/api/w/${slug}/log/paths`),
-  })
-
 /** Every file in the workspace at a commit. */
 export const filesAtQuery = (slug: string, commit: string) =>
   queryOptions({
@@ -64,26 +50,35 @@ export const filesAtQuery = (slug: string, commit: string) =>
 /** Where a version of a file is kept. Neither kind ever changes. */
 export type Source = { commit: string } | { saved: string }
 
-export type Content = { kind: 'text'; text: string } | { kind: 'binary' } | { kind: 'missing' }
+export type Content = { kind: 'text'; text: string } | { kind: 'binary'; bytes: ArrayBuffer } | { kind: 'missing' }
+
+async function readContent(url: string): Promise<Content> {
+  let bytes: ArrayBuffer
+  try {
+    bytes = await (await request(url)).arrayBuffer()
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return { kind: 'missing' }
+    throw e
+  }
+  try {
+    return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+  } catch {
+    return { kind: 'binary', bytes }
+  }
+}
 
 export const contentQuery = (slug: string, source: Source, path: string) =>
   queryOptions({
     queryKey: ['content', slug, source, path],
-    queryFn: async (): Promise<Content> => {
-      const url = 'saved' in source ? `/api/w/${slug}/saved/${source.saved}` : `${filesAtUrl(slug, source.commit)}/${encodePath(path)}`
-      let bytes: ArrayBuffer
-      try {
-        bytes = await (await request(url)).arrayBuffer()
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 404) return { kind: 'missing' }
-        throw e
-      }
-      try {
-        return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-      } catch {
-        return { kind: 'binary' }
-      }
-    },
+    queryFn: () => readContent('saved' in source ? `/api/w/${slug}/saved/${source.saved}` : fileUrlAt(commitUrl(slug, source.commit), path)),
+    staleTime: Infinity,
+  })
+
+/** A session's file: as it is now (`version` is its blob), or before the session changed it (`version` is the session's base commit). */
+export const sessionContentQuery = (slug: string, session: string, side: 'files' | 'base', path: string, version: string) =>
+  queryOptions({
+    queryKey: ['session-content', slug, session, side, path, version],
+    queryFn: () => readContent(`${sessionUrl(slug, session)}/${side}/${encodePath(path)}`),
     staleTime: Infinity,
   })
 

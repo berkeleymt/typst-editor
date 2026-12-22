@@ -1,0 +1,244 @@
+/** Settling a file that changed both here and on main. */
+import { withKeys } from '../src/lib/clashes.ts'
+import { expect, expectText, test } from './support/fixtures.ts'
+
+const lines = (...changed: [number, string][]) => {
+  const all = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)
+  for (const [number, text] of changed) all[number - 1] = text
+  return all.join('\n')
+}
+
+test('each part of a conflict is settled by itself, and both sides can be edited', async ({ startSession, server }, info) => {
+  const [alice] = await startSession({ 'main.typ': lines() }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(2, ' from here')
+  await alice.typeAtEndOf(18, ' from here')
+  await alice.typeAtEndOf(10, ' only here')
+  await expectText([alice], 'main.typ', lines([2, 'line 2 from here'], [10, 'line 10 only here'], [18, 'line 18 from here']))
+  server.push(repo, { 'main.typ': lines([2, 'line 2 pushed'], [18, 'line 18 pushed'], [20, 'line 20 only pushed']) })
+
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  const first = dialog.getByRole('group', { name: 'Conflict 1 of 2' })
+  const second = dialog.getByRole('group', { name: 'Conflict 2 of 2' })
+  const settle = dialog.getByRole('button', { name: 'Settle this file' })
+  await expect(settle).toBeDisabled()
+
+  await first.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Edit' }).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' and fixed')
+  await first.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click()
+
+  // The result follows an edit made after picking.
+  const result = first.getByRole('region', { name: 'Result' })
+  await expect(result.locator('.cm-content')).toHaveText('line 2 pushed and fixed')
+
+  // Closing it loses nothing.
+  await dialog.getByRole('button', { name: 'Later' }).click()
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  await expect(first.getByRole('textbox', { name: "main's version" })).toHaveText('line 2 pushed and fixed')
+  await expect(dialog.getByText('1 of 2 picked')).toBeVisible()
+
+  // Nor does another push that leaves this part alone.
+  server.push(repo, { 'main.typ': lines([2, 'line 2 pushed'], [18, 'line 18 pushed again'], [20, 'line 20 only pushed']) })
+  await expect(second.getByRole('textbox', { name: "main's version" })).toHaveText('line 18 pushed again')
+  await expect(first.getByRole('textbox', { name: "main's version" })).toHaveText('line 2 pushed and fixed')
+
+  await second.getByRole('button', { name: 'Keep both' }).click()
+  await expect(second.getByRole('region', { name: 'Result' }).locator('.cm-line')).toHaveText(['line 18 from here', 'line 18 pushed again'])
+  await page.screenshot({ path: info.outputPath('conflict.png') })
+  await settle.click()
+  await expect(dialog).toHaveCount(0)
+  const settled = lines([2, 'line 2 pushed and fixed'], [10, 'line 10 only here'], [18, 'line 18 from here\nline 18 pushed again'], [20, 'line 20 only pushed'])
+  await expectText([alice], 'main.typ', settled)
+  await alice.commit('Settle')
+  expect(server.read(repo, 'main.typ')).toBe(settled)
+})
+
+test('a file deleted here and changed on main is settled by picking a side', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.fileRow('other.typ').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Delete/ }).click()
+  await page.getByRole('button', { name: 'Delete file' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  server.push(alice.session.repo, { 'other.typ': 'Other pushed' })
+
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('region', { name: 'This session' })).toContainText('Deleted.')
+  await expect(dialog.getByRole('button', { name: 'Keep both' })).toHaveCount(0)
+  await dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => alice.savedText('other.typ')).toBe('Other pushed')
+})
+
+test('a choice never moves to another conflict with the same texts', () => {
+  const clash = (at: number, theirs = 'theirs') => ({ kind: 'clash' as const, mine: 'mine', theirs, at })
+  const keysOf = (version: string, ...clashes: ReturnType<typeof clash>[]) => withKeys(clashes, version).map((p) => p.kind === 'clash' && p.key)
+  const [first, second] = keysOf('v1', clash(1), clash(5))
+  expect(first).not.toBe(second)
+  expect(keysOf('v1', clash(1), clash(5))).toEqual([first, second])
+  expect(keysOf('v1', clash(1, 'changed'), clash(5))).not.toContain(first)
+  // The first is gone, and there is one with its texts elsewhere.
+  expect(keysOf('v1', clash(5))).toEqual([second])
+  // Four lines more above put the first where the second was.
+  expect(keysOf('v2', clash(5), clash(9))).not.toContain(second)
+})
+
+test('a file named like a built-in property can be settled', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', constructor: 'Text' }, 'Alice')
+  const { page } = alice
+  await alice.open('constructor')
+  await alice.typeAtEndOf(1, ' here')
+  await expectText([alice], 'constructor', 'Text here')
+  server.push(alice.session.repo, { constructor: 'Text pushed' })
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expectText([alice], 'constructor', 'Text pushed')
+})
+
+test("a colleague's edits made while a conflict is being settled are kept", async ({ startSession, server }) => {
+  const people = await startSession({ 'main.typ': lines() }, 'Alice', 'Bob')
+  const [alice, bob] = people
+  const { repo } = alice.session
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  await alice.typeAtEndOf(2, ' from here')
+  await expectText(people, 'main.typ', lines([2, 'line 2 from here']))
+  server.push(repo, { 'main.typ': lines([2, 'line 2 pushed'], [20, 'line 20 pushed']) })
+
+  await alice.page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = alice.page.getByRole('dialog')
+  await bob.typeAtEndOf(10, ' from Bob')
+  await expect.poll(() => bob.savedText('main.typ')).toContain('line 10 from Bob')
+  // A pick made before Bob's edit arrives is dropped.
+  await expect(async () => {
+    await dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click({ timeout: 1000 })
+    await dialog.getByRole('button', { name: 'Settle this file' }).click({ timeout: 1000 })
+    await expect(dialog).toHaveCount(0)
+  }).toPass()
+
+  const settled = lines([2, 'line 2 pushed'], [10, 'line 10 from Bob'], [20, 'line 20 pushed'])
+  await expectText(people, 'main.typ', settled)
+  await expect(bob.page.getByRole('button', { name: 'Resolve' })).toHaveCount(0)
+  await bob.commit('Settle')
+  expect(server.read(repo, 'main.typ')).toBe(settled)
+})
+
+test('a conflict in a renamed file is settled once, under its new name', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'draft.typ': lines() }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.open('final.typ')
+  await alice.typeAtEndOf(2, ' from here')
+  await expectText([alice], 'final.typ', lines([2, 'line 2 from here']))
+  server.push(repo, { 'draft.typ': lines([2, 'line 2 pushed']) })
+
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog', { name: 'final.typ changed in both places' })
+  await dialog.getByRole('button', { name: 'Keep both' }).click()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  const settled = lines([2, 'line 2 from here\nline 2 pushed'])
+  await expectText([alice], 'final.typ', settled)
+  await alice.commit('Settle')
+  expect(server.list(repo)).toEqual(['final.typ'])
+  expect(server.read(repo, 'final.typ')).toBe(settled)
+})
+
+test('a folder here can replace a file pushed under its name', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.replace('forms/waiver.typ', 'Waiver')
+  await alice.open('main.typ')
+  server.push(repo, { forms: 'A file' })
+
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  const mine = dialog.getByRole('region', { name: 'This session' })
+  await expect(mine).toContainText('A folder with this name.')
+  await expect(dialog.getByRole('region', { name: 'On main' })).toContainText('A file')
+  await mine.getByRole('button', { name: 'Use this' }).click()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await alice.commit('Keep the folder')
+  expect(server.list(repo)).toEqual(['forms/waiver.typ', 'main.typ'])
+})
+
+test('a file here never replaces a folder pushed under its name, and renaming it keeps both', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.replace('notes', 'Mine')
+  await alice.open('main.typ')
+  server.push(repo, { 'notes/outside.typ': 'Outside' })
+
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('To keep your file too, close this and rename it.')).toBeVisible()
+  await expect(dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' })).toBeVisible()
+  await expect(dialog.getByRole('region', { name: 'This session' }).getByRole('button', { name: 'Use this' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Later' }).click()
+  await alice.rename('notes', 'notes.typ')
+  await expect(page.getByRole('button', { name: 'Resolve' })).toHaveCount(0)
+  await alice.commit('Keep both')
+  expect(server.list(repo)).toEqual(['main.typ', 'notes.typ', 'notes/outside.typ'])
+  expect(server.read(repo, 'notes.typ')).toBe('Mine')
+})
+
+test('a commit that meets a conflicting push changes nothing, and names the file', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' here')
+  await expectText([alice], 'main.typ', 'Main here')
+  await page.route('**/commit', async (route) => {
+    server.push(repo, { 'main.typ': 'Main pushed' })
+    await route.continue()
+  })
+
+  await page.getByRole('button', { name: 'Commit 1' }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(panel.getByRole('alert')).toHaveText(/^Nothing was committed\. .*: main\.typ\.$/)
+  await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeDisabled()
+  expect(server.read(repo, 'main.typ')).toBe('Main pushed')
+  await expect(page.getByRole('button', { name: 'Resolve' })).toBeVisible()
+  expect(await alice.savedText('main.typ')).toBe('Main here')
+})
+
+test('the result tells a kept blank line from lines that go away', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\n' }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.replace('main.typ', '\nTwo\n')
+  await alice.open('main.typ')
+  server.push(repo, { 'main.typ': 'One pushed\nTwo\n' })
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  const mine = dialog.getByRole('region', { name: 'This session' }).getByRole('button', { name: 'Use this' })
+  const result = dialog.getByRole('region', { name: 'Result' })
+  await mine.click()
+  await expect(result).toContainText('What the file will say')
+  await expect(result.locator('.cm-line')).toHaveCount(1)
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => alice.savedText('main.typ')).toBe('\nTwo\n')
+
+  await alice.commit('Blank')
+  await alice.replace('main.typ', 'Two\n')
+  server.push(repo, { 'main.typ': 'Three\nTwo\n' })
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  await mine.click()
+  await expect(result).toHaveText('These lines will be gone from the file.')
+})

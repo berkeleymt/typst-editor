@@ -6,6 +6,7 @@
 import init, { TinymistLanguageServer } from 'tinymist-web'
 import wasmUrl from 'tinymist-web/pkg/tinymist_bg.wasm?url'
 
+import { fetchKept } from '@/lib/kept'
 import { quiet } from '@/lib/quiet'
 import { encodePath, fileUri, localPackage, type Spec } from '@/typst/files'
 
@@ -28,7 +29,6 @@ const watched = new Set<string>()
 /** Files whose text came from an editor that closed. tinymist may use them without asking to watch them. */
 const given = new Set<string>()
 const pendingEvents: number[] = []
-/** Our own ids for requests tinymist sends to the page, so they can't clash with the page's. */
 const post = (message: Rpc) => self.postMessage(JSON.stringify(message))
 
 function pump() {
@@ -184,7 +184,7 @@ self.onmessage = (event: MessageEvent<string | Setup | Refresh | Closed>) => {
       }
       filesUrl = data.setup.filesUrl
       await quiet()
-      await init({ module_or_path: wasmUrl })
+      await init({ module_or_path: fetchKept(wasmUrl) })
       await quiet()
       server = new TinymistLanguageServer({
         sendEvent: (event: number) => {

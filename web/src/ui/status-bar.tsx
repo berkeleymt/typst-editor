@@ -2,11 +2,12 @@ import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { Button, Dialog, DialogTrigger } from 'react-aria-components'
 
-import { Check, CircleAlert, CloudOff, TriangleAlert } from './icons'
-import { Spinner } from './feedback'
+import { CircleAlert, CloudOff, TriangleAlert } from './icons'
 import { Floating } from './menu'
+import { type ListedProblem, ProblemList } from './problem-list'
 import { cls, shared } from './styles'
 import { color, radius, text } from './tokens.stylex'
+import { Tooltip } from './tooltip'
 
 const styles = stylex.create({
   bar: {
@@ -24,15 +25,11 @@ const styles = stylex.create({
   bare: { borderTopWidth: 0 },
   item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap' },
   hovered: { backgroundColor: color.hover, color: color.ink },
+  notice: { minWidth: 0, backgroundColor: color.accentSoft, color: color.accentText },
   space: { flexGrow: 1 },
   bad: { color: color.bad },
   warn: { color: color.warn },
   problems: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', padding: 4, outline: 'none' },
-  problem: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink },
-  problemHovered: { backgroundColor: color.hover },
-  problemIcon: { flexShrink: 0, marginTop: 2 },
-  words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
-  where: { color: color.ink3, fontSize: text.small },
   mode: { fontSize: text.micro, fontWeight: 600, letterSpacing: '0.03em', backgroundColor: color.pressed, color: color.ink2 },
   insert: { backgroundColor: color.okSoft, color: color.ok },
   visual: { backgroundColor: color.accentSoft, color: color.accentText },
@@ -50,32 +47,41 @@ export function StatusItem({ onPress, children }: { onPress?: () => void; childr
   )
 }
 
-export type Sync = 'saved' | 'saving' | 'connecting' | 'offline' | 'signed-out'
+type StatusButtonProps = {
+  /** Read out in place of the text, which it has to contain. */
+  label: string
+  tooltip: string
+  /** The screen isn't showing the usual. */
+  isNotice?: boolean
+  children: ReactNode
+}
 
-const syncText: Record<Sync, string> = {
-  saved: 'Saved',
-  saving: 'Saving…',
-  connecting: 'Connecting…',
+/** One that opens something, inside a `DialogTrigger`. */
+export const StatusButton = ({ label, tooltip, isNotice, children }: StatusButtonProps) => (
+  <Tooltip label={tooltip} side="top">
+    <Button aria-label={label} className={(s) => cls(styles.item, isNotice && styles.notice, s.isHovered && !isNotice && styles.hovered, s.isFocusVisible && shared.focus)}>
+      {children}
+    </Button>
+  </Tooltip>
+)
+
+const problemText = {
   offline: 'Offline. Your edits are kept and sync when you reconnect.',
   'signed-out': 'You were signed out. Your edits are kept and sync when you sign in again.',
 }
 
-export function SyncStatus({ state }: { state: Sync }) {
-  const isAway = state === 'offline' || state === 'signed-out'
-  return (
-    <span role="status" {...stylex.props(styles.item, isAway && styles.warn)}>
-      {state === 'saved' ? <Check size={13} /> : isAway ? <CloudOff size={13} /> : <Spinner size={11} />}
-      {syncText[state]}
-    </span>
-  )
-}
-
-type Problem = { severity: 'error' | 'warning'; message: string; where?: string; trace?: string[]; place?: object }
+/** Why edits aren't being saved. */
+export const SyncProblem = ({ state }: { state: keyof typeof problemText }) => (
+  <span role="status" {...stylex.props(styles.item, styles.warn)}>
+    <CloudOff size={13} />
+    {problemText[state]}
+  </span>
+)
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
-/** How many errors and warnings there are; opens the list of them. Those with a `place` can be chosen. */
-export function Problems<P extends Problem>({ problems, onOpen }: { problems: P[]; onOpen: (problem: P) => void }) {
+/** How many errors and warnings there are; opens the list of them. `file` is the open one. */
+export function Problems<P extends ListedProblem>({ problems, file, onOpen }: { problems: P[]; file?: string; onOpen: (problem: P) => void }) {
   if (problems.length === 0) return null
   const errors = problems.filter((p) => p.severity === 'error')
   const warnings = problems.filter((p) => p.severity === 'warning')
@@ -98,34 +104,15 @@ export function Problems<P extends Problem>({ problems, onOpen }: { problems: P[
       <Floating placement="top start">
         <Dialog aria-label="Problems" className={cls(styles.problems)}>
           {({ close }) => (
-            <ul role="list" aria-label="Problems">
-              {[...errors, ...warnings].map((problem, i) => {
-                const Icon = problem.severity === 'error' ? CircleAlert : TriangleAlert
-                return (
-                  <li key={i}>
-                    <Button
-                      isDisabled={!problem.place}
-                      onPress={() => {
-                        close()
-                        onOpen(problem)
-                      }}
-                      className={(s) => cls(styles.problem, s.isHovered && styles.problemHovered, s.isFocusVisible && shared.focusInset)}
-                    >
-                      <Icon size={15} {...stylex.props(styles.problemIcon, problem.severity === 'error' ? styles.bad : styles.warn)} />
-                      <span {...stylex.props(shared.grow, styles.words)}>
-                        <span>{problem.message}</span>
-                        {problem.where && <span {...stylex.props(shared.inlineCode, styles.where)}>{problem.where}</span>}
-                        {problem.trace?.map((place, j) => (
-                          <span key={j} {...stylex.props(styles.where)}>
-                            from <span {...stylex.props(shared.inlineCode)}>{place}</span>
-                          </span>
-                        ))}
-                      </span>
-                    </Button>
-                  </li>
-                )
-              })}
-            </ul>
+            <ProblemList
+              label="Problems"
+              problems={[...errors, ...warnings]}
+              file={file}
+              onOpen={(problem) => {
+                close()
+                onOpen(problem)
+              }}
+            />
           )}
         </Dialog>
       </Floating>

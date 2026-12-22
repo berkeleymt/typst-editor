@@ -2,16 +2,12 @@
 import type { Page } from '@playwright/test'
 
 import { packageArchive, picture, renamedFont } from './support/documents.ts'
-import { expect, test } from './support/fixtures.ts'
+import { expect, LOADING, test } from './support/fixtures.ts'
 
 // The service worker's own requests can't be answered by a test.
 test.use({ serviceWorkers: 'block' })
 
-const pages = (page: Page) => page.locator('.typst-pages')
-const drawn = (page: Page) => pages(page).evaluate((host) => (host.shadowRoot ?? host).innerHTML)
-/** The first preview waits for the compiler to load. */
-const FIRST = { timeout: 90_000 }
-
+const drawn = (page: Page) => page.locator('.typst-pages').evaluate((host) => (host.shadowRoot ?? host).innerHTML)
 test('an edit to a chapter stays in the pinned preview after leaving the chapter before it is saved', async ({ startSession }) => {
   const [person] = await startSession(
     { 'main.typ': '#include "handbook/welcome.typ"\n', 'handbook/welcome.typ': 'Welcome.\n' },
@@ -20,32 +16,31 @@ test('an edit to a chapter stays in the pinned preview after leaving the chapter
   const { page } = person
   await person.open('main.typ')
   await page.getByRole('button', { name: 'Keep previewing this file' }).click()
-  await expect(pages(page)).toContainText('Welcome.', FIRST)
+  await expect(person.preview).toContainText('Welcome.', LOADING)
 
   await person.switchTo('handbook/welcome.typ')
   await person.typeAtEndOf(1, ' Lunch is at noon.')
   await person.switchTo('main.typ')
-  await expect(pages(page)).toContainText('Lunch is at noon.')
+  await expect(person.preview).toContainText('Lunch is at noon.')
   await person.seesSaved()
   await expect.poll(() => person.savedText('handbook/welcome.typ')).toContain('noon.')
   // Long enough for the saved file to have reached the preview.
   await page.waitForTimeout(1500)
-  await expect(pages(page)).toContainText('Lunch is at noon.')
+  await expect(person.preview).toContainText('Lunch is at noon.')
 
   // From here on the saved file counts again.
   await person.replace('handbook/welcome.typ', 'Rewritten.\n')
-  await expect(pages(page)).toContainText('Rewritten.')
+  await expect(person.preview).toContainText('Rewritten.')
 })
 
 test('replacing an image shows the new one', async ({ startSession }) => {
   const [person] = await startSession({ 'main.typ': '#image("diagram.svg")\n', 'diagram.svg': picture('red') }, 'Alice')
-  const { page } = person
   const shown = () =>
-    pages(page).evaluate((element) =>
+    person.preview.evaluate((element) =>
       [...(element.shadowRoot ?? element).querySelectorAll('image')].map((image) => atob((image.getAttribute('href') ?? image.getAttribute('xlink:href'))!.split(',')[1])).join(),
     )
   await person.open('main.typ')
-  await expect.poll(shown, FIRST).toContain('red')
+  await expect.poll(shown, LOADING).toContain('red')
   await person.replace('diagram.svg', picture('blue'))
   await expect.poll(shown).toContain('blue')
 })
@@ -54,10 +49,10 @@ test('the preview notices files added, renamed and deleted after it first asked 
   const [person] = await startSession({ 'main.typ': '#include "part.typ"\n' }, 'Alice')
   const { page } = person
   await person.open('main.typ')
-  await expect(page.getByText('1 error', { exact: true })).toBeVisible(FIRST)
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible(LOADING)
 
   await person.replace('part.typ', 'Sixteen badgers.\n')
-  await expect(pages(page)).toContainText('Sixteen badgers.')
+  await expect(person.preview).toContainText('Sixteen badgers.')
   await expect(page.getByText('1 error', { exact: true })).toBeHidden()
 
   await person.rename('part.typ', 'other.typ')
@@ -88,23 +83,23 @@ test('a package whose download failed is tried again, and is known to completion
       : route.fulfill({ status: 503 }),
   )
   await person.open('main.typ')
-  await expect(await person.openProblems(FIRST)).toContainText("couldn't download @preview/banner:0.1.0")
+  await expect(await person.openProblems(LOADING)).toContainText("couldn't download @preview/banner:0.1.0")
   await page.keyboard.press('Escape')
 
   working = true
   await person.typeAtEndOf(2, ' World')
-  await expect(pages(page)).toContainText('Banner: Hello')
+  await expect(person.preview).toContainText('Banner: Hello')
 
   await person.typeAtEndOf(2, ' #banner.can')
   await page.keyboard.press('Control+Space')
-  await expect(page.getByRole('option', { name: /^canvas/ })).toBeVisible(FIRST)
+  await expect(page.getByRole('option', { name: /^canvas/ })).toBeVisible(LOADING)
 })
 
 test('a font uploaded to the workspace is used, and a missing one gives a warning', async ({ startSession }) => {
   const [person] = await startSession({ 'main.typ': '#set text(font: "Handbk Sans Mono")\nHello\n' }, 'Alice')
   const { page } = person
   await person.open('main.typ')
-  await expect(await person.openProblems(FIRST)).toContainText('unknown font family: handbk sans mono')
+  await expect(await person.openProblems(LOADING)).toContainText('unknown font family: handbk sans mono')
   await page.keyboard.press('Escape')
   const before = await drawn(page)
 
@@ -116,7 +111,7 @@ test('a font uploaded to the workspace is used, and a missing one gives a warnin
     if (!renamed.equals(font)) await person.replace(`fonts/${name}.ttf`, renamed)
   }
   await expect(page.getByText('1 warning', { exact: true })).toBeHidden()
-  await expect(pages(page)).toContainText('Hello')
+  await expect(person.preview).toContainText('Hello')
   await expect.poll(() => drawn(page)).not.toBe(before)
 })
 
@@ -126,13 +121,13 @@ test('errors name the missing file, and one in an included file counts once', as
     'Alice',
   )
   await person.open('main.typ')
-  const problems = await person.openProblems(FIRST)
+  const problems = await person.openProblems(LOADING)
   await expect(problems).toContainText('file not found (searched at chapters/missing-north-desk.png)')
   await expect(problems.getByRole('listitem')).toHaveCount(1)
 
   await person.replace('chapters/one.typ', '#text(size: 11)[Event check in]\n')
   await expect(problems).toContainText('expected length, found integer')
-  await expect(problems).toContainText('from main.typ:1')
+  await expect(problems).toContainText('from line 1')
   await expect(problems.getByRole('listitem')).toHaveCount(1)
 })
 
@@ -163,7 +158,7 @@ test('several missing files are each named where they are used', async ({ startS
       : route.fulfill({ status: 503 }),
   )
   await person.open('main.typ')
-  const problems = await person.openProblems(FIRST)
+  const problems = await person.openProblems(LOADING)
   await expect(problems.getByText('file not found (searched at a.png)')).toBeVisible()
   await expect(problems.getByText('file not found (searched at maps two/b.png)')).toBeVisible()
   // A path that is worked out isn't guessed at.
@@ -224,7 +219,7 @@ test('F12 opens definitions here and in other files', async ({ startSession }) =
     await person.goToEndOf(4)
     await page.keyboard.press('F12')
     await expect(cursorLine).toContainText('#let answer-line', { timeout: 2000 })
-  }).toPass(FIRST)
+  }).toPass(LOADING)
 
   await person.goToEndOf(3)
   await page.keyboard.press('Home')
@@ -232,4 +227,23 @@ test('F12 opens definitions here and in other files', async ({ startSession }) =
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('F12')
   await expect(cursorLine).toContainText('#let title(body)')
+})
+
+test('emoji show once their font is here, which the other text does not wait for', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Brain: 🧠 2️⃣🟰\n' }, 'Alice')
+  const { page } = alice
+  const emojiFont: string = await (await page.request.get('/api/typst/emoji-font')).json()
+  let send = () => {}
+  const held = new Promise<void>((resolve) => (send = resolve))
+  await page.context().route(`**/api/typst/fonts/${emojiFont}`, async (route) => {
+    await held
+    await route.continue()
+  })
+
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Brain', { timeout: 90_000 })
+  const pictures = alice.preview.locator('image')
+  await expect(pictures).toHaveCount(0)
+  send()
+  await expect(pictures).toHaveCount(3)
 })
