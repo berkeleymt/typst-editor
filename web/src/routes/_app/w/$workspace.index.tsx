@@ -39,7 +39,7 @@ import { ConfirmDialog } from '@/ui/dialog'
 import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
-import { Frame, Where } from '@/ui/frame'
+import { BarGroup, Frame, Where } from '@/ui/frame'
 import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, ZoomIn, ZoomOut } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
@@ -62,7 +62,7 @@ const styles = stylex.create({
   rule: { width: 1, height: 16, marginInline: 4, backgroundColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
   sourceToRead: { backgroundColor: color.window },
-  readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, marginInline: 6, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
+  readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
   settings: { display: 'flex', flexDirection: 'column', gap: 10 },
   loading: { display: 'grid', placeItems: 'center', flexGrow: 1, color: color.ink3 },
 })
@@ -351,46 +351,50 @@ function Workspace({ slug }: { slug: string }) {
 
   const bar = (
     <>
-      <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
-        <PanelLeft size={15} />
-      </IconToggle>
-      <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
-      <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => setPalette('files')}>
-        <Search size={15} />
-      </IconButton>
-      <Popover
-        label="Editor settings"
-        content={
-          <div {...stylex.props(styles.settings)}>
-            <Switch isSelected={vim} onChange={setVim}>
-              Vim keys
-            </Switch>
-            <Switch isSelected={relative} onChange={setRelative}>
-              Relative line numbers
-            </Switch>
-          </div>
-        }
-      >
-        <IconButton label="Editor settings" size="sm">
-          <Settings size={15} />
+      <BarGroup grow>
+        <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
+          <PanelLeft size={15} />
+        </IconToggle>
+        <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
+      </BarGroup>
+      <BarGroup>
+        <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => setPalette('files')}>
+          <Search size={15} />
         </IconButton>
-      </Popover>
-      <Menu
-        label="More"
-        align="end"
-        entries={[
-          { label: 'History', icon: <History size={14} />, run: showHistory },
-          { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
-          ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
-          ...(workspace.role === 'admin'
-            ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
-            : []),
-        ]}
-      >
-        <IconButton label="More" size="sm">
-          <MoreHorizontal size={15} />
-        </IconButton>
-      </Menu>
+        <Popover
+          label="Editor settings"
+          content={
+            <div {...stylex.props(styles.settings)}>
+              <Switch isSelected={vim} onChange={setVim}>
+                Vim keys
+              </Switch>
+              <Switch isSelected={relative} onChange={setRelative}>
+                Relative line numbers
+              </Switch>
+            </div>
+          }
+        >
+          <IconButton label="Editor settings" size="sm">
+            <Settings size={15} />
+          </IconButton>
+        </Popover>
+        <Menu
+          label="More"
+          align="end"
+          entries={[
+            { label: 'History', icon: <History size={14} />, run: showHistory },
+            { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
+            ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
+            ...(workspace.role === 'admin'
+              ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
+              : []),
+          ]}
+        >
+          <IconButton label="More" size="sm">
+            <MoreHorizontal size={15} />
+          </IconButton>
+        </Menu>
+      </BarGroup>
       {others.length > 0 && <People people={others} />}
       {sessionId ? (
         <Button variant="primary" size="sm" isDisabled={!canCommit} onPress={() => setIsCommitting(true)}>
