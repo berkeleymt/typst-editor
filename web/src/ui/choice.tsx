@@ -1,0 +1,160 @@
+import * as stylex from '@stylexjs/stylex'
+import type { ReactNode } from 'react'
+import {
+  Checkbox as AriaCheckbox,
+  type CheckboxProps,
+  SelectionIndicator,
+  Switch as AriaSwitch,
+  type SwitchProps,
+  ToggleButton,
+  ToggleButtonGroup,
+} from 'react-aria-components'
+
+import { Check, Icons, Minus } from './icons'
+import { cls, shared } from './styles'
+import { color, motion, radius, text } from './tokens.stylex'
+
+const styles = stylex.create({
+  row: { display: 'flex', alignItems: 'center', gap: 8, width: 'fit-content' },
+  spread: { width: '100%', justifyContent: 'space-between', gap: 16 },
+  box: {
+    display: 'grid',
+    placeItems: 'center',
+    flexShrink: 0,
+    width: 16,
+    height: 16,
+    borderRadius: radius.inner,
+    backgroundColor: color.card,
+    boxShadow: `inset 0 0 0 1px ${color.lineStrong}`,
+    color: color.onAccent,
+    transitionProperty: 'background-color, box-shadow',
+    transitionDuration: motion.quick,
+  },
+  boxHovered: { boxShadow: `inset 0 0 0 1px ${color.ink3}` },
+  boxOn: { backgroundColor: color.accent, boxShadow: 'none' },
+  track: {
+    flexShrink: 0,
+    width: 28,
+    height: 16,
+    padding: 2,
+    borderRadius: radius.full,
+    backgroundColor: color.lineStrong,
+    transitionProperty: 'background-color',
+    transitionDuration: motion.move,
+  },
+  trackOn: { backgroundColor: color.accent },
+  thumb: {
+    display: 'block',
+    width: 12,
+    height: 12,
+    borderRadius: radius.full,
+    backgroundColor: 'white',
+    transitionProperty: 'translate, width',
+    transitionDuration: motion.move,
+    transitionTimingFunction: motion.ease,
+  },
+  thumbOn: { translate: '12px 0' },
+  group: {
+    display: 'inline-flex',
+    width: 'fit-content',
+    height: 28,
+    padding: 2,
+    borderRadius: radius.control,
+    backgroundColor: color.pressed,
+  },
+  segment: {
+    position: 'relative',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    paddingInline: 9,
+    borderRadius: radius.inner,
+    fontSize: text.small,
+    fontWeight: 500,
+    color: color.ink2,
+    cursor: 'default',
+  },
+  segmentOn: { color: color.ink },
+  slider: {
+    position: 'absolute',
+    inset: 0,
+    borderRadius: radius.inner,
+    transitionProperty: 'translate, width',
+    transitionDuration: motion.move,
+    transitionTimingFunction: motion.ease,
+  },
+  above: { position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 6 },
+})
+
+type Labelled<T> = Omit<T, 'className' | 'style' | 'children'> & { children: ReactNode }
+
+export function Checkbox({ children, ...props }: Labelled<CheckboxProps>) {
+  return (
+    <AriaCheckbox {...props} className={(s) => cls(styles.row, s.isDisabled && shared.disabled)}>
+      {(s) => (
+        <>
+          <span
+            {...stylex.props(
+              styles.box,
+              s.isHovered && styles.boxHovered,
+              (s.isSelected || s.isIndeterminate) && styles.boxOn,
+              s.isFocusVisible && shared.focus,
+            )}
+          >
+            {s.isIndeterminate ? <Minus size={12} weight="bold" /> : s.isSelected && <Check size={12} weight="bold" />}
+          </span>
+          {children}
+        </>
+      )}
+    </AriaCheckbox>
+  )
+}
+
+/** A setting that takes effect at once; its label sits left and the switch right. */
+export function Switch({ children, ...props }: Labelled<SwitchProps>) {
+  return (
+    <AriaSwitch {...props} className={(s) => cls(styles.row, styles.spread, s.isDisabled && shared.disabled)}>
+      {(s) => (
+        <>
+          <span>{children}</span>
+          <span {...stylex.props(styles.track, s.isSelected && styles.trackOn, s.isFocusVisible && shared.focus)}>
+            <span {...stylex.props(styles.thumb, s.isSelected && styles.thumbOn)} />
+          </span>
+        </>
+      )}
+    </AriaSwitch>
+  )
+}
+
+type SegmentedProps<T extends string> = {
+  label: string
+  value: T
+  onChange: (value: T) => void
+  options: { value: T; label: ReactNode }[]
+}
+
+/** One of a few views or modes, all visible. */
+export function Segmented<T extends string>({ label, value, onChange, options }: SegmentedProps<T>) {
+  return (
+    <ToggleButtonGroup
+      aria-label={label}
+      selectedKeys={[value]}
+      onSelectionChange={(keys) => onChange([...keys][0] as T)}
+      disallowEmptySelection
+      className={cls(styles.group)}
+    >
+      {options.map((o) => (
+        <ToggleButton
+          key={o.value}
+          id={o.value}
+          className={(s) => cls(styles.segment, (s.isSelected || s.isHovered) && styles.segmentOn, s.isFocusVisible && shared.focus)}
+        >
+          <SelectionIndicator className={cls(shared.current, styles.slider)} />
+          <span {...stylex.props(styles.above)}>
+            <Icons on={o.value === value}>{o.label}</Icons>
+          </span>
+        </ToggleButton>
+      ))}
+    </ToggleButtonGroup>
+  )
+}

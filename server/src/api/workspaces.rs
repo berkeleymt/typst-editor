@@ -805,7 +805,15 @@ async fn discard_file(
                     let (branch, refname) = (branch.clone(), session.branch.clone());
                     let resolved = repo
                         .run(move |r| {
-                            ops::resolve(r, &branch, base, &refname, &path, ops::Keep::Theirs, None)
+                            ops::resolve(
+                                r,
+                                &branch,
+                                base,
+                                &refname,
+                                &path,
+                                ops::Keep::Theirs,
+                                ops::Seen::default(),
+                            )
                         })
                         .await?;
                     if let Resolved::Done(new_base) = resolved {
@@ -1896,10 +1904,19 @@ struct Resolve {
     path: String,
     keep: Option<KeepSide>,
     text: Option<String>,
-    theirs_version: Option<String>,
+    /// The default branch's version the choice was made on (`theirs_version`
+    /// of the conflict, `null` when the file is deleted there). Required with
+    /// `text`; with `keep` it is checked if the field is sent at all.
+    #[serde(default, deserialize_with = "sent")]
+    theirs_version: Option<Option<String>>,
     /// The session's version the choice was made on (`mine_version` of the
     /// conflict). Required with `text`; with `keep` it is checked if sent.
     mine_version: Option<String>,
+}
+
+/// Tells a field sent as `null` from one left out.
+fn sent<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(de).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -1926,13 +1943,16 @@ async fn resolve(
         workspace.default_branch.clone(),
     );
     let mine_version = request.mine_version;
+    let theirs_seen = request.theirs_version.clone();
     let keep = match (request.keep, request.text, request.theirs_version) {
-        (Some(KeepSide::Mine), None, None) => ops::Keep::Mine,
-        (Some(KeepSide::Theirs), None, None) => ops::Keep::Theirs,
-        (None, Some(text), Some(theirs_version)) if mine_version.is_some() => ops::Keep::Merged {
-            text,
-            theirs_version,
-        },
+        (Some(KeepSide::Mine), None, _) => ops::Keep::Mine,
+        (Some(KeepSide::Theirs), None, _) => ops::Keep::Theirs,
+        (None, Some(text), Some(Some(theirs_version))) if mine_version.is_some() => {
+            ops::Keep::Merged {
+                text,
+                theirs_version,
+            }
+        }
         _ => {
             return Err(bad(
                 "send either `keep`, or `text` with `theirs_version` and `mine_version`",
@@ -1956,7 +1976,16 @@ async fn resolve(
                     .run(move |r| {
                         let started_from = ops::file_version(r, base, &file)?;
                         let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
-                        let seen = mine_version.as_deref();
+                        let tip = ops::ref_head(r, &refname)?;
+                        // Nothing to settle: taking a side would drop the other's
+                        // changes that merge cleanly.
+                        if !ops::is_conflicting(r, &branch, base, tip, &file)? {
+                            return Ok((Resolved::Stale, None, None, None));
+                        }
+                        let seen = ops::Seen {
+                            mine: mine_version.as_deref(),
+                            theirs: theirs_seen.as_ref().map(|seen| seen.as_deref()),
+                        };
                         let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         Ok((resolved, before, after, started_from))
@@ -1993,7 +2022,7 @@ async fn resolve(
         Resolved::Done(..) => Ok(Json(json!({ "saved": kept }))),
         // The session view has the new versions to merge again.
         Resolved::Stale => Err(ApiError::Conflict(json!({
-            "error": "the file changed since this was decided; look at its new versions",
+            "error": "the file changed since this was decided, or no longer conflicts; look again",
             "stale": true,
         }))),
         Resolved::NotText => Err(bad(

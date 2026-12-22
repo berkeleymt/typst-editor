@@ -622,6 +622,20 @@ pub fn conflicts(
         .collect()
 }
 
+/// Whether committing the session onto `branch` would conflict on `path`.
+pub fn is_conflicting(
+    repo: &Repository,
+    branch: &str,
+    base: Oid,
+    session: Oid,
+    path: &str,
+) -> Result<bool> {
+    let head = branch_head(repo, branch)?;
+    Ok(conflicting_paths(repo, head, base, session)?
+        .iter()
+        .any(|conflicting| conflicting == path))
+}
+
 fn conflicting_paths(repo: &Repository, head: Oid, base: Oid, session: Oid) -> Result<Vec<String>> {
     let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
     let merged = repo.merge_trees(&tree(base)?, &tree(head)?, &tree(session)?, None)?;
@@ -652,10 +666,20 @@ pub enum Keep {
 pub enum Resolved {
     /// The session's new base; its ref has moved to the settled version.
     Done(Oid),
-    /// The default branch's version is no longer the one the text was merged against.
+    /// One of the two versions is no longer the one the choice was made looking at.
     Stale,
     /// One side deleted the file or it isn't text, so there is nothing to merge into.
     NotText,
+}
+
+/// The versions of a conflicting file a choice was made looking at; each is
+/// checked against the file as it is now when given.
+#[derive(Clone, Copy, Default)]
+pub struct Seen<'a> {
+    /// The session's version (`mine_version` of `Conflict`).
+    pub mine: Option<&'a str>,
+    /// The default branch's version; `Some(None)` when the file was deleted there.
+    pub theirs: Option<Option<&'a str>>,
 }
 
 /// Settles a conflict on `path`, so the next commit goes through.
@@ -666,8 +690,9 @@ pub fn resolve(
     session_ref: &str,
     path: &str,
     keep: Keep,
-    mine_version: Option<&str>,
+    seen: Seen,
 ) -> Result<Resolved> {
+    let (mine_version, theirs_seen) = (seen.mine, seen.theirs);
     let head = branch_head(repo, branch)?;
     let head_tree = repo.find_commit(head)?.tree()?;
     let base_commit = repo.find_commit(base)?;
@@ -680,11 +705,18 @@ pub fn resolve(
     {
         return Ok(Resolved::Stale);
     }
-    if let Keep::Merged { theirs_version, .. } = &keep {
-        let theirs = head_tree.get_path(Path::new(path)).ok().map(|e| e.id());
-        if theirs.map(|id| id.to_string()).as_ref() != Some(theirs_version) {
-            return Ok(Resolved::Stale);
-        }
+    // Or at an older version than the default branch has now (`None` in
+    // `theirs_seen`: the file was deleted there).
+    let theirs = head_tree.get_path(Path::new(path)).ok().map(|e| e.id());
+    let theirs = theirs.map(|id| id.to_string());
+    let theirs_seen = match &keep {
+        Keep::Merged { theirs_version, .. } => Some(Some(theirs_version.as_str())),
+        _ => theirs_seen,
+    };
+    if theirs_seen.is_some_and(|seen| seen != theirs.as_deref()) {
+        return Ok(Resolved::Stale);
+    }
+    if matches!(keep, Keep::Merged { .. }) {
         let is_text = |commit: Oid| -> Result<bool> {
             Ok(read_file(repo, commit, path)?.is_some_and(|b| String::from_utf8(b).is_ok()))
         };
@@ -1549,9 +1581,16 @@ mod tests {
             )
             .unwrap();
 
-            let Resolved::Done(new_base) =
-                resolve(&repo, "main", base, &session, "main.typ", keep, None).unwrap()
-            else {
+            let Resolved::Done(new_base) = resolve(
+                &repo,
+                "main",
+                base,
+                &session,
+                "main.typ",
+                keep,
+                Seen::default(),
+            )
+            .unwrap() else {
                 panic!("expected the conflict to be settled");
             };
             let tip = repo.refname_to_id(&session).unwrap();

@@ -172,6 +172,21 @@ test('a server crash loses nothing, and editing carries on', async ({ startSessi
   await expectText(people, 'main.typ', 'Alpha before\nBravo during\nCha')
 })
 
+test('a server crash right after a burst of typing loses none of it', async ({ startSession, server }) => {
+  const people = await startSession(FILES, 'Alice', 'Bob')
+  const [alice, bob] = people
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  await alice.goToEndOf(1)
+  // The server saves early once 200 edits are waiting.
+  await alice.type('x'.repeat(200))
+  const typed = `Alpha${'x'.repeat(200)}\nBravo\nCharlie`
+  await expect.poll(() => bob.text()).toBe(typed)
+  await server.kill()
+  await server.start()
+  await bob.typeAtEndOf(3, ' after')
+  await expectText(people, 'main.typ', `${typed} after`)
+})
+
 test('offline edits survive a restart and a commit of another file', async ({ startSession, server }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
