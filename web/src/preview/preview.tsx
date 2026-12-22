@@ -288,7 +288,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   if (!isCurrent && showing.state === 'waiting') setShowing({ target: { main, version }, state: 'waiting' })
   useEffect(() => {
     if (isCurrent) return
-    const timer = window.setTimeout(() => setShowing({ target: { main, version }, state: 'waiting' }), SWITCH_WITHIN_MS)
+    const target = { main, version }
+    // It can have compiled just now, without having been drawn.
+    const giveWay = () => setShowing((before) => (isSame(before.target, target) ? before : { target, state: 'waiting' }))
+    const timer = window.setTimeout(giveWay, SWITCH_WITHIN_MS)
     return () => window.clearTimeout(timer)
   }, [isCurrent, main, version])
   const shownSheets = (showing.state !== 'waiting' && showing.sheets) || NO_SHEETS
