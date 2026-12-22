@@ -156,6 +156,7 @@ function Workspace({ slug }: { slug: string }) {
     void navigate({ search: { file: path }, replace: !file })
   }
   const tabs = useFileTabs(file, show)
+  const showHistory = () => void navigate({ to: '/w/$workspace/history', params: { workspace: slug } })
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
@@ -163,20 +164,23 @@ function Workspace({ slug }: { slug: string }) {
 
   // The preview follows the open file unless it is kept on one.
   const pinKey = `typst-editor:main:${slug}`
-  const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey))
-  const compiled = (has(pinned) && pinned) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
-  function pin(next: string | null) {
-    if (next) localStorage.setItem(pinKey, next)
+  // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
+  const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
+  const compiled = pinned.find(has) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+  function pin(next: string[]) {
+    if (next.length > 0) localStorage.setItem(pinKey, next.join('\n'))
     else localStorage.removeItem(pinKey)
     setPinned(next)
   }
   /** Tabs and the pinned preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
     tabs.moved(from, to)
-    if (pinned) pin(movedPath(pinned, from, to))
+    const path = pinned.find(has)
+    const next = path && movedPath(path, from, to)
+    if (next && next !== path) pin([...new Set([next, ...pinned])])
   }
   function togglePin() {
-    pin(pinned ? null : compiled)
+    pin(pinned.length > 0 || !compiled ? [] : [compiled])
   }
 
   // Files that changed other than by typing here (a collaborator, an outside push) are re-read by tinymist.
@@ -274,6 +278,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: () => setIsCommitting(true) },
     { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => setIsShowingHistory(true) },
+    { id: 'all-history', title: 'Show history of the workspace', run: showHistory },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists, run: () => void showInPreview() },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!compiled, run: () => void exportPdf() },
     { id: 'pin', title: pinned ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
@@ -356,6 +361,7 @@ function Workspace({ slug }: { slug: string }) {
         label="More"
         align="end"
         entries={[
+          { label: 'History', icon: <History size={14} />, run: showHistory },
           { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
           ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
           ...(workspace.role === 'admin'
@@ -497,7 +503,7 @@ function Workspace({ slug }: { slug: string }) {
                 zoom={zoom}
                 actions={
                   <>
-                    <IconToggle label="Keep previewing this file" size="sm" isSelected={!!pinned} onChange={togglePin}>
+                    <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
                       <Pin size={14} />
                     </IconToggle>
                     <IconButton label="Zoom out" size="sm" onPress={() => setZoom(Math.max(0.5, zoom - 0.1))}>

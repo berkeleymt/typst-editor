@@ -181,6 +181,17 @@ export class Person {
     return this.page.locator('.typst-pages')
   }
 
+  async rename(from: string, to: string) {
+    const response = await this.context.request.post(`${this.session.api}/rename`, { data: { from, to } })
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
+  /** Drops the session's changes to a file, whoever made them. */
+  async discard(path: string) {
+    const response = await this.context.request.post(`${this.session.api}/discard`, { data: { path } })
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
   /** The file as the server has saved it to the session's git ref. */
   async savedText(path: string): Promise<string> {
     const response = await this.context.request.get(`${this.session.api}/files/${path}`)
@@ -193,23 +204,24 @@ export class Session {
   readonly api: string
   readonly repo: string
   private readonly id: string
-  private readonly path: string
+  /** The workspace's own page. */
+  readonly workspacePage: string
 
   constructor(workspace: string, repo: string, id: string) {
     this.repo = repo
     this.api = `/api/w/${workspace}/sessions/${id}`
     this.id = id
-    this.path = `/w/${workspace}`
+    this.workspacePage = `/w/${workspace}`
   }
 
   /** The workspace with this file open, for reading or editing as before. */
   page(file: string) {
-    return `${this.path}?file=${encodeURIComponent(file)}`
+    return `${this.workspacePage}?file=${encodeURIComponent(file)}`
   }
 
   /** Opens the file for editing, whatever this browser did before. */
   link(file: string) {
-    return `${this.path}/s/${this.id}?file=${encodeURIComponent(file)}`
+    return `${this.workspacePage}/s/${this.id}?file=${encodeURIComponent(file)}`
   }
 }
 

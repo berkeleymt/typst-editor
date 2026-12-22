@@ -27,6 +27,12 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await alice.page.keyboard.press('Enter')
   await expect.poll(() => alice.savedText('end.typ')).toBe('End')
   expect(await alice.savedText('chapters/intro.typ')).toBe('Intro')
+
+  // Until the move is committed, the branch still has the file under its old name.
+  await alice.page.getByRole('button', { name: 'More', exact: true }).click()
+  await alice.page.getByRole('menuitem', { name: 'Stop editing' }).click()
+  await expect(files.getByRole('row', { name: 'drafts' })).toBeVisible()
+  await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
 })
 
 test('Enter does not create a file while the search is still running', async ({ startSession }) => {

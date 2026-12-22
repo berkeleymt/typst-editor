@@ -1,0 +1,102 @@
+import { useQuery } from '@tanstack/react-query'
+import * as stylex from '@stylexjs/stylex'
+import { useState } from 'react'
+import { Button, Disclosure, DisclosurePanel, Heading } from 'react-aria-components'
+
+import type { ChangedFile } from '@/lib/api'
+import { contentQuery, type LogEntry } from '@/lib/history'
+import { IconButton } from '@/ui/button'
+import { Diff, PlainText } from '@/ui/diff'
+import { Skeleton } from '@/ui/feedback'
+import { ChevronRight, History } from '@/ui/icons'
+import { cls, shared } from '@/ui/styles'
+import { color, motion, text } from '@/ui/tokens.stylex'
+
+const styles = stylex.create({
+  file: { borderBottomWidth: 1, borderColor: color.line },
+  header: {
+    position: 'sticky',
+    top: 0,
+    zIndex: 1,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+    height: 34,
+    paddingInlineEnd: 8,
+    backgroundColor: color.strip,
+  },
+  heading: { flexGrow: 1, minWidth: 0, height: '100%' },
+  toggle: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', height: '100%', paddingInlineStart: 12, textAlign: 'left', fontWeight: 500 },
+  chevron: { color: color.ink3, transitionProperty: 'rotate', transitionDuration: motion.quick },
+  open: { rotate: '90deg' },
+  kind: { fontSize: text.small, fontWeight: 400, color: color.ink3, flexShrink: 0 },
+  added: { color: color.ok },
+  deleted: { color: color.bad },
+  note: { paddingBlock: 12, paddingInline: 34, color: color.ink3 },
+  loading: { display: 'flex', flexDirection: 'column', gap: 10, paddingBlock: 14, paddingInline: 34 },
+})
+
+const kinds = { added: 'Added', modified: '', deleted: 'Deleted', renamed: 'Renamed' }
+
+type Props = {
+  slug: string
+  entry: LogEntry
+  file: ChangedFile
+  startsOpen: boolean
+  onShowFile: (path: string) => void
+}
+
+/** One file of an entry; its content is only read once it is open. */
+export function FileChange({ slug, entry, file, startsOpen, onShowFile }: Props) {
+  const [open, setOpen] = useState(startsOpen)
+  const kind = file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
+  return (
+    <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
+      <div {...stylex.props(styles.header)}>
+        <Heading level={3} className={cls(styles.heading)}>
+          <Button slot="trigger" className={(s) => cls(styles.toggle, s.isFocusVisible && shared.focusInset)}>
+            <ChevronRight size={12} {...stylex.props(styles.chevron, open && styles.open)} />
+            <span {...stylex.props(shared.truncate)}>{file.path}</span>
+            <span {...stylex.props(styles.kind, file.kind === 'added' && styles.added, file.kind === 'deleted' && styles.deleted)}>{kind}</span>
+          </Button>
+        </Heading>
+        <IconButton label="Show only this file's history" size="sm" side="left" onPress={() => onShowFile(file.path)}>
+          <History size={15} />
+        </IconButton>
+      </div>
+      <DisclosurePanel>{open && (entry.kind === 'saved' ? <Saved slug={slug} id={entry.id} path={file.path} /> : <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} />)}</DisclosurePanel>
+    </Disclosure>
+  )
+}
+
+function Saved({ slug, id, path }: { slug: string; id: string; path: string }) {
+  const { data, error } = useQuery(contentQuery(slug, { saved: id }, path))
+  if (error) return <Note>Couldn't load this text: {error.message}</Note>
+  if (!data) return <Loading />
+  return data.kind === 'text' ? <PlainText text={data.text} /> : <Note>This isn't a text file, so it can't be shown here.</Note>
+}
+
+function Change({ slug, commit, parent, file }: { slug: string; commit: string; parent: string | null; file: ChangedFile }) {
+  const hasBefore = file.kind !== 'added' && parent !== null
+  const hasAfter = file.kind !== 'deleted'
+  const before = useQuery({ ...contentQuery(slug, { commit: parent ?? '' }, file.from ?? file.path), enabled: hasBefore })
+  const after = useQuery({ ...contentQuery(slug, { commit }, file.path), enabled: hasAfter })
+  const error = before.error ?? after.error
+  if (error) return <Note>Couldn't load this file: {error.message}</Note>
+  if ((hasBefore && !before.data) || (hasAfter && !after.data)) return <Loading />
+
+  if (before.data?.kind === 'binary' || after.data?.kind === 'binary') return <Note>This isn't a text file, so its changes can't be shown here.</Note>
+  const old = before.data?.kind === 'text' ? before.data.text : ''
+  const now = after.data?.kind === 'text' ? after.data.text : ''
+  if (old === now) return <Note>{file.from ? 'Moved without other changes.' : 'This file is empty.'}</Note>
+  return <Diff before={old} after={now} />
+}
+
+const Note = ({ children }: { children: React.ReactNode }) => <p {...stylex.props(styles.note)}>{children}</p>
+
+const Loading = () => (
+  <div role="status" aria-label="Loading" {...stylex.props(styles.loading)}>
+    <Skeleton width="60%" />
+    <Skeleton width="45%" />
+  </div>
+)
