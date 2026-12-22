@@ -1531,7 +1531,39 @@ pub struct SearchHit {
     /// Counted from 1.
     #[ts(type = "number")]
     pub line: usize,
+    /// Where the match starts in the line, counted from 1 in UTF-16 units as the editor does.
+    #[ts(type = "number")]
+    pub column: usize,
+    /// The line, or the part of it around the match.
     pub text: String,
+}
+
+/// Where `query`, in lower case, first is in `line`, ignoring case.
+fn find_ignoring_case(line: &str, query: &str) -> Option<usize> {
+    let at = line.to_lowercase().find(query)?;
+    // A letter's lower case can be longer or shorter than the letter.
+    let mut lower = 0;
+    line.char_indices().find_map(|(start, c)| {
+        lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        (at < lower).then_some(start)
+    })
+}
+
+/// Cuts a long line to the part around the byte `at`, so that one minified
+/// file can't flood the results.
+fn around(line: &str, at: usize) -> String {
+    const LONGEST: usize = 200;
+    const BEFORE: usize = 40;
+    let start = line.len() - line.trim_start().len();
+    let line = line.trim_end();
+    if line[start..].chars().count() <= LONGEST {
+        return line[start..].to_owned();
+    }
+    let before = line[start..at].chars().count();
+    let skipped = before.saturating_sub(BEFORE);
+    let shown: String = line[start..].chars().skip(skipped).take(LONGEST).collect();
+    let ellipsis = if skipped > 0 { "…" } else { "" };
+    format!("{ellipsis}{shown}")
 }
 
 /// Lines containing `query` (ignoring case) in the text files at `commit`.
@@ -1547,13 +1579,12 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
             continue;
         };
         for (index, line) in text.lines().enumerate() {
-            if line.to_lowercase().contains(&query) {
-                // Long lines are cut so one minified file can't flood the results.
-                let text: String = line.trim().chars().take(200).collect();
+            if let Some(at) = find_ignoring_case(line, &query) {
                 hits.push(SearchHit {
                     path: file.path.clone(),
                     line: index + 1,
-                    text,
+                    column: line[..at].encode_utf16().count() + 1,
+                    text: around(line, at),
                 });
                 if hits.len() >= limit {
                     return Ok(hits);
@@ -2149,6 +2180,7 @@ mod tests {
             [SearchHit {
                 path: "main.typ".into(),
                 line: 1,
+                column: 3,
                 text: "= Title".into()
             }]
         );
