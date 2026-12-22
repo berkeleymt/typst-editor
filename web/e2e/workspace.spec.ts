@@ -515,6 +515,35 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await expect(page.getByRole('menuitem')).toHaveText(['Copy path', 'Download', 'File history'])
 })
 
+test('the row a menu was opened on is outlined until the menu closes', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+  const seesOutlined = async (outlined: string[]) => {
+    for (const name of ['main.typ', 'drafts', 'intro.typ']) {
+      await expect(row(name)).toHaveCSS('outline-style', outlined.includes(name) ? 'solid' : 'none')
+    }
+  }
+
+  await seesOutlined([])
+  await row('intro.typ').click({ button: 'right' })
+  await seesOutlined(['intro.typ'])
+  await expect(row('main.typ')).toHaveAttribute('aria-selected', 'true')
+
+  // The layer behind the menu covers the tree, so this clicks at a place, not on the row.
+  const drafts = (await row('drafts').boundingBox())!
+  await page.mouse.click(drafts.x + 40, drafts.y + drafts.height / 2, { button: 'right' })
+  await seesOutlined(['drafts'])
+  await page.keyboard.press('Escape')
+  await seesOutlined([])
+
+  await row('main.typ').click({ button: 'right' })
+  await seesOutlined(['main.typ'])
+  await page.getByRole('menuitem', { name: 'Copy path', exact: true }).click()
+  await seesOutlined([])
+})
+
 test('arriving without a file opens the one in the preview, and closing it leaves none open', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'notes.typ': 'Notes' }, 'Alice')
   const { page } = alice
@@ -549,6 +578,17 @@ test('a line shows under the title of the files while they are scrolled', async 
   await expect(header).not.toHaveCSS('box-shadow', 'none')
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
+})
+
+test('the bottom bar shows where the cursor is after switching files', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.goToEndOf(3)
+  await expect(page.getByText('Ln 3, Col 6')).toBeVisible()
+  await page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'other.typ' }).click()
+  await expect(page.locator('.cm-content')).toHaveText('Other')
+  await expect(page.getByText('Ln 1, Col 1')).toBeVisible()
 })
 
 test('a right click elsewhere moves the open menu there', async ({ startSession }) => {
