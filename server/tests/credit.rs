@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::json;
-use support::{App, STAFF};
+use support::App;
 
 const FILES: &[(&str, &str)] = &[("a.typ", "A.\n"), ("b.typ", "B.\n")];
 
@@ -37,25 +37,20 @@ fn co_authors(message: &str) -> Vec<String> {
 async fn a_commit_credits_only_those_who_edited_its_files() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
-    let commit = format!("{}/commit", session.path);
 
     session.write("a.typ", "Ada's.\n").await.ok();
     graces.write("b.typ", "Grace's.\n").await.ok();
 
     // Ada commits her own file: Grace didn't touch it.
-    let only = json!({ "message": "Only a", "paths": ["a.typ"] });
-    ada.post(&commit, only).await.ok();
+    session.commit_only("Only a", &["a.typ"]).await.ok();
     assert_eq!(co_authors(&remote.log()[0].message), [] as [&str; 0]);
 
     // Ada commits Grace's file: Grace wrote it.
-    let only = json!({ "message": "Only b", "paths": ["b.typ"] });
-    ada.post(&commit, only).await.ok();
+    session.commit_only("Only b", &["b.typ"]).await.ok();
     let credited = co_authors(&remote.log()[0].message);
     assert_eq!(credited.len(), 1, "{credited:?}");
     assert!(credited[0].starts_with("Grace <"), "{credited:?}");
@@ -72,44 +67,36 @@ async fn a_commit_credits_only_those_who_edited_its_files() {
 async fn renaming_and_deleting_earn_credit() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
-    let commit = format!("{}/commit", session.path);
     let credits_grace = |message: &str| {
         let credited = co_authors(message);
         credited.len() == 1 && credited[0].starts_with("Grace <")
     };
 
     graces.rename("a.typ", "renamed.typ").await.ok();
-    let old_name = json!({ "message": "Rename", "paths": ["a.typ"] });
-    ada.post(&commit, old_name).await.ok();
+    session.commit_only("Rename", &["a.typ"]).await.ok();
     assert_eq!(remote.read("renamed.typ").as_deref(), Some("A.\n"));
     assert!(credits_grace(&remote.log()[0].message));
 
     // A new file under the old name isn't the renamed one: Grace has no part in it.
     graces.rename("renamed.typ", "moved.typ").await.ok();
     session.write("renamed.typ", "Ada's new file.\n").await.ok();
-    let only = json!({ "message": "New file", "paths": ["renamed.typ"] });
-    ada.post(&commit, only).await.ok();
+    session.commit_only("New file", &["renamed.typ"]).await.ok();
     assert_eq!(co_authors(&remote.log()[0].message), [] as [&str; 0]);
     assert_eq!(remote.read("moved.typ"), None);
     graces.rename("moved.typ", "a.typ").await.ok();
 
     // Renamed and then deleted, it is the old name that goes: still Grace's.
     graces.rename("renamed.typ", "draft.typ").await.ok();
-    let draft = format!("{}/files/draft.typ", graces.path);
-    grace.delete(&draft).await.ok();
-    let gone = json!({ "message": "Gone", "paths": ["renamed.typ"] });
-    ada.post(&commit, gone).await.ok();
+    graces.remove("draft.typ").await.ok();
+    session.commit_only("Gone", &["renamed.typ"]).await.ok();
     assert_eq!(remote.read("renamed.typ"), None);
     assert!(credits_grace(&remote.log()[0].message));
 
-    let delete = format!("{}/files/b.typ", graces.path);
-    grace.delete(&delete).await.ok();
+    graces.remove("b.typ").await.ok();
     session.commit("Delete").await.ok();
     assert_eq!(remote.read("b.typ"), None);
     assert!(credits_grace(&remote.log()[0].message));
@@ -120,18 +107,14 @@ async fn renaming_and_deleting_earn_credit() {
 async fn a_restore_that_changes_nothing_earns_no_credit() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
     session.write("b.typ", "Ada's.\n").await.ok();
     let restore = json!({ "path": "a.typ", "commit": remote.head().to_string() });
-    let restored = grace
-        .post(&format!("{}/restore", graces.path), restore)
-        .await;
+    let restored = graces.post("restore", restore).await;
     assert_eq!(restored.json()["saved"], json!(null));
     assert_eq!(session.view().await["changes"].as_array().unwrap().len(), 1);
 
@@ -145,22 +128,14 @@ async fn a_restore_that_changes_nothing_earns_no_credit() {
 async fn settling_a_conflict_credits_whoever_wrote_the_result() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
     session.write("a.typ", "Ada's.\n").await.ok();
     remote.push("Outside", &[("a.typ", "Main's.\n")]);
-    let mut found = json!(null);
-    let reached = support::eventually(async || {
-        found = session.view().await["conflicts"][0].clone();
-        !found.is_null()
-    })
-    .await;
-    assert!(reached, "the conflict never showed up");
+    let found = session.conflict("a.typ").await;
 
     let merged = json!({
         "path": "a.typ",
@@ -168,10 +143,7 @@ async fn settling_a_conflict_credits_whoever_wrote_the_result() {
         "theirs_version": found["theirs_version"],
         "mine_version": found["mine_version"],
     });
-    grace
-        .post(&format!("{}/resolve", graces.path), merged)
-        .await
-        .ok();
+    graces.post("resolve", merged).await.ok();
     session.commit("Settled").await.ok();
 
     let head = &remote.log()[0];
