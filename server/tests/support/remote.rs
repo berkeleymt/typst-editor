@@ -56,6 +56,25 @@ impl Remote {
         add_commit(&repo, &who, message, &tree)
     }
 
+    /// Merges a commit into `main`, keeping `main`'s files.
+    pub fn merge(&self, message: &str, other: Oid) -> Oid {
+        let repo = self.repo();
+        let main = repo.find_reference("refs/heads/main").unwrap();
+        let main = main.peel_to_commit().unwrap();
+        let other = repo.find_commit(other).unwrap();
+        let who = Signature::now("Someone", "someone@example.com").unwrap();
+        let (tree, parents) = (main.tree().unwrap(), [&main, &other]);
+        repo.commit(
+            Some("refs/heads/main"),
+            &who,
+            &who,
+            message,
+            &tree,
+            &parents,
+        )
+        .unwrap()
+    }
+
     fn push_bytes_as(&self, author: &str, message: &str, files: &[(&str, &[u8])]) -> Oid {
         let repo = self.repo();
         let parent = repo
