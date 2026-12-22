@@ -1032,10 +1032,12 @@ async fn typst_job<T: serde::de::DeserializeOwned>(
 ) -> Result<(T, Vec<u8>), ApiError> {
     let request = process::Request {
         repo: repo.path().to_owned(),
-        commit: commit.to_string(),
-        main,
         packages: state.packages.dir().to_owned(),
-        task,
+        job: process::Job {
+            commit: commit.to_string(),
+            main,
+            task,
+        },
     };
     process::run(&request, state.config.typst_timeout)
         .await

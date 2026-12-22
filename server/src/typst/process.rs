@@ -3,7 +3,7 @@
 //! forever, and Typst can't be stopped from inside; a process can be, and
 //! takes nothing else down with it.
 
-use std::{io::Write, path::PathBuf, process::Stdio, time::Duration};
+use std::{ffi::OsString, io::Write, path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -19,14 +19,18 @@ use super::{
 pub const COMMAND: &str = "typst-job";
 
 const MEMORY_LIMIT: u64 = 1 << 30;
+/// Set here so that how deeply a document may nest doesn't depend on the machine.
+const STACK: usize = 64 << 20;
 const AT_ONCE: usize = 2;
 /// What fetching packages may need from the environment. The rest, which
 /// holds the server's secrets, stays out of the process.
-const ENVIRONMENT: [&str; 8] = [
+const ENVIRONMENT: [&str; 10] = [
     "HTTPS_PROXY",
     "https_proxy",
     "HTTP_PROXY",
     "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
     "NO_PROXY",
     "no_proxy",
     "SSL_CERT_FILE",
@@ -40,12 +44,16 @@ pub enum Task {
     PageOf(SourcePlace),
 }
 
-#[derive(Serialize, Deserialize)]
 pub struct Request {
     pub repo: PathBuf,
+    pub packages: PathBuf,
+    pub job: Job,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Job {
     pub commit: String,
     pub main: String,
-    pub packages: PathBuf,
     pub task: Task,
 }
 
@@ -81,7 +89,9 @@ pub async fn run<T: DeserializeOwned>(
 
     let child = tokio::process::Command::new(std::env::current_exe()?)
         .arg(COMMAND)
-        .arg(serde_json::to_string(request)?)
+        .arg(&request.repo)
+        .arg(&request.packages)
+        .arg(serde_json::to_string(&request.job)?)
         .env_clear()
         .envs(
             ENVIRONMENT
@@ -98,7 +108,7 @@ pub async fn run<T: DeserializeOwned>(
     };
     let mut output = output?;
     if !output.status.success() {
-        tracing::warn!(main = %request.main, "the Typst process ended with {}", output.status);
+        tracing::warn!(main = %request.job.main, "the Typst process ended with {}", output.status);
         return Err(Failure::Limit(
             "the document is nested too deeply or needs too much memory to compile",
         ));
@@ -114,18 +124,31 @@ pub async fn run<T: DeserializeOwned>(
     }
 }
 
-/// The process's side: does what `request` asks and writes the answer to stdout.
-pub fn main(request: &str) -> Result<()> {
+/// The process's side: does what the arguments after `COMMAND` ask and writes
+/// the answer to stdout.
+pub fn main(args: std::env::ArgsOs) -> Result<()> {
     limit(libc::RLIMIT_DATA, MEMORY_LIMIT)?;
     limit(libc::RLIMIT_CORE, 0)?;
-    let request: Request = serde_json::from_str(request)?;
+    let args: Vec<_> = args.collect();
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || work(args))?
+        .join()
+        .unwrap_or_else(|_| bail!("the compiler panicked"))
+}
+
+fn work(args: Vec<OsString>) -> Result<()> {
+    let mut args = args.into_iter();
+    let mut next = || args.next().context("missing argument");
+    let (repo, packages) = (PathBuf::from(next()?), PathBuf::from(next()?));
+    let request: Job = serde_json::from_slice(next()?.as_encoded_bytes())?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()?;
-    let packages = PackageCache::new(request.packages);
+    let packages = PackageCache::new(packages);
     let job = export::Job {
-        repo: &request.repo,
+        repo: &repo,
         commit: request.commit.parse()?,
         main: &request.main,
         packages: &packages,
@@ -155,13 +178,21 @@ pub fn main(request: &str) -> Result<()> {
     Ok(())
 }
 
+/// Lowers a limit to `value`; one that is lower already stays.
 fn limit(resource: libc::__rlimit_resource_t, value: u64) -> Result<()> {
-    let limit = libc::rlimit {
-        rlim_cur: value,
-        rlim_max: value,
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
     };
-    // SAFETY: `limit` is a valid rlimit for the length of the call.
-    if unsafe { libc::setrlimit(resource, &limit) } != 0 {
+    // SAFETY: `limit` is a valid rlimit for the length of both calls.
+    let done = unsafe {
+        libc::getrlimit(resource, &mut limit) == 0 && {
+            limit.rlim_cur = limit.rlim_cur.min(value);
+            limit.rlim_max = limit.rlim_max.min(value);
+            libc::setrlimit(resource, &limit) == 0
+        }
+    };
+    if !done {
         bail!("setting a limit: {}", std::io::Error::last_os_error());
     }
     Ok(())

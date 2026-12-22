@@ -539,7 +539,7 @@ async fn a_conflict_says_who_edited_our_side() {
 /// everyone else carries on.
 #[tokio::test]
 async fn a_document_that_exhausts_the_compiler_takes_nothing_down() {
-    let nested = format!("#{}1{}", "(".repeat(5000), ")".repeat(5000));
+    let nested = format!("#{}1{}", "(".repeat(200_000), ")".repeat(200_000));
     let app = App::start_with(&[("TYPST_TIMEOUT_SECS", "5")]).await;
     app.idp.person("ada", &[STAFF]);
     app.workspace(

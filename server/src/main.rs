@@ -32,9 +32,12 @@ pub struct AppState {
 }
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some(typst::process::COMMAND) {
-        return typst::process::main(&args.next().unwrap_or_default());
+    let mut args = std::env::args_os();
+    if args
+        .nth(1)
+        .is_some_and(|arg| arg == typst::process::COMMAND)
+    {
+        return typst::process::main(args);
     }
     serve()
 }
