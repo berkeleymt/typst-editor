@@ -107,6 +107,7 @@ export function Pieces() {
               { value: 'saved', label: 'Saved' },
               { value: 'saving', label: 'Saving' },
               { value: 'offline', label: 'Offline' },
+              { value: 'signed-out', label: 'Signed out' },
             ]}
           />
         </Row>
