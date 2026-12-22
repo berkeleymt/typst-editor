@@ -61,6 +61,9 @@ pub enum Out {
 /// The file tree may have changed; reload it.
 const TREE_CHANGED: &str = r#"{"type":"tree"}"#;
 
+/// The answer to `Cmd::Received`.
+const RECEIVED: &str = "received";
+
 pub enum Reset {
     /// These files or folders were deleted, moved or overwritten in git.
     Paths(Vec<String>),
@@ -83,6 +86,10 @@ enum Cmd {
     Frame {
         conn: ConnId,
         bytes: Vec<u8>,
+    },
+    /// A browser asks whether everything it sent before this was handled.
+    Received {
+        conn: ConnId,
     },
     Flush {
         done: oneshot::Sender<Result<()>>,
@@ -144,6 +151,11 @@ impl FrameSender {
                 bytes,
             })
             .await;
+    }
+
+    /// Answers once every frame sent before this was handled.
+    pub async fn confirm(&self) {
+        let _ = self.session.send(Cmd::Received { conn: self.conn }).await;
     }
 }
 
@@ -370,6 +382,7 @@ impl Session {
                     tracing::warn!(session = %self.ctx.id, "bad frame: {e:#}");
                 }
             }
+            Cmd::Received { conn } => self.deliver(conn, Out::Text(RECEIVED.into())),
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);
             }

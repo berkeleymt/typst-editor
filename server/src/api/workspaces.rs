@@ -976,6 +976,9 @@ impl Allowed {
 /// minutes to notice that the network went away, in either direction.
 const PING: &str = "ping";
 const PONG: &str = "pong";
+/// A browser asking whether its edits arrived. Unlike a heartbeat, which must
+/// be answered at once, this waits its turn behind them.
+const RECEIVED: &str = "received?";
 
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
     let (mut to_browser, mut from_browser) = socket.split();
@@ -1007,6 +1010,9 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                         if to_browser.send(Message::Text(PONG.into())).await.is_err() {
                             break;
                         }
+                    }
+                    Some(Ok(Message::Text(text))) if text.as_str() == RECEIVED => {
+                        frames.confirm().await;
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}

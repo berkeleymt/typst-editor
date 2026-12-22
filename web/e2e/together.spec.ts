@@ -237,6 +237,30 @@ test('offline edits are sent after a reload even when the saved copy is slow to 
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })
 
+test('offline edits are sent again when the connection drops while they are being sent', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' offline')
+  const lost = bob.page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const send = WebSocket.prototype.send
+        let dropped = false
+        WebSocket.prototype.send = function (data) {
+          // 2 is an update: the edits. Nothing after them gets through either.
+          if (data instanceof Uint8Array && data[0] === 2) dropped = true
+          if (dropped) resolve()
+          else send.call(this, data)
+        }
+      }),
+  )
+  await bob.goOnline()
+  await lost
+  await bob.open('other.typ')
+  await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
+})
+
 test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession }) => {
   const [bob] = await startSession(FILES, 'Bob')
   await bob.open('other.typ')
