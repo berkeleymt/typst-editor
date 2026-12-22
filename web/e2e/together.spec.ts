@@ -182,7 +182,8 @@ test('each vim change is its own undo step', async ({ startSession }) => {
   await alice.open('main.typ')
   await alice.goToEndOf(1)
   for (const key of ['x', 'x', '0', 'c', 'w']) await alice.page.keyboard.press(key)
-  await alice.page.keyboard.type('Beta')
+  // At once: half a second between letters would make two steps of them.
+  await alice.page.keyboard.insertText('Beta')
   await alice.page.keyboard.press('Escape')
   await expectText([alice], 'main.typ', 'Beta\nBravo\nCharlie')
   await alice.undo()
@@ -384,7 +385,7 @@ test('a renamed file stays open when the file list is the first to say so', asyn
     })
   })
   await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
-  await bob.typeAtEndOf(1, ' mine')
+  await bob.insertAtEndOf(1, ' mine')
   await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha mine\nBravo\nCharlie')
   await page.getByRole('button', { name: 'Keep previewing this file' }).click()
   await alice.rename('main.typ', 'moved.typ')
