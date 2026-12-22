@@ -539,3 +539,117 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
         .await
         .expect(StatusCode::NOT_FOUND);
 }
+
+/// A path that was a file is a folder now, and the other way round: restoring
+/// one file or everything puts back what was there, and saves what goes.
+#[tokio::test]
+async fn a_file_that_became_a_folder_can_be_restored_and_back() {
+    let app = App::start().await;
+    let remote = app
+        .workspace("docs", &[("notes", "A file.\n"), ("b/x.typ", "In b.\n")])
+        .await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let original = remote.head().to_string();
+    let edits = format!("{}/edits?path=notes", session.path);
+    let restore = format!("{}/restore", session.path);
+    let restore_all = format!("{}/restore-all", session.path);
+
+    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    session.remove("notes").await.ok();
+    graces.write("notes/a.typ", "Grace's.\n").await.ok();
+    session.remove("b/x.typ").await.ok();
+    session.write("b", "A file now.\n").await.ok();
+    session.commit("Swap").await.ok();
+    let swapped = remote.head().to_string();
+    let mut live = graces.live().await;
+    live.open("notes/a.typ").await;
+    live.open("b").await;
+    live.append("notes/a.typ", "More.\n").await;
+    session.saved("notes/a.typ", "Grace's.\nMore.\n").await;
+
+    // Grace wrote in the folder that would go.
+    let body = json!({ "path": "notes", "commit": original, "as_of": opened });
+    let warned = ada.post(&restore, body).await.expect(StatusCode::CONFLICT);
+    let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+    assert_eq!(warned["edited_by"][0]["name"], "Grace");
+
+    for path in ["notes", "b/x.typ"] {
+        let body = json!({ "path": path, "commit": original });
+        ada.post(&restore, body).await.ok();
+    }
+    assert_eq!(session.files().await, ["b/x.typ", "notes"]);
+    assert_eq!(session.read("notes").await.text(), "A file.\n");
+    assert_eq!(session.read("b/x.typ").await.text(), "In b.\n");
+    for (path, was) in [("notes/a.typ", "Grace's.\nMore.\n"), ("b", "A file now.\n")] {
+        let saved = ada
+            .get(&format!("{}/saved?path={path}", session.path))
+            .await
+            .json();
+        let id = saved[0]["id"].as_str().unwrap();
+        let content = ada.get(&format!("/api/w/docs/saved/{id}")).await.text();
+        assert_eq!(content, was, "{path}");
+    }
+
+    // One of the two can be committed without the other.
+    let commit = format!("{}/commit", session.path);
+    let body = json!({ "message": "Notes", "paths": ["notes"] });
+    ada.post(&commit, body).await.ok();
+    assert_eq!(remote.read("notes").unwrap(), "A file.\n");
+    assert_eq!(remote.read("b").unwrap(), "A file now.\n");
+    assert_eq!(session.files().await, ["b/x.typ", "notes"]);
+
+    let body = json!({ "commit": swapped });
+    ada.post(&restore_all, body).await.ok();
+    assert_eq!(session.files().await, ["b", "notes/a.typ"]);
+    let body = json!({ "commit": original });
+    ada.post(&restore_all, body).await.ok();
+    assert_eq!(session.files().await, ["b/x.typ", "notes"]);
+}
+
+/// Restoring puts back links and executable files as they were, also through
+/// a commit of only some files.
+#[tokio::test]
+async fn a_restored_link_is_a_link_and_a_restored_script_can_run() {
+    let app = App::start().await;
+    let files = [("main.typ", "= Title\n"), ("run.sh", "echo hi\n")];
+    let remote = app.workspace("docs", &files).await;
+    remote.make_executable("Script", "run.sh");
+    let original = remote.link("Link", "link.typ", "main.typ").to_string();
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let restore = format!("{}/restore", session.path);
+    let restore_all = format!("{}/restore-all", session.path);
+    let commit = format!("{}/commit", session.path);
+    let paths = ["link.typ", "run.sh"];
+
+    for all in [false, true] {
+        for path in paths {
+            session.remove(path).await.ok();
+            session.write(path, "Plain.\n").await.ok();
+        }
+        session.commit("Plain").await.ok();
+        assert!(!remote.is_link_at(remote.head(), "link.typ"));
+
+        if all {
+            let body = json!({ "commit": original });
+            ada.post(&restore_all, body).await.ok();
+        } else {
+            for path in paths {
+                let body = json!({ "path": path, "commit": original });
+                ada.post(&restore, body).await.ok();
+            }
+        }
+        session.write("other.typ", "Left out.\n").await.ok();
+        let body = json!({ "message": "Restore", "paths": paths });
+        ada.post(&commit, body).await.ok();
+        assert!(remote.is_link_at(remote.head(), "link.typ"));
+        assert!(remote.is_executable_at(remote.head(), "run.sh"));
+        assert_eq!(remote.read("link.typ").unwrap(), "main.typ");
+    }
+}

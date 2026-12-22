@@ -860,3 +860,27 @@ async fn a_file_without_a_conflict_cannot_be_settled() {
     );
     assert_eq!(remote.parents(remote.head()), [pushed]);
 }
+
+/// The session's folder is kept over a file main has by that name. Committing
+/// only one file of the folder replaces main's file and records the conflict.
+#[tokio::test]
+async fn one_file_of_a_folder_kept_over_a_file_can_be_committed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("notes/a.typ", "A.\n").await.ok();
+    session.write("notes/b.typ", "B.\n").await.ok();
+    remote.push("A file", &[("notes", "Main's.\n")]);
+    conflict(&session, "notes").await;
+    session.resolve("notes", "mine").await.ok();
+
+    let commit = format!("{}/commit", session.path);
+    let body = json!({ "message": "A", "paths": ["notes/a.typ"] });
+    assert!(ada.post(&commit, body).await.json()["commit"].is_string());
+    assert_eq!(remote.read("notes/a.typ").unwrap(), "A.\n");
+    assert_eq!(remote.read("notes/b.typ"), None);
+    assert_eq!(remote.parents(remote.head()).len(), 2);
+    assert_eq!(session.read("notes/b.typ").await.text(), "B.\n");
+}
