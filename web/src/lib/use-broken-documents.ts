@@ -25,7 +25,7 @@ const pause = (signal: AbortSignal) =>
 export function useBrokenDocuments({ slug, session, paths, version, isSaving }: Chosen) {
   const queryClient = useQueryClient()
   const chosen = paths.toSorted()
-  const queryKey = ['broken-documents', slug, session, chosen, version]
+  const queryKey = ['broken-documents', slug, session, chosen, version, isSaving]
   const [isWaiting, setIsWaiting] = useState(false)
   const { data } = useQuery({
     queryKey,
@@ -33,7 +33,8 @@ export function useBrokenDocuments({ slug, session, paths, version, isSaving }: 
       await pause(signal)
       return checkDocuments(slug, session, chosen, signal)
     },
-    enabled: chosen.length > 0,
+    // What is found while text is still being saved is dropped once it is.
+    enabled: chosen.length > 0 && !isSaving,
     placeholderData: keepPreviousData,
     gcTime: 0,
     staleTime: Infinity,
