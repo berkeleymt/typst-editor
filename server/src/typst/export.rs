@@ -5,15 +5,17 @@ use std::{
     collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use ::typst::{
     Library, LibraryExt, World,
     diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic},
-    foundations::{Bytes, Datetime},
+    foundations::{Bytes, Datetime, NativeElement},
+    introspection::{Location, Tag},
     layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
-    syntax::{FileId, Lines, Source, Span, SyntaxKind, package::PackageSpec},
+    model::{FigureCaption, FigureElem, HeadingElem, OutlineEntry},
+    syntax::{FileId, Lines, LinkedNode, Side, Source, Span, SyntaxKind, package::PackageSpec},
     text::{Font, FontBook, Glyph},
     utils::LazyHash,
 };
@@ -63,10 +65,12 @@ pub struct Job<'a> {
 
 impl Job<'_> {
     fn world(&self) -> Result<SessionWorld<'_>, ExportError> {
+        // Our own handle on the clone: reading objects doesn't need the repository's worker.
+        let repo = Repository::open_bare(self.repo)?;
         Ok(SessionWorld {
             main: file_id(self.main),
-            // Our own handle on the clone: reading objects doesn't need the repository's worker.
-            repo: Mutex::new(Repository::open_bare(self.repo)?),
+            fonts: Fonts::with_workspace(&repo, self.commit)?,
+            repo: Mutex::new(repo),
             commit: self.commit,
             utc_offset: self.utc_offset,
             packages: self.packages,
@@ -331,16 +335,143 @@ pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, Expo
     let line = place.line.saturating_sub(1);
     let before = 1 + if line == 0 { world.mark(id) } else { 0 };
     let column = place.column.saturating_sub(before);
-    let Some(cursor) = byte_at(source.lines(), line, column) else {
+    let cursor = byte_at(source.lines(), line, column);
+    let Some(span) = cursor.and_then(|cursor| text_span(&source, cursor)) else {
         return Ok(None);
     };
-    Ok(typst_ide::jump_from_cursor(&document, &source, cursor)
-        .first()
-        .map(|position| PagePlace {
-            page: position.page.get(),
-            x: position.point.x.to_pt(),
-            y: position.point.y.to_pt(),
-        }))
+    // A heading or a caption is also shown in the table of contents, and maybe in
+    // page headers. The one meant is where the element itself is.
+    let mut search = Search {
+        span,
+        element: outlined_at(&document, &source, span),
+        caption: None,
+        inside: 0,
+        entry: None,
+        found: None,
+    };
+    for (page, number) in document.pages.iter().zip(1..) {
+        search.look(&page.frame, number, Transform::identity());
+    }
+    Ok(search.found.map(|(_, page, point)| PagePlace {
+        page,
+        x: point.x.to_pt(),
+        y: point.y.to_pt(),
+    }))
+}
+
+/// The text at the cursor.
+fn text_span(source: &Source, cursor: usize) -> Option<Span> {
+    let root = LinkedNode::new(source.root());
+    [Side::Before, Side::After]
+        .into_iter()
+        .filter_map(|side| root.leaf_at(cursor, side))
+        .find(|node| matches!(node.kind(), SyntaxKind::Text | SyntaxKind::MathText))
+        .map(|node| node.span())
+}
+
+/// Finds where the text from `span` starts on the pages, looking in order.
+struct Search {
+    span: Span,
+    /// The heading or figure that has the text.
+    element: Option<Location>,
+    /// The figure's caption; a floating one is laid out away from its figure.
+    caption: Option<Location>,
+    /// How many of the two the look is in.
+    inside: usize,
+    /// The entry of a table of contents or list of figures the look is in.
+    entry: Option<Location>,
+    /// The first of the best kind so far, with its page.
+    found: Option<(Shown, usize, Point)>,
+}
+
+/// Where text is shown, best first.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Shown {
+    InElement,
+    Elsewhere,
+    InOutline,
+}
+
+impl Search {
+    fn pass(&mut self, tag: &Tag) {
+        if self.entry.is_some() {
+            // An entry can show the whole caption, tags and all.
+            if matches!(tag, Tag::End(..)) && self.entry == Some(tag.location()) {
+                self.entry = None;
+            }
+            return;
+        }
+        if let Tag::Start(content, _) = tag
+            && content.is::<OutlineEntry>()
+        {
+            self.entry = Some(tag.location());
+            return;
+        }
+        if self.element.is_none() {
+            return;
+        }
+        if let Tag::Start(content, _) = tag
+            && let Some(caption) = content.to_packed::<FigureCaption>()
+            && caption.figure_location.flatten() == self.element
+        {
+            self.caption = Some(tag.location());
+        }
+        if [self.element, self.caption].contains(&Some(tag.location())) {
+            match tag {
+                Tag::Start(..) => self.inside += 1,
+                Tag::End(..) => self.inside = self.inside.saturating_sub(1),
+            }
+        }
+    }
+
+    fn look(&mut self, frame: &Frame, page: usize, to_page: Transform) {
+        for (at, item) in frame.items() {
+            match item {
+                FrameItem::Group(group) => {
+                    let to_group = Transform::translate(at.x, at.y).pre_concat(group.transform);
+                    self.look(&group.frame, page, to_page.pre_concat(to_group));
+                }
+                FrameItem::Tag(tag) => self.pass(tag),
+                FrameItem::Text(text) => {
+                    let mut x = Abs::zero();
+                    for glyph in &text.glyphs {
+                        if glyph.span.0 == self.span {
+                            let shown = match (self.entry, self.inside) {
+                                (Some(_), _) => Shown::InOutline,
+                                (None, 0) => Shown::Elsewhere,
+                                (None, _) => Shown::InElement,
+                            };
+                            if self.found.is_none_or(|(best, ..)| shown < best) {
+                                let point = Point::new(at.x + x, at.y).transform(to_page);
+                                self.found = Some((shown, page, point));
+                            }
+                            break;
+                        }
+                        x += glyph.x_advance.at(text.size);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The innermost heading or figure whose source contains `span`.
+fn outlined_at(document: &PagedDocument, source: &Source, span: Span) -> Option<Location> {
+    let text = source.range(span)?;
+    let elements = [HeadingElem::ELEM, FigureElem::ELEM]
+        .map(|element| document.introspector.query(&element.select()));
+    elements
+        .iter()
+        .flatten()
+        .filter(|element| element.span().id() == Some(source.id()))
+        .filter_map(|element| {
+            let range = source.range(element.span())?;
+            let contains = range.start <= text.start && text.end <= range.end;
+            contains.then_some((range.len(), element.location()?))
+        })
+        .min_by_key(|(len, _)| *len)
+        .map(|(_, location)| location)
 }
 
 fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
@@ -366,24 +497,49 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
     }
 }
 
+/// The most faces read from one font collection; real ones have a few dozen.
+const MAX_FACES: u32 = 256;
+
 struct Fonts {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
 }
 
-/// Parsed once; the same font files the browser preview loads.
-fn fonts() -> &'static Fonts {
-    static FONTS: OnceLock<Fonts> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        let fonts: Vec<Font> = super::fonts()
-            .into_iter()
-            .flat_map(|data| Font::iter(Bytes::new(data)))
-            .collect();
-        Fonts {
+impl Fonts {
+    fn new(fonts: Vec<Font>) -> Self {
+        Self {
             book: LazyHash::new(FontBook::from_fonts(&fonts)),
             fonts,
         }
-    })
+    }
+
+    /// The fonts bundled with Typst, parsed once.
+    fn bundled() -> Arc<Self> {
+        static FONTS: OnceLock<Arc<Fonts>> = OnceLock::new();
+        FONTS
+            .get_or_init(|| {
+                let files = super::fonts().into_iter().map(Bytes::new);
+                Arc::new(Self::new(files.flat_map(Font::iter).collect()))
+            })
+            .clone()
+    }
+
+    /// Every font file in the workspace, then the bundled fonts: of two that match equally
+    /// well Typst takes the first.
+    fn with_workspace(repo: &Repository, commit: Oid) -> anyhow::Result<Arc<Self>> {
+        let bundled = Self::bundled();
+        let mut fonts = Vec::new();
+        for data in ops::read_files(repo, commit, super::is_font)? {
+            let data = Bytes::new(data);
+            // `Font::iter` trusts the number of faces the file claims to have.
+            fonts.extend((0..MAX_FACES).filter_map(|face| Font::new(data.clone(), face)));
+        }
+        if fonts.is_empty() {
+            return Ok(bundled);
+        }
+        fonts.extend(bundled.fonts.iter().cloned());
+        Ok(Arc::new(Self::new(fonts)))
+    }
 }
 
 fn library() -> &'static LazyHash<Library> {
@@ -395,6 +551,7 @@ type Archive = HashMap<PathBuf, Vec<u8>>;
 
 struct SessionWorld<'a> {
     main: FileId,
+    fonts: Arc<Fonts>,
     repo: Mutex<Repository>,
     commit: Oid,
     utc_offset: i16,
@@ -402,7 +559,7 @@ struct SessionWorld<'a> {
     runtime: &'a Handle,
     files: Mutex<HashMap<FileId, FileResult<Bytes>>>,
     /// Unpacked `@preview` packages, by `name-version`.
-    archives: Mutex<HashMap<String, Result<std::sync::Arc<Archive>, PackageError>>>,
+    archives: Mutex<HashMap<String, Result<Arc<Archive>, PackageError>>>,
 }
 
 impl SessionWorld<'_> {
@@ -443,12 +600,12 @@ impl SessionWorld<'_> {
             .ok_or_else(not_found)
     }
 
-    fn archive(&self, spec: &PackageSpec) -> Result<std::sync::Arc<Archive>, PackageError> {
+    fn archive(&self, spec: &PackageSpec) -> Result<Arc<Archive>, PackageError> {
         let key = format!("{}-{}", spec.name, spec.version);
         if let Some(known) = self.archives.lock().unwrap().get(&key) {
             return known.clone();
         }
-        let loaded = self.load_archive(spec).map(std::sync::Arc::new);
+        let loaded = self.load_archive(spec).map(Arc::new);
         self.archives.lock().unwrap().insert(key, loaded.clone());
         loaded
     }
@@ -504,7 +661,7 @@ impl World for SessionWorld<'_> {
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
-        &fonts().book
+        &self.fonts.book
     }
 
     fn main(&self) -> FileId {
@@ -528,7 +685,7 @@ impl World for SessionWorld<'_> {
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        fonts().fonts.get(index).cloned()
+        self.fonts.fonts.get(index).cloned()
     }
 
     fn today(&self, offset: Option<i64>) -> Option<Datetime> {

@@ -963,3 +963,82 @@ async fn a_file_without_a_conflict_cannot_be_settled() {
     );
     assert_eq!(remote.parents(remote.head()), [pushed]);
 }
+
+/// The session's folder is kept over a file main has by that name. Committing
+/// only one file of the folder replaces main's file and records the conflict.
+#[tokio::test]
+async fn one_file_of_a_folder_kept_over_a_file_can_be_committed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("notes/a.typ", "A.\n").await.ok();
+    session.write("notes/b.typ", "B.\n").await.ok();
+    remote.push("A file", &[("notes", "Main's.\n")]);
+    conflict(&session, "notes").await;
+    session.resolve("notes", "mine").await.ok();
+
+    let commit = format!("{}/commit", session.path);
+    let body = json!({ "message": "A", "paths": ["notes/a.typ"] });
+    assert!(ada.post(&commit, body).await.json()["commit"].is_string());
+    assert_eq!(remote.read("notes/a.typ").unwrap(), "A.\n");
+    assert_eq!(remote.read("notes/b.typ"), None);
+    // The merge's other side is what the session had.
+    let sides = remote.parents(remote.head());
+    assert_eq!(sides.len(), 2);
+    assert_eq!(remote.read_at(sides[1], "notes/a.typ").unwrap(), "A.\n");
+    assert_eq!(session.read("notes/b.typ").await.text(), "B.\n");
+}
+
+/// Moving a file away and putting a folder in its place: committing a file of
+/// that folder takes the move along, so the moved file is never missing.
+#[tokio::test]
+async fn a_file_put_where_a_moved_file_was_is_committed_with_the_move() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("notes", "Notes.\n")]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("notes", "archive.typ").await.ok();
+    session.write("notes/a.typ", "A.\n").await.ok();
+    session.write("notes/b.typ", "B.\n").await.ok();
+
+    let commit = format!("{}/commit", session.path);
+    let body = json!({ "message": "A", "paths": ["notes/a.typ"] });
+    ada.post(&commit, body).await.ok();
+    assert_eq!(remote.read("notes/a.typ").unwrap(), "A.\n");
+    assert_eq!(remote.read("archive.typ").unwrap(), "Notes.\n");
+    assert_eq!(remote.read("notes/b.typ"), None);
+}
+
+/// Settling two conflicts can take the session's side back to before a folder
+/// became a file. A file deleted here isn't shown as that folder.
+#[tokio::test]
+async fn a_deleted_file_that_was_a_folder_once_is_missing_from_the_sessions_side() {
+    let app = App::start().await;
+    let files = &[("main.typ", "= Main\n"), ("notes/old.typ", "Old.\n")];
+    let remote = app.workspace("docs", files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    remote.delete("No folder", "notes/old.typ");
+    remote.push(
+        "A file",
+        &[("main.typ", "= Theirs\n"), ("notes", "File.\n")],
+    );
+    session.saved("notes", "File.\n").await;
+    let notes = format!("{}/files/notes", session.path);
+    ada.delete(&notes).await.ok();
+    remote.push("Edit", &[("notes", "Edited.\n")]);
+    conflict(&session, "notes").await;
+    session.resolve("notes", "mine").await.ok();
+    session.resolve("main.typ", "mine").await.ok();
+    session.commit("Mine").await.ok();
+
+    let sides = remote.parents(remote.head());
+    assert_eq!(sides.len(), 2);
+    assert_eq!(remote.read_at(sides[1], "main.typ").unwrap(), "= Mine\n");
+    assert_eq!(remote.read_at(sides[1], "notes/old.typ"), None);
+}
