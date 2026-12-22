@@ -92,6 +92,17 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   await expect(alice.preview).toContainText('Second page changed')
   expect(await width()).toBeCloseTo(fitted / 1.2, 0)
 
+  // Near the end, where the shorter document can't be scrolled as far.
+  await scroller.evaluate((view) => view.scrollTo(0, view.scrollHeight))
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await expect.poll(width).toBeCloseTo(fitted * 1.2, 0)
+  await sheets.nth(1).evaluate((sheet) => sheet.scrollIntoView({ block: 'end' }))
+  const nearEnd = await middle()
+  await page.getByRole('button', { name: 'Zoom out' }).click()
+  await expect.poll(width).toBeCloseTo(fitted, 0)
+  expect(Math.abs((await middle()) - nearEnd)).toBeLessThan(0.02)
+
   await page.getByRole('button', { name: 'Fit to width' }).click()
   await expect.poll(async () => (await width()) - (await room())).toBeCloseTo(0, 0)
   await expect(page.getByRole('button', { name: 'Fit to width' })).toHaveCount(0)

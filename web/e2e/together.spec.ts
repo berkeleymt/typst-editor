@@ -71,6 +71,24 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test('undo still works after a colleague renames the file', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await alice.typeAtEndOf(1, ' mine')
+  await bob.typeAtEndOf(2, ' yours')
+  await expectText([alice, bob], 'main.typ', 'Alpha mine\nBravo yours\nCharlie')
+  await bob.rename('main.typ', 'moved.typ')
+  for (const { page } of [alice, bob]) {
+    await expect(page).toHaveURL(/moved\.typ/)
+    await expect(page.getByRole('tab', { name: /moved\.typ/ })).toBeVisible()
+    await expect(page.locator('.cm-content')).toBeVisible()
+  }
+  await alice.undo()
+  await expectText([alice, bob], 'moved.typ', 'Alpha\nBravo yours\nCharlie')
+  await alice.redo()
+  await expectText([alice, bob], 'moved.typ', 'Alpha mine\nBravo yours\nCharlie')
+})
+
 test('typing in a file with Windows line endings saves it where it was typed', async ({ startSession }) => {
   const people = await startSession({ 'main.typ': 'Alpha\r\nBravo\r\nCharlie\r\nDelta' }, 'Alice', 'Bob')
   const [alice, bob] = people
@@ -295,13 +313,8 @@ for (const change of ['renamed', 'deleted'] as const) {
     await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
     bob.network.goSilent()
     await bob.typeAtEndOf(1, ' late')
-    const { request } = alice.page.context()
-    const { api } = alice.session
-    const response =
-      change === 'renamed'
-        ? await request.post(`${api}/rename`, { data: { from: 'main.typ', to: 'moved.typ' } })
-        : await request.delete(`${api}/files/main.typ`)
-    expect(response.ok()).toBe(true)
+    if (change === 'renamed') await alice.rename('main.typ', 'moved.typ')
+    else await alice.delete('main.typ')
     bob.network.recover()
     const text = 'Alpha late\nBravo\nCharlie'
     if (change === 'renamed') await expect.poll(() => alice.savedText('moved.typ')).toBe(text)

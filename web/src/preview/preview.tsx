@@ -1,45 +1,111 @@
-import { createTypstRenderer, type TypstRenderer } from '@myriaddreamin/typst.ts/renderer'
-import rendererWasm from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url'
 import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace, SourcePlace } from '@/lib/api'
 
-import { IconButton } from '../ui/button'
 import { Spinner } from '../ui/feedback'
+import { IconButton } from '../ui/button'
 import { FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
 import { PaneHeader } from '../ui/pane'
 import { shared } from '../ui/styles'
 import { color, radius, text } from '../ui/tokens.stylex'
 
-import type { Diagnostic, FromWorker, ToWorker } from './protocol'
-import { separatePages } from './pages'
+import type { Diagnostic, FromWorker, Pages, ToWorker } from './protocol'
 import { linkedPlace, sanitizedPages } from './sanitize'
 
-let rendererPromise: Promise<TypstRenderer> | undefined
-function getRenderer() {
-  rendererPromise ??= (async () => {
-    const renderer = createTypstRenderer()
-    await renderer.init({ getModule: () => rendererWasm })
-    return renderer
-  })()
-  return rendererPromise
-}
+const STYLE = `
+  :host > .shared { position: absolute; width: 0; height: 0; }
+  .pages { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .sheet {
+    flex-shrink: 0;
+    /* Without a --point, the widest page fills the width there is. */
+    width: calc(var(--width) * var(--point, 100% / var(--widest)));
+    background: white;
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 11%);
+    /* Pages out of sight aren't laid out until they are scrolled to. */
+    content-visibility: auto;
+  }
+  .sheet > svg { display: block; width: 100%; height: 100%; }
+`
 
-// Typst's pages carry styles for any `svg` (like `fill: none`), so they are drawn in
-// a shadow root where those can't reach the rest of the app.
-const pageStyle = () => {
-  const style = document.createElement('style')
-  // Without a `--point`, the widest page fills the width there is.
-  style.textContent = `
-    .sheet { flex-shrink: 0; width: calc(var(--width) * var(--point, 100% / var(--widest))); height: auto; background: white; box-shadow: 0 0 0 1px rgb(0 0 0 / 11%); }
-    .shared { position: absolute; width: 0; height: 0; }
-  `
-  return style
-}
+/**
+ * The pages on screen. Typst's pages carry styles for any `svg` (like
+ * `fill: none`), so they are drawn in a shadow root where those can't reach
+ * the rest of the app.
+ */
+class Sheets {
+  /** The glyphs and clips every page points at. */
+  private shared = document.createElement('div')
+  private sheets = new Map<number, HTMLElement>()
+  private pages = document.createElement('div')
 
-const shadowOf = (host: HTMLElement) => host.shadowRoot ?? host.attachShadow({ mode: 'open' })
+  constructor(host: HTMLElement) {
+    const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
+    const style = document.createElement('style')
+    style.textContent = STYLE
+    this.shared.className = 'shared'
+    this.pages.className = 'pages'
+    root.replaceChildren(style, this.shared, this.pages)
+  }
+
+  /** Puts the new pages in, leaving the ones that look the same alone. */
+  show({ order, added, shared }: Pages) {
+    const unused = shared === null ? [] : this.share(sanitizedPages(shared))
+    for (const { key, svg, width, height } of added) {
+      const sheet = document.createElement('div')
+      sheet.className = 'sheet'
+      Object.assign(sheet.dataset, { width, height })
+      sheet.style.setProperty('--width', String(width))
+      sheet.style.aspectRatio = `${width} / ${height}`
+      sheet.append(sanitizedPages(svg))
+      this.sheets.set(key, sheet)
+    }
+    const kept = new Set(order)
+    for (const [key, sheet] of this.sheets) {
+      if (kept.has(key)) continue
+      sheet.remove()
+      this.sheets.delete(key)
+    }
+    order.forEach((key, i) => {
+      const sheet = this.sheets.get(key)!
+      if (this.pages.children[i] !== sheet) this.pages.insertBefore(sheet, this.pages.children[i] ?? null)
+    })
+    this.pages.style.setProperty('--widest', String(Math.max(...this.all().map((sheet) => Number(sheet.dataset.width)))))
+    // Only now that the pages that used them are gone.
+    for (const def of unused) def.remove()
+  }
+
+  /**
+   * Adds only what isn't there yet: replacing a glyph redraws every page that
+   * has it. Returns what is no longer used.
+   */
+  private share(next: DocumentFragment): Element[] {
+    const defs = this.shared.querySelector('defs')
+    if (!defs) {
+      this.shared.replaceChildren(next)
+      return []
+    }
+    this.shared.querySelectorAll('style').forEach((style, i) => {
+      const css = next.querySelectorAll('style')[i]?.textContent ?? ''
+      if (style.textContent !== css) style.textContent = css
+    })
+    const unused = new Map([...this.shared.querySelectorAll('defs > [id]')].map((def) => [def.id, def]))
+    for (const def of next.querySelectorAll('defs > [id]')) {
+      if (!unused.delete(def.id)) defs.append(def)
+    }
+    return [...unused.values()]
+  }
+
+  /** Shows nothing until the next pages, which may include some of these. */
+  clear() {
+    this.pages.replaceChildren()
+  }
+
+  all() {
+    return [...this.pages.children] as HTMLElement[]
+  }
+}
 
 type Props = {
   /** Where the files are read from: a session's or a commit's. */
@@ -59,9 +125,6 @@ type Props = {
   onOpenProblem?: (place: SourcePlace) => void
   /** Called when the number of errors changes. */
   onErrors?: (count: number) => void
-  /** Pixels per point, or null to fit the pages to the width. */
-  zoom: number | null
-  onZoom: (zoom: number | null) => void
   /** Buttons at the end of the header. */
   actions?: ReactNode
 }
@@ -76,7 +139,6 @@ const MAX_ZOOM = 6
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
-  pages: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 },
   zoomed: (zoom: number) => ({ width: 'max-content', minWidth: '100%', '--point': `${zoom}px` }),
   marker: {
     position: 'absolute',
@@ -96,19 +158,21 @@ const styles = stylex.create({
   problem: { display: 'block', width: '100%', paddingBlock: 3, paddingInline: 8, borderRadius: radius.inner, textAlign: 'start', backgroundColor: { default: 'transparent', ':hover': color.hover } },
   still: { backgroundColor: 'transparent' },
   place: { color: color.ink3 },
+  trace: { display: 'block', paddingInlineStart: 16, color: color.ink3 },
 })
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom, onZoom, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
-  // The renderer can only draw one document at a time; newer pages wait their turn.
-  const drawing = useRef<Promise<unknown>>(Promise.resolve())
-  // The version and file being compiled, and those of the pages on screen.
+  // The version and file being compiled, and the first compile of them.
   const asked = useRef('')
-  const drawn = useRef('')
+  const first = useRef(0)
+  // The compile whose pages are on screen.
+  const shown = useRef(0)
+  const sheets = useRef<Sheets>(null)
   const [ready, setReady] = useState(false)
   // A crash leaves the compiler unusable, and a compile can't be interrupted, so
   // either ends the worker. The next change starts another: trying the same
@@ -127,12 +191,13 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   useEffect(() => {
     const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
     worker.current = created
+    let drawn: Sheets | undefined
     const send = (message: ToWorker) => created.postMessage(message)
     let compiling = latest.current
     let timer: number | undefined
     // Without new pages the last good ones stay, but only those of the same document.
     const clearOthers = () => {
-      if (drawn.current !== asked.current) container.current?.shadowRoot?.replaceChildren()
+      if (shown.current < first.current) sheets.current?.clear()
     }
     const stop = (message: string) => {
       window.clearTimeout(timer)
@@ -141,12 +206,12 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
       stopped.current = true
       setReady(false)
       setStatus({ state: 'failed', message })
-      drawing.current = drawing.current.then(clearOthers)
+      clearOthers()
       // What stopped it has been changed since.
       if (latest.current > compiling) revive.current()
     }
     created.onerror = (event) => stop(event.message || "the compiler didn't load")
-    created.onmessage = async ({ data }: MessageEvent<FromWorker>) => {
+    created.onmessage = ({ data }: MessageEvent<FromWorker>) => {
       if (data.type === 'ready') return setReady(true)
       if (data.type === 'failed') return stop(data.message)
       if (data.type === 'compiling') {
@@ -155,30 +220,19 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
         return
       }
       window.clearTimeout(timer)
-      if (data.id === latest.current) {
+      const current = data.id >= first.current
+      if (current) {
         setDiagnostics(data.diagnostics)
         setStatus({ state: 'ok', ms: data.ms })
-        const { id, vector } = data
-        const from = asked.current
-        if (!vector) {
-          drawing.current = drawing.current.then(() => {
-            if (id === latest.current) clearOthers()
-          })
-          return
-        }
-        drawing.current = drawing.current
-          .then(async () => {
-            const renderer = await getRenderer()
-            // Skip pages that a newer compile has already replaced.
-            if (id !== latest.current || !container.current) return
-            const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
-            if (!container.current) return
-            const content = sanitizedPages(svg)
-            separatePages(content)
-            shadowOf(container.current).replaceChildren(pageStyle(), content)
-            drawn.current = from
-          })
-          .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
+      }
+      // A new worker starts over with all the pages.
+      if (data.pages) {
+        drawn ??= sheets.current = new Sheets(container.current!)
+        // The worker counts on these being known here, even if newer ones are on their way.
+        drawn.show(data.pages)
+        shown.current = data.id
+      } else if (current) {
+        clearOthers()
       }
     }
     send({ type: 'init' })
@@ -201,8 +255,11 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
       scheduled.current = false
       if (stopped.current) return revive.current()
       const { main, version } = source.current
-      asked.current = `${version}:${main}`
-      worker.current?.postMessage({ type: 'compile', id: ++latest.current, main } satisfies ToWorker)
+      latest.current++
+      const asking = `${version}:${main}`
+      if (asking !== asked.current) first.current = latest.current
+      asked.current = asking
+      worker.current?.postMessage({ type: 'compile', id: latest.current, main } satisfies ToWorker)
     })
   })
   useEffect(() => {
@@ -248,36 +305,72 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
     }
   }, [ready, live])
 
+  /** Pixels per point, or null to fit the pages to the width. */
+  const [zoom, setZoom] = useState<number | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const marker = useRef<HTMLDivElement>(null)
-  const pages = () => [...(container.current?.shadowRoot?.querySelectorAll<SVGGElement>('g.typst-page') ?? [])]
-
-  /** Pixels per point on screen now, or null without pages. */
-  const scale = () => pages()[0]?.getScreenCTM()?.a ?? null
-
-  function zoomBy(factor: number) {
-    const now = scale()
-    if (now) onZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, now * factor)))
+  /** Where a page is on screen, and how many pixels a point on it takes. */
+  function measure(sheet: HTMLElement) {
+    const box = sheet.getBoundingClientRect()
+    return { box, scale: box.width / Number(sheet.dataset.width) }
   }
 
-  // Whether zoomed or fitted to a new width, the middle of the view stays on the same spot.
+  /** Pixels per point on screen now; 0 while the preview is hidden, null without pages. */
+  function scaleNow() {
+    const first = sheets.current?.all()[0]
+    return first ? measure(first).scale : null
+  }
+
+  function zoomBy(factor: number) {
+    const now = scaleNow()
+    if (!now) return
+    // Fitted pages can be past the limits already; zooming in must not shrink them, nor zooming out grow them.
+    const next = factor > 1 ? Math.max(now, Math.min(MAX_ZOOM, now * factor)) : Math.min(now, Math.max(MIN_ZOOM, now * factor))
+    if (next !== now) setZoom(next)
+  }
+
+  // Whether zoomed or fitted to a new width, the middle of the view stays on the same spot, and the top stays the top.
   useEffect(() => {
     const [view, content] = [scroller.current, container.current]
     if (!view || !content) return
-    let before = { scale: scale(), width: content.offsetWidth, height: content.offsetHeight }
+    // The spot is noted before the size changes: by the time the change is
+    // seen, a shorter document may have moved the scroll position.
+    let spot: { scale: number; page: number; x: number; y: number; atTop: boolean } | null = null
+    const middle = () => {
+      const box = view.getBoundingClientRect()
+      return { x: box.left + view.clientWidth / 2, y: box.top + view.clientHeight / 2 }
+    }
+    const resized = (scale: number) => spot !== null && Math.abs(scale / spot.scale - 1) > 0.001
+    const note = () => {
+      const scale = scaleNow()
+      if (scale === null) spot = null
+      if (!scale || resized(scale)) return
+      const { x, y } = middle()
+      const boxes = sheets.current!.all().map((sheet) => sheet.getBoundingClientRect())
+      const page = Math.max(0, boxes.findLastIndex((box) => box.top <= y))
+      const box = boxes[page]
+      spot = { scale, page, x: (x - box.left) / box.width, y: (y - box.top) / box.height, atTop: view.scrollTop === 0 }
+    }
     const observer = new ResizeObserver(() => {
-      const after = { scale: scale(), width: content.offsetWidth, height: content.offsetHeight }
-      if (before.scale && after.scale && before.scale !== after.scale) {
-        const [x, y] = [view.clientWidth / 2, view.clientHeight / 2]
-        view.scrollTo({
-          left: ((view.scrollLeft + x) * after.width) / before.width - x,
-          top: ((view.scrollTop + y) * after.height) / before.height - y,
+      const scale = scaleNow()
+      const sheet = spot && sheets.current?.all()[spot.page]
+      if (scale && spot && sheet && resized(scale)) {
+        const { x, y } = middle()
+        const box = sheet.getBoundingClientRect()
+        view.scrollBy({
+          left: box.left + spot.x * box.width - x,
+          top: spot.atTop ? -view.scrollTop : box.top + spot.y * box.height - y,
         })
       }
-      before = after
+      if (scale) spot = null
+      note()
     })
     observer.observe(content)
-    return () => observer.disconnect()
+    view.addEventListener('scroll', note, { passive: true })
+    return () => {
+      observer.disconnect()
+      view.removeEventListener('scroll', note)
+    }
   }, [])
 
   const pressed = useRef({ x: 0, y: 0 })
@@ -295,25 +388,21 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
     if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 4) return
     if (place) return show(place)
     if (!onClickPage) return
-    for (const [index, page] of pages().entries()) {
-      const matrix = page.getScreenCTM()?.inverse()
-      if (!matrix) continue
-      // The page's own coordinates are points from its top left.
-      const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix)
-      const inside =
-        point.x >= 0 && point.y >= 0 && point.x <= Number(page.dataset.pageWidth) && point.y <= Number(page.dataset.pageHeight)
-      if (inside) return onClickPage({ page: index + 1, x: point.x, y: point.y })
+    for (const [index, sheet] of sheets.current?.all().entries() ?? []) {
+      const { box, scale } = measure(sheet)
+      const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom
+      if (inside) return onClickPage({ page: index + 1, x: (event.clientX - box.left) / scale, y: (event.clientY - box.top) / scale })
     }
   }
 
   /** Scrolls to a place on a page and marks it. */
   function show(place: PagePlace) {
-    const matrix = pages()[place.page - 1]?.getScreenCTM()
-    if (!matrix || !scroller.current || !marker.current) return
-    const spot = new DOMPoint(place.x, place.y).matrixTransform(matrix)
+    const sheet = sheets.current?.all()[place.page - 1]
+    if (!sheet || !scroller.current || !marker.current) return
+    const { box: page, scale } = measure(sheet)
     const box = scroller.current.getBoundingClientRect()
-    const top = spot.y - box.top + scroller.current.scrollTop
-    const left = spot.x - box.left + scroller.current.scrollLeft
+    const top = page.top + place.y * scale - box.top + scroller.current.scrollTop
+    const left = page.left + place.x * scale - box.left + scroller.current.scrollLeft
     scroller.current.scrollTo({ top: top - box.height / 2, behavior: 'smooth' })
     // A dot that fades out, restarted for each reveal.
     Object.assign(marker.current.style, { top: `${top}px`, left: `${left}px` })
@@ -327,7 +416,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   const errors = diagnostics.filter((d) => d.severity === 'error').length
   useEffect(() => onErrors?.(errors), [onErrors, errors])
 
-  const sheets = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom))
+  const zoomed = stylex.props(zoom !== null && styles.zoomed(zoom))
 
   return (
     <div {...stylex.props(styles.root)}>
@@ -339,7 +428,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
           </span>
         )}
         {zoom !== null && (
-          <IconButton label="Fit to width" size="sm" onPress={() => onZoom(null)}>
+          <IconButton label="Fit to width" size="sm" onPress={() => setZoom(null)}>
             <FitWidth size={15} />
           </IconButton>
         )}
@@ -356,8 +445,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
           ref={container}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
-          {...sheets}
-          className={`typst-pages ${sheets.className}`}
+          {...zoomed}
+          className={`typst-pages ${zoomed.className ?? ''}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
       </div>
@@ -372,6 +461,12 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
                   {d.path}:{d.line}
                 </span>{' '}
                 {d.message}
+                {d.trace.map((t, j) => (
+                  <span key={j} {...stylex.props(styles.trace)}>
+                    from {t.package && `${t.package}: `}
+                    {t.path}:{t.line} ({t.message})
+                  </span>
+                ))}
               </>
             )
             const look = [styles.problem, d.severity === 'error' ? styles.bad : styles.warn]

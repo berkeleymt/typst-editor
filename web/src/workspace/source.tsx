@@ -123,15 +123,19 @@ export function useKeptOpen(socket: SessionSocket | null, path: string | undefin
     if (!socket || !path) return
     const paths = kept.current.get(socket) ?? new Set()
     kept.current.set(socket, paths)
-    if (paths.has(path)) return
-    paths.add(path)
-    const file = socket.open(path)
-    const stop = file.subscribe(() => {
-      if (file.state !== 'gone' && file.state !== 'moved') return
-      // Another file can be made at this path later.
-      stop()
-      paths.delete(path)
-      socket.release(file)
-    })
+    const keep = (path: string) => {
+      if (paths.has(path)) return
+      paths.add(path)
+      const file = socket.open(path)
+      const stop = file.subscribe(() => {
+        if (file.state !== 'gone' && file.state !== 'moved') return
+        // Another file can be made at this path later.
+        stop()
+        paths.delete(path)
+        if (file.movedTo) keep(file.movedTo)
+        socket.release(file)
+      })
+    }
+    keep(path)
   }, [socket, path])
 }

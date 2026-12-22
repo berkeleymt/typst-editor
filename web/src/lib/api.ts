@@ -198,6 +198,10 @@ export const searchQuery = (at: string, q: string) =>
 export const jumpToSource = (at: string, main: string, place: PagePlace) =>
   json<SourcePlace | null>(`${at}/jump/source`, post({ main, ...place })).catch(() => null)
 
+/** The same, in the files of a commit. */
+export const jumpToSourceAt = (slug: string, commit: string, main: string, place: PagePlace) =>
+  json<SourcePlace | null>(`/api/w/${slug}/history/${commit}/jump/source`, post({ main, ...place })).catch(() => null)
+
 /** Where a spot in the source lands on the pages, or null. */
 export const jumpToPage = (at: string, main: string, place: SourcePlace) =>
   json<PagePlace | null>(`${at}/jump/page`, post({ main, ...place })).catch(() => null)
