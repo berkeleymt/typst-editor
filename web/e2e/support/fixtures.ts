@@ -165,24 +165,6 @@ export class Person {
     expect(response.ok(), await response.text()).toBe(true)
   }
 
-  /** Finds the newest version in the open file's history that shows `text`, and restores it. */
-  async restoreVersionWith(text: string) {
-    await this.page.getByRole('button', { name: 'File history' }).click()
-    const history = this.page.getByRole('dialog')
-    const versions = history.getByRole('listitem').getByRole('button')
-    await versions.first().waitFor()
-    for (const version of await versions.all()) {
-      await version.click()
-      const restore = history.getByRole('button', { name: 'Restore this version' })
-      await expect(restore).toBeEnabled()
-      if (!(await history.innerText()).includes(text)) continue
-      await restore.click()
-      await history.waitFor({ state: 'hidden' })
-      return
-    }
-    throw new Error(`no version in the history shows "${text}"`)
-  }
-
   async delete(path: string) {
     const response = await this.context.request.delete(`${this.session.api}/files/${path}`)
     expect(response.ok(), await response.text()).toBe(true)

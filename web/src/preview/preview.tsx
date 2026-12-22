@@ -27,6 +27,11 @@ const STYLE = `
     content-visibility: auto;
   }
   .sheet > svg { display: block; width: 100%; height: 100%; }
+
+  /* What is under the mouse, which a click opens in the source. The page is white in both themes. */
+  .typst-text, .tsel { cursor: pointer; }
+  .typst-text:hover .tsel { background: rgb(0 0 0 / 8%); }
+  .pseudo-link:hover { fill: rgb(0 0 0 / 8%); }
 `
 
 /**
@@ -119,6 +124,8 @@ type Props = {
   live: { path: string; text: Y.Text } | null
   /** A spot on a page was clicked. */
   onClickPage?: (place: PagePlace) => void
+  /** The mouse moved over the pages, so a click may follow. */
+  onEnterPages?: () => void
   /** Scroll to this spot and mark it; a new object each time. */
   reveal?: PagePlace | null
   /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
@@ -158,7 +165,7 @@ const styles = stylex.create({
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onProblems, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -449,6 +456,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
       <div ref={scroller} {...stylex.props(styles.scroller)}>
         <div
           ref={container}
+          onPointerEnter={onEnterPages}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
           {...pages}

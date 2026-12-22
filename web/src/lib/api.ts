@@ -204,6 +204,9 @@ export const jumpToSource = (at: string, main: string, place: PagePlace) =>
 export const jumpToSourceAt = (slug: string, commit: string, main: string, place: PagePlace) =>
   json<SourcePlace | null>(`/api/w/${slug}/history/${commit}/jump/source`, post({ main, ...place })).catch(() => null)
 
+/** Has the server compile the document now, so that the first jump doesn't wait for it. */
+export const prepareJumps = (at: string, main: string) => json(`${at}/jump/prepare`, post({ main })).catch(() => null)
+
 /** Where a spot in the source lands on the pages, or null. */
 export const jumpToPage = (at: string, main: string, place: SourcePlace) =>
   json<PagePlace | null>(`${at}/jump/page`, post({ main, ...place })).catch(() => null)
