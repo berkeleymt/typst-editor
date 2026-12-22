@@ -305,7 +305,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   // Editing the file leaves the list open.
   await page.getByRole('button', { name: 'Edit file main.typ' }).click()
   await expect(changesIn('main.typ')).toBeHidden()
-  await expect(alice.content).toContainText('Line 2 edited')
+  await expect(page.locator('.cm-content')).toContainText('Line 2 edited')
   await expect(file('main.typ')).toBeVisible()
 
   await panel.getByRole('button', { name: 'Commit 5 files to main' }).click()
@@ -322,7 +322,7 @@ test('a rename while the changes are open keeps the file open and unticked', asy
   const panel = page.getByRole('region', { name: 'Changes', exact: true })
   const message = panel.getByLabel('What changed')
   await expect(message).toBeFocused()
-  await alice.content.click()
+  await page.locator('.cm-content').click()
   await expect(message).not.toBeFocused()
   await page.getByRole('button', { name: 'Commit 1', exact: true }).click()
   await expect(message).toBeFocused()
@@ -334,7 +334,7 @@ test('a rename while the changes are open keeps the file open and unticked', asy
   await expect(page.getByRole('region', { name: 'Changes in moved.typ' })).toBeVisible()
   await expect(panel.getByRole('checkbox', { name: 'moved.typ', exact: true })).not.toBeChecked()
   await page.getByRole('button', { name: 'Edit file moved.typ' }).click()
-  await expect(alice.content).toContainText('Main edited')
+  await expect(page.locator('.cm-content')).toContainText('Main edited')
   await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
 })
 
@@ -453,7 +453,7 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   await alice.discardSession()
   for (const { page, session } of people) {
     await page.goto(session.page('main.typ'))
-    await alice.content.click()
+    await page.locator('.cm-content').click()
     await page.keyboard.type('Ignored')
     await expect(page.getByText('Press Edit to make changes')).toBeVisible()
   }
@@ -502,7 +502,7 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await alice.typeAtEndOf(1, ' typed')
   await choose('intro.typ', 'Duplicate')
   await expect(page).toHaveURL(/intro-copy\.typ/)
-  await expect(alice.content).toHaveText('Intro typed')
+  await expect(page.locator('.cm-content')).toHaveText('Intro typed')
   await alice.typeAtEndOf(1, ' more')
   const download = page.waitForEvent('download')
   await choose('intro-copy.typ', 'Download')
@@ -573,7 +573,7 @@ test('arriving without a file opens the one in the preview, and closing it leave
   const { page } = alice
   const tab = (name: string) => page.getByRole('tab', { name })
   await page.goto(alice.session.link())
-  await expect(alice.content).toHaveText('Main')
+  await expect(page.locator('.cm-content')).toHaveText('Main')
   await expect(tab('main.typ')).toHaveAttribute('aria-selected', 'true')
 
   await page.getByRole('button', { name: 'Close main.typ' }).click()
@@ -585,7 +585,7 @@ test('arriving without a file opens the one in the preview, and closing it leave
   await alice.open('notes.typ')
   await page.getByRole('button', { name: 'Keep previewing this file' }).click()
   await page.goto(alice.session.link())
-  await expect(alice.content).toHaveText('Notes')
+  await expect(page.locator('.cm-content')).toHaveText('Notes')
 })
 
 test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {
@@ -611,7 +611,7 @@ test('the bottom bar shows where the cursor is after switching files', async ({ 
   await alice.goToEndOf(3)
   await expect(page.getByText('Ln 3, Col 6')).toBeVisible()
   await page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'other.typ' }).click()
-  await expect(alice.content).toHaveText('Other')
+  await expect(page.locator('.cm-content')).toHaveText('Other')
   await expect(page.getByText('Ln 1, Col 1')).toBeVisible()
 })
 
@@ -660,7 +660,7 @@ test('a copy or download has what was just typed, also when that is slow to arri
   await alice.open('main.typ')
   const files = page.getByRole('treegrid', { name: 'Files' })
   const row = files.getByRole('row', { name: 'main.typ', exact: true })
-  const editor = alice.content
+  const editor = page.locator('.cm-content')
   const type = async (text: string) => {
     await editor.click()
     await page.keyboard.press('ControlOrMeta+Home')
