@@ -25,6 +25,7 @@ import {
   commitSession,
   deleteFile,
   discardSession,
+  filesUrl,
   fileUrl,
   jumpToPage,
   jumpToSource,
@@ -339,8 +340,7 @@ function SessionPage() {
         {main && (
           <section className="min-w-0 flex-1 border-l">
             <Preview
-              workspace={slug}
-              session={id}
+              filesUrl={filesUrl(slug, id)}
               files={session.files}
               main={main}
               live={liveText}
