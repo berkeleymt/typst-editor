@@ -50,7 +50,7 @@ test('signing out leaves no document text in the browser', async ({ startSession
   await tab.goto(page.url())
   await tab.locator('.cm-content').click()
   await tab.keyboard.type('More. ')
-  await expect(page.locator('.cm-content')).toContainText('More. ')
+  await expect(alice.content).toContainText('More. ')
   await expect.poll(() => kept(page)).not.toEqual([])
 
   // Signing out is on the home page; the second tab keeps the file open.

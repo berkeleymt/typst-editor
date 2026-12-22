@@ -37,6 +37,8 @@ const styles = stylex.create({
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
+  /** The row whose menu is open, which may not be the selected one. */
+  menuOpen: { outline: `1.5px solid ${color.ink3}`, outlineOffset: -1.5 },
   content: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: '100%', minWidth: 0, paddingRight: 8 },
   indent: (level: number, start: number) => ({ paddingLeft: start + (level - 1) * 14 }),
   chevron: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 14, height: 14, color: color.ink3 },
@@ -208,6 +210,8 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
   const context = useContextMenu('File actions')
+  const [menuId, setMenuId] = useState('')
+  const menuRow = context.isOpen ? menuId : null
 
   // A folder clicked since the open file last changed: where new files go.
   const [clicked, setClicked] = useState<{ folder: string; file?: string } | null>(null)
@@ -292,6 +296,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       if (isFile && isLive) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete?.(path) })
     }
     const entries = groups.filter((group) => group.length > 0).flatMap((group, i) => (i > 0 ? ['separator' as const, ...group] : group))
+    setMenuId(id)
     context.show(event, entries)
   }
 
@@ -346,7 +351,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         id={idOf(node)}
         textValue={node.name || 'New file'}
         className={(s) =>
-          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow)
+          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow, idOf(node) === menuRow && styles.menuOpen)
         }
       >
         <TreeItemContent>
@@ -446,7 +451,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         <Tree
           aria-label={title}
           items={nodes.map((n) => ({ ...n, id: idOf(n) }))}
-          dependencies={[changes, renames, errors, people, naming, ticks, details, notes]}
+          dependencies={[changes, renames, errors, people, naming, ticks, details, notes, menuRow]}
           selectionMode="single"
           selectedKeys={folder !== null ? [folderId(folder)] : selected ? [selected] : []}
           onSelectionChange={(keys) => {
