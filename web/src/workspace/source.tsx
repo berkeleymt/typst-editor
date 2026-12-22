@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useSyncExternalStore } from 'react'
+import { type ComponentProps, useEffect, useEffectEvent, useMemo, useSyncExternalStore } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
@@ -123,13 +123,14 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
   return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
+const keptOpen = new WeakMap<SessionSocket, Map<string, LiveFile>>()
+
 /** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */
 export function useKeptOpen(socket: SessionSocket | null, path: string | undefined) {
-  const kept = useRef(new WeakMap<SessionSocket, Map<string, LiveFile>>())
   useEffect(() => {
     if (!socket || !path) return
-    const files = kept.current.get(socket) ?? new Map<string, LiveFile>()
-    kept.current.set(socket, files)
+    const files = keptOpen.get(socket) ?? new Map<string, LiveFile>()
+    keptOpen.set(socket, files)
     const keep = (path: string) => {
       const file = socket.open(path)
       if (files.get(path) === file) return socket.release(file)
