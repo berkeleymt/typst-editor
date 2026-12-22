@@ -1,0 +1,70 @@
+import { useMutation, useSuspenseQuery } from '@tanstack/react-query'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { Plus } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { startSession, workspaceQuery } from '@/lib/api'
+import { timeAgo } from '@/lib/utils'
+
+export const Route = createFileRoute('/_app/w/$workspace/')({
+  loader: ({ context, params }) => context.queryClient.ensureQueryData(workspaceQuery(params.workspace)),
+  component: WorkspacePage,
+})
+
+function WorkspacePage() {
+  const { workspace: slug } = Route.useParams()
+  const { data: workspace } = useSuspenseQuery(workspaceQuery(slug))
+  const navigate = useNavigate()
+  const canEdit = workspace.role !== 'view'
+
+  const start = useMutation({
+    mutationFn: () => startSession(slug),
+    onSuccess: ({ id }) => navigate({ to: '/w/$workspace/s/$session', params: { workspace: slug, session: id } }),
+  })
+
+  return (
+    <main className="mx-auto w-full max-w-3xl flex-1 p-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-lg font-semibold">{workspace.name}</h1>
+          <p className="font-mono text-xs text-muted-foreground">
+            {workspace.repo} · {workspace.default_branch}
+          </p>
+        </div>
+        {canEdit && (
+          <Button size="sm" onClick={() => start.mutate()} disabled={start.isPending}>
+            <Plus />
+            New session
+          </Button>
+        )}
+      </div>
+      {start.error && (
+        <p role="alert" className="mt-4 text-sm text-destructive">
+          Couldn't start a session: {start.error.message}
+        </p>
+      )}
+
+      <h2 className="mt-8 text-sm font-medium text-muted-foreground">Open sessions</h2>
+      {workspace.sessions.length === 0 ? (
+        <p className="mt-2 text-sm text-muted-foreground">
+          None. A session is where you edit; its changes reach {workspace.default_branch} when you commit.
+        </p>
+      ) : (
+        <ul className="mt-2 divide-y rounded-lg border">
+          {workspace.sessions.map((s) => (
+            <li key={s.id}>
+              <Link
+                to="/w/$workspace/s/$session"
+                params={{ workspace: slug, session: s.id }}
+                className="flex items-baseline justify-between gap-4 px-4 py-3 hover:bg-accent"
+              >
+                <span className="font-medium">{s.title}</span>
+                <span className="text-xs text-muted-foreground">active {timeAgo(s.last_activity_at)}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </main>
+  )
+}

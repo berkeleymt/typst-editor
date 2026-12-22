@@ -27,8 +27,8 @@ function AppLayout() {
   }
 
   return (
-    <div className="flex min-h-svh flex-col">
-      <header className="flex h-12 items-center justify-between border-b px-4">
+    <div className="flex h-svh flex-col">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b px-4">
         <Link to="/" className="text-sm font-semibold">
           BMT Typst
         </Link>
@@ -41,7 +41,9 @@ function AppLayout() {
           </Button>
         </div>
       </header>
-      <Outlet />
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+        <Outlet />
+      </div>
     </div>
   )
 }

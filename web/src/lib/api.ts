@@ -8,33 +8,116 @@ export type User = {
   groups: string[]
 }
 
+export type Role = 'view' | 'edit' | 'admin'
+
+export type WorkspaceSummary = { slug: string; name: string; repo: string }
+
+export type EditSession = {
+  id: string
+  title: string
+  base_commit: string
+  created_by_name: string | null
+  created_at: string
+  last_activity_at: string
+}
+
+export type Workspace = WorkspaceSummary & {
+  default_branch: string
+  role: Role
+  sessions: EditSession[]
+}
+
+export type FileEntry = { path: string; blob: string; size: number }
+export type ChangedFile = { path: string; kind: 'added' | 'modified' | 'deleted' }
+export type SessionView = EditSession & { files: FileEntry[]; changes: ChangedFile[] }
+
 export class ApiError extends Error {
   status: number
+  body: { error?: string; conflicts?: string[] } | null
 
-  constructor(status: number, message: string) {
-    super(message)
+  constructor(status: number, body: ApiError['body'], fallback: string) {
+    super(body?.error ?? fallback)
     this.status = status
+    this.body = body
   }
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(path, init)
   if (!response.ok) {
-    const body = await response.json().catch(() => null)
-    throw new ApiError(response.status, body?.error ?? response.statusText)
+    throw new ApiError(response.status, await response.json().catch(() => null), response.statusText)
   }
-  return response.status === 204 ? (undefined as T) : response.json()
+  return response
 }
+
+async function json<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await request(path, init)
+  return response.status === 204 || response.status === 201 ? (undefined as T) : response.json()
+}
+
+const post = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+})
 
 /** The signed-in person, or null when signed out. */
 export const meQuery = queryOptions({
   queryKey: ['me'],
   queryFn: () =>
-    api<User>('/api/me').catch((e) => {
+    json<User>('/api/me').catch((e) => {
       if (e instanceof ApiError && e.status === 401) return null
       throw e
     }),
   staleTime: 60_000,
 })
 
-export const logout = () => api<void>('/auth/logout', { method: 'POST' })
+export const logout = () => json<void>('/auth/logout', { method: 'POST' })
+
+export const workspacesQuery = queryOptions({
+  queryKey: ['workspaces'],
+  queryFn: () => json<{ workspaces: WorkspaceSummary[]; can_create: boolean }>('/api/workspaces'),
+})
+
+export const createWorkspace = (workspace: WorkspaceSummary) => json<void>('/api/workspaces', post(workspace))
+
+export const workspaceQuery = (slug: string) =>
+  queryOptions({
+    queryKey: ['workspace', slug],
+    queryFn: () => json<Workspace>(`/api/w/${slug}`),
+  })
+
+const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
+
+/** Each path segment encoded, slashes kept. */
+const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+
+export const fileUrl = (slug: string, session: string, path: string) =>
+  `${sessionUrl(slug, session)}/files/${encodePath(path)}`
+
+export const startSession = (slug: string, title?: string) =>
+  json<{ id: string }>(`/api/w/${slug}/sessions`, post({ title }))
+
+export const sessionQuery = (slug: string, session: string) =>
+  queryOptions({
+    queryKey: ['session', slug, session],
+    queryFn: () => json<SessionView>(sessionUrl(slug, session)),
+  })
+
+export const discardSession = (slug: string, session: string) =>
+  json<void>(sessionUrl(slug, session), { method: 'DELETE' })
+
+export const readFile = (slug: string, session: string, path: string) =>
+  request(fileUrl(slug, session, path)).then((r) => r.arrayBuffer())
+
+export const writeFile = (slug: string, session: string, path: string, content: BodyInit) =>
+  json<void>(fileUrl(slug, session, path), { method: 'PUT', body: content })
+
+export const deleteFile = (slug: string, session: string, path: string) =>
+  json<void>(fileUrl(slug, session, path), { method: 'DELETE' })
+
+export const renamePath = (slug: string, session: string, from: string, to: string) =>
+  json<void>(`${sessionUrl(slug, session)}/rename`, post({ from, to }))
+
+export const commitSession = (slug: string, session: string, message: string) =>
+  json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message }))
