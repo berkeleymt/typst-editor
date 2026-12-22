@@ -93,8 +93,7 @@ export class LiveFile extends Emitter {
 
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin === this.socket || origin === stored) return
-      this.socket.noteLocalEdit()
-      this.socket.send(frame(Kind.Update, this.path, update))
+      this.socket.noteLocalEdit(this.path, this.socket.send(frame(Kind.Update, this.path, update)))
     })
     awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
       if (origin === this.socket) return
@@ -147,7 +146,10 @@ export class LiveFile extends Emitter {
         break
       case Kind.StateVector:
         if (!this.doc) break
-        this.socket.send(frame(Kind.Update, this.path, Y.encodeStateAsUpdate(this.doc, payload)))
+        // Everything the server lacks, including what was typed offline.
+        if (this.socket.send(frame(Kind.Update, this.path, Y.encodeStateAsUpdate(this.doc, payload)))) {
+          this.socket.noteCaughtUp(this.path)
+        }
         break
       case Kind.Awareness:
         if (this.awareness) applyAwarenessUpdate(this.awareness, payload, this.socket)
@@ -156,6 +158,7 @@ export class LiveFile extends Emitter {
         this.discard()
         localStorage.removeItem(this.cacheKey)
         this.setState('gone')
+        this.socket.noteCaughtUp(this.path)
         break
     }
   }
@@ -188,7 +191,14 @@ export class LiveFile extends Emitter {
 export class SessionSocket extends Emitter {
   connection: Connection = 'connecting'
   /** True from a local edit until the server has autosaved it to git. */
-  unsaved = false
+  private edited = false
+  /**
+   * Files with edits made while disconnected that the server hasn't received.
+   * Kept in localStorage, and followed until sent even when no editor shows
+   * them: after switching files, or closing the tab and coming back.
+   */
+  private unsent: Set<string>
+  private readonly unsentKey: string
   private ws: WebSocket | null = null
   private files = new Map<string, { file: LiveFile; users: number }>()
   private retry = 0
@@ -204,13 +214,20 @@ export class SessionSocket extends Emitter {
     this.workspace = workspace
     this.sessionId = sessionId
     this.onTreeChange = onTreeChange
+    this.unsentKey = `typst-editor:unsent:${sessionId}`
+    this.unsent = new Set(readList(this.unsentKey))
+    for (const path of this.unsent) this.files.set(path, { file: new LiveFile(this, path), users: 0 })
     this.connect()
     window.addEventListener('online', this.reconnectNow)
     window.addEventListener('offline', this.wentOffline)
   }
 
   getConnection = () => this.connection
-  getUnsaved = () => this.unsaved
+  /** True while anything typed here is not yet in the session's git ref. */
+  getUnsaved = () => this.edited || this.unsent.size > 0
+  get unsaved() {
+    return this.getUnsaved()
+  }
 
   private connect() {
     const url = `${location.origin.replace(/^http/, 'ws')}/api/w/${this.workspace}/sessions/${this.sessionId}/ws`
@@ -268,13 +285,37 @@ export class SessionSocket extends Emitter {
     this.connect()
   }
 
-  send(data: Uint8Array) {
-    // Dropped while offline: reconnecting resyncs every open file both ways.
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data as Uint8Array<ArrayBuffer>)
+  /** Sends a frame if connected, and says whether it did. */
+  send(data: Uint8Array): boolean {
+    if (this.ws?.readyState !== WebSocket.OPEN) return false
+    this.ws.send(data as Uint8Array<ArrayBuffer>)
+    return true
   }
 
-  noteLocalEdit() {
+  /** Something was typed in `path`; `sent` is false if there was no connection to send it on. */
+  noteLocalEdit(path: string, sent: boolean) {
+    if (!sent && !this.unsent.has(path)) {
+      this.unsent.add(path)
+      this.storeUnsent()
+    }
     this.setUnsaved(true)
+  }
+
+  /** The server now has everything this device has of `path` (or the file is gone). */
+  noteCaughtUp(path: string) {
+    if (!this.unsent.delete(path)) return
+    this.storeUnsent()
+    const entry = this.files.get(path)
+    if (entry && entry.users === 0) {
+      this.files.delete(path)
+      entry.file.close()
+    }
+    this.emit()
+  }
+
+  private storeUnsent() {
+    if (this.unsent.size === 0) localStorage.removeItem(this.unsentKey)
+    else localStorage.setItem(this.unsentKey, JSON.stringify([...this.unsent]))
   }
 
   /** Starts following a file. Each `open` needs one `release`. */
@@ -292,6 +333,8 @@ export class SessionSocket extends Emitter {
   release(file: LiveFile) {
     const entry = this.files.get(file.path)
     if (!entry || entry.file !== file || --entry.users > 0) return
+    // Keep following a file with unsent edits; `noteCaughtUp` lets go of it.
+    if (this.unsent.has(file.path)) return
     this.files.delete(file.path)
     file.close()
   }
@@ -311,10 +354,19 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 
-  private setUnsaved(unsaved: boolean) {
-    if (this.unsaved === unsaved) return
-    this.unsaved = unsaved
+  private setUnsaved(edited: boolean) {
+    if (this.edited === edited) return
+    this.edited = edited
     this.emit()
+  }
+}
+
+function readList(key: string): string[] {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+    return Array.isArray(list) ? list.filter((p) => typeof p === 'string') : []
+  } catch {
+    return []
   }
 }
 
