@@ -192,6 +192,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const isTaken = (path: string) =>
     files.some((other) => (other === path || other.startsWith(`${path}/`)) && changes?.get(other) !== 'deleted')
 
+  const isGone = (id: string) =>
+    !files.some((other) => (other === id || (id.endsWith('/') && other.startsWith(id))) && changes?.get(other) !== 'deleted')
+
   function finish(value: string) {
     const name = value.trim().replace(/^\/+|\/+$/g, '')
     setNaming(null)
@@ -210,14 +213,13 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     if (!canEdit || id === NEW) return
     const path = pathOf(id)
     const isFile = id !== '' && id === path
-    const isGone = isFile ? changes?.get(path) === 'deleted' : !isTaken(path)
     const dir = isFile ? parentOf(path) : path
     const entries: MenuEntry[] = [
       { label: 'New file', icon: <FilePlus size={14} />, run: () => startNew(dir) },
       { label: 'Upload files', icon: <Upload size={14} />, run: () => startUpload(dir) },
     ]
     const more: MenuEntry[] = []
-    if (path && !isGone) {
+    if (path && !isGone(id)) {
       more.push(
         { label: 'Rename', icon: <Pencil size={14} />, run: () => setNaming({ kind: 'rename', path }) },
         { label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ kind: 'move', path }) },
@@ -271,10 +273,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
 
   const item = (node: TreeNode) => {
     const change = node.children ? undefined : changes?.get(node.path)
-    const isGone = change === 'deleted'
     const changeName = change && nameOfChange(change, node, renames?.get(node.path))
     const here = people?.get(node.path) ?? []
-    const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path && !isGone)
+    const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path && !isGone(idOf(node)))
     const changedInside = node.children && changes && [...changes.keys()].some((path) => path.startsWith(`${node.path}/`))
     const errorInside = node.children && errors && [...errors].some((path) => path.startsWith(`${node.path}/`))
     return (
