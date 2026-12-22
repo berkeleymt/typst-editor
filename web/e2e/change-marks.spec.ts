@@ -154,10 +154,13 @@ test('typing deleted lines back closes only their change', async ({ startSession
 })
 
 test('the original lines in an open change can be selected and copied', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\n' }, 'Alice')
+  const [alice, bob] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\n' }, 'Alice', 'Bob')
   const { page } = alice
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await alice.open('main.typ')
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(5, '!')
+  await expect(alice.content).toContainText('Five!')
   await alice.deleteLastCharacters(3, '\nTwo\nThree'.length)
   await alice.clickMark(1)
   const old = page.locator('.cm-oldLine')
@@ -176,8 +179,21 @@ test('the original lines in an open change can be selected and copied', async ({
   await page.mouse.down()
   await page.mouse.move(...(await edge(1, 'right')), { steps: 5 })
   await page.mouse.up()
+  // Someone else typing leaves the selection alone.
+  await bob.typeAtEndOf(3, '!')
+  await expect(alice.content).toContainText('Five!!')
   await page.keyboard.press('ControlOrMeta+c')
   expect((await page.evaluate(() => navigator.clipboard.readText())).trim()).toBe('Two\nThree')
+
+  await page.keyboard.press('Escape')
+  await expect(old).toHaveCount(0)
+  await page.keyboard.type('?')
+  await expect(alice.content).toContainText('One?')
+
+  await alice.clickMark(1)
+  await old.last().click()
+  await page.keyboard.type('?')
+  await expect(alice.content).toContainText('One??')
 })
 
 test('Escape closes an open change', async ({ startSession }) => {

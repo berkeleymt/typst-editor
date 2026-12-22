@@ -113,6 +113,7 @@ export const closeChange = (view: EditorView) => view.dispatch({ effects: show.o
 function closeIfOpen(view: EditorView) {
   if (!view.state.field(field) || searchPanelOpen(view.state)) return false
   closeChange(view)
+  view.focus()
   return true
 }
 
@@ -193,8 +194,18 @@ class OldLines extends WidgetType {
     return other.first === this.first && other.more === this.more && other.isEdited === this.isEdited && JSON.stringify(other.lines) === JSON.stringify(this.lines)
   }
 
-  toDOM() {
+  /** Keys do the same here as in the rest of the editor. */
+  ignoreEvent(event: Event) {
+    return event.type !== 'keydown'
+  }
+
+  toDOM(view: EditorView) {
     const dom = element('div', 'cm-oldLines')
+    // Takes the focus, as the editor drops any selection but its own on each update while it has the focus itself.
+    dom.tabIndex = -1
+    // The browser clears a selection that is clicked on only after the click.
+    dom.addEventListener('mousedown', (event) => event.button === 0 && !event.shiftKey && getSelection()?.removeAllRanges())
+    dom.addEventListener('click', () => getSelection()?.isCollapsed && view.focus())
     for (const pieces of this.lines) {
       const line = dom.appendChild(element('div', 'cm-oldLine'))
       for (const { text, classes, changed } of pieces) {
@@ -294,7 +305,7 @@ const look = EditorView.theme({
   // In the middle of the first line.
   '.cm-changeActions > button': { marginTop: `calc((1.65 * ${text.code} - 20px) / 2)` },
   '.cm-line.cm-besideActions, .cm-oldLine.cm-besideActions': { paddingRight: '60px' },
-  '.cm-oldLines': { backgroundColor: color.diffDeletedLine, cursor: 'text', userSelect: 'text' },
+  '.cm-oldLines': { backgroundColor: color.diffDeletedLine, cursor: 'text', userSelect: 'text', outline: 'none' },
   '.cm-oldLine, .cm-moreOldLines': { paddingInline: '4px 20px' },
   '.cm-moreOldLines': { color: color.ink2, fontFamily: font.ui },
   '.cm-newLine': { backgroundColor: color.diffAddedLine },
