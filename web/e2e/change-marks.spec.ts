@@ -143,6 +143,21 @@ test('an open change stays open while any of it is left', async ({ startSession 
   await expect.poll(() => alice.openedChange()).toEqual({ before: ['Two'], after: ['Two!'] })
 })
 
+test('typing deleted lines back closes only their change', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'A\nB\nB2\nC\nD\nE\n' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.deleteLastCharacters(3, '\nB\nB2'.length)
+  await alice.deleteLastCharacters(3, '\nD'.length)
+  await expect.poll(() => alice.markedLines()).toEqual(['2 removed', '3 removed'])
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: ['B', 'B2'], after: [] })
+  await alice.typeAtEndOf(1, '\nB')
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['B2'], after: [] })
+  await alice.typeAtEndOf(2, '\nB2')
+  await expect.poll(() => alice.openedChange()).toEqual({ before: [], after: [] })
+  await expect.poll(() => alice.markedLines()).toEqual(['5 removed'])
+})
+
 test('the original lines in an open change can be selected and copied', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\n' }, 'Alice')
   const { page } = alice

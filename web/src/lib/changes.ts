@@ -86,9 +86,15 @@ export function changeAt(state: EditorState, line: number, isBelow = false): Cha
   )
 }
 
-/** The first change that has any of these lines, or lines gone from between them. */
-export const changeWithin = (state: EditorState, first: number, last: number): Change | undefined =>
-  state.field(changes).find(({ line, count }) => (count > 0 ? line <= last && line + count > first : line > first && line <= last + 1))
+/** What is left of a change after an edit: the first change with any of the original lines it had, or of its new ones, now `first` to `last`. */
+export const leftOf = (state: EditorState, { lineBefore, before }: Change, first: number, last: number): Change | undefined =>
+  state
+    .field(changes)
+    .find(
+      (change) =>
+        (change.lineBefore < lineBefore + before.length && lineBefore < change.lineBefore + change.before.length) ||
+        (change.line <= last && first < change.line + change.count),
+    )
 
 /** Puts the original lines back in place of a change. */
 export function revert(state: EditorState, { line, count, before }: Change): ChangeSet {

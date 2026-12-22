@@ -4,7 +4,7 @@ import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMark
 import { highlightTree } from '@lezer/highlight'
 import { createRoot, type Root } from 'react-dom/client'
 
-import { type Change, changeAt, changeWithin, changes, original, revert } from '../lib/changes'
+import { type Change, changeAt, changes, leftOf, original, revert } from '../lib/changes'
 import { changedWords, type Span } from '../lib/diff-rows'
 import { typstSyntax } from '../lib/typst-syntax'
 import { asOwnStep } from '../lib/undo'
@@ -87,7 +87,7 @@ const field = StateField.define<Open | null>({
     const lineAt = (at: number, side: number) => tr.state.doc.lineAt(tr.changes.mapPos(at, side)).number
     const first = lineAt(open.at, -1)
     const last = lineAt(count > 0 ? doc.line(line + count - 1).to : open.at, 1)
-    const change = changeAt(tr.state, first, line > doc.lines) ?? changeWithin(tr.state, first, last)
+    const change = changeAt(tr.state, first, line > doc.lines) ?? leftOf(tr.state, open.change, first, last)
     return change ? openAt(tr.state, change, false) : null
   },
   provide: (self) => [
