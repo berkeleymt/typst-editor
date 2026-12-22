@@ -7,7 +7,9 @@ import { color, motion, radius } from './tokens.stylex'
 
 const styles = stylex.create({
   window: { display: 'flex', flexDirection: 'column', height: '100%', backgroundColor: color.window },
-  bar: { display: 'flex', alignItems: 'center', gap: 4, height: 46, flexShrink: 0, paddingInline: 10 },
+  bar: { display: 'flex', alignItems: 'center', gap: 12, height: 46, flexShrink: 0, paddingInline: 10 },
+  group: { display: 'flex', alignItems: 'center', gap: 4 },
+  grow: { flexGrow: 1, minWidth: 0 },
   body: { display: 'flex', flexGrow: 1, minHeight: 0 },
   sheet: {
     display: 'flex',
@@ -24,7 +26,7 @@ const styles = stylex.create({
   alone: { marginLeft: 8 },
   last: { marginBottom: 8 },
 
-  where: { display: 'flex', alignItems: 'baseline', gap: 6, marginRight: 'auto', paddingInline: 4, minWidth: 0, whiteSpace: 'nowrap' },
+  where: { display: 'flex', alignItems: 'baseline', gap: 6, flexGrow: 1, paddingInline: 4, minWidth: 0, whiteSpace: 'nowrap' },
   slash: { color: color.ink3 },
   parent: {
     borderRadius: radius.inner,
@@ -38,7 +40,7 @@ const styles = stylex.create({
 })
 
 type FrameProps = {
-  /** The title bar's contents, usually a `Where` and then buttons. */
+  /** The title bar's contents, evenly spaced: usually a `Where`, then buttons. Things that belong together go in a `BarGroup`. */
   bar: ReactNode
   /** Beside the sheet, on the window itself: the file tree and its resize handle. */
   side?: ReactNode
@@ -59,6 +61,11 @@ export function Frame({ bar, side, status, children }: FrameProps) {
       {status}
     </div>
   )
+}
+
+/** Things that sit close together in the title bar, such as a run of icon buttons. */
+export function BarGroup({ grow, children }: { grow?: boolean; children: ReactNode }) {
+  return <div {...stylex.props(styles.group, grow && styles.grow)}>{children}</div>
 }
 
 type WhereProps = { parents?: { label: string; link: LinkProps }[]; here: string }
