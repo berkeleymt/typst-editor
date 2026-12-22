@@ -10,18 +10,19 @@ import { createTypstCompiler, createTypstFontBuilder, type TypstCompiler } from 
 import { loadFonts, withAccessModel, withPackageRegistry } from '@myriaddreamin/typst.ts/options.init'
 import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url'
 
+import { fetchBlob, fetchKept } from '@/lib/kept'
 import { quiet } from '@/lib/quiet'
 import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
 import { PageDrawer } from './pages'
-import type { Diagnostic, DiagnosticPlace, FromWorker, ToWorker } from './protocol'
+import type { Diagnostic, DiagnosticPlace, FromWorker, Target, ToWorker } from './protocol'
 
 const post = (message: FromWorker) => self.postMessage(message)
 
 let filesUrl = ''
 /** Blob id per workspace path (no leading slash). */
 let tree = new Map<string, string>()
-const cache = new Map<string, { blob: string; data: Uint8Array }>()
+const cache = new Map<string, { blob: string; data: Uint8Array; quoted?: string[] }>()
 const universe = new UniversePackages()
 const inUniverse = (path: string) => path.startsWith(UniversePackages.ROOT)
 
@@ -109,6 +110,15 @@ async function updateFonts() {
   if (!compiler || wanted === loadedFonts) return
   const builder = createTypstFontBuilder()
   await builder.init({ getModule: () => compilerWasm })
+  // Together, and from the last visit where possible: a workspace can have dozens, and every document waits for them.
+  await Promise.all(
+    paths.map(async (path) => {
+      const blob = tree.get(path)!
+      if (cache.get(`/${path}`)?.blob === blob) return
+      const data = await fetchBlob(`${filesUrl}/${encodePath(path)}`, blob).catch(() => null)
+      if (data) cache.set(`/${path}`, { blob, data })
+    }),
+  )
   let complete = true
   for (const path of paths) {
     const data = files.readAll(`/${path}`)
@@ -125,8 +135,7 @@ async function updateFonts() {
 const fontUrl = (name: string) => `/api/typst/fonts/${name}`
 
 async function fetchFont(url: string) {
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`the server answered ${response.status} for a font`)
+  const response = await fetchKept(url)
   return new Uint8Array(await response.arrayBuffer())
 }
 
@@ -147,24 +156,34 @@ async function loadEmojiFont() {
   }
   enqueue(async () => {
     // A newer compile that is on its way will have the font too.
-    if (lastCompiled?.id === latest) await compile(lastCompiled.id, lastCompiled.main)
+    if (lastCompiled?.id === latest) await compile(lastCompiled.id, lastCompiled.target)
   })
 }
 
-async function init() {
+async function loadFontFiles() {
   // The same font files the server's PDF export uses.
   const [names, emoji] = await Promise.all([
     fetch('/api/typst/fonts').then((r): Promise<string[]> => r.json()),
     fetch('/api/typst/emoji-font').then((r): Promise<string> => r.json()),
   ])
-  // Browsers only have `caches` over HTTPS.
-  const isKept = await self.caches?.match(fontUrl(emoji))
+  // Not there without HTTPS; reading fails when the browser's storage is full or blocked.
+  const isKept = await self.caches?.match(fontUrl(emoji)).catch(() => undefined)
   if (!isKept) emojiFontUrl = fontUrl(emoji)
   bundledFonts = await Promise.all(names.filter((name) => isKept || name !== emoji).map((name) => fetchFont(fontUrl(name))))
+}
+
+async function init() {
+  // Everything downloads at once, and the compiler is compiled as it arrives.
+  const loading = fetchKept(compilerWasm)
+  const [module] = await Promise.all([
+    Promise.all([loading, quiet()]).then(([response]) => WebAssembly.compileStreaming(response)),
+    loadFontFiles(),
+    quiet().then(() => drawer.load()),
+  ])
   await quiet()
   const created = createTypstCompiler()
   await created.init({
-    getModule: () => compilerWasm,
+    getModule: () => module,
     beforeBuild: [loadFonts(bundledFonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages())],
   })
   compiler = created
@@ -255,6 +274,37 @@ function resolvePath(from: string, path: string) {
   return `/${parts.join('/')}`
 }
 
+/** Every quoted text in some Typst source, which includes the path of each file it imports, includes or reads. */
+const quotedIn = (text: string) => [...text.matchAll(/"([^"\\\n]+)"/g)].map((match) => match[1])
+
+/**
+ * Reads the files a document is made of before Typst asks for them. Typst
+ * waits for each before it finds the next, which takes a round trip per file.
+ * What this misses, such as a path put together in code, Typst still reads.
+ */
+async function loadFilesOf(main: string) {
+  const seen = new Set<string>()
+  const load = async (path: string): Promise<void> => {
+    const blob = tree.get(path)
+    if (!blob || seen.has(path)) return
+    seen.add(path)
+    const text = live.get(path)
+    let file = cache.get(`/${path}`)
+    if (text === undefined && file?.blob !== blob) {
+      const response = await fetch(`${filesUrl}/${encodePath(path)}`).catch(() => null)
+      const data = response?.status === 200 && (await response.arrayBuffer().catch(() => null))
+      // Typst tries again itself, and says what is wrong.
+      if (!data) return
+      file = { blob, data: new Uint8Array(data) }
+      cache.set(`/${path}`, file)
+    }
+    if (!path.endsWith('.typ')) return
+    const quoted = text !== undefined ? quotedIn(text) : (file!.quoted ??= quotedIn(new TextDecoder().decode(file!.data)))
+    await Promise.all(quoted.map((quote) => load(resolvePath(`/${path}`, quote).slice(1))))
+  }
+  await load(main)
+}
+
 /** Which of the missing files a diagnostic is about, if that is certain. */
 function missingAt(d: RawDiagnostic, lines: Line[]): string | undefined {
   const missing = [...files.missing]
@@ -308,13 +358,15 @@ function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   return list
 }
 
-let lastCompiled: { id: number; main: string } | undefined
+let lastCompiled: { id: number; target: Target } | undefined
 
-async function compile(id: number, main: string) {
+async function compile(id: number, target: Target) {
   if (!compiler) return
-  lastCompiled = { id, main }
+  lastCompiled = { id, target }
+  const { main } = target
   post({ type: 'compiling', id })
   const started = performance.now()
+  await loadFilesOf(main)
   await updateFonts()
   // Look again for what wasn't there: a file that failed to load, a package that failed to download.
   for (const path of files.missing) if (!live.has(path.slice(1))) compiler.unmapShadow(path)
@@ -330,7 +382,7 @@ async function compile(id: number, main: string) {
   })
   const pages = vector ? await drawer.draw(vector) : null
   const ms = performance.now() - started
-  post({ type: 'compiled', id, pages, diagnostics: toDiagnostics(diagnostics), ms, bloated: pages !== null && (await bloated()) })
+  post({ type: 'compiled', id, target, pages, diagnostics: toDiagnostics(diagnostics), ms, bloated: pages !== null && (await bloated()) })
   void loadEmojiFont()
 }
 
@@ -366,7 +418,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
       case 'compile':
         // Let in what was typed during the last compile, and only compile the newest.
         await new Promise((resolve) => setTimeout(resolve))
-        if (message.id === latest) await compile(message.id, message.main)
+        if (message.id === latest) await compile(message.id, message.target)
         break
     }
   })
