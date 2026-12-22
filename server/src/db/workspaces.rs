@@ -15,7 +15,6 @@ const LOCK_RETRY: Duration = Duration::from_millis(50);
 #[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
 #[ts(export)]
 pub struct WorkspaceSummary {
-    pub slug: String,
     pub name: String,
     pub repo: String,
 }
@@ -23,13 +22,13 @@ pub struct WorkspaceSummary {
 /// The workspaces the person holds any role in.
 pub async fn workspaces_for(db: &PgPool, user: &User) -> Result<Vec<WorkspaceSummary>> {
     Ok(sqlx::query_as(
-        "SELECT w.slug, w.name, w.repo FROM workspaces w
+        "SELECT w.name, w.repo FROM workspaces w
          WHERE EXISTS (
              SELECT 1 FROM workspace_roles r
              WHERE r.workspace_id = w.id
                AND ((r.subject_type = 'user' AND r.subject = $1)
                  OR (r.subject_type = 'group' AND r.subject = ANY($2))))
-         ORDER BY w.name",
+         ORDER BY lower(w.name)",
     )
     .bind(&user.id)
     .bind(&user.groups.0)
@@ -38,8 +37,6 @@ pub async fn workspaces_for(db: &PgPool, user: &User) -> Result<Vec<WorkspaceSum
 }
 
 pub struct NewWorkspace<'a> {
-    pub slug: &'a str,
-    pub name: &'a str,
     pub repo: &'a str,
     pub default_branch: &'a str,
     pub created_by: &'a str,
@@ -47,16 +44,14 @@ pub struct NewWorkspace<'a> {
     pub roles: Vec<(&'a str, &'a str, &'a str)>,
 }
 
-/// Returns `false` if the slug or repo is already taken.
+/// Returns `false` if there already is a workspace with the repository's name.
 pub async fn create_workspace(db: &PgPool, new: NewWorkspace<'_>) -> Result<bool> {
     let mut tx = db.begin().await?;
     let id: Option<(Uuid,)> = sqlx::query_as(
-        "INSERT INTO workspaces (slug, name, repo, default_branch, created_by)
-         VALUES ($1, $2, $3, $4, $5)
+        "INSERT INTO workspaces (repo, default_branch, created_by)
+         VALUES ($1, $2, $3)
          ON CONFLICT DO NOTHING RETURNING id",
     )
-    .bind(new.slug)
-    .bind(new.name)
     .bind(new.repo)
     .bind(new.default_branch)
     .bind(new.created_by)

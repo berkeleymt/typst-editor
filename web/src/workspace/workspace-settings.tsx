@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useId } from 'react'
 
-import { changeWorkspaceSettings, type Workspace, workspaceQuery } from '../lib/api'
+import { changeWorkspaceSettings, type Workspace } from '../lib/api'
 import { Switch } from '../ui/choice'
 import { Dialog } from '../ui/dialog'
 import { color, text } from '../ui/tokens.stylex'
@@ -20,8 +20,8 @@ export function WorkspaceSettings({ workspace, isOpen, onOpenChange }: Props) {
   const queryClient = useQueryClient()
   const change = useMutation({
     mutationFn: (draftDescriptions: boolean) =>
-      changeWorkspaceSettings(workspace.slug, { draft_descriptions: draftDescriptions }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: workspaceQuery(workspace.slug).queryKey }),
+      changeWorkspaceSettings(workspace.name, { draft_descriptions: draftDescriptions }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['workspace'] }),
   })
 
   return (

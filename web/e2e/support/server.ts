@@ -115,7 +115,7 @@ export class Server {
    * Directly in the database, because nothing in the app does this yet.
    */
   setOthersRole(workspace: string, role: 'view' | 'edit' | null) {
-    const theirs = `subject_type = 'group' AND workspace_id = (SELECT id FROM workspaces WHERE slug = '${workspace}')`
+    const theirs = `subject_type = 'group' AND workspace_id = (SELECT id FROM workspaces WHERE name = '${workspace}')`
     // Without a role, theirs goes to a group nobody is in, so that it can be given back.
     const change = role ? `role = '${role}', subject = replace(subject, 'was:', '')` : "subject = 'was:' || subject"
     psql(DATABASE, `UPDATE workspace_roles SET ${change} WHERE ${theirs}`)

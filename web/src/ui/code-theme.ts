@@ -24,7 +24,8 @@ const look = EditorView.theme({
   '.cm-activeLineGutter': { backgroundColor: color.currentLine, color: color.ink },
   '.cm-activeLine': { backgroundColor: color.currentLine },
   '.cm-foldGutter .cm-gutterElement > span': { opacity: '0', transition: 'opacity 90ms' },
-  '.cm-gutters:hover .cm-foldGutter .cm-gutterElement > span': { opacity: '1' },
+  '.cm-gutters:hover .cm-foldGutter .cm-gutterElement > span, .cm-foldGutter span[title="Unfold line"]': { opacity: '1' },
+  '.cm-foldPlaceholder': { margin: '0 6px', padding: '0 5px', border: 'none', borderRadius: radius.inner, backgroundColor: color.pressed, color: color.ink2 },
   // CodeMirror sizes the cursor to the letters; draw it as tall as the line.
   '.cm-cursor': { borderLeft: 'none' },
   '.cm-cursor::before': {

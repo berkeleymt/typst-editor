@@ -81,7 +81,7 @@ fn allows(role: Option<Role>, action: Action) -> bool {
 #[ts(export)]
 pub struct Workspace {
     pub id: Uuid,
-    pub slug: String,
+    /// The repository's name without its owner; what URLs call the workspace.
     pub name: String,
     pub repo: String,
     pub default_branch: String,
@@ -127,20 +127,20 @@ impl<A: Needs> FromRequestParts<AppState> for Access<A> {
         let params = RawPathParams::from_request_parts(parts, state)
             .await
             .map_err(|_| ApiError::NotFound)?;
-        let slug = params
+        let name = params
             .iter()
-            .find_map(|(name, value)| (name == "workspace").then_some(value))
+            .find_map(|(param, value)| (param == "workspace").then_some(value))
             .ok_or(ApiError::NotFound)?;
 
-        let row: Option<(Uuid, String, String, String, String, bool)> = sqlx::query_as(
-            "SELECT id, slug, name, repo, default_branch, draft_descriptions
-             FROM workspaces WHERE slug = $1",
+        let row: Option<(Uuid, String, String, String, bool)> = sqlx::query_as(
+            "SELECT id, name, repo, default_branch, draft_descriptions
+             FROM workspaces WHERE lower(name) = lower($1)",
         )
-        .bind(slug)
+        .bind(name)
         .fetch_optional(&state.db)
         .await
         .map_err(anyhow::Error::from)?;
-        let Some((id, slug, name, repo, default_branch, draft_descriptions)) = row else {
+        let Some((id, name, repo, default_branch, draft_descriptions)) = row else {
             return Err(ApiError::NotFound);
         };
 
@@ -155,7 +155,6 @@ impl<A: Needs> FromRequestParts<AppState> for Access<A> {
             user,
             workspace: Workspace {
                 id,
-                slug,
                 name,
                 repo,
                 default_branch,
