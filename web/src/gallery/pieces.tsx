@@ -65,6 +65,9 @@ export function Pieces() {
                 onSelect={setFile}
                 onCreate={(path) => setList([...list, path])}
                 onRename={(from, to) => setList(list.map((p) => (p === from ? to : p)))}
+                onDuplicate={(path) => setList([...list, path.replace(/(\.[^./]*)?$/, '-copy$1')])}
+                onDownload={() => {}}
+                onHistory={() => {}}
                 onDelete={(path) => setList(list.filter((p) => p !== path))}
                 onUpload={(dir, added) => setList([...list, ...added.map((f) => (dir ? `${dir}/${f.name}` : f.name))])}
               />
@@ -118,8 +121,8 @@ export function Pieces() {
             <StatusSpace />
             <Problems
               problems={[
-                { severity: 'error', message: 'expected expression', where: 'handbook/arrival.typ:12', place: {} },
-                { severity: 'warning', message: 'unknown font family: garamond', where: 'main.typ:3', place: {} },
+                { severity: 'error', message: 'expected expression', where: { path: 'handbook/arrival.typ', line: 12 }, place: {} },
+                { severity: 'warning', message: 'unknown font family: garamond', where: { path: 'main.typ', line: 3 }, place: {} },
               ]}
               onOpen={() => {}}
             />

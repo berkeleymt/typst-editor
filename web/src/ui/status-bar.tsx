@@ -4,6 +4,7 @@ import { Button, Dialog, DialogTrigger } from 'react-aria-components'
 
 import { CircleAlert, CloudOff, TriangleAlert } from './icons'
 import { Floating } from './menu'
+import { type ListedProblem, ProblemList } from './problem-list'
 import { cls, shared } from './styles'
 import { color, radius, text } from './tokens.stylex'
 import { Tooltip } from './tooltip'
@@ -29,11 +30,6 @@ const styles = stylex.create({
   bad: { color: color.bad },
   warn: { color: color.warn },
   problems: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', padding: 4, outline: 'none' },
-  problem: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink },
-  problemHovered: { backgroundColor: color.hover },
-  problemIcon: { flexShrink: 0, marginTop: 2 },
-  words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
-  where: { color: color.ink3, fontSize: text.small },
   mode: { fontSize: text.micro, fontWeight: 600, letterSpacing: '0.03em', backgroundColor: color.pressed, color: color.ink2 },
   insert: { backgroundColor: color.okSoft, color: color.ok },
   visual: { backgroundColor: color.accentSoft, color: color.accentText },
@@ -82,12 +78,10 @@ export const SyncProblem = ({ state }: { state: keyof typeof problemText }) => (
   </span>
 )
 
-type Problem = { severity: 'error' | 'warning'; message: string; where?: string; trace?: string[]; place?: object }
-
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
-/** How many errors and warnings there are; opens the list of them. Those with a `place` can be chosen. */
-export function Problems<P extends Problem>({ problems, onOpen }: { problems: P[]; onOpen: (problem: P) => void }) {
+/** How many errors and warnings there are; opens the list of them. `file` is the open one. */
+export function Problems<P extends ListedProblem>({ problems, file, onOpen }: { problems: P[]; file?: string; onOpen: (problem: P) => void }) {
   if (problems.length === 0) return null
   const errors = problems.filter((p) => p.severity === 'error')
   const warnings = problems.filter((p) => p.severity === 'warning')
@@ -110,34 +104,15 @@ export function Problems<P extends Problem>({ problems, onOpen }: { problems: P[
       <Floating placement="top start">
         <Dialog aria-label="Problems" className={cls(styles.problems)}>
           {({ close }) => (
-            <ul role="list" aria-label="Problems">
-              {[...errors, ...warnings].map((problem, i) => {
-                const Icon = problem.severity === 'error' ? CircleAlert : TriangleAlert
-                return (
-                  <li key={i}>
-                    <Button
-                      isDisabled={!problem.place}
-                      onPress={() => {
-                        close()
-                        onOpen(problem)
-                      }}
-                      className={(s) => cls(styles.problem, s.isHovered && styles.problemHovered, s.isFocusVisible && shared.focusInset)}
-                    >
-                      <Icon size={15} {...stylex.props(styles.problemIcon, problem.severity === 'error' ? styles.bad : styles.warn)} />
-                      <span {...stylex.props(shared.grow, styles.words)}>
-                        <span>{problem.message}</span>
-                        {problem.where && <span {...stylex.props(shared.inlineCode, styles.where)}>{problem.where}</span>}
-                        {problem.trace?.map((place, j) => (
-                          <span key={j} {...stylex.props(styles.where)}>
-                            from <span {...stylex.props(shared.inlineCode)}>{place}</span>
-                          </span>
-                        ))}
-                      </span>
-                    </Button>
-                  </li>
-                )
-              })}
-            </ul>
+            <ProblemList
+              label="Problems"
+              problems={[...errors, ...warnings]}
+              file={file}
+              onOpen={(problem) => {
+                close()
+                onOpen(problem)
+              }}
+            />
           )}
         </Dialog>
       </Floating>

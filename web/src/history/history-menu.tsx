@@ -56,8 +56,8 @@ export type WorkingCopy = {
 
 const WORKING_COPY = 'working-copy'
 
-/** Which commits to list: every one, or a file's. */
-export type HistoryAbout = { path?: string }
+/** Which commits to list: every one, or a file's or folder's. */
+export type HistoryAbout = { path?: string; folder?: string }
 
 type Props = {
   slug: string
@@ -87,18 +87,18 @@ export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
       {trigger}
       <Floating placement="top start">
         <Dialog aria-label="History" className={cls(styles.box)}>
-          <Commits {...list} path={about?.path} onAll={() => onAbout({})} onClose={() => onAbout(null)} />
+          <Commits {...list} path={about?.path} folder={about?.folder} onAll={() => onAbout({})} onClose={() => onAbout(null)} />
         </Dialog>
       </Floating>
     </DialogTrigger>
   )
 }
 
-type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & { path?: string; onAll: () => void; onClose: () => void }
+type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & HistoryAbout & { onAll: () => void; onClose: () => void }
 
-function Commits({ slug, path, query, onQuery, working, onOpenWorking, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
+function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
   const q = useDeferredValue(query.trim())
-  const log = useInfiniteQuery({ ...logQuery(slug, { path, q }), placeholderData: keepPreviousData })
+  const log = useInfiniteQuery({ ...logQuery(slug, { path, folder, q }), placeholderData: keepPreviousData })
   // Something new shifts the pages after it, which can repeat an entry.
   const entries = useMemo(() => [...new Map(log.data?.pages.flatMap((page) => page.entries).map((entry) => [entry.id, entry])).values()], [log.data])
   const list = useRef<HTMLDivElement>(null)
@@ -107,8 +107,10 @@ function Commits({ slug, path, query, onQuery, working, onOpenWorking, selected,
     onOpen(entry, log.data?.pages[0].names ?? [])
   }
 
-  // Like a commit, it is listed when it matches: any search is for commits, and a file's history has only what changed it.
-  const top = working && !q && (!path || working.paths.includes(path)) ? working : null
+  // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
+  const about = path ?? folder
+  const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
+  const top = working && !q && (!about || working.paths.some(isAbout)) ? working : null
   const isOnNewest = top?.base === entries.find((entry) => entry.kind === 'commit')?.id
   const openWorking = () => {
     onClose()
@@ -125,11 +127,11 @@ function Commits({ slug, path, query, onQuery, working, onOpenWorking, selected,
         className={(s) => cls(styles.row, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusRow)}
       >
         <svg aria-hidden width={26} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph, styles.working)}>
-          {isOnNewest && !path && <path d="M10 19V30" />}
+          {isOnNewest && !about && <path d="M10 19V30" />}
           <circle cx={10} cy={15} r={4} />
         </svg>
         <span {...stylex.props(shared.grow, shared.truncate, paths.length === 0 && styles.clean)}>{title}</span>
-        {paths.length > 0 && !path && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
+        {paths.length > 0 && !about && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
       </GridListItem>
     )
   }
@@ -146,7 +148,7 @@ function Commits({ slug, path, query, onQuery, working, onOpenWorking, selected,
       >
         {(s) => (
           <>
-            <Graph entry={entry} isFirst={i === 0 && !(top && isOnNewest)} isLast={i === entries.length - 1 && !log.hasNextPage} isWhole={!q && !path} />
+            <Graph entry={entry} isFirst={i === 0 && !(top && isOnNewest)} isLast={i === entries.length - 1 && !log.hasNextPage} isWhole={!q && !about} />
             <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
             {entry.kind === 'commit' && (
               <span {...stylex.props(styles.browse, !s.isHovered && !s.isFocusVisible && !s.isFocusVisibleWithin && styles.away)}>
@@ -232,10 +234,10 @@ function Commits({ slug, path, query, onQuery, working, onOpenWorking, selected,
         className={cls(styles.search)}
       >
         <Search size={15} />
-        {path && (
+        {about && (
           <span {...stylex.props(styles.only)}>
-            <span title={path} {...stylex.props(shared.truncate)}>
-              {path.split('/').at(-1)}
+            <span title={about} {...stylex.props(shared.truncate)}>
+              {about.split('/').at(-1)}
             </span>
             <IconButton slot={null} label="Show every commit" size="sm" onPress={onAll}>
               <X size={11} />

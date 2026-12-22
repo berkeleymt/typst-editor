@@ -14,6 +14,7 @@ export type { LogAuthor, LogEntry }
 /** Which part of the workspace's history to list. */
 export type HistoryFilter = {
   path?: string
+  folder?: string
   /** Words to find in the description, the author's name, the files or the id. */
   q?: string
 }

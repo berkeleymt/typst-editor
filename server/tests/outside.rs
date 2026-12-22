@@ -2,15 +2,10 @@
 
 mod support;
 
-use std::{
-    net::TcpStream,
-    os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
-    time::Duration,
-};
+use std::time::Duration;
 
 use reqwest::StatusCode;
-use support::{App, STAFF};
+use support::{App, daemon::Daemon};
 
 const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n"), ("other.typ", "Other.\n")];
 
@@ -20,8 +15,7 @@ const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n"), ("other.typ", "Other
 async fn replacing_a_branch_or_tag_with_one_inside_it_does_not_stop_syncing() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     remote.create_ref("refs/heads/feature");
     remote.create_ref("refs/tags/v1");
     let session = ada.start_session("docs").await;
@@ -46,8 +40,7 @@ async fn a_file_can_be_read_as_it_was_before_the_session_changed_it() {
     let remote = app
         .workspace("docs", &[("a.typ", "A\n"), ("b.typ", "B\n")])
         .await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let base = async |file: &str| ada.get(&format!("{}/base/{file}", session.path)).await;
 
@@ -72,8 +65,7 @@ async fn a_file_can_be_read_as_it_was_before_the_session_changed_it() {
 async fn a_force_push_back_to_an_older_commit_is_followed() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let original = remote.head();
     let mistake = &[("new.typ", "New.\n"), ("other.typ", "Mistake.\n")];
@@ -99,64 +91,19 @@ async fn a_force_push_back_to_an_older_commit_is_followed() {
     assert_eq!(remote.read("other.typ").unwrap(), "Mine too.\n");
 }
 
-/// `git daemon` serving the test's remotes, which can be made to go silent
-/// without closing its connections.
-struct Daemon(Child);
-
-impl Daemon {
-    fn start(app: &App, port: u16) -> Self {
-        let remotes = app.path().join("remotes");
-        let daemon = Command::new("git")
-            .args(["daemon", "--export-all", "--enable=receive-pack"])
-            .args(["--listen=127.0.0.1", &format!("--port={port}")])
-            .arg(format!("--base-path={}", remotes.display()))
-            // Its own process group, so signals reach the children it starts.
-            .process_group(0)
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let listening = || TcpStream::connect(("127.0.0.1", port)).is_ok();
-        for _ in 0..500 {
-            if listening() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(listening(), "git daemon didn't start");
-        Self(daemon)
-    }
-
-    fn signal(&self, signal: &str) {
-        let group = format!("-{}", self.0.id());
-        let sent = Command::new("kill").args([signal, "--", &group]).status();
-        assert!(sent.unwrap().success());
-    }
-}
-
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        self.signal("-KILL");
-        let _ = self.0.wait();
-    }
-}
-
 /// People keep working while the remote doesn't answer, and what they do
 /// reaches it once it does.
 #[tokio::test]
 async fn a_remote_that_stops_answering_holds_up_only_commits() {
-    let port = support::free_port();
-    let base = format!("git://127.0.0.1:{port}/");
-    let app = App::start_with(&[("GIT_REMOTE_BASE", &base), ("GIT_TIMEOUT_SECS", "3")]).await;
-    let daemon = Daemon::start(&app, port);
+    let (app, daemon) = Daemon::start(&[("GIT_TIMEOUT_SECS", "3")]).await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     assert!(
         support::eventually(async || ada.get("/api/w/docs/main").await.status.is_success()).await
     );
     let session = ada.start_session("docs").await;
 
-    daemon.signal("-STOP");
+    daemon.pause();
     // Long enough for a sync to be waiting for the remote.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let work = async {
@@ -181,7 +128,7 @@ async fn a_remote_that_stops_answering_holds_up_only_commits() {
     let log = ada.get("/api/w/docs/log").await.text();
     assert!(!log.contains("Mine"), "{log}");
 
-    daemon.signal("-CONT");
+    daemon.resume();
     session.commit("Mine").await.ok();
     assert_eq!(remote.read("main.typ").unwrap(), "= Mine\n");
 }
@@ -190,13 +137,9 @@ async fn a_remote_that_stops_answering_holds_up_only_commits() {
 /// remote: the commit still succeeds, and says so.
 #[tokio::test]
 async fn discarding_the_session_during_a_commit_waits_for_the_commit() {
-    let port = support::free_port();
-    let base = format!("git://127.0.0.1:{port}/");
-    let app = App::start_with(&[("GIT_REMOTE_BASE", &base)]).await;
-    let _daemon = Daemon::start(&app, port);
+    let (app, _daemon) = Daemon::start(&[]).await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     assert!(
         support::eventually(async || ada.get("/api/w/docs/main").await.status.is_success()).await
     );
@@ -222,13 +165,9 @@ async fn discarding_the_session_during_a_commit_waits_for_the_commit() {
 /// comes: everyone in the session is still told it is over.
 #[tokio::test]
 async fn an_abandoned_discard_still_ends_the_session_for_everyone() {
-    let port = support::free_port();
-    let base = format!("git://127.0.0.1:{port}/");
-    let app = App::start_with(&[("GIT_REMOTE_BASE", &base)]).await;
-    let _daemon = Daemon::start(&app, port);
+    let (app, _daemon) = Daemon::start(&[]).await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     assert!(
         support::eventually(async || ada.get("/api/w/docs/main").await.status.is_success()).await
     );
@@ -244,7 +183,7 @@ async fn an_abandoned_discard_still_ends_the_session_for_everyone() {
     );
     let discard = async {
         assert!(support::eventually(async || started.exists()).await);
-        let gave_up = std::time::Duration::from_millis(500);
+        let gave_up = Duration::from_millis(500);
         let answer = tokio::time::timeout(gave_up, ada.delete(&session.path)).await;
         assert!(answer.is_err(), "the discard didn't wait for the commit");
     };
