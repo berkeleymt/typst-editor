@@ -213,7 +213,6 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     }
 }
 
-/// The two places are 26 hours apart, so it is never the same day in both.
 #[tokio::test]
 async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
     let app = App::start().await;
@@ -266,6 +265,7 @@ async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
     }
 }
 
+/// The two places are 26 hours apart, so it is never the same day in both.
 #[tokio::test]
 async fn a_pdf_has_the_date_where_the_person_is() {
     let app = App::start().await;
