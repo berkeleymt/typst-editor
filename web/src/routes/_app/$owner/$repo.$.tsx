@@ -848,7 +848,7 @@ function Workspace({ slug }: { slug: string }) {
           <FollowRename key={`${file} ${exists}`} socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />
         )}
         {socket && session && !chosen && lastPreviewed && lastPreviewed !== file && (
-          <FollowRename key={`previewed ${lastPreviewed} ${has(lastPreviewed)}`} socket={socket} path={lastPreviewed} onMoved={setLastPreviewed} />
+          <FollowRename key={`previewed ${lastPreviewed} ${has(lastPreviewed)}`} socket={socket} path={lastPreviewed} onMoved={(to) => moved(lastPreviewed, to)} />
         )}
         {isSourceShown && (
           <Pane>
