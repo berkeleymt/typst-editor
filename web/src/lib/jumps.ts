@@ -2,6 +2,8 @@ import { type EditorState, Facet, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
 type Jump = { path: string; offset: number }
+/** `version` is the commit whose files these are, if they aren't the current ones. */
+type Files = { version?: string; has: (path: string) => boolean; open: (path: string) => void }
 
 const MOST = 100
 
@@ -16,10 +18,20 @@ export class Jumps {
   private view: EditorView | undefined
   /** The place in another file that is being opened. */
   private next: Jump | null = null
-  private files = { has: (_path: string) => false, open: (_path: string) => {} }
+  private files: Files = { has: () => false, open: () => {} }
+  /** The lists of the versions not shown now. */
+  private others = new Map<string | undefined, { list: Jump[]; index: number }>()
 
-  /** Which files there are, and how to open one. */
-  update(files: { has: (path: string) => boolean; open: (path: string) => void }) {
+  /** Which files there are, and how to open one. Each version has jumps of its own. */
+  update(files: Files) {
+    if (files.version !== this.files.version) {
+      this.others.set(this.files.version, { list: this.list, index: this.index })
+      const { list, index } = this.others.get(files.version) ?? { list: [], index: 0 }
+      this.others.delete(files.version)
+      this.list = list
+      this.index = index
+      this.next = null
+    }
     this.files = files
   }
 
@@ -82,10 +94,14 @@ export class Jumps {
     return jump && Math.min(jump.offset, state.doc.length)
   }
 
-  /** Files have new names. */
+  /** Files have new names, except in old versions. */
   moved(now: (path: string) => string) {
+    const renamed = (list: Jump[]) => list.map((jump) => ({ ...jump, path: now(jump.path) }))
+    const current = this.others.get(undefined)
+    if (current) current.list = renamed(current.list)
+    if (this.files.version !== undefined) return
     this.path = now(this.path)
-    this.list = this.list.map((jump) => ({ ...jump, path: now(jump.path) }))
+    this.list = renamed(this.list)
   }
 
   readonly extension: Extension = [

@@ -630,3 +630,63 @@ test('the files of an old version are only its own, and pointing at one loads it
   await alice.fileRow('notes.md').hover()
   expect((await loaded).ok()).toBe(true)
 })
+
+test('Ctrl+O in an old version finds a file that was renamed since', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'one.typ': 'one', 'two.typ': 'two' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.useVim()
+  await bob.open('two.typ')
+  await alice.open('one.typ')
+  await openList(page)
+  await browseAt(page, 'Change one.typ, two.typ')
+  await expect(page.getByRole('button', { name: 'Back to now' })).toBeVisible()
+  await expect(alice.content).toHaveText('one')
+  await alice.content.click()
+  await page.keyboard.type(':e two.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.content).toHaveText('two')
+
+  await bob.rename('one.typ', 'first.typ')
+  await expect(bob.fileRow('first.typ')).toBeVisible()
+  // Time for word of it to reach Alice, whose page shows nothing of it.
+  await page.waitForTimeout(1000)
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(alice.content).toHaveText('one')
+  await expect(page).toHaveURL(/one\.typ/)
+})
+
+test('an old version and the current files each have places of their own for Ctrl+O', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one', 'two.typ': 'two' }, 'Alice')
+  const { page } = alice
+  const go = async (path: string, text: string) => {
+    await alice.content.click()
+    await page.keyboard.type(`:e ${path}`)
+    await page.keyboard.press('Enter')
+    await expect(alice.content).toHaveText(text)
+  }
+  await alice.useVim()
+  await alice.open('one.typ')
+  // Nobody edits, so going to an old version with the same text keeps the editor.
+  await alice.chooseFromMore('Stop editing')
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+  await go('two.typ', 'two')
+  await openList(page)
+  await browseAt(page, 'Change one.typ, two.typ')
+  const backToNow = page.getByRole('button', { name: 'Back to now' })
+  await expect(backToNow).toBeVisible()
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(alice.content).toHaveText('two')
+
+  await go('one.typ', 'one')
+  await page.keyboard.press('Control+o')
+  await expect(alice.content).toHaveText('two')
+  await expect(backToNow).toBeVisible()
+
+  await backToNow.click()
+  await expect(backToNow).toHaveCount(0)
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(alice.content).toHaveText('one')
+})
