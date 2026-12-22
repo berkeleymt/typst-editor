@@ -310,6 +310,61 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
     Ok(files)
 }
 
+/// The changes to `paths` between `base` and `session` as text for a person or
+/// a model to read, at most about `max_bytes` of it, shared evenly by the files.
+pub fn describe_changes(
+    repo: &Repository,
+    base: Oid,
+    session: Oid,
+    paths: &[String],
+    max_bytes: usize,
+) -> Result<String> {
+    let old = repo.find_commit(base)?.tree()?;
+    let new = repo.find_commit(session)?.tree()?;
+    let mut options = git2::DiffOptions::new();
+    options.disable_pathspec_match(true);
+    for path in paths {
+        options.pathspec(path)?;
+    }
+    let mut diff = repo.diff_tree_to_tree(Some(&old), Some(&new), Some(&mut options))?;
+    diff.find_similar(None)?;
+
+    let share = max_bytes / diff.deltas().len().max(1);
+    let mut text = String::new();
+    for (i, delta) in diff.deltas().enumerate() {
+        let path = |file: git2::DiffFile| {
+            let path = file.path().unwrap_or(Path::new(""));
+            path.display().to_string()
+        };
+        let (from, to) = (path(delta.old_file()), path(delta.new_file()));
+        let mut file = match delta.status() {
+            git2::Delta::Added => format!("Added {to}\n"),
+            git2::Delta::Deleted => format!("Deleted {from}\n"),
+            git2::Delta::Renamed => format!("Renamed {from} to {to}\n"),
+            _ => format!("Changed {to}\n"),
+        };
+        // Files that aren't text have no hunks.
+        if let Some(mut patch) = git2::Patch::from_diff(&diff, i)? {
+            let patch = patch.to_buf()?;
+            let patch = String::from_utf8_lossy(&patch);
+            if let Some(hunks) = patch.find("\n@@") {
+                file.push_str(&patch[hunks + 1..]);
+            }
+        }
+        if file.len() > share {
+            file.truncate(file.floor_char_boundary(share));
+            file.push_str("\n[cut short]\n");
+        }
+        if text.len() + file.len() > max_bytes * 2 {
+            text.push_str("[more files]\n");
+            break;
+        }
+        text.push_str(&file);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
 /// A commit holding only the session's changes to `paths`: `base` with those
 /// files as the session has them. `None` if one of them isn't a changed file.
 pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> Result<Option<Oid>> {

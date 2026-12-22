@@ -75,6 +75,15 @@ pub async fn create_workspace(db: &PgPool, new: NewWorkspace<'_>) -> Result<bool
     Ok(true)
 }
 
+pub async fn set_draft_descriptions(db: &PgPool, workspace_id: Uuid, on: bool) -> Result<()> {
+    sqlx::query("UPDATE workspaces SET draft_descriptions = $2 WHERE id = $1")
+        .bind(workspace_id)
+        .bind(on)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
 #[ts(export)]
 pub struct EditSession {
