@@ -5,9 +5,11 @@ export type DiagnosticPlace = {
   path: string
   /** The package it came from, if not the workspace. */
   package?: string
-  /** Where it starts, both counted from 1. */
+  /** Lines and columns are counted from 1, columns in UTF-16 units as the editor does. */
   line: number
   column: number
+  endLine: number
+  endColumn: number
   message: string
 }
 
