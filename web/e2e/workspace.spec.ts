@@ -360,6 +360,28 @@ test('a deleted file and the folder that took its name each have a row', async (
   await expect(panel.getByRole('row', { name: 'a.typ', exact: true })).toBeHidden()
 })
 
+test('a deleted folder has no actions for the file that took its name', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes/a.typ': 'Old notes' }, 'Alice')
+  const { page, session: { api } } = alice
+  const request = page.context().request
+  expect((await request.delete(`${api}/files/notes/a.typ`)).ok()).toBe(true)
+  expect((await request.put(`${api}/files/notes`, { data: 'New notes' })).ok()).toBe(true)
+  await alice.open('main.typ')
+  const rows = page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'notes', exact: true })
+  await expect(rows).toHaveCount(2)
+  const rename = page.getByRole('menuitem', { name: 'Rename' })
+  await rows.first().click({ button: 'right' })
+  await expect(page.getByRole('menuitem', { name: 'New file' })).toBeVisible()
+  await expect(rename).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await rows.last().click({ button: 'right' })
+  await rename.click()
+  await expect(page.getByLabel('New name')).toHaveCount(1)
+  await page.getByLabel('New name').fill('moved.typ')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => alice.savedText('moved.typ')).toBe('New notes')
+})
+
 test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'guides/a.typ': 'A', 'guides/gone.typ': 'Gone' }, 'Alice')
   const { page } = alice
