@@ -3,6 +3,7 @@
 mod support;
 
 use std::{
+    net::TcpStream,
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     time::Duration,
@@ -54,6 +55,14 @@ impl Daemon {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        let listening = || TcpStream::connect(("127.0.0.1", port)).is_ok();
+        for _ in 0..500 {
+            if listening() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(listening(), "git daemon didn't start");
         Self(daemon)
     }
 
