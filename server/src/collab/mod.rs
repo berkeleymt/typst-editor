@@ -261,6 +261,8 @@ struct LiveDoc {
     subscribers: HashSet<ConnId>,
     /// Updates logged since the last snapshot.
     logged: usize,
+    /// An update could not be logged; the next one logged is the whole document.
+    log_incomplete: bool,
     /// Edited since the last autosave to git.
     dirty: bool,
     /// The ids of the people who edited it since the last autosave.
@@ -475,7 +477,18 @@ impl Session {
                     // Nothing new (a resend); don't log or relay it.
                     return Ok(());
                 }
-                db::append_live_update(&self.db, self.ctx.id, path, frame.payload).await?;
+                // The edit is in the document now, so whatever happens to the
+                // log, everyone else gets it and the autosave writes it to git.
+                let logged = if doc.log_incomplete {
+                    let whole = doc.snapshot();
+                    db::append_live_update(&self.db, self.ctx.id, path, &whole).await
+                } else {
+                    db::append_live_update(&self.db, self.ctx.id, path, frame.payload).await
+                };
+                doc.log_incomplete = logged.is_err();
+                if let Err(e) = logged {
+                    tracing::error!(session = %self.ctx.id, path, "logging an edit: {e:#}");
+                }
                 doc.logged += 1;
                 doc.dirty = true;
                 if !doc.editors.contains(&editor.id) {
@@ -603,6 +616,7 @@ impl Session {
                 doc,
                 subscribers: HashSet::new(),
                 logged,
+                log_incomplete: false,
                 dirty: false,
                 editors: Vec::new(),
             },
@@ -665,6 +679,7 @@ impl Session {
             // Everything logged is in git now; the snapshot alone is enough to resume.
             db::compact_live_doc(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
             doc.logged = 0;
+            doc.log_incomplete = false;
             doc.dirty = false;
             let editors = std::mem::take(&mut doc.editors);
             db::record_file_edits(&self.db, self.ctx.id, path, &editors).await?;

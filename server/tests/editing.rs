@@ -3,6 +3,7 @@
 mod support;
 
 use reqwest::StatusCode;
+use sqlx::{Connection, PgConnection};
 use support::{App, STAFF};
 use yrs::Text;
 
@@ -51,6 +52,47 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
     session
         .saved("main.typ", "= Title\n\nAda was here.\n")
         .await;
+}
+
+/// Postgres refuses to log one edit. Everyone still gets it, and with the next
+/// edit it is logged after all: a crash before the autosave loses neither.
+#[tokio::test]
+async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_crash() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let mut a = session.live().await;
+    let mut g = graces.live().await;
+    a.open("main.typ").await;
+    g.open("main.typ").await;
+
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::query("ALTER TABLE live_doc_updates RENAME TO away")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    a.append("main.typ", "During. ").await;
+    let during = "= Title\n\nFirst line.\nDuring. ";
+    g.shows("main.typ", during).await;
+    sqlx::query("ALTER TABLE away RENAME TO live_doc_updates")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    a.append("main.typ", "After.").await;
+    let full = format!("{during}After.");
+    g.shows("main.typ", &full).await;
+
+    a.vanish();
+    g.vanish();
+    app.restart().await;
+    let mut g = graces.live().await;
+    assert_eq!(g.open("main.typ").await, full);
+    graces.saved("main.typ", &full).await;
 }
 
 /// Grace types while disconnected, the server restarts, and Ada commits a
