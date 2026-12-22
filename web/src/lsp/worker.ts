@@ -1,0 +1,118 @@
+/**
+ * tinymist, the Typst language server, running in this worker as WebAssembly.
+ * The page talks JSON-RPC to it as it would to any language server; the
+ * session's other files are read from our server when tinymist asks for them.
+ */
+import init, { TinymistLanguageServer } from 'tinymist-web'
+import wasmUrl from 'tinymist-web/pkg/tinymist_bg.wasm?url'
+
+/** Sent once, before any JSON-RPC: where the session's files are. */
+export type Setup = { setup: { filesUrl: string } }
+/** Files that changed outside the editor; tinymist gets their new content. */
+export type Refresh = { refresh: string[] }
+
+const ROOT = 'file:///w/'
+type Rpc = { jsonrpc: '2.0'; id?: number | string; method?: string; params?: unknown; result?: unknown; error?: unknown }
+
+let filesUrl = ''
+let server: TinymistLanguageServer
+const watched = new Set<string>()
+const pendingEvents: number[] = []
+/** Our own ids for requests tinymist sends to the page, so they can't clash with the page's. */
+const post = (message: Rpc) => self.postMessage(JSON.stringify(message))
+
+function pump() {
+  for (const event of pendingEvents.splice(0)) server.on_event(event)
+}
+
+const isError = (value: unknown): value is { code: number; message: string } =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as { code?: unknown }).code === 'number' &&
+  typeof (value as { message?: unknown }).message === 'string'
+
+async function read(uri: string) {
+  const path = uri.startsWith(ROOT) ? uri.slice(ROOT.length) : null
+  try {
+    if (path === null) throw new Error('outside the workspace')
+    const response = await fetch(`${filesUrl}/${path}`)
+    if (!response.ok) throw new Error(`${response.status}`)
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    return { uri, content: { type: 'ok', content: btoa(binary) } }
+  } catch (error) {
+    return { uri, content: { type: 'err', error: String(error) } }
+  }
+}
+
+async function sendFiles(uris: string[], isSync: boolean) {
+  if (uris.length === 0) return
+  const inserts = await Promise.all(uris.map(read))
+  await server.on_request('tinymist/fsChange', { inserts, removes: [], isSync })
+  pump()
+}
+
+/** Requests tinymist makes of its client. */
+function fromServer({ id, method, params }: { id: number; method: string; params: any }) {
+  let result: unknown = null
+  if (method === 'tinymist/fs/watch') {
+    for (const uri of params.removes as string[]) watched.delete(uri)
+    const added = (params.inserts as string[]).filter((uri) => !watched.has(uri))
+    for (const uri of added) watched.add(uri)
+    void sendFiles(added, true)
+  } else if (method === 'workspace/configuration') {
+    result = (params.items as unknown[]).map(() => null)
+  }
+  // Answered after tinymist returns to us; it can't take a reply while it is still asking.
+  queueMicrotask(() => {
+    server.on_response({ id, result })
+    pump()
+  })
+}
+
+async function fromPage(message: Rpc) {
+  if (message.method === undefined) return // a reply to a request we never forward
+  if (message.id === undefined) {
+    server.on_notification(message.method, message.params ?? {})
+    pump()
+    return
+  }
+  let result: unknown
+  try {
+    result = await server.on_request(message.method, message.params ?? {})
+  } catch (error) {
+    result = { code: -32603, message: String(error) }
+  }
+  pump()
+  post(isError(result) ? { jsonrpc: '2.0', id: message.id, error: result } : { jsonrpc: '2.0', id: message.id, result })
+}
+
+// Messages are handled one at a time, in order, once the server is up.
+let queue: Promise<unknown> = Promise.resolve()
+self.onmessage = (event: MessageEvent<string | Setup | Refresh>) => {
+  const data = event.data
+  queue = queue
+    .then(async () => {
+      if (typeof data === 'string') return fromPage(JSON.parse(data))
+      if ('refresh' in data) {
+        return sendFiles(data.refresh.map((path) => ROOT + path).filter((uri) => watched.has(uri)), false)
+      }
+      filesUrl = data.setup.filesUrl
+      await init({ module_or_path: wasmUrl })
+      server = new TinymistLanguageServer({
+        sendEvent: (event: number) => {
+          pendingEvents.push(event)
+          queueMicrotask(pump)
+        },
+        sendRequest: fromServer,
+        sendNotification: ({ method, params }: { method: string; params: unknown }) => {
+          // Its log is noisy and its diagnostics duplicate the preview's.
+          if (method !== 'tmLog') post({ jsonrpc: '2.0', method, params })
+        },
+        // Packages aren't given to tinymist yet, so names imported from them are unknown to it.
+        resolveFn: () => undefined,
+      })
+    })
+    .catch((error) => console.error('tinymist', error))
+}

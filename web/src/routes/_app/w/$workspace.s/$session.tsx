@@ -38,6 +38,7 @@ import {
   writeFile,
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
+import { filesChanged, typstLanguage } from '@/lsp/client'
 import { type LiveFile, SessionSocket, userColor } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 import { Preview } from '@/preview/preview'
@@ -136,6 +137,14 @@ function SessionPage() {
     else localStorage.removeItem(mainKey(id))
     setPinned(next)
   }
+
+  // Files that changed other than by typing here (a collaborator, an outside push) are re-read by tinymist.
+  const blobs = useRef(new Map<string, string>())
+  useEffect(() => {
+    const changed = session.files.filter((f) => blobs.current.has(f.path) && blobs.current.get(f.path) !== f.blob)
+    blobs.current = new Map(session.files.map((f) => [f.path, f.blob]))
+    filesChanged(slug, id, changed.map((f) => f.path).filter((path) => path !== file))
+  }, [session.files, slug, id, file])
 
   async function showInSource(place: PagePlace) {
     if (!main) return
@@ -303,6 +312,8 @@ function SessionPage() {
             <FilePane
               key={file}
               socket={socket}
+              workspace={slug}
+              session={id}
               path={file}
               readOnly={!canEdit}
               vimMode={vimMode}
@@ -417,6 +428,8 @@ function CommitButton({ socket, changes, onClick }: { socket: SessionSocket | nu
 
 type FilePaneProps = {
   socket: SessionSocket
+  workspace: string
+  session: string
   path: string
   readOnly: boolean
   vimMode: boolean
@@ -438,7 +451,13 @@ function FilePane(props: FilePaneProps) {
   return <LivePane {...props} />
 }
 
-function LivePane({ socket, path, readOnly, vimMode, onLiveText, goTo, onCursorReader }: FilePaneProps) {
+function LivePane(props: FilePaneProps) {
+  const { socket, workspace, session, path, readOnly, vimMode, onLiveText, goTo, onCursorReader } = props
+  // tinymist starts when the first Typst file is opened.
+  const language = useMemo(
+    () => (path.endsWith('.typ') ? typstLanguage(workspace, session, path) : undefined),
+    [workspace, session, path],
+  )
   const { data: me } = useSuspenseQuery(meQuery)
   const file = useResource<LiveFile>(
     () => socket.open(path),
@@ -477,6 +496,7 @@ function LivePane({ socket, path, readOnly, vimMode, onLiveText, goTo, onCursorR
       awareness={awareness}
       readOnly={readOnly}
       vimMode={vimMode}
+      language={language}
       goTo={goTo}
       onCursorReader={onCursorReader}
     />

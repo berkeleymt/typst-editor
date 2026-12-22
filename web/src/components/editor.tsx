@@ -1,5 +1,5 @@
 import { indentWithTab } from '@codemirror/commands'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { vim } from '@replit/codemirror-vim'
 import { basicSetup } from 'codemirror'
@@ -25,13 +25,15 @@ type Props = {
   awareness: Awareness
   readOnly: boolean
   vimMode: boolean
+  /** Language support for this file (completion, hover), if it has any. */
+  language?: Extension
   /** Put the cursor here and scroll to it; a new object each time, even for the same place. */
   goTo?: { line: number; column: number } | null
   /** Hands out a way to read the cursor's place, while the editor exists. */
   onCursorReader?: (read: (() => { line: number; column: number }) | null) => void
 }
 
-export function Editor({ text, awareness, readOnly, vimMode, goTo, onCursorReader }: Props) {
+export function Editor({ text, awareness, readOnly, vimMode, language, goTo, onCursorReader }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const vimCompartment = useRef(new Compartment())
@@ -54,6 +56,7 @@ export function Editor({ text, awareness, readOnly, vimMode, goTo, onCursorReade
           EditorState.readOnly.of(readOnly),
           theme,
           yCollab(text, awareness, { undoManager }),
+          language ?? [],
         ],
       }),
     })
@@ -70,7 +73,7 @@ export function Editor({ text, awareness, readOnly, vimMode, goTo, onCursorReade
       editor.destroy()
       undoManager.destroy()
     }
-  }, [text, awareness, readOnly, onCursorReader])
+  }, [text, awareness, readOnly, language, onCursorReader])
 
   useEffect(() => {
     view.current?.dispatch({ effects: vimCompartment.current.reconfigure(vimMode ? vim() : []) })
