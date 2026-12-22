@@ -36,4 +36,10 @@ export const shared = stylex.create({
   fieldHovered: { borderColor: color.ink3 },
   fieldFocused: { borderColor: color.accentText },
   fieldInvalid: { borderColor: color.bad },
+  /** Behind an image: shows what is transparent. Light in both themes, so that dark drawings stay readable. */
+  checkered: {
+    backgroundColor: 'oklch(1 0 0)',
+    backgroundImage: 'repeating-conic-gradient(oklch(0.93 0 0) 0 25%, transparent 0 50%)',
+    backgroundSize: '16px 16px',
+  },
 })

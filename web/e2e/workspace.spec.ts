@@ -788,6 +788,7 @@ test('an open image keeps its shape, and is never larger than it is or than fits
     await page.goto(session.page(path))
     const image = page.getByRole('img', { name: path })
     await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth)).toBeTruthy()
+    await expect(image, 'shows where it is transparent').toHaveCSS('background-image', /conic-gradient/)
     const { width, height } = (await image.boundingBox())!
     return [Math.round(width), Math.round(height)]
   }
