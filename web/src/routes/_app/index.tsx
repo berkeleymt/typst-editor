@@ -1,20 +1,28 @@
+import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute, Link } from '@tanstack/react-router'
-import { Plus } from 'lucide-react'
+import { createFileRoute } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 
-import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+import { AccountMenu } from '@/components/account-menu'
 import { createWorkspace, workspacesQuery } from '@/lib/api'
+
+import { Button } from '../../ui/button'
+import { Dialog } from '../../ui/dialog'
+import { EmptyState } from '../../ui/feedback'
+import { TextField } from '../../ui/field'
+import { Frame, Where } from '../../ui/frame'
+import { BookText, Plus } from '../../ui/icons'
+import { List } from '../../ui/list'
+import { color, text } from '../../ui/tokens.stylex'
+
+const styles = stylex.create({
+  scroll: { flexGrow: 1, minWidth: 0, overflow: 'auto' },
+  column: { maxWidth: 780, marginInline: 'auto', paddingBlock: 48, paddingInline: 24 },
+  head: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, marginBottom: 20 },
+  title: { fontSize: text.display, lineHeight: '28px', fontWeight: 600, letterSpacing: '-0.02em' },
+  form: { display: 'flex', flexDirection: 'column', gap: 14 },
+  error: { color: color.bad },
+})
 
 export const Route = createFileRoute('/_app/')({
   loader: ({ context }) => context.queryClient.ensureQueryData(workspacesQuery),
@@ -23,103 +31,86 @@ export const Route = createFileRoute('/_app/')({
 
 function Home() {
   const { data } = useSuspenseQuery(workspacesQuery)
+  const [adding, setAdding] = useState(false)
 
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 p-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-lg font-semibold">Workspaces</h1>
-        {data.can_create && <NewWorkspace />}
+    <Frame
+      bar={
+        <>
+          <Where here="BMT Typst" />
+          <AccountMenu />
+        </>
+      }
+    >
+      <div {...stylex.props(styles.scroll)}>
+        <div {...stylex.props(styles.column)}>
+          <div {...stylex.props(styles.head)}>
+            <h1 {...stylex.props(styles.title)}>Workspaces</h1>
+            {data.can_create && (
+              <Button onPress={() => setAdding(true)}>
+                <Plus size={14} />
+                New workspace
+              </Button>
+            )}
+          </div>
+          {data.workspaces.length === 0 ? (
+            <EmptyState icon={<BookText size={20} />} title="No workspaces yet">
+              {data.can_create ? 'Add one for a git repository of Typst files.' : 'Ask an admin to give you access to one.'}
+            </EmptyState>
+          ) : (
+            <List
+              label="Workspaces"
+              rows={data.workspaces.map((w) => ({ id: w.slug, link: { to: '/w/$workspace', params: { workspace: w.slug } }, icon: <BookText size={16} />, title: w.name, detail: w.repo }))}
+            />
+          )}
+        </div>
       </div>
-      {data.workspaces.length === 0 ? (
-        <p className="mt-4 text-sm text-muted-foreground">
-          {data.can_create
-            ? 'No workspaces yet. Add one for a git repository of Typst files.'
-            : "You don't have access to any workspaces yet. Ask an admin to add you."}
-        </p>
-      ) : (
-        <ul className="mt-4 divide-y rounded-lg border">
-          {data.workspaces.map((w) => (
-            <li key={w.slug}>
-              <Link
-                to="/w/$workspace"
-                params={{ workspace: w.slug }}
-                className="flex items-baseline justify-between gap-4 px-4 py-3 hover:bg-accent"
-              >
-                <span className="font-medium">{w.name}</span>
-                <span className="truncate font-mono text-xs text-muted-foreground">{w.repo}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-    </main>
+      <Dialog
+        isOpen={adding}
+        onOpenChange={setAdding}
+        title="New workspace"
+        description="A workspace is one git repository. Its files stay in git."
+      >
+        <NewWorkspace onClose={() => setAdding(false)} />
+      </Dialog>
+    </Frame>
   )
 }
 
-function NewWorkspace() {
+function NewWorkspace({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState(false)
   const [repo, setRepo] = useState('')
   const [name, setName] = useState('')
 
-  // The address defaults to the repository's name.
-  const slug = (repo.split('/')[1] ?? '').toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+  // The address and the name default to the repository's.
+  const repoName = repo.trim().split('/')[1] ?? ''
+  const slug = repoName.toLowerCase().replace(/[^a-z0-9-]+/g, '-')
 
   const create = useMutation({
-    mutationFn: () => createWorkspace({ slug, name: name.trim() || repo.split('/')[1] || repo, repo }),
+    mutationFn: () => createWorkspace({ slug, name: name.trim() || repoName, repo: repo.trim() }),
     onSuccess: async () => {
       await queryClient.invalidateQueries(workspacesQuery)
-      setOpen(false)
-      setRepo('')
-      setName('')
+      onClose()
     },
   })
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    create.mutate()
+    if (slug) create.mutate()
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button size="sm">
-          <Plus />
-          New workspace
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
-        <form onSubmit={submit} className="grid gap-4">
-          <DialogHeader>
-            <DialogTitle>New workspace</DialogTitle>
-            <DialogDescription>A workspace is one git repository. Its files stay in git.</DialogDescription>
-          </DialogHeader>
-          <label className="grid gap-1.5 text-sm">
-            Repository
-            <Input
-              value={repo}
-              onChange={(e) => setRepo(e.target.value)}
-              placeholder="berkeleymt/handbook"
-              autoFocus
-              required
-            />
-          </label>
-          <label className="grid gap-1.5 text-sm">
-            Name
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={repo.split('/')[1] ?? 'Handbook'} />
-          </label>
-          {create.error && (
-            <p role="alert" className="text-sm text-destructive">
-              {create.error.message}
-            </p>
-          )}
-          <DialogFooter>
-            <Button type="submit" disabled={create.isPending || !slug}>
-              Add workspace
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <form onSubmit={submit} {...stylex.props(styles.form)}>
+      <TextField label="Repository" code placeholder="berkeleymt/handbook" autoFocus value={repo} onChange={setRepo} />
+      <TextField label="Name" placeholder={repoName || 'Handbook'} value={name} onChange={setName} />
+      {create.error && (
+        <p role="alert" {...stylex.props(styles.error)}>
+          {create.error.message}
+        </p>
+      )}
+      <Button type="submit" variant="primary" isDisabled={!slug} isPending={create.isPending}>
+        Add workspace
+      </Button>
+    </form>
   )
 }
