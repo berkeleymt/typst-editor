@@ -41,7 +41,7 @@ export function Pieces() {
   const [vim, setVim] = useState(true)
   const [mode, setMode] = useState('normal')
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
-  const [sync, setSync] = useState<Sync>('saved')
+  const [sync, setSync] = useState<Sync>('uncommitted')
   const [layout, setLayout] = useState<'unified' | 'split'>('unified')
   const [version, setVersion] = useState('1')
   const doc = useResource(
@@ -104,7 +104,8 @@ export function Pieces() {
             value={sync}
             onChange={setSync}
             options={[
-              { value: 'saved', label: 'Saved' },
+              { value: 'uncommitted', label: 'Saved' },
+              { value: 'committed', label: 'Committed' },
               { value: 'saving', label: 'Saving' },
               { value: 'offline', label: 'Offline' },
               { value: 'signed-out', label: 'Signed out' },
@@ -117,7 +118,7 @@ export function Pieces() {
           </div>
           <StatusBar>
             {vim && <VimMode mode={mode} />}
-            <SyncStatus state={sync} />
+            <SyncStatus state={sync} branch="main" />
             <StatusSpace />
             <Problems
               problems={[

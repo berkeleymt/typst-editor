@@ -149,7 +149,7 @@ export class Person {
 
   /** Waits until the page says that everything typed here is saved. */
   async seesSaved() {
-    await this.page.getByText('Saved', { exact: true }).waitFor()
+    await this.page.getByRole('status').getByText(/^(Saved\.|Everything is on main)/).waitFor()
   }
 
   /** Commits these files to the default branch, or every changed file if none are named, in the Commit window. */

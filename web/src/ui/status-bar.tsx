@@ -24,6 +24,7 @@ const styles = stylex.create({
   bare: { borderTopWidth: 0 },
   item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap' },
   hovered: { backgroundColor: color.hover, color: color.ink },
+  dot: { width: 6, height: 6, borderRadius: radius.full, backgroundColor: color.warn },
   space: { flexGrow: 1 },
   bad: { color: color.bad },
   warn: { color: color.warn },
@@ -50,22 +51,24 @@ export function StatusItem({ onPress, children }: { onPress?: () => void; childr
   )
 }
 
-export type Sync = 'saved' | 'saving' | 'connecting' | 'offline' | 'signed-out'
+export type Sync = 'committed' | 'uncommitted' | 'saving' | 'connecting' | 'offline' | 'signed-out'
 
-const syncText: Record<Sync, string> = {
-  saved: 'Saved',
+const syncText = (branch: string): Record<Sync, string> => ({
+  committed: `Everything is on ${branch}`,
+  uncommitted: `Saved. Not on ${branch} until you commit.`,
   saving: 'Saving…',
   connecting: 'Connecting…',
   offline: 'Offline. Your edits are kept and sync when you reconnect.',
   'signed-out': 'You were signed out. Your edits are kept and sync when you sign in again.',
-}
+})
 
-export function SyncStatus({ state }: { state: Sync }) {
+/** Where what was typed is: on its way, saved for everyone editing, or on the branch. */
+export function SyncStatus({ state, branch }: { state: Sync; branch: string }) {
   const isAway = state === 'offline' || state === 'signed-out'
   return (
     <span role="status" {...stylex.props(styles.item, isAway && styles.warn)}>
-      {state === 'saved' ? <Check size={13} /> : isAway ? <CloudOff size={13} /> : <Spinner size={11} />}
-      {syncText[state]}
+      {state === 'committed' ? <Check size={13} /> : state === 'uncommitted' ? <span {...stylex.props(styles.dot)} /> : isAway ? <CloudOff size={13} /> : <Spinner size={11} />}
+      {syncText(branch)[state]}
     </span>
   )
 }

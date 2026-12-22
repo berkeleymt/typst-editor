@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import { useIsFetching, useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ComponentProps, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
@@ -27,7 +27,7 @@ import {
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
+import { type Connection, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
@@ -511,7 +511,7 @@ function Workspace({ slug }: { slug: string }) {
             {vim && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
             {sessionId ? (
               <>
-                <SyncStatus state={connection === 'offline' || connection === 'signed-out' ? connection : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
+                <SessionStatus slug={slug} session={sessionId} branch={branch} connection={connection} isUnsaved={isUnsaved} hasChanges={changedCount > 0} />
                 {connection === 'signed-out' && (
                   <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>
                     Sign in
@@ -621,6 +621,22 @@ function Finder({ at, ...palette }: { at: string | null | undefined } & Omit<Com
   const [typed, setTyped] = useState('')
   const { data: hits, isFetching } = useQuery({ ...searchQuery(at ?? '', typed), enabled: !!at && palette.mode !== null && typed.trim().length > 1 })
   return <Palette {...palette} lines={hits} isSearching={isFetching} onType={setTyped} />
+}
+
+type SessionStatusProps = { slug: string; session: string; branch: string; connection: Connection; isUnsaved: boolean; hasChanges: boolean }
+
+/** Its own component, so that reading the session again doesn't draw the whole screen twice. */
+function SessionStatus({ slug, session, branch, connection, isUnsaved, hasChanges }: SessionStatusProps) {
+  const isReading = useIsFetching(sessionQuery(slug, session)) > 0
+  const state = () => {
+    if (connection === 'offline' || connection === 'signed-out') return connection
+    if (connection !== 'connected') return 'connecting'
+    if (isUnsaved) return 'saving'
+    if (hasChanges) return 'uncommitted'
+    // What was just saved isn't among the changes until they are read again.
+    return isReading ? 'saving' : 'committed'
+  }
+  return <SyncStatus state={state()} branch={branch} />
 }
 
 function CursorPlace({ cursor }: { cursor: Cursor }) {

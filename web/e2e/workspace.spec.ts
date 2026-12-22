@@ -283,3 +283,16 @@ test('a line shows under the title of the files while they are scrolled', async 
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
 })
+
+test('the bottom bar says whether what was typed is on main', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const saysOn = (person: typeof alice, text: string) => expect(person.page.getByRole('status').getByText(text, { exact: true })).toBeVisible()
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  await saysOn(alice, 'Everything is on main')
+  await alice.typeAtEndOf(1, ' changed')
+  // Everyone here has the edit, but nobody else does.
+  for (const person of [alice, bob]) await saysOn(person, 'Saved. Not on main until you commit.')
+  await alice.commit('Change main')
+  for (const person of [alice, bob]) await saysOn(person, 'Everything is on main')
+})
