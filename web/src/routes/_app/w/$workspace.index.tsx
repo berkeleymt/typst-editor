@@ -61,7 +61,6 @@ import { WorkspaceSettings } from '@/workspace/workspace-settings'
 const styles = stylex.create({
   tabRow: { display: 'flex', height: 38, flexShrink: 0, backgroundColor: color.strip },
   tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
-  rule: { width: 1, height: 16, marginInline: 4, backgroundColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
   readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
   settings: { display: 'flex', flexDirection: 'column', gap: 10 },
@@ -445,6 +444,9 @@ function Workspace({ slug }: { slug: string }) {
           )}
         </>
       )}
+      <IconToggle plain label={isPreviewShown ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!compiled} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
+        <PanelRight size={15} />
+      </IconToggle>
     </>
   )
 
@@ -535,10 +537,6 @@ function Workspace({ slug }: { slug: string }) {
                 <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory(file)}>
                   <History size={15} />
                 </IconButton>
-                <span {...stylex.props(styles.rule)} />
-                <IconToggle plain label={view === 'split' ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!compiled} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
-                  <PanelRight size={15} />
-                </IconToggle>
               </div>
             </div>
             {conflicts.length > 0 && (
