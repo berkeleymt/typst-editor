@@ -1,5 +1,5 @@
 /** Settling a file that changed both here and on main. */
-import { withKeys } from '../src/lib/clashes.ts'
+import { type Keyed, withKeys } from '../src/lib/clashes.ts'
 import { expect, expectText, test } from './support/fixtures.ts'
 
 const lines = (...changed: [number, string][]) => {
@@ -119,16 +119,25 @@ test('Resolve is the main button until something can be committed, and a commit 
 })
 
 test('a choice never moves to another conflict with the same texts', () => {
-  const clash = (at: number, theirs = 'theirs') => ({ kind: 'clash' as const, mine: 'mine', theirs, at })
-  const keysOf = (version: string, ...clashes: ReturnType<typeof clash>[]) => withKeys(clashes, version).map((p) => p.kind === 'clash' && p.key)
-  const [first, second] = keysOf('v1', clash(1), clash(5))
+  const file = (mine_version: string, theirs_version: string, ...places: [number, number][]) => ({
+    mine_version,
+    theirs_version,
+    parts: places.map(([at, theirs_at]) => ({ kind: 'clash' as const, mine: 'mine', theirs: 'theirs', at, theirs_at })),
+  })
+  const keysOf = ({ parts }: Keyed) => parts.map((p) => p.kind === 'clash' && p.key)
+  const before = withKeys(file('m1', 't1', [1, 1], [5, 5]))
+  const [first, second] = keysOf(before)
   expect(first).not.toBe(second)
-  expect(keysOf('v1', clash(1), clash(5))).toEqual([first, second])
-  expect(keysOf('v1', clash(1, 'changed'), clash(5))).not.toContain(first)
-  // The first is gone, and there is one with its texts elsewhere.
-  expect(keysOf('v1', clash(5))).toEqual([second])
+  expect(keysOf(withKeys(file('m1', 't1', [1, 1], [5, 5]), before))).toEqual([first, second])
   // Four lines more above put the first where the second was.
-  expect(keysOf('v2', clash(5), clash(9))).not.toContain(second)
+  expect(keysOf(withKeys(file('m2', 't1', [5, 1], [9, 5]), before))).toEqual([first, second])
+  expect(keysOf(withKeys(file('m1', 't2', [1, 5], [5, 9]), before))).toEqual([first, second])
+  // A push settled the first, and the second is where it was.
+  expect(keysOf(withKeys(file('m1', 't2', [5, 1]), before))).toEqual([second])
+  // A push settled the only one, and made another elsewhere.
+  const only = withKeys(file('m1', 't1', [1, 1]))
+  expect(keysOf(withKeys(file('m1', 't2', [5, 1]), only))).not.toEqual(keysOf(only))
+  expect(keysOf(withKeys(file('m2', 't2', [1, 1]), only))).not.toEqual(keysOf(only))
 })
 
 test('a file named like a built-in property can be settled', async ({ startSession, server }) => {
@@ -146,31 +155,71 @@ test('a file named like a built-in property can be settled', async ({ startSessi
   await expectText([alice], 'constructor', 'Text pushed')
 })
 
-test("a colleague's edits made while a conflict is being settled are kept", async ({ startSession, server }) => {
+test("a colleague's edits elsewhere in the file keep the picks made so far, and are kept too", async ({ startSession, server }) => {
   const people = await startSession({ 'main.typ': lines() }, 'Alice', 'Bob')
   const [alice, bob] = people
   const { repo } = alice.session
   await Promise.all(people.map((p) => p.open('main.typ')))
-  await alice.typeAtEndOf(2, ' from here')
-  await expectText(people, 'main.typ', lines([2, 'line 2 from here']))
-  server.push(repo, { 'main.typ': lines([2, 'line 2 pushed'], [20, 'line 20 pushed']) })
+  await alice.typeAtEndOf(5, ' from here')
+  await expectText(people, 'main.typ', lines([5, 'line 5 from here']))
+  server.push(repo, { 'main.typ': lines([5, 'line 5 pushed'], [20, 'line 20 pushed']) })
 
   await alice.page.getByRole('button', { name: 'Resolve' }).click()
   const dialog = alice.page.getByRole('dialog')
-  await bob.typeAtEndOf(10, ' from Bob')
-  await expect.poll(() => bob.savedText('main.typ')).toContain('line 10 from Bob')
-  // A pick made before Bob's edit arrives is dropped.
-  await expect(async () => {
-    await dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click({ timeout: 1000 })
-    await dialog.getByRole('button', { name: 'Settle this file' }).click({ timeout: 1000 })
-    await expect(dialog).toHaveCount(0)
-  }).toPass()
+  await dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click()
 
-  const settled = lines([2, 'line 2 pushed'], [10, 'line 10 from Bob'], [20, 'line 20 pushed'])
+  // Above the conflict, so that it moves down a line, and below it.
+  await bob.typeAtEndOf(1, '\nline from Bob')
+  await bob.typeAtEndOf(11, ' from Bob')
+  const typed = lines([1, 'line 1\nline from Bob'], [5, 'line 5 from here'], [10, 'line 10 from Bob'])
+  await expect.poll(() => bob.savedText('main.typ')).toBe(typed)
+  await expect(dialog.getByRole('textbox', { name: 'Same in both' }).first()).toContainText('line from Bob')
+  await expect(dialog.getByText('1 of 1 picked')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+
+  const settled = lines([1, 'line 1\nline from Bob'], [5, 'line 5 pushed'], [10, 'line 10 from Bob'], [20, 'line 20 pushed'])
   await expectText(people, 'main.typ', settled)
   await expect(bob.page.getByRole('button', { name: 'Resolve' })).toHaveCount(0)
   await bob.commit('Settle')
   expect(server.read(repo, 'main.typ')).toBe(settled)
+})
+
+test('a pick is dropped when a colleague changes the lines it is about', async ({ startSession, server }) => {
+  const people = await startSession({ 'main.typ': lines() }, 'Alice', 'Bob')
+  const [alice, bob] = people
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  await alice.typeAtEndOf(2, ' from here')
+  await alice.typeAtEndOf(18, ' from here')
+  await expectText(people, 'main.typ', lines([2, 'line 2 from here'], [18, 'line 18 from here']))
+  server.push(alice.session.repo, { 'main.typ': lines([2, 'line 2 pushed'], [18, 'line 18 pushed']) })
+
+  await alice.page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = alice.page.getByRole('dialog')
+  await dialog.getByRole('button', { name: "Use all of main's" }).click()
+  await expect(dialog.getByText('2 of 2 picked')).toBeVisible()
+  await bob.typeAtEndOf(2, ' and Bob')
+
+  const first = dialog.getByRole('group', { name: 'Conflict 1 of 2' })
+  await expect(first.getByRole('textbox', { name: "This session's version" })).toHaveText('line 2 from here and Bob')
+  await expect(dialog.getByText('1 of 2 picked')).toBeVisible()
+  await expect(first.getByRole('button', { name: 'Use this', pressed: true })).toHaveCount(0)
+})
+
+test('a pick stays off a conflict with the same texts that a push makes elsewhere', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': lines([2, 'same'], [18, 'same']) }, 'Alice')
+  const { repo } = alice.session
+  await alice.replace('main.typ', lines([2, 'mine'], [18, 'mine']))
+  await alice.open('main.typ')
+  server.push(repo, { 'main.typ': lines([2, 'pushed'], [18, 'same']) })
+
+  await alice.page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = alice.page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Keep both' }).click()
+  await expect(dialog.getByText('1 of 1 picked')).toBeVisible()
+  server.push(repo, { 'main.typ': lines([2, 'same'], [18, 'pushed']) })
+  await expect(dialog.getByText('0 of 1 picked')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Settle this file' })).toBeDisabled()
 })
 
 test('a conflict in a renamed file is settled once, under its new name', async ({ startSession, server }) => {
