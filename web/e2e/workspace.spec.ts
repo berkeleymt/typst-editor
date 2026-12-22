@@ -401,6 +401,23 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test('a long description in a short window leaves the files and the commit button in reach', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page, session: { api } } = alice
+  expect((await page.context().request.put(`${api}/files/main.typ`, { data: 'Main new' })).ok()).toBe(true)
+  await alice.open('main.typ')
+  await page.setViewportSize({ width: 1000, height: 300 })
+  const panel = await alice.openChanges()
+  await panel.getByLabel('What changed').fill(Array.from({ length: 40 }, (_, i) => `Line ${i}`).join('\n'))
+  const button = panel.getByRole('button', { name: 'Commit 1 file to main' })
+  await button.scrollIntoViewIfNeeded()
+  await expect(button).toBeInViewport({ ratio: 1 })
+  await panel.getByRole('row', { name: 'main.typ', exact: true }).scrollIntoViewIfNeeded()
+  await expect(panel.getByRole('row', { name: 'main.typ', exact: true })).toBeInViewport({ ratio: 1 })
+  await button.click()
+  await expect(panel).toHaveCount(0)
+})
+
 test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice

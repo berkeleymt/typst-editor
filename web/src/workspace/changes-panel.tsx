@@ -20,11 +20,11 @@ import { LineCounts } from './line-counts'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({
-  root: { display: 'flex', flexDirection: 'column', width: 348, maxHeight: 'min(620px, 80vh)', overflow: 'hidden', borderRadius: radius.float, outline: 'none' },
+  root: { display: 'flex', flexDirection: 'column', width: 348, maxHeight: 'min(620px, 80vh)', overflowX: 'hidden', overflowY: 'auto', borderRadius: radius.float, outline: 'none' },
   body: { display: 'contents' },
   heading: { display: 'flex', gap: 6 },
   count: { fontWeight: 400, color: color.ink3 },
-  files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
+  files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 96 },
   form: { display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0, padding: 12, borderTopWidth: 1, borderColor: color.line },
   error: { color: color.bad },
 })
