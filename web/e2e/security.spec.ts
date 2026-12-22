@@ -1,5 +1,4 @@
 /** What a document or another person can make the editor do or show. */
-/** What a document or a link can make the editor do to whoever opens it. */
 import { expect, test } from './support/fixtures.ts'
 
 // Covers the whole page, so any click on the preview lands on it.
