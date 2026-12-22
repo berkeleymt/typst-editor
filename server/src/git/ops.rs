@@ -1006,8 +1006,9 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     // `head`, with each file the session changed put back to `from`'s version.
     // Where `head` has a file named like a folder the session's file is in,
     // that file is left out, so the two clash at commit instead of the
-    // session's files silently replacing it.
-    let overlay = |from: &git2::Tree| -> Result<git2::Tree> {
+    // session's files silently replacing it. The session keeps the whole folder
+    // then: all of it is the session's side of the clash, edited there or not.
+    let overlay = |from: &git2::Tree, folders: Option<&git2::Tree>| -> Result<git2::Tree> {
         let mut tree = head_tree.clone();
         for file in &changed {
             let entry = entry_at(from, &file.path);
@@ -1024,15 +1025,20 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
                     && entry_at(&tree, folder).is_some()
                     && !is_folder(&tree, folder);
                 if in_the_way {
-                    tree = with_entry(repo, &tree, folder, None)?;
+                    tree = with_entry(
+                        repo,
+                        &tree,
+                        folder,
+                        folders.and_then(|f| entry_at(f, folder)),
+                    )?;
                 }
             }
             tree = with_entry(repo, &tree, &file.path, entry)?;
         }
         Ok(tree)
     };
-    let new_base_tree = overlay(&base_tree)?;
-    let new_tip_tree = overlay(&tip_tree)?;
+    let new_base_tree = overlay(&base_tree, None)?;
+    let new_tip_tree = overlay(&tip_tree, Some(&tip_tree))?;
 
     let mut marks = Vec::new();
     for file in &changed {

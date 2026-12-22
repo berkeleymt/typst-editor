@@ -742,6 +742,34 @@ async fn a_folder_in_the_session_can_replace_a_file_pushed_in_its_place() {
     );
 }
 
+/// Keeping the session's folder over a file pushed in its place keeps all of
+/// the folder, not only the files edited here.
+#[tokio::test]
+async fn keeping_a_folder_keeps_the_files_nobody_edited() {
+    let app = App::start().await;
+    let files = [
+        ("main.typ", "= Title\n"),
+        ("forms/waiver.typ", "Waiver.\n"),
+        ("forms/consent.typ", "Consent.\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("forms/waiver.typ", "Mine.\n").await.ok();
+    remote.push("A file instead", &[("forms", "A file.\n")]);
+    conflict(&session, "forms").await;
+    let consent = session.read("forms/consent.typ").await;
+    assert_eq!(consent.text(), "Consent.\n");
+
+    session.resolve("forms", "mine").await.ok();
+    session.commit("Keep the folder").await.ok();
+    let committed = |path: &str| remote.read(path).unwrap();
+    assert_eq!(committed("forms/waiver.typ"), "Mine.\n");
+    assert_eq!(committed("forms/consent.typ"), "Consent.\n");
+}
+
 /// Main deletes the file that the session's folder was settled against, then
 /// puts it back: that is a new clash, not one already settled.
 #[tokio::test]
