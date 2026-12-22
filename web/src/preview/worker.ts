@@ -11,7 +11,7 @@ import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_
 
 import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
-import type { Diagnostic, FromWorker, ToWorker } from './protocol'
+import type { Diagnostic, DiagnosticPlace, FromWorker, ToWorker } from './protocol'
 
 const post = (message: FromWorker, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(message, transfer)
@@ -107,6 +107,91 @@ async function init() {
   compiler = created
 }
 
+type RawDiagnostic = { package: string; path: string; range: string; severity: string; message: string }
+
+/** Where a diagnostic starts and ends, counted from 0. The compiler reports `line:column-line:column`. */
+function spanOf({ range }: RawDiagnostic) {
+  const [start, end] = range.split('-').map((place) => {
+    const [line, column] = place.split(':').map(Number)
+    return { line: line || 0, column: column || 0 }
+  })
+  return { start, end: end ?? start }
+}
+
+/** The folder of the package a diagnostic is in, or the workspace's. */
+function rootOf(d: RawDiagnostic) {
+  const spec = /^@?([^/]+)\/([^:]+):(.+)$/.exec(d.package)
+  if (!spec) return ''
+  const [, namespace, name, version] = spec
+  if (namespace === 'local') return `/${localPackage({ namespace, name, version }, (path) => tree.has(path))}`
+  return `${UniversePackages.ROOT}${name}/${version}`
+}
+
+/** The path or package name a diagnostic is about, if it is written out there in quotes. */
+function quotedAt(d: RawDiagnostic): string | undefined {
+  const path = rootOf(d) + d.path
+  const text = live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))
+  const { start, end } = spanOf(d)
+  if (start.line !== end.line) return undefined
+  // Typst counts characters; JavaScript would count an emoji as two.
+  const written = [...(text.split('\n')[start.line] ?? '')].slice(start.column, end.column).join('')
+  return /^"([^"\\]*)"$/.exec(written)?.[1]
+}
+
+/** A path written in the file `from`, as a path from the root. */
+function resolvePath(from: string, path: string) {
+  const parts: string[] = []
+  for (const part of (path.startsWith('/') ? path : `${from}/../${path}`).split('/')) {
+    if (part === '..') parts.pop()
+    else if (part && part !== '.') parts.push(part)
+  }
+  return `/${parts.join('/')}`
+}
+
+/** Which of the missing files a diagnostic is about, if that is certain. */
+function missingAt(d: RawDiagnostic): string | undefined {
+  const missing = [...files.missing]
+  const quoted = quotedAt(d)
+  const spec = /^@preview\/([^:]+):(.+)$/.exec(quoted ?? '')
+  const folder = spec && `${UniversePackages.ROOT}${spec[1]}/${spec[2]}/`
+  const written = quoted === undefined ? undefined : rootOf(d) + resolvePath(d.path, quoted)
+  const found = missing.find((path) => (folder ? path.startsWith(folder) : path === written))
+  return found ?? (missing.length === 1 ? missing[0] : undefined)
+}
+
+/** The compiler calls every file that isn't there a directory; says what is really wrong. */
+function explain(d: RawDiagnostic): string {
+  const wrong = 'failed to load file (is a directory)'
+  if (!d.message.startsWith(wrong)) return d.message
+  const path = missingAt(d)
+  let actual = 'file not found'
+  if (path && inUniverse(path)) {
+    const name = universe.failed(path)
+    actual = name ? `couldn't download ${name}; the next edit tries again` : `file not found in the package (${path.slice(UniversePackages.ROOT.length)})`
+  } else if (path) {
+    if ([...tree.keys()].some((file) => file.startsWith(`${path.slice(1)}/`))) return d.message
+    actual = `file not found (searched at ${path.slice(1)})`
+  }
+  return actual + d.message.slice(wrong.length)
+}
+
+function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
+  const list: Diagnostic[] = []
+  for (const d of raw) {
+    const { line, column } = spanOf(d).start
+    const place: DiagnosticPlace = {
+      path: d.package ? `${d.package}: ${d.path}` : d.path.replace(/^\//, ''),
+      line: line + 1,
+      column: column + 1,
+      message: explain(d),
+    }
+    // After each error come the places that led to it, as hints.
+    if (d.severity === 'hint') list.at(-1)?.trace.push(place)
+    else list.push({ ...place, severity: d.severity === 'warning' ? 'warning' : 'error', trace: [] })
+  }
+  return list
+}
+
 async function compile(id: number, main: string) {
   if (!compiler) return
   post({ type: 'compiling', id })
@@ -122,23 +207,7 @@ async function compile(id: number, main: string) {
   })
   const vector = result ?? null
   post(
-    {
-      type: 'compiled',
-      id,
-      vector,
-      diagnostics: (diagnostics ?? []).map((d): Diagnostic => {
-        // The compiler reports `line:column-line:column`, counted from 0.
-        const [line, column] = d.range.split('-')[0].split(':').map(Number)
-        return {
-          severity: d.severity.toLowerCase().includes('warn') ? 'warning' : 'error',
-          path: d.package ? `${d.package}: ${d.path}` : d.path.replace(/^\//, ''),
-          line: (line || 0) + 1,
-          column: (column || 0) + 1,
-          message: d.message,
-        }
-      }),
-      ms: performance.now() - started,
-    },
+    { type: 'compiled', id, vector, diagnostics: toDiagnostics(diagnostics ?? []), ms: performance.now() - started },
     vector ? [vector.buffer] : [],
   )
 }

@@ -1,13 +1,18 @@
 /** Messages between the page and the Typst compiler worker. */
 
-export type Diagnostic = {
-  severity: 'error' | 'warning'
+export type DiagnosticPlace = {
   /** Path in the workspace, or the package it came from. */
   path: string
   /** Where it starts, both counted from 1. */
   line: number
   column: number
   message: string
+}
+
+export type Diagnostic = DiagnosticPlace & {
+  severity: 'error' | 'warning'
+  /** How Typst got there, innermost first: the import or call that led to it. */
+  trace: DiagnosticPlace[]
 }
 
 export type ToWorker =
