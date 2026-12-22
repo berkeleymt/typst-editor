@@ -31,8 +31,18 @@ impl Remote {
         self.push_bytes(message, &files)
     }
 
+    /// The same, by a named author.
+    pub fn push_as(&self, author: &str, message: &str, files: &[(&str, &str)]) -> Oid {
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(p, c)| (*p, c.as_bytes())).collect();
+        self.push_bytes_as(author, message, &files)
+    }
+
     /// The same, for files that aren't text.
     pub fn push_bytes(&self, message: &str, files: &[(&str, &[u8])]) -> Oid {
+        self.push_bytes_as("Someone Else", message, files)
+    }
+
+    fn push_bytes_as(&self, author: &str, message: &str, files: &[(&str, &[u8])]) -> Oid {
         let repo = self.repo();
         let parent = repo
             .find_reference("refs/heads/main")
@@ -67,7 +77,7 @@ impl Remote {
             let empty = repo.treebuilder(None).unwrap().write().unwrap();
             repo.find_tree(empty).unwrap()
         });
-        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        let who = Signature::now(author, "else@example.org").unwrap();
         let parents: Vec<_> = parent.iter().collect();
         repo.commit(
             Some("refs/heads/main"),
@@ -101,15 +111,33 @@ impl Remote {
         .collect()
     }
 
+    /// The ids of a commit's parents.
+    pub fn parents(&self, commit: Oid) -> Vec<Oid> {
+        self.repo()
+            .find_commit(commit)
+            .unwrap()
+            .parent_ids()
+            .collect()
+    }
+
     /// A file's content on `main`, if it is there.
     pub fn read(&self, path: &str) -> Option<String> {
-        self.read_bytes(path)
+        self.read_at(self.head(), path)
+    }
+
+    /// A file's content at `commit`, if it is there.
+    pub fn read_at(&self, commit: Oid, path: &str) -> Option<String> {
+        self.read_bytes_at(commit, path)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
     pub fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.read_bytes_at(self.head(), path)
+    }
+
+    fn read_bytes_at(&self, commit: Oid, path: &str) -> Option<Vec<u8>> {
         let repo = self.repo();
-        let tree = repo.find_commit(self.head()).unwrap().tree().unwrap();
+        let tree = repo.find_commit(commit).unwrap().tree().unwrap();
         let entry = tree.get_path(Path::new(path)).ok()?;
         Some(repo.find_blob(entry.id()).unwrap().content().to_vec())
     }

@@ -330,9 +330,62 @@ pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> R
     )?))
 }
 
+/// A conflict that was settled in the session before committing.
+#[derive(Debug, Clone)]
+pub struct Settled {
+    pub path: String,
+    /// The session's version before it was settled; `None` if it had deleted the file.
+    pub ours: Option<Vec<u8>>,
+    /// Identifies the version the session's edits started from; `None` if
+    /// the file didn't exist then.
+    pub base_version: Option<String>,
+    /// The names of those who edited it in the session.
+    pub edited_by: Vec<String>,
+}
+
+/// Marks a merge commit as settling a conflict in a file: `Settled-conflict: <path>`.
+const SETTLED_TRAILER: &str = "Settled-conflict: ";
+/// Follows it: who edited that file in the session, separated by `; `.
+const EDITED_BY_TRAILER: &str = "Session-side-by: ";
+
+/// How far back to look for the commit a settled file's edits started from.
+const FORK_SEARCH: usize = 2000;
+
+/// The commit the session's side of the settled files started from: the
+/// newest one on the branch where a file still has the version the edits
+/// began with, and the oldest of those if the files differ. `head` itself if
+/// one can't be found.
+fn fork_point<'r>(head: &git2::Commit<'r>, settled: &[Settled]) -> Result<git2::Commit<'r>> {
+    let mut waiting: Vec<&Settled> = settled.iter().collect();
+    let mut commit = head.clone();
+    for _ in 0..FORK_SEARCH {
+        let tree = commit.tree()?;
+        waiting.retain(|file| {
+            let version = tree
+                .get_path(Path::new(&file.path))
+                .ok()
+                .map(|e| e.id().to_string());
+            version != file.base_version
+        });
+        if waiting.is_empty() {
+            return Ok(commit);
+        }
+        match commit.parent(0) {
+            Ok(parent) => commit = parent,
+            Err(_) => break,
+        }
+    }
+    Ok(head.clone())
+}
+
 /// Squashes what the session changed since `base` into one commit on top of
 /// `branch`, and moves `branch` to it. Writes nothing if the branch changed
 /// the same files in a way that doesn't merge cleanly.
+///
+/// If conflicts were `settled` on the way, two commits are written instead,
+/// so that a wrong choice can be seen and undone from the history: the
+/// session's side as it was before settling, on top of the commit it started
+/// from, and a merge of that with the branch holding the settled result.
 pub fn squash(
     repo: &Repository,
     branch: &str,
@@ -340,12 +393,13 @@ pub fn squash(
     session: Oid,
     author: &Author,
     message: &str,
+    settled: &[Settled],
 ) -> Result<Squash> {
     let branch_ref = format!("refs/heads/{branch}");
     let head = repo.find_commit(repo.refname_to_id(&branch_ref)?)?;
     let base_tree = repo.find_commit(base)?.tree()?;
     let session_tree = repo.find_commit(session)?.tree()?;
-    if session_tree.id() == base_tree.id() {
+    if session_tree.id() == base_tree.id() && settled.is_empty() {
         return Ok(Squash::NothingToCommit);
     }
 
@@ -360,19 +414,82 @@ pub fn squash(
     }
 
     let tree = repo.find_tree(merged.write_tree_to(repo)?)?;
-    if tree.id() == head.tree_id() {
-        // The branch already has exactly these changes.
-        return Ok(Squash::NothingToCommit);
-    }
     let author = signature(author)?;
     let committer = editor_signature()?;
+    if settled.is_empty() {
+        if tree.id() == head.tree_id() {
+            // The branch already has exactly these changes.
+            return Ok(Squash::NothingToCommit);
+        }
+        let commit = repo.commit(
+            Some(&branch_ref),
+            &author,
+            &committer,
+            message,
+            &tree,
+            &[&head],
+        )?;
+        return Ok(Squash::Committed(commit));
+    }
+
+    // The session's side: where it started, with the files being committed as
+    // the session had them, the settled ones from before they were settled.
+    let fork = fork_point(&head, settled)?;
+    let fork_tree = fork.tree()?;
+    let mut files: std::collections::BTreeMap<String, Option<(Oid, FileMode)>> = Default::default();
+    for file in changed_files(repo, base, session)? {
+        let entry = session_tree.get_path(Path::new(&file.path)).ok();
+        files.insert(file.path, entry.map(|e| (e.id(), file_mode(&e))));
+    }
+    for file in settled {
+        let mode = [&session_tree, &head.tree()?, &fork_tree]
+            .iter()
+            .find_map(|tree| tree.get_path(Path::new(&file.path)).ok())
+            .map(|e| file_mode(&e))
+            .unwrap_or(FileMode::Blob);
+        let entry = match &file.ours {
+            Some(content) => Some((repo.blob(content)?, mode)),
+            None => None,
+        };
+        files.insert(file.path.clone(), entry);
+    }
+    let mut ours = TreeUpdateBuilder::new();
+    for (path, entry) in &files {
+        match entry {
+            Some((id, mode)) => {
+                ours.upsert(path, *id, *mode)?;
+            }
+            None if fork_tree.get_path(Path::new(path)).is_ok() => {
+                ours.remove(path)?;
+            }
+            None => {}
+        }
+    }
+    let ours_tree = repo.find_tree(ours.create_updated(repo, &fork_tree)?)?;
+    let summary = message.lines().next().unwrap_or_default();
+    let ours_commit = repo.commit(
+        None,
+        &author,
+        &committer,
+        &format!("Before settling conflicts: {summary}"),
+        &ours_tree,
+        &[&fork],
+    )?;
+
+    let trailers: Vec<String> = settled
+        .iter()
+        .map(|file| {
+            let names = file.edited_by.join("; ");
+            format!("{SETTLED_TRAILER}{}\n{EDITED_BY_TRAILER}{names}", file.path)
+        })
+        .collect();
     let commit = repo.commit(
         Some(&branch_ref),
         &author,
         &committer,
-        message,
+        &format!("{}\n\n{}", message.trim_end(), trailers.join("\n")),
         &tree,
-        &[&head],
+        &[&head, &repo.find_commit(ours_commit)?],
     )?;
     Ok(Squash::Committed(commit))
 }
@@ -649,6 +766,93 @@ pub struct HistoryEntry {
     pub time: i64,
     /// The first line of the message.
     pub summary: String,
+    /// Set if this commit settled a conflict (in the file asked about, if one was).
+    pub resolved: Option<ResolvedConflict>,
+}
+
+/// A conflict settled by a commit. Either original can be read at its commit
+/// and restored from it.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ResolvedConflict {
+    /// The commit holding the session's side, as it was before settling.
+    pub ours: String,
+    /// The commit holding the default branch's side.
+    pub theirs: String,
+    /// The files it settled.
+    pub paths: Vec<String>,
+    /// Who edited those files in the session.
+    pub ours_by: Vec<String>,
+    /// Who committed the default branch's side: the authors of its commits to
+    /// those files since the session's side started.
+    pub theirs_by: Vec<String>,
+}
+
+/// The conflict `commit` settled, if it is one of the editor's merges; only
+/// in `path`, if one is given.
+fn resolved_conflict(
+    repo: &Repository,
+    commit: &git2::Commit,
+    path: Option<&str>,
+) -> Option<ResolvedConflict> {
+    if commit.parent_count() != 2 {
+        return None;
+    }
+    let mut paths: Vec<String> = Vec::new();
+    let mut ours_by: Vec<String> = Vec::new();
+    let mut wanted = false;
+    for line in commit.message().ok()?.lines() {
+        if let Some(settled) = line.strip_prefix(SETTLED_TRAILER) {
+            wanted = path.is_none_or(|path| path == settled);
+            if wanted {
+                paths.push(settled.to_owned());
+            }
+        } else if let Some(names) = line.strip_prefix(EDITED_BY_TRAILER)
+            && wanted
+        {
+            for name in names.split("; ").filter(|name| !name.is_empty()) {
+                if !ours_by.iter().any(|n| n == name) {
+                    ours_by.push(name.to_owned());
+                }
+            }
+        }
+    }
+    if paths.is_empty() {
+        return None;
+    }
+
+    // The branch's commits to these files since the session's side started.
+    let (theirs, ours) = (commit.parent(0).ok()?, commit.parent(1).ok()?);
+    let fork = repo.merge_base(theirs.id(), ours.id()).ok()?;
+    let versions = |commit: &git2::Commit| -> Vec<Option<Oid>> {
+        let tree = commit.tree().ok();
+        paths
+            .iter()
+            .map(|path| Some(tree.as_ref()?.get_path(Path::new(path)).ok()?.id()))
+            .collect()
+    };
+    let mut theirs_by: Vec<String> = Vec::new();
+    let mut at = theirs.clone();
+    for _ in 0..FORK_SEARCH {
+        if at.id() == fork {
+            break;
+        }
+        let Ok(parent) = at.parent(0) else { break };
+        if versions(&at) != versions(&parent) {
+            let name = at.author().name().unwrap_or("Unknown").to_owned();
+            if !theirs_by.contains(&name) {
+                theirs_by.push(name);
+            }
+        }
+        at = parent;
+    }
+    Some(ResolvedConflict {
+        ours: ours.id().to_string(),
+        theirs: theirs.id().to_string(),
+        paths,
+        ours_by,
+        theirs_by,
+    })
 }
 
 /// The commits leading up to `from`, newest first; with `path`, only those
@@ -670,7 +874,12 @@ pub fn history(
             break;
         }
         let parent = commit.parent(0).ok();
-        let changed = path.is_none() || blob_at(&commit) != parent.as_ref().and_then(blob_at);
+        // A settled conflict is part of the file's history even if the file
+        // came out as the branch already had it.
+        let resolved = resolved_conflict(repo, &commit, path);
+        let changed = path.is_none()
+            || resolved.is_some()
+            || blob_at(&commit) != parent.as_ref().and_then(blob_at);
         if changed {
             let author = commit.author();
             entries.push(HistoryEntry {
@@ -683,6 +892,7 @@ pub fn history(
                     .flatten()
                     .unwrap_or_default()
                     .to_owned(),
+                resolved,
             });
         }
         next = parent;
@@ -881,7 +1091,7 @@ mod tests {
         );
 
         let Squash::Committed(commit) =
-            squash(&repo, "main", base, tip, &author(), "Edit title").unwrap()
+            squash(&repo, "main", base, tip, &author(), "Edit title", &[]).unwrap()
         else {
             panic!("expected a commit");
         };
@@ -952,7 +1162,7 @@ mod tests {
 
         let tip = ref_head(&repo, &session).unwrap();
         let Squash::Committed(commit) =
-            squash(&repo, "main", base, tip, &author(), "Mine").unwrap()
+            squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap()
         else {
             panic!("expected a commit");
         };
@@ -988,7 +1198,8 @@ mod tests {
         .unwrap();
 
         let tip = ref_head(&repo, &session).unwrap();
-        let Squash::Conflicts(paths) = squash(&repo, "main", base, tip, &author(), "Mine").unwrap()
+        let Squash::Conflicts(paths) =
+            squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap()
         else {
             panic!("expected conflicts");
         };
@@ -1002,7 +1213,7 @@ mod tests {
         let (session, base) = start_session(&repo);
         let tip = ref_head(&repo, &session).unwrap();
         assert!(matches!(
-            squash(&repo, "main", base, tip, &author(), "Nothing").unwrap(),
+            squash(&repo, "main", base, tip, &author(), "Nothing", &[]).unwrap(),
             Squash::NothingToCommit
         ));
     }
@@ -1029,7 +1240,7 @@ mod tests {
         )
         .unwrap();
         let tip = ref_head(&repo, &session).unwrap();
-        squash(&repo, "main", base, tip, &author(), "Mine").unwrap();
+        squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap();
         assert!(push(&repo, "main", &None).is_err());
     }
 
@@ -1074,7 +1285,7 @@ mod tests {
             }]
         );
         assert!(matches!(
-            squash(&repo, "main", new_base, tip, &author(), "Mine").unwrap(),
+            squash(&repo, "main", new_base, tip, &author(), "Mine", &[]).unwrap(),
             Squash::Committed(_)
         ));
     }
@@ -1176,7 +1387,7 @@ mod tests {
             let tip = repo.refname_to_id(&session).unwrap();
             assert!(conflicts(&repo, "main", new_base, tip).unwrap().is_empty());
             let Squash::Committed(commit) =
-                squash(&repo, "main", new_base, tip, &author(), "Resolved").unwrap()
+                squash(&repo, "main", new_base, tip, &author(), "Resolved", &[]).unwrap()
             else {
                 panic!("expected a commit");
             };

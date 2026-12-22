@@ -324,6 +324,10 @@ struct SessionView {
     /// Files also changed on the default branch that don't merge; they block
     /// committing them.
     conflicts: Vec<ConflictView>,
+    /// Files whose conflict was settled and that haven't been committed since.
+    /// They can be committed even when they are no longer in `changes` (the
+    /// default branch's version was taken): the commit records both sides.
+    settled: Vec<String>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -371,11 +375,17 @@ async fn show_session(
             edited_by,
         });
     }
+    let settled = db::settled_conflicts(&state.db, session.id)
+        .await?
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
     Ok(Json(SessionView {
         session,
         files,
         changes,
         conflicts: views,
+        settled,
     }))
 }
 
@@ -1261,17 +1271,24 @@ async fn commit(
                 let refname = session.branch.clone();
                 let token = repo.token().await?;
                 let renames = db::session_renames(&db, session.id).await?;
+                let mut settled = db::settled_conflicts(&db, session.id).await?;
                 let outcome = repo
                     .run(move |r| {
                         let (mut base, mut tip) = (base, ops::ref_head(r, &refname)?);
                         // Only the session's changed files can be chosen; a renamed
                         // one goes with both its old and new path.
-                        let mut paths = match paths {
+                        let paths = match paths {
                             Some(paths) => {
                                 let changed = ops::changed_files(r, base, tip)?;
-                                if !paths.iter().all(|p| changed.iter().any(|f| f.path == *p)) {
+                                let known = |p: &String| {
+                                    changed.iter().any(|f| f.path == *p)
+                                        || settled.iter().any(|f| f.path == *p)
+                                };
+                                if !paths.iter().all(known) {
                                     return Ok(None);
                                 }
+                                // Only the chosen files' settled conflicts are recorded.
+                                settled.retain(|f| paths.contains(&f.path));
                                 Some(ops::with_both_sides(paths, &changed, &renames))
                             }
                             None => None,
@@ -1292,25 +1309,22 @@ async fn commit(
                             }
                             // What goes to the default branch: all of the session, or
                             // the chosen files.
-                            let chosen = match &mut paths {
+                            let chosen = match &paths {
                                 Some(paths) => {
                                     let changed = ops::changed_files(r, base, tip)?;
-                                    paths.retain(|p| changed.iter().any(|f| f.path == *p));
-                                    if paths.is_empty() {
-                                        return Ok(Some((
-                                            Squash::NothingToCommit,
-                                            None,
-                                            moved,
-                                            None,
-                                        )));
-                                    }
-                                    ops::select(r, base, tip, paths)?.ok_or_else(|| {
+                                    let still: Vec<String> = paths
+                                        .iter()
+                                        .filter(|p| changed.iter().any(|f| f.path == **p))
+                                        .cloned()
+                                        .collect();
+                                    ops::select(r, base, tip, &still)?.ok_or_else(|| {
                                         anyhow::anyhow!("a chosen file is unchanged")
                                     })?
                                 }
                                 None => tip,
                             };
-                            let outcome = ops::squash(r, &branch, base, chosen, &author, &message)?;
+                            let outcome =
+                                ops::squash(r, &branch, base, chosen, &author, &message, &settled)?;
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(Some((outcome, None, moved, paths)));
                             };
@@ -1351,7 +1365,9 @@ async fn commit(
         })
         .await??;
     let Some(outcome) = outcome else {
-        return Err(bad("only files the session has changed can be committed"));
+        return Err(bad(
+            "only files the session has changed or settled can be committed",
+        ));
     };
 
     match outcome {
@@ -1439,18 +1455,29 @@ async fn resolve(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
                 let (refname, file) = (session.branch.clone(), path.clone());
-                let (resolved, before, after) = repo
+                let (resolved, before, after, started_from) = repo
                     .run(move |r| {
+                        let started_from = ops::file_version(r, base, &file)?;
                         let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         let seen = mine_version.as_deref();
                         let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
-                        Ok((resolved, before, after))
+                        Ok((resolved, before, after, started_from))
                     })
                     .await?;
                 let mut kept = None;
                 if let Resolved::Done(new_base) = resolved {
                     db::set_session_base(&db, session_id, &new_base.to_string()).await?;
+                    // The commit that takes this file records the session's side.
+                    db::record_settled_conflict(
+                        &db,
+                        session_id,
+                        &path,
+                        before.as_deref(),
+                        started_from.as_deref(),
+                        &user_id,
+                    )
+                    .await?;
                     // What the session had is saved, as a restore does.
                     if let Some(before) = before.filter(|b| replaces && after.as_ref() != Some(b)) {
                         kept = Some(

@@ -195,7 +195,7 @@ pub async fn session_renames(db: &PgPool, session_id: Uuid) -> Result<Vec<(Strin
 }
 
 /// These files' changes left the session (committed or discarded): forget who
-/// edited them and that they were renamed. All files, if `paths` is `None`.
+/// edited them, that they were renamed, and conflicts settled in them. All files, if `paths` is `None`.
 pub async fn forget_file_changes(
     db: &PgPool,
     session_id: Uuid,
@@ -204,6 +204,14 @@ pub async fn forget_file_changes(
     let mut tx = db.begin().await?;
     sqlx::query(
         "DELETE FROM file_edits WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))",
+    )
+    .bind(session_id)
+    .bind(paths)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM settled_conflicts
+         WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))",
     )
     .bind(session_id)
     .bind(paths)
@@ -249,4 +257,60 @@ pub async fn move_file_edits(db: &PgPool, session_id: Uuid, from: &str, to: &str
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Notes that a conflict on `path` was settled, with the session's side as it
+/// was. Settling the same file again before it is committed keeps the first:
+/// that is the side nobody had touched up yet.
+pub async fn record_settled_conflict(
+    db: &PgPool,
+    session_id: Uuid,
+    path: &str,
+    ours: Option<&[u8]>,
+    base_version: Option<&str>,
+    settled_by: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO settled_conflicts (session_id, path, ours, base_version, settled_by)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(session_id)
+    .bind(path)
+    .bind(ours)
+    .bind(base_version)
+    .bind(settled_by)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The session's settled conflicts that haven't been committed, by path.
+pub async fn settled_conflicts(
+    db: &PgPool,
+    session_id: Uuid,
+) -> Result<Vec<crate::git::ops::Settled>> {
+    let rows: Vec<(String, Option<Vec<u8>>, Option<String>)> = sqlx::query_as(
+        "SELECT path, ours, base_version FROM settled_conflicts
+         WHERE session_id = $1 ORDER BY path",
+    )
+    .bind(session_id)
+    .fetch_all(db)
+    .await?;
+    let mut settled = Vec::new();
+    for (path, ours, base_version) in rows {
+        let edited_by = file_editors(db, session_id, &path)
+            .await?
+            .1
+            .into_iter()
+            .map(|editor| editor.name)
+            .collect();
+        settled.push(crate::git::ops::Settled {
+            path,
+            ours,
+            base_version,
+            edited_by,
+        });
+    }
+    Ok(settled)
 }

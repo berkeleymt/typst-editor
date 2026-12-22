@@ -371,3 +371,175 @@ async fn a_revert_on_main_is_not_undone_by_a_session_that_made_the_same_change()
     assert_eq!(remote.read("main.typ").unwrap(), "= New title\n");
     assert_eq!(remote.read("new.typ").unwrap(), "New.\n");
 }
+
+/// A commit that had a conflict settled on the way records both sides in git:
+/// the session's side as its own commit, merged with main's. A wrong choice
+/// can then be seen in the file's history and either original restored.
+#[tokio::test]
+async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
+    let app = App::start().await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let commit = format!("{}/commit", session.path);
+    let resolve = format!("{}/resolve", session.path);
+    let started = remote.head();
+
+    // Without a conflict a commit is one commit, as before.
+    session.write("logo.png", "a new picture").await.ok();
+    session.commit("New picture").await.ok();
+    assert_eq!(remote.log()[0].parents, 1);
+    let history = ada.get("/api/w/docs/history?path=logo.png").await.json();
+    assert_eq!(history[0]["resolved"], Value::Null);
+
+    // Grace writes in main.typ, Ada in other.typ; someone outside changes both.
+    let mut g = grace.session("docs", &session.id).live().await;
+    g.open("main.typ").await;
+    g.append("main.typ", "Grace's line.\n").await;
+    let graces = "= Title\n\nOne.\n\nTwo.\nGrace's line.\n";
+    session.saved("main.typ", graces).await;
+    session.write("other.typ", "Ada's other.\n").await.ok();
+    session.write("new.typ", "New.\n").await.ok();
+    remote.push("Unrelated", &[("unrelated.typ", "Unrelated.\n")]);
+    let fork = remote.head();
+    remote.push_as(
+        "Outsider",
+        "Rewrite",
+        &[
+            ("main.typ", "= Rewritten\n"),
+            ("other.typ", "Main's other.\n"),
+        ],
+    );
+    let theirs = remote.head();
+
+    // Ada takes main's version of main.typ, by mistake, and merges other.typ by hand.
+    let c = conflict(&session, "main.typ").await;
+    ada.post(
+        &resolve,
+        json!({ "path": "main.typ", "keep": "theirs", "mine_version": c["mine_version"] }),
+    )
+    .await
+    .ok();
+    merged(
+        &session,
+        "other.typ",
+        "Ada's and main's other.\n",
+        &conflict(&session, "other.typ").await["theirs_version"],
+    )
+    .await
+    .ok();
+    // She touches up the merge afterwards; "our side" stays what it was before settling.
+    session
+        .write("other.typ", "Ada's and main's other, tidied.\n")
+        .await
+        .ok();
+    let view = session.view().await;
+    assert_eq!(support::names(&view["changes"]), ["new.typ", "other.typ"]);
+    assert_eq!(view["settled"], json!(["main.typ", "other.typ"]));
+
+    // Committing only main.typ, which is no longer a change, still records the conflict.
+    let only = json!({ "message": "Take the rewrite", "paths": ["main.typ"] });
+    assert!(ada.post(&commit, only).await.json()["commit"].is_string());
+    assert_eq!(remote.read("main.typ").unwrap(), "= Rewritten\n");
+    assert_eq!(remote.read("other.typ").unwrap(), "Main's other.\n");
+    let view = session.view().await;
+    assert_eq!(view["settled"], json!(["other.typ"]));
+    assert_eq!(support::names(&view["changes"]), ["new.typ", "other.typ"]);
+
+    // On main it is a merge: main's side, and our side on top of where our edits started.
+    let merge = remote.parents(remote.head());
+    assert_eq!(merge.len(), 2);
+    assert_eq!(merge[0], theirs);
+    assert_eq!(remote.parents(merge[1]), [fork]);
+    assert_eq!(remote.read_at(merge[1], "main.typ").unwrap(), graces);
+    assert_eq!(remote.read_at(merge[1], "other.typ").unwrap(), "Other.\n");
+    assert_eq!(remote.read_at(merge[1], "new.typ"), None);
+    assert_ne!(started, fork);
+
+    // The file's history shows it, with both originals and the names on each side.
+    let history = ada.get("/api/w/docs/history?path=main.typ").await.json();
+    let entry = &history[0];
+    assert_eq!(entry["summary"], "Take the rewrite");
+    assert_eq!(entry["commit"], remote.head().to_string());
+    let resolved = &entry["resolved"];
+    assert_eq!(resolved["ours"], merge[1].to_string());
+    assert_eq!(resolved["theirs"], theirs.to_string());
+    assert_eq!(resolved["paths"], json!(["main.typ"]));
+    assert_eq!(resolved["ours_by"], json!(["Grace"]));
+    assert_eq!(resolved["theirs_by"], json!(["Outsider"]));
+    assert_eq!(history[1]["summary"], "Rewrite");
+    assert_eq!(history[1]["resolved"], Value::Null);
+    let file = |commit: &Value| {
+        format!(
+            "/api/w/docs/history/{}/files/main.typ",
+            commit.as_str().unwrap()
+        )
+    };
+    assert_eq!(ada.get(&file(&resolved["ours"])).await.text(), graces);
+    assert_eq!(
+        ada.get(&file(&resolved["theirs"])).await.text(),
+        "= Rewritten\n"
+    );
+    // It isn't part of another file's history.
+    let other = ada
+        .get("/api/w/docs/history?path=unrelated.typ")
+        .await
+        .json();
+    assert_eq!(other[0]["summary"], "Unrelated");
+
+    // The wrong choice is undone by restoring our side from that commit.
+    let restore = format!("{}/restore", session.path);
+    ada.post(
+        &restore,
+        json!({ "path": "main.typ", "commit": resolved["ours"] }),
+    )
+    .await
+    .ok();
+    g.shows("main.typ", graces).await;
+
+    // Committing the rest records other.typ's conflict, with our side as it
+    // was before the merge and the touch-up.
+    assert!(
+        ada.post(&commit, json!({ "message": "The rest" }))
+            .await
+            .json()["commit"]
+            .is_string()
+    );
+    assert_eq!(
+        remote.read("other.typ").unwrap(),
+        "Ada's and main's other, tidied.\n"
+    );
+    assert_eq!(remote.read("main.typ").unwrap(), graces);
+    assert_eq!(remote.read("new.typ").unwrap(), "New.\n");
+    let history = ada.get("/api/w/docs/history?path=other.typ").await.json();
+    let resolved = &history[0]["resolved"];
+    assert_eq!(resolved["paths"], json!(["other.typ"]));
+    assert_eq!(resolved["ours_by"], json!(["Ada"]));
+    let ours = format!(
+        "/api/w/docs/history/{}/files/other.typ",
+        resolved["ours"].as_str().unwrap()
+    );
+    assert_eq!(ada.get(&ours).await.text(), "Ada's other.\n");
+    assert_eq!(session.view().await["settled"], json!([]));
+    assert_eq!(session.view().await["changes"], json!([]));
+    // The whole workspace's history lists each press of Commit once.
+    let all = ada.get("/api/w/docs/history").await.json();
+    let summaries: Vec<&str> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        summaries[..4],
+        ["The rest", "Take the rewrite", "Rewrite", "Unrelated"]
+    );
+
+    // The next commit, with no conflict, is a single commit again.
+    session.write("new.typ", "Newer.\n").await.ok();
+    session.commit("Plain").await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 1);
+}
