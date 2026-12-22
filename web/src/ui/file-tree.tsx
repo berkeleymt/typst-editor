@@ -19,14 +19,14 @@ const styles = stylex.create({
   row: {
     display: 'flex',
     alignItems: 'center',
-    height: 26,
+    height: 28,
     borderRadius: radius.control,
     color: color.ink2,
     cursor: 'default',
     userSelect: 'none',
   },
   // Edge to edge, as in a code editor.
-  tight: { height: 25, borderRadius: 0 },
+  tight: { height: 28, borderRadius: 0 },
   // Rows float in from the edges; the resize handle adds the rest of the gap on the right.
   bare: { borderRadius: radius.control },
   person: { display: 'grid', flexShrink: 0 },
@@ -52,7 +52,7 @@ const styles = stylex.create({
   input: {
     flexGrow: 1,
     minWidth: 0,
-    height: 22,
+    height: 24,
     paddingInline: 5,
     marginLeft: -6,
     borderRadius: radius.inner,

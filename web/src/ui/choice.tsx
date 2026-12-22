@@ -57,7 +57,7 @@ const styles = stylex.create({
   group: {
     display: 'inline-flex',
     width: 'fit-content',
-    height: 28,
+    height: 30,
     padding: 2,
     borderRadius: radius.control,
     backgroundColor: color.pressed,
