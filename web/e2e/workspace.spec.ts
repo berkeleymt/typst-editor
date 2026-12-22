@@ -146,3 +146,16 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   await page.reload()
   await expect(await openSettings()).not.toBeChecked()
 })
+
+test('closing the history brings back the open files', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('other.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'History' }).click()
+  await page.getByRole('button', { name: 'Close history' }).click()
+  await expect(page.locator('.cm-content')).toContainText('Main')
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
+})
