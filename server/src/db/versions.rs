@@ -26,6 +26,16 @@ pub async fn record_file_edits(
     Ok(())
 }
 
+/// Notes that one person edited `path` just now.
+pub async fn record_file_edit(
+    db: &PgPool,
+    session_id: Uuid,
+    path: &str,
+    user_id: &str,
+) -> Result<()> {
+    record_file_edits(db, session_id, path, &[user_id.to_owned()]).await
+}
+
 /// Credits the editors of `from` with `to` as well, and forgets `from`.
 pub async fn merge_file_edits(db: &PgPool, session_id: Uuid, from: &str, to: &str) -> Result<()> {
     sqlx::query(
@@ -123,19 +133,6 @@ pub async fn file_editors_since(
     .await?)
 }
 
-/// A file's content from just before it was replaced.
-#[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
-#[ts(export)]
-pub struct SavedVersion {
-    pub id: Uuid,
-    pub path: String,
-    /// Whose action replaced it.
-    pub replaced_by: String,
-    #[serde(with = "time::serde::rfc3339")]
-    #[ts(type = "string")]
-    pub created_at: OffsetDateTime,
-}
-
 pub async fn save_version(
     db: &PgPool,
     session_id: Uuid,
@@ -156,24 +153,6 @@ pub async fn save_version(
     .execute(db)
     .await?;
     Ok(id)
-}
-
-/// The session's saved versions, newest first; of one file if `path` is given.
-pub async fn saved_versions(
-    db: &PgPool,
-    session_id: Uuid,
-    path: Option<&str>,
-) -> Result<Vec<SavedVersion>> {
-    Ok(sqlx::query_as(
-        "SELECT v.id, v.path, u.name AS replaced_by, v.created_at
-         FROM saved_versions v JOIN users u ON u.id = v.replaced_by
-         WHERE v.session_id = $1 AND ($2::text IS NULL OR v.path = $2)
-         ORDER BY v.created_at DESC",
-    )
-    .bind(session_id)
-    .bind(path)
-    .fetch_all(db)
-    .await?)
 }
 
 /// A saved version's content, from any session of the workspace.
