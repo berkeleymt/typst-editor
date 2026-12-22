@@ -129,6 +129,8 @@ function Workspace({ slug }: { slug: string }) {
   // An older version is only read, but the session stays connected for when this comes back to it.
   const sessionId = browsed ? null : joinedId
   const { data: session } = useQuery({ ...sessionQuery(slug, sessionId ?? ''), enabled: sessionId !== null })
+  // Still there while an older commit is on screen.
+  const { data: joined } = useQuery({ ...sessionQuery(slug, joinedId ?? ''), enabled: joinedId !== null })
   const { data: newest } = useQuery({ ...mainQuery(slug), enabled: sessionId === null && !browsed })
   const { data: older, error: missing } = useQuery({ ...filesAtQuery(slug, browsed ?? ''), enabled: !!browsed })
   const { data: browsedEntry } = useQuery({ ...logEntryQuery(slug, browsed ?? ''), enabled: !!browsed })
@@ -691,6 +693,8 @@ function Workspace({ slug }: { slug: string }) {
               onAbout={setHistoryAbout}
               query={historyQuery}
               onQuery={setHistoryQuery}
+              working={joinedId && joined ? { base: joined.base_commit, paths: [...new Set([...joined.changes.map(({ path }) => path), ...joined.settled])] } : null}
+              onOpenWorking={showChanges}
               selected={openCommit}
               onOpen={({ id }, names) => {
                 setOpenedFor(names.length > 0 ? { commit: id, names } : null)

@@ -14,6 +14,9 @@ const version = (page: Page, summary: string) => versions(page).getByRole('row',
 /** What the chosen entry changed. */
 const shown = (page: Page) => page.getByRole('article')
 
+/** The edits that aren't committed, above the commits. */
+const working = (page: Page) => versions(page).getByRole('row', { name: /^(Uncommitted changes|No changes)/ })
+
 const find = (page: Page) => page.getByRole('searchbox', { name: 'Find a commit' })
 
 async function openHistory({ page, session }: Person) {
@@ -62,7 +65,8 @@ test('the history lists every commit and shows what each one changed', async ({ 
 
   const { page } = alice
   await openHistory(alice)
-  await expect(versions(page).getByRole('row')).toHaveCount(4)
+  // Four commits, under the working copy.
+  await expect(versions(page).getByRole('row')).toHaveCount(5)
   await look(page, 'Change notes.typ')
   await expect(shown(page)).toContainText('From outside.')
   await look(page, 'Open the doors earlier')
@@ -102,7 +106,7 @@ test('commits are found by their words, person, files and id', async ({ startSes
   const { page } = alice
   const rows = versions(page).getByRole('row')
   await openHistory(alice)
-  await expect(rows).toHaveCount(4)
+  await expect(rows).toHaveCount(5)
   await find(page).fill('chapters/')
   await expect(rows).toHaveCount(2)
   await find(page).fill('main bob')
@@ -156,6 +160,32 @@ test("a deleted file and a file's earlier names can be found", async ({ startSes
   await expect(versions(page).getByRole('row')).toHaveCount(2)
   await version(page, 'Change').click()
   await expect(shown(page)).toContainText('Bring a pencil.')
+})
+
+test('the uncommitted edits are above the commits and open the changes', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  await openHistory(alice)
+  await expect(versions(page).getByRole('row').first()).toHaveAccessibleName('No changes')
+  await page.keyboard.press('Escape')
+
+  await alice.replace('main.typ', '= Handbook\n')
+  await openList(page)
+  await expect(versions(page).getByRole('row').first()).toContainText('Uncommitted changes1 file')
+  await find(page).fill('change')
+  await expect(working(page)).toBeHidden()
+  await find(page).fill('')
+  await browseAt(page, 'Change main.typ, chapters/rooms.typ')
+  await openList(page)
+  await working(page).click()
+  await expect(page.getByRole('tab', { name: 'Uncommitted changes' }).or(page.getByRole('region', { name: 'Changes', exact: true })).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /, history$/ })).toHaveText('main*')
+
+  await page.keyboard.press('Escape')
+  await alice.open('chapters/rooms.typ')
+  await page.getByRole('button', { name: 'File history' }).click()
+  await versions(page).waitFor()
+  await expect(working(page)).toBeHidden()
 })
 
 test('a link to an old saved copy opens it', async ({ startSession, server }) => {

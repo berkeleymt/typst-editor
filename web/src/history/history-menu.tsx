@@ -25,6 +25,9 @@ const styles = stylex.create({
   selected: { backgroundColor: color.pressed },
   graph: { flexShrink: 0, color: color.ink3 },
   when: { flexShrink: 0, width: 58, textAlign: 'end', fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
+  working: { color: color.accentText },
+  clean: { color: color.ink3 },
+  count: { flexShrink: 0, fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums' },
   browse: { display: 'flex' },
   away: { opacity: 0 },
   center: { display: 'grid', placeItems: 'center', flexGrow: 1, minHeight: 0, color: color.ink3 },
@@ -44,6 +47,15 @@ function Graph({ entry, isFirst, isLast, isWhole }: { entry: LogEntry; isFirst: 
   )
 }
 
+/** The edits on top of the branch, not committed yet. */
+export type WorkingCopy = {
+  /** The commit they are made on. */
+  base: string
+  paths: string[]
+}
+
+const WORKING_COPY = 'working-copy'
+
 /** Which commits to list: every one, or a file's. */
 export type HistoryAbout = { path?: string }
 
@@ -56,6 +68,10 @@ type Props = {
   onAbout: (about: HistoryAbout | null) => void
   query: string
   onQuery: (query: string) => void
+  /** Listed above the commits. Null while not editing. */
+  working: WorkingCopy | null
+  /** Of one file, if its history is what is open. */
+  onOpenWorking: (path?: string) => void
   /** The entry open in a tab. */
   selected?: string
   /** With every name the file has had, if these are a file's. */
@@ -80,7 +96,7 @@ export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
 
 type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & { path?: string; onAll: () => void; onClose: () => void }
 
-function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
+function Commits({ slug, path, query, onQuery, working, onOpenWorking, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
   const q = useDeferredValue(query.trim())
   const log = useInfiniteQuery({ ...logQuery(slug, { path, q }), placeholderData: keepPreviousData })
   // Something new shifts the pages after it, which can repeat an entry.
@@ -89,6 +105,33 @@ function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen,
   const open = (entry: LogEntry) => {
     onClose()
     onOpen(entry, log.data?.pages[0].names ?? [])
+  }
+
+  // Like a commit, it is listed when it matches: any search is for commits, and a file's history has only what changed it.
+  const top = working && !q && (!path || working.paths.includes(path)) ? working : null
+  const isOnNewest = top?.base === entries.find((entry) => entry.kind === 'commit')?.id
+  const openWorking = () => {
+    onClose()
+    onOpenWorking(path)
+  }
+
+  function workingRow({ paths }: WorkingCopy) {
+    const title = paths.length > 0 ? 'Uncommitted changes' : 'No changes'
+    return (
+      <GridListItem
+        id={WORKING_COPY}
+        textValue={title}
+        onAction={openWorking}
+        className={(s) => cls(styles.row, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusRow)}
+      >
+        <svg aria-hidden width={26} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph, styles.working)}>
+          {isOnNewest && !path && <path d="M10 19V30" />}
+          <circle cx={10} cy={15} r={4} />
+        </svg>
+        <span {...stylex.props(shared.grow, shared.truncate, paths.length === 0 && styles.clean)}>{title}</span>
+        {paths.length > 0 && !path && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
+      </GridListItem>
+    )
   }
 
   function row(entry: LogEntry, i: number) {
@@ -103,7 +146,7 @@ function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen,
       >
         {(s) => (
           <>
-            <Graph entry={entry} isFirst={i === 0} isLast={i === entries.length - 1 && !log.hasNextPage} isWhole={!q && !path} />
+            <Graph entry={entry} isFirst={i === 0 && !(top && isOnNewest)} isLast={i === entries.length - 1 && !log.hasNextPage} isWhole={!q && !path} />
             <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
             {entry.kind === 'commit' && (
               <span {...stylex.props(styles.browse, !s.isHovered && !s.isFocusVisible && !s.isFocusVisibleWithin && styles.away)}>
@@ -146,7 +189,7 @@ function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen,
         </div>
       )
     }
-    if (entries.length === 0) {
+    if (entries.length === 0 && !top) {
       return (
         <div {...stylex.props(styles.center)}>
           <EmptyState title="Nothing matches">Try other words.</EmptyState>
@@ -155,6 +198,7 @@ function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen,
     }
     return (
       <GridList ref={list} aria-label="Commits" className={cls(styles.list)}>
+        {top && workingRow(top)}
         {entries.map(row)}
         {log.hasNextPage && (
           <GridListLoadMoreItem
@@ -180,6 +224,7 @@ function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen,
         onChange={onQuery}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') list.current?.querySelector<HTMLElement>('[role=row]')?.focus()
+          else if (e.key === 'Enter' && top) openWorking()
           else if (e.key === 'Enter' && entries[0] && !log.isPlaceholderData) open(entries[0])
           // React Aria's own Escape would only empty the box.
           else if (e.key === 'Escape') onClose()
