@@ -32,6 +32,7 @@ export function useFileChange(slug: string, session: SessionView, path: string, 
     before,
     after,
     counts,
+    isLoading: base.isLoading || current.isLoading,
     isBinary: isImage(path) || base.data?.kind === 'binary' || current.data?.kind === 'binary',
     error: base.error ?? current.error,
   }

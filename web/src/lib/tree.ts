@@ -30,6 +30,12 @@ export function buildTree(paths: string[], emptyFolders: string[] = []): TreeNod
   return root.children!
 }
 
+/** The paths in the order the file tree shows them. */
+export function inTreeOrder(paths: string[]): string[] {
+  const read = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.children ? read(n.children) : [n.path]))
+  return read(buildTree(paths))
+}
+
 /** Where `path` is after `from`, itself or a folder it is in, has moved to `to`. */
 export const movedPath = (path: string, from: string, to: string) =>
   path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path

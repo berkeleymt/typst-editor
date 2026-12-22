@@ -73,8 +73,7 @@ test('a refused push says why, and the same commit goes in once it is let throug
   await expectText([alice], 'main.typ', 'Alpha typed\nBravo\nCharlie')
 
   server.refusePushes(repo, 'main is protected')
-  await page.getByRole('button', { name: 'Commit 1' }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   await panel.getByLabel('What changed').fill('Type more')
   await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
   await expect(panel.getByRole('alert')).toContainText('main is protected')

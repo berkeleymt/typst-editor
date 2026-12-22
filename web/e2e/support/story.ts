@@ -217,7 +217,7 @@ export class Story {
           const text = [first + piece.letter.repeat(SIZE), ...others].join('\n')
           this.server.push(this.session.repo, { [file.path]: text })
           await expect.poll(() => person.savedText(file.path), 'the push arrives').not.toBe(before)
-          file.behind = !(await person.savedText(file.path)).includes(piece.letter)
+          file.behind = !(await person.savedText(file.path))!.includes(piece.letter)
         })
       }
       case 'crash':
@@ -245,7 +245,7 @@ export class Story {
           ...Object.fromEntries(
             await Promise.all(this.writers.map(async ({ person }) => [person.name, await person.text()] as const)),
           ),
-          saved: await this.writers[0].person.savedText(file.path),
+          saved: (await this.writers[0].person.savedText(file.path))!,
         })
         await expect(async () => {
           const texts = await everyone()
