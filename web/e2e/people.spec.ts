@@ -30,7 +30,8 @@ for (const how of ['removed', 'demoted', 'signed out'] as const) {
     await expectText([alice], 'main.typ', 'Alpha before\nBravo\nCharlie from Alice')
     await alice.commit('Edit')
     expect(server.read(repo, 'main.typ')).toBe('Alpha before\nBravo\nCharlie from Alice')
-    if (how !== 'demoted') expect(await bob.text()).not.toContain('from Alice')
+    // His editor may be gone by now.
+    if (how !== 'demoted') await expect(bob.page.locator('body')).not.toContainText('from Alice')
     await expectText([alice], 'main.typ', 'Alpha before\nBravo\nCharlie from Alice')
   })
 }
