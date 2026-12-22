@@ -19,22 +19,30 @@ import { type EditorView, keymap } from '@codemirror/view'
 
 import { fileUri } from '@/typst/files'
 
+import { previewStarted } from '../preview/starting'
 import { completeFiles } from './files'
-import type { Refresh, Setup } from './worker'
+import type { Closed, Refresh, Setup } from './worker'
 
 const ROOT = 'file:///w/'
+/** By then the preview, which mounts after the editor, has said that it is starting. */
+const PREVIEW_MOUNT_MS = 500
+/** A preview that takes longer than this to start no longer holds up the language server. */
+const PREVIEW_START_MS = 10_000
+
+const after = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 const uriOf = (path: string) => fileUri(`/w/${path}`)
+const pathOf = (uri: string) => decodeURIComponent(uri.slice(ROOT.length))
 
 type SessionFile = { path: string; blob: string }
 type Server = {
   key: string
   client: LSPClient
   worker: Worker
+  /** Sends once the server is ready, in order with the client's own notifications; tinymist ignores files before that. */
+  send: (message: Refresh | Closed) => void
   /** Blob id of each file in the session. */
   files: Map<string, string>
-  /** The file the editor had open at the last update. */
-  editing?: string
   /** Opens a file in the editor. */
   open: (path: string) => void
 }
@@ -73,6 +81,10 @@ class SessionWorkspace extends Workspace {
 
   closeFile(uri: string, view: EditorView) {
     if (!this.files.some((file) => file.view === view)) return
+    // What was typed may not be saved yet, and tinymist forgets the open text once it is closed.
+    if (current?.client === this.client && current.files.has(pathOf(uri))) {
+      current.send({ closed: { uri, text: view.state.doc.toString() } })
+    }
     this.files = this.files.filter((file) => file.view !== view)
     this.client.didClose(uri)
   }
@@ -86,7 +98,7 @@ class SessionWorkspace extends Workspace {
     const view = await new Promise<EditorView | null>((resolve) => {
       this.waiting.set(uri, resolve)
       setTimeout(() => resolve(null), 10_000)
-      open(decodeURIComponent(uri.slice(ROOT.length)))
+      open(pathOf(uri))
     })
     this.waiting.delete(uri)
     return view
@@ -95,10 +107,13 @@ class SessionWorkspace extends Workspace {
 
 function start(key: string, filesUrl: string): Server {
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
-  worker.postMessage({ setup: { filesUrl } } satisfies Setup)
+  // Loading both compilers at once slows down the page and the preview, which comes first.
+  const turn = after(PREVIEW_MOUNT_MS).then(() => Promise.race([previewStarted(), after(PREVIEW_START_MS)]))
+  const send = (message: string | Setup | Refresh | Closed) => void turn.then(() => worker.postMessage(message))
+  send({ setup: { filesUrl } })
   const handlers = new Map<(value: string) => void, (event: MessageEvent<string>) => void>()
   const transport: Transport = {
-    send: (message) => worker.postMessage(message),
+    send,
     subscribe(handler) {
       const listener = (event: MessageEvent<string>) => handler(event.data)
       handlers.set(handler, listener)
@@ -113,14 +128,22 @@ function start(key: string, filesUrl: string): Server {
   const client = new LSPClient({
     rootUri: ROOT,
     workspace: (client) => new SessionWorkspace(client),
-    // Loading the server the first time takes a while; later requests are quick.
-    timeout: 60_000,
+    // Loading the server the first time takes a while, after its wait for the
+    // preview; later requests are quick.
+    timeout: PREVIEW_START_MS + 60_000,
     initializationOptions: { delegateFsRequests: true },
     extensions: [serverCompletion(), hoverTooltips(), signatureHelp(), keymap.of(jumpToDefinitionKeymap)],
     // Diagnostics come from the preview's compile, which also knows the packages.
     unhandledNotification: () => {},
   }).connect(transport)
-  return { key, client, worker, files: new Map(), open: () => {} }
+  return {
+    key,
+    client,
+    worker,
+    send: (message) => void client.initializing.then(() => send(message)),
+    files: new Map(),
+    open: () => {},
+  }
 }
 
 function serverFor(workspace: string, session: string): Server {
@@ -142,24 +165,25 @@ export function typstLanguage(workspace: string, session: string, path: string):
 
 /**
  * Keeps the language server up to date with the session: call it whenever the
- * files change. `editing` is the file open in the editor, whose text the
- * server gets from there; `open` shows another one.
+ * files change. `open` shows another file.
  */
 export function updateLanguage(
   workspace: string,
   session: string,
-  { files, editing, open }: { files: SessionFile[]; editing?: string; open: (path: string) => void },
+  { files, open }: { files: SessionFile[]; open: (path: string) => void },
 ) {
   if (current?.key !== `${workspace}/${session}`) return
   current.open = open
   const before = current.files
   current.files = new Map(files.map((file) => [file.path, file.blob]))
   const paths = new Set([...before.keys(), ...current.files.keys()])
-  const changed = [...paths].filter((path) => before.get(path) !== current?.files.get(path) && path !== editing)
-  // While it was open, its saves were left out.
-  if (current.editing && current.editing !== editing) changed.push(current.editing)
-  current.editing = editing
+  // An open Typst file's text comes from its editor, also when it is closed.
+  const typing = new Set((current.client.workspace as SessionWorkspace).files.map((file) => pathOf(file.uri)))
+  const changed = [...paths].filter((path) => {
+    const blob = current?.files.get(path)
+    return before.get(path) !== blob && !(blob && typing.has(path))
+  })
   if (changed.length > 0) {
-    current.worker.postMessage({ refresh: changed, files: [...current.files.keys()] } satisfies Refresh)
+    current.send({ refresh: changed, files: [...current.files.keys()] })
   }
 }

@@ -1,5 +1,5 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
-import { expect, test } from './support/fixtures.ts'
+import { expect, expectText, test } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'drafts/end.typ': 'End' }, 'Alice')
@@ -148,6 +148,42 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   await expect(await openSettings()).not.toBeChecked()
 })
 
+test('you see who else is here, and which file each has open', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  const row = (name: string) => alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name })
+  const here = alice.page.getByRole('group', { name: 'People here' })
+  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await expect(row('main.typ').getByRole('img', { name: 'Alice' })).toHaveCount(0)
+  await expect(here.getByRole('img', { name: 'Bob' }).first()).toBeVisible()
+
+  await bob.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'other.typ' }).click()
+  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
+
+  // With only the preview shown, it's the file in the preview.
+  await bob.page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await bob.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' }).click()
+  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await bob.page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+
+  await bob.page.close()
+  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
+  await expect(here).toHaveCount(0)
+})
+
+test('a narrow title bar with many people in it keeps the file tree button clickable', async ({ startSession }) => {
+  const people = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob', 'Carol', 'Dan', 'Erin', 'Frank')
+  await Promise.all(people.map((p) => p.open('main.typ')))
+  const { page } = people[0]
+  await expect(page.getByRole('group', { name: 'People here' }).getByRole('img', { name: 'Bob' }).first()).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 600 })
+  await page.getByRole('button', { name: 'Hide files' }).click()
+  await expect(page.getByRole('treegrid', { name: 'Files' })).toBeHidden()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
 test('closing the history brings back the open files', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
@@ -156,7 +192,52 @@ test('closing the history brings back the open files', async ({ startSession }) 
   await alice.open('main.typ')
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'History' }).click()
+  await expect(page).toHaveURL(/\/history/)
   await page.getByRole('navigation', { name: 'Location' }).getByRole('link').last().click()
   await expect(page.locator('.cm-content')).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
+})
+
+test('committing one of two changed files leaves the other uncommitted', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  const { repo } = alice.session
+  await Promise.all([alice.open('main.typ'), bob.open('other.typ')])
+  await alice.typeAtEndOf(1, ' from Alice')
+  await bob.typeAtEndOf(1, ' from Bob')
+  await expectText([alice], 'main.typ', 'Main from Alice')
+  await expectText([bob], 'other.typ', 'Other from Bob')
+  await expect(alice.page.getByRole('button', { name: 'Commit 2' })).toBeVisible()
+
+  await alice.commit('Change main', 'main.typ')
+  expect(server.read(repo, 'main.typ')).toBe('Main from Alice')
+  expect(server.read(repo, 'other.typ')).toBe('Other')
+  expect(server.newestMessage(repo)).toMatch(/^Change main\n/)
+  await expectText([bob], 'other.typ', 'Other from Bob')
+
+  await expect(bob.page.getByRole('button', { name: 'Commit 1' })).toBeVisible()
+  await bob.commit('Change other')
+  expect(server.read(repo, 'main.typ')).toBe('Main from Alice')
+  expect(server.read(repo, 'other.typ')).toBe('Other from Bob')
+})
+
+test('a workspace is read only until Edit, and pressing it together starts one session', async ({ startSession, server }) => {
+  const people = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const [alice, bob] = people
+  await alice.discardSession()
+  for (const { page, session } of people) {
+    await page.goto(session.page('main.typ'))
+    await page.locator('.cm-content').click()
+    await page.keyboard.type('Ignored')
+    await expect(page.getByText('Press Edit to make changes')).toBeVisible()
+  }
+  expect(await alice.sessionIds()).toEqual([])
+
+  await Promise.all(people.map(({ page }) => page.getByRole('button', { name: 'Edit', exact: true }).click()))
+  for (const { page } of people) await expect(page.getByRole('button', { name: /^Commit/ })).toBeVisible()
+  expect(await alice.sessionIds()).toHaveLength(1)
+
+  await alice.typeAtEndOf(1, ' together')
+  await expect.poll(() => bob.text()).toBe('Main together')
+  await bob.commit('Edit together')
+  expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
 })

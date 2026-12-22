@@ -9,7 +9,7 @@ pub mod ops;
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -130,6 +130,49 @@ pub fn set_remote_timeout(timeout: Duration) -> Result<()> {
     Ok(())
 }
 
+/// Removes the lock files of a server that died while writing to a repository
+/// in `dir`. Git would refuse to write there for as long as they exist.
+fn remove_stale_locks(dir: &Path) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for repo in std::fs::read_dir(dir)? {
+        let repo = repo?.path();
+        // What is wrong with one repository must not keep the others locked.
+        if let Err(e) = remove_stale_locks_in(&repo) {
+            tracing::error!("removing stale locks in {}: {e:#}", repo.display());
+        }
+    }
+    Ok(())
+}
+
+fn remove_stale_locks_in(repo: &Path) -> Result<()> {
+    for name in ["HEAD.lock", "packed-refs.lock", "config.lock"] {
+        remove_lock(&repo.join(name))?;
+    }
+    let mut folders = vec![repo.join("refs")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else if entry.path().extension().is_some_and(|e| e == "lock") {
+                remove_lock(&entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_lock(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => tracing::warn!("removed {}, left by a crash", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+    Ok(())
+}
+
 /// The bare clones of every workspace, opened on first use.
 pub struct Repos {
     dir: PathBuf,
@@ -145,6 +188,10 @@ impl Repos {
         remote_base: String,
         github: Option<Arc<github::GithubApp>>,
     ) -> Arc<Self> {
+        // This is the only server, and nothing has opened a repository yet.
+        if let Err(e) = remove_stale_locks(&dir) {
+            tracing::error!("removing the locks a crash left: {e:#}");
+        }
         Arc::new(Self {
             dir,
             remote_base,

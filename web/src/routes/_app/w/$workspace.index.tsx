@@ -14,8 +14,10 @@ import {
   jumpToPage,
   jumpToSource,
   mainQuery,
+  meQuery,
   type PagePlace,
   pdfUrl,
+  prepareJumps,
   renamePath,
   searchQuery,
   sessionQuery,
@@ -27,23 +29,26 @@ import {
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { hasUnsentEdits, keepUnsentTexts, SessionSocket } from '@/lib/live'
+import { hasUnsentEdits, keepUnsentTexts, type Present, SessionSocket } from '@/lib/live'
+import { announceTyping } from '@/lib/quiet'
 import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
 import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
+import { People } from '@/ui/avatar'
 import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
 import { ConfirmDialog } from '@/ui/dialog'
 import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
-import { Frame, Where } from '@/ui/frame'
-import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, ZoomIn, ZoomOut } from '@/ui/icons'
+import { BarGroup, Frame, Where } from '@/ui/frame'
+import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
+import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
 import { Problems, StatusBar, StatusItem, StatusSpace, SyncStatus, VimMode } from '@/ui/status-bar'
 import { toast } from '@/ui/toast'
@@ -61,7 +66,7 @@ const styles = stylex.create({
   tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
   rule: { width: 1, height: 16, marginInline: 4, backgroundColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
-  readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, marginInline: 6, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
+  readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
   settings: { display: 'flex', flexDirection: 'column', gap: 10 },
   loading: { display: 'grid', placeItems: 'center', flexGrow: 1, color: color.ink3 },
 })
@@ -82,6 +87,7 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
 const never = () => () => {}
+const nobody: Present[] = []
 
 const isRefusal = (error: unknown) => error instanceof ApiError && (error.status === 403 || error.status === 404)
 
@@ -165,7 +171,6 @@ function Workspace({ slug }: { slug: string }) {
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
-  const [zoom, setZoom] = useState(1)
   const [problems, setProblems] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
@@ -173,6 +178,10 @@ function Workspace({ slug }: { slug: string }) {
   const [vimMode, setVimMode] = useState('normal')
 
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
+  function openPalette(mode: 'files' | 'commands') {
+    announceTyping()
+    setPalette(mode)
+  }
   const [isCommitting, setIsCommitting] = useState(false)
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingHistory, setIsShowingHistory] = useState(false)
@@ -189,6 +198,15 @@ function Workspace({ slug }: { slug: string }) {
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
+  // Everyone else here, and the files they have open.
+  const { data: me } = useSuspenseQuery(meQuery)
+  const present = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.getPeople() ?? nobody)
+  const others = useMemo(() => present.filter((p) => p.id !== me?.id).map((p) => ({ id: p.id, name: p.name, avatarUrl: p.avatar_url, paths: p.paths })), [present, me])
+  const people = useMemo(() => {
+    const byPath = new Map<string, Person[]>()
+    for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
+    return byPath
+  }, [others])
   useKeptOpen(socket, exists && !isImage(file) ? file : undefined)
 
   // The preview follows the open file unless it is kept on one.
@@ -196,6 +214,10 @@ function Workspace({ slug }: { slug: string }) {
   // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
   const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
   const compiled = pinned.find(has) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+  const isPreviewShown = view !== 'write' && compiled !== null
+  const isSourceShown = view !== 'read' || compiled === null
+  const shown = isSourceShown ? (exists ? file : null) : compiled
+  useEffect(() => socket?.lookAt(shown), [socket, shown])
   function pin(next: string[]) {
     if (next.length > 0) localStorage.setItem(pinKey, next.join('\n'))
     else localStorage.removeItem(pinKey)
@@ -208,6 +230,21 @@ function Workspace({ slug }: { slug: string }) {
     const next = path && movedPath(path, from, to)
     if (next && next !== path) pin([...new Set([next, ...pinned])])
   }
+  /** Someone renamed the open file. Goes with it right away: the file list may take a while, or not come at all offline. */
+  function followOpenFile(sessionId: string, from: string, to: string) {
+    const query = sessionQuery(slug, sessionId)
+    queryClient.setQueryData(
+      query.queryKey,
+      (old) =>
+        old && {
+          ...old,
+          // Another file can have the new name in the old list, when the two were swapped.
+          files: old.files.some((f) => f.path === to) ? old.files : old.files.map((f) => (f.path === from ? { ...f, path: to } : f)),
+        },
+    )
+    moved(from, to)
+    void queryClient.invalidateQueries(query)
+  }
   function togglePin() {
     pin(pinned.length > 0 || !compiled ? [] : [compiled])
   }
@@ -215,7 +252,7 @@ function Workspace({ slug }: { slug: string }) {
   // After every render: the server starts only once a Typst file is on screen,
   // and going to a definition needs the current `show`.
   useEffect(() => {
-    if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, editing: file, open: show })
+    if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: show })
   })
 
   function switchTo(editing: boolean) {
@@ -318,8 +355,8 @@ function Workspace({ slug }: { slug: string }) {
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
   const commands: Command[] = [
-    { id: 'open', title: 'Go to file', shortcut: 'mod+p', ex: ['open'], run: () => setPalette('files') },
-    { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => setPalette('commands') },
+    { id: 'open', title: 'Go to file', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
+    { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: () => setIsCommitting(true) },
     { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
@@ -350,7 +387,7 @@ function Workspace({ slug }: { slug: string }) {
   function source() {
     if (!file) {
       return (
-        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => setPalette('files')}>Find a file</Button>}>
+        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => openPalette('files')}>Find a file</Button>}>
           Pick one on the left.
         </EmptyState>
       )
@@ -365,15 +402,17 @@ function Workspace({ slug }: { slug: string }) {
     if (isImage(file)) return <ImageView src={fileUrlAt(at, file)} path={file} />
     if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
-      socket && (
+      socket &&
+      session && (
         <LiveSource
           key={file}
           {...editorOptions}
           socket={socket}
           path={file}
+          base={{ commit: session.base_commit, path: renames.get(file) ?? file }}
           onLiveText={setLiveText}
           onEdit={() => tabs.keep(file)}
-          onMoved={(to) => void queryClient.invalidateQueries(sessionQuery(slug, sessionId)).then(() => moved(file, to))}
+          onMoved={(to) => followOpenFile(sessionId, file, to)}
         />
       )
     )
@@ -381,46 +420,51 @@ function Workspace({ slug }: { slug: string }) {
 
   const bar = (
     <>
-      <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
-        <PanelLeft size={15} />
-      </IconToggle>
-      <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
-      <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => setPalette('files')}>
-        <Search size={15} />
-      </IconButton>
-      <Popover
-        label="Editor settings"
-        content={
-          <div {...stylex.props(styles.settings)}>
-            <Switch isSelected={vim} onChange={setVim}>
-              Vim keys
-            </Switch>
-            <Switch isSelected={relative} onChange={setRelative}>
-              Relative line numbers
-            </Switch>
-          </div>
-        }
-      >
-        <IconButton label="Editor settings" size="sm">
-          <Settings size={15} />
+      <BarGroup grow>
+        <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
+          <PanelLeft size={15} />
+        </IconToggle>
+        <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
+      </BarGroup>
+      <BarGroup>
+        <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => openPalette('files')}>
+          <Search size={15} />
         </IconButton>
-      </Popover>
-      <Menu
-        label="More"
-        align="end"
-        entries={[
-          { label: 'History', icon: <History size={14} />, run: showHistory },
-          { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
-          ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
-          ...(workspace.role === 'admin'
-            ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
-            : []),
-        ]}
-      >
-        <IconButton label="More" size="sm">
-          <MoreHorizontal size={15} />
-        </IconButton>
-      </Menu>
+        <Popover
+          label="Editor settings"
+          content={
+            <div {...stylex.props(styles.settings)}>
+              <Switch isSelected={vim} onChange={setVim}>
+                Vim keys
+              </Switch>
+              <Switch isSelected={relative} onChange={setRelative}>
+                Relative line numbers
+              </Switch>
+            </div>
+          }
+        >
+          <IconButton label="Editor settings" size="sm">
+            <Settings size={15} />
+          </IconButton>
+        </Popover>
+        <Menu
+          label="More"
+          align="end"
+          entries={[
+            { label: 'History', icon: <History size={14} />, run: showHistory },
+            { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
+            ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
+            ...(workspace.role === 'admin'
+              ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
+              : []),
+          ]}
+        >
+          <IconButton label="More" size="sm">
+            <MoreHorizontal size={15} />
+          </IconButton>
+        </Menu>
+      </BarGroup>
+      {others.length > 0 && <People people={others} />}
       {sessionId ? (
         <Button variant="primary" size="sm" isDisabled={!canCommit} onPress={() => setIsCommitting(true)}>
           <GitCommitHorizontal size={14} />
@@ -454,8 +498,6 @@ function Workspace({ slug }: { slug: string }) {
     )
   }
 
-  const isPreviewShown = view !== 'write' && compiled !== null
-  const isSourceShown = view !== 'read' || compiled === null
   return (
     <>
       <Frame
@@ -473,6 +515,7 @@ function Workspace({ slug }: { slug: string }) {
                   changes={sessionId ? changes : undefined}
                   renames={renames}
                   errors={errorFiles}
+                  people={people}
                   canEdit={sessionId !== null}
                   onSelect={show}
                   onKeep={tabs.keep}
@@ -555,20 +598,14 @@ function Workspace({ slug }: { slug: string }) {
                 main={compiled}
                 live={sessionId ? liveText : null}
                 onClickPage={(place) => void showInSource(place)}
+                onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
-                zoom={zoom}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
                       <Pin size={14} />
                     </IconToggle>
-                    <IconButton label="Zoom out" size="sm" onPress={() => setZoom(Math.max(0.5, zoom - 0.1))}>
-                      <ZoomOut size={15} />
-                    </IconButton>
-                    <IconButton label="Zoom in" size="sm" onPress={() => setZoom(Math.min(2, zoom + 0.1))}>
-                      <ZoomIn size={15} />
-                    </IconButton>
                     <IconButton label={view === 'read' ? 'Show the source again' : 'Show only the preview'} size="sm" onPress={() => setView(view === 'read' ? 'split' : 'read')}>
                       {view === 'read' ? <Collapse size={15} /> : <Expand size={15} />}
                     </IconButton>
