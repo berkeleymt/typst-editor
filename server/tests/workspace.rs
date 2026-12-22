@@ -1158,7 +1158,11 @@ async fn the_files_each_file_uses_are_read_from_its_source() {
             "packages/brand/typst.toml",
             "[package]\nname = \"brand\"\nversion = \"1.0.0\"\nentrypoint = \"src/lib.typ\"\n",
         ),
-        ("packages/brand/src/lib.typ", "#let brand = 1\n"),
+        (
+            "packages/brand/src/lib.typ",
+            "#import \"/lib/colors.typ\": *\n",
+        ),
+        ("packages/brand/lib/colors.typ", "#let gold = orange\n"),
         (
             "packages/logo/2.0.0/typst.toml",
             "[package]\nname = \"logo\"\nversion = \"2.0.0\"\nentrypoint = \"lib.typ\"\n",
@@ -1171,7 +1175,13 @@ async fn the_files_each_file_uses_are_read_from_its_source() {
     let committed = json!({
         "guide.typ": ["data/rooms.csv", "lib/style.typ"],
         "lib/style.typ": ["lib/colors.typ"],
-        "poster.typ": ["packages/brand/src/lib.typ", "packages/logo/2.0.0/lib.typ"],
+        "packages/brand/src/lib.typ": ["packages/brand/lib/colors.typ"],
+        "poster.typ": [
+            "packages/brand/src/lib.typ",
+            "packages/brand/typst.toml",
+            "packages/logo/2.0.0/lib.typ",
+            "packages/logo/2.0.0/typst.toml",
+        ],
     });
     let at = format!("/api/w/docs/history/{}", remote.head());
     assert_eq!(ada.get(&format!("{at}/uses")).await.json(), committed);
