@@ -1,5 +1,6 @@
 /** Completes the workspace's file names inside strings like `image("…")`; tinymist can't list files in a browser. */
-import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete'
+import { type Completion, type CompletionContext, type CompletionResult, insertCompletionText, pickedCompletion } from '@codemirror/autocomplete'
+import type { EditorView } from '@codemirror/view'
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|pdf)$/i
 const TYPST = /\.typ$/i
@@ -20,17 +21,35 @@ function relative(from: string[], path: string) {
   return '../'.repeat(from.length - shared) + to.slice(shared).join('/')
 }
 
+/** Puts the name in place of the whole string, also what is after the cursor. */
+function replaceString(view: EditorView, completion: Completion, from: number, to: number) {
+  const after = view.state.sliceDoc(to, view.state.doc.lineAt(to).to)
+  const rest = /^(?:[^"\\]|\\.)*(?=")/.exec(after)?.[0] ?? ''
+  view.dispatch({
+    ...insertCompletionText(view.state, completion.label, from, to + rest.length),
+    annotations: pickedCompletion.of(completion),
+  })
+}
+
 export function completeFiles(path: string, files: () => string[]) {
   return (context: CompletionContext): CompletionResult | null => {
-    const line = context.state.doc.lineAt(context.pos)
-    const typed = /^(.*)"([^"]*)$/.exec(line.text.slice(0, context.pos - line.from))
-    if (!typed || typed[2].startsWith('@')) return null
-    const wanted = PLACES.find(([before]) => before.test(typed[1]))?.[1]
+    const { state, pos } = context
+    const typed = /"([^"]*)$/.exec(state.sliceDoc(state.doc.lineAt(pos).from, pos))?.[1]
+    if (typed === undefined || typed.startsWith('@')) return null
+    const from = pos - typed.length
+    // The call may start on a line above.
+    const before = state.sliceDoc(Math.max(0, from - 200), from - 1)
+    const wanted = PLACES.find(([place]) => place.test(before))?.[1]
     if (!wanted) return null
+    const fromRoot = typed.startsWith('/')
     const folder = path.split('/').slice(0, -1)
     const options = files()
       .filter((file) => wanted.test(file) && file !== path)
-      .map((file) => ({ label: typed[2].startsWith('/') ? `/${file}` : relative(folder, file), type: 'text' }))
-    return { from: context.pos - typed[2].length, options, validFor: /^[^"]*$/ }
+      .map((file) => ({ label: fromRoot ? `/${file}` : relative(folder, file), type: 'text', apply: replaceString }))
+    return {
+      from,
+      options,
+      validFor: (text) => /^(?!@)[^"]*$/.test(text) && text.startsWith('/') === fromRoot,
+    }
   }
 }

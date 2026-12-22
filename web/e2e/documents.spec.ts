@@ -172,13 +172,29 @@ test('several missing files are each named where they are used', async ({ startS
   await expect(page.getByText('7 errors', { exact: true })).toBeVisible()
 })
 
-test('image names complete, from the folder of the file', async ({ startSession }) => {
-  const [person] = await startSession({ 'chapters/one.typ': '#image("")\n', 'images/diagram.png': '' }, 'Alice')
+test('image names complete, from the folder of the file or of the workspace', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'chapters/one.typ': '#image("")\n#image(\n  "old.png")\n', 'images/diagram.png': '' },
+    'Alice',
+  )
   const { page } = person
+  const relative = page.getByRole('option', { name: '../images/diagram.png', exact: true })
+  const cursorBefore = async (line: number, end: string) => {
+    await person.goToEndOf(line)
+    for (let i = 0; i < end.length; i++) await page.keyboard.press('ArrowLeft')
+  }
   await person.open('chapters/one.typ')
-  await person.goToEndOf(1)
-  for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowLeft')
+  await cursorBefore(1, '")')
   await page.keyboard.press('Control+Space')
-  await page.getByRole('option', { name: 'diagram.png' }).click()
-  await expect.poll(() => person.text()).toContain('#image("../images/diagram.png")')
+  await expect(relative).toBeVisible()
+  await page.keyboard.type('/')
+  await page.getByRole('option', { name: '/images/diagram.png', exact: true }).click()
+  await expect.poll(() => person.text()).toContain('#image("/images/diagram.png")')
+
+  // Picking a name replaces the old one, also what is after the cursor.
+  await cursorBefore(3, 'old.png")')
+  await page.keyboard.press('Control+Space')
+  await relative.click()
+  await expect.poll(() => person.text()).toContain('"../images/diagram.png")')
+  expect(await person.text()).not.toContain('old.png')
 })
