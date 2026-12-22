@@ -2,6 +2,7 @@
 // name, fonts named by their contents, published package versions) so later
 // visits don't download the compiler again, and keeps the last app shell so
 // the editor still opens offline. Everything else goes to the network.
+// src/lib/kept.ts uses the same one.
 const CACHE = 'typst-editor-v1'
 const FOREVER = [/^\/assets\//, /^\/api\/typst\/fonts\/./, /^\/api\/typst\/packages\//]
 

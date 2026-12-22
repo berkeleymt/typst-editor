@@ -10,6 +10,7 @@ import { createTypstCompiler, createTypstFontBuilder, type TypstCompiler } from 
 import { loadFonts, withAccessModel, withPackageRegistry } from '@myriaddreamin/typst.ts/options.init'
 import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url'
 
+import { fetchKept } from '@/lib/kept'
 import { quiet } from '@/lib/quiet'
 import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
@@ -21,7 +22,7 @@ const post = (message: FromWorker) => self.postMessage(message)
 let filesUrl = ''
 /** Blob id per workspace path (no leading slash). */
 let tree = new Map<string, string>()
-const cache = new Map<string, { blob: string; data: Uint8Array }>()
+const cache = new Map<string, { blob: string; data: Uint8Array; quoted?: string[] }>()
 const universe = new UniversePackages()
 const inUniverse = (path: string) => path.startsWith(UniversePackages.ROOT)
 
@@ -120,16 +121,26 @@ async function loadWorkspaceFonts() {
   if (complete) loadedFonts = wanted
 }
 
-async function init() {
+async function loadFontFiles() {
   // The same font files the server's PDF export uses.
   const names: string[] = await fetch('/api/typst/fonts').then((r) => r.json())
   bundledFonts = await Promise.all(
-    names.map((name) => fetch(`/api/typst/fonts/${name}`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
+    names.map((name) => fetchKept(`/api/typst/fonts/${name}`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
   )
+}
+
+async function init() {
+  // Everything downloads at once, and the compiler is compiled as it arrives.
+  const loading = fetchKept(compilerWasm)
+  const [module] = await Promise.all([
+    Promise.all([loading, quiet()]).then(([response]) => WebAssembly.compileStreaming(response)),
+    loadFontFiles(),
+    drawer.load(),
+  ])
   await quiet()
   const created = createTypstCompiler()
   await created.init({
-    getModule: () => compilerWasm,
+    getModule: () => module,
     beforeBuild: [loadFonts(bundledFonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages())],
   })
   compiler = created
@@ -217,6 +228,37 @@ function resolvePath(from: string, path: string) {
     else if (part && part !== '.') parts.push(part)
   }
   return `/${parts.join('/')}`
+}
+
+/** Every quoted text in some Typst source, which includes the path of each file it imports, includes or reads. */
+const quotedIn = (text: string) => [...text.matchAll(/"([^"\\\n]+)"/g)].map((match) => match[1])
+
+/**
+ * Reads the files a document is made of before Typst asks for them. Typst
+ * waits for each before it finds the next, which takes a round trip per file.
+ * What this misses, such as a path put together in code, Typst still reads.
+ */
+async function loadFilesOf(main: string) {
+  const seen = new Set<string>()
+  const load = async (path: string): Promise<void> => {
+    const blob = tree.get(path)
+    if (!blob || seen.has(path)) return
+    seen.add(path)
+    const text = live.get(path)
+    let file = cache.get(`/${path}`)
+    if (text === undefined && file?.blob !== blob) {
+      const response = await fetch(`${filesUrl}/${encodePath(path)}`).catch(() => null)
+      const data = response?.status === 200 && (await response.arrayBuffer().catch(() => null))
+      // Typst tries again itself, and says what is wrong.
+      if (!data) return
+      file = { blob, data: new Uint8Array(data) }
+      cache.set(`/${path}`, file)
+    }
+    if (!path.endsWith('.typ')) return
+    const quoted = text !== undefined ? quotedIn(text) : (file!.quoted ??= quotedIn(new TextDecoder().decode(file!.data)))
+    await Promise.all(quoted.map((quote) => load(resolvePath(`/${path}`, quote).slice(1))))
+  }
+  await load(main)
 }
 
 /** Which of the missing files a diagnostic is about, if that is certain. */
@@ -323,6 +365,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
         case 'compile':
           // Let in what was typed during the last compile, and only compile the newest.
           await new Promise((resolve) => setTimeout(resolve))
+          if (message.id === latest) await loadFilesOf(message.main)
           if (message.id === latest) await compile(message.id, message.main)
           break
       }

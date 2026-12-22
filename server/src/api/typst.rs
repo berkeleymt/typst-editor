@@ -7,6 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use tower_http::compression::CompressionLayer;
 
 use super::ApiError;
 use crate::{AppState, auth::CurrentUser, typst};
@@ -19,7 +20,10 @@ const FOREVER: (header::HeaderName, &str) = (
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/typst/fonts", get(font_names))
-        .route("/api/typst/fonts/{name}", get(font))
+        .route(
+            "/api/typst/fonts/{name}",
+            get(font).layer(CompressionLayer::new()),
+        )
         .route("/api/typst/packages/preview/{archive}", get(package))
 }
 
