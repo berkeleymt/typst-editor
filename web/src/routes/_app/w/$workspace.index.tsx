@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueries, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import {
@@ -20,6 +20,7 @@ import {
   prepareJumps,
   readFileNow,
   renamePath,
+  repoOwner,
   request,
   searchQuery,
   sessionQuery,
@@ -309,6 +310,17 @@ function Workspace({ slug }: { slug: string }) {
   const isSourceShown = view !== 'read' || !hasPages
   const shownHere = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
   const shown = browsed || openCommit ? null : shownHere
+  // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
+  const hasArrived = useRef(false)
+  const arrive = useEffectEvent(() => {
+    if (!file && compiled && !compared && !openCommit) show(compiled)
+  })
+  const isLoaded = files !== undefined
+  useEffect(() => {
+    if (!isLoaded || hasArrived.current) return
+    hasArrived.current = true
+    arrive()
+  }, [isLoaded])
   useEffect(() => socket?.lookAt(shown), [socket, shown])
   function pin(next: string[]) {
     if (next.length > 0) localStorage.setItem(pinKey, next.join('\n'))
@@ -420,6 +432,7 @@ function Workspace({ slug }: { slug: string }) {
   async function duplicate(path: string) {
     let copy = ''
     const done = await change(`Couldn't duplicate ${path}`, async (id) => {
+      await socket?.arrived(path)
       copy = await duplicateFile(slug, id, path)
     })
     if (done) tabs.openToStay(copy)
@@ -427,6 +440,7 @@ function Workspace({ slug }: { slug: string }) {
   async function downloadFile(path: string) {
     if (!at) return
     try {
+      await socket?.arrived(path)
       const bytes = sessionId ? await readFileNow(slug, sessionId, path) : await (await request(fileUrlAt(at, path))).arrayBuffer()
       saveAs(nameOf(path), bytes)
     } catch (e) {
@@ -597,7 +611,7 @@ function Workspace({ slug }: { slug: string }) {
         <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
           <PanelLeft size={15} />
         </IconToggle>
-        <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
+        <Where parents={[{ label: repoOwner(workspace.repo), link: { to: '/' } }]} here={workspace.name} />
       </BarGroup>
       <BarGroup>
         <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => openPalette('files')}>

@@ -32,7 +32,8 @@ declare module '@tanstack/react-router' {
 
 // Keeps the compiler, fonts and packages in the browser so a second visit doesn't download them again.
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  void navigator.serviceWorker.register('/sw.js')
+  // Everything works without it, only not offline; some proxies refuse its script.
+  navigator.serviceWorker.register('/sw.js').catch(() => {})
 }
 
 createRoot(document.getElementById('root')!).render(
