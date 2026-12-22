@@ -81,11 +81,19 @@ impl App {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
         };
-        app.start_server().await;
-        app
+        // Another test may take the port between `free_port` and the server's start.
+        for _ in 0..5 {
+            if app.start_server().await {
+                return app;
+            }
+            app.port = free_port();
+            app.url = format!("http://127.0.0.1:{}", app.port);
+        }
+        panic!("every port was taken:\n{}", app.log());
     }
 
-    async fn start_server(&mut self) {
+    /// Whether the server came up; `false` if its port is taken.
+    async fn start_server(&mut self) -> bool {
         let log = std::fs::File::create(self.dir.path().join("server.log")).unwrap();
         let server = Command::new(env!("CARGO_BIN_EXE_typst-editor"))
             .env_clear()
@@ -115,13 +123,22 @@ impl App {
 
         let started = Instant::now();
         loop {
-            match reqwest::get(format!("{}/readyz", self.url)).await {
-                Ok(r) if r.status().is_success() => return,
-                _ if started.elapsed() > SOON => {
-                    panic!("the server did not come up:\n{}", self.log())
-                }
-                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            // From the log, as another test's server may answer on a taken port.
+            let log = self.log();
+            if log.contains("Address already in use") {
+                return false;
             }
+            if log.contains("listening on")
+                && reqwest::get(format!("{}/readyz", self.url))
+                    .await
+                    .is_ok_and(|r| r.status().is_success())
+            {
+                return true;
+            }
+            if started.elapsed() > SOON {
+                panic!("the server did not come up:\n{log}");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -136,7 +153,7 @@ impl App {
         if self.server.is_some() {
             self.crash();
         }
-        self.start_server().await;
+        assert!(self.start_server().await, "the port was taken meanwhile");
     }
 
     pub fn log(&self) -> String {
@@ -236,7 +253,7 @@ impl Drop for App {
     }
 }
 
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

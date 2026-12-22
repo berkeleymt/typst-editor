@@ -16,6 +16,7 @@ export type { WorkspaceSummary } from './generated/WorkspaceSummary'
 export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 import type { DraftedDescription } from './generated/DraftedDescription'
+import type { FileEditor } from './generated/FileEditor'
 import type { HistoryEntry } from './generated/HistoryEntry'
 import type { PagePlace } from './generated/PagePlace'
 import type { SearchHit } from './generated/SearchHit'
@@ -28,7 +29,13 @@ import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 export class ApiError extends Error {
   status: number
-  body: { error?: string; conflicts?: string[] } | null
+  body: {
+    error?: string
+    conflicts?: string[]
+    /** Why a restore was refused: others edited the file, or these files. */
+    edited_by?: FileEditor[]
+    edited?: { path: string; edited_by: FileEditor[] }[]
+  } | null
 
   constructor(status: number, body: ApiError['body'], fallback: string) {
     super(body?.error ?? fallback)
@@ -37,7 +44,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+export async function request(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(path, init)
   if (!response.ok) {
     throw new ApiError(response.status, await response.json().catch(() => null), response.statusText)
@@ -45,12 +52,12 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return response
 }
 
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
+export async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await request(path, init)
   return response.status === 204 || response.status === 201 ? (undefined as T) : response.json()
 }
 
-const post = (body: unknown): RequestInit => ({
+export const post = (body: unknown): RequestInit => ({
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
@@ -82,10 +89,14 @@ export const workspaceQuery = (slug: string) =>
     queryFn: () => json<Workspace>(`/api/w/${slug}`),
   })
 
-const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
+/** Only a workspace's admins may. */
+export const changeWorkspaceSettings = (slug: string, settings: { draft_descriptions: boolean }) =>
+  json<void>(`/api/w/${slug}`, { ...post(settings), method: 'PATCH' })
+
+export const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
 
 /** Each path segment encoded, slashes kept. */
-const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
 /** Where the preview reads a session's files from. */
 export const filesUrl = (slug: string, session: string) => `${sessionUrl(slug, session)}/files`
