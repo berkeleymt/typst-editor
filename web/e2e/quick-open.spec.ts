@@ -23,3 +23,17 @@ test('quick open puts the file whose exact name was typed first', async ({ start
   await page.keyboard.press('Enter')
   await expect.poll(() => new URL(page.url()).searchParams.get('file')).toBe('meeting notes.typ')
 })
+
+test('the search button finds text inside files, listed apart from file names', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '= Demo', 'parking.typ': 'Lots', 'guides/venue.typ': 'Intro\n\nFree parking after 5' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'Search files and text' }).click()
+  await page.keyboard.type('parking')
+  await expect(page.getByRole('group', { name: 'Files', exact: true }).getByRole('menuitem')).toHaveText(['parking.typ'])
+  const texts = page.getByRole('group', { name: 'Text in files' }).getByRole('menuitem')
+  await expect(texts).toHaveText([/Free parking after 5/])
+  await texts.click()
+  await expect.poll(() => new URL(page.url()).searchParams.get('file')).toBe('guides/venue.typ')
+  await expect(page.getByText('Ln 3,')).toBeVisible()
+})
