@@ -4,6 +4,10 @@ mod history;
 mod remote;
 mod search;
 
+pub use history::*;
+pub use remote::*;
+pub use search::*;
+
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -13,10 +17,6 @@ use git2::{
     build::TreeUpdateBuilder,
 };
 use serde::Serialize;
-
-pub use history::*;
-pub use remote::*;
-pub use search::*;
 
 /// Refs the editor owns. Never pushed.
 pub fn session_ref(session_id: &str) -> String {
