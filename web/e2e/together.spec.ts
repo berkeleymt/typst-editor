@@ -324,6 +324,53 @@ test('offline edits in two files follow them when a colleague swaps their names'
   await expect.poll(() => alice.savedText('main.typ')).toBe('Other')
 })
 
+test('offline edits are all sent after a swap that only one of two tabs saw', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('third.typ'), bob.open('main.typ')])
+  const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+  await tab.open('other.typ')
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' one')
+  // Long enough for the edit to be on Bob's disk.
+  await bob.page.waitForTimeout(500)
+  await bob.page.goto('about:blank')
+  await alice.rename('main.typ', 'swap.typ')
+  await alice.rename('other.typ', 'main.typ')
+  await alice.rename('swap.typ', 'other.typ')
+  await bob.goOnline()
+  await tab.switchTo('main.typ')
+  await expect.poll(() => tab.text()).toBe('Other')
+  await tab.goOffline()
+  // Now both documents were last known as main.typ.
+  await tab.typeAtEndOf(1, ' two')
+  await tab.page.waitForTimeout(500)
+  await tab.page.close()
+  await bob.goOnline()
+  await bob.open('third.typ')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Other two')
+  await expect.poll(() => alice.savedText('other.typ')).toBe('Alpha one\nBravo\nCharlie')
+})
+
+test('text that did not arrive before leaving the session is sent on coming back', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await bob.page.evaluate(() => {
+    const { send } = WebSocket.prototype
+    let dropped = false
+    WebSocket.prototype.send = function (data) {
+      // 2 is an update: the edits. Nothing after them gets through either.
+      if (data instanceof Uint8Array && data[0] === 2) dropped = true
+      if (!dropped) send.call(this, data)
+    }
+  })
+  await bob.typeAtEndOf(1, ' late')
+  await bob.page.waitForTimeout(500)
+  await bob.page.evaluate(() => window.history.pushState({}, '', '/'))
+  await expect(bob.page.locator('.cm-content')).toHaveCount(0)
+  await bob.open('other.typ')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha late\nBravo\nCharlie')
+})
+
 test('offline edits made in two tabs are both sent after closing them', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])

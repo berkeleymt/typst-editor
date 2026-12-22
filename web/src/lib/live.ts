@@ -454,11 +454,11 @@ export class SessionSocket extends Emitter {
   private kept: KeptText[]
   private notices: SessionNotice[] = []
   /** Documents with edits sent but not yet known to have arrived. */
-  private inFlight = new Set<string>()
+  private inFlight = new Map<string, string>()
   /** Documents in `unsent` whose edits were sent but aren't yet known to have arrived, with the marks those edits had. */
   private resent = new Map<string, Unsent[]>()
   /** What was in `inFlight` and `resent` when the server was last asked what arrived, until it answers. */
-  private asked: { inFlight: Set<string>; resent: Map<string, Unsent[]> } | null = null
+  private asked: { inFlight: Map<string, string>; resent: Map<string, Unsent[]> } | null = null
   private lastHeard = 0
   private heartbeat: number | undefined
   private ws: WebSocket | null = null
@@ -476,14 +476,9 @@ export class SessionSocket extends Emitter {
     this.workspace = workspace
     this.sessionId = sessionId
     this.onTreeChange = onTreeChange
-    const marks = unsentMarks(sessionId)
-    this.unsent = new Set(marks.map((mark) => mark.docId))
+    this.unsent = new Set(unsentMarks(sessionId).map((mark) => mark.docId))
     this.kept = keptTexts(sessionId)
-    for (const { docId, path } of marks) {
-      // Naming the document makes the server say where it is now.
-      localStorage.setItem(docKey(sessionId, path), docId)
-      if (!this.files.has(path)) this.files.set(path, { file: new LiveFile(this, path), users: 0 })
-    }
+    this.followUnsent()
     this.connect()
     window.addEventListener('online', this.reconnectNow)
     window.addEventListener('offline', this.wentOffline)
@@ -604,7 +599,7 @@ export class SessionSocket extends Emitter {
     if (this.asked || this.inFlight.size + this.resent.size === 0) return
     if (this.ws?.readyState !== WebSocket.OPEN) return
     this.asked = { inFlight: this.inFlight, resent: this.resent }
-    this.inFlight = new Set()
+    this.inFlight = new Map()
     this.resent = new Map()
     this.ws.send('received?')
   }
@@ -612,13 +607,26 @@ export class SessionSocket extends Emitter {
   /** The socket is gone: edits that may not have arrived count as unsent. */
   private lost() {
     window.clearInterval(this.heartbeat)
-    const maybeLost = new Set([...this.inFlight, ...(this.asked?.inFlight ?? [])])
-    this.files.forEach(({ file }, path) => {
-      if (file.docId && maybeLost.has(file.docId)) this.markUnsent(file.docId, path)
-    })
+    const maybeLost = new Map([...(this.asked?.inFlight ?? []), ...this.inFlight])
+    maybeLost.forEach((path, docId) => this.markUnsent(docId, path))
     this.inFlight.clear()
     this.resent.clear()
     this.asked = null
+    if (!this.closed) this.followUnsent()
+  }
+
+  /** Follows every document with unsent edits, so that they are sent once connected. */
+  private followUnsent() {
+    const followed = new Set([...this.files.values()].map(({ file }) => file.docId))
+    for (const { docId, path } of unsentMarks(this.sessionId)) {
+      if (!this.unsent.has(docId) || followed.has(docId)) continue
+      followed.add(docId)
+      // Naming the document makes the server say where it is now. Its last known
+      // path can be taken by another that got its name; then any free one will do.
+      const at = this.files.has(path) ? docId : path
+      localStorage.setItem(docKey(this.sessionId, at), docId)
+      this.files.set(at, { file: new LiveFile(this, at), users: 0 })
+    }
   }
 
   private reconnectNow = () => {
@@ -637,7 +645,7 @@ export class SessionSocket extends Emitter {
   /** Something was typed in `docId`, now at `path`; `sent` is false if the server isn't following along. */
   noteLocalEdit(docId: string, path: string, sent: boolean) {
     if (sent) {
-      this.inFlight.add(docId)
+      this.inFlight.set(docId, path)
       this.askReceived()
     } else {
       this.markUnsent(docId, path)
@@ -685,7 +693,7 @@ export class SessionSocket extends Emitter {
     const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((docIds) => docIds?.has(docId))
     if (!mayBeLost && marks.length === 0) return
     // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
-    keep(this.sessionId, { path, text, reason, at: Date.now() })
+    keep(this.sessionId, { path: marks[0]?.path ?? path, text, reason, at: Date.now() })
     this.kept = keptTexts(this.sessionId)
     this.unmark(marks)
     this.unsent.delete(docId)
@@ -794,6 +802,7 @@ export class SessionSocket extends Emitter {
     window.clearInterval(this.heartbeat)
     window.removeEventListener('online', this.reconnectNow)
     window.removeEventListener('offline', this.wentOffline)
+    this.lost()
     this.files.forEach(({ file }) => file.close())
     this.files.clear()
     this.ws?.close()
