@@ -439,3 +439,33 @@ async fn text_typed_offline_survives_everyone_leaving_and_a_commit() {
     session.commit("From the train").await.ok();
     assert_eq!(remote.read("main.typ").unwrap(), full);
 }
+
+/// Ada types fast enough to log 200 edits before an autosave is due, and the
+/// server crashes right after. None of it is lost, in git or in her editor.
+#[tokio::test]
+async fn a_crash_after_a_burst_of_typing_loses_none_of_it() {
+    let mut app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    let doc_id = a.doc_id("main.typ").unwrap().to_vec();
+    for _ in 0..200 {
+        a.append("main.typ", "x").await;
+    }
+    let typed = format!("= Title\n\nFirst line.\n{}", "x".repeat(200));
+    // Everything has arrived: someone opening the file now sees it.
+    let mut b = session.live().await;
+    b.open("main.typ").await;
+    b.shows("main.typ", &typed).await;
+
+    let held = a.take("main.typ");
+    app.restart().await;
+    let mut a = session.live().await;
+    a.reopen("main.typ", held, &doc_id).await;
+    a.listen(std::time::Duration::from_secs(1)).await;
+    assert_eq!(a.text("main.typ"), typed);
+    session.saved("main.typ", &typed).await;
+}
