@@ -24,3 +24,4 @@ staticClients:
     redirectURIs:
       - http://localhost:5173/auth/callback
       - http://localhost:3000/auth/callback
+      - http://localhost:3001/auth/callback
