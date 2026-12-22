@@ -3,15 +3,19 @@ import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query'
 import { type ReactNode, useDeferredValue, useMemo, useRef } from 'react'
 import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, Input, SearchField } from 'react-aria-components'
 
+import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
 import { type LogEntry, logQuery } from '@/lib/history'
+import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
 import { Button, IconButton } from '@/ui/button'
 import { EmptyState, Spinner } from '@/ui/feedback'
-import { FolderOpen, Search, X } from '@/ui/icons'
+import { FolderOpen, GitBranch, Search, X } from '@/ui/icons'
 import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
+import { type CommitForm, picksOf } from '@/workspace/changes-panel'
+import { uncommittedPaths } from '@/workspace/use-file-change'
 import { type GraphRow, layOut } from './graph'
 import { personOf } from './person'
 
@@ -27,9 +31,10 @@ const styles = stylex.create({
   graph: { flexShrink: 0, color: color.ink3 },
   when: { flexShrink: 0, width: 58, textAlign: 'end', fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
   working: { color: color.accentText },
-  clean: { color: color.ink3 },
+  quiet: { color: color.ink3 },
   count: { flexShrink: 0, fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums' },
-  branch: { flexShrink: 0, maxWidth: 140, paddingInline: 5, borderWidth: 1, borderColor: color.line, borderRadius: radius.inner, fontSize: text.small, color: color.ink2 },
+  branch: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, maxWidth: 140, paddingInline: 5, borderWidth: 1, borderColor: color.line, borderRadius: radius.inner, fontSize: text.small, color: color.ink2 },
+  icon: { flexShrink: 0 },
   browse: { display: 'flex' },
   away: { opacity: 0 },
   center: { display: 'grid', placeItems: 'center', flexGrow: 1, minHeight: 0, color: color.ink3 },
@@ -57,9 +62,29 @@ function Graph({ entry, row, width }: { entry: LogEntry; row: GraphRow | undefin
 
 /** The edits on top of the branch, not committed yet. */
 export type WorkingCopy = {
-  /** The commit they are made on. */
-  base: string
-  paths: string[]
+  session: SessionView
+  /** How they are about to be committed. */
+  form: CommitForm
+}
+
+/** What the next commit would be called: what was typed, or a draft of it. */
+function useDescription(slug: string, { session, form }: WorkingCopy) {
+  const renames = new Map(session.changes.flatMap(({ path, from }) => (from ? [[path, from] as const] : [])))
+  const { picked, version } = picksOf(session, renames, form.left)
+  const typed = firstLine(form.typed)
+  const { text } = useDraftedDescription({ slug, session: session.id, paths: typed ? [] : picked, version })
+  return { typed, draft: firstLine(text) }
+}
+
+const firstLine = (text: string | null) => text?.trim().split('\n')[0] ?? ''
+
+function WorkingTitle({ slug, working }: { slug: string; working: WorkingCopy }) {
+  const { typed, draft } = useDescription(slug, working)
+  return (
+    <span title={typed || draft || undefined} {...stylex.props(shared.grow, shared.truncate, !typed && !!draft && styles.quiet)}>
+      {typed || draft || 'Uncommitted changes'}
+    </span>
+  )
 }
 
 const WORKING_COPY = 'working-copy'
@@ -120,9 +145,9 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
   // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
   const about = path ?? folder
   const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
-  const top = working && !q && (!about || working.paths.some(isAbout)) ? working : null
+  const top = working && !q && (!about || uncommittedPaths(working.session).some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
-  const graph = !q && !about ? layOut(entries, top?.base, log.hasNextPage) : undefined
+  const graph = !q && !about ? layOut(entries, top?.session.base_commit, log.hasNextPage) : undefined
   const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))
   const width = laneX(lanes - 1) + 6
   const newest = graph && entries.find((entry) => entry.kind === 'commit' && !entry.aside)?.id
@@ -131,7 +156,8 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
     onOpenWorking(path)
   }
 
-  function workingRow({ paths }: WorkingCopy) {
+  function workingRow(working: WorkingCopy) {
+    const paths = uncommittedPaths(working.session)
     const title = paths.length > 0 ? 'Uncommitted changes' : 'No changes'
     return (
       <GridListItem
@@ -144,7 +170,7 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
           {graph?.hasLine && <path d={`M${laneX(graph.start)} 19V30`} />}
           <circle cx={laneX(graph?.start ?? 0)} cy={15} r={4} />
         </svg>
-        <span {...stylex.props(shared.grow, shared.truncate, paths.length === 0 && styles.clean)}>{title}</span>
+        {paths.length > 0 ? <WorkingTitle slug={slug} working={working} /> : <span {...stylex.props(shared.grow, shared.truncate, styles.quiet)}>{title}</span>}
         {paths.length > 0 && !about && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
       </GridListItem>
     )
@@ -166,8 +192,9 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
             <Graph entry={entry} row={graph?.rows[i]} width={width} />
             <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
             {names.map((name) => (
-              <span key={name} title={name} className={cls(styles.branch, shared.truncate)}>
-                {name}
+              <span key={name} title={name} {...stylex.props(styles.branch)}>
+                <GitBranch size={11} {...stylex.props(styles.icon)} />
+                <span {...stylex.props(shared.truncate)}>{name}</span>
               </span>
             ))}
             {entry.kind === 'commit' && (
