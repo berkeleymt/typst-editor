@@ -126,6 +126,7 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
                 onProblems={setProblems}
                 open={open}
                 onOpenProblem={openProblem}
+                canFix={false}
               />
             </div>
           )}
