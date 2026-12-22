@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashMap,
+    sync::atomic::{AtomicUsize, Ordering},
     sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -28,6 +29,10 @@ pub const CLIENT_SECRET: &str = "test-client-secret";
 pub struct Idp {
     pub url: String,
     state: Arc<Mutex<People>>,
+    /// How many refreshes have been asked for.
+    refreshes: Arc<AtomicUsize>,
+    /// Taken while answers to refreshes are held back.
+    answering: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -56,6 +61,8 @@ impl Idp {
         let idp = Self {
             url: format!("http://{}", listener.local_addr().unwrap()),
             state: Arc::default(),
+            refreshes: Arc::default(),
+            answering: Arc::default(),
         };
         let router = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -84,6 +91,16 @@ impl Idp {
             .unwrap()
             .groups
             .insert(sub.to_owned(), None);
+    }
+
+    /// Holds back the answers to refreshes until dropped. The tokens are
+    /// replaced all the same.
+    pub async fn hold_refreshes(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.answering.clone().lock_owned().await
+    }
+
+    pub fn refreshes(&self) -> usize {
+        self.refreshes.load(Ordering::SeqCst)
     }
 
     /// Starts signing with a new key and stops publishing the old one, as Dex
@@ -209,27 +226,39 @@ struct Token {
 }
 
 async fn token(State(idp): State<Idp>, Form(form): Form<Token>) -> Response {
-    let mut people = idp.state.lock().unwrap();
-    match form.grant_type.as_str() {
-        "authorization_code" => {
-            let Some((sub, nonce)) = form.code.and_then(|c| people.codes.remove(&c)) else {
-                return refused();
-            };
-            idp.tokens(&mut people, &sub, Some(&nonce))
-        }
-        "refresh_token" => {
-            let token = form.refresh_token.unwrap_or_default();
-            let holder = people
-                .refresh_tokens
-                .iter()
-                .find(|(_, held)| **held == token)
-                .map(|(sub, _)| sub.clone());
-            match holder {
-                Some(sub) => idp.tokens(&mut people, &sub, None),
-                // Replaced by a later sign-in or refresh, like Dex.
-                None => refused(),
+    let refresh = form.grant_type == "refresh_token";
+    let answer = idp.redeem(form);
+    if refresh {
+        idp.refreshes.fetch_add(1, Ordering::SeqCst);
+        drop(idp.answering.lock().await);
+    }
+    answer
+}
+
+impl Idp {
+    fn redeem(&self, form: Token) -> Response {
+        let mut people = self.state.lock().unwrap();
+        match form.grant_type.as_str() {
+            "authorization_code" => {
+                let Some((sub, nonce)) = form.code.and_then(|c| people.codes.remove(&c)) else {
+                    return refused();
+                };
+                self.tokens(&mut people, &sub, Some(&nonce))
             }
+            "refresh_token" => {
+                let token = form.refresh_token.unwrap_or_default();
+                let holder = people
+                    .refresh_tokens
+                    .iter()
+                    .find(|(_, held)| **held == token)
+                    .map(|(sub, _)| sub.clone());
+                match holder {
+                    Some(sub) => self.tokens(&mut people, &sub, None),
+                    // Replaced by a later sign-in or refresh, like Dex.
+                    None => refused(),
+                }
+            }
+            _ => refused(),
         }
-        _ => refused(),
     }
 }
