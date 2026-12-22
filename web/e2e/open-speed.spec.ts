@@ -95,3 +95,22 @@ test('Home and End reach both ends of a list longer than the screen', async ({ s
   await expect(list.getByRole('row', { name: 'docs' })).toBeFocused()
   await expect.poll(() => list.evaluate((e) => e.scrollTop)).toBe(0)
 })
+
+test('the name of a new file can be typed when its folder is out of sight', async ({ startSession }) => {
+  const [{ page, session }] = await startSession({ 'main.typ': '= Main\n', ...others }, 'Alice')
+  await page.goto(session.link('docs/9/note-9.typ'))
+  await expect(page.locator('.cm-content')).toContainText('Note 9')
+  const list = page.getByRole('treegrid', { name: 'Files' })
+  await expect.poll(() => list.evaluate((e) => e.scrollTop)).toBe(0)
+  await page.getByRole('button', { name: 'New file' }).click()
+  const field = page.getByRole('textbox', { name: 'File name' })
+  await expect(field).toBeFocused()
+  await expect(field).toBeInViewport()
+
+  await page.keyboard.type('half')
+  await list.evaluate((e) => (e.scrollTop = 0))
+  await expect(list.getByRole('row', { name: 'note-0.typ' })).toBeInViewport()
+  await page.keyboard.type('-typed.typ')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/half-typed\.typ/)
+})

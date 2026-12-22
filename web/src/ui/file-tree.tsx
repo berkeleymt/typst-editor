@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { type MouseEvent, useMemo, useRef, useState } from 'react'
-import { Button, Collection, ListLayout, Rect, Tree, TreeItem, TreeItemContent, Virtualizer } from 'react-aria-components'
+import { Button, Collection, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, Virtualizer } from 'react-aria-components'
 
 import { Avatar } from './avatar'
 import { ChevronRight, CircleAlert, FilePlus, FileText, Folder, FolderOpen, Image, Pencil, Trash2, Undo, Upload } from './icons'
@@ -69,12 +69,28 @@ const styles = stylex.create({
   },
 })
 
-const ROW = { rowSize: 28 }
+const ROW_HEIGHT = 28
 
-/** Counts the space above the first row, which the list doesn't know of, as in sight. */
-class RowLayout<T> extends ListLayout<T> {
+type RowOptions = ListLayoutOptions & { naming: string | null }
+
+/** Also draws the row being named when out of sight, so its field can be scrolled to and keeps what was typed. */
+class RowLayout<T> extends ListLayout<T, RowOptions> {
+  private naming: string | null = null
+
+  shouldInvalidateLayoutOptions(now: RowOptions, before: RowOptions) {
+    return now.naming !== before.naming || super.shouldInvalidateLayoutOptions(now, before)
+  }
+
+  update(context: Parameters<ListLayout<T, RowOptions>['update']>[0]) {
+    this.naming = context.layoutOptions?.naming ?? null
+    super.update(context)
+  }
+
   getVisibleLayoutInfos(rect: Rect) {
-    return super.getVisibleLayoutInfos(new Rect(rect.x, rect.y - TOP, rect.width, rect.height + TOP))
+    const named = this.naming !== null && this.virtualizer?.collection.getItem(this.naming) ? this.getLayoutInfo(this.naming) : null
+    // The list doesn't know of the space above its first row.
+    const rows = super.getVisibleLayoutInfos(new Rect(rect.x, rect.y - TOP, rect.width, rect.height + TOP))
+    return named && !rows.some((row) => row.key === named.key) ? [...rows, named] : rows
   }
 }
 
@@ -144,6 +160,8 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
 
   const base = useMemo(() => buildTree(files), [files])
   const folders = useMemo(() => foldersIn(base), [base])
+  const beingNamed = naming && (naming.kind === 'new' ? NEW : naming.path)
+  const layoutOptions = useMemo(() => ({ rowSize: ROW_HEIGHT, naming: beingNamed }), [beingNamed])
   // The tree reads again only the rows whose object is new, so these must stay the same between renders.
   const nodes = useMemo(() => (naming?.kind === 'new' ? withNew(base, naming.dir) : base), [base, naming])
   const folder = clicked && clicked.file === selected && folders.includes(clicked.folder) ? clicked.folder : null
@@ -225,6 +243,9 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
       aria-label={naming?.kind === 'move' ? 'New path' : naming?.kind === 'rename' ? 'New name' : 'File name'}
       placeholder="name.typ"
       onFocus={(e) => {
+        // The list places its rows after this, so the browser can't scroll to the field yet.
+        const field = e.target
+        requestAnimationFrame(() => field.scrollIntoView({ block: 'nearest' }))
         if (naming?.kind === 'move') return e.target.setSelectionRange(0, parentOf(initial).length)
         // Select the name without its ending, which rarely changes.
         const dot = initial.lastIndexOf('.')
@@ -335,7 +356,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
         }}
       >
         {/* Only the rows in sight exist: drawing all of a big workspace takes seconds, and every click does it. */}
-        <Virtualizer layout={RowLayout} layoutOptions={ROW}>
+        <Virtualizer layout={RowLayout} layoutOptions={layoutOptions}>
           <Tree
             aria-label={title}
             className={cls(styles.rows, tight && styles.tightRows)}
