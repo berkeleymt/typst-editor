@@ -1,0 +1,95 @@
+/** Documents made of several files: the preview follows every change to any of them. */
+import type { Page } from '@playwright/test'
+
+import { packageArchive, picture } from './support/documents.ts'
+import { expect, test } from './support/fixtures.ts'
+
+// The service worker's own requests can't be answered by a test.
+test.use({ serviceWorkers: 'block' })
+
+const pages = (page: Page) => page.locator('.typst-pages')
+/** The first preview waits for the compiler to load. */
+const FIRST = { timeout: 90_000 }
+
+test('an edit to a chapter stays in the pinned preview after leaving the chapter before it is saved', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'main.typ': '#include "handbook/welcome.typ"\n', 'handbook/welcome.typ': 'Welcome.\n' },
+    'Alice',
+  )
+  const { page } = person
+  await person.open('main.typ')
+  await page.getByRole('button', { name: 'Pin preview' }).click()
+  await expect(pages(page)).toContainText('Welcome.', FIRST)
+
+  await person.switchTo('handbook/welcome.typ')
+  await person.typeAtEndOf(1, ' Lunch is at noon.')
+  await person.switchTo('main.typ')
+  await expect(pages(page)).toContainText('Lunch is at noon.')
+  await person.seesSaved()
+  await expect.poll(() => person.savedText('handbook/welcome.typ')).toContain('noon.')
+  // Long enough for the saved file to have reached the preview.
+  await page.waitForTimeout(1500)
+  await expect(pages(page)).toContainText('Lunch is at noon.')
+
+  // From here on the saved file counts again.
+  await person.replace('handbook/welcome.typ', 'Rewritten.\n')
+  await expect(pages(page)).toContainText('Rewritten.')
+})
+
+test('replacing an image shows the new one', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': '#image("diagram.svg")\n', 'diagram.svg': picture('red') }, 'Alice')
+  const { page } = person
+  const shown = () =>
+    pages(page).evaluate((element) =>
+      [...(element.shadowRoot ?? element).querySelectorAll('image')].map((image) => atob((image.getAttribute('href') ?? image.getAttribute('xlink:href'))!.split(',')[1])).join(),
+    )
+  await person.open('main.typ')
+  await expect.poll(shown, FIRST).toContain('red')
+  await person.replace('diagram.svg', picture('blue'))
+  await expect.poll(shown).toContain('blue')
+})
+
+test('the preview notices files added, renamed and deleted after it first asked for them', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': '#include "part.typ"\n' }, 'Alice')
+  const { page } = person
+  await person.open('main.typ')
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible(FIRST)
+
+  await person.replace('part.typ', 'Sixteen badgers.\n')
+  await expect(pages(page)).toContainText('Sixteen badgers.')
+  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
+
+  await person.rename('part.typ', 'other.typ')
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  await person.rename('other.typ', 'part.typ')
+  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
+
+  // Also while it is open.
+  await page.getByRole('button', { name: 'Pin preview' }).click()
+  await person.switchTo('part.typ')
+  await person.remove('part.typ')
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+})
+
+test('a package whose download failed is tried again', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': '#import "@preview/banner:0.1.0"\n#banner.canvas[Hello]\n' }, 'Alice')
+  const { page } = person
+  let working = false
+  await page.context().route('**/api/typst/packages/**', (route) =>
+    working
+      ? route.fulfill({
+          body: packageArchive({
+            'typst.toml': '[package]\nname = "banner"\nversion = "0.1.0"\nentrypoint = "src/lib.typ"\n',
+            'src/lib.typ': '#import "draw.typ": *\n',
+            'src/draw.typ': '#let canvas(body) = [Banner: #body]\n',
+          }),
+        })
+      : route.fulfill({ status: 503 }),
+  )
+  await person.open('main.typ')
+  await expect(page.getByText(/^\d+ errors?$/)).toBeVisible(FIRST)
+
+  working = true
+  await person.typeAtEndOf(2, ' World')
+  await expect(pages(page)).toContainText('Banner: Hello')
+})
