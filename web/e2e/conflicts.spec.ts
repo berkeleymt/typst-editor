@@ -115,25 +115,29 @@ test('Resolve is the main button until something can be committed, and a commit 
   await dialog.getByRole('button', { name: 'Later' }).click()
 
   // The list of changes offers the same.
-  await page.getByRole('radiogroup', { name: 'Sidebar' }).getByText('Changes', { exact: true }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   await expect(panel.getByRole('button', { name: 'Resolve conflict' })).toBeVisible()
   await page.screenshot({ path: info.outputPath('stuck.png') })
+  await page.keyboard.press('Escape')
 
   // Another file can go in without it.
   await alice.replace('other.typ', 'Other here')
-  await page.getByRole('button', { name: 'Commit 2', exact: true }).click()
+  await expect(resolve).toHaveCount(0)
+  await alice.openChanges()
   await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
   await expect(page.getByText('1 file. 1 more still to commit.')).toBeVisible()
   expect(server.read(repo, 'main.typ')).toBe('Main pushed')
 
+  await alice.openChanges()
   await panel.getByRole('button', { name: 'Resolve conflict' }).click()
+  await expect(panel).toBeHidden()
   await dialog.getByRole('region', { name: 'This session' }).getByRole('button', { name: 'Use this' }).click()
   await dialog.getByRole('button', { name: 'Settle this file' }).click()
   await expect(dialog).toHaveCount(0)
+  await alice.openChanges()
   await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
   await expect(page.getByText("You're done: everything here is on main.")).toBeVisible()
-  await expect(panel).toContainText('Everything is on main')
+  await expect(panel).toBeHidden()
   await page.screenshot({ path: info.outputPath('done.png') })
   expect(server.read(repo, 'main.typ')).toBe('Main here')
 })
@@ -317,8 +321,7 @@ test('a commit that meets a conflicting push changes nothing, and names the file
     await route.continue()
   })
 
-  await page.getByRole('button', { name: 'Commit 1' }).click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
   await expect(panel.getByRole('alert').last()).toHaveText(/^Nothing was committed\. .*: main\.typ\.$/)
   await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeDisabled()

@@ -146,8 +146,8 @@ type Props = {
   /** Who has each file open. */
   people?: Map<string, Person[]>
   ticks?: Ticks
-  /** Shown at the end of a file's row, before its change. */
-  details?: (path: string) => ReactNode
+  /** What the end of a file's row shows instead of only the letter of its change. */
+  details?: (path: string, letter: ReactNode) => ReactNode
   /** Shown when the pointer rests on a file. */
   notes?: Map<string, string>
   canEdit?: boolean
@@ -377,6 +377,11 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const item = (node: TreeNode) => {
     const change = node.children ? undefined : changes?.get(node.path)
     const changeName = change && nameOfChange(change, node, renames?.get(node.path))
+    const letter = change && (
+      <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, ticks && styles.tickedMark, marks[change].style)}>
+        {marks[change].letter}
+      </span>
+    )
     const here = people?.get(node.path) ?? []
     const isNaming = node.path === NEW || (naming !== null && 'path' in naming && naming.path === node.path && !isGone(node.id))
     const changedInside = node.children && changes && [...changes.keys()].some((path) => path.startsWith(`${node.path}/`))
@@ -418,12 +423,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
                     <CircleAlert size={14} />
                   </span>
                 )}
-                {!node.children && details?.(node.path)}
-                {change && (
-                  <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, ticks && styles.tickedMark, marks[change].style)}>
-                    {marks[change].letter}
-                  </span>
-                )}
+                {!node.children && details ? details(node.path, letter) : letter}
                 {errorInside && !isExpanded && <span role="img" aria-label="Has errors" {...stylex.props(styles.inside, styles.errorInside)} />}
                 {changedInside && !isExpanded && <span role="img" aria-label="Has changes" {...stylex.props(styles.inside)} />}
                 {ticks && tickOf(node, ticks)}
