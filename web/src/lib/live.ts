@@ -68,6 +68,22 @@ export type KeptText = {
   at: number
 }
 
+/** Something the server announced to everyone in the session. */
+export type SessionNotice = {
+  /** Someone replaced a file with an older version; what it replaced is saved under `saved`. */
+  type: 'restored'
+  path: string
+  by: { id: string; name: string }
+  /** The id under `.../saved/{id}` of the replaced content; null if there was none. */
+  saved: string | null
+  /** When it arrived here, in milliseconds since the epoch. */
+  at: number
+}
+
+/** How often to send a heartbeat, and how long the server may stay silent. */
+const HEARTBEAT_MS = 5_000
+const SILENCE_MS = 15_000
+
 function readList<T>(key: string): T[] {
   try {
     const list: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
@@ -318,6 +334,13 @@ export class SessionSocket extends Emitter {
    */
   private unsent: Set<string>
   private kept: KeptText[]
+  private notices: SessionNotice[] = []
+  /** Files with edits sent but not yet known to have arrived. */
+  private inFlight = new Set<string>()
+  /** The part of `inFlight` sent before the heartbeat now awaiting its answer. */
+  private beforePing = new Set<string>()
+  private lastHeard = 0
+  private heartbeat: number | undefined
   private ws: WebSocket | null = null
   private files = new Map<string, { file: LiveFile; users: number }>()
   private retry = 0
@@ -356,6 +379,14 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 
+  /** What the server announced since this page opened, oldest first. */
+  getNotices = () => this.notices
+
+  dismissNotice(notice: SessionNotice) {
+    this.notices = this.notices.filter((n) => n !== notice)
+    this.emit()
+  }
+
   private connect() {
     if (this.connection === 'ended') return
     const url = `${location.origin.replace(/^http/, 'ws')}/api/w/${this.workspace}/sessions/${this.sessionId}/ws`
@@ -365,16 +396,30 @@ export class SessionSocket extends Emitter {
 
     ws.onopen = () => {
       this.retry = 0
+      this.lastHeard = Date.now()
+      window.clearInterval(this.heartbeat)
+      this.heartbeat = window.setInterval(() => this.beat(ws), HEARTBEAT_MS)
       this.setConnection('connected')
       this.files.forEach(({ file }) => file.connected())
       // Anything that changed while we were away.
       this.onTreeChange()
     }
     ws.onmessage = (event) => {
+      this.lastHeard = Date.now()
       if (typeof event.data === 'string') {
-        if (JSON.parse(event.data).type === 'tree') {
+        if (event.data === 'pong') {
+          // Frames arrive in order: everything sent before that heartbeat is there.
+          this.beforePing.forEach((path) => this.inFlight.delete(path))
+          this.beforePing.clear()
+          return
+        }
+        const message = JSON.parse(event.data)
+        if (message.type === 'tree') {
           this.setUnsaved(false)
           this.onTreeChange()
+        } else if (message.type === 'restored') {
+          this.notices = [...this.notices, { ...message, at: Date.now() }]
+          this.emit()
         }
         return
       }
@@ -386,6 +431,7 @@ export class SessionSocket extends Emitter {
     ws.onclose = () => {
       if (this.ws !== ws) return
       this.ws = null
+      this.lost()
       this.files.forEach(({ file }) => file.disconnected())
       if (this.closed) return
       this.setConnection('offline')
@@ -402,16 +448,40 @@ export class SessionSocket extends Emitter {
   }
 
   /** The browser says the network is gone; a socket can take minutes to notice by itself. */
-  private wentOffline = () => {
+  private wentOffline = () => this.drop(10_000)
+
+  /** Gives up on the current socket and tries a new one after `retryIn` ms. */
+  private drop(retryIn: number) {
     const ws = this.ws
     if (!ws || this.closed) return
     this.ws = null
     ws.onclose = null
     ws.close()
+    this.lost()
     this.files.forEach(({ file }) => file.disconnected())
     this.setConnection('offline')
-    // The browser's `online` event reconnects; this covers it never firing.
-    this.timer = window.setTimeout(() => this.connect(), 10_000)
+    // The browser's `online` event reconnects sooner; this covers it never firing.
+    this.timer = window.setTimeout(() => this.connect(), retryIn)
+  }
+
+  /** Sends a heartbeat, or gives up on a socket the server has gone silent on. */
+  private beat(ws: WebSocket) {
+    if (this.ws !== ws) return window.clearInterval(this.heartbeat)
+    if (ws.readyState !== WebSocket.OPEN) return
+    if (Date.now() - this.lastHeard > SILENCE_MS) return this.drop(1_000)
+    this.inFlight.forEach((path) => this.beforePing.add(path))
+    ws.send('ping')
+  }
+
+  /** The socket is gone: edits that may not have arrived count as unsent. */
+  private lost() {
+    window.clearInterval(this.heartbeat)
+    if (this.inFlight.size > 0) {
+      this.inFlight.forEach((path) => this.unsent.add(path))
+      this.storeUnsent()
+    }
+    this.inFlight.clear()
+    this.beforePing.clear()
   }
 
   private reconnectNow = () => {
@@ -429,7 +499,9 @@ export class SessionSocket extends Emitter {
 
   /** Something was typed in `path`; `sent` is false if there was no connection to send it on. */
   noteLocalEdit(path: string, sent: boolean) {
-    if (!sent && !this.unsent.has(path)) {
+    if (sent) {
+      this.inFlight.add(path)
+    } else if (!this.unsent.has(path)) {
       this.unsent.add(path)
       this.storeUnsent()
     }
@@ -517,6 +589,7 @@ export class SessionSocket extends Emitter {
   close() {
     this.closed = true
     window.clearTimeout(this.timer)
+    window.clearInterval(this.heartbeat)
     window.removeEventListener('online', this.reconnectNow)
     window.removeEventListener('offline', this.wentOffline)
     this.files.forEach(({ file }) => file.close())
