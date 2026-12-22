@@ -755,7 +755,7 @@ async fn discard_file(
                     let (branch, refname) = (branch.clone(), session.branch.clone());
                     let resolved = repo
                         .run(move |r| {
-                            ops::resolve(r, &branch, base, &refname, &path, ops::Keep::Theirs)
+                            ops::resolve(r, &branch, base, &refname, &path, ops::Keep::Theirs, None)
                         })
                         .await?;
                     if let Resolved::Done(new_base) = resolved {
@@ -1263,38 +1263,63 @@ async fn commit(
                 let renames = db::session_renames(&db, session.id).await?;
                 let outcome = repo
                     .run(move |r| {
-                        let tip = ops::ref_head(r, &refname)?;
-                        // What goes to the default branch: all of the session, or the
-                        // chosen files, a renamed one with both its old and new path.
-                        let paths = match paths {
+                        let (mut base, mut tip) = (base, ops::ref_head(r, &refname)?);
+                        // Only the session's changed files can be chosen; a renamed
+                        // one goes with both its old and new path.
+                        let mut paths = match paths {
                             Some(paths) => {
                                 let changed = ops::changed_files(r, base, tip)?;
+                                if !paths.iter().all(|p| changed.iter().any(|f| f.path == *p)) {
+                                    return Ok(None);
+                                }
                                 Some(ops::with_both_sides(paths, &changed, &renames))
                             }
                             None => None,
                         };
-                        let chosen = match &paths {
-                            Some(paths) => match ops::select(r, base, tip, paths)? {
-                                Some(chosen) => chosen,
-                                None => return Ok(None),
-                            },
-                            None => tip,
-                        };
+                        // Set if the session's base moved without a commit being made.
+                        let mut moved = None;
                         let mut attempt = 1;
                         loop {
                             // Start from what the remote has now; this also drops a
                             // local commit whose push lost a race.
                             ops::fetch(r, &token)?;
+                            // Changes the default branch has made too stop being the
+                            // session's, or it would undo a later revert of them.
+                            let head = ops::branch_head(r, &branch)?;
+                            if ops::has_settled_changes(r, base, tip, head)? {
+                                (base, tip) = ops::follow(r, base, &refname, head)?;
+                                moved = Some(base);
+                            }
+                            // What goes to the default branch: all of the session, or
+                            // the chosen files.
+                            let chosen = match &mut paths {
+                                Some(paths) => {
+                                    let changed = ops::changed_files(r, base, tip)?;
+                                    paths.retain(|p| changed.iter().any(|f| f.path == *p));
+                                    if paths.is_empty() {
+                                        return Ok(Some((
+                                            Squash::NothingToCommit,
+                                            None,
+                                            moved,
+                                            None,
+                                        )));
+                                    }
+                                    ops::select(r, base, tip, paths)?.ok_or_else(|| {
+                                        anyhow::anyhow!("a chosen file is unchanged")
+                                    })?
+                                }
+                                None => tip,
+                            };
                             let outcome = ops::squash(r, &branch, base, chosen, &author, &message)?;
                             let Squash::Committed(commit) = outcome else {
-                                return Ok(Some((outcome, None, paths)));
+                                return Ok(Some((outcome, None, moved, paths)));
                             };
                             match ops::push(r, &branch, &token) {
                                 Ok(()) => {
                                     // The session carries on from the new commit,
                                     // still holding what wasn't chosen.
                                     let (new_base, _) = ops::follow(r, chosen, &refname, commit)?;
-                                    return Ok(Some((outcome, Some(new_base), paths)));
+                                    return Ok(Some((outcome, Some(new_base), None, paths)));
                                 }
                                 Err(e) if attempt == PUSH_ATTEMPTS => {
                                     ops::fetch(r, &token)?;
@@ -1305,14 +1330,16 @@ async fn commit(
                         }
                     })
                     .await?;
-                let Some((outcome, new_base, paths)) = outcome else {
+                let Some((outcome, committed, moved, paths)) = outcome else {
                     return Ok(None);
                 };
-                if let Some(new_base) = new_base {
+                if let Some(new_base) = committed {
                     let base = new_base.to_string();
                     db::rebase_session(&db, session.id, &base, paths.is_none()).await?;
                     // What was committed is no longer this session's change.
                     db::forget_file_changes(&db, session.id, paths.as_deref()).await?;
+                } else if let Some(new_base) = moved {
+                    db::set_session_base(&db, session.id, &new_base.to_string()).await?;
                 }
                 Ok(Some(outcome))
             }
@@ -1357,6 +1384,9 @@ struct Resolve {
     keep: Option<KeepSide>,
     text: Option<String>,
     theirs_version: Option<String>,
+    /// The session's version the choice was made on (`mine_version` of the
+    /// conflict). Required with `text`; with `keep` it is checked if sent.
+    mine_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1372,7 +1402,7 @@ async fn resolve(
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
     Json(request): Json<Resolve>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = &access.workspace;
     let path = clean_path(&request.path)?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
@@ -1382,41 +1412,64 @@ async fn resolve(
         workspace.id,
         workspace.default_branch.clone(),
     );
+    let mine_version = request.mine_version;
     let keep = match (request.keep, request.text, request.theirs_version) {
         (Some(KeepSide::Mine), None, None) => ops::Keep::Mine,
         (Some(KeepSide::Theirs), None, None) => ops::Keep::Theirs,
-        (None, Some(text), Some(theirs_version)) => ops::Keep::Merged {
+        (None, Some(text), Some(theirs_version)) if mine_version.is_some() => ops::Keep::Merged {
             text,
             theirs_version,
         },
-        _ => return Err(bad("send either `keep`, or `text` with `theirs_version`")),
+        _ => {
+            return Err(bad(
+                "send either `keep`, or `text` with `theirs_version` and `mine_version`",
+            ));
+        }
     };
-    let resolved = state
+    // Keeping the session's version replaces nothing in it.
+    let replaces = !matches!(keep, ops::Keep::Mine);
+    let user_id = access.user.id.clone();
+    // Runs after live edits are flushed, so the version check sees what was typed up to now.
+    let (resolved, kept) = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Resolved> = async {
+            let done: anyhow::Result<(Resolved, Option<Uuid>)> = async {
                 let session = db::open_session(&db, workspace_id, session_id)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
-                let resolved = repo
-                    .run(move |r| ops::resolve(r, &branch, base, &session.branch, &path, keep))
+                let (refname, file) = (session.branch.clone(), path.clone());
+                let (resolved, before, after) = repo
+                    .run(move |r| {
+                        let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
+                        let seen = mine_version.as_deref();
+                        let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
+                        let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
+                        Ok((resolved, before, after))
+                    })
                     .await?;
+                let mut kept = None;
                 if let Resolved::Done(new_base) = resolved {
                     db::set_session_base(&db, session_id, &new_base.to_string()).await?;
+                    // What the session had is saved, as a restore does.
+                    if let Some(before) = before.filter(|b| replaces && after.as_ref() != Some(b)) {
+                        kept = Some(
+                            db::save_version(&db, session_id, &path, &before, &user_id).await?,
+                        );
+                    }
                 }
-                Ok(resolved)
+                Ok((resolved, kept))
             }
             .await;
-            let reset = matches!(done, Ok(Resolved::Done(..))).then_some(Reset::Reconcile);
+            let reset = matches!(done, Ok((Resolved::Done(..), _))).then_some(Reset::Reconcile);
             (done, reset)
         })
         .await??;
     match resolved {
-        Resolved::Done(..) => Ok(StatusCode::NO_CONTENT),
+        Resolved::Done(..) => Ok(Json(json!({ "saved": kept }))),
         // The session view has the new versions to merge again.
         Resolved::Stale => Err(ApiError::Conflict(json!({
-            "error": "the file changed again on the default branch; merge against its new version",
+            "error": "the file changed since this was decided; look at its new versions",
             "stale": true,
         }))),
         Resolved::NotText => Err(bad(

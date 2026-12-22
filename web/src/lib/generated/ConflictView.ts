@@ -24,4 +24,9 @@ theirs: string | null,
  * Identifies the default branch's version, to send back when settling
  * with merged text; `None` if the default branch deleted the file.
  */
-theirs_version: string | null, };
+theirs_version: string | null, 
+/**
+ * Identifies the session's version, to send back when settling so that
+ * text typed since isn't overwritten; `None` if the session deleted the file.
+ */
+mine_version: string | null, };

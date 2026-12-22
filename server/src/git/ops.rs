@@ -259,6 +259,26 @@ pub fn commit_changes(
     Ok(repo.commit(Some(refname), &sig, &sig, message, &tree, &[&parent])?)
 }
 
+/// Identifies the content of `path` at `commit`; `None` if it isn't there.
+pub fn file_version(repo: &Repository, commit: Oid, path: &str) -> Result<Option<String>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    Ok(tree
+        .get_path(Path::new(path))
+        .ok()
+        .map(|entry| entry.id().to_string()))
+}
+
+/// Whether the session changed a file to exactly what `head` has: a change
+/// that is no longer the session's own.
+pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid) -> Result<bool> {
+    for file in changed_files(repo, base, session)? {
+        if file_version(repo, session, &file.path)? == file_version(repo, head, &file.path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What the session changed relative to `base`.
 pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<ChangedFile>> {
     let old = repo.find_commit(base)?.tree()?;
@@ -359,8 +379,9 @@ pub fn squash(
 
 /// Brings a session up to date with a newer default-branch commit `head`.
 ///
-/// Files the session hasn't changed take `head`'s version. Files it has
-/// changed are left exactly as they are, and so is what they are compared
+/// Files the session hasn't changed take `head`'s version, and so do files it
+/// changed to exactly what `head` has. Other files it has changed are left
+/// exactly as they are, and so is what they are compared
 /// against: the returned base is a commit on top of `head` that still holds
 /// the old version of those files. Committing later merges the two, so an
 /// outside change to a file the session also changed shows up then, as a
@@ -374,7 +395,17 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let head_commit = repo.find_commit(head)?;
     let head_tree = head_commit.tree()?;
 
-    let changed = changed_files(repo, base, tip)?;
+    // A file the session changed to exactly what `head` has is no longer the
+    // session's change. Were it kept as one, a later revert on the default
+    // branch would be undone by the session's next commit.
+    let same_as_head = |path: &str| {
+        let id = |tree: &git2::Tree| tree.get_path(Path::new(path)).ok().map(|e| e.id());
+        id(&tip_tree) == id(&head_tree)
+    };
+    let changed: Vec<ChangedFile> = changed_files(repo, base, tip)?
+        .into_iter()
+        .filter(|file| !same_as_head(&file.path))
+        .collect();
     if changed.is_empty() {
         set_ref(repo, session_ref, head, "follow")?;
         return Ok((head, head));
@@ -438,6 +469,9 @@ pub struct Conflict {
     /// Identifies the default branch's version, to send back when settling
     /// with merged text; `None` if the default branch deleted the file.
     pub theirs_version: Option<String>,
+    /// Identifies the session's version, to send back when settling so that
+    /// text typed since isn't overwritten; `None` if the session deleted the file.
+    pub mine_version: Option<String>,
 }
 
 /// The files that committing the session onto `branch` would conflict on.
@@ -463,6 +497,7 @@ pub fn conflicts(
                     .get_path(Path::new(&path))
                     .ok()
                     .map(|entry| entry.id().to_string()),
+                mine_version: file_version(repo, session, &path)?,
                 path,
             })
         })
@@ -513,6 +548,7 @@ pub fn resolve(
     session_ref: &str,
     path: &str,
     keep: Keep,
+    mine_version: Option<&str>,
 ) -> Result<Resolved> {
     let head = branch_head(repo, branch)?;
     let head_tree = repo.find_commit(head)?.tree()?;
@@ -520,6 +556,12 @@ pub fn resolve(
     let tip = repo.refname_to_id(session_ref)?;
     let tip_commit = repo.find_commit(tip)?;
 
+    // The choice was made looking at an older text than the session has now.
+    if let Some(seen) = mine_version
+        && file_version(repo, tip, path)?.as_deref() != Some(seen)
+    {
+        return Ok(Resolved::Stale);
+    }
     if let Keep::Merged { theirs_version, .. } = &keep {
         let theirs = head_tree.get_path(Path::new(path)).ok().map(|e| e.id());
         if theirs.map(|id| id.to_string()).as_ref() != Some(theirs_version) {
@@ -1127,7 +1169,7 @@ mod tests {
             .unwrap();
 
             let Resolved::Done(new_base) =
-                resolve(&repo, "main", base, &session, "main.typ", keep).unwrap()
+                resolve(&repo, "main", base, &session, "main.typ", keep, None).unwrap()
             else {
                 panic!("expected the conflict to be settled");
             };
