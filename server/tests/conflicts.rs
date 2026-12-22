@@ -372,6 +372,48 @@ async fn a_revert_on_main_is_not_undone_by_a_session_that_made_the_same_change()
     assert_eq!(remote.read("new.typ").unwrap(), "New.\n");
 }
 
+/// The same, when it is only some of what each side changed in the file.
+#[tokio::test]
+async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_same() {
+    let app = App::start().await;
+    let text = |first: &str, middle: &str, last: &str| {
+        format!("= Title\n\n{first}\n\nTwo.\n\n{middle}\n\nFour.\n\n{last}\n")
+    };
+    let start = text("Teh first.", "Three.", "Five.");
+    let files = [("a.typ", start.as_str()), ("b.typ", start.as_str())];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    let changes = async || support::names(&session.view().await["changes"]);
+
+    // Both fix the first line. Main also changes the last one, and in b.typ
+    // the session has a change of its own in the middle.
+    let fixed = text("The first.", "Three.", "Five.");
+    let mine = text("The first.", "Three, says Ada.", "Five.");
+    session.write("a.typ", fixed.as_str()).await.ok();
+    session.write("b.typ", mine.as_str()).await.ok();
+    let theirs = text("The first.", "Three.", "Five, says main.");
+    remote.push("Fix", &[("a.typ", &theirs), ("b.typ", &theirs)]);
+
+    // Nothing in a.typ is the session's own any more, so it follows main.
+    session.saved("a.typ", &theirs).await;
+    assert_eq!(changes().await, ["b.typ"]);
+    assert_eq!(session.read("b.typ").await.text(), mine);
+
+    // Main takes the fix back, and Ada commits her own change.
+    let reverted = text("Teh first.", "Three.", "Five, says main.");
+    remote.push("Revert", &[("a.typ", &reverted), ("b.typ", &reverted)]);
+    session.saved("a.typ", &reverted).await;
+    session.commit("Ada's").await.ok();
+    assert_eq!(remote.read("a.typ").unwrap(), reverted);
+    assert_eq!(
+        remote.read("b.typ").unwrap(),
+        text("Teh first.", "Three, says Ada.", "Five, says main.")
+    );
+    assert_eq!(changes().await, Vec::<String>::new());
+}
+
 /// A commit that had a conflict settled on the way records both sides in git:
 /// the session's side as its own commit, merged with main's. A wrong choice
 /// can then be seen in the file's history and either original restored.

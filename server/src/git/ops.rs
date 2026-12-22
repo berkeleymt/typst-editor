@@ -268,15 +268,88 @@ pub fn file_version(repo: &Repository, commit: Oid, path: &str) -> Result<Option
         .map(|entry| entry.id().to_string()))
 }
 
-/// Whether the session changed a file to exactly what `head` has: a change
-/// that is no longer the session's own.
+/// Whether some of what the session changed is in `head` too: a change that is
+/// no longer the session's own.
 pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid) -> Result<bool> {
+    let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
+    let (base_tree, session_tree, head_tree) = (tree(base)?, tree(session)?, tree(head)?);
     for file in changed_files(repo, base, session)? {
-        if file_version(repo, session, &file.path)? == file_version(repo, head, &file.path)? {
+        if entry_id(&session_tree, &file.path) == entry_id(&head_tree, &file.path)
+            || with_shared_changes(repo, &base_tree, &session_tree, &head_tree, &file.path)?
+                .is_some()
+        {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn entry_id(tree: &git2::Tree, path: &str) -> Option<Oid> {
+    tree.get_path(Path::new(path)).ok().map(|entry| entry.id())
+}
+
+/// `path` as `base` has it, plus the changes to it that the session and `head`
+/// both made. `None` if they made none, or it isn't a text file in all three.
+fn with_shared_changes(
+    repo: &Repository,
+    base: &git2::Tree,
+    session: &git2::Tree,
+    head: &git2::Tree,
+    path: &str,
+) -> Result<Option<Oid>> {
+    let text = |tree: &git2::Tree| -> Option<git2::Blob> {
+        let entry = tree.get_path(Path::new(path)).ok()?;
+        let blob = repo.find_blob(entry.id()).ok()?;
+        (!blob.is_binary()).then_some(blob)
+    };
+    let (Some(base), Some(session), Some(head)) = (text(base), text(session), text(head)) else {
+        return Ok(None);
+    };
+    let theirs = line_edits(base.content(), head.content())?;
+    let mut shared = line_edits(base.content(), session.content())?;
+    shared.retain(|edit| theirs.contains(edit));
+    if shared.is_empty() {
+        return Ok(None);
+    }
+    let mut lines: Vec<&[u8]> = lines(base.content());
+    for edit in shared.iter().rev() {
+        lines.splice(edit.replaced.clone(), edit.with.iter().copied());
+    }
+    Ok(Some(repo.blob(&lines.concat())?))
+}
+
+/// Some lines (counted from 0) of a text replaced by others.
+#[derive(PartialEq)]
+struct LineEdit<'a> {
+    replaced: std::ops::Range<usize>,
+    with: Vec<&'a [u8]>,
+}
+
+/// What turns `old` into `new`, from top to bottom.
+fn line_edits<'a>(old: &[u8], new: &'a [u8]) -> Result<Vec<LineEdit<'a>>> {
+    let mut options = git2::DiffOptions::new();
+    options.context_lines(0).interhunk_lines(0);
+    let patch = git2::Patch::from_buffers(old, None, new, None, Some(&mut options))?;
+    let new = lines(new);
+    // Hunks count lines from 1, and an empty side is given as the line before it.
+    let range = |start: u32, count: u32| {
+        let start = start as usize - usize::from(count > 0);
+        start..start + count as usize
+    };
+    (0..patch.num_hunks())
+        .map(|index| {
+            let (hunk, _) = patch.hunk(index)?;
+            Ok(LineEdit {
+                replaced: range(hunk.old_start(), hunk.old_lines()),
+                with: new[range(hunk.new_start(), hunk.new_lines())].to_vec(),
+            })
+        })
+        .collect()
+}
+
+/// The text's lines, each with its line ending.
+fn lines(text: &[u8]) -> Vec<&[u8]> {
+    text.split_inclusive(|byte| *byte == b'\n').collect()
 }
 
 /// What the session changed relative to `base`.
@@ -497,10 +570,11 @@ pub fn squash(
 /// Brings a session up to date with a newer default-branch commit `head`.
 ///
 /// Files the session hasn't changed take `head`'s version, and so do files it
-/// changed to exactly what `head` has. Other files it has changed are left
+/// changed only in ways that `head` has too. Other files it has changed are left
 /// exactly as they are, and so is what they are compared
 /// against: the returned base is a commit on top of `head` that still holds
-/// the old version of those files. Committing later merges the two, so an
+/// the old version of those files, except for changes that both sides made.
+/// Committing later merges the two, so an
 /// outside change to a file the session also changed shows up then, as a
 /// clean merge or a conflict.
 ///
@@ -512,17 +586,27 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let head_commit = repo.find_commit(head)?;
     let head_tree = head_commit.tree()?;
 
-    // A file the session changed to exactly what `head` has is no longer the
+    // What the session changed in the same way as `head` is no longer the
     // session's change. Were it kept as one, a later revert on the default
-    // branch would be undone by the session's next commit.
-    let same_as_head = |path: &str| {
-        let id = |tree: &git2::Tree| tree.get_path(Path::new(path)).ok().map(|e| e.id());
-        id(&tip_tree) == id(&head_tree)
-    };
-    let changed: Vec<ChangedFile> = changed_files(repo, base, tip)?
-        .into_iter()
-        .filter(|file| !same_as_head(&file.path))
-        .collect();
+    // branch would be undone by the session's next commit. So the session is
+    // compared against a version that already has it.
+    let mut base_update = TreeUpdateBuilder::new();
+    let mut changed: Vec<ChangedFile> = Vec::new();
+    for file in changed_files(repo, base, tip)? {
+        let (path, tip_id) = (&file.path, entry_id(&tip_tree, &file.path));
+        if tip_id == entry_id(&head_tree, path) {
+            continue;
+        }
+        if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {
+            if Some(shared) == tip_id {
+                continue;
+            }
+            let mode = file_mode(&base_tree.get_path(Path::new(path))?);
+            base_update.upsert(path, shared, mode)?;
+        }
+        changed.push(file);
+    }
+    let base_tree = repo.find_tree(base_update.create_updated(repo, &base_tree)?)?;
     if changed.is_empty() {
         set_ref(repo, session_ref, head, "follow")?;
         return Ok((head, head));
