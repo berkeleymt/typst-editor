@@ -913,7 +913,10 @@ pub fn squash(
             .unwrap_or(FileMode::Blob);
         let entry = match &file.ours {
             Some(content) => Some((repo.blob(content)?, mode)),
-            None => None,
+            // No file, but it can be a folder the session kept.
+            None => entry_at(&session_tree, &file.path)
+                .filter(|_| is_folder(&session_tree, &file.path))
+                .map(|(id, _)| (id, FileMode::Tree)),
         };
         files.push((file.path.clone(), entry));
     }

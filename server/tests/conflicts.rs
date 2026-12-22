@@ -768,6 +768,11 @@ async fn keeping_a_folder_keeps_the_files_nobody_edited() {
     let committed = |path: &str| remote.read(path).unwrap();
     assert_eq!(committed("forms/waiver.typ"), "Mine.\n");
     assert_eq!(committed("forms/consent.typ"), "Consent.\n");
+    // The commit's second parent is the session's side of the clash.
+    let ours = remote.parents(remote.head())[1];
+    let recorded = |path: &str| remote.read_at(ours, path).unwrap();
+    assert_eq!(recorded("forms/waiver.typ"), "Mine.\n");
+    assert_eq!(recorded("forms/consent.typ"), "Consent.\n");
 }
 
 /// Main deletes the file that the session's folder was settled against, then
