@@ -16,6 +16,9 @@ jobs:
     defaults:
       run:
         working-directory: server
+    env:
+      # Enough for backtraces. Full debug info for every test binary fills the runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     # The integration tests in `server/tests` run the server against this.
     services:
       postgres:

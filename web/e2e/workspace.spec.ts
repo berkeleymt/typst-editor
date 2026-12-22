@@ -218,17 +218,32 @@ test('a narrow title bar with many people in it keeps the file tree button click
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('closing the history brings back the open files', async ({ startSession }) => {
+test('open files stay in their tabs while a commit is looked at', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
   await alice.open('other.typ')
   await alice.typeAtEndOf(1, '!')
   await alice.open('main.typ')
-  await page.getByRole('button', { name: 'More', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'History' }).click()
-  await expect(page).toHaveURL(/\/history/)
-  await page.getByRole('navigation', { name: 'Location' }).getByRole('link', { name: alice.session.workspace }).click()
-  await expect(page.locator('.cm-content')).toContainText('Main')
+  await page.getByRole('button', { name: /, history$/ }).click()
+  await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/, /Change main/])
+  // Closing the file behind it leaves the commit open.
+  await page.getByRole('button', { name: 'Close main.typ' }).click()
+  await expect(page.getByRole('article')).toBeVisible()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /Change main/])
+  await page.getByRole('button', { name: /^Close Change main/ }).click()
+  await expect(page.locator('.cm-content')).toContainText('Other')
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/])
+})
+
+test('open files are still there after a visit to the list of workspaces', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('other.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.open('main.typ')
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').first().click()
+  await page.getByRole('link', { name: alice.session.workspacePage.split('/').at(-1)! }).click()
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
 
@@ -242,6 +257,8 @@ test("a new workspace takes its repository's name, also in its address", async (
   await page.getByRole('button', { name: 'Add workspace' }).click()
   await page.getByRole('link', { name }).click()
   await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
+  const location = page.getByRole('navigation', { name: 'Location' })
+  await expect(location).toHaveText(`bmt/${name}`)
   await expect(page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' })).toBeVisible()
 
   // Reloading asks the server for an address with a dot in it.
@@ -255,7 +272,7 @@ test("a new workspace takes its repository's name, also in its address", async (
   await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
   await expect(page.getByText('Saved', { exact: true })).toBeVisible()
   await page.goto(`/W/${name.toLowerCase()}/history`)
-  await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
+  await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
 })
 
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
@@ -645,6 +662,18 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
 })
 
+test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const branch = (person: typeof alice) => person.page.getByRole('button', { name: /, history$/ })
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  await expect(branch(alice)).toHaveText('main')
+  await alice.typeAtEndOf(1, ' changed')
+  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main*')
+  await alice.commit('Change main')
+  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main')
+})
+
 test("a file's menu duplicates, downloads, copies its path and shows its history", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
   const { page } = alice
@@ -689,19 +718,38 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await expect(row('renamed.typ')).toHaveCount(0)
 
   await choose('drafts', 'Folder history')
-  await expect(page).toHaveURL(/\/history\?folder=drafts/)
-  await expect(files).toHaveCount(0)
-  await page.goBack()
+  const history = page.getByRole('dialog', { name: 'History' })
+  await expect(history.getByTitle('drafts', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
   await choose('intro.typ', 'File history')
-  await expect(page).toHaveURL(/\/history\?path=drafts(\/|%2F)intro\.typ/)
-  await expect(files).toHaveCount(0)
-  await page.goBack()
+  await expect(history.getByTitle('drafts/intro.typ', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
 
   // Without a session, only what changes nothing.
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Stop editing' }).click()
   await openMenu('intro.typ')
   await expect(page.getByRole('menuitem')).toHaveText(['Copy path', 'Download', 'File history'])
+})
+
+test('arriving without a file opens the one in the preview, and closing it leaves none open', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes.typ': 'Notes' }, 'Alice')
+  const { page } = alice
+  const tab = (name: string) => page.getByRole('tab', { name })
+  await page.goto(alice.session.link())
+  await expect(page.locator('.cm-content')).toHaveText('Main')
+  await expect(tab('main.typ')).toHaveAttribute('aria-selected', 'true')
+
+  await page.getByRole('button', { name: 'Close main.typ' }).click()
+  await expect(page.getByText('No file open')).toBeVisible()
+  await expect(alice.preview).toContainText('Main', { timeout: 60_000 })
+  await expect(page.getByText('No file open')).toBeVisible()
+
+  // A file the preview is kept on comes first.
+  await alice.open('notes.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await page.goto(alice.session.link())
+  await expect(page.locator('.cm-content')).toHaveText('Notes')
 })
 
 test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {
@@ -751,4 +799,38 @@ test('a right click elsewhere moves the open menu there', async ({ startSession 
   await page.mouse.click(x, y, { button: 'right' })
   await menu.getByRole('menuitem', { name: 'Rename' }).click()
   await expect(page.getByLabel('New name')).toHaveValue('other.typ')
+})
+
+test('a copy or download has what was just typed, also when that is slow to arrive', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  // Typing reaches the server a second late; requests don't.
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => void setTimeout(() => server.send(message), 1000))
+  })
+  await page.reload()
+  await alice.open('main.typ')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const row = files.getByRole('row', { name: 'main.typ', exact: true })
+  const editor = page.locator('.cm-content')
+  const type = async (text: string) => {
+    await editor.click()
+    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.type(text)
+  }
+
+  await type('Typed. ')
+  await row.click({ button: 'right' })
+  const download = page.waitForEvent('download')
+  await page.getByRole('menuitem', { name: 'Download' }).click()
+  expect(readFileSync(await (await download).path(), 'utf8')).toBe('Typed. Main')
+
+  await type('Again. ')
+  await files.getByRole('row', { name: 'other.typ', exact: true }).click()
+  await expect(editor).toHaveText('Other')
+  await row.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Duplicate' }).click()
+  await expect(page).toHaveURL(/main-copy\.typ/)
+  await expect(editor).toHaveText('Again. Typed. Main')
 })

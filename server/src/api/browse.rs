@@ -100,8 +100,11 @@ async fn read_file_at(
 async fn fetch_to_browse(workspace: &Workspace, repo: &RepoHandle) {
     let fetched = async {
         let (branch, token) = (workspace.default_branch.clone(), repo.token().await?);
-        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
-            .await
+        repo.run_remote(move |r| {
+            ops::fetch(r, &branch, &token)?;
+            ops::fetch_others(r, &branch, &token)
+        })
+        .await
     };
     match tokio::time::timeout(BROWSE_FETCH, fetched).await {
         Ok(Ok(())) => {}
@@ -155,7 +158,7 @@ pub fn in_history(repo: &Repository, head: Oid, commit: Oid) -> bool {
     commit == head || repo.graph_descendant_of(head, commit).unwrap_or(false)
 }
 
-/// A commit of the default branch's history, by its id.
+/// A commit of a branch's history, by its id.
 pub async fn commit_now(
     state: &AppState,
     workspace: &Workspace,
@@ -163,7 +166,13 @@ pub async fn commit_now(
 ) -> Result<(RepoHandle, Oid), ApiError> {
     let commit = Oid::from_str(commit).map_err(|_| ApiError::NotFound)?;
     let (repo, head) = main_now(state, workspace).await?;
-    if !repo.run(move |r| Ok(in_history(r, head, commit))).await? {
+    let known = repo
+        .run(move |r| {
+            let mut others = ops::other_branches(r)?.into_iter();
+            Ok(in_history(r, head, commit) || others.any(|(_, at)| in_history(r, at, commit)))
+        })
+        .await?;
+    if !known {
         return Err(ApiError::NotFound);
     }
     Ok((repo, commit))

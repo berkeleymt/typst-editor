@@ -186,7 +186,10 @@ async fn the_workspace_has_one_history() {
         .await
         .json();
     session.write("main.typ", "= New title\n").await.ok();
-    session.commit("Title").await.ok();
+    session
+        .commit("Title\n\nThe printers wanted one")
+        .await
+        .ok();
 
     // Everything, newest first.
     let all = log("").await;
@@ -228,6 +231,16 @@ async fn the_workspace_has_one_history() {
         json!({ "id": null, "name": "Outsider" })
     );
     assert_eq!(find("Initial files")["parent"], Value::Null);
+    assert_eq!(
+        title["lines"],
+        json!({ "main.typ": { "added": 1, "removed": 3 } })
+    );
+    assert_eq!(
+        find("Initial files")["lines"]["main.typ"],
+        json!({ "added": 3, "removed": 0 })
+    );
+    let one = ada.get(&format!("/api/w/docs/log/{}", remote.head())).await;
+    assert_eq!(one.json()["lines"], title["lines"]);
     let saved: Vec<&Value> = entries
         .as_array()
         .unwrap()
@@ -269,6 +282,15 @@ async fn the_workspace_has_one_history() {
         summaries(&log("?path=notes.typ").await["entries"]),
         ["Rename notes", "Add chapters"]
     );
+    // By words, in what an entry says, who made it, its files or its id.
+    assert_eq!(
+        summaries(&log("?q=NOTES%20ada").await["entries"]),
+        ["Rename notes"]
+    );
+    let by_id = format!("?q={}", &title["id"].as_str().unwrap()[..8]);
+    assert_eq!(summaries(&log(&by_id).await["entries"]), ["Title"]);
+    assert_eq!(summaries(&log("?q=printers").await["entries"]), ["Title"]);
+    assert_eq!(log("?q=nowhere").await["entries"], json!([]));
     // One folder, saved versions included.
     let chapters = log("?folder=chapters").await;
     assert_eq!(summaries(&chapters["entries"]), ["Add chapters"]);
@@ -608,6 +630,54 @@ async fn the_history_shows_outside_pushes_in_order() {
     remote.push("One more", &[("main.typ", "= More\n")]);
     let of_file = ada.log("docs", "commit", "path=main.typ").await;
     assert_eq!(of_file[0]["summary"], "One more");
+}
+
+/// Other branches' commits are listed with the branch's name on the newest,
+/// can be opened, and go when the branch does. Its place can be taken by one
+/// inside its name.
+#[tokio::test]
+async fn the_history_shows_other_branches() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let start = remote.head();
+    remote.push("Try a layout", &[("main.typ", "= Layout\n")]);
+    let tip = remote.push("Try a font", &[("main.typ", "= Font\n")]);
+    remote.branch("trial", tip);
+    remote.branch("same", start);
+    remote.force(start);
+    remote.push("On main", &[("notes.typ", "Notes.\n")]);
+
+    let log = async |query: &str| ada.get(&format!("/api/w/docs/log{query}")).await.json();
+    let page = log("").await;
+    let of = |summary: &str| {
+        let entries = page["entries"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["summary"] == summary);
+        let entry = entry.unwrap();
+        (entry["branches"].clone(), entry["aside"].clone())
+    };
+    assert_eq!(page["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(of("Try a font"), (json!(["trial"]), json!(true)));
+    assert_eq!(of("Try a layout"), (json!([]), json!(true)));
+    assert_eq!(of("On main"), (json!([]), json!(false)));
+    assert_eq!(of("Initial files"), (json!(["same"]), json!(false)));
+    assert_eq!(summaries(&log("?q=trial").await["entries"]), ["Try a font"]);
+    let of_file = log("?path=main.typ").await;
+    assert_eq!(summaries(&of_file["entries"]), ["Initial files"]);
+
+    let file = format!("/api/w/docs/history/{tip}/files/main.typ");
+    assert_eq!(ada.get(&file).await.text(), "= Font\n");
+
+    let entry = ada.get(&format!("/api/w/docs/log/{tip}")).await.json();
+    assert_eq!(entry["aside"], true);
+    assert_eq!(entry["branches"], json!(["trial"]));
+
+    remote.delete_branch("trial");
+    remote.branch("trial/two", start);
+    let page = log("").await;
+    assert_eq!(summaries(&page["entries"]), ["On main", "Initial files"]);
+    assert_eq!(page["entries"][1]["branches"], json!(["same", "trial/two"]));
+    ada.get(&file).await.refused(StatusCode::NOT_FOUND);
 }
 
 /// A path that was a file is a folder now, and the other way round: restoring
