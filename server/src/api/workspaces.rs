@@ -2483,6 +2483,7 @@ async fn check(
     state.collab.flush(&ctx(&live, &repo)).await?;
     // Read after the flush: a sync may have moved the base.
     let (live, repo, recorded) = session(&state, &access.workspace, session_id).await?;
+    let branch = access.workspace.default_branch.clone();
     let renames = db::session_renames(&state.db, live.id).await?;
     let found = repo
         .run(move |r| {
@@ -2494,18 +2495,29 @@ async fn check(
             let Some(chosen) = ops::select(r, base, tip, &paths)? else {
                 return Ok(None);
             };
+            // Compared on the default branch, which can have changes the session doesn't.
+            let before = ops::branch_head(r, &branch)?;
+            let Some(after) = ops::preview_squash(r, before, base, chosen, &renames)? else {
+                return Ok(None);
+            };
+            let moved = ops::current_renames(&changed, &renames);
             // A deleted file is only used by what still names it, which the earlier uses tell.
-            let uses = [ops::uses(r, base)?, ops::uses(r, chosen)?];
+            let uses = [ops::uses(r, before)?, ops::uses(r, after)?];
             let mut documents = Vec::new();
             for path in ops::reached(&uses, &paths) {
-                if path.ends_with(".typ")
-                    && ops::read_file(r, base, &path)?.is_some()
-                    && ops::read_file(r, chosen, &path)?.is_some()
-                {
-                    documents.push(path);
+                if !path.ends_with(".typ") || ops::read_file(r, after, &path)?.is_none() {
+                    continue;
+                }
+                let was = moved
+                    .iter()
+                    .find(|(_, to)| *to == path && paths.contains(to))
+                    .map_or(&path, |(from, _)| from)
+                    .clone();
+                if ops::read_file(r, before, &was)?.is_some() {
+                    documents.push(process::Document { path, was });
                 }
             }
-            Ok(Some(((base, chosen), documents)))
+            Ok(Some(((before, after), documents)))
         })
         .await?;
     let Some((commits, documents)) = found else {

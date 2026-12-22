@@ -1139,7 +1139,8 @@ async fn the_files_each_file_uses_are_read_from_its_source() {
     let committed = json!({
         "guide.typ": ["data/rooms.csv", "lib/style.typ"],
         "lib/style.typ": ["lib/colors.typ"],
-        "packages/brand/src/lib.typ": ["packages/brand/lib/colors.typ"],
+        // From the package when imported as one, from the workspace when opened by path.
+        "packages/brand/src/lib.typ": ["lib/colors.typ", "packages/brand/lib/colors.typ"],
         "poster.typ": [
             "packages/brand/src/lib.typ",
             "packages/brand/typst.toml",

@@ -496,6 +496,10 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
         };
         let path = id.vpath().as_rootless_path().to_string_lossy().into_owned();
         let path = match id.package() {
+            // These are files of the workspace too.
+            Some(package) if package.namespace == "local" => {
+                format!("{}/{path}", world.local_package_dir(package).ok()?.0)
+            }
             Some(package) => format!("{package}: {path}"),
             None => path,
         };
@@ -584,11 +588,9 @@ impl SessionWorld<'_> {
         match id.package() {
             None => self.read_from_repo(path),
             Some(spec) if spec.namespace == "local" => {
-                let dir = {
-                    let repo = self.repo.lock().unwrap();
-                    ops::local_package_dir(&repo, self.commit, spec)
-                };
-                let (dir, _) = dir.map_err(|e| FileError::Other(Some(e.to_string().into())))?;
+                let (dir, _) = self
+                    .local_package_dir(spec)
+                    .map_err(|e| FileError::Other(Some(e.to_string().into())))?;
                 self.read_from_repo(&Path::new(&dir).join(path))
             }
             Some(spec) if spec.namespace == "preview" => {
@@ -600,6 +602,10 @@ impl SessionWorld<'_> {
             }
             Some(spec) => Err(FileError::Package(PackageError::NotFound(spec.clone()))),
         }
+    }
+
+    fn local_package_dir(&self, spec: &PackageSpec) -> anyhow::Result<(String, Option<Vec<u8>>)> {
+        ops::local_package_dir(&self.repo.lock().unwrap(), self.commit, spec)
     }
 
     fn read_from_repo(&self, path: &Path) -> FileResult<Bytes> {

@@ -89,3 +89,87 @@ async fn deleting_a_file_breaks_what_uses_it() {
     let checked = check(&session, &["lib/style.typ"]).await;
     assert_eq!(broken(&checked), ["handbook.typ"]);
 }
+
+#[tokio::test]
+async fn what_the_default_branch_has_is_checked() {
+    let app = App::start().await;
+    let files = [
+        (
+            "style.typ",
+            "#let gold = orange\n\n\n\n\n#let footer = [Owls]\n",
+        ),
+        ("page.typ", "#import \"style.typ\": footer\n#footer\n"),
+        ("poster.typ", "= Poster\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let renamed = "#let amber = orange\n\n\n\n\n#let footer = [Owls]\n";
+    session.write("style.typ", renamed).await.ok();
+    session.write("poster.typ", "= My poster\n").await.ok();
+    assert_eq!(broken(&check(&session, &["style.typ"]).await), [""; 0]);
+
+    // Each side works on its own, but not the two together.
+    remote.push(
+        "Use gold",
+        &[
+            (
+                "style.typ",
+                "#let gold = orange\n\n\n\n\n#let footer = text(gold)[Owls]\n",
+            ),
+            (
+                "poster.typ",
+                "#import \"style.typ\": gold\n#text(gold)[Poster]\n",
+            ),
+        ],
+    );
+    ada.get("/api/w/docs/main").await.ok();
+    let checked = check(&session, &["style.typ"]).await;
+    assert_eq!(broken(&checked), ["page.typ", "poster.typ", "style.typ"]);
+}
+
+#[tokio::test]
+async fn a_moved_document_is_checked_under_its_new_name() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("poster.typ", "old/poster.typ").await.ok();
+    session.rename("plain.typ", "old/plain.typ").await.ok();
+    let checked = check(&session, &["old/poster.typ", "old/plain.typ"]).await;
+    assert_eq!(broken(&checked), ["old/poster.typ"]);
+}
+
+#[tokio::test]
+async fn changes_to_a_package_are_checked() {
+    let app = App::start().await;
+    let manifest = |entry: &str| {
+        format!("[package]\nname = \"seal\"\nversion = \"0.1.0\"\nentrypoint = \"{entry}\"\n")
+    };
+    let (toml, lib) = (
+        "packages/seal/0.1.0/typst.toml",
+        "packages/seal/0.1.0/lib.typ",
+    );
+    let files = [
+        (toml, manifest("lib.typ")),
+        (lib, "#let stamp() = h(1pt)\n".into()),
+        ("packages/seal/0.1.0/other.typ", "#let other = 1\n".into()),
+        (
+            "letter.typ",
+            "#import \"@local/seal:0.1.0\": stamp\n#stamp()\n".into(),
+        ),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, text)| (*p, text.as_str())).collect();
+    app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write(lib, "#let stamp() = h(1)\n").await.ok();
+    let checked = check(&session, &[lib]).await;
+    assert_eq!(broken(&checked), ["letter.typ"]);
+    // Named as the workspace's file, so that it can be opened.
+    assert_eq!(checked["broken"][0]["error"]["path"], lib);
+
+    session.write(toml, manifest("other.typ")).await.ok();
+    assert_eq!(broken(&check(&session, &[toml]).await), ["letter.typ"]);
+}
