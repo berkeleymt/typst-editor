@@ -288,6 +288,13 @@ async fn the_workspace_has_one_history() {
         ["Edit journal", "Rename notes", "Add chapters"]
     );
     assert_eq!(journal["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(journal["names"], json!(["journal.typ", "notes.typ"]));
+    assert_eq!(all["names"], json!([]));
+    // Under a name it no longer has, up to the rename that ended it.
+    assert_eq!(
+        summaries(&log("?path=notes.typ").await["entries"]),
+        ["Rename notes", "Add chapters"]
+    );
     // One folder, saved versions included.
     let chapters = log("?folder=chapters").await;
     assert_eq!(summaries(&chapters["entries"]), ["Add chapters"]);
@@ -310,6 +317,18 @@ async fn the_workspace_has_one_history() {
         summaries(&log("?path=journal.typ&author=Outsider").await["entries"]),
         ["Add chapters"]
     );
+    // The rename is Ada's, but the file's earlier name still comes along.
+    assert_eq!(
+        log("?path=journal.typ&author=Outsider").await["names"],
+        json!(["journal.typ", "notes.typ"])
+    );
+
+    // Which files the list can be filtered by: names no longer in use, too.
+    let paths = reader.get("/api/w/docs/log/paths").await.json();
+    let paths = paths.as_array().unwrap();
+    for path in ["main.typ", "chapters/one.typ", "journal.typ", "notes.typ"] {
+        assert!(paths.contains(&json!(path)), "{path} in {paths:?}");
+    }
 
     // Who the list can be filtered by: Grace only has a saved version.
     assert_eq!(
@@ -333,6 +352,11 @@ async fn the_workspace_has_one_history() {
         ])
     );
     let unknown = "/api/w/docs/log/0123456789012345678901234567890123456789";
+    reader.get(unknown).await.expect(StatusCode::NOT_FOUND);
+    // A saved version, the same way.
+    let entry = format!("/api/w/docs/log/{}", dropped["saved"].as_str().unwrap());
+    assert_eq!(&reader.get(&entry).await.json(), saved[0]);
+    let unknown = "/api/w/docs/log/01234567-89ab-4def-8123-456789abcdef";
     reader.get(unknown).await.expect(StatusCode::NOT_FOUND);
 
     // Saved text can be read by someone who can only view, and outlives its session.
@@ -781,4 +805,80 @@ async fn a_renamed_file_can_be_restored_to_before_its_rename() {
     // Before it was there under any name.
     let body = json!({ "path": "paper.typ", "commit": before_it });
     ada.post(&restore, body).await.expect(StatusCode::NOT_FOUND);
+}
+
+/// Grace edits a file and commits it, or deletes it, while Ada looks at an old
+/// version: Ada is warned before she puts that version back, as she is while
+/// Grace's edits are uncommitted.
+#[tokio::test]
+async fn a_restore_warns_about_edits_that_were_committed_or_deleted_the_file() {
+    let app = App::start().await;
+    let files = [("a.typ", "= A\n"), ("b.typ", "= B\n")];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let original = remote.head().to_string();
+    let edits = format!("{}/edits?path=a.typ", session.path);
+    let restore = format!("{}/restore", session.path);
+    let restore_all = format!("{}/restore-all", session.path);
+
+    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    graces.write("a.typ", "= Grace's A\n").await.ok();
+    graces.commit("Grace's").await.ok();
+    graces.remove("b.typ").await.ok();
+
+    for path in ["a.typ", "b.typ"] {
+        let body = json!({ "path": path, "commit": original, "as_of": opened });
+        let warned = ada.post(&restore, body).await.expect(StatusCode::CONFLICT);
+        let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+        assert_eq!(warned["edited_by"][0]["name"], "Grace", "{path}");
+    }
+    let body = json!({ "commit": original, "as_of": opened });
+    let warned = ada.post(&restore_all, body).await;
+    let warned: Value = serde_json::from_slice(&warned.expect(StatusCode::CONFLICT).body).unwrap();
+    assert_eq!(support::names(&warned["edited"]), ["a.typ", "b.typ"]);
+
+    // Not about edits from before she opened it.
+    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    assert_eq!(ada.get(&edits).await.json()["editors"], json!([]));
+    let body = json!({ "path": "a.typ", "commit": original, "as_of": opened });
+    assert!(ada.post(&restore, body).await.json()["saved"].is_string());
+}
+
+/// Grace deletes one file of a folder and renames the folder, after committing
+/// an edit to another: the deleted file's edits stay under its name, and the
+/// others' go along to their new names.
+#[tokio::test]
+async fn a_restore_still_warns_after_the_folder_is_renamed() {
+    let app = App::start().await;
+    let files = [("notes/a.typ", "= A\n"), ("notes/b.typ", "= B\n")];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let original = remote.head().to_string();
+    let edits = format!("{}/edits?path=notes/a.typ", session.path);
+    let restore = format!("{}/restore", session.path);
+
+    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    graces.write("notes/a.typ", "= Grace's A\n").await.ok();
+    graces.commit("Grace's").await.ok();
+    graces.remove("notes/b.typ").await.ok();
+    graces.rename("notes", "archive").await.ok();
+    graces.commit("Archive").await.ok();
+    let archived = remote.head().to_string();
+
+    for (path, commit) in [("notes/b.typ", &original), ("archive/a.typ", &archived)] {
+        let body = json!({ "path": path, "commit": commit, "as_of": opened });
+        let warned = ada.post(&restore, body).await.expect(StatusCode::CONFLICT);
+        let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+        assert_eq!(warned["edited_by"][0]["name"], "Grace", "{path}");
+    }
 }

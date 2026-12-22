@@ -41,6 +41,8 @@ pub enum Action {
     Read,
     /// Edit files in a session and commit.
     Write,
+    /// Change the workspace's settings.
+    Manage,
 }
 
 impl Action {
@@ -48,6 +50,7 @@ impl Action {
         match self {
             Self::Read => Role::View,
             Self::Write => Role::Edit,
+            Self::Manage => Role::Admin,
         }
     }
 }
@@ -82,6 +85,9 @@ pub struct Workspace {
     pub name: String,
     pub repo: String,
     pub default_branch: String,
+    /// Whether a language model may be sent the workspace's changes to draft
+    /// commit descriptions from.
+    pub draft_descriptions: bool,
     #[serde(skip)]
     _checked: (),
 }
@@ -92,12 +98,16 @@ pub trait Needs {
 
 pub struct Read;
 pub struct Write;
+pub struct Manage;
 
 impl Needs for Read {
     const ACTION: Action = Action::Read;
 }
 impl Needs for Write {
     const ACTION: Action = Action::Write;
+}
+impl Needs for Manage {
+    const ACTION: Action = Action::Manage;
 }
 
 /// Extractor for routes under `/{workspace}/…`: the signed-in person and the
@@ -122,14 +132,15 @@ impl<A: Needs> FromRequestParts<AppState> for Access<A> {
             .find_map(|(name, value)| (name == "workspace").then_some(value))
             .ok_or(ApiError::NotFound)?;
 
-        let row: Option<(Uuid, String, String, String, String)> = sqlx::query_as(
-            "SELECT id, slug, name, repo, default_branch FROM workspaces WHERE slug = $1",
+        let row: Option<(Uuid, String, String, String, String, bool)> = sqlx::query_as(
+            "SELECT id, slug, name, repo, default_branch, draft_descriptions
+             FROM workspaces WHERE slug = $1",
         )
         .bind(slug)
         .fetch_optional(&state.db)
         .await
         .map_err(anyhow::Error::from)?;
-        let Some((id, slug, name, repo, default_branch)) = row else {
+        let Some((id, slug, name, repo, default_branch, draft_descriptions)) = row else {
             return Err(ApiError::NotFound);
         };
 
@@ -148,6 +159,7 @@ impl<A: Needs> FromRequestParts<AppState> for Access<A> {
                 name,
                 repo,
                 default_branch,
+                draft_descriptions,
                 _checked: (),
             },
             role,
@@ -167,5 +179,7 @@ mod tests {
         assert!(!allows(Some(Role::View), Action::Write));
         assert!(allows(Some(Role::Edit), Action::Write));
         assert!(allows(Some(Role::Admin), Action::Write));
+        assert!(!allows(Some(Role::Edit), Action::Manage));
+        assert!(allows(Some(Role::Admin), Action::Manage));
     }
 }

@@ -6,7 +6,7 @@ import { expect, test } from './support/fixtures.ts'
 /** The first preview in a browser waits for the compiler to load. */
 const LOADING = { timeout: 60_000 }
 
-test.fail('the preview comes back once text that crashed the compiler is gone', async ({ startSession }) => {
+test('the preview comes back once text that crashed the compiler is gone', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Badger' }, 'Alice')
   await alice.open('main.typ')
   await expect(alice.preview.getByText('Badger')).toBeAttached(LOADING)
@@ -16,7 +16,7 @@ test.fail('the preview comes back once text that crashed the compiler is gone', 
   await expect(alice.preview.getByText('Walrus')).toBeAttached({ timeout: 30_000 })
 })
 
-test.fail("a file with an error doesn't show the last file's pages", async ({ startSession }) => {
+test("a file with an error doesn't show the last file's pages", async ({ startSession }) => {
   const [alice] = await startSession({ 'good.typ': 'Badger', 'bad.typ': '#missing' }, 'Alice')
   await alice.open('good.typ')
   await expect(alice.preview.getByText('Badger')).toBeAttached(LOADING)
@@ -25,7 +25,7 @@ test.fail("a file with an error doesn't show the last file's pages", async ({ st
   await expect(alice.preview.getByText('Badger')).not.toBeAttached()
 })
 
-test.fail('a link to another place in the document scrolls there', async ({ startSession }) => {
+test('a link to another place in the document scrolls there', async ({ startSession }) => {
   const [alice] = await startSession(
     { 'main.typ': '#link(<target>)[Go there]\n#pagebreak()\n#pagebreak()\n#pagebreak()\n= Walrus <target>' },
     'Alice',

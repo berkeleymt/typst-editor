@@ -1,12 +1,12 @@
 import { createTypstRenderer, type TypstRenderer } from '@myriaddreamin/typst.ts/renderer'
 import rendererWasm from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace } from '@/lib/api'
 
 import type { Diagnostic, FromWorker, ToWorker } from './protocol'
-import { sanitizedPages } from './sanitize'
+import { linkedPlace, sanitizedPages } from './sanitize'
 
 let rendererPromise: Promise<TypstRenderer> | undefined
 function getRenderer() {
@@ -43,15 +43,31 @@ type Props = {
   reveal?: PagePlace | null
 }
 
+/** How long one compile may take before the worker is taken to be stuck; as long as the server gives a PDF. */
+const COMPILE_LIMIT_MS = 30_000
+
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
 export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
+  // The first compile of the file being previewed; pages from before it are another file's.
+  const first = useRef(0)
   // The renderer can only draw one document at a time; newer pages wait their turn.
   const drawing = useRef<Promise<unknown>>(Promise.resolve())
   const [ready, setReady] = useState(false)
+  // A crash leaves the compiler unusable, and a compile can't be interrupted, so
+  // either ends the worker. The next change starts another: trying the same
+  // document again would only end that one too.
+  const [run, setRun] = useState(0)
+  const stopped = useRef(false)
+  const revive = useRef(() => {
+    if (!stopped.current) return
+    stopped.current = false
+    setStatus({ state: 'starting' })
+    setRun((n) => n + 1)
+  })
   const [status, setStatus] = useState<Status>({ state: 'starting' })
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
 
@@ -59,10 +75,29 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
     worker.current = created
     const send = (message: ToWorker) => created.postMessage(message)
+    let compiling = latest.current
+    let timer: number | undefined
+    const stop = (message: string) => {
+      window.clearTimeout(timer)
+      created.terminate()
+      worker.current = null
+      stopped.current = true
+      setReady(false)
+      setStatus({ state: 'failed', message })
+      // What stopped it has been changed since.
+      if (latest.current > compiling) revive.current()
+    }
+    created.onerror = (event) => stop(event.message || "the compiler didn't load")
     created.onmessage = async ({ data }: MessageEvent<FromWorker>) => {
-      if (data.type === 'ready') setReady(true)
-      else if (data.type === 'failed') setStatus({ state: 'failed', message: data.message })
-      else if (data.id === latest.current) {
+      if (data.type === 'ready') return setReady(true)
+      if (data.type === 'failed') return stop(data.message)
+      if (data.type === 'compiling') {
+        compiling = data.id
+        timer = window.setTimeout(() => stop('the document takes too long to compile'), COMPILE_LIMIT_MS)
+        return
+      }
+      window.clearTimeout(timer)
+      if (data.id === latest.current) {
         setDiagnostics(data.diagnostics)
         setStatus({ state: 'ok', ms: data.ms })
         // On an error keep showing the last good pages.
@@ -74,36 +109,69 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
             // Skip pages that a newer compile has already replaced.
             if (id !== latest.current || !container.current) return
             const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
-            if (container.current) shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
+            if (container.current && id >= first.current) shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
           })
           .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
       }
     }
     send({ type: 'init' })
     return () => {
+      window.clearTimeout(timer)
       created.terminate()
       worker.current = null
       setReady(false)
     }
-  }, [])
+  }, [run])
 
-  const compile = useRef(() => {})
   useEffect(() => {
-    compile.current = () => worker.current?.postMessage({ type: 'compile', id: ++latest.current, main } satisfies ToWorker)
+    first.current = latest.current + 1
+    if (container.current) shadowOf(container.current).replaceChildren()
+  }, [filesUrl, main])
+
+  // Compiles once after everything that changed together has been sent: a new
+  // worker must not compile the saved text before it has the live text.
+  const mainPath = useRef(main)
+  const scheduled = useRef(false)
+  const compile = useRef(() => {
+    if (scheduled.current) return
+    scheduled.current = true
+    queueMicrotask(() => {
+      scheduled.current = false
+      if (stopped.current) return revive.current()
+      worker.current?.postMessage({ type: 'compile', id: ++latest.current, main: mainPath.current } satisfies ToWorker)
+    })
+  })
+  useEffect(() => {
+    mainPath.current = main
   }, [main])
+
+  // What a compile reads besides the live text. Saving the open file only catches
+  // up with that text, so it changes nothing here.
+  const saved = useMemo(
+    () => files.map(({ path, blob }) => (path === live?.path ? path : `${path} ${blob}`)).join('\n'),
+    [files, live?.path],
+  )
+  useEffect(() => revive.current(), [filesUrl, saved, main])
 
   // Saved files changed (an autosave, an upload, someone else's edit to another file).
   useEffect(() => {
     if (!ready) return
     const tree = files.map(({ path, blob }) => ({ path, blob }))
     worker.current?.postMessage({ type: 'tree', filesUrl, files: tree } satisfies ToWorker)
-    compile.current()
-  }, [ready, filesUrl, files, main])
+  }, [ready, filesUrl, files])
+  useEffect(() => {
+    if (ready) compile.current()
+  }, [ready, filesUrl, saved, main])
 
   // The open file: recompile on every edit, ahead of the autosave.
   useEffect(() => {
-    if (!ready || !live) return
+    if (!live) return
     const { path, text } = live
+    if (!ready) {
+      const changed = () => revive.current()
+      text.observe(changed)
+      return () => text.unobserve(changed)
+    }
     const push = () => {
       worker.current?.postMessage({ type: 'text', path, text: text.toString() } satisfies ToWorker)
       compile.current()
@@ -123,12 +191,18 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
   const pressed = useRef({ x: 0, y: 0 })
 
   function onClick(event: React.MouseEvent) {
-    if (!onClickPage || event.shiftKey) return
+    // Events from inside the shadow root name only its host as their target.
+    const link = event.nativeEvent.composedPath().find((node) => node instanceof Element && node.hasAttribute('data-place'))
+    const place = link && linkedPlace(link as Element)
+    if (place) event.preventDefault()
+    if (event.shiftKey) return
     // Selecting text in the preview isn't a click. Chrome only shows a shadow root's selection through the root.
     const root = container.current?.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null | undefined
     const selection = root?.getSelection?.() ?? window.getSelection()
     if (selection && !selection.isCollapsed) return
     if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 4) return
+    if (place) return show(place)
+    if (!onClickPage) return
     for (const [index, page] of pages().entries()) {
       const matrix = page.getScreenCTM()?.inverse()
       if (!matrix) continue
@@ -140,11 +214,11 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     }
   }
 
-  useEffect(() => {
-    const page = reveal && pages()[reveal.page - 1]
-    const matrix = page?.getScreenCTM()
-    if (!reveal || !matrix || !scroller.current || !marker.current) return
-    const spot = new DOMPoint(reveal.x, reveal.y).matrixTransform(matrix)
+  /** Scrolls to a place on a page and marks it. */
+  function show(place: PagePlace) {
+    const matrix = pages()[place.page - 1]?.getScreenCTM()
+    if (!matrix || !scroller.current || !marker.current) return
+    const spot = new DOMPoint(place.x, place.y).matrixTransform(matrix)
     const box = scroller.current.getBoundingClientRect()
     const top = spot.y - box.top + scroller.current.scrollTop
     const left = spot.x - box.left + scroller.current.scrollLeft
@@ -153,6 +227,9 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     Object.assign(marker.current.style, { top: `${top}px`, left: `${left}px` })
     marker.current.getAnimations().forEach((a) => a.cancel())
     marker.current.animate([{ opacity: 1 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], { duration: 1600 })
+  }
+  useEffect(() => {
+    if (reveal) show(reveal)
   }, [reveal])
 
   const errors = diagnostics.filter((d) => d.severity === 'error')

@@ -96,7 +96,8 @@ pub async fn file_editors(
     Ok((now, editors))
 }
 
-/// The people other than `except` who edited `path` after `since`.
+/// The people other than `except` who edited `path` after `since`, also if
+/// their changes have been committed or discarded by now.
 pub async fn file_editors_since(
     db: &PgPool,
     session_id: Uuid,
@@ -105,10 +106,14 @@ pub async fn file_editors_since(
     except: &str,
 ) -> Result<Vec<FileEditor>> {
     Ok(sqlx::query_as(
-        "SELECT u.id, u.name, e.last_edit_at
-         FROM file_edits e JOIN users u ON u.id = e.user_id
+        "SELECT u.id, u.name, max(e.last_edit_at) AS last_edit_at
+         FROM (SELECT session_id, path, user_id, last_edit_at FROM file_edits
+               UNION ALL
+               SELECT session_id, path, user_id, last_edit_at FROM past_file_edits) e
+         JOIN users u ON u.id = e.user_id
          WHERE e.session_id = $1 AND e.path = $2 AND e.last_edit_at > $3 AND e.user_id <> $4
-         ORDER BY e.last_edit_at DESC",
+         GROUP BY u.id, u.name
+         ORDER BY last_edit_at DESC",
     )
     .bind(session_id)
     .bind(path)
@@ -231,6 +236,38 @@ pub async fn workspace_saved_versions(
     .await?)
 }
 
+/// One of the workspace's saved versions, from any session it has had.
+pub async fn workspace_saved_version(
+    db: &PgPool,
+    workspace_id: Uuid,
+    version: Uuid,
+) -> Result<Option<SavedEntry>> {
+    Ok(sqlx::query_as(
+        "SELECT v.id, v.session_id, v.path, u.id AS user_id, u.name AS user_name, v.created_at
+         FROM saved_versions v
+         JOIN edit_sessions s ON s.id = v.session_id
+         JOIN users u ON u.id = v.replaced_by
+         WHERE s.workspace_id = $1 AND v.id = $2",
+    )
+    .bind(workspace_id)
+    .bind(version)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Every path the workspace has a saved version of.
+pub async fn workspace_saved_paths(db: &PgPool, workspace_id: Uuid) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT v.path
+         FROM saved_versions v
+         JOIN edit_sessions s ON s.id = v.session_id
+         WHERE s.workspace_id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await?)
+}
+
 /// The id and name of everyone whose action left a saved version in the workspace.
 pub async fn workspace_replacers(db: &PgPool, workspace_id: Uuid) -> Result<Vec<(String, String)>> {
     Ok(sqlx::query_as(
@@ -309,7 +346,14 @@ pub async fn forget_file_changes(
 ) -> Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query(
-        "DELETE FROM file_edits WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))",
+        "WITH gone AS (
+             DELETE FROM file_edits
+             WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))
+             RETURNING session_id, path, user_id, last_edit_at
+         )
+         INSERT INTO past_file_edits (session_id, path, user_id, last_edit_at)
+         SELECT session_id, path, user_id, last_edit_at FROM gone
+         ON CONFLICT (session_id, path, user_id) DO UPDATE SET last_edit_at = excluded.last_edit_at",
     )
     .bind(session_id)
     .bind(paths)
@@ -337,28 +381,42 @@ pub async fn forget_file_changes(
 }
 
 /// Who edited a file goes with it when it, or the folder it is in, is renamed.
-pub async fn move_file_edits(db: &PgPool, session_id: Uuid, from: &str, to: &str) -> Result<()> {
-    let (from_folder, to_folder) = (format!("{from}/"), format!("{to}/"));
+/// `moved` is the `(from, to)` of each file that moved.
+pub async fn move_file_edits(
+    db: &PgPool,
+    session_id: Uuid,
+    moved: &[(String, String)],
+) -> Result<()> {
+    let (from, to): (Vec<&str>, Vec<&str>) =
+        moved.iter().map(|(from, to)| (&**from, &**to)).unzip();
     let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM file_edits WHERE session_id = $1 AND path = ANY($2)")
+        .bind(session_id)
+        .bind(&to)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
-        "DELETE FROM file_edits
-         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
+        "UPDATE file_edits e SET path = moved.now
+         FROM unnest($2::text[], $3::text[]) AS moved (before, now)
+         WHERE e.session_id = $1 AND e.path = moved.before",
     )
     .bind(session_id)
-    .bind(to)
-    .bind(&to_folder)
+    .bind(&from)
+    .bind(&to)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE file_edits
-         SET path = CASE WHEN path = $2 THEN $4 ELSE $5 || substr(path, length($3) + 1) END
-         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
+        "INSERT INTO past_file_edits (session_id, path, user_id, last_edit_at)
+         SELECT e.session_id, moved.now, e.user_id, e.last_edit_at
+         FROM past_file_edits e
+         JOIN unnest($2::text[], $3::text[]) AS moved (before, now) ON e.path = moved.before
+         WHERE e.session_id = $1
+         ON CONFLICT (session_id, path, user_id) DO UPDATE
+         SET last_edit_at = greatest(past_file_edits.last_edit_at, excluded.last_edit_at)",
     )
     .bind(session_id)
-    .bind(from)
-    .bind(&from_folder)
-    .bind(to)
-    .bind(&to_folder)
+    .bind(&from)
+    .bind(&to)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

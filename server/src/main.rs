@@ -3,6 +3,7 @@ mod auth;
 mod collab;
 mod config;
 mod db;
+mod drafts;
 mod git;
 mod sync;
 mod typst;
@@ -29,13 +30,26 @@ pub struct AppState {
     pub repos: Arc<git::Repos>,
     pub collab: Arc<collab::Collab>,
     pub packages: Arc<typst::PackageCache>,
+    pub drafter: Option<Arc<drafts::Drafter>>,
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args_os();
+    if args
+        .nth(1)
+        .is_some_and(|arg| arg == typst::process::COMMAND)
+    {
+        return typst::process::main(args);
+    }
+    serve()
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn serve() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let config = Arc::new(Config::from_env()?);
+    git::set_remote_timeout(config.git_timeout)?;
     let db = db::connect(&config.database_url).await?;
     let oidc = Arc::new(auth::Oidc::discover(&config).await?);
     let github = match &config.github_app {
@@ -54,6 +68,10 @@ async fn main() -> Result<()> {
         repos,
         collab: collab::Collab::new(db.clone()),
         packages: Arc::new(typst::PackageCache::new(config.data_dir.join("packages"))),
+        drafter: config
+            .openrouter_api_key
+            .clone()
+            .map(|key| Arc::new(drafts::Drafter::new(&config.openrouter_url, key))),
     };
 
     tokio::spawn(async move {
@@ -76,11 +94,13 @@ async fn main() -> Result<()> {
                 tick.tick().await;
                 match db::workspaces_being_edited(&state.db).await {
                     Ok(workspaces) => {
-                        for workspace in workspaces {
-                            if let Err(e) = sync::workspace(&state, &workspace).await {
+                        // Together, so one slow remote doesn't hold up the others.
+                        let syncs = workspaces.iter().map(async |workspace| {
+                            if let Err(e) = sync::workspace(&state, workspace).await {
                                 tracing::warn!(repo = %workspace.repo, "syncing: {e:#}");
                             }
-                        }
+                        });
+                        futures_util::future::join_all(syncs).await;
                     }
                     Err(e) => tracing::warn!("listing workspaces to sync: {e:#}"),
                 }
