@@ -3,9 +3,10 @@ import { type MouseEvent, useMemo, useRef, useState } from 'react'
 import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
 
 import { Avatar } from './avatar'
-import { ChevronRight, CircleAlert, FilePlus, FileText, Folder, FolderOpen, Image, Pencil, Trash2, Undo, Upload } from './icons'
+import { ChevronRight, CircleAlert, FilePlus, Folder, Pencil, Trash2, Undo, Upload } from './icons'
 import { buildTree, type TreeNode } from '../lib/tree'
 import { IconButton } from './button'
+import { FileIcon, FolderIcon } from './file-icon'
 import { type MenuEntry, useContextMenu } from './menu'
 import { PaneHeader } from './pane'
 import type { Person } from './person'
@@ -231,7 +232,6 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
       >
         <TreeItemContent>
           {({ level, isExpanded }) => {
-            const Icon = node.children ? (isExpanded ? FolderOpen : Folder) : /\.(png|jpe?g|svg|gif|webp|pdf)$/i.test(node.name) ? Image : FileText
             return (
               <div {...stylex.props(styles.content, styles.indent(level, tight ? 6 : 4))}>
                 {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
@@ -242,7 +242,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
                 ) : (
                   <span {...stylex.props(styles.spacer)} />
                 )}
-                <Icon size={15} {...stylex.props(styles.icon)} />
+                {node.children ? <FolderIcon open={isExpanded} {...stylex.props(styles.icon)} /> : <FileIcon name={node.name} {...stylex.props(styles.icon)} />}
                 {isNaming ? (
                   nameField(naming?.kind === 'move' ? node.path : node.name)
                 ) : (
