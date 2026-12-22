@@ -153,6 +153,29 @@ export async function keepUnsentTexts(sessionId: string): Promise<KeptText[]> {
   return keptTexts(sessionId)
 }
 
+/** What this device keeps of documents, by the start of its localStorage key. */
+const KEPT_HERE = ['doc', 'unsent', 'kept', 'main'].map((kind) => `typst-editor:${kind}:`)
+
+/** Whether forgetting everything would lose text that exists nowhere else. */
+export function hasUnsentText(): boolean {
+  return Object.keys(localStorage).some(
+    (key) => key.startsWith('typst-editor:unsent:') || key.startsWith('typst-editor:kept:'),
+  )
+}
+
+/**
+ * Removes every document from this device, for the next person who uses it.
+ * A copy that is still open, here or in another tab, goes once it is closed.
+ */
+export async function forgetDocuments() {
+  for (const key of Object.keys(localStorage)) {
+    if (KEPT_HERE.some((start) => key.startsWith(start))) localStorage.removeItem(key)
+  }
+  for (const { name } of await indexedDB.databases()) {
+    if (name?.startsWith('typst-editor:')) indexedDB.deleteDatabase(name)
+  }
+}
+
 type Listener = () => void
 
 class Emitter {

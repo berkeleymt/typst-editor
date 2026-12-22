@@ -1,9 +1,14 @@
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, Outlet, redirect, useRouter } from '@tanstack/react-router'
 import { LogOut } from 'lucide-react'
+import { useEffect } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { logout, meQuery } from '@/lib/api'
+import { forgetDocuments, hasUnsentText } from '@/lib/live'
+
+/** Heard by every tab, this one included: a document open in any would otherwise stay. */
+const SIGNED_OUT = 'typst-editor:signed-out'
 
 /** Everything behind sign-in. */
 export const Route = createFileRoute('/_app')({
@@ -20,10 +25,23 @@ function AppLayout() {
   const queryClient = useQueryClient()
   const router = useRouter()
 
+  useEffect(() => {
+    const tabs = new BroadcastChannel(SIGNED_OUT)
+    tabs.onmessage = async () => {
+      queryClient.setQueryData(meQuery.queryKey, null)
+      await router.navigate({ to: '/login' })
+      // After the editor has closed, so nothing is written again.
+      await forgetDocuments()
+    }
+    return () => tabs.close()
+  }, [queryClient, router])
+
   async function signOut() {
+    if (hasUnsentText() && !window.confirm('Some of your edits are only on this device. Sign out and lose them?')) return
     await logout()
-    queryClient.setQueryData(meQuery.queryKey, null)
-    await router.navigate({ to: '/login' })
+    const tabs = new BroadcastChannel(SIGNED_OUT)
+    tabs.postMessage(null)
+    tabs.close()
   }
 
   return (

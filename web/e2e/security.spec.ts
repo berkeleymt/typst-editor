@@ -29,3 +29,31 @@ test('links in a document never run script for whoever clicks them', async ({ st
     .poll(() => page.locator('.typst-pages use').evaluateAll((uses) => uses.filter((use) => use.getBoundingClientRect().width > 0).length))
     .toBeGreaterThan(5)
 })
+
+test('signing out leaves no document text in the browser', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Secret problem\n' }, 'Alice')
+  const { page } = alice
+  const kept = (of: typeof page) =>
+    of.evaluate(async () => [
+      ...Object.keys(localStorage).filter((key) => /:(doc|unsent|kept|main):/.test(key)),
+      ...(await indexedDB.databases()).map(({ name }) => name),
+    ])
+  await alice.open('main.typ')
+  // A second tab with the same file open.
+  const tab = await page.context().newPage()
+  await tab.goto(page.url())
+  await tab.locator('.cm-content').waitFor()
+  await expect.poll(() => kept(page)).not.toEqual([])
+
+  // Text that never reached the server is lost by signing out, so that asks first.
+  await page.evaluate(() => localStorage.setItem('typst-editor:unsent:x', '["a.typ"]'))
+  page.once('dialog', (dialog) => dialog.dismiss())
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.locator('.cm-content')).toBeVisible()
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: 'Sign out' }).click()
+
+  await page.waitForURL('**/login*')
+  await tab.waitForURL('**/login*')
+  await expect.poll(() => kept(page)).toEqual([])
+})
