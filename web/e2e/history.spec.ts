@@ -190,6 +190,17 @@ test('the uncommitted edits are above the commits and open the changes', async (
   await expect(working(page)).toBeHidden()
 })
 
+test("a file moved out of a folder is among the folder's uncommitted edits", async ({ startSession }) => {
+  const [alice] = await startSession({ ...FILES, 'chapters/teams.typ': 'Eighty teams.\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.rename('chapters/rooms.typ', 'rooms.typ')
+  await expect(page.getByRole('row', { name: 'rooms.typ', exact: true })).toBeVisible()
+  await page.getByRole('row', { name: 'chapters', exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Folder history' }).click()
+  await expect(working(page)).toBeVisible()
+})
+
 test('the uncommitted edits are listed by their drafted description, or the one typed', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   const { page } = alice

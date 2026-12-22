@@ -134,7 +134,7 @@ function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, s
   // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
   const about = path ?? folder
   const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
-  const top = working && !q && (!about || uncommittedPaths(working.session).some(isAbout)) ? working : null
+  const top = working && !q && (!about || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
   const isOnNewest = top?.session.base_commit === entries.find((entry) => entry.kind === 'commit')?.id
   const openWorking = () => {
     onClose()

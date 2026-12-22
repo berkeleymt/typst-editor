@@ -461,6 +461,7 @@ function Workspace({ slug }: { slug: string }) {
   function openProblem({ place }: Problem) {
     if (!place) return
     if (!hasCommitPages || !opened.version) return openAt(place)
+    if (view === 'read') setView('split')
     // It is in the commit's files, not in the ones here now.
     setGoTo({ ...place })
     void navigate({ search: { file: place.path, at: opened.version.commit } })
