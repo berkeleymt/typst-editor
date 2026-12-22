@@ -81,12 +81,14 @@ function changed(path: string) {
   else compiler?.addSource(`/${path}`, text)
 }
 
-function setTree(next: typeof tree) {
+function setTree(next: typeof tree, nextUrl: string) {
   const before = tree
+  const isSameSource = nextUrl === filesUrl
   tree = next
+  filesUrl = nextUrl
   for (const [path, blob] of closed) {
-    // Until the autosave lands, the saved content lacks what was typed last.
-    if (next.get(path) === blob) continue
+    // Until the autosave lands, the saved content lacks what was typed last. A commit's files never had it.
+    if (isSameSource && next.get(path) === blob) continue
     closed.delete(path)
     live.delete(path)
     compiler?.unmapShadow(`/${path}`)
@@ -420,8 +422,7 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
         post({ type: 'ready' })
         break
       case 'tree':
-        filesUrl = message.filesUrl
-        setTree(new Map(message.files.map((f) => [f.path, f.blob])))
+        setTree(new Map(message.files.map((f) => [f.path, f.blob])), message.filesUrl)
         break
       case 'text':
         closed.delete(message.path)
