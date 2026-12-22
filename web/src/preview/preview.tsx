@@ -24,12 +24,19 @@ function getRenderer() {
   return rendererPromise
 }
 
+// What is under the mouse, which a click opens in the source. The page is white in both themes.
+const HOVER = `
+  .typst-text, .tsel { cursor: pointer; }
+  .typst-text:hover .tsel { background: rgb(0 0 0 / 8%); }
+  .pseudo-link:hover { fill: rgb(0 0 0 / 8%); }
+`
+
 // Typst's pages carry styles for any `svg` (like `fill: none`), so they are drawn in
 // a shadow root where those can't reach the rest of the app.
 const pageStyle = () => {
   const style = document.createElement('style')
   style.textContent =
-    ':host > svg { display: block; max-width: 100%; height: auto; background: white; box-shadow: 0 0 0 1px rgb(0 0 0 / 11%); }'
+    ':host > svg { display: block; max-width: 100%; height: auto; background: white; box-shadow: 0 0 0 1px rgb(0 0 0 / 11%); }' + HOVER
   return style
 }
 
@@ -47,6 +54,8 @@ type Props = {
   live: { path: string; text: Y.Text } | null
   /** A spot on a page was clicked. */
   onClickPage?: (place: PagePlace) => void
+  /** The mouse moved over the pages, so a click may follow. */
+  onEnterPages?: () => void
   /** Scroll to this spot and mark it; a new object each time. */
   reveal?: PagePlace | null
   /** An error or warning was chosen. */
@@ -87,7 +96,7 @@ const styles = stylex.create({
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -298,6 +307,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
       <div ref={scroller} {...stylex.props(styles.scroller)}>
         <div
           ref={container}
+          onPointerEnter={onEnterPages}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
           className={`typst-pages ${cls(styles.pages(zoom))}`}

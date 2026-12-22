@@ -40,3 +40,34 @@ test("the preview's own styles stay inside it, and its pages can still be clicke
   await expect.poll(() => alice.text()).toContain('Sixteen badgers.')
   expect(jumps).toHaveLength(1)
 })
+
+test('text under the mouse is highlighted, and the document is prepared for a click', async ({ startSession }) => {
+  const main = '= Handbook <top>\n\nSixteen badgers.\n\nTwelve otters.\n\n#link("https://example.com")[Elsewhere]\n'
+  const [alice] = await startSession({ 'main.typ': main }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const preview = page.locator('.typst-pages')
+  await expect(preview).toContainText('Elsewhere', { timeout: 90_000 })
+  const badgers = preview.getByText('Sixteen badgers.')
+  const otters = preview.getByText('Twelve otters.')
+  const link = preview.locator('.pseudo-link')
+  const gray = 'rgba(0, 0, 0, 0.08)'
+  const none = 'rgba(0, 0, 0, 0)'
+  await expect(badgers).toHaveCSS('background-color', none)
+
+  const prepared = page.waitForRequest((request) => request.url().endsWith('/jump/prepare'))
+  await badgers.hover()
+  await expect(badgers).toHaveCSS('background-color', gray)
+  await expect(badgers).toHaveCSS('cursor', 'pointer')
+  expect((await prepared).postDataJSON()).toEqual({ main: 'main.typ' })
+
+  await otters.hover()
+  await expect(otters).toHaveCSS('background-color', gray)
+  await expect(badgers).toHaveCSS('background-color', none)
+
+  await link.hover()
+  await expect(link).toHaveCSS('fill', gray)
+  await page.locator('.cm-content').hover()
+  await expect(link).not.toHaveCSS('fill', gray)
+  await expect(otters).toHaveCSS('background-color', none)
+})
