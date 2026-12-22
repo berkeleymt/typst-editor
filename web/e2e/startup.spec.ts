@@ -60,3 +60,20 @@ test('switching to a file with many includes reads them together', async ({ star
   // One at a time they take at least this long.
   expect(took).toBeLessThan(chapters.length * delayMs)
 })
+
+test('an include that never finishes downloading only holds up the preview until it is taken out', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'main.typ': '= Demo\n', 'stuck.typ': '#include "chapter.typ"\n', 'chapter.typ': 'Chapter\n' },
+    'Alice',
+  )
+  await person.open('main.typ')
+  await expect(person.preview).toContainText('Demo', { timeout: 90_000 })
+
+  let stuck = 0
+  await person.page.context().route('**/files/chapter.typ', () => void stuck++)
+  await person.switchTo('stuck.typ')
+  await expect.poll(() => stuck).toBeGreaterThan(0)
+  await person.replaceText('Without the chapter')
+  // The compiler is started again once it has taken too long, 30 seconds.
+  await expect(person.preview).toContainText('Without the chapter', { timeout: 60_000 })
+})

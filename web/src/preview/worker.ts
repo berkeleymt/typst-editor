@@ -318,6 +318,7 @@ async function compile(id: number, main: string) {
   if (!compiler) return
   post({ type: 'compiling', id })
   const started = performance.now()
+  await loadFilesOf(main)
   await loadWorkspaceFonts()
   // Look again for what wasn't there: a file that failed to load, a package that failed to download.
   for (const path of files.missing) if (!live.has(path.slice(1))) compiler.unmapShadow(path)
@@ -365,7 +366,6 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
         case 'compile':
           // Let in what was typed during the last compile, and only compile the newest.
           await new Promise((resolve) => setTimeout(resolve))
-          if (message.id === latest) await loadFilesOf(message.main)
           if (message.id === latest) await compile(message.id, message.main)
           break
       }
