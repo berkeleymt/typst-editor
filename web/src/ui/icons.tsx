@@ -30,6 +30,7 @@ export {
   WarningDiamond as FileWarning,
   Folder,
   FolderOpen,
+  GitBranch,
   GitCommit as GitCommitHorizontal,
   ClockCounterClockwise as History,
   Image,

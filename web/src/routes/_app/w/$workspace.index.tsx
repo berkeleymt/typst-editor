@@ -53,10 +53,10 @@ import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
-import { Problems, StatusBar, StatusItem, StatusNotice, StatusSpace, SyncStatus, VimMode } from '@/ui/status-bar'
+import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, VimMode } from '@/ui/status-bar'
 import { toast } from '@/ui/toast'
-import { shared } from '@/ui/styles'
 import { color, radius } from '../../../ui/tokens.stylex'
+import { BranchButton, CommitButton } from '@/workspace/branch-button'
 import { ChangesPane, type Jump } from '@/workspace/changes-pane'
 import { ChangesPanel, type CommitForm, emptyForm } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
@@ -74,7 +74,6 @@ const styles = stylex.create({
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
   readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
   settings: { display: 'flex', flexDirection: 'column', gap: 10 },
-  summary: { maxWidth: 260 },
   loading: { display: 'grid', placeItems: 'center', flexGrow: 1, color: color.ink3 },
 })
 
@@ -679,31 +678,15 @@ function Workspace({ slug }: { slug: string }) {
         }
         status={
           <StatusBar flush bare>
-            {vim && !compared && !openCommit && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
-            {browsed ? (
-              <>
-                <StatusNotice>
-                  <span {...stylex.props(shared.truncate, styles.summary)}>
-                    Browsing at {browsedEntry?.summary ?? 'an older commit'}
-                  </span>
-                  <span>{browsed.slice(0, 7)}</span>
-                </StatusNotice>
-                <StatusItem onPress={backToNow}>Back to now</StatusItem>
-              </>
-            ) : sessionId ? (
-              <>
-                <SyncStatus state={connection === 'offline' || connection === 'signed-out' ? connection : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
-                {connection === 'signed-out' && (
-                  <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>
-                    Sign in
-                  </StatusItem>
-                )}
-              </>
-            ) : (
-              <StatusItem>The latest {branch}</StatusItem>
-            )}
             <HistoryMenu
               slug={slug}
+              trigger={
+                browsed ? (
+                  <CommitButton commit={browsed} summary={browsedEntry?.summary} />
+                ) : (
+                  <BranchButton slug={slug} branch={branch} session={sessionId} hasChanges={canCommit} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
+                )
+              }
               about={historyAbout}
               onAbout={setHistoryAbout}
               query={historyQuery}
@@ -715,6 +698,14 @@ function Workspace({ slug }: { slug: string }) {
               }}
               onBrowse={(commit) => void browseAt(commit)}
             />
+            {browsed && <StatusItem onPress={backToNow}>Back to now</StatusItem>}
+            {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
+            {sessionId && connection === 'signed-out' && (
+              <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>
+                Sign in
+              </StatusItem>
+            )}
+            {vim && !compared && !openCommit && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
             <Problems problems={hasCommitPages ? problems.map((problem) => ({ ...problem, place: undefined })) : problems} onOpen={({ place }) => place && openAt(place)} />
             <StatusSpace />
             {sessionId && !compared && !openCommit && exists && !isImage(file) && <CursorPlace cursor={cursor} />}

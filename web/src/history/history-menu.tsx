@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query'
-import { useDeferredValue, useMemo, useRef } from 'react'
+import { type ReactNode, useDeferredValue, useMemo, useRef } from 'react'
 import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, Input, SearchField } from 'react-aria-components'
 
 import { dayName, timeOfDay } from '@/lib/dates'
@@ -8,9 +8,8 @@ import { type LogEntry, logQuery } from '@/lib/history'
 import { Avatar } from '@/ui/avatar'
 import { Button, IconButton } from '@/ui/button'
 import { EmptyState, Spinner } from '@/ui/feedback'
-import { FolderOpen, History, Search, X } from '@/ui/icons'
+import { FolderOpen, Search, X } from '@/ui/icons'
 import { Floating } from '@/ui/menu'
-import { StatusButton } from '@/ui/status-bar'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
 import { personOf } from './person'
@@ -50,6 +49,8 @@ export type HistoryAbout = { path?: string }
 
 type Props = {
   slug: string
+  /** A `BranchButton` or `CommitButton`. */
+  trigger: ReactNode
   /** Null while it is closed. */
   about: HistoryAbout | null
   onAbout: (about: HistoryAbout | null) => void
@@ -63,14 +64,11 @@ type Props = {
   onBrowse: (commit: string) => void
 }
 
-/** The History button of the bottom bar, and the commits it opens. */
-export function HistoryMenu({ about, onAbout, ...list }: Props) {
+/** The commits, opened from what the bottom bar says is on screen. */
+export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
   return (
     <DialogTrigger isOpen={about !== null} onOpenChange={(isOpen) => onAbout(isOpen ? {} : null)}>
-      <StatusButton>
-        <History size={13} />
-        History
-      </StatusButton>
+      {trigger}
       <Floating placement="top start">
         <Dialog aria-label="History" className={cls(styles.box)}>
           <Commits {...list} path={about?.path} onAll={() => onAbout({})} onClose={() => onAbout(null)} />
@@ -80,7 +78,7 @@ export function HistoryMenu({ about, onAbout, ...list }: Props) {
   )
 }
 
-type CommitsProps = Omit<Props, 'about' | 'onAbout'> & { path?: string; onAll: () => void; onClose: () => void }
+type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & { path?: string; onAll: () => void; onClose: () => void }
 
 function Commits({ slug, path, query, onQuery, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
   const q = useDeferredValue(query.trim())

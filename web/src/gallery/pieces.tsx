@@ -11,7 +11,7 @@ import { FileTabs } from '../ui/file-tabs'
 import { FileTree } from '../ui/file-tree'
 import { Palette } from '../ui/palette'
 import { Pane, ResizeHandle } from '../ui/pane'
-import { Problems, StatusBar, StatusItem, StatusSpace, type Sync, SyncStatus, VimMode } from '../ui/status-bar'
+import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, VimMode } from '../ui/status-bar'
 import { toast } from '../ui/toast'
 import { changes, files, mineText, olderText, people, priya, theo } from './data'
 import { Panel, Row, Section } from './frame'
@@ -40,7 +40,7 @@ export function Pieces() {
   const [vim, setVim] = useState(true)
   const [mode, setMode] = useState('normal')
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
-  const [sync, setSync] = useState<Sync>('saved')
+  const [sync, setSync] = useState<'connected' | 'offline' | 'signed-out'>('connected')
   const [layout, setLayout] = useState<'unified' | 'split'>('unified')
   const doc = useResource(
     () => sampleDoc(mineText, { person: theo, after: 'pick up' }),
@@ -102,8 +102,7 @@ export function Pieces() {
             value={sync}
             onChange={setSync}
             options={[
-              { value: 'saved', label: 'Saved' },
-              { value: 'saving', label: 'Saving' },
+              { value: 'connected', label: 'Connected' },
               { value: 'offline', label: 'Offline' },
               { value: 'signed-out', label: 'Signed out' },
             ]}
@@ -115,7 +114,7 @@ export function Pieces() {
           </div>
           <StatusBar>
             {vim && <VimMode mode={mode} />}
-            <SyncStatus state={sync} />
+            {sync !== 'connected' && <SyncProblem state={sync} />}
             <StatusSpace />
             <Problems
               problems={[

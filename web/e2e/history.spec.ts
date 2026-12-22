@@ -22,7 +22,7 @@ async function openHistory({ page, session }: Person) {
 }
 
 async function openList(page: Page) {
-  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await page.getByRole('button', { name: /, history$/ }).click()
   await versions(page).waitFor()
 }
 
@@ -37,7 +37,7 @@ async function browseAt(page: Page, summary: string) {
   if (await versions(page).isHidden()) await openList(page)
   await version(page, summary).hover()
   await version(page, summary).getByRole('button', { name: 'Browse at this commit' }).click()
-  await expect(page.getByText(`Browsing at ${summary}`)).toBeVisible()
+  await expect(page.getByRole('button', { name: `${summary}, history` })).toBeVisible()
 }
 
 /** Pushes files from outside and waits until the server has fetched them. */
@@ -116,7 +116,7 @@ test('commits are found by their words, person, files and id', async ({ startSes
   await find(page).press('Enter')
   await expect(shown(page)).toHaveAccessibleName('Retitle')
   const id = new URL(page.url()).searchParams.get('commit')!
-  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await page.getByRole('button', { name: /, history$/ }).click()
   await find(page).fill(id.slice(0, 7))
   await expect(rows).toHaveCount(1)
   await expect(version(page, 'Retitle')).toBeVisible()
@@ -274,6 +274,7 @@ test('a version from before a rename goes into the file under its new name', asy
   const { page } = alice
   await alice.open('final.typ')
   await page.getByRole('button', { name: 'File history' }).click()
+  await versions(page).waitFor()
   await look(page, 'Change draft.typ')
   await expect(shown(page)).toContainText('Bring a pencil.')
   await shown(page).getByRole('button', { name: /^Restore file / }).click()
@@ -423,6 +424,7 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   const { page } = alice
   await alice.open('main.typ')
   await page.getByRole('button', { name: 'File history' }).click()
+  await versions(page).waitFor()
   await look(page, 'Settle both')
   await expect(shown(page).getByRole('button', { name: 'Restore file main.typ' })).toBeEnabled()
   await shown(page).getByRole('button', { name: 'chapters/rooms.typ Resolved a conflict' }).click()

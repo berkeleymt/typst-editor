@@ -197,7 +197,7 @@ test('open files stay in their tabs while a commit is looked at', async ({ start
   await alice.open('other.typ')
   await alice.typeAtEndOf(1, '!')
   await alice.open('main.typ')
-  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await page.getByRole('button', { name: /, history$/ }).click()
   await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/, /Change main/])
   // Closing the file behind it leaves the commit open.
@@ -440,6 +440,18 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   await expect.poll(() => bob.text()).toBe('Main together')
   await bob.commit('Edit together')
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
+})
+
+test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const branch = (person: typeof alice) => person.page.getByRole('button', { name: /, history$/ })
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  await expect(branch(alice)).toHaveText('main')
+  await alice.typeAtEndOf(1, ' changed')
+  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main*')
+  await alice.commit('Change main')
+  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main')
 })
 
 test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {
