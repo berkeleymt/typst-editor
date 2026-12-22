@@ -233,3 +233,22 @@ test('F12 opens definitions here and in other files', async ({ startSession }) =
   await page.keyboard.press('F12')
   await expect(cursorLine).toContainText('#let title(body)')
 })
+
+test('emoji show once their font is here, which the other text does not wait for', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Brain: 🧠 2️⃣🟰\n' }, 'Alice')
+  const { page } = alice
+  const emojiFont: string = await (await page.request.get('/api/typst/emoji-font')).json()
+  let send = () => {}
+  const held = new Promise<void>((resolve) => (send = resolve))
+  await page.context().route(`**/api/typst/fonts/${emojiFont}`, async (route) => {
+    await held
+    await route.continue()
+  })
+
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Brain', { timeout: 90_000 })
+  const pictures = alice.preview.locator('image')
+  await expect(pictures).toHaveCount(0)
+  send()
+  await expect(pictures).toHaveCount(3)
+})
