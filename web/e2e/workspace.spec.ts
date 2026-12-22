@@ -1,4 +1,6 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
+import { readFileSync } from 'node:fs'
+
 import { expect, expectText, test } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
@@ -266,6 +268,65 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   await expect.poll(() => bob.text()).toBe('Main together')
   await bob.commit('Edit together')
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
+})
+
+test("a file's menu duplicates, downloads, copies its path and shows its history", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
+  const { page } = alice
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await alice.open('drafts/intro.typ')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => files.getByRole('row', { name, exact: true })
+  const openMenu = (name: string) => row(name).click({ button: 'right' })
+  const choose = async (name: string, action: string) => {
+    await openMenu(name)
+    await page.getByRole('menuitem', { name: action, exact: true }).click()
+  }
+
+  await openMenu('intro.typ')
+  await expect(page.getByRole('menuitem')).toHaveText([/^Rename/, 'Duplicate', 'Move', 'Copy path', 'Download', 'File history', 'New file', 'Upload files', /^Delete/])
+  await page.keyboard.press('Escape')
+
+  // Both take what was typed a moment ago, before it is autosaved.
+  await alice.typeAtEndOf(1, ' typed')
+  await choose('intro.typ', 'Duplicate')
+  await expect(page).toHaveURL(/intro-copy\.typ/)
+  await expect(page.locator('.cm-content')).toHaveText('Intro typed')
+  await alice.typeAtEndOf(1, ' more')
+  const download = page.waitForEvent('download')
+  await choose('intro-copy.typ', 'Download')
+  expect((await download).suggestedFilename()).toBe('intro-copy.typ')
+  expect(readFileSync(await (await download).path(), 'utf8')).toBe('Intro typed more')
+  await choose('intro.typ', 'Duplicate')
+  await expect(page).toHaveURL(/intro-copy-2\.typ/)
+
+  await choose('intro.typ', 'Copy path')
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('drafts/intro.typ')
+
+  await row('intro-copy.typ').click()
+  await row('intro-copy.typ').focus()
+  await page.keyboard.press('F2')
+  await page.getByLabel('New name').fill('renamed.typ')
+  await page.keyboard.press('Enter')
+  await row('renamed.typ').focus()
+  await page.keyboard.press('Delete')
+  await page.getByRole('button', { name: 'Delete file' }).click()
+  await expect(row('renamed.typ')).toHaveCount(0)
+
+  await choose('drafts', 'Folder history')
+  await expect(page).toHaveURL(/\/history\?folder=drafts/)
+  await expect(files).toHaveCount(0)
+  await page.goBack()
+  await choose('intro.typ', 'File history')
+  await expect(page).toHaveURL(/\/history\?path=drafts(\/|%2F)intro\.typ/)
+  await expect(files).toHaveCount(0)
+  await page.goBack()
+
+  // Without a session, only what changes nothing.
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Stop editing' }).click()
+  await openMenu('intro.typ')
+  await expect(page.getByRole('menuitem')).toHaveText(['Copy path', 'Download', 'File history'])
 })
 
 test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {

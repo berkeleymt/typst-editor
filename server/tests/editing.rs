@@ -55,6 +55,37 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
 }
 
 #[tokio::test]
+async fn a_duplicate_has_what_was_just_typed_and_replaces_nothing() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut live = session.live().await;
+    live.open("notes/a.typ").await;
+    live.append("notes/a.typ", "typed\n").await;
+    let url = format!("{}/duplicate", session.path);
+    let body = serde_json::json!({ "path": "notes/a.typ" });
+    let (first, second) =
+        tokio::join!(ada.post(&url, body.clone()), grace.post(&url, body.clone()));
+    let mut copies =
+        [first.ok().json(), second.ok().json()].map(|c| c.as_str().unwrap().to_owned());
+    copies.sort();
+    assert_eq!(copies, ["notes/a-copy-2.typ", "notes/a-copy.typ"]);
+    for copy in &copies {
+        assert_eq!(graces.read(copy).await.ok().text(), "A\ntyped\n");
+    }
+
+    ada.post(&url, serde_json::json!({ "path": "notes" }))
+        .await
+        .expect(StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn search_finds_what_was_just_typed() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
