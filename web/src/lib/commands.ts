@@ -17,9 +17,9 @@ export type Command = {
   run: () => void
 }
 
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-function matches(event: KeyboardEvent, shortcut: string): boolean {
+export function matches(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>, shortcut: string): boolean {
   const parts = shortcut.split('+')
   const key = parts.pop()!
   return (
