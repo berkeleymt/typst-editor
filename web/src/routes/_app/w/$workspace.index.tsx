@@ -53,6 +53,7 @@ import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
 import { Problems, StatusBar, StatusItem, StatusSpace, SyncStatus, UsedBy, VimMode } from '@/ui/status-bar'
+import { shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
 import { color, radius } from '../../../ui/tokens.stylex'
 import { CommitDialog } from '@/workspace/commit-dialog'
@@ -643,7 +644,7 @@ function Workspace({ slug }: { slug: string }) {
                       action={previewable.map((path) => (
                         <Button key={path} size="sm" onPress={() => pin([path])}>
                           <Pin size={14} />
-                          Preview {path}
+                          <span {...stylex.props(shared.truncate)}>Preview {path}</span>
                         </Button>
                       ))}
                     >
