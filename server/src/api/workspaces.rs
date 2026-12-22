@@ -667,11 +667,7 @@ async fn restore(
             let done: anyhow::Result<Restored> = async {
                 let version = match source {
                     Ok(commit) => {
-                        let (refname, file) = (refname.clone(), file.clone());
-                        let session = db::open_session(&db, workspace_id, session_id)
-                            .await?
-                            .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
-                        let base = Oid::from_str(&session.base_commit)?;
+                        let file = file.clone();
                         let renames = db::session_renames(&db, session_id).await?;
                         repo.run(move |r| {
                             // Only history, as in `read_file_at`.
@@ -684,10 +680,8 @@ async fn restore(
                             if let Some(entry) = ops::file_entry(r, commit, &file)? {
                                 return Ok(Some(entry));
                             }
-                            let tip = ops::ref_head(r, &refname)?;
-                            let changed = ops::changed_files(r, base, tip)?;
-                            let name = ops::renamed_from(&changed, &renames, &file);
-                            let name = name.unwrap_or(&file);
+                            let renamed = renames.iter().find(|(_, to)| *to == file);
+                            let name = renamed.map_or(&file, |(from, _)| from);
                             match ops::name_at(r, head, commit, name)? {
                                 Some(name) => ops::file_entry(r, commit, &name),
                                 None => Ok(None),

@@ -1381,22 +1381,11 @@ pub struct LogFilter {
     pub author: Option<String>,
 }
 
-/// The name the session renamed `path` from, if it did.
-pub fn renamed_from<'a>(
-    changed: &[ChangedFile],
-    renames: &'a [(String, String)],
-    path: &str,
-) -> Option<&'a str> {
-    let current = current_renames(changed, renames);
-    let (from, _) = current.iter().find(|(_, to)| to == path)?;
-    Some(from)
-}
-
 /// What the file called `path` at `head` was called at `commit`, an earlier
 /// commit on the branch. `None` if it wasn't there yet.
 pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<Option<String>> {
     let has = |commit: &git2::Commit, name: &str| -> Result<bool> {
-        Ok(commit.tree()?.get_path(Path::new(name)).is_ok())
+        Ok(file_entry(repo, commit.id(), name)?.is_some())
     };
     let mut name = path.to_owned();
     let mut at = repo.find_commit(head)?;

@@ -751,6 +751,8 @@ async fn a_renamed_file_can_be_restored_to_before_its_rename() {
     let restore = format!("{}/restore", session.path);
 
     session.rename("draft.typ", "essay.typ").await.ok();
+    // Another file taking the old name changes nothing.
+    session.write("draft.typ", "Another.\n").await.ok();
     let body = json!({ "path": "essay.typ", "commit": first });
     ada.post(&restore, body.clone()).await.ok();
     assert_eq!(
@@ -759,6 +761,9 @@ async fn a_renamed_file_can_be_restored_to_before_its_rename() {
     );
     session
         .write("essay.typ", "Second.\nAnd more.\n")
+        .await
+        .ok();
+    ada.delete(&format!("{}/files/draft.typ", session.path))
         .await
         .ok();
     session.commit("Rename the draft").await.ok();
