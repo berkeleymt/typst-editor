@@ -4,8 +4,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
+    http::StatusCode,
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -56,18 +55,12 @@ async fn read_file(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, session_id, path)): Path<(String, Uuid, String)>,
-) -> Result<Response, ApiError> {
+) -> Result<Vec<u8>, ApiError> {
     let path = clean_path(&path)?;
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    let content = repo
-        .run(move |r| ops::read_file(r, ops::ref_head(r, &session.branch)?, &path))
+    repo.run(move |r| ops::read_file(r, ops::ref_head(r, &session.branch)?, &path))
         .await?
-        .ok_or(ApiError::NotFound)?;
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        content,
-    )
-        .into_response())
+        .ok_or(ApiError::NotFound)
 }
 
 /// A file as it was before the session changed it: what the session's changes
@@ -76,21 +69,15 @@ async fn read_base_file(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, session_id, path)): Path<(String, Uuid, String)>,
-) -> Result<Response, ApiError> {
+) -> Result<Vec<u8>, ApiError> {
     let path = clean_path(&path)?;
     let (session, repo, recorded) = session(&state, &access.workspace, session_id).await?;
-    let content = repo
-        .run(move |r| {
-            let tip = ops::ref_head(r, &session.branch)?;
-            ops::read_file(r, ops::session_base(r, recorded, tip)?, &path)
-        })
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        content,
-    )
-        .into_response())
+    repo.run(move |r| {
+        let tip = ops::ref_head(r, &session.branch)?;
+        ops::read_file(r, ops::session_base(r, recorded, tip)?, &path)
+    })
+    .await?
+    .ok_or(ApiError::NotFound)
 }
 
 async fn write_file(
@@ -101,10 +88,12 @@ async fn write_file(
 ) -> Result<StatusCode, ApiError> {
     let path = clean_path(&path)?;
     let change = Change::Put {
-        path,
+        path: path.clone(),
         content: content.to_vec(),
     };
-    autosave(&state, &access, session_id, change, Vec::new()).await
+    autosave(&state, &access, session_id, change, Vec::new()).await?;
+    db::record_file_edit(&state.db, session_id, &path, &access.user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_file(
@@ -114,7 +103,8 @@ async fn delete_file(
 ) -> Result<StatusCode, ApiError> {
     let path = clean_path(&path)?;
     let change = Change::Delete { path };
-    autosave(&state, &access, session_id, change, Vec::new()).await
+    autosave(&state, &access, session_id, change, Vec::new()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -149,14 +139,13 @@ async fn rename(
         .await?
     };
     let change = Change::Rename { from, to };
-    let done = autosave(&state, &access, session_id, change, moved.clone()).await?;
+    autosave(&state, &access, session_id, change, moved.clone()).await?;
     db::move_file_edits(&state.db, session.id, &moved).await?;
     // Moving a file is a change to it, whoever typed in it before.
-    let by = std::slice::from_ref(&access.user.id);
     for (_, now) in &moved {
-        db::record_file_edits(&state.db, session.id, now, by).await?;
+        db::record_file_edit(&state.db, session.id, now, &access.user.id).await?;
     }
-    Ok(done)
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Copies a file beside itself, and answers with the copy's path.
@@ -185,8 +174,7 @@ async fn duplicate(
         .await??
         .ok_or(ApiError::NotFound)?;
     db::record_edit(&state.db, session.id).await?;
-    let by = std::slice::from_ref(&access.user.id);
-    db::record_file_edits(&state.db, session.id, &copy, by).await?;
+    db::record_file_edit(&state.db, session.id, &copy, &access.user.id).await?;
     Ok(Json(copy))
 }
 
@@ -199,8 +187,7 @@ async fn record_deletion(
     path: &str,
     user_id: &str,
 ) -> anyhow::Result<()> {
-    let by = [user_id.to_owned()];
-    db::record_file_edits(db, session_id, path, &by).await?;
+    db::record_file_edit(db, session_id, path, user_id).await?;
     // A file deleted after being renamed in the session shows up as its old
     // name deleted, so that is where its editors are credited. Not if the old
     // name is a file again: that one is someone else's.
@@ -219,33 +206,26 @@ async fn record_deletion(
 
 /// Writes one file operation to the session's ref as an autosave commit.
 /// Text is edited live instead; this is for new files, uploads, moves and deletes.
+/// `moved` is the `(from, to)` of each file that a rename moves.
 async fn autosave(
     state: &AppState,
     access: &Access<Write>,
     session_id: Uuid,
     change: Change,
     moved: Vec<(String, String)>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<(), ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    // The file whose change this person made; moves and deletes record their own.
-    let put = match &change {
-        Change::Put { path, .. } => Some(path.clone()),
-        Change::Delete { .. } | Change::Rename { .. } => None,
-    };
-    let reset = match &change {
-        Change::Put { path, .. } | Change::Delete { path } => Reset::Paths(vec![path.clone()]),
-        Change::Rename { from, to } => Reset::Moved {
-            from: from.clone(),
-            to: to.clone(),
-        },
+    let (reset, deleted) = match &change {
+        Change::Put { path, .. } => (Reset::Paths(vec![path.clone()]), None),
+        Change::Delete { path } => (Reset::Paths(vec![path.clone()]), Some(path.clone())),
+        Change::Rename { from, to } => {
+            let (from, to) = (from.clone(), to.clone());
+            (Reset::Moved { from, to }, None)
+        }
     };
     let author = author(&access.user);
     let refname = session.branch.clone();
-    let deleted = match &change {
-        Change::Delete { path } => Some(path.clone()),
-        _ => None,
-    };
     let (db, user_id, tip) = (state.db.clone(), access.user.id.clone(), refname.clone());
     // Live edits go to git first, so a move carries them along; afterwards the
     // live documents follow what git has: moved with the file, or brought in
@@ -274,9 +254,5 @@ async fn autosave(
     done.map_err(|e| bad(&e.to_string()))?;
     recorded?;
     db::record_edit(&state.db, session.id).await?;
-    if let Some(path) = put {
-        let by = std::slice::from_ref(&access.user.id);
-        db::record_file_edits(&state.db, session.id, &path, by).await?;
-    }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }

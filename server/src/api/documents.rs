@@ -11,13 +11,8 @@ use axum::{
 use git2::Oid;
 use serde::Deserialize;
 use serde_json::json;
-use uuid::Uuid;
 
-use super::{
-    ApiError,
-    browse::{commit_now, session_now},
-    clean_path,
-};
+use super::{ApiError, browse::Version, clean_path};
 use crate::{
     AppState,
     auth::perms::{Access, Read},
@@ -29,33 +24,14 @@ use crate::{
 };
 
 pub fn routes() -> Router<AppState> {
+    let documents = Router::new()
+        .route("/pdf", get(pdf))
+        .route("/jump/source", post(jump_to_source))
+        .route("/jump/page", post(jump_to_page))
+        .route("/jump/prepare", post(prepare_jumps));
     Router::new()
-        .route("/api/w/{workspace}/history/{commit}/pdf", get(pdf_at))
-        .route(
-            "/api/w/{workspace}/history/{commit}/jump/source",
-            post(jump_to_source_at),
-        )
-        .route(
-            "/api/w/{workspace}/history/{commit}/jump/page",
-            post(jump_to_page_at),
-        )
-        .route(
-            "/api/w/{workspace}/history/{commit}/jump/prepare",
-            post(prepare_jumps_at),
-        )
-        .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
-        .route(
-            "/api/w/{workspace}/sessions/{session}/jump/source",
-            post(jump_to_source),
-        )
-        .route(
-            "/api/w/{workspace}/sessions/{session}/jump/page",
-            post(jump_to_page),
-        )
-        .route(
-            "/api/w/{workspace}/sessions/{session}/jump/prepare",
-            post(prepare_jumps),
-        )
+        .nest("/api/w/{workspace}/history/{commit}", documents.clone())
+        .nest("/api/w/{workspace}/sessions/{session}", documents)
 }
 
 #[derive(Deserialize)]
@@ -113,36 +89,18 @@ impl From<Failure> for ApiError {
     }
 }
 
-/// The session as it is right now, compiled to PDF by the server.
-async fn export_pdf(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, session_id)): Path<(String, Uuid)>,
-    Query(query): Query<PdfQuery>,
-) -> Result<Response, ApiError> {
-    let at = session_now(&state, &access.workspace, session_id).await?;
-    pdf(&state, at, &query).await
-}
-
-async fn pdf_at(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, commit)): Path<(String, String)>,
-    Query(query): Query<PdfQuery>,
-) -> Result<Response, ApiError> {
-    let at = commit_now(&state, &access.workspace, &commit).await?;
-    pdf(&state, at, &query).await
-}
-
+/// A version of the workspace compiled to PDF by the server.
 async fn pdf(
-    state: &AppState,
-    at: (RepoHandle, Oid),
-    query: &PdfQuery,
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path(version): Path<Version>,
+    Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
+    let at = version.files(&state, &access.workspace).await?;
     let main = clean_path(&query.main)?;
     let name = main.rsplit('/').next().unwrap_or(&main);
     let name = name.strip_suffix(".typ").unwrap_or(name).to_owned();
-    let request = typst_request(state, at, main, query.utc_offset, Task::Pdf);
+    let request = typst_request(&state, at, main, query.utc_offset, Task::Pdf);
     let made = process::pdf(&request, state.config.typst_timeout).await;
     let bytes = match made.map_err(ApiError::from) {
         // A PDF is opened in a tab of its own, so its problems are for a person to read there.
@@ -207,31 +165,13 @@ struct JumpToSource {
 async fn jump_to_source(
     State(state): State<AppState>,
     access: Access<Read>,
-    Path((_, session_id)): Path<(String, Uuid)>,
+    Path(version): Path<Version>,
     Json(request): Json<JumpToSource>,
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
-    let at = session_now(&state, &access.workspace, session_id).await?;
-    source_place(&state, at, request).await
-}
-
-async fn jump_to_source_at(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, commit)): Path<(String, String)>,
-    Json(request): Json<JumpToSource>,
-) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
-    let at = commit_now(&state, &access.workspace, &commit).await?;
-    source_place(&state, at, request).await
-}
-
-async fn source_place(
-    state: &AppState,
-    at: (RepoHandle, Oid),
-    request: JumpToSource,
-) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
+    let at = version.files(&state, &access.workspace).await?;
     let main = clean_path(&request.main)?;
-    let place = request.place;
-    Ok(Json(jump(state, at, main, Task::SourceAt(place)).await?))
+    let found = jump(&state, at, main, Task::SourceAt(request.place)).await?;
+    Ok(Json(found))
 }
 
 #[derive(Deserialize)]
@@ -245,32 +185,14 @@ struct JumpToPage {
 async fn jump_to_page(
     State(state): State<AppState>,
     access: Access<Read>,
-    Path((_, session_id)): Path<(String, Uuid)>,
-    Json(request): Json<JumpToPage>,
+    Path(version): Path<Version>,
+    Json(mut request): Json<JumpToPage>,
 ) -> Result<Json<Option<export::PagePlace>>, ApiError> {
-    let at = session_now(&state, &access.workspace, session_id).await?;
-    page_place(&state, at, request).await
-}
-
-async fn jump_to_page_at(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, commit)): Path<(String, String)>,
-    Json(request): Json<JumpToPage>,
-) -> Result<Json<Option<export::PagePlace>>, ApiError> {
-    let at = commit_now(&state, &access.workspace, &commit).await?;
-    page_place(&state, at, request).await
-}
-
-async fn page_place(
-    state: &AppState,
-    at: (RepoHandle, Oid),
-    mut request: JumpToPage,
-) -> Result<Json<Option<export::PagePlace>>, ApiError> {
+    let at = version.files(&state, &access.workspace).await?;
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
-    let place = request.place;
-    Ok(Json(jump(state, at, main, Task::PageOf(place)).await?))
+    let found = jump(&state, at, main, Task::PageOf(request.place)).await?;
+    Ok(Json(found))
 }
 
 #[derive(Deserialize)]
@@ -282,30 +204,12 @@ struct PrepareJumps {
 async fn prepare_jumps(
     State(state): State<AppState>,
     access: Access<Read>,
-    Path((_, session_id)): Path<(String, Uuid)>,
+    Path(version): Path<Version>,
     Json(request): Json<PrepareJumps>,
 ) -> Result<StatusCode, ApiError> {
-    let at = session_now(&state, &access.workspace, session_id).await?;
-    prepare(&state, at, request).await
-}
-
-async fn prepare_jumps_at(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, commit)): Path<(String, String)>,
-    Json(request): Json<PrepareJumps>,
-) -> Result<StatusCode, ApiError> {
-    let at = commit_now(&state, &access.workspace, &commit).await?;
-    prepare(&state, at, request).await
-}
-
-async fn prepare(
-    state: &AppState,
-    at: (RepoHandle, Oid),
-    request: PrepareJumps,
-) -> Result<StatusCode, ApiError> {
+    let at = version.files(&state, &access.workspace).await?;
     let main = clean_path(&request.main)?;
-    match jump::<()>(state, at, main, Task::Prepare).await {
+    match jump::<()>(&state, at, main, Task::Prepare).await {
         // The preview already shows what is wrong with the document.
         Ok(()) | Err(ApiError::Unprocessable(_)) => Ok(StatusCode::NO_CONTENT),
         Err(e) => Err(e),

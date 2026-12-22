@@ -10,12 +10,11 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use git2::Oid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, ctx, repo, session};
+use super::{ApiError, ctx, repo, session, session_again};
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
@@ -185,10 +184,7 @@ async fn discard_session(
             .exclusive(&ctx, move || async move {
                 let closed: anyhow::Result<()> = async {
                     // As with one file, what is dropped can still be put back.
-                    let session = db::open_session(&db, workspace_id, session_id)
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
-                    let base = Oid::from_str(&session.base_commit)?;
+                    let (session, base) = session_again(&db, workspace_id, session_id).await?;
                     let renames = db::session_renames(&db, session_id).await?;
                     let refname = session.branch.clone();
                     let dropped = repo

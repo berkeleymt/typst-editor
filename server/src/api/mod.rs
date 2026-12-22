@@ -14,6 +14,7 @@ mod sessions;
 mod typst;
 mod workspaces;
 
+use anyhow::Context;
 use axum::{
     Json, Router,
     extract::State,
@@ -23,6 +24,7 @@ use axum::{
 };
 use git2::Oid;
 use serde_json::json;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
@@ -144,6 +146,20 @@ async fn session(
         .ok_or(ApiError::NotFound)?;
     let base = Oid::from_str(&session.base_commit).map_err(anyhow::Error::from)?;
     Ok((session, repo(state, workspace).await?, base))
+}
+
+/// The session and its base commit, read again inside `Collab::exclusive`: a
+/// sync or a commit may have moved the base since the request came in.
+async fn session_again(
+    db: &PgPool,
+    workspace_id: Uuid,
+    id: Uuid,
+) -> anyhow::Result<(EditSession, Oid)> {
+    let session = db::open_session(db, workspace_id, id)
+        .await?
+        .context("the session was closed")?;
+    let base = Oid::from_str(&session.base_commit)?;
+    Ok((session, base))
 }
 
 fn ctx(session: &EditSession, repo: &RepoHandle) -> SessionCtx {

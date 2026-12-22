@@ -26,6 +26,16 @@ pub async fn record_file_edits(
     Ok(())
 }
 
+/// Notes that one person edited `path` just now.
+pub async fn record_file_edit(
+    db: &PgPool,
+    session_id: Uuid,
+    path: &str,
+    user_id: &str,
+) -> Result<()> {
+    record_file_edits(db, session_id, path, &[user_id.to_owned()]).await
+}
+
 /// Credits the editors of `from` with `to` as well, and forgets `from`.
 pub async fn merge_file_edits(db: &PgPool, session_id: Uuid, from: &str, to: &str) -> Result<()> {
     sqlx::query(
