@@ -82,6 +82,10 @@ export const workspaceQuery = (slug: string) =>
     queryFn: () => json<Workspace>(`/api/w/${slug}`),
   })
 
+/** Only a workspace's admins may. */
+export const changeWorkspaceSettings = (slug: string, settings: { draft_descriptions: boolean }) =>
+  json<void>(`/api/w/${slug}`, { ...post(settings), method: 'PATCH' })
+
 const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/${session}`
 
 /** Each path segment encoded, slashes kept. */
