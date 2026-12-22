@@ -12,8 +12,8 @@ use ::typst::{
     Library, LibraryExt, World,
     diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic},
     foundations::{Bytes, Datetime},
-    layout::{Abs, PagedDocument, Point},
-    syntax::{FileId, Source, package::PackageSpec},
+    layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
+    syntax::{FileId, Source, Span, SyntaxKind, package::PackageSpec},
     text::{Font, FontBook},
     utils::LazyHash,
 };
@@ -117,7 +117,8 @@ pub struct PagePlace {
     pub y: f64,
 }
 
-/// The source that produced what is at `place`, if it is in the workspace. Blocking.
+/// The source that produced what is at `place`, or the text nearest to it when
+/// nothing of the workspace's is right there. Blocking.
 pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, ExportError> {
     let world = job.world()?;
     let document = compile(&world)?;
@@ -129,15 +130,14 @@ pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, Ex
         return Ok(None);
     };
     let click = Point::new(Abs::pt(place.x), Abs::pt(place.y));
-    let Some(Jump::File(id, offset)) =
-        typst_ide::jump_from_click(&world, &document, &page.frame, click)
-    else {
+    let exact = match typst_ide::jump_from_click(&world, &document, &page.frame, click) {
+        // Text that comes from a package has no file to open here.
+        Some(Jump::File(id, offset)) if id.package().is_none() => Some((id, offset)),
+        _ => None,
+    };
+    let Some((id, offset)) = exact.or_else(|| nearest_text(&world, &page.frame, click)) else {
         return Ok(None);
     };
-    // Text that comes from a package has no file to open here.
-    if id.package().is_some() {
-        return Ok(None);
-    }
     let Ok(source) = world.source(id) else {
         return Ok(None);
     };
@@ -149,6 +149,80 @@ pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, Ex
         line: line + 1,
         column: column + 1,
     }))
+}
+
+/// How far above or below a line of text a click still counts as meant for it, in points.
+const REACH: f64 = 36.0;
+
+/// A letter on a page, and how far it is from a click.
+struct Letter {
+    distance: f64,
+    span: (Span, u16),
+    /// How much further its end is in the source, if the click was past its middle.
+    past: usize,
+}
+
+/// The workspace's own text closest to `click`, preferring its line over the ones around it.
+fn nearest_text(world: &SessionWorld, frame: &Frame, click: Point) -> Option<(FileId, usize)> {
+    let mut letters = Vec::new();
+    letters_near(frame, Transform::identity(), click, &mut letters);
+    letters.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    letters.iter().find_map(|letter| {
+        let (span, offset) = letter.span;
+        let id = span.id().filter(|id| id.package().is_none())?;
+        let source = world.source(id).ok()?;
+        let node = source.find(span)?;
+        let range = node.range();
+        let at = match node.kind() {
+            SyntaxKind::Text | SyntaxKind::MathText => {
+                (range.start + usize::from(offset) + letter.past).min(range.end)
+            }
+            _ => range.start,
+        };
+        Some((id, at))
+    })
+}
+
+fn letters_near(frame: &Frame, to_page: Transform, click: Point, letters: &mut Vec<Letter>) {
+    for (pos, item) in frame.items() {
+        match item {
+            FrameItem::Group(group) => {
+                let to_page = to_page
+                    .pre_concat(Transform::translate(pos.x, pos.y))
+                    .pre_concat(group.transform);
+                letters_near(&group.frame, to_page, click, letters);
+            }
+            FrameItem::Text(text) => {
+                let mut x = pos.x;
+                for glyph in &text.glyphs {
+                    let end = x + glyph.x_advance.at(text.size);
+                    let a = Point::new(x, pos.y - text.size).transform(to_page);
+                    let b = Point::new(end, pos.y).transform(to_page);
+                    x = end;
+                    let across = outside(click.x, a.x, b.x);
+                    let down = outside(click.y, a.y, b.y);
+                    if down > REACH {
+                        continue;
+                    }
+                    letters.push(Letter {
+                        distance: across + 4.0 * down,
+                        span: glyph.span,
+                        past: if click.x > (a.x + b.x) / 2.0 {
+                            glyph.range().len()
+                        } else {
+                            0
+                        },
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// How far `at` is outside the stretch between `a` and `b`, in points.
+fn outside(at: Abs, a: Abs, b: Abs) -> f64 {
+    (a.min(b) - at).max(at - a.max(b)).max(Abs::zero()).to_pt()
 }
 
 /// Where the text at `place` ends up on the pages, if anywhere. Blocking.

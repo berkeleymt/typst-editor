@@ -171,13 +171,30 @@ async fn main_can_be_browsed_without_a_session() {
 
     let pdf = reader.get("/api/w/docs/main/pdf?main=main.typ").await.ok();
     assert!(pdf.body.starts_with(b"%PDF"));
-    // A click on the title in the preview leads to its source.
     let place = json!({ "main": "main.typ", "path": "main.typ", "line": 4, "column": 1 });
     let page = reader
         .post("/api/w/docs/main/jump/page", place)
         .await
         .json();
     assert_eq!(page["page"], 1);
+    // A click on the preview leads to its source, also from the empty space beside the text.
+    let (x, y) = (page["x"].as_f64().unwrap(), page["y"].as_f64().unwrap());
+    for right in [2.0, 300.0] {
+        let click = json!({ "main": "main.typ", "page": 1, "x": x + right, "y": y - 2.0 });
+        let source = reader
+            .post("/api/w/docs/main/jump/source", click)
+            .await
+            .json();
+        assert_eq!(source["path"], "main.typ");
+        assert_eq!(source["line"], 4);
+    }
+    // Far from any text there is nothing to go to.
+    let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y + 300.0 });
+    let source = reader
+        .post("/api/w/docs/main/jump/source", click)
+        .await
+        .json();
+    assert_eq!(source, json!(null));
 
     // A push made with nobody editing shows up when the files are listed again.
     remote.push("Add a file", &[("added.typ", "Added.\n")]);
