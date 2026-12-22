@@ -73,34 +73,6 @@ test('a file deleted here and changed on main is settled by picking a side', asy
   await expect.poll(() => alice.savedText('other.typ')).toBe('Other pushed')
 })
 
-test('a choice never moves to another conflict with the same texts', () => {
-  const clash = (at: number, theirs = 'theirs') => ({ kind: 'clash' as const, mine: 'mine', theirs, at })
-  const keysOf = (version: string, ...clashes: ReturnType<typeof clash>[]) => withKeys(clashes, version).map((p) => p.kind === 'clash' && p.key)
-  const [first, second] = keysOf('v1', clash(1), clash(5))
-  expect(first).not.toBe(second)
-  expect(keysOf('v1', clash(1), clash(5))).toEqual([first, second])
-  expect(keysOf('v1', clash(1, 'changed'), clash(5))).not.toContain(first)
-  // The first is gone, and there is one with its texts elsewhere.
-  expect(keysOf('v1', clash(5))).toEqual([second])
-  // Four lines more above put the first where the second was.
-  expect(keysOf('v2', clash(5), clash(9))).not.toContain(second)
-})
-
-test('a file named like a built-in property can be settled', async ({ startSession, server }) => {
-  const [alice] = await startSession({ 'main.typ': 'Main', constructor: 'Text' }, 'Alice')
-  const { page } = alice
-  await alice.open('constructor')
-  await alice.typeAtEndOf(1, ' here')
-  await expectText([alice], 'constructor', 'Text here')
-  server.push(alice.session.repo, { constructor: 'Text pushed' })
-  await page.getByRole('button', { name: 'Resolve' }).click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click()
-  await dialog.getByRole('button', { name: 'Settle this file' }).click()
-  await expect(dialog).toHaveCount(0)
-  await expectText([alice], 'constructor', 'Text pushed')
-})
-
 test('Resolve is the main button until something can be committed, and a commit says what is left', async ({ startSession, server }, info) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
@@ -140,4 +112,32 @@ test('Resolve is the main button until something can be committed, and a commit 
   await expect(panel).toContainText('Everything is on main')
   await page.screenshot({ path: info.outputPath('done.png') })
   expect(server.read(repo, 'main.typ')).toBe('Main here')
+})
+
+test('a choice never moves to another conflict with the same texts', () => {
+  const clash = (at: number, theirs = 'theirs') => ({ kind: 'clash' as const, mine: 'mine', theirs, at })
+  const keysOf = (version: string, ...clashes: ReturnType<typeof clash>[]) => withKeys(clashes, version).map((p) => p.kind === 'clash' && p.key)
+  const [first, second] = keysOf('v1', clash(1), clash(5))
+  expect(first).not.toBe(second)
+  expect(keysOf('v1', clash(1), clash(5))).toEqual([first, second])
+  expect(keysOf('v1', clash(1, 'changed'), clash(5))).not.toContain(first)
+  // The first is gone, and there is one with its texts elsewhere.
+  expect(keysOf('v1', clash(5))).toEqual([second])
+  // Four lines more above put the first where the second was.
+  expect(keysOf('v2', clash(5), clash(9))).not.toContain(second)
+})
+
+test('a file named like a built-in property can be settled', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', constructor: 'Text' }, 'Alice')
+  const { page } = alice
+  await alice.open('constructor')
+  await alice.typeAtEndOf(1, ' here')
+  await expectText([alice], 'constructor', 'Text here')
+  server.push(alice.session.repo, { constructor: 'Text pushed' })
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expectText([alice], 'constructor', 'Text pushed')
 })
