@@ -152,7 +152,7 @@ async fn settling_a_conflict_credits_whoever_wrote_the_result() {
     assert_eq!(credited.len(), 1, "{:?}", head.message);
     assert!(credited[0].starts_with("Grace <"), "{credited:?}");
     // The session's side stays Ada's: Grace only put the two together.
-    let history = ada.get("/api/w/docs/history?path=a.typ").await.json();
+    let history = ada.log("docs", "commit", "path=a.typ").await;
     assert_eq!(history[0]["resolved"]["ours_by"], json!(["Ada"]));
     let read = trailers(&head.message);
     assert!(
