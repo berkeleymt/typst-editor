@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 
+import { movedPath } from '../lib/tree'
+
 type Tabs = {
   paths: string[]
   /** The one tab that the next file you look at takes over. */
@@ -7,10 +9,6 @@ type Tabs = {
   /** The file the address had last time. */
   shown: string | undefined
 }
-
-/** Where `path` is after `from`, itself or a folder it is in, has moved to `to`. */
-export const movedPath = (path: string, from: string, to: string) =>
-  path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
 
 function withFile(tabs: Tabs, path: string): Tabs {
   if (tabs.paths.includes(path)) return tabs
