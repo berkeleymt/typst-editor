@@ -30,7 +30,7 @@ const styles = stylex.create({
   // Rows float in from the edges; the resize handle adds the rest of the gap on the right.
   bare: { borderRadius: radius.control },
   person: { display: 'grid', flexShrink: 0 },
-  bareTree: { paddingInlineStart: 8, paddingInlineEnd: 2 },
+  bareTree: { paddingInline: 8 },
   tightTree: { paddingInline: 0, paddingTop: 6 },
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
