@@ -262,6 +262,11 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
           {diagnostics.map((d, i) => (
             <li key={i} className={d.severity === 'error' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'}>
               {d.path}:{d.line}:{d.column}: {d.message}
+              {d.trace.map((t, j) => (
+                <div key={j} className="pl-4 text-muted-foreground">
+                  from {t.path}:{t.line}:{t.column} ({t.message})
+                </div>
+              ))}
             </li>
           ))}
         </ul>
