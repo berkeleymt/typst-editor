@@ -147,7 +147,7 @@ pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, Ex
     Ok(Some(SourcePlace {
         path: id.vpath().as_rootless_path().to_string_lossy().into_owned(),
         line: line + 1,
-        column: column + 1,
+        column: column + 1 + if line == 0 { world.mark(id) } else { 0 },
     }))
 }
 
@@ -155,12 +155,15 @@ pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, Ex
 pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, ExportError> {
     let world = job.world()?;
     let document = compile(&world)?;
-    let Ok(source) = world.source(file_id(&place.path)) else {
+    let id = file_id(&place.path);
+    let Ok(source) = world.source(id) else {
         return Ok(None);
     };
+    let line = place.line.saturating_sub(1);
+    let before = 1 + if line == 0 { world.mark(id) } else { 0 };
     let cursor = source
         .lines()
-        .line_column_to_byte(place.line.saturating_sub(1), place.column.saturating_sub(1));
+        .line_column_to_byte(line, place.column.saturating_sub(before));
     let Some(cursor) = cursor else {
         return Ok(None);
     };
@@ -314,6 +317,19 @@ impl IdeWorld for SessionWorld<'_> {
     }
 }
 
+/// Some Windows editors start a file with this. It isn't text to Typst, but the
+/// editor counts it as the first line's first character.
+const BYTE_ORDER_MARK: &str = "\u{feff}";
+
+impl SessionWorld<'_> {
+    /// How many columns a byte order mark takes up on the file's first line.
+    fn mark(&self, id: FileId) -> usize {
+        self.file(id)
+            .is_ok_and(|bytes| bytes.starts_with(BYTE_ORDER_MARK.as_bytes()))
+            .into()
+    }
+}
+
 impl World for SessionWorld<'_> {
     fn library(&self) -> &LazyHash<Library> {
         library()
@@ -330,8 +346,7 @@ impl World for SessionWorld<'_> {
     fn source(&self, id: FileId) -> FileResult<Source> {
         let bytes = self.file(id)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
-        // Some Windows editors start a file with a byte order mark, which isn't text.
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
         Ok(Source::new(id, text.to_owned()))
     }
 

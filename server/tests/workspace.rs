@@ -163,6 +163,14 @@ async fn a_byte_order_mark_is_not_part_of_the_document() {
             .ok();
         assert!(pdf.body.starts_with(b"%PDF"), "{main}");
     }
+
+    // The editor counts the mark as a character, so the title's T is its fourth.
+    let title = json!({ "main": "main.typ", "path": "main.typ", "line": 1, "column": 4 });
+    let page = ada.post("/api/w/docs/main/jump/page", title).await.json();
+    let (x, y) = (page["x"].as_f64().unwrap(), page["y"].as_f64().unwrap());
+    let click = json!({ "main": "main.typ", "page": 1, "x": x + 1.0, "y": y - 1.0 });
+    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    assert_eq!((&source["line"], &source["column"]), (&json!(1), &json!(4)));
 }
 
 #[tokio::test]
