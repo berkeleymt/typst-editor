@@ -853,8 +853,11 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     let ada = app.sign_in("ada").await;
     let grace = app.sign_in("grace").await;
     let first_text = "First.\nAnd more.\n";
-    remote.push("First", &[("draft.typ", first_text)]);
+    // Another file had the later name then.
+    let files = [("draft.typ", first_text), ("essay.typ", "Another.\n")];
+    remote.push("First", &files);
     let first = remote.head().to_string();
+    remote.delete("Drop the other", "essay.typ");
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
     let restore = format!("{}/restore", session.path);

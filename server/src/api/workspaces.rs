@@ -788,6 +788,7 @@ async fn restore(
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<Restored> = async {
                 let renames = db::session_renames(&db, session_id).await?;
+                let asked = file.clone();
                 let file = {
                     let (branch, refname) = (branch.clone(), refname.clone());
                     let renames = renames.clone();
@@ -820,7 +821,7 @@ async fn restore(
                             {
                                 return Ok(None);
                             }
-                            if let Some(entry) = ops::file_entry(r, commit, &file)? {
+                            if let Some(entry) = ops::file_entry(r, commit, &asked)? {
                                 return Ok(Some(entry));
                             }
                             let renamed = renames.iter().find(|(_, to)| *to == file);
