@@ -199,7 +199,11 @@ test('image names complete, from the folder of the file or of the workspace', as
   await cursorBefore(4, 'alt: "Chart")')
   await page.keyboard.type('"')
   await page.keyboard.press('Control+Space')
-  await relative.click()
+  await expect(async () => {
+    // Typing the quote had already opened a list, and CodeMirror ignores a click on it while it asks for the new one.
+    await relative.click({ timeout: 1_000 })
+    await expect(relative).toBeHidden({ timeout: 1_000 })
+  }).toPass()
   await expect.poll(() => person.text()).toContain('#image("../images/diagram.pngalt: "Chart")')
 })
 

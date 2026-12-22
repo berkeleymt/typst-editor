@@ -513,7 +513,8 @@ export class LiveFile extends Emitter {
           break
         }
         // A different document is at this path now: the file was deleted and made again.
-        await this.setAside('deleted')
+        // With none here yet, don't wait: the text comes right after this and needs a document to go in.
+        if (this.docId) await this.setAside('deleted')
         await this.use(docId)
         break
       }
