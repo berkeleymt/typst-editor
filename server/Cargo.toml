@@ -38,4 +38,11 @@ uuid = { version = "1.29.3", features = ["serde", "v4"] }
 yrs = "0.28.2"
 
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["cookies", "json"] }
+rsa = { version = "0.9", features = ["pem"] }
 tempfile = "3.27.0"
+tokio-tungstenite = "0.29"
+
+# The integration tests make an RSA key for their stand-in issuer; unoptimized, that takes many seconds.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

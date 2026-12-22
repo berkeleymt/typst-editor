@@ -59,6 +59,12 @@ Checks, as CI runs them:
 (cd web && pnpm e2e)
 ```
 
+`cargo test` needs the Postgres from `docker compose`. Most of what it runs is
+`server/tests/`: each test starts the real server on a database of its own, with
+a git remote on disk and a stand-in for id.berkeley.mt, and drives it the way
+browsers do, over HTTP and the session websocket. New server behaviour gets a
+test there rather than a unit test.
+
 `cargo test` also rewrites `web/src/lib/generated/`, the TypeScript types of the
 API's JSON, from the Rust types; commit what it changes.
 
@@ -79,5 +85,6 @@ API's JSON, from the Rust types; commit what it changes.
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The GitHub App the server fetches and pushes as (key in PEM form); unset, remotes are used without credentials |
 | `GITHUB_WEBHOOK_SECRET` | Verifies deliveries to `/api/github/webhook` (the App's push events); unset, the webhook is off |
 | `SYNC_INTERVAL_SECS` | How often repositories with open sessions are checked for outside pushes; defaults to 30 |
+| `GROUP_RECHECK_SECS` | How often a signed-in person's groups are read again from the issuer; defaults to 300 |
 | `BIND` | Defaults to `[::]:3000` |
 | `STATIC_DIR` | The built web app to serve; set in the image, unset in development |

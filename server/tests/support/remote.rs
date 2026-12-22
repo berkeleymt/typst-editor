@@ -1,0 +1,126 @@
+//! A git repository on disk standing in for one on GitHub, and what other
+//! people do to it: push commits.
+
+use std::path::{Path, PathBuf};
+
+use git2::{Oid, Repository, Signature};
+
+pub struct Remote {
+    path: PathBuf,
+}
+
+impl Remote {
+    pub fn create(path: &Path, files: &[(&str, &str)]) -> Self {
+        std::fs::create_dir_all(path).unwrap();
+        let repo = Repository::init_bare(path).unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        let remote = Self {
+            path: path.to_owned(),
+        };
+        remote.push("Initial files", files);
+        remote
+    }
+
+    fn repo(&self) -> Repository {
+        Repository::open_bare(&self.path).unwrap()
+    }
+
+    /// Someone else pushes a commit to `main` that writes `files`.
+    pub fn push(&self, message: &str, files: &[(&str, &str)]) -> Oid {
+        let repo = self.repo();
+        let parent = repo
+            .find_reference("refs/heads/main")
+            .ok()
+            .map(|r| r.peel_to_commit().unwrap());
+        let mut tree = parent.as_ref().map(|c| c.tree().unwrap());
+        for (path, content) in files {
+            let blob = repo.blob(content.as_bytes()).unwrap();
+            let mut index = git2::Index::new().unwrap();
+            if let Some(tree) = &tree {
+                index.read_tree(tree).unwrap();
+            }
+            index
+                .add(&git2::IndexEntry {
+                    ctime: git2::IndexTime::new(0, 0),
+                    mtime: git2::IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o100644,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: blob,
+                    flags: 0,
+                    flags_extended: 0,
+                    path: path.as_bytes().to_vec(),
+                })
+                .unwrap();
+            tree = Some(repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap());
+        }
+        let tree = tree.unwrap_or_else(|| {
+            let empty = repo.treebuilder(None).unwrap().write().unwrap();
+            repo.find_tree(empty).unwrap()
+        });
+        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        let parents: Vec<_> = parent.iter().collect();
+        repo.commit(
+            Some("refs/heads/main"),
+            &who,
+            &who,
+            message,
+            &tree,
+            &parents,
+        )
+        .unwrap()
+    }
+
+    pub fn head(&self) -> Oid {
+        self.repo().refname_to_id("refs/heads/main").unwrap()
+    }
+
+    /// The commits on `main`, newest first.
+    pub fn log(&self) -> Vec<Commit> {
+        let repo = self.repo();
+        let mut walk = repo.revwalk().unwrap();
+        walk.push(self.head()).unwrap();
+        walk.map(|id| {
+            let commit = repo.find_commit(id.unwrap()).unwrap();
+            Commit {
+                author: commit.author().name().unwrap().to_owned(),
+                email: commit.author().email().unwrap().to_owned(),
+                message: commit.message().unwrap().to_owned(),
+                parents: commit.parent_count(),
+            }
+        })
+        .collect()
+    }
+
+    /// A file's content on `main`, if it is there.
+    pub fn read(&self, path: &str) -> Option<String> {
+        let repo = self.repo();
+        let tree = repo.find_commit(self.head()).unwrap().tree().unwrap();
+        let entry = tree.get_path(Path::new(path)).ok()?;
+        let blob = repo.find_blob(entry.id()).unwrap();
+        Some(String::from_utf8_lossy(blob.content()).into_owned())
+    }
+
+    /// Every ref in the repository; the editor must only ever move `main`.
+    pub fn refs(&self) -> Vec<String> {
+        let repo = self.repo();
+        let mut names: Vec<String> = repo
+            .references()
+            .unwrap()
+            .map(|r| r.unwrap().name().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+#[derive(Debug)]
+pub struct Commit {
+    pub author: String,
+    pub email: String,
+    pub message: String,
+    pub parents: usize,
+}

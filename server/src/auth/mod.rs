@@ -25,8 +25,6 @@ use crate::{AppState, api::ApiError, db};
 const SESSION_COOKIE: &str = "typst_session";
 const LOGIN_COOKIE: &str = "typst_login";
 const SESSION_DAYS: i64 = 30;
-/// How often a signed-in person's groups are read again from id.berkeley.mt.
-const RECHECK_SECS: f64 = 300.0;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -59,7 +57,13 @@ impl FromRequestParts<AppState> for CurrentUser {
 }
 
 async fn refresh_if_due(state: &AppState, session_id: &str) {
-    let sealed = match db::claim_refresh(&state.db, session_id, RECHECK_SECS).await {
+    let sealed = match db::claim_refresh(
+        &state.db,
+        session_id,
+        state.config.group_recheck.as_secs_f64(),
+    )
+    .await
+    {
         Ok(Some(sealed)) => sealed,
         Ok(None) => return,
         Err(e) => return tracing::warn!("claiming session refresh: {e:#}"),

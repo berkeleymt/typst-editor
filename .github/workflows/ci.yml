@@ -15,6 +15,19 @@ jobs:
     defaults:
       run:
         working-directory: server
+    # The integration tests in `server/tests` run the server against this.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: typst
+          POSTGRES_PASSWORD: typst
+          POSTGRES_DB: typst
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U typst" --health-interval 2s
+          --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

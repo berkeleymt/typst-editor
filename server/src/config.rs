@@ -24,6 +24,8 @@ pub struct Config {
     /// The GitHub App the server fetches and pushes as: its id and private key (PEM).
     /// Without it, remotes are used without credentials.
     pub github_app: Option<(String, String)>,
+    /// How often a signed-in person's groups are rechecked with the issuer.
+    pub group_recheck: Duration,
     /// How often to check repositories with open sessions for outside pushes.
     pub sync_interval: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
@@ -67,6 +69,12 @@ impl Config {
                 (Ok(id), Ok(key)) if !id.is_empty() && !key.is_empty() => Some((id, key)),
                 _ => None,
             },
+            group_recheck: Duration::from_secs(
+                env::var("GROUP_RECHECK_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(300),
+            ),
             sync_interval: Duration::from_secs(
                 env::var("SYNC_INTERVAL_SECS")
                     .ok()
