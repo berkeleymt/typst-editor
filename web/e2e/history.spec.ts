@@ -351,3 +351,13 @@ test("an old file that doesn't compile doesn't show another file's pages", async
   await expect(page.getByText('1 error')).toBeVisible({ timeout: 60_000 })
   await expect(preview).not.toContainText('badgers')
 })
+
+test('a narrow window still has room for what can be done with a version', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  await page.setViewportSize({ width: 390, height: 800 })
+  await openHistory(alice)
+  for (const name of ['Browse this version', 'Restore whole workspace', 'Restore file main.typ']) {
+    await expect(shown(page).getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+  }
+})

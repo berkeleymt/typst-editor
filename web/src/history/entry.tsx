@@ -5,7 +5,6 @@ import { dayName, timeOfDay } from '@/lib/dates'
 import { aboutFirst, filesOf, type LogEntry } from '@/lib/history'
 import { Avatar } from '@/ui/avatar'
 import { Button } from '@/ui/button'
-import { shared } from '@/ui/styles'
 import { color, text } from '@/ui/tokens.stylex'
 import { FileChange } from './file-change'
 import { personOf } from './person'
@@ -13,7 +12,8 @@ import { useRestore } from './restore'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
-  header: { display: 'flex', alignItems: 'flex-start', gap: 16, paddingBlock: 12, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, flexShrink: 0 },
+  header: { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: 16, rowGap: 10, paddingBlock: 12, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, flexShrink: 0 },
+  what: { flexGrow: 1, flexBasis: 220, minWidth: 0 },
   title: { fontSize: text.heading, lineHeight: '22px', fontWeight: 600, letterSpacing: '-0.01em', overflowWrap: 'anywhere' },
   by: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, color: color.ink2 },
   hash: { color: color.ink3 },
@@ -44,7 +44,7 @@ export function Entry({ slug, entry, isAbout, onShowFile, onRestored, onBrowse }
   return (
     <article aria-label={entry.summary} {...stylex.props(styles.root)}>
       <header {...stylex.props(styles.header)}>
-        <div {...stylex.props(shared.grow)}>
+        <div {...stylex.props(styles.what)}>
           <h2 {...stylex.props(styles.title)}>{entry.summary}</h2>
           <div {...stylex.props(styles.by)}>
             <Avatar person={personOf(entry.author)} size={16} />

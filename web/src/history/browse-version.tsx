@@ -20,9 +20,9 @@ const styles = stylex.create({
   screen: { display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, height: '100%', minHeight: 0, backgroundColor: color.panel, color: color.ink },
   bar: { display: 'flex', alignItems: 'center', gap: 12, height: 44, flexShrink: 0, paddingInline: 12, backgroundColor: color.warnSoft, borderBottomWidth: 1, borderColor: color.line },
   when: { color: color.ink2 },
-  panes: { display: 'flex', flexGrow: 1, minHeight: 0 },
+  panes: { display: 'flex', flexGrow: 1, minHeight: 0, overflowX: 'auto', overflowY: 'hidden' },
   files: { width: 240, flexShrink: 0, minHeight: 0, borderRightWidth: 1, borderColor: color.line },
-  pane: { flexGrow: 1, flexBasis: 0, minWidth: 0, minHeight: 0 },
+  pane: { flexGrow: 1, flexBasis: 0, minWidth: 280, minHeight: 0 },
   divided: { borderLeftWidth: 1, borderColor: color.line },
   center: { display: 'grid', placeItems: 'center', height: '100%' },
 })

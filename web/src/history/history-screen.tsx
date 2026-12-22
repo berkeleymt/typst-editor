@@ -14,9 +14,21 @@ import { Entry } from './entry'
 import { Filters } from './filters'
 import { personOf } from './person'
 
+const NARROW = '@media (max-width: 760px)'
+
 const styles = stylex.create({
-  screen: { display: 'flex', flexGrow: 1, minWidth: 0, height: '100%', minHeight: 0, backgroundColor: color.panel, color: color.ink },
-  side: { display: 'flex', flexDirection: 'column', width: 320, flexShrink: 0, minHeight: 0, borderRightWidth: 1, borderColor: color.line },
+  screen: { display: 'flex', flexDirection: { default: 'row', [NARROW]: 'column' }, flexGrow: 1, minWidth: 0, height: '100%', minHeight: 0, backgroundColor: color.panel, color: color.ink },
+  side: {
+    display: 'flex',
+    flexDirection: 'column',
+    width: { default: 320, [NARROW]: '100%' },
+    height: { default: 'auto', [NARROW]: '40%' },
+    flexShrink: 0,
+    minHeight: 0,
+    borderRightWidth: { default: 1, [NARROW]: 0 },
+    borderBottomWidth: { default: 0, [NARROW]: 1 },
+    borderColor: color.line,
+  },
   list: { flexGrow: 1, minHeight: 0 },
   detail: { flexGrow: 1, minWidth: 0, minHeight: 0 },
   center: { display: 'grid', placeItems: 'center', height: '100%', color: color.ink3 },
