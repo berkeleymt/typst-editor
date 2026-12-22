@@ -14,6 +14,7 @@ import * as Y from 'yjs'
 
 import { afterEdits, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
+import { escapes } from '@/lib/editor-setup'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
 import { sharedUndo, UndoAcross } from '@/lib/undo'
 import { watchVim } from './code-editor'
@@ -593,6 +594,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
     editing,
     hints,
     typstData,
+    escapes,
     closeBrackets(),
     numbers,
     folding,
