@@ -283,3 +283,9 @@ test('a line shows under the title of the files while they are scrolled', async 
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
 })
+
+test('a file whose ending is also the name of an object method is listed', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes.constructor': 'Notes' }, 'Alice')
+  await alice.open('main.typ')
+  await expect(alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'notes.constructor' })).toBeVisible()
+})

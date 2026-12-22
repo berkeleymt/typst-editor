@@ -22,29 +22,29 @@ const paths = {
   toml: ['M3.5 1.5h-2v13h2m9-13h2v13h-2m-8-11h7v3h-2v6h-3v-6h-2z'],
 }
 
-const kinds: Record<string, keyof typeof paths> = {
-  typ: 'typst',
-  md: 'markdown',
-  txt: 'text',
-  csv: 'table',
-  tsv: 'table',
-  png: 'image',
-  jpg: 'image',
-  jpeg: 'image',
-  gif: 'image',
-  webp: 'image',
-  svg: 'svg',
-  pdf: 'pdf',
-  ttf: 'font',
-  otf: 'font',
-  ttc: 'font',
-  woff: 'font',
-  woff2: 'font',
-  json: 'json',
-  yaml: 'yaml',
-  yml: 'yaml',
-  toml: 'toml',
-}
+const kinds = new Map<string, keyof typeof paths>([
+  ['typ', 'typst'],
+  ['md', 'markdown'],
+  ['txt', 'text'],
+  ['csv', 'table'],
+  ['tsv', 'table'],
+  ['png', 'image'],
+  ['jpg', 'image'],
+  ['jpeg', 'image'],
+  ['gif', 'image'],
+  ['webp', 'image'],
+  ['svg', 'svg'],
+  ['pdf', 'pdf'],
+  ['ttf', 'font'],
+  ['otf', 'font'],
+  ['ttc', 'font'],
+  ['woff', 'font'],
+  ['woff2', 'font'],
+  ['json', 'json'],
+  ['yaml', 'yaml'],
+  ['yml', 'yaml'],
+  ['toml', 'toml'],
+])
 
 type Props = SVGProps<SVGSVGElement> & { size?: number }
 
@@ -57,7 +57,7 @@ const Glyph = ({ kind, size = 16, ...props }: Props & { kind: keyof typeof paths
 )
 
 export const FileIcon = ({ name, ...props }: Props & { name: string }) => (
-  <Glyph kind={kinds[name.split('.').pop()!.toLowerCase()] ?? 'file'} {...props} />
+  <Glyph kind={kinds.get(name.split('.').pop()!.toLowerCase()) ?? 'file'} {...props} />
 )
 
 export const FolderIcon = ({ open, ...props }: Props & { open: boolean }) => <Glyph kind={open ? 'folderOpen' : 'folder'} {...props} />
