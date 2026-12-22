@@ -213,6 +213,26 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     }
 }
 
+/// The editor counts an emoji as two columns.
+#[tokio::test]
+async fn jumps_count_columns_as_the_editor_does() {
+    let app = App::start().await;
+    let line = "#place(dx: 100pt)[😀😀]#place(dx: 200pt)[Walrus]";
+    let text = format!("#set page(margin: 0pt)\n{line}\n");
+    app.workspace("docs", &[("main.typ", &text)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+
+    let before = &line[..line.find("Walrus").unwrap()];
+    let column = before.encode_utf16().count() + 1;
+    let click = json!({ "main": "main.typ", "page": 1, "x": 201.0, "y": 5.0 });
+    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    assert_eq!(source["column"], column);
+    let walrus = json!({ "main": "main.typ", "path": "main.typ", "line": 2, "column": column });
+    let page = ada.post("/api/w/docs/main/jump/page", walrus).await.json();
+    assert_eq!(page["x"], 200.0);
+}
+
 #[tokio::test]
 async fn main_can_be_browsed_without_a_session() {
     let app = App::start().await;

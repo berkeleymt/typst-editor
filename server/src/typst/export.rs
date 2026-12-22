@@ -13,7 +13,7 @@ use ::typst::{
     diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic},
     foundations::{Bytes, Datetime},
     layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
-    syntax::{FileId, Source, Span, SyntaxKind, package::PackageSpec},
+    syntax::{FileId, Lines, Source, Span, SyntaxKind, package::PackageSpec},
     text::{Font, FontBook, Glyph},
     utils::LazyHash,
 };
@@ -96,7 +96,8 @@ pub fn pdf(job: &Job) -> Result<Vec<u8>, ExportError> {
     })
 }
 
-/// A place in a source file; line and column counted from 1.
+/// A place in a source file; line and column counted from 1. Columns count
+/// UTF-16 units, as the editor does, so an emoji takes up two.
 #[derive(Debug, Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct SourcePlace {
@@ -141,7 +142,7 @@ pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, Ex
     let Ok(source) = world.source(id) else {
         return Ok(None);
     };
-    let Some((line, column)) = source.lines().byte_to_line_column(offset) else {
+    let Some((line, column)) = line_column(source.lines(), offset) else {
         return Ok(None);
     };
     Ok(Some(SourcePlace {
@@ -302,6 +303,20 @@ fn gaps(click: Point, corners: [Point; 4]) -> (f64, f64) {
     ((row - click.1).abs(), across)
 }
 
+/// The line and column of a byte, both counted from 0.
+fn line_column(lines: &Lines<String>, byte: usize) -> Option<(usize, usize)> {
+    let line = lines.byte_to_line(byte)?;
+    let start = lines.byte_to_utf16(lines.line_to_byte(line)?)?;
+    Some((line, lines.byte_to_utf16(byte)? - start))
+}
+
+/// The byte at a line and column, if the line is that long.
+fn byte_at(lines: &Lines<String>, line: usize, column: usize) -> Option<usize> {
+    let range = lines.line_to_range(line)?;
+    let byte = lines.utf16_to_byte(lines.byte_to_utf16(range.start)? + column)?;
+    (byte <= range.end).then_some(byte)
+}
+
 /// Where the text at `place` ends up on the pages, if anywhere. Blocking.
 pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, ExportError> {
     let world = job.world()?;
@@ -312,10 +327,8 @@ pub fn page_of(job: &Job, place: &SourcePlace) -> Result<Option<PagePlace>, Expo
     };
     let line = place.line.saturating_sub(1);
     let before = 1 + if line == 0 { world.mark(id) } else { 0 };
-    let cursor = source
-        .lines()
-        .line_column_to_byte(line, place.column.saturating_sub(before));
-    let Some(cursor) = cursor else {
+    let column = place.column.saturating_sub(before);
+    let Some(cursor) = byte_at(source.lines(), line, column) else {
         return Ok(None);
     };
     Ok(typst_ide::jump_from_cursor(&document, &source, cursor)
