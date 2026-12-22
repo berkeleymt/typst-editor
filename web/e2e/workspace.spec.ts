@@ -448,6 +448,15 @@ test('the cursor stays in its line of the changes while its file changes', async
   await expect(page.locator('.cm-line', { hasText: 'Later' })).toBeVisible()
   expect(before).toContain('Last')
   expect(await selected()).not.toContain('Later')
+
+  // Nor does one whose lines were all replaced take in the new ones.
+  await page.locator('.cm-line', { hasText: 'Last' }).click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  expect(await selected()).toContain('Last')
+  await put('a.typ', 'Red\nGreen\nBlue\nLater')
+  await expect(page.locator('.cm-line', { hasText: 'Green' })).toBeVisible()
+  expect(await selected()).toBe('')
 })
 
 test('finding text at the end of folded lines shows it', async ({ startSession }) => {
