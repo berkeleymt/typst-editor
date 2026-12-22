@@ -757,5 +757,6 @@ test('the file tree shows a deleted file beside the folder that took its name, a
   await alice.replace('notes', 'A file now')
 
   const names = alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row')
+  for (const folder of ['forms', 'notes']) await names.filter({ hasText: new RegExp(`^${folder}$`) }).click()
   await expect(names).toHaveText([/^forms$/, /^waiver\.typA$/, /^notes$/, /^old\.typD$/, /^formsD$/, /^main\.typ$/, /^notesA$/])
 })
