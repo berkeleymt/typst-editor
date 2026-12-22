@@ -8,8 +8,10 @@
 const SAFE_LINK = /^(https?:|mailto:|#)/i
 /** Images are drawn from data URLs; an `<image>` never runs script. */
 const SAFE_IMAGE = /^data:image\//i
+/** Letters are drawn with `<use>`, each pointing at an outline in the same SVG. */
+const SAFE_USE = /^#/
 const LINK_ATTRIBUTES = new Set(['href', 'xlink:href', 'src', 'action', 'formaction'])
-const DROPPED = 'script, iframe, object, embed, use, animate, set, animateTransform, animateMotion'
+const DROPPED = 'script, iframe, object, embed, animate, set, animateTransform, animateMotion'
 
 /** The pages as nodes safe to put in the page. */
 export function sanitizedPages(svg: string): DocumentFragment {
@@ -21,14 +23,14 @@ export function sanitizedPages(svg: string): DocumentFragment {
   for (const element of content.querySelectorAll('*')) {
     for (const { name, value } of [...element.attributes]) {
       const lower = name.toLowerCase()
-      const link = value.trim()
-      const unsafe =
-        lower.startsWith('on') ||
-        (LINK_ATTRIBUTES.has(lower) &&
-          !SAFE_LINK.test(link) &&
-          !(element.localName === 'image' && SAFE_IMAGE.test(link)))
+      const unsafe = lower.startsWith('on') || (LINK_ATTRIBUTES.has(lower) && !isSafeLink(element, value.trim()))
       if (unsafe) element.removeAttribute(name)
     }
   }
   return content
+}
+
+function isSafeLink(element: Element, link: string) {
+  if (element.localName === 'use') return SAFE_USE.test(link)
+  return SAFE_LINK.test(link) || (element.localName === 'image' && SAFE_IMAGE.test(link))
 }

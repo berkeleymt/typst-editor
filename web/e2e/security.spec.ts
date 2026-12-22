@@ -24,4 +24,8 @@ test('links in a document never run script for whoever clicks them', async ({ st
   // Web links still work.
   await bob.open('web.typ')
   await expect(page.locator('.typst-pages a').first()).toHaveAttribute('xlink:href', 'https://example.org/')
+  // And letters are drawn: each is a reference to its outline, which takes up space.
+  await expect
+    .poll(() => page.locator('.typst-pages use').evaluateAll((uses) => uses.filter((use) => use.getBoundingClientRect().width > 0).length))
+    .toBeGreaterThan(5)
 })
