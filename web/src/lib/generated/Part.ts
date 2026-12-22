@@ -7,4 +7,8 @@ export type Part = { "kind": "agreed", text: string, } | { "kind": "clash", mine
 /**
  * Its first line in the session's version, from 0.
  */
-at: number, };
+at: number, 
+/**
+ * The same in the default branch's version.
+ */
+theirs_at: number, };

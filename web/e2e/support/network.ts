@@ -41,11 +41,16 @@ export class Network {
   }
 
   private delayed() {
+    const delay = () => this.speed?.delayMs ?? 0
     return new Transform({
-      transform: (chunk: Buffer, _, done) => {
-        if (!this.speed) return done(null, chunk)
-        setTimeout(() => done(null, chunk), this.speed.delayMs)
+      // Takes the next chunk right away: many can be on their way at once.
+      transform(chunk: Buffer, _, done) {
+        const delayMs = delay()
+        if (delayMs) setTimeout(() => this.push(chunk), delayMs)
+        else this.push(chunk)
+        done()
       },
+      flush: (done) => void setTimeout(done, delay()),
     })
   }
 

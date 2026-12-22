@@ -9,20 +9,17 @@ const FILES = {
 }
 
 /** Drops everything this page sends from its next edit on. Resolves once that edit is dropped. */
-function loseEdits({ page }: Person) {
-  return page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        const { send } = WebSocket.prototype
-        let dropped = false
-        WebSocket.prototype.send = function (data) {
-          // 2 is an update: the edits. Nothing after them gets through either.
-          if (data instanceof Uint8Array && data[0] === 2) dropped = true
-          if (dropped) resolve()
-          else send.call(this, data)
-        }
-      }),
-  )
+async function loseEdits({ page }: Person) {
+  await page.evaluate(() => {
+    const { send } = WebSocket.prototype
+    WebSocket.prototype.send = function (data) {
+      // 2 is an update: the edits. Nothing after them gets through either.
+      if (data instanceof Uint8Array && data[0] === 2) document.documentElement.dataset.lostEdit = ''
+      if (document.documentElement.dataset.lostEdit === undefined) send.call(this, data)
+    }
+  })
+  // Not a promise in the page: Chrome can garbage-collect one while Playwright waits for it.
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
 }
 
 test('typing at the same time reaches everyone', async ({ startSession }) => {
