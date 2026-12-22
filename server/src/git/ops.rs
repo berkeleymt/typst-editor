@@ -329,6 +329,9 @@ pub fn commit_changes(
                 if base.get_path(Path::new(to)).is_ok() {
                     bail!("{to} already exists");
                 }
+                if entry.kind() == Some(ObjectType::Tree) && to.starts_with(&format!("{from}/")) {
+                    bail!("{from} can't be moved into itself");
+                }
                 update.remove(from)?;
                 update.upsert(to, entry.id(), file_mode(&entry))?;
             }
