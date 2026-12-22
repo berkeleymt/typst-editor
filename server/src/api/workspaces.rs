@@ -49,6 +49,8 @@ use crate::{
 const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// How often a commit is retried when someone else pushes at the same moment.
 const PUSH_ATTEMPTS: usize = 3;
+/// How long opening the default branch waits to hear from the remote.
+const BROWSE_FETCH: Duration = Duration::from_secs(5);
 /// How much of the changes a commit description is drafted from.
 const MAX_DRAFT_BYTES: usize = 24 * 1024;
 
@@ -329,7 +331,7 @@ async fn start_session(
     let base = {
         let refname = refname.clone();
         let token = repo.token().await?;
-        repo.run(move |r| {
+        repo.run_remote(move |r| {
             ops::fetch(r, &branch, &token)?;
             let base = ops::branch_head(r, &branch)?;
             ops::set_ref(r, &refname, base, "start session")?;
@@ -439,11 +441,29 @@ async fn discard_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    db::close_session(&state.db, session.id).await?;
-    // Cuts off whoever is connected; their browsers find the session gone.
-    state.collab.close(session.id).await;
-    repo.run(move |r| ops::delete_ref(r, &session.branch))
-        .await?;
+    let (ctx, db, session_id) = (ctx(&session, &repo), state.db.clone(), session.id);
+    // In a task of its own, so that it is seen through even if the request is
+    // dropped: a closed session with people still in it would lose their edits.
+    tokio::spawn(async move {
+        // Not while a commit is under way, which needs the session until it is done.
+        // If the latest edits can't be saved first, the session stays as it is.
+        let closed = state
+            .collab
+            .exclusive(&ctx, move || async move {
+                let closed: anyhow::Result<()> = async {
+                    db::close_session(&db, session_id).await?;
+                    repo.run(move |r| ops::delete_ref(r, &session.branch)).await
+                }
+                .await;
+                (closed, None)
+            })
+            .await?;
+        // Cuts off whoever is connected; their browsers find the session gone.
+        state.collab.close(session_id).await;
+        closed
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -535,13 +555,10 @@ async fn rename(
         })
         .await?
     };
-    let change = Change::Rename {
-        from: from.clone(),
-        to: to.clone(),
-    };
+    let change = Change::Rename { from, to };
     let done = autosave(&state, &access, session_id, change).await?;
     db::record_renames(&state.db, session.id, &moved).await?;
-    db::move_file_edits(&state.db, session.id, &from, &to).await?;
+    db::move_file_edits(&state.db, session.id, &moved).await?;
     // Moving a file is a change to it, whoever typed in it before.
     let by = std::slice::from_ref(&access.user.id);
     for (_, now) in &moved {
@@ -1092,7 +1109,7 @@ struct SearchQuery {
     q: String,
 }
 
-/// Searches the session's text files, including edits not committed yet.
+/// Searches the session's text files as they are right now.
 async fn search(
     State(state): State<AppState>,
     access: Access<Read>,
@@ -1103,9 +1120,9 @@ async fn search(
     if needle.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let (repo, commit) = session_now(&state, &access.workspace, session_id).await?;
     let hits = repo
-        .run(move |r| ops::search(r, ops::ref_head(r, &session.branch)?, &needle, 200))
+        .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
 }
@@ -1114,6 +1131,9 @@ async fn search(
 struct PdfQuery {
     /// The file to compile.
     main: String,
+    /// The person's time zone, in minutes ahead of UTC, for dates in the document.
+    #[serde(default)]
+    utc_offset: i16,
 }
 
 /// The session as it is right now, edits not yet autosaved included.
@@ -1134,12 +1154,17 @@ async fn session_now(
 async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle, Oid), ApiError> {
     let repo = repo(state, workspace).await?;
     let branch = workspace.default_branch.clone();
+    let known = {
+        let branch = branch.clone();
+        repo.run(move |r| Ok(ops::branch_head(r, &branch).ok()))
+            .await?
+    };
+    if let Some(head) = known {
+        return Ok((repo, head));
+    }
     let token = repo.token().await?;
     let commit = repo
-        .run(move |r| {
-            if let Ok(head) = ops::branch_head(r, &branch) {
-                return Ok(head);
-            }
+        .run_remote(move |r| {
             ops::fetch(r, &branch, &token)?;
             ops::branch_head(r, &branch)
         })
@@ -1152,6 +1177,7 @@ async fn typst_job<T: serde::de::DeserializeOwned>(
     state: &AppState,
     (repo, commit): (RepoHandle, Oid),
     main: String,
+    utc_offset: i16,
     task: Task,
 ) -> Result<(T, Vec<u8>), ApiError> {
     let request = process::Request {
@@ -1160,6 +1186,7 @@ async fn typst_job<T: serde::de::DeserializeOwned>(
         job: process::Job {
             commit: commit.to_string(),
             main,
+            utc_offset,
             task,
         },
     };
@@ -1186,11 +1213,15 @@ async fn export_pdf(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = session_now(&state, &access.workspace, session_id).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
-async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Response, ApiError> {
-    let main = clean_path(main)?;
+async fn pdf(
+    state: &AppState,
+    at: (RepoHandle, Oid),
+    query: &PdfQuery,
+) -> Result<Response, ApiError> {
+    let main = clean_path(&query.main)?;
     let name = main
         .rsplit('/')
         .next()
@@ -1201,7 +1232,7 @@ async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Resp
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let ((), bytes) = typst_job(state, at, main, Task::Pdf).await?;
+    let ((), bytes) = typst_job(state, at, main, query.utc_offset, Task::Pdf).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/pdf".to_owned()),
         (
@@ -1237,7 +1268,7 @@ async fn source_place(
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     let place = request.place;
-    let (found, _) = typst_job(state, at, main, Task::SourceAt(place)).await?;
+    let (found, _) = typst_job(state, at, main, 0, Task::SourceAt(place)).await?;
     Ok(Json(found))
 }
 
@@ -1267,7 +1298,7 @@ async fn page_place(
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
     let place = request.place;
-    let (found, _) = typst_job(state, at, main, Task::PageOf(place)).await?;
+    let (found, _) = typst_job(state, at, main, 0, Task::PageOf(place)).await?;
     Ok(Json(found))
 }
 
@@ -1327,7 +1358,7 @@ async fn pdf_at(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = commit_now(&state, &access.workspace, &commit).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
 async fn jump_to_source_at(
@@ -1762,14 +1793,20 @@ async fn main_files(
 ) -> Result<Json<MainView>, ApiError> {
     let repo = repo(&state, &access.workspace).await?;
     let branch = access.workspace.default_branch.clone();
-    let token = repo.token().await?;
+    // Sessions are kept up to date in the background; without one, nothing
+    // else looks at the remote. What is here is shown if that takes too long.
+    let fetched = async {
+        let (branch, token) = (branch.clone(), repo.token().await?);
+        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
+            .await
+    };
+    match tokio::time::timeout(BROWSE_FETCH, fetched).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("fetching before browsing: {e:#}"),
+        Err(_) => tracing::warn!("fetching before browsing takes too long"),
+    }
     let (commit, files) = repo
         .run(move |r| {
-            // Sessions are kept up to date in the background; without one,
-            // nothing else looks at the remote.
-            if let Err(e) = ops::fetch(r, &branch, &token) {
-                tracing::warn!("fetching before browsing: {e:#}");
-            }
             let head = ops::branch_head(r, &branch)?;
             Ok((head, ops::list_files(r, head)?))
         })
@@ -1802,7 +1839,7 @@ async fn main_pdf(
     Query(query): Query<PdfQuery>,
 ) -> Result<Response, ApiError> {
     let at = main_now(&state, &access.workspace).await?;
-    pdf(&state, at, &query.main).await
+    pdf(&state, at, &query).await
 }
 
 async fn main_jump_to_source(
@@ -1903,7 +1940,7 @@ async fn commit(
                 let token = repo.token().await?;
                 let mut settled = db::settled_conflicts(&db, session.id).await?;
                 let outcome = repo
-                    .run(move |r| {
+                    .run_remote(move |r| {
                         let (mut base, mut tip) = (base, ops::ref_head(r, &refname)?);
                         // Only the session's changed files can be chosen; a renamed
                         // one goes with both its old and new path.
@@ -1927,8 +1964,7 @@ async fn commit(
                         let mut moved = None;
                         let mut attempt = 1;
                         loop {
-                            // Start from what the remote has now; this also drops a
-                            // local commit whose push lost a race.
+                            // Start from what the remote has now.
                             ops::fetch(r, &branch, &token)?;
                             // Changes the default branch has made too stop being the
                             // session's, or it would undo a later revert of them.
@@ -1958,17 +1994,14 @@ async fn commit(
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(Some((outcome, None, moved, paths)));
                             };
-                            match ops::push(r, &branch, &token) {
+                            match ops::push(r, &branch, commit, &token) {
                                 Ok(()) => {
                                     // The session carries on from the new commit,
                                     // still holding what wasn't chosen.
                                     let (new_base, _) = ops::follow(r, chosen, &refname, commit)?;
                                     return Ok(Some((outcome, Some(new_base), None, paths)));
                                 }
-                                Err(e) if attempt == PUSH_ATTEMPTS => {
-                                    ops::fetch(r, &branch, &token)?;
-                                    return Err(e);
-                                }
+                                Err(e) if attempt == PUSH_ATTEMPTS => return Err(e),
                                 Err(_) => attempt += 1,
                             }
                         }

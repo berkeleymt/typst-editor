@@ -329,6 +329,9 @@ pub fn commit_changes(
                 if base.get_path(Path::new(to)).is_ok() {
                     bail!("{to} already exists");
                 }
+                if entry.kind() == Some(ObjectType::Tree) && to.starts_with(&format!("{from}/")) {
+                    bail!("{from} can't be moved into itself");
+                }
                 update.remove(from)?;
                 update.upsert(to, entry.id(), file_mode(&entry))?;
             }
@@ -661,8 +664,8 @@ fn fork_point<'r>(head: &git2::Commit<'r>, settled: &[Settled]) -> Result<git2::
 }
 
 /// Squashes what the session changed since `base` into one commit on top of
-/// `branch`, and moves `branch` to it. Writes nothing if the branch changed
-/// the same files in a way that doesn't merge cleanly.
+/// `branch`, for `push` to move the branch to. Writes nothing if the branch
+/// changed the same files in a way that doesn't merge cleanly.
 ///
 /// If conflicts were `settled` on the way, two commits are written instead,
 /// so that a wrong choice can be seen and undone from the history: the
@@ -703,14 +706,7 @@ pub fn squash(
             // The branch already has exactly these changes.
             return Ok(Squash::NothingToCommit);
         }
-        let commit = repo.commit(
-            Some(&branch_ref),
-            &author,
-            &committer,
-            message,
-            &tree,
-            &[&head],
-        )?;
+        let commit = repo.commit(None, &author, &committer, message, &tree, &[&head])?;
         return Ok(Squash::Committed(commit));
     }
 
@@ -765,7 +761,7 @@ pub fn squash(
         })
         .collect();
     let commit = repo.commit(
-        Some(&branch_ref),
+        None,
         &author,
         &committer,
         &with_trailers(message, &trailers),
@@ -1508,7 +1504,39 @@ pub struct SearchHit {
     /// Counted from 1.
     #[ts(type = "number")]
     pub line: usize,
+    /// Where the match starts in the line, counted from 1 in UTF-16 units as the editor does.
+    #[ts(type = "number")]
+    pub column: usize,
+    /// The line, or the part of it around the match.
     pub text: String,
+}
+
+/// Where `query`, in lower case, first is in `line`, ignoring case.
+fn find_ignoring_case(line: &str, query: &str) -> Option<usize> {
+    let at = line.to_lowercase().find(query)?;
+    // A letter's lower case can be longer or shorter than the letter.
+    let mut lower = 0;
+    line.char_indices().find_map(|(start, c)| {
+        lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        (at < lower).then_some(start)
+    })
+}
+
+/// Cuts a long line to the part around the byte `at`, so that one minified
+/// file can't flood the results.
+fn around(line: &str, at: usize) -> String {
+    const LONGEST: usize = 200;
+    const BEFORE: usize = 40;
+    let start = line.len() - line.trim_start().len();
+    let line = line.trim_end();
+    if line[start..].chars().count() <= LONGEST {
+        return line[start..].to_owned();
+    }
+    let before = line[start..at].chars().count();
+    let skipped = before.saturating_sub(BEFORE);
+    let shown: String = line[start..].chars().skip(skipped).take(LONGEST).collect();
+    let ellipsis = if skipped > 0 { "…" } else { "" };
+    format!("{ellipsis}{shown}")
 }
 
 /// Lines containing `query` (ignoring case) in the text files at `commit`.
@@ -1524,13 +1552,12 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
             continue;
         };
         for (index, line) in text.lines().enumerate() {
-            if line.to_lowercase().contains(&query) {
-                // Long lines are cut so one minified file can't flood the results.
-                let text: String = line.trim().chars().take(200).collect();
+            if let Some(at) = find_ignoring_case(line, &query) {
                 hits.push(SearchHit {
                     path: file.path.clone(),
                     line: index + 1,
-                    text,
+                    column: line[..at].encode_utf16().count() + 1,
+                    text: around(line, at),
                 });
                 if hits.len() >= limit {
                     return Ok(hits);
@@ -1541,8 +1568,14 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
     Ok(hits)
 }
 
-/// Pushes `branch`. Fails, changing nothing, if the remote has moved on.
-pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
+/// What is being pushed. The local branch only moves once the remote has it,
+/// so nobody is shown a commit that then turns out not to exist.
+const OUTGOING: &str = "refs/editor/outgoing";
+
+/// Pushes `commit` as the new head of `branch`. Fails, changing nothing, if
+/// the remote has moved on.
+pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Result<()> {
+    set_ref(repo, OUTGOING, commit, "push")?;
     let mut rejected = None;
     // What the remote prints while it decides, such as a hook's explanation.
     let said = std::cell::RefCell::new(Vec::new());
@@ -1560,13 +1593,13 @@ pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
         options.remote_callbacks(callbacks);
         repo.find_remote("origin")?
             .push(
-                &[format!("refs/heads/{branch}:refs/heads/{branch}")],
+                &[format!("{OUTGOING}:refs/heads/{branch}")],
                 Some(&mut options),
             )
             .map_err(|e| remote_error(e, "pushing to the remote"))?;
     }
     let Some(status) = rejected else {
-        return Ok(());
+        return set_ref(repo, &format!("refs/heads/{branch}"), commit, "push");
     };
     let said = String::from_utf8_lossy(&said.into_inner()).into_owned();
     let said: Vec<&str> = said
@@ -1760,7 +1793,8 @@ mod tests {
         else {
             panic!("expected a commit");
         };
-        push(&repo, "main", &None).unwrap();
+        push(&repo, "main", commit, &None).unwrap();
+        assert_eq!(branch_head(&repo, "main").unwrap(), commit);
 
         // One commit on the remote's main, authored by the person.
         let pushed = remote
@@ -1905,8 +1939,13 @@ mod tests {
         )
         .unwrap();
         let tip = ref_head(&repo, &session).unwrap();
-        squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap();
-        assert!(push(&repo, "main", &None).is_err());
+        let Squash::Committed(commit) =
+            squash(&repo, "main", base, tip, &author(), "Mine", &[]).unwrap()
+        else {
+            panic!("expected a commit");
+        };
+        assert!(push(&repo, "main", commit, &None).is_err());
+        assert_eq!(branch_head(&repo, "main").unwrap(), base);
     }
 
     fn read(repo: &Repository, commit: Oid, path: &str) -> Option<String> {
@@ -2114,6 +2153,7 @@ mod tests {
             [SearchHit {
                 path: "main.typ".into(),
                 line: 1,
+                column: 3,
                 text: "= Title".into()
             }]
         );
