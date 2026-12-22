@@ -6,6 +6,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState, useSyncExter
 import { Editor } from '@/components/editor'
 import { FileTree } from '@/components/file-tree'
 import { HistoryDialog } from '@/components/history-dialog'
+import { Palette } from '@/components/palette'
 import { Search } from '@/components/search'
 import { ResolveDialog } from '@/components/resolve-dialog'
 import { Button } from '@/components/ui/button'
@@ -32,6 +33,7 @@ import {
   workspaceQuery,
   writeFile,
 } from '@/lib/api'
+import { type Command, useCommands } from '@/lib/commands'
 import { type LiveFile, SessionSocket, userColor } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 import { Preview } from '@/preview/preview'
@@ -67,6 +69,7 @@ function SessionPage() {
   const [committing, setCommitting] = useState(false)
   const [resolving, setResolving] = useState(false)
   const [showingHistory, setShowingHistory] = useState(false)
+  const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
   // The preview follows the open file unless it is pinned to one.
   const [pinned, setPinned] = useState(() => localStorage.getItem(mainKey(id)))
@@ -98,6 +101,15 @@ function SessionPage() {
     })
   }
 
+  async function discard() {
+    if (!window.confirm('Discard this session and every change in it that is not committed?')) return
+    await discardSession(slug, id)
+    await queryClient.invalidateQueries(workspaceQuery(slug))
+    await navigate({ to: '/w/$workspace', params: { workspace: slug } })
+  }
+
+  const createFile = (path: string) => change(() => writeFile(slug, id, path, '')).then(() => open(path))
+
   const has = (path: string | null | undefined) => !!path && session.files.some((f) => f.path === path)
   const exists = has(file)
   const main =
@@ -109,6 +121,54 @@ function SessionPage() {
     else localStorage.removeItem(mainKey(id))
     setPinned(next)
   }
+
+  const commands: Command[] = [
+    { id: 'open', title: 'Go to file…', shortcut: 'mod+p', ex: ['open'], run: () => setPalette('files') },
+    { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => setPalette('commands') },
+    {
+      id: 'commit',
+      title: `Commit to ${workspace.default_branch}…`,
+      shortcut: 'mod+s',
+      ex: ['commit', 'w'],
+      enabled: canEdit,
+      run: () => setCommitting(true),
+    },
+    {
+      id: 'pdf',
+      title: 'Export PDF',
+      ex: ['pdf'],
+      enabled: !!main,
+      run: () => window.open(pdfUrl(slug, id, main!), '_blank', 'noreferrer'),
+    },
+    {
+      id: 'history',
+      title: 'Show history of this file',
+      ex: ['history'],
+      enabled: !!file && exists,
+      run: () => setShowingHistory(true),
+    },
+    {
+      id: 'pin',
+      title: pinned ? 'Unpin the preview' : 'Pin the preview to this file',
+      ex: ['pin'],
+      enabled: !!main,
+      run: togglePin,
+    },
+    { id: 'vim', title: vimMode ? 'Turn vim keys off' : 'Turn vim keys on', run: toggleVim },
+    {
+      id: 'resolve',
+      title: 'Resolve files changed in both places',
+      enabled: canEdit && session.conflicts.length > 0,
+      run: () => setResolving(true),
+    },
+    {
+      id: 'leave',
+      title: `Back to ${workspace.name}`,
+      run: () => void navigate({ to: '/w/$workspace', params: { workspace: slug } }),
+    },
+    { id: 'discard', title: 'Discard this session…', enabled: canEdit, run: () => void discard() },
+  ]
+  useCommands(commands)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -160,7 +220,7 @@ function SessionPage() {
             selected={file}
             canEdit={canEdit}
             onSelect={open}
-            onCreate={(path) => change(() => writeFile(slug, id, path, '')).then(() => open(path))}
+            onCreate={createFile}
             onRename={(from, to) =>
               change(() => renamePath(slug, id, from, to)).then(() => {
                 // Follow the open file if it, or a folder above it, moved.
@@ -223,6 +283,16 @@ function SessionPage() {
         )}
       </div>
 
+      {palette && (
+        <Palette
+          mode={palette}
+          files={session.files.map((f) => f.path)}
+          commands={commands}
+          onOpenFile={open}
+          onCreateFile={canEdit ? createFile : undefined}
+          onClose={() => setPalette(null)}
+        />
+      )}
       {showingHistory && file && (
         <HistoryDialog
           slug={slug}
@@ -257,12 +327,7 @@ function SessionPage() {
           <button
             type="button"
             className="text-xs text-muted-foreground hover:text-destructive"
-            onClick={async () => {
-              if (!window.confirm('Discard this session and every change in it that is not committed?')) return
-              await discardSession(slug, id)
-              await queryClient.invalidateQueries(workspaceQuery(slug))
-              await navigate({ to: '/w/$workspace', params: { workspace: slug } })
-            }}
+            onClick={discard}
           >
             Discard session
           </button>
