@@ -170,6 +170,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
       <div role="group" aria-label="Files to commit" {...stylex.props(styles.files)}>
         <FileTree
           title="Changed files"
+          startOpen
           heading={heading}
           actions={
             <Checkbox

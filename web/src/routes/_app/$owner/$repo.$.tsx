@@ -38,7 +38,7 @@ import { useCommit } from '@/history/use-commit'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, logEntryQuery } from '@/lib/history'
-import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
+import { foldersKey, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
@@ -205,6 +205,7 @@ function Workspace({ slug }: { slug: string }) {
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
+  const [lastRevealed, setLastRevealed] = useState<string>()
   /** Only the source's place can show a file without pages. */
   const showIfPageless = (path: string | undefined) => {
     if (path && !path.endsWith('.typ') && view === 'read') setView('split')
@@ -842,6 +843,9 @@ function Workspace({ slug }: { slug: string }) {
                   errors={errorFiles}
                   people={people}
                   canEdit={sessionId !== null}
+                  storageKey={foldersKey(slug)}
+                  lastRevealed={lastRevealed}
+                  onReveal={setLastRevealed}
                   onSelect={show}
                   onPoint={(path) => loadAhead(has(path) ? path : null)}
                   onKeep={tabs.keep}

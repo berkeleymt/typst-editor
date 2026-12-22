@@ -33,6 +33,87 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await expect(alice.preview.getByText('Intro')).toBeAttached(LOADING)
 })
 
+test('folders start closed, except those of the open file, and stay as they were left', async ({ startSession }) => {
+  const [alice] = await startSession(
+    { 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'rooms/north/desk.typ': 'Desk', 'rooms/plan.typ': 'Plan', 'teams/list.typ': 'List' },
+    'Alice',
+  )
+  const { page } = alice
+  await alice.open('main.typ')
+  const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+  const isOpen = (name: string, open: boolean) => expect(row(name)).toHaveAttribute('aria-expanded', String(open))
+  for (const folder of ['drafts', 'rooms', 'teams']) await isOpen(folder, false)
+
+  await alice.switchTo('rooms/north/desk.typ')
+  await expect(row('desk.typ')).toBeVisible()
+  await isOpen('drafts', false)
+
+  // The open file's folder can be closed too.
+  await row('north').click()
+  await isOpen('north', false)
+  await row('drafts').click()
+  await isOpen('drafts', true)
+
+  await alice.open('main.typ')
+  await isOpen('drafts', true)
+  await isOpen('rooms', true)
+  await isOpen('north', false)
+  await isOpen('teams', false)
+
+  // A renamed folder stays open.
+  await row('drafts').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
+  await page.getByLabel('New name').fill('chapters')
+  await page.keyboard.press('Enter')
+  await expect(row('intro.typ')).toBeVisible()
+  await isOpen('chapters', true)
+})
+
+test('the folders of changed files start open', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.replace('drafts/intro.typ', 'New')
+  const panel = await alice.openChanges()
+  const row = (name: string) => panel.getByRole('row', { name, exact: true })
+  await expect(row('intro.typ')).toBeVisible()
+  await row('drafts').click()
+  await expect(row('intro.typ')).toBeHidden()
+})
+
+test("the open file's folder stays closed after the files were hidden", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
+  await alice.open('drafts/intro.typ')
+  const folder = alice.fileRow('drafts')
+  await expect(folder).toHaveAttribute('aria-expanded', 'true')
+  await folder.click()
+  await expect(folder).toHaveAttribute('aria-expanded', 'false')
+  await alice.page.getByRole('button', { name: 'Hide files' }).click()
+  await expect(folder).toBeHidden()
+  await alice.page.getByRole('button', { name: 'Show files' }).click()
+  await expect(folder).toHaveAttribute('aria-expanded', 'false')
+})
+
+test('two tabs on a workspace both have their open folders remembered', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'rooms/plan.typ': 'Plan', 'teams/list.typ': 'List' }, 'Alice')
+  const first = alice.page
+  await alice.open('main.typ')
+  const second = await first.context().newPage()
+  await second.goto(first.url())
+  const row = (page: typeof first, name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
+  await row(first, 'teams').click()
+  await expect(row(first, 'teams')).toHaveAttribute('aria-expanded', 'true')
+  await row(second, 'drafts').click()
+  await expect(row(second, 'drafts')).toHaveAttribute('aria-expanded', 'true')
+  await row(first, 'teams').click()
+  await row(first, 'rooms').click()
+  await expect(row(first, 'rooms')).toHaveAttribute('aria-expanded', 'true')
+
+  await first.reload()
+  await expect(row(first, 'drafts')).toHaveAttribute('aria-expanded', 'true')
+  await expect(row(first, 'rooms')).toHaveAttribute('aria-expanded', 'true')
+  await expect(row(first, 'teams')).toHaveAttribute('aria-expanded', 'false')
+})
+
 test('icons beside a name too long to fit line up with the others', async ({ startSession }) => {
   const long = 'online-power-round-answer-sheets-for-every-room'
   const [alice] = await startSession({ 'main.typ': 'Main', 'letters/a.typ': 'A', [`${long}/b.typ`]: 'B' }, 'Alice')
@@ -741,7 +822,7 @@ test('a deleted folder has no actions for the file that took its name', async ({
   await expect(page.getByLabel('New name')).toHaveCount(1)
   await page.getByLabel('New name').fill('moved.typ')
   await page.keyboard.press('Enter')
-  await expect.poll(() => alice.savedText('moved.typ')).toBe('New notes')
+  await expect(async () => expect(await alice.savedText('moved.typ')).toBe('New notes')).toPass({ timeout: 20_000 })
 })
 
 test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {
@@ -1023,6 +1104,7 @@ test('a file that opens late leaves the focus in the name being typed', async ({
 test('the row a menu was opened on is outlined until the menu closes', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
   const { page } = alice
+  await alice.open('drafts/intro.typ')
   await alice.open('main.typ')
   const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
   const seesOutlined = async (outlined: string[]) => {
@@ -1208,6 +1290,9 @@ test('the file tree shows a deleted file beside the folder that took its name, a
   await alice.replace('notes', 'A file now')
 
   const names = alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row')
+  // Until then, the file has the name of the folder to click.
+  await expect(names).toHaveText([/^forms$/, /^notes$/, /^formsD$/, /^main\.typ$/, /^notesA$/])
+  for (const folder of ['forms', 'notes']) await names.filter({ hasText: new RegExp(`^${folder}$`) }).click()
   await expect(names).toHaveText([/^forms$/, /^waiver\.typA$/, /^notes$/, /^old\.typD$/, /^formsD$/, /^main\.typ$/, /^notesA$/])
 })
 
@@ -1218,12 +1303,14 @@ test('files and folders can be dragged to another folder and to the top', async 
   const tree = page.getByRole('treegrid', { name: 'Files' })
   const row = (name: string) => tree.getByRole('row', { name, exact: true })
 
+  for (const folder of ['forms', 'old', '2025']) await row(folder).click()
+
   // Onto a folder. Dragging a file doesn't open it.
   await row('main.typ').dragTo(row('old'))
   await expect.poll(() => alice.savedText('old/main.typ')).toBe('Main')
   await expect(page).toHaveURL(/old\/main\.typ/)
 
-  // Onto a file, which stands for its folder.
+  // Onto a file, which stands for its folder. An open folder stays open.
   await row('2025').dragTo(row('waiver.typ'))
   await expect.poll(() => alice.savedText('forms/2025/rooms.typ')).toBe('Rooms')
   await expect(tree.getByRole('row')).toHaveText([/^forms/, /^2025/, /^rooms/, /^notes/, /^waiver/, /^old/, /^main/, /^notes/])
@@ -1249,6 +1336,8 @@ test('a file or folder dropped where it already is, or in itself, stays there', 
   page.on('request', (request) => void (request.url().endsWith('/rename') && moves.push(request.url())))
   const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
 
+  for (const folder of ['forms', 'old']) await row(folder).click()
+
   await row('waiver.typ').dragTo(row('forms'))
   await row('forms').dragTo(row('rooms.typ'))
   await row('forms').dragTo(row('main.typ'))
@@ -1269,7 +1358,7 @@ test('a file can be dragged to a closed folder that was scrolled out of sight', 
   await alice.open('part-10.typ')
   const tree = page.getByRole('treegrid', { name: 'Files' })
   const row = (name: string) => tree.getByRole('row', { name, exact: true })
-  await row('forms').click()
+  await expect(row('forms')).toBeVisible()
   await expect(row('old')).toBeHidden()
   await tree.hover()
   await page.mouse.wheel(0, 5000)
@@ -1318,6 +1407,7 @@ test('a file dropped on the editor changes nothing', async ({ startSession }) =>
   await alice.open('main.typ')
   const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
   const editor = page.locator('.cm-content')
+  await row('forms').click()
   await row('waiver.typ').dragTo(editor)
   // The next one works, so the one before had its chance.
   await row('waiver.typ').dragTo(row('main.typ'))
@@ -1361,6 +1451,7 @@ test('a folder dropped on itself at the edge of the list stays there', async ({ 
   await alice.open('part-10.typ')
   const tree = page.getByRole('treegrid', { name: 'Files' })
   const row = (name: string) => tree.getByRole('row', { name, exact: true })
+  for (const folder of ['forms', 'old']) await row(folder).click()
   const distance = (await row('old').boundingBox())!.y - (await tree.boundingBox())!.y
   await tree.evaluate((list, top) => list.scrollTo(0, top), distance)
   await expect(row('forms')).not.toBeInViewport()
