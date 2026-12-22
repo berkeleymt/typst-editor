@@ -143,6 +143,23 @@ test('committing starts with a drafted description, and keeps what you type inst
   await expect(field).toHaveValue('Mine')
 })
 
+test('an address opens the list of changes, with and without a file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' more')
+  await expect.poll(() => alice.savedText('main.typ')).toMatch(/ more$/)
+
+  const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
+  for (const search of ['?file=main.typ&commit=true', '?commit=true']) {
+    await page.goto(new URL(page.url()).pathname + search)
+    await expect(panel.getByRole('button', { name: 'Commit 1 file to main' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
+    expect(page.url()).not.toContain('commit')
+  }
+})
+
 test("an admin turns drafted descriptions off in the workspace's settings", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice

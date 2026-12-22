@@ -78,6 +78,8 @@ type Search = {
   file?: string
   /** The file the changes are open at; not there while they are closed. */
   changes?: string
+  /** The list of changes to commit is open. */
+  commit?: true
 }
 
 const word = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
@@ -86,6 +88,7 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
   validateSearch: (search: Record<string, unknown>): Search => ({
     file: word(search.file),
     changes: word(search.changes),
+    commit: search.commit === true || undefined,
   }),
   loader: async ({ context: { queryClient }, params: { workspace: slug } }) => {
     const workspace = await queryClient.ensureQueryData(workspaceQuery(slug))
@@ -143,7 +146,7 @@ function WorkspacePage() {
 }
 
 function Workspace({ slug }: { slug: string }) {
-  const { file, changes: openChange } = Route.useSearch()
+  const { file, changes: openChange, commit: isCommitOpen = false } = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
   const { data: workspace, error: refused } = useSuspenseQuery(workspaceQuery(slug))
@@ -201,7 +204,6 @@ function Workspace({ slug }: { slug: string }) {
   // Kept here, so that closing the list doesn't lose what was typed.
   const [commitForm, setCommitForm] = useState<CommitForm>(emptyForm)
   const [jump, setJump] = useState<Jump | null>(null)
-  const [isCommitOpen, setIsCommitOpen] = useState(false)
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -209,8 +211,8 @@ function Workspace({ slug }: { slug: string }) {
   const show = (path: string | undefined, isRenamed = false) => {
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
-    // The changes stay in the editor's place while their file gets a new name.
-    if (isRenamed && compared) return void navigate({ search: { file: path, changes: compared === file ? path : compared }, replace: true })
+    // What is open stays open while the file gets a new name.
+    if (isRenamed) return void navigate({ search: (old) => ({ ...old, file: path, changes: old.changes === file ? path : old.changes }), replace: true })
     void navigate({ search: { file: path }, replace: !file && !compared })
   }
   const tabs = useFileTabs(slug, file, show)
@@ -221,10 +223,10 @@ function Workspace({ slug }: { slug: string }) {
   function showChanges(path: string) {
     keepPlace()
     if (view === 'read') setView('split')
-    setIsCommitOpen(false)
     setJump({ path })
     void navigate({ search: { file, changes: path }, replace: !!compared })
   }
+  const setIsCommitOpen = (isOpen: boolean) => void navigate({ search: (old) => ({ ...old, commit: isOpen || undefined }), replace: true })
   const closeChanges = () => void navigate({ search: { file }, replace: true })
   const showHistory = (path?: string) => void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { path } })
 
@@ -542,8 +544,8 @@ function Workspace({ slug }: { slug: string }) {
             selected={compared}
             onSelect={showChanges}
             onCommitted={() => {
-              setIsCommitOpen(false)
               if (compared) closeChanges()
+              else setIsCommitOpen(false)
             }}
           />
         )
