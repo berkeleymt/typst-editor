@@ -1,4 +1,4 @@
-import { EditorSelection, type EditorState, Facet, type Extension } from '@codemirror/state'
+import { EditorSelection, type EditorState, Facet, findClusterBreak, type Extension } from '@codemirror/state'
 import { type EditorView, keymap, ViewPlugin } from '@codemirror/view'
 import { CodeMirror, getCM } from '@replit/codemirror-vim'
 import * as Y from 'yjs'
@@ -35,8 +35,8 @@ function selectionFrom(text: Y.Text, { ranges, mainIndex }: Cursors): EditorSele
 function onCharacters({ doc }: EditorState, { ranges, mainIndex }: EditorSelection): EditorSelection {
   return EditorSelection.create(
     ranges.map(({ from: pos }) => {
-      const { from, to } = doc.lineAt(pos)
-      return EditorSelection.cursor(pos === to && pos > from ? pos - 1 : pos)
+      const { from, to, text } = doc.lineAt(pos)
+      return EditorSelection.cursor(pos === to ? from + findClusterBreak(text, pos - from, false) : pos)
     }),
     mainIndex,
   )
@@ -51,7 +51,7 @@ const cursorSteps = (text: Y.Text) =>
       // More typing in the same step doesn't move where it began.
       if (!stackItem.meta.has(cursorSteps)) stackItem.meta.set(cursorSteps, before)
     }
-    const remember = () => (before = cursorsIn(text, view.state.selection))
+    const remember = () => (before = cursorsIn(text, getCM(view)?.virtualSelection ?? view.state.selection))
     remembering.set(view, remember)
     manager.on('stack-item-added', added)
     return {

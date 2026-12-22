@@ -126,11 +126,13 @@ CodeMirror.prototype.forEachSelection = function (command) {
 }
 
 type Point = { line: number; ch: number }
-type VimState = { visualLine?: boolean; visualBlock?: boolean; sel: { anchor: Point; head: Point } }
+type VimState = { visualMode?: boolean; visualLine?: boolean; visualBlock?: boolean; sel: { anchor: Point; head: Point } }
 type Actions = { enterInsertMode: (cm: CodeMirror, args: object, vim: VimState) => void }
 
 // The extension's own `I` goes to the start of the line, so cursors on one line became one.
 Vim.defineAction('insertBeforeSelection', function (this: Actions, cm: CodeMirror, args: object, vim: VimState) {
+  // `.` repeats it at the cursor.
+  if (!vim.visualMode) return this.enterInsertMode(cm, args, vim)
   if (vim.visualLine || vim.visualBlock) return this.enterInsertMode(cm, { ...args, insertAt: 'startOfSelectedArea' }, vim)
   const { anchor, head } = vim.sel
   const isForward = anchor.line < head.line || (anchor.line === head.line && anchor.ch <= head.ch)

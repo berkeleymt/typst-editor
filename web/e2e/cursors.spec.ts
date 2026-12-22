@@ -198,6 +198,38 @@ test("vim's I and A type on either side of every match", async ({ startSession }
   await expectText([alice], 'main.typ', 'a _foo_, _foo_')
 })
 
+test("vim's . repeats a visual I at the cursor", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'a foo\nbar' }, 'Alice')
+  await alice.useVim()
+  await alice.open('main.typ')
+  await clickAt(alice, 1, 3)
+  await press(alice, 'v', 'e', 'I')
+  await alice.type('_')
+  await press(alice, 'Escape', 'j', '0', '.')
+  await expectText([alice], 'main.typ', 'a _foo\n_bar')
+})
+
+test("vim's undo and redo put every cursor on a character", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'ab\ncd\nend', 'emoji.typ': 'abcd\n🙂' }, 'Alice')
+  await alice.useVim()
+  await alice.open('main.typ')
+  await clickAt(alice, 1, 2)
+  await press(alice, 'Control+Alt+ArrowDown', 'x', 'u', 'Control+r')
+  await expectText([alice], 'main.typ', 'a\nc\nend')
+  await press(alice, 'i')
+  await alice.type('X')
+  await expectText([alice], 'main.typ', 'Xa\nXc\nend')
+  await press(alice, 'Escape')
+
+  await alice.switchTo('emoji.typ')
+  await clickAt(alice, 1, 4)
+  await press(alice, 'Control+Alt+ArrowDown', 'i')
+  await alice.page.keyboard.insertText('X')
+  await press(alice, 'Escape', 'u', 'i')
+  await alice.page.keyboard.insertText('X')
+  await expectText([alice], 'emoji.typ', 'abcXd\nX🙂')
+})
+
 test("vim's . repeats only what you typed, not a colleague", async ({ startSession }) => {
   const people = await startSession({ 'main.typ': 'one\ntwo\nthree' }, 'Alice', 'Bob')
   const [alice, bob] = people
