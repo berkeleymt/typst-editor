@@ -334,7 +334,7 @@ type Fixtures = {
   /** Signs someone new in, in a browser of their own. */
   signIn: (name: string) => Promise<Browser>
   /** Signs these people in to one new session on a new repository with these files. */
-  startSession: (files: Record<string, string>, ...names: string[]) => Promise<Person[]>
+  startSession: (files: Record<string, string | Buffer>, ...names: string[]) => Promise<Person[]>
 }
 
 export const test = base.extend<Fixtures, { server: Server }>({

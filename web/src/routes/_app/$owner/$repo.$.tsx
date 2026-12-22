@@ -8,6 +8,7 @@ import {
   commitUrl,
   deleteFile,
   duplicateFile,
+  fileAtQuery,
   filesAtUrl,
   fileUrlAt,
   jumpToPage,
@@ -37,9 +38,10 @@ import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, logEntryQuery } from '@/lib/history'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
-import { findByName } from '@/lib/tree'
+import { findByName, isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
+import { IMAGE } from '@/lsp/files'
 import { Preview } from '@/preview/preview'
 import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
 import { People } from '@/ui/avatar'
@@ -67,10 +69,10 @@ import { useSession } from '@/workspace/held-session'
 import { KeptTextsBanner } from '@/workspace/kept-texts'
 import { isRefusal, NoAccess } from '@/workspace/no-access'
 import { useNoticeToasts } from '@/workspace/notices'
-import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, useKeptOpen } from '@/workspace/source'
+import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { SideSwitch } from '@/workspace/side-switch'
-import { movedPath, useFileTabs } from '@/workspace/use-file-tabs'
+import { useFileTabs } from '@/workspace/use-file-tabs'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
@@ -210,6 +212,8 @@ function Workspace({ slug }: { slug: string }) {
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
+  // Git keeps no empty folders, so one is only here until it has a file.
+  const [newFolders, setNewFolders] = useState<string[]>([])
 
   const show = (path: string | undefined, isRenamed = false) => {
     // A jump is for one visit; opening another file by hand forgets it.
@@ -278,6 +282,7 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
+  const loadAhead = useLoadAhead(socket, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
   useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined)
 
   // The preview follows the open file unless it is kept on one.
@@ -407,7 +412,41 @@ function Workspace({ slug }: { slug: string }) {
     return isDone
   }
   async function createFile(path: string) {
+    if (!isValidPath(path)) return void toast({ tone: 'bad', title: `${path} can't be used as a name` })
     if (await change(`Couldn't create ${path}`, (id) => writeFile(slug, id, path, ''))) tabs.openToStay(path)
+  }
+
+  // The document that images can be put in.
+  const typing = sessionId && file && shown === file && isSourceShown && file.endsWith('.typ') ? file : null
+  const openSource = useRef<LiveSourceHandle>(null)
+  function insertImages(paths: string[], into: string) {
+    if (openSource.current?.path === into) openSource.current.insertImages(paths)
+    else toast({ tone: 'bad', title: `Open ${into} to insert the image` })
+  }
+
+  const inFolder = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`)
+  async function rename(from: string, to: string) {
+    const isEmptyFolder = !treeFiles.some((path) => inFolder(path, from))
+    if (!isEmptyFolder && !(await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to)))) return false
+    setNewFolders((old) => old.map((path) => movedPath(path, from, to)))
+    moved(from, to)
+    return true
+  }
+  function remove(path: string) {
+    if (treeFiles.some((other) => inFolder(other, path))) setDeleting(path)
+    else setNewFolders((old) => old.filter((other) => !inFolder(other, path)))
+  }
+
+  async function upload(dir: string, uploads: File[]) {
+    const paths = uploads.map((f) => (dir ? `${dir}/${f.name}` : f.name))
+    if (!(await change("Couldn't upload", (id) => Promise.all(uploads.map((f, i) => writeFile(slug, id, paths[i], f)))))) return
+    const images = paths.filter((path) => IMAGE.test(path))
+    toast({
+      tone: 'ok',
+      title: uploads.length === 1 ? `${uploads[0].name} uploaded` : `${uploads.length} files uploaded`,
+      detail: dir ? `To the folder ${dir}` : 'Not in any folder',
+      action: images.length > 0 && typing ? { label: `Insert in ${nameOf(typing)}`, run: () => insertImages(images, typing) } : undefined,
+    })
   }
 
   async function duplicate(path: string) {
@@ -475,6 +514,7 @@ function Workspace({ slug }: { slug: string }) {
     () => [...new Set([...(files ?? []).map((f) => f.path), ...[...changes].filter(([, kind]) => kind === 'deleted').map(([path]) => path)])],
     [files, changes],
   )
+  const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
@@ -541,6 +581,7 @@ function Workspace({ slug }: { slug: string }) {
         <LiveSource
           key={file}
           {...editorOptions}
+          handle={openSource}
           socket={socket}
           path={file}
           base={{ commit: session.base_commit, path: renames.get(file) ?? file }}
@@ -720,20 +761,18 @@ function Workspace({ slug }: { slug: string }) {
                     people={people}
                     canEdit={sessionId !== null}
                     onSelect={show}
+                    onPoint={(path) => loadAhead(has(path) ? path : null)}
                     onKeep={tabs.keep}
                     onCreate={(path) => void createFile(path)}
-                    onRename={async (from, to) => {
-                      if (await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to))) moved(from, to)
-                    }}
+                    emptyFolders={emptyFolders}
+                    onCreateFolder={(path) => setNewFolders((old) => [...old, path])}
+                    onRename={rename}
                     onDuplicate={(path) => void duplicate(path)}
                     onDownload={(path) => void downloadFile(path)}
                     onHistory={(path, isFolder) => showHistory(isFolder ? { folder: path } : { path })}
-                    onDelete={setDeleting}
-                    onUpload={(dir, uploads) =>
-                      void change("Couldn't upload", (id) =>
-                        Promise.all(uploads.map((f) => writeFile(slug, id, dir ? `${dir}/${f.name}` : f.name, f))),
-                      )
-                    }
+                    onDelete={remove}
+                    onUpload={(dir, uploads) => void upload(dir, uploads)}
+                    insertImage={typing ? { name: nameOf(typing), run: (path) => insertImages([path], typing) } : undefined}
                   />
                 )}
               </Pane>
@@ -838,6 +877,7 @@ function Workspace({ slug }: { slug: string }) {
                 onProblems={setProblems}
                 open={file}
                 onOpenProblem={openProblem}
+                isAlone={!isSourceShown}
                 canFix={!browsed && !openCommit}
                 actions={
                   <>
