@@ -461,7 +461,23 @@ async fn delete_file(
     Path((_, session_id, path)): Path<(String, Uuid, String)>,
 ) -> Result<StatusCode, ApiError> {
     let path = clean_path(&path)?;
-    autosave(&state, &access, session_id, Change::Delete { path }).await
+    let change = Change::Delete { path: path.clone() };
+    let done = autosave(&state, &access, session_id, change).await?;
+    // A file deleted after being renamed in the session shows up as its old
+    // name deleted, so that is where its editors are credited. Not if the old
+    // name is a file again: that one is someone else's.
+    let renames = db::session_renames(&state.db, session_id).await?;
+    if let Some((from, _)) = renames.into_iter().find(|(_, to)| *to == path) {
+        let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+        let (refname, old_name) = (session.branch.clone(), from.clone());
+        let old_name_free = repo
+            .run(move |r| Ok(ops::read_file(r, ops::ref_head(r, &refname)?, &old_name)?.is_none()))
+            .await?;
+        if old_name_free {
+            db::merge_file_edits(&state.db, session_id, &path, &from).await?;
+        }
+    }
+    Ok(done)
 }
 
 #[derive(Deserialize)]
@@ -502,6 +518,11 @@ async fn rename(
     let done = autosave(&state, &access, session_id, change).await?;
     db::record_renames(&state.db, session.id, &moved).await?;
     db::move_file_edits(&state.db, session.id, &from, &to).await?;
+    // Moving a file is a change to it, whoever typed in it before.
+    let by = std::slice::from_ref(&access.user.id);
+    for (_, now) in &moved {
+        db::record_file_edits(&state.db, session.id, now, by).await?;
+    }
     Ok(done)
 }
 
@@ -515,9 +536,10 @@ async fn autosave(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
+    // The file whose change this person made; a rename records its own.
     let put = match &change {
-        Change::Put { path, .. } => Some(path.clone()),
-        _ => None,
+        Change::Put { path, .. } | Change::Delete { path } => Some(path.clone()),
+        Change::Rename { .. } => None,
     };
     let reset = match &change {
         Change::Put { path, .. } | Change::Delete { path } => Reset::Paths(vec![path.clone()]),
@@ -544,7 +566,7 @@ async fn autosave(
         // The only ways this fails are ones the person caused: a missing
         // source or an existing target.
         .map_err(|e| bad(&e.to_string()))?;
-    db::record_edit(&state.db, session.id, &access.user.id).await?;
+    db::record_edit(&state.db, session.id).await?;
     if let Some(path) = put {
         let by = std::slice::from_ref(&access.user.id);
         db::record_file_edits(&state.db, session.id, &path, by).await?;
@@ -601,8 +623,10 @@ struct Restore {
 }
 
 enum Restored {
-    /// The id the replaced content was saved under; `None` if nothing changed.
+    /// The id the replaced content was saved under; `None` if there was no file.
     Done(Option<Uuid>),
+    /// The file already is that version: nobody edited anything.
+    Unchanged,
     EditedBy(Vec<db::FileEditor>),
     NoSuchVersion,
 }
@@ -670,7 +694,7 @@ async fn restore(
                         .await?
                 };
                 if current.as_deref() == Some(content.as_slice()) {
-                    return Ok(Restored::Done(None));
+                    return Ok(Restored::Unchanged);
                 }
                 let kept = match current {
                     Some(current) => {
@@ -694,7 +718,7 @@ async fn restore(
 
     match restored {
         Restored::Done(kept) => {
-            db::record_edit(&state.db, session.id, &access.user.id).await?;
+            db::record_edit(&state.db, session.id).await?;
             let by = std::slice::from_ref(&access.user.id);
             db::record_file_edits(&state.db, session.id, &request.path, by).await?;
             let notice = json!({
@@ -706,6 +730,7 @@ async fn restore(
             state.collab.notify(session.id, notice.to_string()).await;
             Ok(Json(json!({ "saved": kept })))
         }
+        Restored::Unchanged => Ok(Json(json!({ "saved": null }))),
         Restored::EditedBy(editors) => Err(ApiError::Conflict(json!({
             "error": "someone else has edited this file since you opened that version",
             "edited_by": editors,
@@ -1650,7 +1675,7 @@ async fn restore_all(
                 .map(|(path, saved)| json!({ "path": path, "saved": saved }))
                 .collect();
             if !files.is_empty() {
-                db::record_edit(&state.db, session.id, &access.user.id).await?;
+                db::record_edit(&state.db, session.id).await?;
                 let notice = json!({
                     "type": "restored_all",
                     "commit": request.commit,
@@ -1794,8 +1819,24 @@ async fn commit(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
 
-                // Credit everyone who edited, not only whoever clicked commit.
-                let co_authors: Vec<String> = db::contributors(&db, session.id)
+                // Credit everyone who edited the files being committed, not
+                // only whoever clicked commit.
+                // A renamed file may be chosen by its old name; its editors
+                // are kept under the new one. Only what is a rename right now
+                // counts, as for what the commit takes.
+                let renames = db::session_renames(&db, session.id).await?;
+                let edited = match paths.clone() {
+                    Some(paths) => {
+                        let (refname, renames) = (session.branch.clone(), renames.clone());
+                        let both = repo.run(move |r| {
+                            let changed = ops::changed_files(r, base, ops::ref_head(r, &refname)?)?;
+                            Ok(ops::with_both_sides(paths, &changed, &renames))
+                        });
+                        Some(both.await?)
+                    }
+                    None => None,
+                };
+                let co_authors: Vec<String> = db::editors_of(&db, session.id, edited.as_deref())
                     .await?
                     .into_iter()
                     .filter(|(id, _, _)| *id != user_id)
@@ -1806,13 +1847,10 @@ async fn commit(
                         )
                     })
                     .collect();
-                if !co_authors.is_empty() {
-                    message = format!("{message}\n\n{}", co_authors.join("\n"));
-                }
+                message = ops::with_trailers(&message, &co_authors);
 
                 let refname = session.branch.clone();
                 let token = repo.token().await?;
-                let renames = db::session_renames(&db, session.id).await?;
                 let mut settled = db::settled_conflicts(&db, session.id).await?;
                 let outcome = repo
                     .run(move |r| {
@@ -1891,7 +1929,7 @@ async fn commit(
                 };
                 if let Some(new_base) = committed {
                     let base = new_base.to_string();
-                    db::rebase_session(&db, session.id, &base, paths.is_none()).await?;
+                    db::rebase_session(&db, session.id, &base).await?;
                     // What was committed is no longer this session's change.
                     db::forget_file_changes(&db, session.id, paths.as_deref()).await?;
                 } else if let Some(new_base) = moved {
@@ -1996,6 +2034,8 @@ async fn resolve(
             ));
         }
     };
+    // Whoever puts the two sides together wrote the result.
+    let wrote = matches!(keep, ops::Keep::Merged { .. });
     // Keeping the session's version replaces nothing in it.
     let replaces = !matches!(keep, ops::Keep::Mine);
     let user_id = access.user.id.clone();
@@ -2041,6 +2081,10 @@ async fn resolve(
                         &user_id,
                     )
                     .await?;
+                    if wrote {
+                        let by = std::slice::from_ref(&user_id);
+                        db::record_file_edits(&db, session_id, &path, by).await?;
+                    }
                     // What the session had is saved, as a restore does.
                     if let Some(before) = before.filter(|b| replaces && after.as_ref() != Some(b)) {
                         kept = Some(

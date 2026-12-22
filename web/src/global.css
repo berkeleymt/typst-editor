@@ -86,11 +86,3 @@
   --focus-ring: transparent;
   --focus-row: transparent;
 }
-
-/* Typst pages in the preview: white sheets, whatever the app's theme. */
-.typst-pages svg {
-  max-width: 100%;
-  height: auto;
-  background: white;
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 11%);
-}
