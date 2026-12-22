@@ -29,8 +29,8 @@ use super::ApiError;
 use crate::{
     AppState,
     auth::{
-        CurrentUser,
-        perms::{Access, Read, Role, Workspace, Write},
+        self, CurrentUser,
+        perms::{self, Access, Read, Role, Workspace, Write},
     },
     collab::{Connection, Out, Reset, SessionCtx},
     db::{self, EditSession, User},
@@ -882,11 +882,69 @@ async fn live(
     let can_edit = access.role >= Role::Edit;
     let connection = state
         .collab
-        .join(&ctx(&session, &repo), access.user, can_edit)
+        .join(&ctx(&session, &repo), access.user.clone(), can_edit)
         .await?;
+    let still = Allowed {
+        state: state.clone(),
+        headers,
+        user_id: access.user.id,
+        workspace_id: access.workspace.id,
+        role: access.role,
+    };
+    let timeout = state.config.live_timeout;
     Ok(upgrade
         .max_message_size(MAX_FILE_BYTES)
-        .on_upgrade(move |socket| relay(socket, connection, state.config.live_timeout)))
+        .on_upgrade(move |socket| relay(socket, connection, timeout, still)))
+}
+
+/// How often an open websocket checks that its person may still be there.
+const ACCESS_RECHECK: Duration = Duration::from_secs(5);
+
+/// What a websocket was opened with, to check again while it stays open.
+struct Allowed {
+    state: AppState,
+    headers: HeaderMap,
+    user_id: String,
+    workspace_id: Uuid,
+    role: Role,
+}
+
+impl Allowed {
+    /// Resolves once access is lost. Checks in a task of its own, so a slow
+    /// identity provider doesn't hold up typing and a closing socket doesn't
+    /// cut a group recheck short.
+    fn watch(self) -> tokio::sync::oneshot::Receiver<()> {
+        let (mut lost, lost_access) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(ACCESS_RECHECK) => {}
+                    _ = lost.closed() => return,
+                }
+                if !self.still().await {
+                    let _ = lost.send(());
+                    return;
+                }
+            }
+        });
+        lost_access
+    }
+
+    /// Whether the same person is still signed in with at least the same
+    /// role. A browser that lost some access reconnects and is let in with
+    /// what it has now, if anything.
+    async fn still(&self) -> bool {
+        let user = match auth::signed_in(&self.state, &self.headers).await {
+            Ok(Some(user)) if user.id == self.user_id => user,
+            Ok(_) => return false,
+            // Unknown, as during a database outage: keep the socket.
+            Err(_) => return true,
+        };
+        match perms::role(&self.state.db, &user, self.workspace_id).await {
+            Ok(role) => role.is_some_and(|role| role >= self.role),
+            Err(_) => true,
+        }
+    }
 }
 
 /// A browser's heartbeat and the answer to it. A socket alone can take
@@ -894,12 +952,17 @@ async fn live(
 const PING: &str = "ping";
 const PONG: &str = "pong";
 
-async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration) {
+async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
     let (mut to_browser, mut from_browser) = socket.split();
     let frames = connection.sender();
     let mut heard = tokio::time::Instant::now();
+    let mut lost_access = allowed.watch();
     loop {
         tokio::select! {
+            _ = &mut lost_access => {
+                let _ = to_browser.send(Message::Close(None)).await;
+                break;
+            }
             out = connection.out.recv() => {
                 let message = match out {
                     Some(Out::Binary(bytes)) => Message::Binary(bytes.into()),
