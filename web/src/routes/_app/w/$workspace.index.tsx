@@ -27,6 +27,7 @@ import {
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
+import { Jumps } from '@/lib/jumps'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { findByName } from '@/lib/tree'
@@ -126,6 +127,7 @@ function Workspace({ slug }: { slug: string }) {
   const isUnsaved = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.unsaved ?? false)
 
   const [cursor] = useState(() => new Cursor())
+  const [jumps] = useState(() => new Jumps())
   const [goTo, setGoTo] = useState<SourcePlace | null>(null)
   const [reveal, setReveal] = useState<PagePlace | null>(null)
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
@@ -151,6 +153,7 @@ function Workspace({ slug }: { slug: string }) {
   const [deleting, setDeleting] = useState<string | null>(null)
 
   const show = (path: string | undefined) => {
+    jumps.leaveFor(path)
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
     void navigate({ search: { file: path }, replace: !file })
@@ -187,6 +190,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** Tabs and the pinned preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
+    jumps.moved((path) => movedPath(path, from, to))
     tabs.moved(from, to)
     const path = pinned.find(has)
     const next = path && movedPath(path, from, to)
@@ -216,6 +220,8 @@ function Workspace({ slug }: { slug: string }) {
   useEffect(() => {
     if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: show })
   })
+
+  useEffect(() => jumps.update({ has, open: show }))
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)
@@ -345,6 +351,7 @@ function Workspace({ slug }: { slug: string }) {
 
   const editorOptions = {
     marks,
+    jumps,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: goTo?.path === file ? goTo : null,

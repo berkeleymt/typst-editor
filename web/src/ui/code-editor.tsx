@@ -15,6 +15,7 @@ import { changeGutter, compareWith } from './change-gutter'
 import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from './read-only'
+import { Jumps } from '../lib/jumps'
 import { editorSetup } from '../lib/editor-setup'
 import { sharedUndo, undoManagerFor } from '../lib/undo'
 import { definitionJumps } from '../lib/vim'
@@ -28,6 +29,9 @@ export type Mark = Place & { endLine: number; endColumn: number; severity: 'erro
 type Props = {
   /** The shared text; the editor is bound to it both ways. */
   text: Y.Text
+  path?: string
+  /** Where vim's Ctrl+O goes. Leave out to keep it in this editor. */
+  jumps?: Jumps
   /** Carries everyone's cursors. */
   awareness: Awareness
   /** Only to read. The words answer someone who tries to type. */
@@ -91,7 +95,7 @@ function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   )
 }
 
-export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
+export function CodeEditor({ text, path = '', jumps, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const keys = useRef(new Compartment())
@@ -106,18 +110,25 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
     if (autoFocus) editor.focus()
   })
   const vimAtStart = useEffectEvent(() => (vimKeys ? vim() : []))
+  const jumpsAtStart = useEffectEvent(() => ({ jumps: jumps ?? new Jumps(), path }))
   const comparedAtStart = useEffectEvent(() => compareWith(compareTo ?? null))
 
   useEffect(() => {
+    const doc = text.toString()
+    const { jumps, path } = jumpsAtStart()
+    const cursor = jumps.startIn(path, doc.length)
     const editor = new EditorView({
       parent: parent.current!,
+      scrollTo: cursor > 0 ? EditorView.scrollIntoView(cursor, { y: 'center' }) : undefined,
       state: EditorState.create({
-        doc: text.toString(),
+        doc,
+        selection: { anchor: cursor },
         extensions: [
           // Before editorSetup, so vim's keys win over the default keymap.
           readOnly === undefined ? [] : readOnlyText(readOnly),
           keys.current.of(vimAtStart()),
           keyRepeat,
+          jumps.extension,
           definitionJumps,
           sharedUndo(text),
           // Before the line numbers, so it is left of them. There with nothing to compare too,
@@ -150,6 +161,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
     const onText = (event: Y.YTextEvent) => event.transaction.local && edited()
     text.observe(onText)
     view.current = editor
+    jumps.follow(editor, path)
     start(editor)
     watchVim(editor, (mode) => modeChanged(mode))
     return () => {
