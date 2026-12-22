@@ -183,7 +183,7 @@ export async function forgetDocuments() {
  * Marks, for every tab, that this one has sent edits the server hasn't
  * confirmed, so signing out elsewhere asks before deleting them.
  */
-const sendingKey = `typst-editor:sending:${crypto.randomUUID()}`
+const sendingKey = `typst-editor:sending:${crypto.getRandomValues(new Uint32Array(2)).join('-')}`
 const sending = new Set<SessionSocket>()
 
 function noteSending(socket: SessionSocket, busy: boolean) {
