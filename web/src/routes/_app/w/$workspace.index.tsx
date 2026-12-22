@@ -864,6 +864,7 @@ function Workspace({ slug }: { slug: string }) {
                 onProblems={setProblems}
                 open={file}
                 onOpenProblem={openProblem}
+                isAlone={!isSourceShown}
                 canFix={!browsed && !openCommit}
                 actions={
                   <>
