@@ -194,16 +194,15 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     // Events from inside the shadow root name only its host as their target.
     const link = event.nativeEvent.composedPath().find((node) => node instanceof Element && node.hasAttribute('data-place'))
     const place = link && linkedPlace(link as Element)
-    if (place) {
-      event.preventDefault()
-      return show(place)
-    }
-    if (!onClickPage || event.shiftKey) return
+    if (place) event.preventDefault()
+    if (event.shiftKey) return
     // Selecting text in the preview isn't a click. Chrome only shows a shadow root's selection through the root.
     const root = container.current?.shadowRoot as (ShadowRoot & { getSelection?: () => Selection | null }) | null | undefined
     const selection = root?.getSelection?.() ?? window.getSelection()
     if (selection && !selection.isCollapsed) return
     if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 4) return
+    if (place) return show(place)
+    if (!onClickPage) return
     for (const [index, page] of pages().entries()) {
       const matrix = page.getScreenCTM()?.inverse()
       if (!matrix) continue
