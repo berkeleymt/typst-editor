@@ -345,6 +345,7 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo({ ...place })
     if (place.path !== file) void navigate({ search: { file: place.path } })
   }
+  const openProblem = ({ place }: Problem) => place && openAt(place)
   async function showInPreview() {
     if (!compiled || !file || !at) return
     if (view === 'write') setView('split')
@@ -572,7 +573,7 @@ function Workspace({ slug }: { slug: string }) {
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
+            <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -623,6 +624,8 @@ function Workspace({ slug }: { slug: string }) {
                 onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
+                open={file}
+                onOpenProblem={openProblem}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>

@@ -127,7 +127,7 @@ test('errors name the missing file, and one in an included file counts once', as
 
   await person.replace('chapters/one.typ', '#text(size: 11)[Event check in]\n')
   await expect(problems).toContainText('expected length, found integer')
-  await expect(problems).toContainText('from main.typ:1')
+  await expect(problems).toContainText('from line 1')
   await expect(problems.getByRole('listitem')).toHaveCount(1)
 })
 

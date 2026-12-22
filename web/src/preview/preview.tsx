@@ -5,9 +5,10 @@ import type * as Y from 'yjs'
 import type { FileEntry, PagePlace } from '@/lib/api'
 
 import { IconButton } from '../ui/button'
-import { EmptyState, Spinner } from '../ui/feedback'
-import { CircleAlert, FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
+import { Spinner } from '../ui/feedback'
+import { FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
 import { PaneHeader } from '../ui/pane'
+import { ProblemList } from '../ui/problem-list'
 import { color, motion, radius, text } from '../ui/tokens.stylex'
 
 import { type Problem, toProblem } from './problems'
@@ -132,6 +133,12 @@ type Props = {
   reveal?: PagePlace | null
   /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
   onProblems?: (problems: Problem[]) => void
+  /** The file open beside the preview. */
+  open?: string
+  /** An error was chosen from those listed when there are no pages. */
+  onOpenProblem: (problem: Problem) => void
+  /** Whether the files can still change, unlike an old version's. */
+  canFix?: boolean
   /** Buttons at the end of the header. */
   actions?: ReactNode
 }
@@ -146,6 +153,9 @@ const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { 
 const ZOOM_STEP = 1.2
 const MIN_ZOOM = 0.25
 const MAX_ZOOM = 6
+
+/** How many errors the preview lists. A broken table can have thousands, and the list is drawn again as people type. */
+const MOST_LISTED = 50
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
@@ -166,12 +176,14 @@ const styles = stylex.create({
   note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
   // Only once they stay out of date: half-typed code often fails for a moment.
   stale: { opacity: 0.6, transitionDelay: '600ms' },
-  blank: { position: 'absolute', inset: 0, display: 'grid' },
+  errors: { position: 'absolute', insetInline: 0, top: 0, display: 'flex', flexDirection: 'column', gap: 4, padding: 8 },
+  errorsTitle: { paddingInline: 8, paddingBlock: 6, fontWeight: 550 },
+  more: { paddingInline: 8, color: color.ink3, fontSize: text.small },
 })
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -476,7 +488,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   }, [diagnostics, failure])
   useEffect(() => onProblems?.(problems), [onProblems, problems])
   useEffect(() => () => onProblems?.([]), [onProblems])
-  const isBlank = pagesShown === 'none' && problems.some((p) => p.severity === 'error')
+  const errors = pagesShown === 'none' ? problems.filter((p) => p.severity === 'error') : []
+  const count = `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`
 
   const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), pagesShown === 'stale' && styles.stale)
 
@@ -512,11 +525,11 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           className={`typst-pages ${pages.className}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
-        {isBlank && (
-          <div {...stylex.props(styles.blank)}>
-            <EmptyState icon={<CircleAlert size={20} />} title="No pages to show">
-              This document has errors.
-            </EmptyState>
+        {errors.length > 0 && (
+          <div {...stylex.props(styles.errors)}>
+            <p {...stylex.props(styles.errorsTitle)}>{canFix ? `Fix ${count} to see the preview` : `${count} in this version`}</p>
+            <ProblemList label="Errors" problems={errors.slice(0, MOST_LISTED)} file={open} onOpen={onOpenProblem} />
+            {errors.length > MOST_LISTED && <p {...stylex.props(styles.more)}>And {errors.length - MOST_LISTED} more.</p>}
           </div>
         )}
       </div>
