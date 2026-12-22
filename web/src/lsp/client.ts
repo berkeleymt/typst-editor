@@ -16,10 +16,13 @@ import { keymap } from '@codemirror/view'
 
 import { fileUri } from '@/typst/files'
 
+import { previewStarted } from '../preview/starting'
 import { completeFiles } from './files'
 import type { Refresh, Setup } from './worker'
 
 const ROOT = 'file:///w/'
+/** By then the preview, which mounts after the editor, has said that it is starting. */
+const PREVIEW_MOUNT_MS = 500
 
 const uriOf = (path: string) => fileUri(`/w/${path}`)
 
@@ -28,6 +31,7 @@ type Server = {
   key: string
   client: LSPClient
   worker: Worker
+  send: (message: Refresh) => void
   /** Blob id of each file in the session. */
   files: Map<string, string>
   /** The file the editor had open at the last update. */
@@ -37,10 +41,13 @@ let current: Server | null = null
 
 function start(key: string, filesUrl: string): Server {
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
-  worker.postMessage({ setup: { filesUrl } } satisfies Setup)
+  // Loading both compilers at once slows down the page and the preview, which comes first.
+  const turn = new Promise((resolve) => setTimeout(resolve, PREVIEW_MOUNT_MS)).then(previewStarted)
+  const send = (message: string | Setup | Refresh) => void turn.then(() => worker.postMessage(message))
+  send({ setup: { filesUrl } })
   const handlers = new Map<(value: string) => void, (event: MessageEvent<string>) => void>()
   const transport: Transport = {
-    send: (message) => worker.postMessage(message),
+    send,
     subscribe(handler) {
       const listener = (event: MessageEvent<string>) => handler(event.data)
       handlers.set(handler, listener)
@@ -61,7 +68,7 @@ function start(key: string, filesUrl: string): Server {
     // Diagnostics come from the preview's compile, which also knows the packages.
     unhandledNotification: () => {},
   }).connect(transport)
-  return { key, client, worker, files: new Map() }
+  return { key, client, worker, send, files: new Map() }
 }
 
 function serverFor(workspace: string, session: string): Server {
@@ -100,6 +107,6 @@ export function updateLanguage(
   if (current.editing && current.editing !== editing) changed.push(current.editing)
   current.editing = editing
   if (changed.length > 0) {
-    current.worker.postMessage({ refresh: changed, files: [...current.files.keys()] } satisfies Refresh)
+    current.send({ refresh: changed, files: [...current.files.keys()] })
   }
 }

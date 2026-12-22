@@ -11,6 +11,7 @@ import { color, radius, text } from '../ui/tokens.stylex'
 
 import type { Diagnostic, FromWorker, Pages, ToWorker } from './protocol'
 import { linkedPlace, sanitizedPages } from './sanitize'
+import { previewStarting } from './starting'
 
 const STYLE = `
   :host > .shared { position: absolute; width: 0; height: 0; }
@@ -177,6 +178,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   })
   const [status, setStatus] = useState<Status>({ state: 'starting' })
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
+  const isStarting = status.state === 'starting'
+  useEffect(() => (isStarting ? previewStarting() : undefined), [isStarting])
 
   useEffect(() => {
     const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
@@ -349,7 +352,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   return (
     <div {...stylex.props(styles.root)}>
       <PaneHeader flush tinted title={main}>
-        {status.state === 'starting' && (
+        {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />
             Starting…

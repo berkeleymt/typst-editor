@@ -9,6 +9,7 @@ import { createTypstCompiler, createTypstFontBuilder, type TypstCompiler } from 
 import { loadFonts, withAccessModel, withPackageRegistry } from '@myriaddreamin/typst.ts/options.init'
 import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url'
 
+import { quiet } from '@/lib/quiet'
 import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
 import { PageDrawer } from './pages'
@@ -124,6 +125,7 @@ async function init() {
   bundledFonts = await Promise.all(
     names.map((name) => fetch(`/api/typst/fonts/${name}`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
   )
+  await quiet()
   const created = createTypstCompiler()
   await created.init({
     getModule: () => compilerWasm,
