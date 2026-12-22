@@ -168,31 +168,48 @@ async fn text_typed_offline_stays_in_place_when_a_push_changes_both_ends() {
     assert_eq!(g.text("main.typ"), merged);
 }
 
-/// A push adds a copy of the last line, which has no newline. Grace's offline
-/// edit to the line stays in the line she edited.
+/// Grace deletes a character offline while a push changes the lines around it.
+/// It is her line's character that goes, wherever that line is now.
 #[tokio::test]
-async fn text_deleted_offline_goes_from_its_own_line_when_a_push_adds_a_copy_of_it() {
+async fn text_deleted_offline_goes_from_its_own_line_when_a_push_adds_or_removes_similar_ones() {
     let app = App::start().await;
-    let remote = app.workspace("docs", &[("main.typ", "Alpha\nBravo")]).await;
     app.idp.person("grace", &[STAFF]);
-    let grace = app.sign_in("grace").await;
-    let session = grace.start_session("docs").await;
-    let mut g = session.live().await;
-    g.open("main.typ").await;
-    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
-    let mut offline = g.take("main.typ");
-    g.vanish();
-    support::live::edit(&mut offline, |t, txn| t.remove_range(txn, 7, 1));
+    // The file, the byte Grace deletes, what is pushed, and both together.
+    let cases = [
+        // A copy is added after a last line that had no newline.
+        (
+            "Alpha\nBravo",
+            7,
+            "Alpha\nBravo\n\nAlpha\nBravo",
+            "Alpha\nBavo\n\nAlpha\nBravo",
+        ),
+        (
+            "== Intro\ntext\n",
+            0,
+            "== Preface\n== Intro\ntext\n",
+            "== Preface\n= Intro\ntext\n",
+        ),
+        ("== Preface\n== Intro", 11, "== Intro", "= Intro"),
+    ];
+    for (i, (file, deleted, pushed, merged)) in cases.into_iter().enumerate() {
+        let docs = format!("docs{i}");
+        let remote = app.workspace(&docs, &[("main.typ", file)]).await;
+        let grace = app.sign_in("grace").await;
+        let session = grace.start_session(&docs).await;
+        let mut g = session.live().await;
+        g.open("main.typ").await;
+        let doc_id = g.doc_id("main.typ").unwrap().to_vec();
+        let mut offline = g.take("main.typ");
+        g.vanish();
+        support::live::edit(&mut offline, |t, txn| t.remove_range(txn, deleted, 1));
 
-    let pushed = "Alpha\nBravo\n\nAlpha\nBravo";
-    remote.push("Copy", &[("main.typ", pushed)]);
-    session.saved("main.typ", pushed).await;
+        remote.push("Similar lines", &[("main.typ", pushed)]);
+        session.saved("main.typ", pushed).await;
 
-    let mut g = session.live().await;
-    g.reopen("main.typ", offline, &doc_id).await;
-    session
-        .saved("main.typ", "Alpha\nBavo\n\nAlpha\nBravo")
-        .await;
+        let mut g = session.live().await;
+        g.reopen("main.typ", offline, &doc_id).await;
+        session.saved("main.typ", merged).await;
+    }
 }
 
 /// A push changes the file Ada has open. Her cursor stays where it was: what
