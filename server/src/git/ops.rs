@@ -144,21 +144,19 @@ fn sides<'r>(
         head: tree(head)?,
         session: tree(session)?,
     };
-    let entry = |tree: &git2::Tree, path: &str| {
-        let entry = tree.get_path(Path::new(path)).ok()?;
-        Some((entry.id(), file_mode(&entry)))
-    };
     let (mut base_update, mut head_update) = (TreeUpdateBuilder::new(), TreeUpdateBuilder::new());
     for (from, to) in current_renames(&changed_files(repo, base, session)?, renames) {
-        let Some((id, mode)) = entry(&sides.base, from) else {
+        // Left alone if the branch deleted the file, which stays as one the
+        // session added; put a folder or a link in its place; or has something
+        // else where it moved to.
+        let (Some((id, mode)), Some((their_id, their_mode))) =
+            (plain_file(&sides.base, from), plain_file(&sides.head, from))
+        else {
             continue;
         };
-        let theirs = entry(&sides.head, from);
-        // The branch has another file under the new name; or it deleted this
-        // one, and the session's file stays as one it added.
-        let (None, Some((their_id, their_mode))) = (entry(&sides.head, to), theirs) else {
+        if !is_free(&sides.base, to) || !is_free(&sides.head, to) {
             continue;
-        };
+        }
         base_update.remove(from)?;
         base_update.upsert(to, id, mode)?;
         head_update.remove(from)?;
@@ -780,11 +778,9 @@ pub fn resolve(
     let tip = repo.refname_to_id(session_ref)?;
     let tip_commit = repo.find_commit(tip)?;
 
-    // Another file the default branch has under the new name is what it clashes with.
-    let theirs_path = match head_tree.get_path(Path::new(path)) {
-        Ok(_) => path,
-        Err(_) => path_before,
-    };
+    // The same file as the one compared in `sides`.
+    let moved = is_free(&head_tree, path) && plain_file(&head_tree, path_before).is_some();
+    let theirs_path = if moved { path_before } else { path };
     let theirs = head_tree.get_path(Path::new(theirs_path)).ok();
 
     // The choice was made looking at an older text than the session has now.
@@ -860,6 +856,28 @@ pub fn resolve(
     )?;
     set_ref(repo, session_ref, new_tip, "resolve")?;
     Ok(Resolved::Done(new_base))
+}
+
+/// The file `path` in `tree`; `None` if that is a folder or a link, or nothing.
+fn plain_file(tree: &git2::Tree, path: &str) -> Option<(Oid, FileMode)> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let is_plain =
+        entry.kind() == Some(ObjectType::Blob) && entry.filemode() != i32::from(FileMode::Link);
+    is_plain.then(|| (entry.id(), file_mode(&entry)))
+}
+
+/// Whether `tree` has nothing at `path` and no file where it needs a folder.
+fn is_free(tree: &git2::Tree, path: &str) -> bool {
+    let path = Path::new(path);
+    let mut folders = path
+        .ancestors()
+        .skip(1)
+        .filter(|f| !f.as_os_str().is_empty());
+    tree.get_path(path).is_err()
+        && folders.all(|folder| {
+            let entry = tree.get_path(folder);
+            entry.map_or(true, |entry| entry.kind() == Some(ObjectType::Tree))
+        })
 }
 
 fn file_mode(entry: &git2::TreeEntry) -> FileMode {
@@ -1460,6 +1478,73 @@ mod tests {
             read_file(&repo, commit, "lib/util.typ").unwrap().unwrap(),
             b"#let x = 2\n"
         );
+    }
+
+    /// Main puts something that isn't that file where a renamed file was, or
+    /// where it moved to: nothing of main's moves along with the rename.
+    #[test]
+    fn a_rename_does_not_carry_along_what_main_put_in_its_place() {
+        // Renames `main.typ` to `to`, has main put `at` in place of `main.typ`
+        // or next to it, and commits.
+        let commit = |to: &str, removes: bool, at: &str, mode: FileMode| {
+            let (dir, _remote, repo) = fixture();
+            let (session, base) = start_session(&repo);
+            let renames = [("main.typ".to_owned(), to.to_owned())];
+            let [(from, to)] = &renames;
+            let rename = Change::Rename {
+                from: from.clone(),
+                to: to.clone(),
+            };
+            let tip = commit_changes(&repo, &session, &[rename], &author(), "Autosave").unwrap();
+
+            let sig = editor_signature().unwrap();
+            let parent = repo.find_commit(base).unwrap();
+            let mut tree = parent.tree().unwrap();
+            if removes {
+                let mut update = TreeUpdateBuilder::new();
+                update.remove("main.typ").unwrap();
+                tree = repo
+                    .find_tree(update.create_updated(&repo, &tree).unwrap())
+                    .unwrap();
+            }
+            let mut update = TreeUpdateBuilder::new();
+            let blob = repo.blob(b"lib/util.typ").unwrap();
+            update.upsert(at, blob, mode).unwrap();
+            tree = repo
+                .find_tree(update.create_updated(&repo, &tree).unwrap())
+                .unwrap();
+            let main = Some("refs/heads/main");
+            repo.commit(main, &sig, &sig, "Outside", &tree, &[&parent])
+                .unwrap();
+
+            let listed: Vec<String> = conflicts(&repo, "main", base, tip, &renames)
+                .unwrap()
+                .into_iter()
+                .map(|conflict| conflict.path)
+                .collect();
+            let done = squash(&repo, "main", base, tip, &author(), "Move", &[], &renames).unwrap();
+            let files = match done {
+                Squash::Committed(commit) => Some(paths(&repo, commit)),
+                _ => None,
+            };
+            drop((parent, tree));
+            drop(dir);
+            (listed, files)
+        };
+
+        // A folder stays where main put it.
+        let (listed, files) = commit("final.typ", true, "main.typ/chapter.typ", FileMode::Blob);
+        assert!(listed.is_empty());
+        assert_eq!(
+            files.unwrap(),
+            ["final.typ", "lib/util.typ", "main.typ/chapter.typ"]
+        );
+        // A link is not turned into a file with the link's target as its text.
+        let (listed, files) = commit("final.typ", false, "main.typ", FileMode::Link);
+        assert_eq!((listed, files), (vec!["main.typ".to_owned()], None));
+        // A file named like the folder it moved to is a conflict, not an error.
+        let (listed, files) = commit("notes/main.typ", false, "notes", FileMode::Blob);
+        assert_eq!((listed, files), (vec!["notes".to_owned()], None));
     }
 
     #[test]
