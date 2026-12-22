@@ -59,6 +59,22 @@ pub fn uses(repo: &Repository, commit: Oid) -> Result<Uses> {
     Ok(uses)
 }
 
+/// `paths` and every file that uses one of them, directly or through others.
+pub fn reached(uses: &[Uses], paths: &[String]) -> BTreeSet<String> {
+    let mut reached: BTreeSet<String> = paths.iter().cloned().collect();
+    loop {
+        let before = reached.len();
+        for (user, used) in uses.iter().flatten() {
+            if !used.is_disjoint(&reached) {
+                reached.insert(user.clone());
+            }
+        }
+        if reached.len() == before {
+            return reached;
+        }
+    }
+}
+
 fn strings_in(node: &SyntaxNode, found: &mut HashSet<String>) {
     if node.kind() == SyntaxKind::Str
         && let Some(string) = node.cast::<ast::Str>()

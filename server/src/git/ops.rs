@@ -65,7 +65,7 @@ pub struct ChangedFile {
 
 /// The recorded renames `(from, to)` that are renames right now: `from` is
 /// gone from the session and `to` is new in it.
-fn current_renames<'a>(
+pub fn current_renames<'a>(
     changed: &[ChangedFile],
     renames: &'a [(String, String)],
 ) -> Vec<&'a (String, String)> {
@@ -868,6 +868,42 @@ fn fork_point<'r>(head: &git2::Commit<'r>, settled: &[Settled]) -> Result<git2::
     Ok(head.clone())
 }
 
+/// The tree `head` would have with what the session changed since `base`, or
+/// the files that don't merge cleanly.
+fn merged<'r>(
+    repo: &'r Repository,
+    head: Oid,
+    base: Oid,
+    session: Oid,
+    renames: &[(String, String)],
+) -> Result<std::result::Result<git2::Tree<'r>, Vec<String>>> {
+    let sides = sides(repo, head, base, session, renames)?;
+    let mut merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
+    let conflicting = conflicts_in(&merged, &sides)?;
+    if !conflicting.is_empty() {
+        return Ok(Err(conflicting));
+    }
+    Ok(Ok(repo.find_tree(merged.write_tree_to(repo)?)?))
+}
+
+/// What `squash` would put on top of `head`, as a commit on no branch; `None`
+/// if it wouldn't merge cleanly.
+pub fn preview_squash(
+    repo: &Repository,
+    head: Oid,
+    base: Oid,
+    session: Oid,
+    renames: &[(String, String)],
+) -> Result<Option<Oid>> {
+    let Ok(tree) = merged(repo, head, base, session, renames)? else {
+        return Ok(None);
+    };
+    let sig = editor_signature()?;
+    let head = repo.find_commit(head)?;
+    let commit = repo.commit(None, &sig, &sig, "Chosen files", &tree, &[&head])?;
+    Ok(Some(commit))
+}
+
 /// Squashes what the session changed since `base` into one commit on top of
 /// `branch`, for `push` to move the branch to. Writes nothing if the branch
 /// changed the same files in a way that doesn't merge cleanly.
@@ -895,14 +931,10 @@ pub fn squash(
         return Ok(Squash::NothingToCommit);
     }
 
-    let sides = sides(repo, head.id(), base, session, renames)?;
-    let mut merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
-    let conflicting = conflicts_in(&merged, &sides)?;
-    if !conflicting.is_empty() {
-        return Ok(Squash::Conflicts(conflicting));
-    }
-
-    let tree = repo.find_tree(merged.write_tree_to(repo)?)?;
+    let tree = match merged(repo, head.id(), base, session, renames)? {
+        Ok(tree) => tree,
+        Err(conflicting) => return Ok(Squash::Conflicts(conflicting)),
+    };
     let author = signature(author)?;
     let committer = editor_signature()?;
     if settled.is_empty() {

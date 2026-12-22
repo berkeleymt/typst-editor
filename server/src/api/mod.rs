@@ -1,6 +1,7 @@
 //! HTTP JSON routes. Thin: each one checks who is asking and calls into the other modules.
 
 mod browse;
+mod check;
 mod commit;
 mod documents;
 mod drafts;
@@ -48,6 +49,7 @@ pub fn routes() -> Router<AppState> {
         .merge(files::routes())
         .merge(restore::routes())
         .merge(live::routes())
+        .merge(check::routes())
         .merge(commit::routes())
         .merge(drafts::routes())
         .merge(resolve::routes())
