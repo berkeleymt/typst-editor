@@ -24,7 +24,9 @@ function relative(from: string[], path: string) {
 /** Puts the name in place of the whole string, also what is after the cursor. */
 function replaceString(view: EditorView, completion: Completion, from: number, to: number) {
   const after = view.state.sliceDoc(to, view.state.doc.lineAt(to).to)
-  const rest = /^(?:[^"\\]|\\.)*(?=")/.exec(after)?.[0] ?? ''
+  // An even number of quotes means that this string has no end yet, and the next one starts another.
+  const closed = (after.replace(/\\./g, '').match(/"/g)?.length ?? 0) % 2 === 1
+  const rest = (closed && /^(?:[^"\\]|\\.)*(?=")/.exec(after)?.[0]) || ''
   view.dispatch({
     ...insertCompletionText(view.state, completion.label, from, to + rest.length),
     annotations: pickedCompletion.of(completion),

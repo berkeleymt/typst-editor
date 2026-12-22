@@ -174,7 +174,7 @@ test('several missing files are each named where they are used', async ({ startS
 
 test('image names complete, from the folder of the file or of the workspace', async ({ startSession }) => {
   const [person] = await startSession(
-    { 'chapters/one.typ': '#image("")\n#image(\n  "old.png")\n', 'images/diagram.png': '' },
+    { 'chapters/one.typ': '#image("")\n#image(\n  "old.png")\n#image(alt: "Chart")\n', 'images/diagram.png': '' },
     'Alice',
   )
   const { page } = person
@@ -197,4 +197,11 @@ test('image names complete, from the folder of the file or of the workspace', as
   await relative.click()
   await expect.poll(() => person.text()).toContain('"../images/diagram.png")')
   expect(await person.text()).not.toContain('old.png')
+
+  // A name that has no closing quote yet doesn't reach into the next string.
+  await cursorBefore(4, 'alt: "Chart")')
+  await page.keyboard.type('"')
+  await page.keyboard.press('Control+Space')
+  await relative.click()
+  await expect.poll(() => person.text()).toContain('#image("../images/diagram.pngalt: "Chart")')
 })
