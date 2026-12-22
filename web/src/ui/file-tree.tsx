@@ -111,6 +111,8 @@ const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name)
 /** The folders a path is in, outermost first. */
 const foldersTo = (path: string) => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
 
+const storedFolders = (key?: string) => new Set((key && localStorage.getItem(key)?.split('\n')) || [])
+
 function foldersIn(nodes: TreeNode[]): string[] {
   return nodes.flatMap((n) => (n.children ? [n.path, ...foldersIn(n.children)] : []))
 }
@@ -122,7 +124,8 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
 
 export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, storageKey, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
-  const [opened, setOpened] = useState(() => new Set((storageKey && localStorage.getItem(storageKey)?.split('\n')) || []))
+  const [opened, setOpened] = useState(() => storedFolders(storageKey))
+  const saved = useRef(opened)
   const open = (paths: string[]) => setOpened((old) => new Set([...old, ...paths]))
   // The folders of the open file open with it, and can be closed again.
   const [revealed, setRevealed] = useState<string>()
@@ -132,8 +135,13 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
   }
   useEffect(() => {
     if (!storageKey) return
+    // Only what changed here is written, as another tab may have changed other folders.
+    const stored = storedFolders(storageKey)
+    for (const path of saved.current) if (!opened.has(path)) stored.delete(path)
+    for (const path of opened) if (!saved.current.has(path)) stored.add(path)
+    saved.current = opened
     try {
-      localStorage.setItem(storageKey, [...opened].join('\n'))
+      localStorage.setItem(storageKey, [...stored].join('\n'))
     } catch {
       // The browser's storage is full: the folders are only remembered until the page closes.
     }
