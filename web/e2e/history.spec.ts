@@ -593,3 +593,21 @@ test('an address from before the history moved into the editor still works', asy
   await expect(page.getByRole('button', { name: 'Back to now' })).toBeVisible()
   await expect(alice.content).toHaveText('Fifteen rooms.')
 })
+
+test('the files of an old version are only its own, and pointing at one loads its old text', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'notes.md': 'Notes' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'New folder' }).click()
+  await page.getByLabel('Folder name').fill('drafts')
+  await page.keyboard.press('Enter')
+  await expect(alice.fileRow('drafts')).toBeVisible()
+  await openHistory(alice)
+  await browseAt(page, 'Change main.typ, notes.md')
+  await expect(alice.fileRow('notes.md')).toBeVisible()
+  await expect(alice.fileRow('drafts')).toHaveCount(0)
+
+  const loaded = page.waitForResponse(/\/history\/[^/]+\/files\/notes\.md$/, { timeout: 10_000 })
+  await alice.fileRow('notes.md').hover()
+  expect((await loaded).ok()).toBe(true)
+})

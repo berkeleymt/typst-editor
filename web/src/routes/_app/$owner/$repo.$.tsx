@@ -283,7 +283,7 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
-  const loadAhead = useLoadAhead(socket, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
+  const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
   useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined)
 
   // The preview follows the open file unless it is kept on one.
@@ -768,7 +768,7 @@ function Workspace({ slug }: { slug: string }) {
                     onPoint={(path) => loadAhead(has(path) ? path : null)}
                     onKeep={tabs.keep}
                     onCreate={(path) => void createFile(path)}
-                    emptyFolders={emptyFolders}
+                    emptyFolders={browsed ? undefined : emptyFolders}
                     onCreateFolder={(path) => setNewFolders((old) => [...old, path])}
                     onRename={rename}
                     onDuplicate={(path) => void duplicate(path)}
