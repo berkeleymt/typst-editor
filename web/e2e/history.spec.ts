@@ -1,7 +1,7 @@
 /** The workspace's history, opened from the bottom bar, against the real server. */
 import type { Page } from '@playwright/test'
 
-import { expect, expectText, type Person, test } from './support/fixtures.ts'
+import { expect, expectText, LOADING, type Person, test } from './support/fixtures.ts'
 import type { Server } from './support/server.ts'
 
 const FILES = {
@@ -529,12 +529,12 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await expect(page.locator('.typst-pages')).toContainText('badgers', { timeout: 60_000 })
   await browseAt(page, 'Change main.typ, part.typ')
 
-  const preview = page.locator('.typst-pages')
-  await expect(preview).toContainText('badgers', { timeout: 60_000 })
+  const preview = alice.preview
+  await expect(preview).toContainText('badgers', LOADING)
   await expect(preview).not.toContainText('otters')
 
   await page.getByRole('row', { name: 'part.typ' }).click()
-  const editor = page.locator('.cm-content')
+  const editor = alice.content
   await expect(editor).toContainText('Sixteen badgers.')
   await editor.click()
   await page.keyboard.type('Changed ')
@@ -573,10 +573,10 @@ test("an old file that doesn't compile doesn't show another file's pages", async
   await openHistory(alice)
   await browseAt(page, 'Change good.typ, broken.typ, notes.md')
   await page.getByRole('row', { name: 'good.typ' }).click()
-  const preview = page.locator('.typst-pages')
-  await expect(preview).toContainText('badgers', { timeout: 60_000 })
+  const preview = alice.preview
+  await expect(preview).toContainText('badgers', LOADING)
   await page.getByRole('row', { name: 'broken.typ' }).click()
-  await expect(page.getByText('1 error', { exact: true })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible(LOADING)
   await expect(page.getByRole('row', { name: 'broken.typ' }).getByRole('img', { name: 'Has errors' })).toBeVisible()
   await expect(page.locator('.cm-lintRange-error')).toHaveText('"gone.typ"')
   await expect(preview).not.toContainText('badgers')
@@ -612,5 +612,5 @@ test('an address from before the history moved into the editor still works', asy
   await expect(shown(page)).toHaveAccessibleName('Change main.typ, chapters/rooms.typ')
   await page.goto(`${alice.session.workspacePage}/history/${id}?file=chapters/rooms.typ`)
   await expect(page.getByRole('button', { name: 'Back to now' })).toBeVisible()
-  await expect(page.locator('.cm-content')).toHaveText('Fifteen rooms.')
+  await expect(alice.content).toHaveText('Fifteen rooms.')
 })
