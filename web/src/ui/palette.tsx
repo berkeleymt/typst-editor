@@ -2,11 +2,12 @@ import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useContext, useEffect, useState } from 'react'
 import { Autocomplete, AutocompleteStateContext, Collection, Dialog, Header, Input, Menu, MenuItem, MenuSection, SearchField } from 'react-aria-components'
 
-import { FilePlus, FileText, Search } from './icons'
+import { FilePlus, Search } from './icons'
 import type { Command } from '../lib/commands'
 import { fuzzyFilter } from '../lib/fuzzy'
 import { announceTyping } from '../lib/quiet'
 import { Overlay } from './dialog'
+import { FileIcon } from './file-icon'
 import { Kbd } from './kbd'
 import { cls, shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
@@ -82,7 +83,7 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
         section: 'Files',
         label: path.split('/').at(-1)!,
         folder: path.split('/').slice(0, -1).join('/'),
-        icon: <FileText size={15} />,
+        icon: <FileIcon name={path} />,
         run: () => onOpenFile(path),
       }))
     if (typed.length > 1 && onOpenLine) {
