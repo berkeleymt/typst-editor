@@ -180,7 +180,7 @@ test('the uncommitted edits are above the commits and open the changes', async (
   await browseAt(page, 'Change main.typ, chapters/rooms.typ')
   await openList(page)
   await working(page).click()
-  await expect(page.getByRole('tab', { name: 'Uncommitted changes' }).or(page.getByRole('region', { name: 'Changes', exact: true })).first()).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /, history$/ })).toHaveText('main*')
 
   await page.keyboard.press('Escape')
@@ -212,8 +212,9 @@ test('the uncommitted edits are listed by their drafted description, or the one 
   await expect(top).toHaveText('Shorten the handbook1 file')
 
   await top.click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
   await panel.getByLabel('What changed').fill('Keep only the title')
+  await page.keyboard.press('Escape')
   await openList(page)
   await expect(top).toHaveText('Keep only the title1 file')
 })
@@ -531,6 +532,24 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await expect(editor).toContainText('Now ')
   await page.goBack()
   await expect(editor).toHaveText('Sixteen badgers.')
+})
+
+test("a commit's preview doesn't have what was just typed", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Sixteen badgers.\n' }, 'Alice')
+  const { page, preview } = alice
+  await alice.open('main.typ')
+  await look(page, 'Change main.typ')
+  await expect(preview).toContainText('badgers', LOADING)
+  await page.getByRole('tab', { name: /^main.typ/ }).click()
+  await alice.typeAtEndOf(1, ' Forty otters.')
+  await expect(preview).toContainText('otters')
+  // Before the autosave, while the file saved last is still the commit's.
+  await page.getByRole('tab', { name: /^Change main.typ/ }).click()
+  await expect(page.getByText(/^main\.typ at /)).toBeVisible()
+  await expect(preview).not.toContainText('otters')
+  await expect(preview).toContainText('badgers')
+  await page.getByRole('tab', { name: /^main.typ/ }).click()
+  await expect(preview).toContainText('otters')
 })
 
 test("keeping a commit's preview keeps the file it shows", async ({ startSession }) => {
