@@ -1,5 +1,6 @@
+import { foldedRanges } from '@codemirror/language'
 import { type EditorState, type Extension, Facet, RangeSet, StateField, type Text } from '@codemirror/state'
-import { EditorView, gutter, GutterMarker } from '@codemirror/view'
+import { type BlockInfo, EditorView, gutter, GutterMarker } from '@codemirror/view'
 import { diffLines } from 'diff'
 
 import { color } from './tokens.stylex'
@@ -113,8 +114,26 @@ const look = EditorView.theme({
   '.cm-change-removedBelow': { ...triangle, insetBlock: 'auto 0' },
 })
 
+/** A bar for a folded line that has changes hidden in it, unless it has one of its own. */
+function hiddenChange({ state }: EditorView, line: BlockInfo, shown: readonly GutterMarker[]): GutterMarker | null {
+  if (shown.includes(bars.added) || shown.includes(bars.changed)) return null
+  const { to } = state.doc.lineAt(line.from)
+  let isHiding = false
+  if (line.to > to) state.field(marks).between(to + 1, line.to, () => void (isHiding = true))
+  return isHiding ? bars.changed : null
+}
+
 /** Marks the lines that differ from `before`: added, changed, or with lines gone next to them. */
-export const changeGutter: Extension = [marks, look, gutter({ class: 'cm-changeGutter', markers: (view) => view.state.field(marks) })]
+export const changeGutter: Extension = [
+  marks,
+  look,
+  gutter({
+    class: 'cm-changeGutter',
+    markers: (view) => view.state.field(marks),
+    lineMarker: hiddenChange,
+    lineMarkerChange: ({ startState, state }) => foldedRanges(startState) !== foldedRanges(state),
+  }),
+]
 
 /** What the text is compared with; null while that isn't known. */
 export const compareWith = (before: string | null): Extension => original.of(before?.replace(/\r\n?/g, '\n') ?? null)

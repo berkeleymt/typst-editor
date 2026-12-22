@@ -1183,6 +1183,8 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
 
     let list = async || ada.get("/api/w/docs").await.json()["sessions"][0]["changed"].clone();
     assert_eq!(list().await, json!(["a.typ"]));
+    let before = ada.get(&format!("{}/base/moved.typ", session.path)).await;
+    assert_eq!(before.ok().text(), text("Theirs."));
 
     drop(held);
     let done = support::eventually(async || app.log().contains("session followed"));

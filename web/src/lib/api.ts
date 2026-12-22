@@ -27,7 +27,6 @@ import type { SessionView } from './generated/SessionView'
 import type { SourcePlace } from './generated/SourcePlace'
 import type { User } from './generated/User'
 import type { WorkspaceList } from './generated/WorkspaceList'
-import type { WorkspaceSummary } from './generated/WorkspaceSummary'
 import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 export class ApiError extends Error {
@@ -86,7 +85,7 @@ export const workspacesQuery = queryOptions({
   queryFn: () => json<WorkspaceList>('/api/workspaces'),
 })
 
-export const createWorkspace = (workspace: WorkspaceSummary) => json<void>('/api/workspaces', post(workspace))
+export const createWorkspace = (repo: string) => json<void>('/api/workspaces', post({ repo }))
 
 export const workspaceQuery = (slug: string) =>
   queryOptions({
