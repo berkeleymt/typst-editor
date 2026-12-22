@@ -783,6 +783,54 @@ async fn main_adding_the_same_content_as_a_restored_file_is_followed() {
     assert_eq!(support::names(&changes), ["link.typ"]);
 }
 
+/// A version from before a file was renamed goes back into the file under the
+/// name it has now, whether the rename is committed or not.
+#[tokio::test]
+async fn a_renamed_file_can_be_restored_to_before_its_rename() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    remote.push("First", &[("draft.typ", "First.\nAnd more.\n")]);
+    let first = remote.head().to_string();
+    let before_it = remote.parents(remote.head())[0].to_string();
+    remote.push("Second", &[("draft.typ", "Second.\nAnd more.\n")]);
+    let session = ada.start_session("docs").await;
+    let restore = format!("{}/restore", session.path);
+
+    session.rename("draft.typ", "essay.typ").await.ok();
+    // Another file taking the old name changes nothing.
+    session.write("draft.typ", "Another.\n").await.ok();
+    let body = json!({ "path": "essay.typ", "commit": first });
+    ada.post(&restore, body.clone()).await.ok();
+    assert_eq!(
+        session.read("essay.typ").await.text(),
+        "First.\nAnd more.\n"
+    );
+    session
+        .write("essay.typ", "Second.\nAnd more.\n")
+        .await
+        .ok();
+    ada.delete(&format!("{}/files/draft.typ", session.path))
+        .await
+        .ok();
+    session.commit("Rename the draft").await.ok();
+
+    session.rename("essay.typ", "paper.typ").await.ok();
+    let body = json!({ "path": "paper.typ", "commit": first });
+    ada.post(&restore, body).await.ok();
+    assert_eq!(
+        session.read("paper.typ").await.text(),
+        "First.\nAnd more.\n"
+    );
+    let files = session.files().await;
+    assert!(!files.contains(&"draft.typ".to_owned()), "{files:?}");
+
+    // Before it was there under any name.
+    let body = json!({ "path": "paper.typ", "commit": before_it });
+    ada.post(&restore, body).await.expect(StatusCode::NOT_FOUND);
+}
+
 /// Grace edits a file and commits it, or deletes it, while Ada looks at an old
 /// version: Ada is warned before she puts that version back, as she is while
 /// Grace's edits are uncommitted.

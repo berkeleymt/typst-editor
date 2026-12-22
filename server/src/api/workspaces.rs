@@ -423,7 +423,7 @@ async fn show_session(
             Ok((
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
-                ops::conflicts(r, &branch, base, tip)?,
+                ops::conflicts(r, &branch, base, tip, &renames)?,
             ))
         })
         .await?
@@ -757,6 +757,7 @@ async fn restore(
                 let version = match source {
                     Ok(commit) => {
                         let file = file.clone();
+                        let renames = db::session_renames(&db, session_id).await?;
                         repo.run(move |r| {
                             // Only history, as in `read_file_at`.
                             let head = ops::branch_head(r, &branch)?;
@@ -765,7 +766,15 @@ async fn restore(
                             {
                                 return Ok(None);
                             }
-                            ops::file_entry(r, commit, &file)
+                            if let Some(entry) = ops::file_entry(r, commit, &file)? {
+                                return Ok(Some(entry));
+                            }
+                            let renamed = renames.iter().find(|(_, to)| *to == file);
+                            let name = renamed.map_or(&file, |(from, _)| from);
+                            match ops::name_at(r, head, commit, name)? {
+                                Some(name) => ops::file_entry(r, commit, &name),
+                                None => Ok(None),
+                            }
                         })
                         .await?
                     }
@@ -943,6 +952,7 @@ async fn discard_file(
                                 &branch,
                                 base,
                                 &refname,
+                                &path,
                                 &path,
                                 ops::Keep::Theirs,
                                 ops::Seen::default(),
@@ -2046,6 +2056,10 @@ async fn commit(
                             }
                             None => None,
                         };
+                        for file in &mut settled {
+                            file.path_before =
+                                ops::name_before(r, base, tip, &renames, &file.path)?;
+                        }
                         // Set if the session's base moved without a commit being made.
                         let mut moved = None;
                         let mut attempt = 1;
@@ -2075,8 +2089,9 @@ async fn commit(
                                 }
                                 None => tip,
                             };
-                            let outcome =
-                                ops::squash(r, &branch, base, chosen, &author, &message, &settled)?;
+                            let outcome = ops::squash(
+                                r, &branch, base, chosen, &author, &message, &settled, &renames,
+                            )?;
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(Some((outcome, None, moved, paths)));
                             };
@@ -2285,10 +2300,9 @@ async fn resolve(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
                 let (refname, file) = (session.branch.clone(), path.clone());
+                let renames = db::session_renames(&db, session_id).await?;
                 let (resolved, before, after, started_from, folder) = repo
                     .run(move |r| {
-                        let started_from = ops::started_from(r, base, &file)?;
-                        let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         let tip = ops::ref_head(r, &refname)?;
                         // Where the session has a folder, taking the other side
                         // replaces every file in it.
@@ -2299,14 +2313,26 @@ async fn resolve(
                         };
                         // Nothing to settle: taking a side would drop the other's
                         // changes that merge cleanly.
-                        if !ops::is_conflicting(r, &branch, base, tip, &file)? {
+                        if !ops::is_conflicting(r, &branch, base, tip, &renames, &file)? {
                             return Ok((Resolved::Stale, None, None, None, folder));
                         }
+                        let name_before = ops::name_before(r, base, tip, &renames, &file)?;
+                        let started_from = ops::started_from(r, base, &name_before)?;
+                        let before = ops::read_file(r, tip, &file)?;
                         let seen = ops::Seen {
                             mine: mine_version.as_deref(),
                             theirs: theirs_seen.as_ref().map(|seen| seen.as_deref()),
                         };
-                        let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
+                        let resolved = ops::resolve(
+                            r,
+                            &branch,
+                            base,
+                            &refname,
+                            &file,
+                            &name_before,
+                            keep,
+                            seen,
+                        )?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         Ok((resolved, before, after, started_from, folder))
                     })

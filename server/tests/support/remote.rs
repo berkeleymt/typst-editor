@@ -114,6 +114,25 @@ impl Remote {
         .unwrap()
     }
 
+    /// Someone else moves a file and leaves it reading `content`.
+    pub fn rename(&self, from: &str, to: &str, content: &str) -> Oid {
+        let repo = self.repo();
+        let parent = repo.find_commit(self.head()).unwrap();
+        let blob = repo.blob(content.as_bytes()).unwrap();
+        let tree = git2::build::TreeUpdateBuilder::new()
+            .remove(from)
+            .unwrap()
+            .upsert(to, blob, git2::FileMode::Blob)
+            .unwrap()
+            .create_updated(&repo, &parent.tree().unwrap())
+            .unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        let head = Some("refs/heads/main");
+        repo.commit(head, &who, &who, "Rename", &tree, &[&parent])
+            .unwrap()
+    }
+
     pub fn head(&self) -> Oid {
         self.repo().refname_to_id("refs/heads/main").unwrap()
     }
