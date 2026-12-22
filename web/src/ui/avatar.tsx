@@ -26,7 +26,7 @@ const styles = stylex.create({
   // Centers the letters themselves; fonts leave uneven room above and below them.
   initials: { textBox: 'trim-both cap alphabetic' },
   image: { width: '100%', height: '100%', objectFit: 'cover' },
-  stack: { display: 'flex', alignItems: 'center', gap: 5 },
+  stack: { display: 'flex', alignItems: 'center', gap: 5, marginLeft: 4, marginRight: 8 },
   slot: { display: 'grid', borderRadius: radius.full, padding: 1.5 },
   ring: (tint: string) => ({ boxShadow: `0 0 0 1.5px ${tint}` }),
   ringed: { display: 'grid', borderRadius: radius.full },
