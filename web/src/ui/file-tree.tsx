@@ -316,8 +316,8 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
           selectedKeys={folder !== null ? [folder] : selected ? [selected] : []}
           onSelectionChange={(keys) => {
             // Pressing the selected row again reports nothing selected.
-            const path = ([...keys] as string[])[0] ?? folder
-            if (path === null || path === NEW) return
+            const path = ([...keys] as string[])[0] ?? folder ?? selected
+            if (!path || path === NEW) return
             if (folders.includes(path)) {
               setClicked({ folder: path, file: selected })
               toggle(path)
