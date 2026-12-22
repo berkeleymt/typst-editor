@@ -29,9 +29,9 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium
+      - run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps --only-shell chromium
         working-directory: web
-      - run: pnpm e2e random
+      - run: pnpm e2e random --no-deps
         working-directory: web
         env:
           E2E_RUNS: ${{ inputs.runs }}

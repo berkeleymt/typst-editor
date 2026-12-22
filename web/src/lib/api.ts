@@ -87,8 +87,11 @@ export const workspacesQuery = queryOptions({
 
 export const createWorkspace = (repo: string) => json<void>('/api/workspaces', post({ repo }))
 
-/** The organization or person a repository belongs to: `berkeleymt` in `berkeleymt/bmt-docs`. */
-export const repoOwner = (repo: string) => repo.split('/')[0]
+/** A repository's part of its workspace's address: `berkeleymt/bmt-docs` is at `/berkeleymt/bmt-docs`. */
+export function repoParams(fullName: string) {
+  const [owner, repo] = fullName.split('/')
+  return { owner, repo }
+}
 
 export const workspaceQuery = (slug: string) =>
   queryOptions({
