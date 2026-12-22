@@ -11,14 +11,18 @@ pub struct Remote {
 
 impl Remote {
     pub fn create(path: &Path, files: &[(&str, &str)]) -> Self {
+        let remote = Self::create_empty(path);
+        remote.push("Initial files", files);
+        remote
+    }
+
+    pub fn create_empty(path: &Path) -> Self {
         std::fs::create_dir_all(path).unwrap();
         let repo = Repository::init_bare(path).unwrap();
         repo.set_head("refs/heads/main").unwrap();
-        let remote = Self {
+        Self {
             path: path.to_owned(),
-        };
-        remote.push("Initial files", files);
-        remote
+        }
     }
 
     fn repo(&self) -> Repository {
