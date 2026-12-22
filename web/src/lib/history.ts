@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
-import { ApiError, encodePath, filesAtUrl, json, post, request, sessionUrl } from './api'
+import { encodePath } from '@/typst/files'
+import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
 import type { FileEdits } from './generated/FileEdits'
 import type { LogAuthor } from './generated/LogAuthor'
@@ -84,7 +85,7 @@ async function readContent(url: string): Promise<Content> {
 export const contentQuery = (slug: string, source: Source, path: string) =>
   queryOptions({
     queryKey: ['content', slug, source, path],
-    queryFn: () => readContent('saved' in source ? `/api/w/${slug}/saved/${source.saved}` : `${filesAtUrl(slug, source.commit)}/${encodePath(path)}`),
+    queryFn: () => readContent('saved' in source ? `/api/w/${slug}/saved/${source.saved}` : fileUrlAt(commitUrl(slug, source.commit), path)),
     staleTime: Infinity,
   })
 
