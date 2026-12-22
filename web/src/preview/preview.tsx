@@ -1,5 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace } from '@/lib/api'
@@ -147,6 +148,8 @@ type Props = {
 const COMPILE_LIMIT_MS = 30_000
 /** How long after the last change a new worker is started to replace a bloated one. */
 const REPLACE_AFTER_MS = 1000
+/** How long the pages of one file may wait for those of the next before they are taken away. */
+const SWITCH_WITHIN_MS = 300
 
 const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
 
@@ -209,6 +212,28 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
   const [pagesShown, setPagesShown] = useState<'none' | 'current' | 'stale'>('none')
   const isStarting = status.state === 'starting'
+  // The file that the pages on screen are of, which the header names. For the
+  // moment it takes to compile another one, the old name and pages both stay.
+  const named = useRef(main)
+  const [shownMain, setShownMain] = useState(main)
+  const nameCurrent = useRef(() => {
+    named.current = source.current.main
+    // In the same frame as the pages, which React doesn't draw.
+    flushSync(() => setShownMain(named.current))
+  })
+  useEffect(() => {
+    if (shownMain === main) return
+    const timer = window.setTimeout(
+      () => {
+        sheets.current?.clear()
+        setPagesShown('none')
+        setDiagnostics([])
+        nameCurrent.current()
+      },
+      isStarting ? 0 : SWITCH_WITHIN_MS,
+    )
+    return () => window.clearTimeout(timer)
+  }, [shownMain, main, isStarting])
   useEffect(() => (isStarting ? previewStarting() : undefined), [isStarting])
 
   useEffect(() => {
@@ -219,7 +244,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     // Without new pages the last good ones stay, but only those of the same document.
     const keepLast = () => {
       const isSame = shown.current >= first.current
-      if (!isSame) sheets.current?.clear()
+      if (!isSame) {
+        sheets.current?.clear()
+        nameCurrent.current()
+      }
       setPagesShown(isSame ? 'stale' : 'none')
     }
     // A new worker for the same document, which takes over once it has compiled it.
@@ -283,6 +311,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
       const current = data.id >= first.current
       if (current) {
         setDiagnostics(data.diagnostics)
+        nameCurrent.current()
         setStatus({ state: 'ok', ms: data.ms })
       }
       if (data.pages) {
@@ -290,6 +319,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
         sheets.current?.show(data.pages)
         shown.current = data.id
         setPagesShown('current')
+        // The last file's pages, after its name has gone.
+        if (!current && named.current === source.current.main) keepLast()
       } else if (current) {
         keepLast()
       }
@@ -454,7 +485,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     if (selection && !selection.isCollapsed) return
     if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 4) return
     if (place) return show(place)
-    if (!onClickPage) return
+    // A place on these pages says nothing about the next file.
+    if (!onClickPage || shownMain !== main) return
     for (const [index, sheet] of sheets.current?.all().entries() ?? []) {
       const { box, scale } = measure(sheet)
       const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom
@@ -495,7 +527,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader flush tinted title={main}>
+      <PaneHeader flush tinted title={shownMain}>
         {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />
