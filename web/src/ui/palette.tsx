@@ -34,8 +34,8 @@ type Props = {
   commands: Command[]
   onOpenFile: (path: string) => void
   /** Lines in files that have the typed text, listed below the files. */
-  lines?: { path: string; line: number; text: string }[]
-  onOpenLine?: (path: string, line: number) => void
+  lines?: { path: string; line: number; column: number; text: string }[]
+  onOpenLine?: (path: string, line: number, column: number) => void
   /** `lines` for the typed text are still on their way. */
   isSearching?: boolean
   /** The typed text changed, for looking up `lines`. */
@@ -82,12 +82,12 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
       }))
     if (typed.length > 1 && onOpenLine) {
       rows.push(
-        ...lines.slice(0, 50).map(({ path, line, text }) => ({
+        ...lines.slice(0, 50).map(({ path, line, column, text }) => ({
           id: `${path}:${line}`,
           label: text.trim(),
           folder: `${path}:${line}`,
           icon: <Search size={15} />,
-          run: () => onOpenLine(path, line),
+          run: () => onOpenLine(path, line, column),
         })),
       )
     }

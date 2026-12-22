@@ -7,6 +7,7 @@ import type * as Y from 'yjs'
 import { HistoryDialog } from '@/components/history-dialog'
 import { ResolveDialog } from '@/components/resolve-dialog'
 import {
+  ApiError,
   commitUrl,
   deleteFile,
   fileUrlAt,
@@ -90,7 +91,7 @@ function Workspace({ slug }: { slug: string }) {
   const { file } = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
-  const { data: workspace } = useSuspenseQuery(workspaceQuery(slug))
+  const { data: workspace, error: refused } = useSuspenseQuery(workspaceQuery(slug))
   const branch = workspace.default_branch
   const canEdit = workspace.role !== 'view'
 
@@ -205,13 +206,17 @@ function Workspace({ slug }: { slug: string }) {
     onError: (e) => failed("Couldn't start editing", e),
   })
 
-  const ended = useEffectEvent(() => {
+  const ended = useEffectEvent(async () => {
     switchTo(false)
-    void queryClient.invalidateQueries(workspaceQuery(slug))
+    try {
+      await queryClient.fetchQuery({ ...workspaceQuery(slug), retry: false })
+    } catch {
+      return
+    }
     toast({ tone: 'bad', title: 'Editing was closed', detail: `Someone discarded everything that was not committed. This is ${branch}.` })
   })
   useEffect(() => {
-    if (connection === 'ended') ended()
+    if (connection === 'ended') void ended()
   }, [connection])
 
   /** Runs a file operation, then reloads the tree. Says whether it worked. */
@@ -391,6 +396,17 @@ function Workspace({ slug }: { slug: string }) {
     </>
   )
 
+  if (refused instanceof ApiError && (refused.status === 403 || refused.status === 404)) {
+    return (
+      <EmptyState
+        icon={<Lock size={20} />}
+        title="You no longer have access"
+        action={<Button onPress={() => void navigate({ to: '/' })}>Back to workspaces</Button>}
+      >
+        Someone took you off {workspace.name}, or it was deleted.
+      </EmptyState>
+    )
+  }
   if (!files || !at) {
     return (
       <Frame bar={bar}>
@@ -525,7 +541,7 @@ function Workspace({ slug }: { slug: string }) {
         files={files.map((f) => f.path)}
         commands={commands}
         onOpenFile={show}
-        onOpenLine={(path, line) => openAt({ path, line, column: 1 })}
+        onOpenLine={(path, line, column) => openAt({ path, line, column })}
         onCreateFile={sessionId ? (path) => void createFile(path) : undefined}
         onClose={() => setPalette(null)}
       />

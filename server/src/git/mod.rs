@@ -1,6 +1,8 @@
 //! Git is the source of truth for every file. Each workspace has a bare clone
-//! on disk, owned by one worker thread: libgit2 repositories aren't
-//! thread-safe, and one writer at a time keeps ref updates simple.
+//! on disk with two worker threads, each with its own handle on it, as libgit2
+//! repositories aren't thread-safe. One does everything local, such as saving
+//! edits. The other does whatever talks to the remote, so that a slow remote
+//! holds up nothing else; it is the only one to move the default branch.
 
 pub mod github;
 pub mod ops;
@@ -9,6 +11,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -22,21 +25,24 @@ type Job = Box<dyn FnOnce(&Repository) + Send>;
 #[derive(Clone)]
 pub struct RepoHandle {
     jobs: mpsc::Sender<Job>,
+    remote_jobs: mpsc::Sender<Job>,
     path: Arc<PathBuf>,
     /// `owner/name`, and the App to authenticate as, when the remote is GitHub.
     github: Option<(Arc<github::GithubApp>, Arc<str>)>,
 }
 
 impl RepoHandle {
-    fn spawn(repo: Repository, github: Option<(Arc<github::GithubApp>, Arc<str>)>) -> Self {
-        let path = Arc::new(repo.path().to_owned());
-        let (jobs, queue) = mpsc::channel::<Job>();
-        std::thread::spawn(move || {
-            for job in queue {
-                job(&repo);
-            }
-        });
-        Self { jobs, path, github }
+    fn spawn(
+        local: Repository,
+        remote: Repository,
+        github: Option<(Arc<github::GithubApp>, Arc<str>)>,
+    ) -> Self {
+        Self {
+            path: Arc::new(local.path().to_owned()),
+            jobs: worker(local),
+            remote_jobs: worker(remote),
+            github,
+        }
     }
 
     /// What `ops::fetch` and `ops::push` should authenticate with right now.
@@ -52,21 +58,63 @@ impl RepoHandle {
         &self.path
     }
 
+    /// For work that never talks to the remote.
     pub async fn run<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Repository) -> Result<T> + Send + 'static,
     {
-        let (reply, result) = oneshot::channel();
-        self.jobs
-            .send(Box::new(move |repo| {
-                let _ = reply.send(f(repo));
-            }))
-            .map_err(|_| anyhow!("the repository worker stopped"))?;
-        result
-            .await
-            .context("the repository worker dropped a job")?
+        run_on(&self.jobs, f).await
     }
+
+    /// For work that fetches or pushes.
+    pub async fn run_remote<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Repository) -> Result<T> + Send + 'static,
+    {
+        run_on(&self.remote_jobs, f).await
+    }
+}
+
+fn worker(repo: Repository) -> mpsc::Sender<Job> {
+    let (jobs, queue) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        for job in queue {
+            job(&repo);
+        }
+    });
+    jobs
+}
+
+async fn run_on<T, F>(jobs: &mpsc::Sender<Job>, f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Repository) -> Result<T> + Send + 'static,
+{
+    let (reply, result) = oneshot::channel();
+    jobs.send(Box::new(move |repo| {
+        // Whoever asked may have given up while this waited for its turn.
+        if !reply.is_closed() {
+            let _ = reply.send(f(repo));
+        }
+    }))
+    .map_err(|_| anyhow!("the repository worker stopped"))?;
+    result
+        .await
+        .context("the repository worker dropped a job")?
+}
+
+/// Gives up on a remote that goes silent for this long. Call it once, before
+/// any repository is opened: the setting is libgit2's own, for all of them.
+pub fn set_remote_timeout(timeout: Duration) -> Result<()> {
+    let millis = timeout.as_millis().try_into()?;
+    // SAFETY: nothing else is using libgit2 yet.
+    unsafe {
+        git2::opts::set_server_connect_timeout_in_milliseconds(millis)?;
+        git2::opts::set_server_timeout_in_milliseconds(millis)?;
+    }
+    Ok(())
 }
 
 /// The bare clones of every workspace, opened on first use.
@@ -99,13 +147,19 @@ impl Repos {
         let path = self.dir.join(format!("{workspace_id}.git"));
         let url = format!("{}{repo}", self.remote_base);
         std::fs::create_dir_all(&self.dir)?;
-        let opened = tokio::task::spawn_blocking(move || ops::open_or_clone(&path, &url)).await??;
+        let (local, remote) = tokio::task::spawn_blocking(move || {
+            anyhow::Ok((
+                ops::open_or_clone(&path, &url)?,
+                ops::open_or_clone(&path, &url)?,
+            ))
+        })
+        .await??;
         let mut open = self.open.lock().unwrap();
         let github = self.github.clone().map(|app| (app, Arc::from(repo)));
-        // Another request may have opened it meanwhile; keep the first worker.
+        // Another request may have opened it meanwhile; keep the first workers.
         Ok(open
             .entry(workspace_id)
-            .or_insert_with(|| RepoHandle::spawn(opened, github))
+            .or_insert_with(|| RepoHandle::spawn(local, remote, github))
             .clone())
     }
 }
