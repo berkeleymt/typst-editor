@@ -1,4 +1,4 @@
-/** Images in the history. */
+/** Images in the history and in the uncommitted changes. */
 import type { Page } from '@playwright/test'
 
 import { picture } from './support/documents.ts'
@@ -13,7 +13,7 @@ async function openNewest({ page, session }: Person) {
   await page.goto(`${session.workspacePage}/history?entry=${entries[0].id}`)
 }
 
-const image = (page: Page, name: string) => page.getByRole('article').getByRole('img', { name, exact: true })
+const image = (page: Page, name: string) => page.locator('article, .cm-diff-header').getByRole('img', { name, exact: true })
 
 async function expectDrawn(page: Page, name: string, width: number) {
   await expect(image(page, name)).toBeVisible()
@@ -54,4 +54,46 @@ test('a settled conflict about an image shows both versions and the result', asy
   await expectDrawn(page, 'logo.svg, in the editor', 40)
   await expectDrawn(page, 'logo.svg, on main', 60)
   await expectDrawn(page, 'logo.svg', 60)
+})
+
+test('uncommitted images are shown in the changes, and make room for themselves', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'logo.svg': picture('red'), 'old.svg': picture('green'), 'z.typ': 'Last' }, 'Alice')
+  const { page, session } = alice
+  const tall = picture('blue').replace('height="40"', 'height="380"')
+  await alice.open('main.typ')
+  await alice.replace('logo.svg', tall)
+  await alice.replace('new.png', PIXEL)
+  await alice.delete('old.svg')
+  await alice.replace('z.typ', 'Last edited')
+  await page.setViewportSize({ width: 1400, height: 400 })
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+
+  // The images above it load after it is opened, and don't push it away.
+  await page.route(`**${session.api}/{files,base}/*.svg`, async (route) => {
+    await page.waitForTimeout(500)
+    await route.continue()
+  })
+  await panel.getByRole('row', { name: 'z.typ', exact: true }).click()
+  const last = page.locator('.cm-line.cm-diff-added', { hasText: 'Last edited' })
+  await expect(last).toBeInViewport()
+  await page.waitForTimeout(1500)
+  await expect(last).toBeInViewport()
+
+  // A file is shown from its header on, also when its image is taller than the window.
+  await panel.getByRole('row', { name: 'logo.svg', exact: true }).click()
+  await expectDrawn(page, 'logo.svg, before', 40)
+  await expectDrawn(page, 'logo.svg, after', 40)
+  await expectDrawn(page, 'new.png', 1)
+  await expectDrawn(page, 'old.svg', 40)
+  await expect(page.getByText('Before', { exact: true })).toBeInViewport()
+  await expect(panel.getByRole('row', { name: 'logo.svg', exact: true }).getByRole('img', { name: /added, \d+ removed/ })).toHaveCount(0)
+
+  await page.setViewportSize({ width: 1400, height: 1000 })
+  const [picturePlace, nextFile] = await Promise.all([image(page, 'logo.svg, after').boundingBox(), page.getByRole('button', { name: 'Edit file new.png' }).boundingBox()])
+  expect(picturePlace!.height).toBe(380)
+  expect(nextFile!.y).toBeGreaterThan(picturePlace!.y + 380)
+
+  await alice.replace('logo.svg', tall.replace('width="40"', 'width="60"'))
+  await expectDrawn(page, 'logo.svg, after', 60)
 })
