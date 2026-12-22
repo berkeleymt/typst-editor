@@ -32,6 +32,7 @@ export {
   Folder,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   GitCommit as GitCommitHorizontal,
   ClockCounterClockwise as History,
   Image,

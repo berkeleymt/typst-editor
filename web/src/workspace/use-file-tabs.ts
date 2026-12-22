@@ -17,19 +17,16 @@ function withFile(tabs: Tabs, path: string): Tabs {
   return { ...tabs, paths: isReplacing ? paths.map((p) => (p === passing ? path : p)) : [...paths, path], passing: path }
 }
 
-// Kept for this browser tab, so that they are still there after a look at the history.
+// Kept for this browser tab, so that they are still there after a reload.
 const storageKey = (workspace: string) => `typst-editor:tabs:${workspace}`
 const none: Tabs = { paths: [], passing: null, shown: undefined }
 const remembered = (workspace: string): Tabs => JSON.parse(sessionStorage.getItem(storageKey(workspace)) ?? 'null') ?? none
 
-/** The file that was showing when this browser tab last had the workspace open. */
-export const lastShown = (workspace: string) => remembered(workspace).shown
-
 /** The open files. The address says which one is showing; `show` changes it. */
 export function useFileTabs(workspace: string, file: string | undefined, show: (path: string | undefined, isRenamed?: boolean) => void) {
   const [tabs, setTabs] = useState<Tabs>(() => {
-    if (!file) return none
     const before = remembered(workspace)
+    if (!file) return { ...before, shown: undefined }
     // A file opened by its address stays.
     return before.paths.includes(file) ? { ...before, shown: file } : { paths: [...before.paths, file], passing: before.passing, shown: file }
   })
@@ -45,10 +42,11 @@ export function useFileTabs(workspace: string, file: string | undefined, show: (
       setTabs((old) => ({ ...withFile(old, path), passing: old.passing === path ? null : old.passing }))
       show(path)
     },
-    close(path: string) {
+    /** Closes a tab; `go` shows the next one if it was the open file's. */
+    close(path: string, go: (next: string | undefined) => void = show) {
       const left = tabs.paths.filter((p) => p !== path)
       setTabs({ ...tabs, paths: left })
-      if (path === file) show(left[Math.min(tabs.paths.indexOf(path), left.length - 1)])
+      if (path === file) go(left[Math.min(tabs.paths.indexOf(path), left.length - 1)])
     },
     /** A file, or every file in a folder, has a new name. */
     moved(from: string, to: string) {
