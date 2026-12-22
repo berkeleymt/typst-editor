@@ -184,8 +184,8 @@ test('the uncommitted edits are above the commits and open the changes', async (
   await browseAt(page, 'Change main.typ, chapters/rooms.typ')
   await openList(page)
   await working(page).click()
-  await expect(page.getByRole('tab', { name: 'Uncommitted changes' }).or(page.getByRole('region', { name: 'Changes', exact: true })).first()).toBeVisible()
-  await expect(page.getByRole('button', { name: /, history$/ })).toHaveText('main*')
+  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /, history$/, includeHidden: true })).toHaveText('main')
 
   await page.keyboard.press('Escape')
   await alice.open('chapters/rooms.typ')
@@ -237,8 +237,9 @@ test('the uncommitted edits are listed by their drafted description, or the one 
   await expect(top).toHaveText('Shorten the handbook1 file')
 
   await top.click()
-  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
   await panel.getByLabel('What changed').fill('Keep only the title')
+  await page.keyboard.press('Escape')
   await openList(page)
   await expect(top).toHaveText('Keep only the title1 file')
 })

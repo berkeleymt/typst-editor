@@ -125,7 +125,7 @@ export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
   return (
     <DialogTrigger isOpen={about !== null} onOpenChange={(isOpen) => onAbout(isOpen ? {} : null)}>
       {trigger}
-      <Floating placement="top start">
+      <Floating placement="bottom end">
         <Dialog aria-label="History" className={cls(styles.box)}>
           <Commits {...list} path={about?.path} folder={about?.folder} onAll={() => onAbout({})} onClose={() => onAbout(null)} />
         </Dialog>

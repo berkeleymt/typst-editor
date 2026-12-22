@@ -151,7 +151,7 @@ test('an address opens the list of changes, with and without a file', async ({ s
   await expect.poll(() => alice.savedText('main.typ')).toMatch(/ more$/)
 
   const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
-  for (const search of ['?file=main.typ&commit=true', '?commit=true']) {
+  for (const search of ['?file=main.typ&committing=true', '?committing=true']) {
     await page.goto(new URL(page.url()).pathname + search)
     await expect(panel.getByRole('button', { name: 'Commit 1 file to main' })).toBeVisible()
     await page.keyboard.press('Escape')
@@ -660,18 +660,6 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   await expect.poll(() => bob.text()).toBe('Main together')
   await bob.commit('Edit together')
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
-})
-
-test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
-  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
-  const branch = (person: typeof alice) => person.page.getByRole('button', { name: /, history$/ })
-  await alice.open('main.typ')
-  await bob.open('main.typ')
-  await expect(branch(alice)).toHaveText('main')
-  await alice.typeAtEndOf(1, ' changed')
-  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main*')
-  await alice.commit('Change main')
-  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main')
 })
 
 test("a file's menu duplicates, downloads, copies its path and shows its history", async ({ startSession }) => {

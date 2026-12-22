@@ -638,6 +638,34 @@ function Workspace({ slug }: { slug: string }) {
         </Menu>
       </BarGroup>
       {others.length > 0 && <People people={others} />}
+      <HistoryMenu
+        slug={slug}
+        branch={branch}
+        trigger={
+          browsed ? (
+            <CommitButton commit={browsed} summary={browsedEntry?.summary} />
+          ) : (
+            <BranchButton branch={branch} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
+          )
+        }
+        about={historyAbout}
+        onAbout={setHistoryAbout}
+        query={historyQuery}
+        onQuery={setHistoryQuery}
+        working={joinedId && joined ? { session: joined, form: commitForm } : null}
+        onOpenWorking={(path) => (path ? showChanges(path) : void navigate({ search: { file, commit: openCommit, committing: true } }))}
+        selected={openCommit}
+        onOpen={({ id }, names) => {
+          setOpenedFor(names.length > 0 ? { commit: id, names } : null)
+          showCommit(id)
+        }}
+        onBrowse={(commit) => void browseAt(commit)}
+      />
+      {browsed && (
+        <Button size="sm" onPress={backToNow}>
+          Back to now
+        </Button>
+      )}
       {sessionId ? (
         session && (
           <ChangesMenu
@@ -737,30 +765,6 @@ function Workspace({ slug }: { slug: string }) {
         }
         status={
           <StatusBar flush bare>
-            <HistoryMenu
-              slug={slug}
-              branch={branch}
-              trigger={
-                browsed ? (
-                  <CommitButton commit={browsed} summary={browsedEntry?.summary} />
-                ) : (
-                  <BranchButton slug={slug} branch={branch} session={sessionId} hasChanges={canCommit} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
-                )
-              }
-              about={historyAbout}
-              onAbout={setHistoryAbout}
-              query={historyQuery}
-              onQuery={setHistoryQuery}
-              working={joinedId && joined ? { session: joined, form: commitForm } : null}
-              onOpenWorking={(path) => (path ? showChanges(path) : void navigate({ search: { file, commit: openCommit, committing: true } }))}
-              selected={openCommit}
-              onOpen={({ id }, names) => {
-                setOpenedFor(names.length > 0 ? { commit: id, names } : null)
-                showCommit(id)
-              }}
-              onBrowse={(commit) => void browseAt(commit)}
-            />
-            {browsed && <StatusItem onPress={backToNow}>Back to now</StatusItem>}
             {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
             {sessionId && connection === 'signed-out' && (
               <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>

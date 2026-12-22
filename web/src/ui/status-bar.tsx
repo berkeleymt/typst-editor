@@ -7,7 +7,6 @@ import { Floating } from './menu'
 import { type ListedProblem, ProblemList } from './problem-list'
 import { cls, shared } from './styles'
 import { color, radius, text } from './tokens.stylex'
-import { Tooltip } from './tooltip'
 
 const styles = stylex.create({
   bar: {
@@ -25,7 +24,6 @@ const styles = stylex.create({
   bare: { borderTopWidth: 0 },
   item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap' },
   hovered: { backgroundColor: color.hover, color: color.ink },
-  notice: { minWidth: 0, backgroundColor: color.accentSoft, color: color.accentText },
   space: { flexGrow: 1 },
   bad: { color: color.bad },
   warn: { color: color.warn },
@@ -46,24 +44,6 @@ export function StatusItem({ onPress, children }: { onPress?: () => void; childr
     </Button>
   )
 }
-
-type StatusButtonProps = {
-  /** Read out in place of the text, which it has to contain. */
-  label: string
-  tooltip: string
-  /** The screen isn't showing the usual. */
-  isNotice?: boolean
-  children: ReactNode
-}
-
-/** One that opens something, inside a `DialogTrigger`. */
-export const StatusButton = ({ label, tooltip, isNotice, children }: StatusButtonProps) => (
-  <Tooltip label={tooltip} side="top">
-    <Button aria-label={label} className={(s) => cls(styles.item, isNotice && styles.notice, s.isHovered && !isNotice && styles.hovered, s.isFocusVisible && shared.focus)}>
-      {children}
-    </Button>
-  </Tooltip>
-)
 
 const problemText = {
   offline: 'Offline. Your edits are kept and sync when you reconnect.',
