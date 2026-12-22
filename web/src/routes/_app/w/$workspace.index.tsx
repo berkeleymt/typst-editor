@@ -189,6 +189,7 @@ function Workspace({ slug }: { slug: string }) {
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
+  const [lastRevealed, setLastRevealed] = useState<string>()
   const [problems, setProblems] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
@@ -628,6 +629,8 @@ function Workspace({ slug }: { slug: string }) {
                     people={people}
                     canEdit={sessionId !== null}
                     storageKey={foldersKey(slug)}
+                    lastRevealed={lastRevealed}
+                    onReveal={setLastRevealed}
                     onSelect={show}
                     onKeep={tabs.keep}
                     onCreate={(path) => void createFile(path)}

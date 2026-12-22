@@ -78,7 +78,18 @@ test('the folders of changed files start open in the sidebar', async ({ startSes
   await row('Changed files', 'drafts').click()
   await expect(row('Changed files', 'intro.typ')).toBeHidden()
 
-  await page.getByRole('radiogroup', { name: 'Sidebar' }).getByText('Files').click()
+  const sidebar = page.getByRole('radiogroup', { name: 'Sidebar' })
+  await sidebar.getByText('Files').click()
+  await expect(row('Files', 'drafts')).toHaveAttribute('aria-expanded', 'false')
+
+  // The open file's folder stays closed after a look at the changes.
+  await alice.open('drafts/intro.typ')
+  await expect(row('Files', 'drafts')).toHaveAttribute('aria-expanded', 'true')
+  await row('Files', 'drafts').click()
+  await expect(row('Files', 'drafts')).toHaveAttribute('aria-expanded', 'false')
+  await sidebar.getByText('Changes').click()
+  await expect(row('Changed files', 'intro.typ')).toBeVisible()
+  await sidebar.getByText('Files').click()
   await expect(row('Files', 'drafts')).toHaveAttribute('aria-expanded', 'false')
 })
 
@@ -590,6 +601,7 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
 test('the row a menu was opened on is outlined until the menu closes', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
   const { page } = alice
+  await alice.open('drafts/intro.typ')
   await alice.open('main.typ')
   const row = (name: string) => page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name, exact: true })
   const seesOutlined = async (outlined: string[]) => {

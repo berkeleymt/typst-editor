@@ -122,6 +122,9 @@ type Props = {
   canEdit?: boolean
   /** Where this browser remembers the open folders. */
   storageKey?: string
+  /** The file whose folders were last opened for it, so that they aren't again when the tree comes back. */
+  lastRevealed?: string
+  onReveal?: (path?: string) => void
   /** Folders are open until closed, instead of the other way around. */
   startOpen?: boolean
   /** Low rows with a line down each open folder. */
@@ -180,7 +183,7 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, startOpen = false, tight, bare, onSelect, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, tight, bare, onSelect, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   // The folders that are not as they start.
   const [toggled, setToggled] = useState(() => storedFolders(storageKey))
@@ -188,11 +191,12 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const open = (paths: string[]) =>
     setToggled((old) => new Set(startOpen ? [...old].filter((path) => !paths.includes(path)) : [...old, ...paths]))
   // The folders of the open file open with it, and can be closed again.
-  const [revealed, setRevealed] = useState<string>()
+  const [revealed, setRevealed] = useState(lastRevealed)
   if (selected !== revealed) {
     setRevealed(selected)
     if (selected) open(foldersTo(selected))
   }
+  useEffect(() => onReveal?.(revealed), [onReveal, revealed])
   useEffect(() => {
     if (!storageKey) return
     // Only what changed here is written, as another tab may have changed other folders.
