@@ -31,20 +31,21 @@ pub fn uses(repo: &Repository, commit: Oid) -> Result<Uses> {
         };
         let mut strings = HashSet::new();
         strings_in(&typst::syntax::parse(text), &mut strings);
+        let root = root_of(path, &paths);
         let mut used = BTreeSet::new();
         for string in strings {
             let found = match string.parse::<PackageSpec>() {
                 Ok(spec) if spec.namespace == "local" => match packages.get(&spec) {
                     Some(known) => Clone::clone(known),
                     None => {
-                        let entry = entrypoint(repo, commit, &spec)?;
-                        packages.insert(spec, entry.clone());
-                        entry
+                        let files = package_files(repo, commit, &spec)?;
+                        packages.insert(spec, files.clone());
+                        files
                     }
                 },
-                _ => resolve(path, &string),
+                _ => resolve(root, path, &string).into_iter().collect(),
             };
-            used.extend(found.filter(|f| f != path && paths.contains(f)));
+            used.extend(found.into_iter().filter(|f| f != path && paths.contains(f)));
         }
         if !used.is_empty() {
             uses.insert(path.clone(), used);
@@ -64,10 +65,21 @@ fn strings_in(node: &SyntaxNode, found: &mut HashSet<String>) {
     }
 }
 
-/// The path `named` leads to from the file at `from`, or `None` if it leaves the workspace.
-fn resolve(from: &str, named: &str) -> Option<String> {
+/// The folder `/` stands for in the file at `path`: its package's, or the workspace's (empty).
+fn root_of<'a>(path: &'a str, paths: &HashSet<String>) -> &'a str {
+    let ends: Vec<usize> = path.match_indices('/').map(|(end, _)| end).collect();
+    // `packages/<name>/<version>` before `packages/<name>`.
+    let folders = [2, 1].map(|depth| ends.get(depth).map(|&end| &path[..end]));
+    let is_package =
+        |dir: &&str| dir.starts_with("packages/") && paths.contains(&format!("{dir}/typst.toml"));
+    folders.into_iter().flatten().find(is_package).unwrap_or("")
+}
+
+/// The path `named` leads to from the file at `from`, or `None` if it leaves `root`.
+fn resolve(root: &str, from: &str, named: &str) -> Option<String> {
+    let within = from.strip_prefix(root)?.trim_start_matches('/');
     // Joining a path that starts with `/` starts over, as Typst does at the root.
-    let joined = Path::new(from).parent()?.join(named);
+    let joined = Path::new(within).parent()?.join(named);
     let mut parts: Vec<&str> = Vec::new();
     for part in joined.components() {
         match part {
@@ -76,7 +88,11 @@ fn resolve(from: &str, named: &str) -> Option<String> {
             _ => {}
         }
     }
-    Some(parts.join("/"))
+    let path = parts.join("/");
+    Some(match root {
+        "" => path,
+        _ => format!("{root}/{path}"),
+    })
 }
 
 /// Where a `@local` package keeps its files: `packages/<name>/<version>`, or
@@ -95,13 +111,16 @@ pub fn local_package_dir(
     Ok((dir, manifest))
 }
 
-fn entrypoint(repo: &Repository, commit: Oid, spec: &PackageSpec) -> Result<Option<String>> {
+/// What importing a `@local` package reads first: its manifest, and the entrypoint that names.
+fn package_files(repo: &Repository, commit: Oid, spec: &PackageSpec) -> Result<Vec<String>> {
     let (dir, manifest) = local_package_dir(repo, commit, spec)?;
     let entry = manifest
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|text| text.parse::<toml::Table>().ok())
         .and_then(|toml| Some(toml.get("package")?.get("entrypoint")?.as_str()?.to_owned()));
-    Ok(entry.and_then(|entry| resolve(&format!("{dir}/typst.toml"), &entry)))
+    let manifest = format!("{dir}/typst.toml");
+    let entry = entry.and_then(|entry| resolve(&dir, &manifest, &entry));
+    Ok([manifest].into_iter().chain(entry).collect())
 }
 
 #[cfg(test)]
@@ -118,7 +137,15 @@ mod tests {
             ("./a/../b.typ", Some("guides/day/b.typ")),
             ("../../../out.typ", None),
         ] {
-            assert_eq!(resolve(from, named).as_deref(), path, "{named}");
+            assert_eq!(resolve("", from, named).as_deref(), path, "{named}");
+        }
+        let (root, from) = ("packages/brand", "packages/brand/src/lib.typ");
+        for (named, path) in [
+            ("/colors.typ", Some("packages/brand/colors.typ")),
+            ("../colors.typ", Some("packages/brand/colors.typ")),
+            ("../../colors.typ", None),
+        ] {
+            assert_eq!(resolve(root, from, named).as_deref(), path, "{named}");
         }
     }
 }
