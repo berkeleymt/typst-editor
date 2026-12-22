@@ -143,6 +143,53 @@ fn callbacks(token: &Token) -> git2::RemoteCallbacks<'_> {
     callbacks
 }
 
+/// The remote repository said no or couldn't be reached. Unlike other
+/// failures, the person committing is told this reason.
+#[derive(Debug)]
+pub enum RemoteError {
+    /// The remote took the connection and refused the push (a hook, branch
+    /// protection); the text is the remote's own.
+    Refused(String),
+    /// The remote couldn't be reached or didn't let the editor in.
+    Unreachable(&'static str),
+}
+
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(reason) => write!(f, "the repository refused the push: {reason}"),
+            Self::Unreachable(reason) => write!(f, "{reason}"),
+        }
+    }
+}
+
+impl std::error::Error for RemoteError {}
+
+const UNREACHABLE: &str = "the repository couldn't be reached";
+const NOT_FOUND: &str = "the repository wasn't found";
+const NO_ACCESS: &str = "the editor was refused access to the repository";
+
+/// A failed fetch or push, as a `RemoteError` when the remote is the cause.
+/// The error's own text can name hosts and paths, so it only goes to the log.
+fn remote_error(e: git2::Error, doing: &'static str) -> anyhow::Error {
+    use git2::{ErrorClass, ErrorCode};
+    // Over HTTP, a refusal only shows as the status code in the error's text.
+    let status = |code: &str| {
+        e.class() == ErrorClass::Http && e.message().ends_with(&format!("status code: {code}"))
+    };
+    let reason = match (e.code(), e.class()) {
+        (ErrorCode::Auth, _) => NO_ACCESS,
+        _ if status("401") || status("403") => NO_ACCESS,
+        (ErrorCode::NotFound, ErrorClass::Repository | ErrorClass::Http) => NOT_FOUND,
+        _ if status("404") => NOT_FOUND,
+        (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Ssl | ErrorClass::Ssh) => UNREACHABLE,
+        (_, ErrorClass::Os) => UNREACHABLE,
+        _ => return anyhow::Error::new(e).context(doing),
+    };
+    tracing::warn!("{doing}: {e}");
+    anyhow::Error::new(RemoteError::Unreachable(reason)).context(doing)
+}
+
 /// Brings `branch` up to date with the remote. Only that branch: a branch that
 /// was replaced on the remote by one inside it (`x` by `x/y`) can't be fetched
 /// while the old one is still here, and would fail the whole fetch. Tags likewise.
@@ -156,7 +203,7 @@ pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
             Some(&mut options),
             None,
         )
-        .context("fetching from the remote")
+        .map_err(|e| remote_error(e, "fetching from the remote"))
 }
 
 pub fn branch_head(repo: &Repository, branch: &str) -> Result<Oid> {
@@ -276,15 +323,133 @@ pub fn file_version(repo: &Repository, commit: Oid, path: &str) -> Result<Option
         .map(|entry| entry.id().to_string()))
 }
 
-/// Whether the session changed a file to exactly what `head` has: a change
-/// that is no longer the session's own.
+/// Whether some of what the session changed is in `head` too: a change that is
+/// no longer the session's own.
 pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid) -> Result<bool> {
+    let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
+    let (base_tree, session_tree, head_tree) = (tree(base)?, tree(session)?, tree(head)?);
     for file in changed_files(repo, base, session)? {
-        if file_version(repo, session, &file.path)? == file_version(repo, head, &file.path)? {
+        if entry_id(&session_tree, &file.path) == entry_id(&head_tree, &file.path)
+            || with_shared_changes(repo, &base_tree, &session_tree, &head_tree, &file.path)?
+                .is_some()
+        {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn entry_id(tree: &git2::Tree, path: &str) -> Option<Oid> {
+    tree.get_path(Path::new(path)).ok().map(|entry| entry.id())
+}
+
+/// `path` as `base` has it, plus the changes to it that the session and `head`
+/// both made. `None` if they made none, or it isn't a text file in all three.
+fn with_shared_changes(
+    repo: &Repository,
+    base: &git2::Tree,
+    session: &git2::Tree,
+    head: &git2::Tree,
+    path: &str,
+) -> Result<Option<Oid>> {
+    let text = |tree: &git2::Tree| -> Option<git2::Blob> {
+        let entry = tree.get_path(Path::new(path)).ok()?;
+        let blob = repo.find_blob(entry.id()).ok()?;
+        (!blob.is_binary()).then_some(blob)
+    };
+    let (Some(base), Some(session), Some(head)) = (text(base), text(session), text(head)) else {
+        return Ok(None);
+    };
+    let theirs = line_edits(base.content(), head.content())?;
+    let mut shared = line_edits(base.content(), session.content())?;
+    shared.retain(|edit| theirs.contains(edit));
+    if shared.is_empty() {
+        return Ok(None);
+    }
+    let mut lines: Vec<&[u8]> = lines(base.content());
+    for edit in shared.iter().rev() {
+        lines.splice(edit.replaced.clone(), edit.with.iter().copied());
+    }
+    Ok(Some(repo.blob(&lines.concat())?))
+}
+
+/// Some lines (counted from 0) of a text replaced by others.
+#[derive(PartialEq)]
+struct LineEdit<'a> {
+    replaced: std::ops::Range<usize>,
+    with: Vec<&'a [u8]>,
+}
+
+/// What turns `old` into `new`, from top to bottom.
+fn line_edits<'a>(old: &[u8], new: &'a [u8]) -> Result<Vec<LineEdit<'a>>> {
+    let mut options = git2::DiffOptions::new();
+    options.context_lines(0).interhunk_lines(0);
+    let patch = git2::Patch::from_buffers(old, None, new, None, Some(&mut options))?;
+    let new = lines(new);
+    // Hunks count lines from 1, and an empty side is given as the line before it.
+    let range = |start: u32, count: u32| {
+        let start = start as usize - usize::from(count > 0);
+        start..start + count as usize
+    };
+    let mut edits = Vec::new();
+    for index in 0..patch.num_hunks() {
+        let (hunk, _) = patch.hunk(index)?;
+        let replaced = range(hunk.old_start(), hunk.old_lines());
+        let with = &new[range(hunk.new_start(), hunk.new_lines())];
+        if replaced.len() == with.len() {
+            // Neighbouring lines, each replaced by one: separate edits, so that
+            // one of them can be shared without the other.
+            edits.extend(replaced.zip(with).map(|(line, with)| LineEdit {
+                replaced: line..line + 1,
+                with: vec![*with],
+            }));
+        } else {
+            edits.push(LineEdit {
+                replaced,
+                with: with.to_vec(),
+            });
+        }
+    }
+    Ok(edits)
+}
+
+/// The text's lines, each with its line ending.
+fn lines(text: &[u8]) -> Vec<&[u8]> {
+    text.split_inclusive(|byte| *byte == b'\n').collect()
+}
+
+/// Marks, in a session's base commit, a file that base has with changes from
+/// both sides already in it: `Started-from: <version on the branch> <path>`.
+const STARTED_FROM: &str = "Started-from: ";
+
+/// The version on the default branch that the session's edits to `path`
+/// started from; `None` if the file didn't exist then.
+pub fn started_from(repo: &Repository, base: Oid, path: &str) -> Result<Option<String>> {
+    match started_from_marks(repo, base)?
+        .into_iter()
+        .find(|(_, marked)| marked == path)
+    {
+        Some((version, _)) => Ok(Some(version)),
+        None => file_version(repo, base, path),
+    }
+}
+
+/// The base commit's marks, as `(version, path)`.
+fn started_from_marks(repo: &Repository, base: Oid) -> Result<Vec<(String, String)>> {
+    let commit = repo.find_commit(base)?;
+    let message = commit.message().unwrap_or_default();
+    Ok(message
+        .lines()
+        .filter_map(|line| line.strip_prefix(STARTED_FROM)?.split_once(' '))
+        .map(|(version, path)| (version.to_owned(), path.to_owned()))
+        .collect())
+}
+
+fn session_base_message(marks: &[(String, String)]) -> String {
+    let marks = marks
+        .iter()
+        .map(|(version, path)| format!("\n{STARTED_FROM}{version} {path}"));
+    format!("Session base\n{}", marks.collect::<String>())
 }
 
 /// What the session changed relative to `base`.
@@ -349,6 +514,25 @@ pub struct Settled {
     pub base_version: Option<String>,
     /// The names of those who edited it in the session.
     pub edited_by: Vec<String>,
+}
+
+/// `message` with these `Key: value` lines added to its trailers. Git reads
+/// trailers only from the last paragraph, so they join the ones already there.
+pub fn with_trailers(message: &str, trailers: &[String]) -> String {
+    let message = message.trim_end();
+    if trailers.is_empty() {
+        return message.to_owned();
+    }
+    let is_trailer = |line: &str| {
+        line.split_once(": ").is_some_and(|(key, _)| {
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+    };
+    let ends_in_trailers = message
+        .rsplit_once("\n\n")
+        .is_some_and(|(_, last)| last.lines().all(is_trailer));
+    let gap = if ends_in_trailers { "\n" } else { "\n\n" };
+    format!("{message}{gap}{}", trailers.join("\n"))
 }
 
 /// Marks a merge commit as settling a conflict in a file: `Settled-conflict: <path>`.
@@ -495,7 +679,7 @@ pub fn squash(
         Some(&branch_ref),
         &author,
         &committer,
-        &format!("{}\n\n{}", message.trim_end(), trailers.join("\n")),
+        &with_trailers(message, &trailers),
         &tree,
         &[&head, &repo.find_commit(ours_commit)?],
     )?;
@@ -505,10 +689,11 @@ pub fn squash(
 /// Brings a session up to date with a newer default-branch commit `head`.
 ///
 /// Files the session hasn't changed take `head`'s version, and so do files it
-/// changed to exactly what `head` has. Other files it has changed are left
+/// changed only in ways that `head` has too. Other files it has changed are left
 /// exactly as they are, and so is what they are compared
 /// against: the returned base is a commit on top of `head` that still holds
-/// the old version of those files. Committing later merges the two, so an
+/// the old version of those files, except for changes that both sides made.
+/// Committing later merges the two, so an
 /// outside change to a file the session also changed shows up then, as a
 /// clean merge or a conflict.
 ///
@@ -520,17 +705,27 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let head_commit = repo.find_commit(head)?;
     let head_tree = head_commit.tree()?;
 
-    // A file the session changed to exactly what `head` has is no longer the
+    // What the session changed in the same way as `head` is no longer the
     // session's change. Were it kept as one, a later revert on the default
-    // branch would be undone by the session's next commit.
-    let same_as_head = |path: &str| {
-        let id = |tree: &git2::Tree| tree.get_path(Path::new(path)).ok().map(|e| e.id());
-        id(&tip_tree) == id(&head_tree)
-    };
-    let changed: Vec<ChangedFile> = changed_files(repo, base, tip)?
-        .into_iter()
-        .filter(|file| !same_as_head(&file.path))
-        .collect();
+    // branch would be undone by the session's next commit. So the session is
+    // compared against a version that already has it.
+    let mut base_update = TreeUpdateBuilder::new();
+    let mut changed: Vec<ChangedFile> = Vec::new();
+    for file in changed_files(repo, base, tip)? {
+        let (path, tip_id) = (&file.path, entry_id(&tip_tree, &file.path));
+        if tip_id == entry_id(&head_tree, path) {
+            continue;
+        }
+        if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {
+            if Some(shared) == tip_id {
+                continue;
+            }
+            let mode = file_mode(&base_tree.get_path(Path::new(path))?);
+            base_update.upsert(path, shared, mode)?;
+        }
+        changed.push(file);
+    }
+    let base_tree = repo.find_tree(base_update.create_updated(repo, &base_tree)?)?;
     if changed.is_empty() {
         set_ref(repo, session_ref, head, "follow")?;
         return Ok((head, head));
@@ -556,12 +751,20 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let new_base_tree = overlay(&base_tree)?;
     let new_tip_tree = overlay(&tip_tree)?;
 
+    let mut marks = Vec::new();
+    for file in &changed {
+        let version = started_from(repo, base, &file.path)?;
+        let compared = entry_id(&base_tree, &file.path).map(|id| id.to_string());
+        if let Some(version) = version.filter(|version| Some(version) != compared.as_ref()) {
+            marks.push((version, file.path.clone()));
+        }
+    }
     let sig = editor_signature()?;
     let new_base = repo.commit(
         None,
         &sig,
         &sig,
-        "Session base",
+        &session_base_message(&marks),
         &new_base_tree,
         &[&head_commit],
     )?;
@@ -761,12 +964,14 @@ pub fn resolve(
             repo.find_tree(update.create_updated(repo, &tree)?)?
         }
     };
+    let mut marks = started_from_marks(repo, base)?;
+    marks.retain(|(_, marked)| marked != path);
     let sig = editor_signature()?;
     let new_base = repo.commit(
         None,
         &sig,
         &sig,
-        "Session base",
+        &session_base_message(&marks),
         &new_base_tree,
         &[&base_commit],
     )?;
@@ -1140,11 +1345,17 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
 /// Pushes `branch`. Fails, changing nothing, if the remote has moved on.
 pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
     let mut rejected = None;
+    // What the remote prints while it decides, such as a hook's explanation.
+    let said = std::cell::RefCell::new(Vec::new());
     {
         let mut callbacks = callbacks(token);
         callbacks.push_update_reference(|_, status| {
             rejected = status.map(str::to_owned);
             Ok(())
+        });
+        callbacks.sideband_progress(|text| {
+            said.borrow_mut().extend_from_slice(text);
+            true
         });
         let mut options = git2::PushOptions::new();
         options.remote_callbacks(callbacks);
@@ -1153,12 +1364,23 @@ pub fn push(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
                 &[format!("refs/heads/{branch}:refs/heads/{branch}")],
                 Some(&mut options),
             )
-            .context("pushing to the remote")?;
+            .map_err(|e| remote_error(e, "pushing to the remote"))?;
     }
-    match rejected {
-        Some(reason) => bail!("the remote rejected the push: {reason}"),
-        None => Ok(()),
-    }
+    let Some(status) = rejected else {
+        return Ok(());
+    };
+    let said = String::from_utf8_lossy(&said.into_inner()).into_owned();
+    let said: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let reason = if said.is_empty() {
+        status
+    } else {
+        format!("{status} ({})", said.join(" "))
+    };
+    Err(RemoteError::Refused(reason).into())
 }
 
 fn signature(author: &Author) -> Result<Signature<'static>> {
@@ -1181,6 +1403,39 @@ mod tests {
             path: path.into(),
             content: content.into(),
         }
+    }
+
+    /// What fetching says when the repository's host answers every request
+    /// with this HTTP status.
+    fn fetch_answered(status: &str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/bmt/docs", listener.local_addr().unwrap());
+        let response =
+            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init_bare(dir.path()).unwrap();
+        repo.remote("origin", &url).unwrap();
+        let failed = fetch(&repo, "main", &None).unwrap_err();
+        let remote = failed.downcast_ref::<RemoteError>();
+        remote.map_or_else(
+            || format!("not a remote error: {failed:#}"),
+            ToString::to_string,
+        )
+    }
+
+    #[test]
+    fn a_repository_that_is_gone_or_closed_to_the_editor_says_which() {
+        assert_eq!(fetch_answered("404 Not Found"), NOT_FOUND);
+        assert_eq!(fetch_answered("403 Forbidden"), NO_ACCESS);
+        assert_eq!(fetch_answered("401 Unauthorized"), NO_ACCESS);
+        assert_eq!(fetch_answered("500 Internal Server Error"), UNREACHABLE);
     }
 
     /// A remote with one commit on `main`, and a clone of it as the editor keeps.

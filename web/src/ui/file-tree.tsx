@@ -2,12 +2,13 @@ import * as stylex from '@stylexjs/stylex'
 import { type MouseEvent, useMemo, useRef, useState } from 'react'
 import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
 
+import { Avatar } from './avatar'
 import { ChevronRight, FilePlus, FileText, Folder, FolderOpen, Image, Pencil, Trash2, Undo, Upload } from './icons'
 import { buildTree, type TreeNode } from '../lib/tree'
 import { IconButton } from './button'
 import { type MenuEntry, useContextMenu } from './menu'
 import { PaneHeader } from './pane'
-import { type Person, personColor } from './person'
+import type { Person } from './person'
 import { cls, shared } from './styles'
 import { toast } from './toast'
 import { color, motion, radius, text } from './tokens.stylex'
@@ -18,16 +19,17 @@ const styles = stylex.create({
   row: {
     display: 'flex',
     alignItems: 'center',
-    height: 26,
+    height: 28,
     borderRadius: radius.control,
     color: color.ink2,
     cursor: 'default',
     userSelect: 'none',
   },
   // Edge to edge, as in a code editor.
-  tight: { height: 25, borderRadius: 0 },
+  tight: { height: 28, borderRadius: 0 },
   // Rows float in from the edges; the resize handle adds the rest of the gap on the right.
   bare: { borderRadius: radius.control },
+  person: { display: 'grid', flexShrink: 0 },
   bareTree: { paddingInlineStart: 8, paddingInlineEnd: 2 },
   tightTree: { paddingInline: 0, paddingTop: 6 },
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
@@ -47,12 +49,10 @@ const styles = stylex.create({
   modified: { color: color.accentText },
   removed: { color: color.bad },
   conflict: { color: color.warn },
-  dot: (tint: string) => ({ backgroundColor: tint }),
-  person: { width: 7, height: 7, borderRadius: radius.full, flexShrink: 0 },
   input: {
     flexGrow: 1,
     minWidth: 0,
-    height: 22,
+    height: 24,
     paddingInline: 5,
     marginLeft: -6,
     borderRadius: radius.inner,
@@ -241,7 +241,9 @@ export function FileTree({ title, files, selected, changes, renames, people, can
                   <span {...stylex.props(shared.truncate, shared.grow, change === 'deleted' && styles.deleted)}>{node.name}</span>
                 )}
                 {here.map((p) => (
-                  <span key={p.id} role="img" aria-label={`${p.name} is here`} title={p.name} {...stylex.props(styles.person, styles.dot(personColor(p.id)))} />
+                  <span key={p.id} title={`${p.name} has this file open`} {...stylex.props(styles.person)}>
+                    <Avatar person={p} size={17} />
+                  </span>
                 ))}
                 {change && (
                   <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, marks[change].style)}>

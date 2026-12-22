@@ -13,7 +13,7 @@ const styles = stylex.create({
   selected: { backgroundColor: color.pressed },
   avatar: { marginTop: 1 },
   title: { display: 'block', fontWeight: 500 },
-  by: { display: 'block', fontSize: text.small, lineHeight: '16px', color: color.ink3 },
+  by: { display: 'block', fontSize: text.small, lineHeight: '18px', color: color.ink3 },
 })
 
 export type Version = { id: string; summary: string; author: Person; when: string; /** Set for text that a restore or a discard replaced, which is not a commit. */ saved?: 'restore' | 'discard'
