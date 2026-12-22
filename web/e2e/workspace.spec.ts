@@ -972,3 +972,29 @@ test('a file dropped on the editor changes nothing', async ({ startSession }) =>
   await expect.poll(() => alice.savedText('waiver.typ')).toBe('Waiver')
   await expect(editor).toHaveText('Main')
 })
+
+test('a file goes to the folder that scrolled under a still pointer', async ({ startSession }) => {
+  const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
+  const [alice] = await startSession({ ...many, 'forms/waiver.typ': 'Waiver' }, 'Alice')
+  const { page } = alice
+  await alice.open('part-10.typ')
+  const tree = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => tree.getByRole('row', { name, exact: true })
+  const box = (await row('forms').boundingBox())!
+  const [x, y] = [box.x + 80, box.y + 10]
+  await tree.hover()
+  await page.mouse.wheel(0, 5000)
+  await expect(row('forms')).not.toBeInViewport()
+
+  await row('part-69.typ').hover()
+  await page.mouse.down()
+  await page.mouse.move(x - 4, y)
+  await page.mouse.move(x, y)
+  await tree.evaluate((list) => list.scrollTo(0, 0))
+  await expect(row('forms')).toBeInViewport()
+  // Browsers keep reporting a drag that stays put.
+  await page.mouse.move(x, y)
+  await page.mouse.move(x, y)
+  await page.mouse.up()
+  await expect.poll(() => alice.savedText('forms/part-69.typ')).toBe('Part')
+})

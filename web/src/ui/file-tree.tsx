@@ -294,6 +294,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   /** The folder under the pointer. Null while the keyboard is dragging. */
   const pointedDir = useRef<string | null>(null)
   const isDropping = useRef(false)
+  const hasScrolled = useRef(false)
 
   const canDropIn = (dir: string) => {
     const id = dragged.current
@@ -327,10 +328,14 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     },
     dropTargetDelegate: {
       // Over a file is over the folder it is in.
-      getDropTargetFromPoint: (x, y) => {
-        const box = rows.current!.getBoundingClientRect()
-        const under = document.elementFromPoint(box.x + x, box.y + y)
-        const id = under ? idAt(under) : ''
+      getDropTargetFromPoint: (_x, y) => {
+        // Not elementFromPoint: rows ignore the pointer while the list scrolls.
+        const top = rows.current!.getBoundingClientRect().y + y
+        const under = [...rows.current!.querySelectorAll<HTMLElement>('[data-key]')].find((row) => {
+          const box = row.getBoundingClientRect()
+          return box.top <= top && top < box.bottom
+        })
+        const id = under?.dataset.key ?? ''
         const dir = id.endsWith('/') ? pathOf(id) : parentOf(id)
         pointedDir.current = dir
         return dir ? { type: 'item', key: folderId(dir), dropPosition: 'on' } : { type: 'root' }
@@ -555,6 +560,13 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
           const id = idAt(e.target)
           if (naming || !id || isGone(id)) e.preventDefault()
         }}
+        onDragOverCapture={(e) => {
+          // React Aria looks again only when the pointer moves, but scrolling puts another row under it.
+          if (!hasScrolled.current) return
+          hasScrolled.current = false
+          const { clientX, clientY, dataTransfer } = e
+          e.target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: clientX + 1, clientY, dataTransfer }))
+        }}
         onPointerOver={(e) => point(idAt(e.target) || null)}
         onPointerLeave={() => point(null)}
         onDoubleClick={(e) => {
@@ -593,7 +605,10 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             // Without a way to rename, nothing can move.
             dragAndDropHooks={onRename && dragAndDropHooks}
             className={cls(styles.rows, tight && styles.tightRows, dropDir === '' && styles.dropTop)}
-            onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+            onScroll={(e) => {
+              hasScrolled.current = true
+              setScrolled(e.currentTarget.scrollTop > 0)
+            }}
             items={nodes}
             dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow, dropDir, canEdit]}
             selectionMode="single"
