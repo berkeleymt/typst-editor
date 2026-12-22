@@ -724,7 +724,10 @@ async fn edits(
 /// saved when an earlier restore replaced it.
 #[derive(Deserialize)]
 struct Restore {
+    /// The file's name now, or the one it had in that version.
     path: String,
+    /// The file to restore it into, if the person was already told which.
+    into: Option<String>,
     commit: Option<String>,
     saved: Option<Uuid>,
     /// `as_of` from `edits`, read when the person opened the version. If
@@ -738,14 +741,21 @@ struct Restore {
 
 enum Restored {
     Done {
+        /// The file's name now, which it was restored under.
+        path: String,
         /// The id the replaced content was saved under; `None` if there was no file.
         kept: Option<Uuid>,
         /// The other files that went, to make room for this one.
         removed: Vec<String>,
     },
     /// The file already is that version: nobody edited anything.
-    Unchanged,
-    EditedBy(Vec<db::FileEditor>),
+    Unchanged {
+        path: String,
+    },
+    EditedBy {
+        path: String,
+        editors: Vec<db::FileEditor>,
+    },
     NoSuchVersion,
 }
 
@@ -759,6 +769,7 @@ async fn restore(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = &access.workspace;
     let path = clean_path(&request.path)?;
+    let into = request.into.as_deref().map(clean_path).transpose()?;
     let source = match (&request.commit, request.saved) {
         (Some(commit), None) => Ok(Oid::from_str(commit).map_err(|_| ApiError::NotFound)?),
         (None, Some(saved)) => Err(saved),
@@ -772,17 +783,46 @@ async fn restore(
         workspace.default_branch.clone(),
         session.branch.clone(),
     );
-    let (user_id, file) = (access.user.id.clone(), path.clone());
+    let (user_id, file) = (access.user.id.clone(), path);
     let workspace_id = workspace.id;
 
     let restored = state
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<Restored> = async {
+                let renames = db::session_renames(&db, session_id).await?;
+                let asked = file.clone();
+                let file = if let Some(into) = into {
+                    into
+                } else {
+                    let (branch, refname) = (branch.clone(), refname.clone());
+                    let renames = renames.clone();
+                    repo.run(move |r| {
+                        let tip = ops::ref_head(r, &refname)?;
+                        let is_here = |path: &str| -> anyhow::Result<bool> {
+                            Ok(ops::file_entry(r, tip, path)?.is_some())
+                        };
+                        if is_here(&file)? {
+                            return Ok(file);
+                        }
+                        let head = ops::branch_head(r, &branch)?;
+                        let Some(name) = ops::name_since(r, head, source.ok(), &file)? else {
+                            return Ok(file);
+                        };
+                        let mut moved = renames.into_iter().filter(|(from, _)| *from == name);
+                        let name = match (moved.next(), moved.next()) {
+                            (None, _) => name,
+                            (Some((_, to)), None) => to,
+                            // Another file got the name and moved too: no telling which is it.
+                            _ => return Ok(file),
+                        };
+                        Ok(if is_here(&name)? { name } else { file })
+                    })
+                    .await?
+                };
                 let version = match source {
                     Ok(commit) => {
                         let file = file.clone();
-                        let renames = db::session_renames(&db, session_id).await?;
                         repo.run(move |r| {
                             // Only history, as in `read_file_at`.
                             let head = ops::branch_head(r, &branch)?;
@@ -791,7 +831,7 @@ async fn restore(
                             {
                                 return Ok(None);
                             }
-                            if let Some(entry) = ops::file_entry(r, commit, &file)? {
+                            if let Some(entry) = ops::file_entry(r, commit, &asked)? {
                                 return Ok(Some(entry));
                             }
                             let renamed = renames.iter().find(|(_, to)| *to == file);
@@ -841,14 +881,17 @@ async fn restore(
                         }
                     }
                     if !others.is_empty() {
-                        return Ok(Restored::EditedBy(others));
+                        return Ok(Restored::EditedBy {
+                            path: file,
+                            editors: others,
+                        });
                     }
                 }
                 let Some(version) = version else {
                     return Ok(Restored::NoSuchVersion);
                 };
                 if current == Some(version) {
-                    return Ok(Restored::Unchanged);
+                    return Ok(Restored::Unchanged { path: file });
                 }
                 let (mut kept, mut removed) = (None, Vec::new());
                 let by = std::slice::from_ref(&user_id);
@@ -861,14 +904,19 @@ async fn restore(
                         removed.push(path.clone());
                     }
                 }
-                repo.run(move |r| ops::put_back(r, &refname, &[(file, Some(version))], &author))
+                let files = [(file.clone(), Some(version))];
+                repo.run(move |r| ops::put_back(r, &refname, &files, &author))
                     .await?;
-                Ok(Restored::Done { kept, removed })
+                Ok(Restored::Done {
+                    path: file,
+                    kept,
+                    removed,
+                })
             }
             .await;
             let reset = match &done {
-                Ok(Restored::Done { removed, .. }) => {
-                    let changed = removed.iter().cloned().chain([path]);
+                Ok(Restored::Done { path, removed, .. }) => {
+                    let changed = removed.iter().chain([path]).cloned();
                     Some(Reset::Paths(changed.collect()))
                 }
                 _ => None,
@@ -878,22 +926,23 @@ async fn restore(
         .await??;
 
     match restored {
-        Restored::Done { kept, .. } => {
+        Restored::Done { path, kept, .. } => {
             db::record_edit(&state.db, session.id).await?;
             let by = std::slice::from_ref(&access.user.id);
-            db::record_file_edits(&state.db, session.id, &request.path, by).await?;
+            db::record_file_edits(&state.db, session.id, &path, by).await?;
             let notice = json!({
                 "type": "restored",
-                "path": request.path,
+                "path": path,
                 "by": { "id": access.user.id, "name": access.user.name },
                 "saved": kept,
             });
             state.collab.notify(session.id, notice.to_string()).await;
-            Ok(Json(json!({ "saved": kept })))
+            Ok(Json(json!({ "path": path, "saved": kept })))
         }
-        Restored::Unchanged => Ok(Json(json!({ "saved": null }))),
-        Restored::EditedBy(editors) => Err(ApiError::Conflict(json!({
+        Restored::Unchanged { path } => Ok(Json(json!({ "path": path, "saved": null }))),
+        Restored::EditedBy { path, editors } => Err(ApiError::Conflict(json!({
             "error": "someone else has edited this file since you opened that version",
+            "path": path,
             "edited_by": editors,
         }))),
         Restored::NoSuchVersion => Err(ApiError::NotFound),
