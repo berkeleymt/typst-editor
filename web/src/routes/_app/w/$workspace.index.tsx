@@ -32,6 +32,7 @@ import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { filesChanged } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
+import type { Problem } from '@/preview/problems'
 import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
 import { ConfirmDialog } from '@/ui/dialog'
@@ -78,6 +79,7 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
 
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
+const NO_PROBLEMS: Problem[] = []
 const never = () => () => {}
 
 /** The workspace's files: the default branch, read only, until Edit joins the session everyone edits in. */
@@ -136,7 +138,7 @@ function Workspace({ slug }: { slug: string }) {
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
   const [zoom, setZoom] = useState(1)
-  const [errors, setErrors] = useState(0)
+  const [found, setFound] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
   const [relative, setRelative] = useStoredSwitch('typst-editor:relative-numbers')
@@ -292,7 +294,18 @@ function Workspace({ slug }: { slug: string }) {
   ]
   useCommands(commands)
 
+  const problems = compiled ? found : NO_PROBLEMS
+  const marks = useMemo(
+    () => problems.flatMap(({ severity, message, place }) => (place && place.path === file ? [{ ...place, severity, message }] : [])),
+    [problems, file],
+  )
+  const filesWithErrors = useMemo(
+    () => new Set(problems.flatMap(({ severity, place }) => (severity === 'error' && place ? [place.path] : []))),
+    [problems],
+  )
+
   const editorOptions = {
+    marks,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: goTo?.path === file ? goTo : null,
@@ -435,6 +448,7 @@ function Workspace({ slug }: { slug: string }) {
                   selected={file}
                   changes={sessionId ? changes : undefined}
                   renames={renames}
+                  errors={filesWithErrors}
                   canEdit={sessionId !== null}
                   onSelect={show}
                   onKeep={tabs.keep}
@@ -462,7 +476,7 @@ function Workspace({ slug }: { slug: string }) {
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            {isPreviewShown && <Problems count={errors} onPress={() => setView('split')} />}
+            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
             <StatusSpace />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -498,10 +512,10 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.source, !sessionId && styles.sourceToRead)}>{source()}</div>
           </Pane>
         )}
-        {isPreviewShown && (
+        {compiled && (
           <>
-            {isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
-            <Pane width={isSourceShown ? previewWidth : undefined}>
+            {isPreviewShown && isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
+            <Pane width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
               <Preview
                 filesUrl={`${at}/files`}
                 version={sessionId ?? 'committed'}
@@ -510,8 +524,7 @@ function Workspace({ slug }: { slug: string }) {
                 live={sessionId ? liveText : null}
                 onClickPage={(place) => void showInSource(place)}
                 reveal={reveal}
-                onOpenProblem={openAt}
-                onErrors={setErrors}
+                onProblems={setFound}
                 zoom={zoom}
                 actions={
                   <>

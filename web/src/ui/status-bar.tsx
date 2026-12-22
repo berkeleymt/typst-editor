@@ -1,9 +1,10 @@
 import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
-import { Button } from 'react-aria-components'
+import { Button, Dialog, DialogTrigger } from 'react-aria-components'
 
-import { Check, CircleAlert, CloudOff } from './icons'
+import { Check, CircleAlert, CloudOff, TriangleAlert } from './icons'
 import { Spinner } from './feedback'
+import { Floating } from './menu'
 import { cls, shared } from './styles'
 import { color, radius, text } from './tokens.stylex'
 
@@ -26,6 +27,12 @@ const styles = stylex.create({
   space: { flexGrow: 1 },
   bad: { color: color.bad },
   warn: { color: color.warn },
+  problems: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', padding: 4, outline: 'none' },
+  problem: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink },
+  problemHovered: { backgroundColor: color.hover },
+  problemIcon: { flexShrink: 0, marginTop: 2 },
+  words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
+  where: { color: color.ink3, fontSize: text.small },
   mode: { fontSize: text.micro, fontWeight: 600, letterSpacing: '0.03em', backgroundColor: color.pressed, color: color.ink2 },
   insert: { backgroundColor: color.okSoft, color: color.ok },
   visual: { backgroundColor: color.accentSoft, color: color.accentText },
@@ -61,13 +68,61 @@ export function SyncStatus({ state }: { state: Sync }) {
   )
 }
 
-export function Problems({ count, onPress }: { count: number; onPress: () => void }) {
-  if (count === 0) return null
+type Problem = { severity: 'error' | 'warning'; message: string; where?: string; place?: object }
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
+
+/** How many errors and warnings there are; opens the list of them. Those with a `place` can be chosen. */
+export function Problems<P extends Problem>({ problems, onOpen }: { problems: P[]; onOpen: (problem: P) => void }) {
+  if (problems.length === 0) return null
+  const errors = problems.filter((p) => p.severity === 'error')
+  const warnings = problems.filter((p) => p.severity === 'warning')
   return (
-    <StatusItem onPress={onPress}>
-      <CircleAlert size={13} {...stylex.props(styles.bad)} />
-      {count === 1 ? '1 problem' : `${count} problems`}
-    </StatusItem>
+    <DialogTrigger>
+      <Button className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>
+        {errors.length > 0 && (
+          <>
+            <CircleAlert size={13} {...stylex.props(styles.bad)} />
+            <span>{plural(errors.length, 'error')}</span>
+          </>
+        )}
+        {warnings.length > 0 && (
+          <>
+            <TriangleAlert size={13} {...stylex.props(styles.warn)} />
+            <span>{plural(warnings.length, 'warning')}</span>
+          </>
+        )}
+      </Button>
+      <Floating placement="top start">
+        <Dialog aria-label="Problems" className={cls(styles.problems)}>
+          {({ close }) => (
+            <ul role="list" aria-label="Problems">
+              {[...errors, ...warnings].map((problem, i) => {
+                const Icon = problem.severity === 'error' ? CircleAlert : TriangleAlert
+                return (
+                  <li key={i}>
+                    <Button
+                      isDisabled={!problem.place}
+                      onPress={() => {
+                        close()
+                        onOpen(problem)
+                      }}
+                      className={(s) => cls(styles.problem, s.isHovered && styles.problemHovered, s.isFocusVisible && shared.focusInset)}
+                    >
+                      <Icon size={15} {...stylex.props(styles.problemIcon, problem.severity === 'error' ? styles.bad : styles.warn)} />
+                      <span {...stylex.props(shared.grow, styles.words)}>
+                        <span>{problem.message}</span>
+                        {problem.where && <span {...stylex.props(shared.inlineCode, styles.where)}>{problem.where}</span>}
+                      </span>
+                    </Button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </Dialog>
+      </Floating>
+    </DialogTrigger>
   )
 }
 

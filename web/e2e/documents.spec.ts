@@ -53,22 +53,22 @@ test('the preview notices files added, renamed and deleted after it first asked 
   const [person] = await startSession({ 'main.typ': '#include "part.typ"\n' }, 'Alice')
   const { page } = person
   await person.open('main.typ')
-  await expect(page.getByText('1 problem', { exact: true })).toBeVisible(FIRST)
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible(FIRST)
 
   await person.replace('part.typ', 'Sixteen badgers.\n')
   await expect(pages(page)).toContainText('Sixteen badgers.')
-  await expect(page.getByText('1 problem', { exact: true })).toBeHidden()
+  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
 
   await person.rename('part.typ', 'other.typ')
-  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
   await person.rename('other.typ', 'part.typ')
-  await expect(page.getByText('1 problem', { exact: true })).toBeHidden()
+  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
 
   // Also while it is open.
   await page.getByRole('button', { name: 'Keep previewing this file' }).click()
   await person.switchTo('part.typ')
   await person.remove('part.typ')
-  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
 })
 
 test('a package whose download failed is tried again', async ({ startSession }) => {
@@ -87,7 +87,7 @@ test('a package whose download failed is tried again', async ({ startSession }) 
       : route.fulfill({ status: 503 }),
   )
   await person.open('main.typ')
-  await expect(page.getByText(/^\d+ problems?$/)).toBeVisible(FIRST)
+  await expect(page.getByText(/^\d+ errors?$/)).toBeVisible(FIRST)
 
   working = true
   await person.typeAtEndOf(2, ' World')

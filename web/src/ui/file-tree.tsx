@@ -3,7 +3,7 @@ import { type MouseEvent, useMemo, useRef, useState } from 'react'
 import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
 
 import { Avatar } from './avatar'
-import { ChevronRight, FilePlus, FileText, Folder, FolderOpen, Image, Pencil, Trash2, Undo, Upload } from './icons'
+import { ChevronRight, CircleAlert, FilePlus, FileText, Folder, FolderOpen, Image, Pencil, Trash2, Undo, Upload } from './icons'
 import { buildTree, type TreeNode } from '../lib/tree'
 import { IconButton } from './button'
 import { type MenuEntry, useContextMenu } from './menu'
@@ -45,6 +45,8 @@ const styles = stylex.create({
   deleted: { textDecorationLine: 'line-through', color: color.ink3 },
   mark: { fontSize: text.micro, fontWeight: 600, width: 10, textAlign: 'center', flexShrink: 0 },
   inside: { width: 6, height: 6, marginInline: 2, borderRadius: radius.full, backgroundColor: color.accentText, flexShrink: 0 },
+  errorInside: { backgroundColor: color.bad },
+  error: { display: 'grid', flexShrink: 0, color: color.bad },
   added: { color: color.ok },
   modified: { color: color.accentText },
   removed: { color: color.bad },
@@ -82,6 +84,8 @@ type Props = {
   changes?: Map<string, ChangeKind>
   /** The old name of each renamed file. */
   renames?: Map<string, string>
+  /** Files with errors in them. */
+  errors?: Set<string>
   /** Who has each file open. */
   people?: Map<string, Person[]>
   canEdit: boolean
@@ -111,7 +115,7 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
   return at === dir ? [{ name: '', path: NEW }, ...mapped] : mapped
 }
 
-export function FileTree({ title, files, selected, changes, renames, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
+export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
   const picker = useRef<HTMLInputElement>(null)
@@ -214,6 +218,7 @@ export function FileTree({ title, files, selected, changes, renames, people, can
     const here = people?.get(node.path) ?? []
     const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path)
     const changedInside = node.children && changes && [...changes.keys()].some((path) => path.startsWith(`${node.path}/`))
+    const errorInside = node.children && errors && [...errors].some((path) => path.startsWith(`${node.path}/`))
     return (
       <TreeItem
         key={node.path}
@@ -247,11 +252,17 @@ export function FileTree({ title, files, selected, changes, renames, people, can
                     <Avatar person={p} size={17} />
                   </span>
                 ))}
+                {errors?.has(node.path) && (
+                  <span role="img" aria-label="Has errors" title="Has errors" {...stylex.props(styles.error)}>
+                    <CircleAlert size={14} />
+                  </span>
+                )}
                 {change && (
                   <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, marks[change].style)}>
                     {marks[change].letter}
                   </span>
                 )}
+                {errorInside && !isExpanded && <span role="img" aria-label="Has errors" {...stylex.props(styles.inside, styles.errorInside)} />}
                 {changedInside && !isExpanded && <span role="img" aria-label="Has changes" {...stylex.props(styles.inside)} />}
               </div>
             )
@@ -300,7 +311,7 @@ export function FileTree({ title, files, selected, changes, renames, people, can
         <Tree
           aria-label={title}
           items={nodes.map((n) => ({ ...n, id: n.path }))}
-          dependencies={[changes, renames, people, naming]}
+          dependencies={[changes, renames, errors, people, naming]}
           selectionMode="single"
           selectedKeys={folder !== null ? [folder] : selected ? [selected] : []}
           onSelectionChange={(keys) => {

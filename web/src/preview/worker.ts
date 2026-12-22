@@ -11,7 +11,7 @@ import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_
 
 import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
-import type { Diagnostic, FromWorker, ToWorker } from './protocol'
+import type { Diagnostic, DiagnosticPlace, FromWorker, ToWorker } from './protocol'
 
 const post = (message: FromWorker, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(message, transfer)
@@ -107,6 +107,41 @@ async function init() {
   compiler = created
 }
 
+type RawDiagnostic = { package: string; path: string; range: string; severity: string; message: string }
+
+/** A workspace file's lines, as the compiler just read them. */
+function linesOf(path: string): string[] {
+  return (live.get(path) ?? new TextDecoder().decode(files.readAll(`/${path}`))).split('\n')
+}
+
+function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
+  const read = new Map<string, string[]>()
+  const list: Diagnostic[] = []
+  for (const d of raw) {
+    const path = d.path.replace(/^\//, '')
+    if (!d.package && !read.has(path)) read.set(path, linesOf(path))
+    // The compiler reports `line:column-line:column`, counted from 0, with columns in characters.
+    const [start, end = start] = d.range.split('-').map((spot) => {
+      const [line, column] = spot.split(':').map((n) => Number(n) || 0)
+      const text = read.get(path)?.[line]
+      return { line: line + 1, column: (text === undefined ? column : [...text].slice(0, column).join('').length) + 1 }
+    })
+    const place: DiagnosticPlace = {
+      path,
+      package: d.package || undefined,
+      line: start.line,
+      column: start.column,
+      endLine: end.line,
+      endColumn: end.column,
+      message: d.message,
+    }
+    // After each error come the places that led to it, as hints.
+    if (d.severity.toLowerCase() === 'hint') list.at(-1)?.trace.push(place)
+    else list.push({ ...place, severity: d.severity.toLowerCase().includes('warn') ? 'warning' : 'error', trace: [] })
+  }
+  return list
+}
+
 async function compile(id: number, main: string) {
   if (!compiler) return
   post({ type: 'compiling', id })
@@ -126,18 +161,7 @@ async function compile(id: number, main: string) {
       type: 'compiled',
       id,
       vector,
-      diagnostics: (diagnostics ?? []).map((d): Diagnostic => {
-        // The compiler reports `line:column-line:column`, counted from 0.
-        const [line, column] = d.range.split('-')[0].split(':').map(Number)
-        return {
-          severity: d.severity.toLowerCase().includes('warn') ? 'warning' : 'error',
-          path: d.path.replace(/^\//, ''),
-          package: d.package || undefined,
-          line: (line || 0) + 1,
-          column: (column || 0) + 1,
-          message: d.message,
-        }
-      }),
+      diagnostics: toDiagnostics(diagnostics ?? []),
       ms: performance.now() - started,
     },
     vector ? [vector.buffer] : [],
