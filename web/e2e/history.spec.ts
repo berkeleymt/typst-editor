@@ -300,5 +300,6 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await expect(ours).toBeVisible()
   await expect(shown(page).getByRole('button', { name: 'Restore file chapters/rooms.typ' })).toHaveCount(0)
   await ours.getByRole('button', { name: 'Restore this' }).click()
-  await expect.poll(() => alice.savedText('chapters/rooms.typ')).toBe('Sixteen rooms.\n')
+  await expect(page.getByText('Restored chapters/rooms.typ')).toBeVisible()
+  expect(await alice.savedText('chapters/rooms.typ')).toBe('Sixteen rooms.\n')
 })
