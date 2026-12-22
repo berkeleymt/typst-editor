@@ -9,7 +9,6 @@ import { color, radius, text } from './tokens.stylex'
 const styles = stylex.create({
   problem: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink, cursor: 'default' },
   hovered: { backgroundColor: color.hover },
-  icon: { flexShrink: 0, marginTop: 2 },
   bad: { color: color.bad },
   warn: { color: color.warn },
   words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
@@ -54,7 +53,9 @@ export function ProblemList<P extends ListedProblem>({ label, problems, file, on
         const look = (s: { isHovered: boolean; isFocusVisible: boolean }) => cls(styles.problem, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)
         const content = (
           <>
-            <Icon size={15} {...stylex.props(styles.icon, problem.severity === 'error' ? styles.bad : styles.warn)} />
+            <span {...stylex.props(shared.firstLine, problem.severity === 'error' ? styles.bad : styles.warn)}>
+              <Icon size={15} />
+            </span>
             <span {...stylex.props(shared.grow, styles.words)}>
               <span>{problem.message}</span>
               {problem.where && (

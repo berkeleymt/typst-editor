@@ -15,7 +15,8 @@ const styles = stylex.create({
   light: { colorScheme: 'light', color: color.ink },
   dark: { colorScheme: 'dark', color: color.ink },
   swatches: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: 12 },
-  chip: { height: 44, borderRadius: radius.control, boxShadow: `inset 0 0 0 1px ${color.line}`, marginBottom: 6 },
+  swatch: { display: 'flex', flexDirection: 'column', gap: 6 },
+  chip: { height: 44, borderRadius: radius.control, boxShadow: `inset 0 0 0 1px ${color.line}` },
   fill: (value: string) => ({ backgroundColor: value }),
   muted: { color: color.ink3 },
   small: { fontSize: text.small },
@@ -60,7 +61,7 @@ function Swatches({ list }: { list: [string, string][] }) {
   return (
     <div {...stylex.props(styles.swatches)}>
       {list.map(([name, value]) => (
-        <div key={name}>
+        <div key={name} {...stylex.props(styles.swatch)}>
           <div {...stylex.props(styles.chip, styles.fill(value))} />
           <span {...stylex.props(styles.small)}>{name}</span>
         </div>

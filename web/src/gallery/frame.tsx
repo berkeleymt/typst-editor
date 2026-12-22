@@ -5,8 +5,9 @@ import { color, radius, text } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
   section: { display: 'grid', gridTemplateColumns: { default: '180px minmax(0, 1fr)', '@media (max-width: 900px)': '1fr' }, gap: 24, paddingBlock: 28, borderTopWidth: 1, borderColor: color.line },
+  words: { display: 'flex', flexDirection: 'column', gap: 4 },
   title: { fontSize: text.heading, fontWeight: 600, letterSpacing: '-0.01em' },
-  note: { color: color.ink3, marginTop: 4, textWrap: 'pretty' },
+  note: { color: color.ink3, textWrap: 'pretty' },
   body: { display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 },
   row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
   top: { alignItems: 'flex-start' },
@@ -18,7 +19,7 @@ const styles = stylex.create({
 export function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     <section {...stylex.props(styles.section)}>
-      <div>
+      <div {...stylex.props(styles.words)}>
         <h2 {...stylex.props(styles.title)}>{title}</h2>
         {note && <p {...stylex.props(styles.note)}>{note}</p>}
       </div>

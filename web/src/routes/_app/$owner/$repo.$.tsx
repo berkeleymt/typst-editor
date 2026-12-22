@@ -91,7 +91,6 @@ const styles = stylex.create({
   tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
   readOnly: { display: 'flex', alignItems: 'center', gap: 5, height: 30, paddingInline: 9, borderRadius: radius.control, backgroundColor: color.pressed, color: color.ink2, fontWeight: 500, whiteSpace: 'nowrap' },
-  settings: { display: 'flex', flexDirection: 'column', gap: 10 },
   loading: { display: 'grid', placeItems: 'center', flexGrow: 1, color: color.ink3 },
 })
 
@@ -766,14 +765,14 @@ function Workspace({ slug }: { slug: string }) {
         <Popover
           label="Editor settings"
           content={
-            <div {...stylex.props(styles.settings)}>
+            <>
               <Switch isSelected={vim} onChange={setVim}>
                 Vim keys
               </Switch>
               <Switch isSelected={relative} onChange={setRelative}>
                 Relative line numbers
               </Switch>
-            </div>
+            </>
           }
         >
           <IconButton label="Editor settings" size="sm">

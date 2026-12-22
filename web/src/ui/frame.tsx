@@ -11,21 +11,21 @@ const styles = stylex.create({
   group: { display: 'flex', alignItems: 'center', gap: 4 },
   // No narrower than its buttons: only the `Where` in it gives up room.
   grow: { flexGrow: 1, minWidth: 'min-content' },
-  body: { display: 'flex', flexGrow: 1, minHeight: 0 },
+  // The window shows around the sheet, except where the side or the status bar is.
+  body: { display: 'flex', flexGrow: 1, minHeight: 0, paddingInlineEnd: 8 },
+  noSide: { paddingInlineStart: 8 },
+  noStatus: { paddingBottom: 8 },
   sheet: {
     display: 'flex',
     flexGrow: 1,
     minWidth: 0,
     minHeight: 0,
-    marginRight: 8,
     borderRadius: radius.float,
     borderWidth: 1,
     borderColor: color.line,
     backgroundColor: color.panel,
     overflow: 'hidden',
   },
-  alone: { marginLeft: 8 },
-  last: { marginBottom: 8 },
 
   where: { display: 'flex', alignItems: 'baseline', gap: 6, flexGrow: 1, width: 0, paddingInline: 4, minWidth: 0, whiteSpace: 'nowrap' },
   slash: { color: color.ink3 },
@@ -55,9 +55,9 @@ export function Frame({ bar, side, status, children }: FrameProps) {
   return (
     <div {...stylex.props(styles.window)}>
       <header {...stylex.props(styles.bar)}>{bar}</header>
-      <div {...stylex.props(styles.body)}>
+      <div {...stylex.props(styles.body, !side && styles.noSide, !status && styles.noStatus)}>
         {side}
-        <main {...stylex.props(styles.sheet, !side && styles.alone, !status && styles.last)}>{children}</main>
+        <main {...stylex.props(styles.sheet)}>{children}</main>
       </div>
       {status}
     </div>

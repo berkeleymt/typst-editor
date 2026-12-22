@@ -39,10 +39,11 @@ const styles = stylex.create({
   xl: { maxWidth: 1080, marginTop: '7vh', maxHeight: '86vh' },
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
   header: { display: 'flex', alignItems: 'flex-start', gap: 16, paddingTop: 14, paddingInline: 16, paddingBottom: 12 },
-  heading: { flexGrow: 1, minWidth: 0 },
+  heading: { display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minWidth: 0 },
   title: { fontSize: text.heading, lineHeight: '24px', fontWeight: 600, letterSpacing: '-0.01em' },
-  description: { marginTop: 2, color: color.ink2, textWrap: 'pretty' },
+  description: { color: color.ink2, textWrap: 'pretty' },
   body: { flexGrow: 1, minHeight: 0, overflow: 'auto', paddingInline: 16, paddingBottom: 16 },
+  content: { display: 'flex', flexDirection: 'column', gap: 16 },
   footer: {
     display: 'flex',
     justifyContent: 'flex-end',
@@ -75,6 +76,21 @@ export function Overlay({ size, children, isDismissable = true, ...props }: Over
   )
 }
 
+/** `about` is the description's id. */
+function Header({ title, description, about, children }: { title: string; description?: ReactNode; about: string; children?: ReactNode }) {
+  return (
+    <header {...stylex.props(styles.header)}>
+      <div {...stylex.props(styles.heading)}>
+        <Heading slot="title" className={cls(styles.title)}>
+          {title}
+        </Heading>
+        {description && <p id={about} {...stylex.props(styles.description)}>{description}</p>}
+      </div>
+      {children}
+    </header>
+  )
+}
+
 type DialogProps = {
   isOpen: boolean
   onOpenChange: (open: boolean) => void
@@ -90,18 +106,16 @@ export function Dialog({ title, description, children, footer, size = 'md', ...p
   return (
     <Overlay {...props} size={size}>
       <AriaDialog aria-describedby={description ? about : undefined} className={cls(styles.dialog)}>
-        <header {...stylex.props(styles.header)}>
-          <div {...stylex.props(styles.heading)}>
-            <Heading slot="title" className={cls(styles.title)}>
-              {title}
-            </Heading>
-            {description && <p id={about} {...stylex.props(styles.description)}>{description}</p>}
-          </div>
+        <Header title={title} description={description} about={about}>
           <IconButton slot="close" label="Close" keys="escape" size="sm">
             <X size={15} />
           </IconButton>
-        </header>
-        {children && <div {...stylex.props(styles.body)}>{children}</div>}
+        </Header>
+        {children && (
+          <div {...stylex.props(styles.body)}>
+            <div {...stylex.props(styles.content)}>{children}</div>
+          </div>
+        )}
         {footer && <footer {...stylex.props(styles.footer)}>{footer}</footer>}
       </AriaDialog>
     </Overlay>
@@ -126,14 +140,7 @@ export function ConfirmDialog({ title, description, confirm, onConfirm, ...props
       <AriaDialog role="alertdialog" aria-describedby={about} className={cls(styles.dialog)}>
         {({ close }) => (
           <>
-            <header {...stylex.props(styles.header)}>
-              <div {...stylex.props(styles.heading)}>
-                <Heading slot="title" className={cls(styles.title)}>
-                  {title}
-                </Heading>
-                <p id={about} {...stylex.props(styles.description)}>{description}</p>
-              </div>
-            </header>
+            <Header title={title} description={description} about={about} />
             <footer {...stylex.props(styles.footer, styles.bare)}>
               <Button autoFocus onPress={close}>
                 Cancel
