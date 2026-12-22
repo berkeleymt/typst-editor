@@ -8,26 +8,26 @@ import * as stylex from '@stylexjs/stylex'
 
 export const color = stylex.defineVars({
   // Layers, back to front: the window, panels on it, controls and cards on a panel, things that float.
-  window: 'light-dark(oklch(0.966 0 0), oklch(0.17 0 0))',
+  window: 'light-dark(oklch(0.957 0.0035 255), oklch(0.185 0.005 255))',
   /** The row of open files on top of a panel; the open one is the panel's own color. */
-  strip: 'light-dark(oklch(0.978 0 0), oklch(0.186 0 0))',
-  panel: 'light-dark(oklch(0.995 0 0), oklch(0.205 0.0021 265))',
-  card: 'light-dark(oklch(1 0 0), oklch(0.24 0.0024 265))',
-  float: 'light-dark(oklch(1 0 0), oklch(0.265 0.0027 265))',
+  strip: 'light-dark(oklch(0.974 0.0021 255), oklch(0.204 0.005 255))',
+  panel: 'light-dark(oklch(0.998 0.0004 255), oklch(0.222 0.005 255))',
+  card: 'light-dark(oklch(1 0 0), oklch(0.257 0.005 255))',
+  float: 'light-dark(oklch(1 0 0), oklch(0.282 0.005 255))',
   /** The chosen part of a segmented control, on its darker track. */
-  thumb: 'light-dark(oklch(1 0 0), oklch(0.37 0.0036 265))',
-  hover: 'light-dark(oklch(0.3 0.012 262 / 5%), oklch(1 0 0 / 5%))',
-  pressed: 'light-dark(oklch(0.3 0.012 262 / 9%), oklch(1 0 0 / 9.5%))',
+  thumb: 'light-dark(oklch(1 0 0), oklch(0.387 0.005 255))',
+  hover: 'light-dark(oklch(0.3 0.0105 255 / 5%), oklch(0.95 0.005 255 / 6%))',
+  pressed: 'light-dark(oklch(0.3 0.0105 255 / 10%), oklch(0.95 0.005 255 / 11%))',
 
   /** The line being typed on. */
-  currentLine: 'light-dark(oklch(0.3 0 0 / 3%), oklch(1 0 0 / 3%))',
+  currentLine: 'light-dark(oklch(0.3 0.0105 255 / 3.5%), oklch(0.95 0.005 255 / 4%))',
 
-  ink: 'light-dark(oklch(0.24 0.0045 262), oklch(0.93 0 0))',
-  ink2: 'light-dark(oklch(0.44 0.0048 262), oklch(0.76 0.003 262))',
-  ink3: 'light-dark(oklch(0.53 0.0042 262), oklch(0.65 0.0036 262))',
+  ink: 'light-dark(oklch(0.25 0.007 255), oklch(0.93 0.0015 255))',
+  ink2: 'light-dark(oklch(0.43 0.007 255), oklch(0.77 0.003 255))',
+  ink3: 'light-dark(oklch(0.53 0.007 255), oklch(0.66 0.004 255))',
 
-  line: 'light-dark(oklch(0.3 0.009 262 / 10%), oklch(1 0 0 / 8%))',
-  lineStrong: 'light-dark(oklch(0.3 0.009 262 / 19%), oklch(1 0 0 / 16%))',
+  line: 'light-dark(oklch(0.3 0.0105 255 / 11%), oklch(0.95 0.005 255 / 10%))',
+  lineStrong: 'light-dark(oklch(0.3 0.0105 255 / 21%), oklch(0.95 0.005 255 / 19%))',
 
   // The one accent: Berkeley blue, lifted enough to read on a screen.
   accent: 'light-dark(oklch(0.48 0.145 258), oklch(0.55 0.15 258))',
@@ -44,7 +44,7 @@ export const color = stylex.defineVars({
   badSoft: 'light-dark(oklch(0.55 0.19 26 / 10%), oklch(0.7 0.16 22 / 16%))',
   badFill: 'light-dark(oklch(0.53 0.19 26), oklch(0.54 0.18 26))',
 
-  scrim: 'light-dark(oklch(0.25 0.009 262 / 26%), oklch(0.08 0.003 262 / 55%))',
+  scrim: 'light-dark(oklch(0.25 0.007 255 / 28%), oklch(0.06 0.005 255 / 58%))',
 })
 
 export const syntax = stylex.defineVars({
