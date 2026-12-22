@@ -48,7 +48,7 @@ async function pushAndSync(server: Server, { page, session }: Person, ...pushes:
   for (const files of pushes) server.push(session.repo, files)
   const newest = `Change ${Object.keys(pushes.at(-1)!).join(', ')}`
   await expect
-    .poll(async () => (await (await page.request.get(`/api${session.workspacePage}/log?limit=1`)).json()).entries[0].summary)
+    .poll(async () => (await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()).entries[0].summary)
     .toBe(newest)
 }
 
@@ -587,9 +587,9 @@ test('an address from before the history moved into the editor still works', asy
   await openHistory(alice)
   await look(page, 'Change main.typ, chapters/rooms.typ')
   const id = new URL(page.url()).searchParams.get('commit')!
-  await page.goto(`${alice.session.workspacePage}/history?entry=${id}`)
+  await page.goto(`/w/${alice.session.workspace}/history?entry=${id}`)
   await expect(shown(page)).toHaveAccessibleName('Change main.typ, chapters/rooms.typ')
-  await page.goto(`${alice.session.workspacePage}/history/${id}?file=chapters/rooms.typ`)
+  await page.goto(`/w/${alice.session.workspace}/history/${id}?file=chapters/rooms.typ`)
   await expect(page.getByRole('button', { name: 'Back to now' })).toBeVisible()
   await expect(alice.content).toHaveText('Fifteen rooms.')
 })

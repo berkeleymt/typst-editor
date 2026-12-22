@@ -1,10 +1,10 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Button as AriaButton } from 'react-aria-components'
 
 import { ApiError, type Conflict, resolveConflict, sessionQuery } from '../lib/api'
-import { type Choice, type Choices, type Clash, type Pick, settledText, shownText, withKeys } from '../lib/clashes'
+import { type Choice, type Choices, type Clash, type Keyed, type Pick, settledText, shownText, withKeys } from '../lib/clashes'
 import { Button } from '../ui/button'
 import { ClashText } from '../ui/clash-text'
 import { Dialog } from '../ui/dialog'
@@ -65,6 +65,9 @@ type Answer = { keep: Whole } | { text: string }
  */
 type Draft = { choices: Choices } | { whole: Whole; of: string }
 
+const keyFiles = (conflicts: FileConflict[], before?: Map<string, Keyed>) =>
+  new Map(conflicts.flatMap(({ path, parts, ...versions }) => (parts ? [[path, withKeys({ parts, ...versions }, before?.get(path))]] : [])))
+
 type Props = {
   slug: string
   session: string
@@ -81,6 +84,15 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const conflict = conflicts.find((c) => c.path === selected) ?? conflicts[0]
 
+  // Follows every file, also while closed: keys carry over from one version to the next.
+  const [keyed, setKeyed] = useState(() => ({ conflicts, files: keyFiles(conflicts) }))
+  let { files } = keyed
+  if (keyed.conflicts !== conflicts) {
+    files = keyFiles(conflicts, files)
+    setKeyed({ conflicts, files })
+  }
+  const parts = (conflict && files.get(conflict.path)?.parts) ?? null
+
   const isSettled = isOpen && conflicts.length === 0
   const finish = useEffectEvent(() => {
     toast({ tone: 'ok', title: 'All settled', detail: 'You can commit now.' })
@@ -90,7 +102,6 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
     if (isSettled) finish()
   }, [isSettled])
 
-  const parts = useMemo(() => (conflict?.parts ? withKeys(conflict.parts, conflict.mine_version) : null), [conflict])
 
   const settle = useMutation({
     mutationFn: ({ conflict, ...choice }: { conflict: FileConflict } & Answer) =>
