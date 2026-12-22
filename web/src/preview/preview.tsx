@@ -6,6 +6,7 @@ import type * as Y from 'yjs'
 import type { FileEntry, PagePlace } from '@/lib/api'
 
 import type { Diagnostic, FromWorker, ToWorker } from './protocol'
+import { sanitizedPages } from './sanitize'
 
 let rendererPromise: Promise<TypstRenderer> | undefined
 function getRenderer() {
@@ -62,7 +63,7 @@ export function Preview({ workspace, session, files, main, live, onClickPage, re
             // Skip pages that a newer compile has already replaced.
             if (id !== latest.current || !container.current) return
             const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
-            if (container.current) container.current.innerHTML = svg
+            if (container.current) container.current.replaceChildren(sanitizedPages(svg))
           })
           .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
       }
