@@ -417,17 +417,38 @@ for (const cursor of ['new', 'was']) {
   })
 }
 
-test('vim commands work at every cursor in the changes, and undo as one step', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+for (const files of [{ 'a.typ': 'one\ntwo\n' }, { 'a.typ': 'one\n', 'b.typ': 'two\n' }] as Record<string, string>[]) {
+  const count = Object.keys(files).length
+  test(`vim commands work at every cursor in the changes, and undo as one step, in ${count} files`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+    const { page } = alice
+    await alice.useVim()
+    await alice.open('main.typ')
+    await openChanges(alice, files)
+    const saved = async () => (await Promise.all(Object.keys(files).map((path) => alice.savedText(path)))).join('')
+    await line(page, 'one').click()
+    for (const key of ['0', 'Control+Alt+ArrowDown', 'x', 'x']) await page.keyboard.press(key)
+    await expect.poll(saved).toBe('e\no\n')
+    await page.keyboard.press('u')
+    await expect.poll(saved).toBe('ne\nwo\n')
+    await page.keyboard.press('u')
+    await expect.poll(saved).toBe('one\ntwo\n')
+    await page.keyboard.press('Control+r')
+    await expect.poll(saved).toBe('ne\nwo\n')
+  })
+}
+
+test('typing at several cursors leaves out those on removed lines', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'foo was\nLast\n' }, 'Alice')
   const { page } = alice
-  await alice.useVim()
-  await alice.open('main.typ')
-  await openChanges(alice, { 'a.typ': 'one\ntwo\n' })
-  await line(page, 'one').click()
-  for (const key of ['0', 'Control+Alt+ArrowDown', 'x']) await page.keyboard.press(key)
-  await expect.poll(() => alice.savedText('a.typ')).toBe('ne\nwo\n')
-  await page.keyboard.press('u')
-  await expect.poll(() => alice.savedText('a.typ')).toBe('one\ntwo\n')
-  await page.keyboard.press('Control+r')
-  await expect.poll(() => alice.savedText('a.typ')).toBe('ne\nwo\n')
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'foo now\nLast foo\n' })
+  await line(page, 'foo now').click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ControlOrMeta+Shift+L')
+  await page.keyboard.type('(ab')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('(ab) now\nLast (ab)\n')
+  await expect.poll(() => shown(page)).toContain('-foo was')
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('(a) now\nLast (a)\n')
 })

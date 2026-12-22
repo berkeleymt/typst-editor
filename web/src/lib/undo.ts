@@ -18,9 +18,8 @@ const EDIT = 'edit'
 const TEXTS = 'texts'
 const editOf = (stack: Y.UndoManager['undoStack']) => (stack.at(-1)?.meta.get(EDIT) as number | undefined) ?? 0
 
-/** Makes everything `change` does, in any number of files, one step. */
+/** Makes everything `change` does part of the last edit, which is in these texts. */
 function asOneEdit(texts: Y.Text[], change: () => void) {
-  edits++
   grouped = texts
   try {
     change()
@@ -47,6 +46,8 @@ export function undoManagerFor(text: Y.Text) {
 /** Undo that goes through several texts, the last edit first. */
 export class UndoAcross {
   private readonly texts: () => Y.Text[]
+  /** The texts of the last edit, and the command it was part of. */
+  private last: { texts: Y.Text[]; command?: object } = { texts: [] }
   constructor(texts: () => Y.Text[]) {
     this.texts = texts
   }
@@ -57,6 +58,7 @@ export class UndoAcross {
     const [newest] = this.texts().toSorted((a, b) => last(b) - last(a))
     if (!newest || last(newest) === 0) return
     const together = (stackOf(newest).at(-1)!.meta.get(TEXTS) as Y.Text[]).filter((text) => last(text) === last(newest))
+    edits++
     asOneEdit(together, () => together.forEach((text) => undoManagerFor(text)[direction]()))
   }
   undo() {
@@ -69,15 +71,20 @@ export class UndoAcross {
     for (const text of this.texts()) undoManagerFor(text).stopCapturing()
   }
 
-  /** Edits these texts as one step. */
-  edit(changed: Y.Text[], change: () => void) {
+  /** Edits these texts as one step, together with the other edits of the same `command`. */
+  edit(changed: Y.Text[], change: () => void, command?: object) {
     // A manager only knows of edits made after it was.
     changed.forEach(undoManagerFor)
-    if (changed.length > 1) this.stopCapturing()
-    asOneEdit(changed, change)
-    if (changed.length > 1) this.stopCapturing()
+    if (!command || command !== this.last.command) {
+      if (changed.length > 1 || this.last.texts.length > 1) this.stopCapturing()
+      this.last = { texts: [], command }
+      edits++
+    }
+    const { texts } = this.last
+    texts.push(...changed.filter((text) => !texts.includes(text)))
+    asOneEdit(texts, change)
     for (const text of this.texts()) {
-      if (changed.includes(text)) continue
+      if (texts.includes(text)) continue
       // As in one text, there is nothing to redo after a new edit. The next edit there is a new step, as this one comes before it.
       undoManagerFor(text).clear(false, true)
       undoManagerFor(text).stopCapturing()

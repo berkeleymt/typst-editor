@@ -13,7 +13,7 @@ import { createPortal } from 'react-dom'
 import * as Y from 'yjs'
 
 import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
-import { matchKeymap } from '@/lib/cursors'
+import { commandOf, matchKeymap } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
 import { escapes } from '@/lib/editor-setup'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
@@ -348,6 +348,24 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     const spec = { changes: possible.map(({ from, to, insert }) => ({ from, to, insert })), userEvent: 'input.replace.all' }
     return asEdits(tr.startState.update({ ...spec, filter: false }))
   }
+  const { ranges } = tr.startState.selection
+  if (ranges.length > 1 && !tr.isUserEvent('move.line') && possible.length > 0 && possible.length < changes.length) {
+    // The cursors where nothing can be typed go away, and the others go on.
+    const dropped = changes.filter((c) => c.edits.length === 0)
+    const { doc } = tr.startState
+    const back = ChangeSet.of(dropped.map(({ from, to, start, end }) => ({ from: start, to: end, insert: doc.slice(from, to) })), tr.newDoc.length)
+    const kept = tr.newSelection.ranges.filter(({ head }) => !dropped.some(({ start, end }) => start <= head && head <= end))
+    const main = Math.max(kept.indexOf(tr.newSelection.main), 0)
+    return asEdits(
+      tr.startState.update({
+        changes: possible.map(({ from, to, insert }) => ({ from, to, insert })),
+        selection: (kept.length > 0 ? EditorSelection.create(kept, main) : tr.newSelection).map(back),
+        userEvent: tr.annotation(Transaction.userEvent),
+        scrollIntoView: tr.scrollIntoView,
+        filter: false,
+      }),
+    )
+  }
   if (changes.some((c) => c.edits.length === 0 && c.insert) || possible.length === 0) {
     const section = sections.findLast((s) => s.from <= head)
     const canEdit = section && 'live' in section.file && section.file.live
@@ -565,7 +583,8 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
       const file = sections.find((s) => s.file.path === path)?.file
       return file && 'live' in file && file.live ? [{ text: file.live, edits }] : []
     })
-    undo.edit(changed.map(({ text }) => text), () => {
+    const cm = getCM(editor)
+    const make = () => {
       for (const { text, edits } of changed) {
         text.doc!.transact(() => {
           for (const { at, remove, insert } of edits) {
@@ -574,7 +593,8 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
           }
         })
       }
-    })
+    }
+    undo.edit(changed.map(({ text }) => text), make, cm ? commandOf(cm) : undefined)
     onEdit?.(all.map(({ path }) => path))
   })
 
