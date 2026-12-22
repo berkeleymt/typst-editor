@@ -57,39 +57,48 @@ impl FromRequestParts<AppState> for CurrentUser {
 }
 
 async fn refresh_if_due(state: &AppState, session_id: &str) {
-    let sealed = match db::claim_refresh(
-        &state.db,
-        session_id,
-        state.config.group_recheck.as_secs_f64(),
-    )
-    .await
-    {
-        Ok(Some(sealed)) => sealed,
+    let every = state.config.group_recheck.as_secs_f64();
+    let (user_id, sealed) = match db::claim_refresh(&state.db, session_id, every).await {
+        Ok(Some(claimed)) => claimed,
         Ok(None) => return,
         Err(e) => return tracing::warn!("claiming session refresh: {e:#}"),
     };
-    let result = async {
-        let token = String::from_utf8(seal::open(&state.config.secret_key, &sealed)?)?;
-        match state.oidc.refresh(token).await {
-            Ok(tokens) => {
-                db::upsert_user(&state.db, &tokens.claims).await?;
-                if let Some(new) = tokens.refresh_token {
-                    let sealed = seal::seal(&state.config.secret_key, new.as_bytes());
-                    db::set_refresh_token(&state.db, session_id, &sealed).await?;
-                }
-            }
-            // The issuer no longer vouches for them (left the server, or revoked).
-            Err(RefreshError::Refused) => {
-                db::delete_sessions_of_same_user(&state.db, session_id).await?
-            }
-            Err(RefreshError::Unknown(e)) => return Err(e),
+    // In a task of its own: a request can be dropped at any point, and the new
+    // token has to be saved once the issuer has taken the old one.
+    let state = state.clone();
+    let refresh = tokio::spawn(async move {
+        if let Err(e) = refresh(&state, &user_id, &sealed).await {
+            // Keep the session: an outage at id.berkeley.mt should not sign everyone out.
+            tracing::warn!("refreshing session: {e:#}");
         }
-        anyhow::Ok(())
-    };
-    if let Err(e) = result.await {
-        // Keep the session: an outage at id.berkeley.mt should not sign everyone out.
-        tracing::warn!("refreshing session: {e:#}");
+    });
+    let _ = refresh.await;
+}
+
+/// How long a sign-in may take to save its refresh token after the issuer
+/// has stopped taking the earlier one.
+const SIGN_IN_SAVED: std::time::Duration = std::time::Duration::from_secs(1);
+
+async fn refresh(state: &AppState, user_id: &str, sealed: &[u8]) -> anyhow::Result<()> {
+    let token = String::from_utf8(seal::open(&state.config.secret_key, sealed)?)?;
+    match state.oidc.refresh(token).await {
+        Ok(tokens) => {
+            db::upsert_user(&state.db, &tokens.claims).await?;
+            if let Some(new) = tokens.refresh_token {
+                let new = seal::seal(&state.config.secret_key, new.as_bytes());
+                db::replace_refresh_token(&state.db, user_id, sealed, &new).await?;
+            }
+        }
+        // Either the issuer no longer vouches for them (left the server, or
+        // revoked), or they signed in on another device meanwhile, which
+        // replaces the token.
+        Err(RefreshError::Refused) => {
+            tokio::time::sleep(SIGN_IN_SAVED).await;
+            db::delete_sessions_with_token(&state.db, user_id, sealed).await?
+        }
+        Err(RefreshError::Unknown(e)) => return Err(e),
     }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
