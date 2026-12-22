@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex'
 import { color, text } from '@/ui/tokens.stylex'
 
 const styles = stylex.create({
-  counts: { display: 'flex', flexShrink: 0, gap: 6, fontSize: text.small, fontVariantNumeric: 'tabular-nums' },
+  counts: { display: 'flex', flexShrink: 0, gap: 3, fontSize: text.small, fontVariantNumeric: 'tabular-nums' },
   added: { color: color.ok },
   removed: { color: color.bad },
 })

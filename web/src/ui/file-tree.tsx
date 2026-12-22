@@ -43,9 +43,13 @@ const styles = stylex.create({
   open: { rotate: '90deg' },
   spacer: { width: 14, flexShrink: 0 },
   icon: { color: color.ink3 },
+  // Bold is wider, and there is little room for the name here.
+  selectedTicked: { fontWeight: 400 },
   // In line with a checkbox in the header.
   ticked: { paddingRight: 4 },
-  tick: { display: 'grid', placeItems: 'center', width: 16, height: 16, flexShrink: 0 },
+  // As much room as there is goes to the name.
+  tickedMark: { marginLeft: -3 },
+  tick: { display: 'grid', placeItems: 'center', width: 14, height: 14, flexShrink: 0 },
   deleted: { textDecorationLine: 'line-through', color: color.ink3 },
   mark: { fontSize: text.micro, fontWeight: 600, width: 10, textAlign: 'center', flexShrink: 0 },
   inside: { width: 6, height: 6, marginInline: 2, borderRadius: radius.full, backgroundColor: color.accentText, flexShrink: 0 },
@@ -247,6 +251,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     return (
       <span {...stylex.props(styles.tick)}>
         <Checkbox
+          quiet
           slot={null}
           aria-label={node.path}
           isSelected={count > 0 && count === allowed.length}
@@ -271,14 +276,14 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         id={node.path}
         textValue={node.name || 'New file'}
         className={(s) =>
-          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isFocusVisible && shared.focusRow)
+          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow)
         }
       >
         <TreeItemContent>
           {({ level, isExpanded }) => {
             const Icon = node.children ? (isExpanded ? FolderOpen : Folder) : /\.(png|jpe?g|svg|gif|webp|pdf)$/i.test(node.name) ? Image : FileText
             return (
-              <div title={notes?.get(node.path)} {...stylex.props(styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4))}>
+              <div title={ticks && [node.path, notes?.get(node.path)].filter(Boolean).join('\n')} {...stylex.props(styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4))}>
                 {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
                 {node.children ? (
                   <Button slot="chevron" className={cls(styles.chevron)}>
@@ -305,7 +310,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
                 )}
                 {!node.children && details?.(node.path)}
                 {change && (
-                  <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, marks[change].style)}>
+                  <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, ticks && styles.tickedMark, marks[change].style)}>
                     {marks[change].letter}
                   </span>
                 )}
