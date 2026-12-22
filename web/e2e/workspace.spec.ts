@@ -227,6 +227,8 @@ test("a new workspace takes its repository's name, also in its address", async (
   await page.getByRole('button', { name: 'Add workspace' }).click()
   await page.getByRole('link', { name }).click()
   await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
+  const location = page.getByRole('navigation', { name: 'Location' })
+  await expect(location).toHaveText(`bmt/${name}`)
   await expect(page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' })).toBeVisible()
 
   // Reloading asks the server for an address with a dot in it.
@@ -241,6 +243,9 @@ test("a new workspace takes its repository's name, also in its address", async (
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
   await page.goto(`/W/${name.toLowerCase()}/history`)
   await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
+  await expect(location).toHaveText(`bmt/${name}/History`)
+  await location.getByRole('link', { name: 'bmt', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible()
 })
 
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
