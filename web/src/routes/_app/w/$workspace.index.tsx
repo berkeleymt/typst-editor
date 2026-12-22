@@ -13,6 +13,7 @@ import {
   jumpToPage,
   jumpToSource,
   mainQuery,
+  meQuery,
   type PagePlace,
   pdfUrl,
   renamePath,
@@ -26,11 +27,12 @@ import {
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { SessionSocket } from '@/lib/live'
+import { type Present, SessionSocket } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { filesChanged } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
+import { People } from '@/ui/avatar'
 import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
 import { ConfirmDialog } from '@/ui/dialog'
@@ -42,6 +44,7 @@ import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
+import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
 import { Problems, StatusBar, StatusItem, StatusSpace, SyncStatus, VimMode } from '@/ui/status-bar'
 import { toast } from '@/ui/toast'
@@ -78,6 +81,7 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
 const never = () => () => {}
+const nobody: Present[] = []
 
 /** The workspace's files: the default branch, read only, until Edit joins the session everyone edits in. */
 function WorkspacePage() {
@@ -160,6 +164,18 @@ function Workspace({ slug }: { slug: string }) {
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
+  // Everyone else here, and the files they have open.
+  const { data: me } = useSuspenseQuery(meQuery)
+  const present = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.getPeople() ?? nobody)
+  const others = useMemo(() => present.filter((p) => p.id !== me?.id).map((p) => ({ id: p.id, name: p.name, avatarUrl: p.avatar_url, paths: p.paths })), [present, me])
+  const people = useMemo(() => {
+    const byPath = new Map<string, Person[]>()
+    for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
+    return byPath
+  }, [others])
+  const shown = exists ? file : null
+  useEffect(() => socket?.lookAt(shown), [socket, shown])
+
   useKeptOpen(socket, exists && !isImage(file) ? file : undefined)
 
   // The preview follows the open file unless it is kept on one.
@@ -371,6 +387,7 @@ function Workspace({ slug }: { slug: string }) {
           <MoreHorizontal size={15} />
         </IconButton>
       </Menu>
+      {others.length > 0 && <People people={others} />}
       {sessionId ? (
         <Button variant="primary" size="sm" isDisabled={!canCommit} onPress={() => setIsCommitting(true)}>
           <GitCommitHorizontal size={14} />
@@ -421,6 +438,7 @@ function Workspace({ slug }: { slug: string }) {
                   selected={file}
                   changes={sessionId ? changes : undefined}
                   renames={renames}
+                  people={people}
                   canEdit={sessionId !== null}
                   onSelect={show}
                   onKeep={tabs.keep}

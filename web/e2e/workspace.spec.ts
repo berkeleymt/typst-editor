@@ -146,3 +146,21 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   await page.reload()
   await expect(await openSettings()).not.toBeChecked()
 })
+
+test('you see who else is here, and which file each has open', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  const row = (name: string) => alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name })
+  const here = alice.page.getByRole('group', { name: 'People here' })
+  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await expect(row('main.typ').getByRole('img', { name: 'Alice' })).toHaveCount(0)
+  await expect(here.getByRole('img', { name: 'Bob' }).first()).toBeVisible()
+
+  await bob.page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'other.typ' }).click()
+  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toBeVisible()
+  await expect(row('main.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
+
+  await bob.page.close()
+  await expect(row('other.typ').getByRole('img', { name: 'Bob' })).toHaveCount(0)
+  await expect(here).toHaveCount(0)
+})

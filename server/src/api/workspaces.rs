@@ -1001,6 +1001,14 @@ const PONG: &str = "pong";
 /// be answered at once, this waits its turn behind them.
 const RECEIVED: &str = "received?";
 
+/// What else a browser says, as JSON.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum FromBrowser {
+    /// It shows this file now, or none.
+    Looking { path: Option<String> },
+}
+
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
     let (mut to_browser, mut from_browser) = socket.split();
     let frames = connection.sender();
@@ -1034,6 +1042,11 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                     }
                     Some(Ok(Message::Text(text))) if text.as_str() == RECEIVED => {
                         frames.confirm().await;
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(FromBrowser::Looking { path }) = serde_json::from_str(text.as_str()) {
+                            frames.looking(path).await;
+                        }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}
