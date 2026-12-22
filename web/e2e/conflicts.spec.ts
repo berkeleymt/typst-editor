@@ -1,5 +1,5 @@
 /** Settling a file that changed both here and on main. */
-import { withKeys } from '../src/lib/clashes.ts'
+import { type Keyed, withKeys } from '../src/lib/clashes.ts'
 import { expect, expectText, test } from './support/fixtures.ts'
 
 const lines = (...changed: [number, string][]) => {
@@ -78,15 +78,25 @@ test('a file deleted here and changed on main is settled by picking a side', asy
 })
 
 test('a choice never moves to another conflict with the same texts', () => {
-  const clash = (at: number, theirs = 'theirs') => ({ kind: 'clash' as const, mine: 'mine', theirs, at })
-  const keysOf = (version: string, ...clashes: ReturnType<typeof clash>[]) => withKeys(clashes, version).map((p) => p.kind === 'clash' && p.key)
-  const [first, second] = keysOf('v1', clash(1), clash(5))
+  const file = (mine_version: string, theirs_version: string, ...places: [number, number][]) => ({
+    mine_version,
+    theirs_version,
+    parts: places.map(([at, theirs_at]) => ({ kind: 'clash' as const, mine: 'mine', theirs: 'theirs', at, theirs_at })),
+  })
+  const keysOf = ({ parts }: Keyed) => parts.map((p) => p.kind === 'clash' && p.key)
+  const before = withKeys(file('m1', 't1', [1, 1], [5, 5]))
+  const [first, second] = keysOf(before)
   expect(first).not.toBe(second)
-  expect(keysOf('v1', clash(1), clash(5))).toEqual([first, second])
-  // One of them is gone, and nothing says which.
-  expect([first, second]).not.toContain(keysOf('v1', clash(5))[0])
+  expect(keysOf(withKeys(file('m1', 't1', [1, 1], [5, 5]), before))).toEqual([first, second])
   // Four lines more above put the first where the second was.
-  expect(keysOf('v2', clash(5), clash(9))).not.toContain(second)
+  expect(keysOf(withKeys(file('m2', 't1', [5, 1], [9, 5]), before))).toEqual([first, second])
+  expect(keysOf(withKeys(file('m1', 't2', [1, 5], [5, 9]), before))).toEqual([first, second])
+  // A push settled the first, and the second is where it was.
+  expect(keysOf(withKeys(file('m1', 't2', [5, 1]), before))).toEqual([second])
+  // A push settled the only one, and made another elsewhere.
+  const only = withKeys(file('m1', 't1', [1, 1]))
+  expect(keysOf(withKeys(file('m1', 't2', [5, 1]), only))).not.toEqual(keysOf(only))
+  expect(keysOf(withKeys(file('m2', 't2', [1, 1]), only))).not.toEqual(keysOf(only))
 })
 
 test('a file named like a built-in property can be settled', async ({ startSession, server }) => {
@@ -153,6 +163,22 @@ test('a pick is dropped when a colleague changes the lines it is about', async (
   await expect(first.getByRole('textbox', { name: "This session's version" })).toHaveText('line 2 from here and Bob')
   await expect(dialog.getByText('1 of 2 picked')).toBeVisible()
   await expect(first.getByRole('button', { name: 'Use this', pressed: true })).toHaveCount(0)
+})
+
+test('a pick stays off a conflict with the same texts that a push makes elsewhere', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': lines([2, 'same'], [18, 'same']) }, 'Alice')
+  const { repo } = alice.session
+  await alice.replace('main.typ', lines([2, 'mine'], [18, 'mine']))
+  await alice.open('main.typ')
+  server.push(repo, { 'main.typ': lines([2, 'pushed'], [18, 'same']) })
+
+  await alice.page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = alice.page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Keep both' }).click()
+  await expect(dialog.getByText('1 of 1 picked')).toBeVisible()
+  server.push(repo, { 'main.typ': lines([2, 'same'], [18, 'pushed']) })
+  await expect(dialog.getByText('0 of 1 picked')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Settle this file' })).toBeDisabled()
 })
 
 test('a conflict in a renamed file is settled once, under its new name', async ({ startSession, server }) => {
