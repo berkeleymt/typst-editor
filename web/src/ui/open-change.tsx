@@ -20,9 +20,13 @@ const MOST_LINES_BY_WORD = 200
 /** Original lines shown at most; all of them are on the page at once, so many would be slow. */
 const MOST_OLD_LINES = 400
 
-type Open = { at: number; change: Change; look: DecorationSet; gutter: RangeSet<GutterMarker> }
+type Shown = { at: number; change: Change; look: Range<Decoration>[]; gutter: Range<GutterMarker>[] }
+type Open = { shown: Shown[]; look: DecorationSet; gutter: RangeSet<GutterMarker> }
 
-const show = StateEffect.define<Change | null>()
+/** The changes to show, instead of the ones that are. */
+const show = StateEffect.define<Change[]>()
+/** With an edit that takes this change away. */
+const gone = StateEffect.define<Change>()
 
 const startOf = ({ doc }: EditorState, { line }: Change) => (line <= doc.lines ? doc.line(line).from : doc.length)
 
@@ -43,7 +47,7 @@ const newLine = Decoration.line({ class: 'cm-newLine' })
 const newLineBesideActions = Decoration.line({ class: 'cm-newLine cm-besideActions' })
 const newText = Decoration.mark({ class: 'cm-newText' })
 
-function openAt(state: EditorState, change: Change): Open {
+function openAt(state: EditorState, change: Change): Shown {
   const { doc } = state
   const { count, before, lineBefore } = change
   const at = startOf(state, change)
@@ -69,58 +73,111 @@ function openAt(state: EditorState, change: Change): Open {
     const next = change.line + count
     gutter.push(next <= doc.lines ? shownAbove.range(doc.line(next).from) : shownBelow.range(doc.line(doc.lines).from))
   }
-  return { at, change, look: Decoration.set(look, true), gutter: RangeSet.of(gutter) }
+  return { at, change, look, gutter }
 }
 
-const field = StateField.define<Open | null>({
-  create: () => null,
+const none: Open = { shown: [], look: Decoration.none, gutter: RangeSet.empty }
+
+function openAll(state: EditorState, all: Iterable<Change>): Open {
+  const shown = Array.from(all, (change) => openAt(state, change))
+  if (shown.length === 0) return none
+  return { shown, look: Decoration.set(shown.flatMap(({ look }) => look), true), gutter: RangeSet.of(shown.flatMap(({ gutter }) => gutter), true) }
+}
+
+const field = StateField.define<Open>({
+  create: () => none,
   update(open, tr) {
-    for (const effect of tr.effects) if (effect.is(show)) return effect.value && openAt(tr.state, effect.value)
-    if (!open || tr.startState.field(changes) === tr.state.field(changes)) return open
-    // Follows the change while people type in it, and closes once nothing is different.
+    for (const effect of tr.effects) if (effect.is(show)) return openAll(tr.state, effect.value)
+    if (open === none || tr.startState.field(changes) === tr.state.field(changes)) return open
+    // Follows the changes while people type in them, and closes one once nothing is different.
     const { doc } = tr.startState
-    const { line, count } = open.change
     const lineAt = (at: number, side: number) => tr.state.doc.lineAt(tr.changes.mapPos(at, side)).number
-    const first = lineAt(open.at, -1)
-    const last = lineAt(count > 0 ? doc.line(line + count - 1).to : open.at, 1)
-    const change = changeAt(tr.state, first, line > doc.lines) ?? leftOf(tr, open.change, first, last)
-    return change ? openAt(tr.state, change) : null
+    const reverted = tr.effects.find((effect) => effect.is(gone))?.value
+    const left = open.shown.map(({ at, change }) => {
+      if (change === reverted) return
+      const { line, count } = change
+      const first = lineAt(at, -1)
+      const last = lineAt(count > 0 ? doc.line(line + count - 1).to : at, 1)
+      return changeAt(tr.state, first, line > doc.lines) ?? leftOf(tr, change, first, last)
+    })
+    // Two of them may have become one.
+    return openAll(tr.state, new Set(left.filter((change) => change !== undefined)))
   },
-  provide: (self) => [
-    EditorView.decorations.from(self, (open) => open?.look ?? Decoration.none),
-    gutterLineClass.from(self, (open) => open?.gutter ?? RangeSet.empty),
-  ],
+  provide: (self) => [EditorView.decorations.from(self, ({ look }) => look), gutterLineClass.from(self, ({ gutter }) => gutter)],
 })
 
-/** Shows a change in place, or puts it away if it is the one showing. */
-export function toggleChange(view: EditorView, change: Change) {
+const shownIn = (state: EditorState) => state.field(field).shown.map(({ change }) => change)
+
+function showOnly(view: EditorView, all: Change[]) {
   const { state } = view
-  const from = startOf(state, change)
-  if (state.field(field)?.change === change) return closeChange(view)
-  // Up to the start of the last line, as a fold that starts on that line hides what comes after it.
-  const to = change.count > 0 ? state.doc.line(change.line + change.count - 1).from : from
-  const effects: StateEffect<unknown>[] = [show.of(change)]
-  foldedRanges(state).between(from, to, (start, end) => {
-    if (start < to && end >= from) effects.push(unfoldEffect.of({ from: start, to: end }))
-  })
+  const effects: StateEffect<unknown>[] = [show.of(all)]
+  const folds = new Map<number, number>()
+  for (const change of all) {
+    const from = startOf(state, change)
+    // Up to the start of the last line, as a fold that starts on that line hides what comes after it.
+    const to = change.count > 0 ? state.doc.line(change.line + change.count - 1).from : from
+    foldedRanges(state).between(from, to, (start, end) => {
+      if (start < to && end >= from) folds.set(start, end)
+    })
+  }
+  for (const [from, to] of folds) effects.push(unfoldEffect.of({ from, to }))
   view.dispatch({ effects })
-  // For Escape to close it.
+  // For Escape to close them.
   view.focus()
 }
 
-export const closeChange = (view: EditorView) => view.dispatch({ effects: show.of(null) })
+/** Shows a change in place of any other, or puts it away if it is showing. */
+export function toggleChange(view: EditorView, change: Change) {
+  const shown = shownIn(view.state)
+  showOnly(view, shown.includes(change) ? shown.filter((other) => other !== change) : [change])
+}
 
-function closeIfOpen(view: EditorView) {
-  if (!view.state.field(field) || searchPanelOpen(view.state)) return false
-  closeChange(view)
-  view.focus()
+export function toggleChangeAtCursor(view: EditorView) {
+  const { doc, selection } = view.state
+  const { number } = doc.lineAt(selection.main.head)
+  const change = changeAt(view.state, number) ?? (number === doc.lines ? changeAt(view.state, number, true) : undefined)
+  if (change) toggleChange(view, change)
+  return !!change
+}
+
+export function toggleAllChanges(view: EditorView) {
+  const all = view.state.field(changes)
+  showOnly(view, shownIn(view.state).length < all.length ? all : [])
   return true
 }
 
-function revertOpen(view: EditorView) {
-  const open = view.state.field(field)
-  if (!open) return
-  asOwnStep(view, () => view.dispatch({ changes: revert(view.state, open.change), effects: show.of(null), userEvent: 'revert' }))
+/** Puts the cursor on the closest change after or before its line, going around at the end of the file. */
+const goToChange = (by: 1 | -1) => (view: EditorView) => {
+  const { doc, selection } = view.state
+  const here = doc.lineAt(selection.main.head).number
+  const lines = view.state.field(changes).map(({ line }) => Math.min(line, doc.lines))
+  const line = by > 0 ? (lines.find((line) => line > here) ?? lines[0]) : (lines.findLast((line) => line < here) ?? lines.at(-1))
+  if (line === undefined) return false
+  const at = doc.line(line).from
+  view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }), userEvent: 'select' })
+  return true
+}
+export const nextChange = goToChange(1)
+export const previousChange = goToChange(-1)
+
+/** The change that these buttons or original lines are of. */
+const shownAt = (view: EditorView, dom: Element) => view.state.field(field).shown.find(({ at }) => at === view.posAtDOM(dom))?.change
+
+export function closeChange(view: EditorView, dom: Element) {
+  const change = shownAt(view, dom)
+  if (change) toggleChange(view, change)
+}
+
+function closeIfOpen(view: EditorView) {
+  if (view.state.field(field) === none || searchPanelOpen(view.state)) return false
+  showOnly(view, [])
+  return true
+}
+
+function revertChange(view: EditorView, dom: Element) {
+  const change = shownAt(view, dom)
+  if (!change) return
+  asOwnStep(view, () => view.dispatch({ changes: revert(view.state, change), effects: gone.of(change), userEvent: 'revert' }))
 }
 
 /** Takes no room of its own: lies over the end of the first line of the change. */
@@ -140,18 +197,18 @@ class Actions extends WidgetType {
     const dom = element('div', 'cm-changeActions')
     dom.setAttribute('role', 'group')
     dom.setAttribute('aria-label', 'Change')
-    const then = (act: (view: EditorView) => void) => () => {
-      act(view)
+    const then = (act: (view: EditorView, dom: Element) => void) => () => {
+      act(view, dom)
       view.focus()
     }
     // The editor leaves keys pressed on these buttons alone.
-    dom.addEventListener('keydown', (event) => event.key === 'Escape' && then(closeChange)())
+    dom.addEventListener('keydown', (event) => event.key === 'Escape' && closeIfOpen(view))
     const root = createRoot(dom)
     roots.set(dom, root)
     root.render(
       <>
         {this.canRevert && (
-          <IconButton label="Revert" size="xs" onPress={then(revertOpen)}>
+          <IconButton label="Revert" size="xs" onPress={then(revertChange)}>
             <Undo />
           </IconButton>
         )}
@@ -252,8 +309,8 @@ const besideLines = ViewPlugin.define((view) => {
     },
   }
   return {
-    update({ docChanged, geometryChanged, startState, state }) {
-      if (state.field(field) && (docChanged || geometryChanged || startState.field(field) !== state.field(field))) view.requestMeasure(measure)
+    update({ docChanged, geometryChanged, viewportChanged, startState, state }) {
+      if (state.field(field) !== none && (docChanged || geometryChanged || viewportChanged || startState.field(field) !== state.field(field))) view.requestMeasure(measure)
     },
   }
 })
@@ -316,7 +373,7 @@ const look = EditorView.theme({
   '.cm-foldGutter .cm-oldLineGutter, .cm-foldGutter .cm-newLineGutter': { borderRight: `2px solid ${color.panel}` },
 })
 
-/** A change, opened from its mark in the gutter: what was there before, and a way to put it back. */
+/** Changes, opened in the text: what was there before, and a way to put it back. */
 export const openChange: Extension = [
   field,
   keymap.of([{ key: 'Escape', run: closeIfOpen }]),

@@ -246,3 +246,25 @@ test('an open change closes when the default branch gets it too', async ({ start
   await expect.poll(() => alice.markedLines()).toEqual(['3 changed'])
   expect(await alice.openedChange()).toEqual({ before: [], after: [] })
 })
+
+test('with every change open, each is closed, reverted and followed on its own', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\nSix\nSeven\n' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  for (const line of [1, 3, 5, 7]) await alice.typeAtEndOf(line, '!')
+  const changes = alice.page.getByRole('group', { name: 'Change' })
+  await alice.page.keyboard.press("ControlOrMeta+Shift+'")
+  await expect(changes).toHaveCount(4)
+
+  await changes.nth(1).getByRole('button', { name: 'Revert' }).click()
+  await expect.poll(() => bob.text()).toBe('One!\nTwo\nThree\nFour\nFive!\nSix\nSeven!\n')
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['One', 'Five', 'Seven'], after: ['One!', 'Five!', 'Seven!'] })
+  await changes.nth(2).getByRole('button', { name: 'Close' }).click()
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['One', 'Five'], after: ['One!', 'Five!'] })
+  await bob.typeAtEndOf(5, '?')
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['One', 'Five'], after: ['One!', 'Five!?'] })
+  await alice.page.locator('.cm-oldBar').first().click()
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['Five'], after: ['Five!?'] })
+  // A mark shows its change alone.
+  await alice.clickMark(1)
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['One'], after: ['One!'] })
+})
