@@ -58,6 +58,15 @@ test('a commit that breaks another document says so first', async ({ startSessio
   await expect(broken).toHaveCount(0)
   await expect(panel.getByRole('button', { name: 'Commit 3 files to main' })).toBeVisible()
 
+  // The last check found nothing, and what was typed since isn't saved yet.
+  await page.waitForTimeout(3000)
+  await alice.replaceText('#let nothing = 1')
+  await panel.getByRole('button', { name: /^Commit/ }).click()
+  await expect(broken).toHaveText([/^handbook\.typ/])
+  await expect(page.getByText('Committed to main')).toBeHidden()
+  await alice.replaceText('#import "colors.typ": amber\n#let note(body) = text(amber, body)')
+  await expect(broken).toHaveCount(0)
+
   await tick(panel, 'poster.typ')
   await panel.getByRole('button', { name: /^Commit/ }).click()
   await expect(broken).toHaveText([/^poster\.typ/])

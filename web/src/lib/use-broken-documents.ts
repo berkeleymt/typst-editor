@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useState } from 'react'
 import { checkDocuments } from './api'
 
-type Chosen = { slug: string; session: string; paths: string[]; version: string }
+type Chosen = { slug: string; session: string; paths: string[]; version: string; isSaving: boolean }
 
 /** While people type, only a pause is checked. */
 const PAUSE_MS = 800
@@ -22,7 +22,7 @@ const pause = (signal: AbortSignal) =>
  * The documents that a commit of `paths` would break, from the latest check
  * that finished. Another `version` of the same files is checked again.
  */
-export function useBrokenDocuments({ slug, session, paths, version }: Chosen) {
+export function useBrokenDocuments({ slug, session, paths, version, isSaving }: Chosen) {
   const queryClient = useQueryClient()
   const chosen = paths.toSorted()
   const queryKey = ['broken-documents', slug, session, chosen, version]
@@ -43,7 +43,8 @@ export function useBrokenDocuments({ slug, session, paths, version }: Chosen) {
 
   /** Whether there are broken documents that aren't in `broken` yet; they are once this answers. A check that fails finds none. */
   async function findsMore() {
-    let checked = queryClient.getQueryData<typeof data>(queryKey)
+    // Text still being saved isn't in `version` yet, but the commit would have it.
+    let checked = isSaving ? undefined : queryClient.getQueryData<typeof data>(queryKey)
     if (!checked) {
       setIsWaiting(true)
       await queryClient.cancelQueries({ queryKey })

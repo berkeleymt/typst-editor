@@ -90,7 +90,7 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   const version = [session.base_commit, ...session.files.filter((f) => picked.includes(f.path)).map((f) => f.blob)].join()
   const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [], version })
   const message = typed ?? draft ?? ''
-  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session: session.id, paths: picked, version })
+  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session: session.id, paths: picked, version, isSaving })
 
   const commit = useMutation({
     mutationFn: async () => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
@@ -183,11 +183,13 @@ function Broken({ documents, onOpenAt }: { documents: BrokenDocument[]; onOpenAt
       <p {...stylex.props(styles.brokenTitle)}>{title}</p>
       <ul aria-label="Files this breaks">
         {documents.map(({ path, error }) => {
+          // Not a file here, like one of a package from Typst Universe.
+          const isElsewhere = !error.path || error.path.startsWith('@')
           const where = [error.path !== path && error.path, error.line && `line ${error.line}`].filter(Boolean).join(', ')
           return (
             <li key={path}>
               <Pressable
-                onPress={() => onOpenAt(error.path ?? path, error.path ? error.line : null)}
+                onPress={() => isElsewhere ? onOpenAt(path, null) : onOpenAt(error.path ?? path, error.line)}
                 className={(s) => stylex.props(styles.document, s.isHovered && styles.documentHovered, s.isFocusVisible && shared.focusInset).className ?? ''}
               >
                 <span>{path}</span>
