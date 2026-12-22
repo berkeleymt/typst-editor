@@ -328,7 +328,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     sections.forEach((section, i) => {
       if ((isBetween && isReplacingAll) || section.from > to || ends[i] < from || !('live' in section.file && section.file.live)) return
       const { path } = section.file
-      const whole = editIn(section, from, to, left, i === sections.length - 1)
+      const whole = editIn(section, from, to, left, i === sections.length - 1, tr.isUserEvent('input.replace'))
       // On both sides of a removed line is the same line break.
       const edit = whole && afterEdit(whole, lastEdits.get(path))
       if (edit !== whole) isClipped = true

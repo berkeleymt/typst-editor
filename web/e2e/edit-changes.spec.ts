@@ -237,6 +237,19 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test("replacing all of a file's text keeps the line break at its end", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await openChanges(alice, { 'a.typ': 'old\n', 'b.typ': 'old\n' })
+  await line(page, 'old').first().click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.getByRole('textbox', { name: 'Find' }).fill('old')
+  await page.getByRole('textbox', { name: 'Replace' }).fill('new\\n')
+  await page.getByRole('button', { name: 'replace all' }).click()
+  for (const path of ['a.typ', 'b.typ']) await expect.poll(() => alice.savedText(path)).toBe('new\n\n')
+})
+
 test('moving many lines at once moves them all, unless a removed line is in the way', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'Old\n' }, 'Alice')
   const { page } = alice

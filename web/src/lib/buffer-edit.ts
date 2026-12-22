@@ -104,7 +104,7 @@ export function positionOf(sections: Section[], { path, offset }: Place): number
  * files: removed lines in the stretch aren't part of it. Null if nothing in
  * the stretch can change.
  */
-export function editIn(section: Section, from: number, to: number, insert: string, isLast: boolean): Edit | null {
+export function editIn(section: Section, from: number, to: number, insert: string, isLast: boolean, isReplacing = false): Edit | null {
   const { source } = section
   if (source === undefined) return null
   const rows = rowsOf(section)
@@ -159,7 +159,7 @@ export function editIn(section: Section, from: number, to: number, insert: strin
     }
   }
   // All of the file, with its last line break, which isn't shown.
-  if (from === first.from && first.index === 0 && to === last.to && last.index === rows.length - 1 && /[^\n]\n$/.test(insert)) {
+  if (!isReplacing && from === first.from && first.index === 0 && to === last.to && last.index === rows.length - 1 && /[^\n]\n$/.test(insert)) {
     return { at: 0, remove: source.length, insert }
   }
   if (begin === end && !(from >= first.from && from <= first.to)) return null
