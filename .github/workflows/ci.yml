@@ -50,7 +50,8 @@ jobs:
 
   # The whole app in a real browser: the latency budgets and the warm-visit cache.
   e2e:
-    runs-on: ubuntu-latest
+    # Playwright 1.56 has no browser dependencies for the newer ubuntu-latest.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
