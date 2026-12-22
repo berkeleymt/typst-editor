@@ -469,3 +469,42 @@ async fn a_crash_after_a_burst_of_typing_loses_none_of_it() {
     assert_eq!(a.text("main.typ"), typed);
     session.saved("main.typ", &typed).await;
 }
+
+/// Names come from Discord, where anything goes; git allows less. One
+/// person's name must not stop saving for everyone in the session.
+#[tokio::test]
+async fn a_name_git_refuses_does_not_stop_saving() {
+    let app = App::start().await;
+    app.idp.person("ada <3", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let remote = app
+        .workspace("w", &[("a.typ", "a\n"), ("b.typ", "b\n")])
+        .await;
+    let ada = app.sign_in("ada <3").await;
+    let grace = app.sign_in("grace").await;
+    let adas = ada.start_session("w").await;
+    let graces = grace.session("w", &adas.id);
+
+    let mut live = adas.live().await;
+    live.open("a.typ").await;
+    live.append("a.typ", "ada was here\n").await;
+    adas.saved("a.typ", "a\nada was here\n").await;
+    adas.write("new.typ", "new\n").await.ok();
+    let mut live = graces.live().await;
+    live.open("b.typ").await;
+    live.append("b.typ", "so was grace\n").await;
+    graces.commit("Edit together").await.ok();
+
+    let commit = &remote.log()[0];
+    assert_eq!(commit.author, "Grace");
+    assert!(
+        commit
+            .message
+            .contains("Co-authored-by: Ada 3 <ada 3@example.org>"),
+        "{}",
+        commit.message
+    );
+    adas.write("mine.typ", "mine\n").await.ok();
+    adas.commit("Mine").await.ok();
+    assert_eq!(remote.log()[0].author, "Ada 3");
+}

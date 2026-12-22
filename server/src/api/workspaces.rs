@@ -1737,10 +1737,8 @@ async fn commit(
                     .into_iter()
                     .filter(|(id, _, _)| *id != user_id)
                     .map(|(id, name, email)| {
-                        format!(
-                            "Co-authored-by: {name} <{}>",
-                            email_or_placeholder(&id, email)
-                        )
+                        let author = Author::new(&name, &email_or_placeholder(&id, email));
+                        format!("Co-authored-by: {author}")
                     })
                     .collect();
                 if !co_authors.is_empty() {
@@ -2031,10 +2029,10 @@ fn ctx(session: &EditSession, repo: &RepoHandle) -> SessionCtx {
 }
 
 fn author(user: &User) -> Author {
-    Author {
-        name: user.name.clone(),
-        email: email_or_placeholder(&user.id, user.email.clone()),
-    }
+    Author::new(
+        &user.name,
+        &email_or_placeholder(&user.id, user.email.clone()),
+    )
 }
 
 fn email_or_placeholder(user_id: &str, email: Option<String>) -> String {
