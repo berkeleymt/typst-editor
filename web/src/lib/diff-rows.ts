@@ -37,6 +37,17 @@ export function diffRows(before: string, after: string): DiffRow[] {
   return rows
 }
 
+/** How many lines were added and removed, or null if that takes too long to work out. */
+export function countLines(before: string, after: string): { added: number; removed: number } | null {
+  const parts = diffLines(endWithNewline(before), endWithNewline(after), { timeout: 200 })
+  if (!parts) return null
+  const sum = (some: typeof parts) => some.reduce((n, part) => n + part.count, 0)
+  return { added: sum(parts.filter((p) => p.added)), removed: sum(parts.filter((p) => p.removed)) }
+}
+
+/** Longer lines take too long to compare word by word. */
+const MAX_WORDS_LENGTH = 5000
+
 function markWords(before: Line, after: Line, oldText: string, newText: string) {
   const words = changedWords(oldText, newText)
   if (!words) return
@@ -44,8 +55,9 @@ function markWords(before: Line, after: Line, oldText: string, newText: string) 
   after.spans = words.after
 }
 
-/** What changed inside a line; null when too little stayed the same for that to say much. */
+/** What changed inside a line; null when too little stayed the same for that to say much, or it is too long. */
 export function changedWords(before: string, after: string): { before: Span[]; after: Span[] } | null {
+  if (before.length + after.length > MAX_WORDS_LENGTH) return null
   const words = diffWordsWithSpace(before, after)
   const kept = words.filter((w) => !w.added && !w.removed).reduce((n, w) => n + w.value.trim().length, 0)
   // Lines with little in common are a replacement; marking scraps of them only adds noise.

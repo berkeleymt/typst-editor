@@ -4,7 +4,7 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{App, STAFF};
+use support::App;
 
 const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n\nFirst line.\n")];
 
@@ -15,15 +15,11 @@ const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n\nFirst line.\n")];
 async fn restoring_an_old_version_keeps_what_it_replaces() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
     let original = remote.head().to_string();
-    let restore = format!("{}/restore", session.path);
-    let edits = format!("{}/edits?path=main.typ", session.path);
 
     let mut a = session.live().await;
     a.open("main.typ").await;
@@ -37,7 +33,7 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
     .await;
 
     // Ada opens the old version; the page notes the time.
-    let opened = ada.get(&edits).await.json();
+    let opened = session.get("edits?path=main.typ").await.json();
     assert_eq!(opened["editors"][0]["name"], "Grace");
     // Grace keeps typing while Ada looks at it.
     g.append("main.typ", "Grace's newest text.\n").await;
@@ -45,11 +41,10 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
     a.shows("main.typ", full).await;
 
     let body = json!({ "path": "main.typ", "commit": original, "as_of": opened["as_of"] });
-    let warned = ada
-        .post(&restore, body.clone())
+    let warned = session
+        .post("restore", body.clone())
         .await
-        .expect(StatusCode::CONFLICT);
-    let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+        .refused(StatusCode::CONFLICT);
     assert_eq!(warned["edited_by"][0]["name"], "Grace");
     assert_eq!(
         a.text("main.typ"),
@@ -60,7 +55,7 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
     // Warned, she restores anyway.
     let mut forced = body.clone();
     forced["force"] = json!(true);
-    let saved = ada.post(&restore, forced).await.json()["saved"].clone();
+    let saved = session.post("restore", forced).await.json()["saved"].clone();
     assert!(saved.is_string());
     a.shows("main.typ", "= Title\n\nFirst line.\n").await;
     g.shows("main.typ", "= Title\n\nFirst line.\n").await;
@@ -74,45 +69,30 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
     assert_eq!(g.notices[0]["saved"], saved);
 
     // What it replaced is listed, with all of Grace's text, for anyone in the session.
-    let list = grace
-        .get(&format!("{}/saved?path=main.typ", graces.path))
-        .await
-        .json();
-    assert_eq!(list.as_array().unwrap().len(), 1);
+    let list = grace.log("docs", "saved", "path=main.typ").await;
+    assert_eq!(list.len(), 1);
     assert_eq!(list[0]["id"], saved);
-    assert_eq!(list[0]["replaced_by"], "Ada");
-    let kept = grace
-        .get(&format!(
-            "{}/saved/{}",
-            graces.path,
-            saved.as_str().unwrap()
-        ))
-        .await;
-    assert_eq!(kept.text(), full);
+    assert_eq!(list[0]["author"]["name"], "Ada");
+    assert_eq!(grace.saved("docs", &saved).await, full);
 
     // Grace puts her text back; that in turn keeps what it replaces.
-    let back = grace
-        .post(
-            &format!("{}/restore", graces.path),
-            json!({ "path": "main.typ", "saved": saved }),
-        )
+    let back = graces
+        .post("restore", json!({ "path": "main.typ", "saved": saved }))
         .await
         .json();
     assert!(back["saved"].is_string());
     a.shows("main.typ", full).await;
     session.saved("main.typ", full).await;
-    let list = ada.get(&format!("{}/saved", session.path)).await.json();
-    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(ada.log("docs", "saved", "").await.len(), 2);
 }
 
 #[tokio::test]
 async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
     app.idp.person("viewer", &[]);
     app.set_role("docs", "user", "viewer", "view").await;
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let viewer = app.sign_in("viewer").await;
     let session = ada.start_session("docs").await;
     let original = remote.head().to_string();
@@ -122,10 +102,7 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
     let mut a = session.live().await;
     a.open("main.typ").await;
     a.append("main.typ", "Ada's draft.\n").await;
-    let opened = ada
-        .get(&format!("{}/edits?path=main.typ", session.path))
-        .await
-        .json();
+    let opened = session.get("edits?path=main.typ").await.json();
     a.append("main.typ", "More of it.\n").await;
     session
         .saved(
@@ -155,7 +132,7 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
         .post(&restore, theirs)
         .await
         .expect(StatusCode::FORBIDDEN);
-    viewer.get(&format!("{}/saved", session.path)).await.ok();
+    assert_eq!(viewer.log("docs", "saved", "").await.len(), 1);
 }
 
 fn summaries(entries: &Value) -> Vec<String> {
@@ -172,12 +149,10 @@ fn summaries(entries: &Value) -> Vec<String> {
 async fn the_workspace_has_one_history() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
     app.idp.person("reader", &[]);
     app.set_role("docs", "user", "reader", "view").await;
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let reader = app.sign_in("reader").await;
     let ada_id = ada.get("/api/me").await.json()["id"]
         .as_str()
@@ -206,9 +181,8 @@ async fn the_workspace_has_one_history() {
         .write("chapters/one.typ", "Grace's draft.\n")
         .await
         .ok();
-    let discard = format!("{}/discard", graces.path);
-    let dropped = grace
-        .post(&discard, json!({ "path": "chapters/one.typ" }))
+    let dropped = graces
+        .post("discard", json!({ "path": "chapters/one.typ" }))
         .await
         .json();
     session.write("main.typ", "= New title\n").await.ok();
@@ -375,10 +349,9 @@ async fn the_workspace_has_one_history() {
     );
     // And it can be put back in a later session.
     let later = grace.start_session("docs").await;
-    let restore = format!("{}/restore", later.path);
-    grace
+    later
         .post(
-            &restore,
+            "restore",
             json!({ "path": "chapters/one.typ", "saved": dropped["saved"] }),
         )
         .await
@@ -447,8 +420,7 @@ async fn the_workspace_can_be_browsed_at_any_commit() {
 async fn discarding_a_session_keeps_copies_of_its_edits() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.rename("main.typ", "renamed.typ").await.ok();
     session.write("renamed.typ", "= Mine\n").await.ok();
@@ -482,12 +454,10 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
         ("same.typ", "Same.\n"),
     ];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
     app.idp.person("reader", &[]);
     app.set_role("docs", "user", "reader", "view").await;
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let then = remote.head().to_string();
     let restore = format!("{}/restore-all", session.path);
@@ -504,10 +474,7 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
     session.commit("Changes").await.ok();
     // Not committed: Ada adds a file, and Grace is typing in main.typ.
     session.write("extra.typ", "Extra.\n").await.ok();
-    let opened = ada
-        .get(&format!("{}/edits?path=main.typ", session.path))
-        .await
-        .json();
+    let opened = session.get("edits?path=main.typ").await.json();
     let mut g = grace.session("docs", &session.id).live().await;
     g.open("main.typ").await;
     g.append("main.typ", "Grace is typing.\n").await;
@@ -519,8 +486,7 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
     let warned = ada
         .post(&restore, body.clone())
         .await
-        .expect(StatusCode::CONFLICT);
-    let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+        .refused(StatusCode::CONFLICT);
     assert_eq!(warned["edited"].as_array().unwrap().len(), 1);
     assert_eq!(warned["edited"][0]["path"], "main.typ");
     assert_eq!(warned["edited"][0]["edited_by"][0]["name"], "Grace");
@@ -600,8 +566,7 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
 async fn reading_the_history_again_gives_the_same_commits() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     remote.push("Notes", &[("notes.typ", "Notes.\n")]);
     session.saved("notes.typ", "Notes.\n").await;
@@ -625,8 +590,7 @@ async fn reading_the_history_again_gives_the_same_commits() {
 async fn the_history_shows_outside_pushes_in_order() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let me = ada.get("/api/me").await.json();
     let log = async |query: &str| {
         let page = ada.get(&format!("/api/w/docs/log{query}")).await.json();
@@ -642,7 +606,7 @@ async fn the_history_shows_outside_pushes_in_order() {
     assert_eq!(log(&person).await, ["Clock behind"]);
 
     remote.push("One more", &[("main.typ", "= More\n")]);
-    let of_file = ada.get("/api/w/docs/history?path=main.typ").await.json();
+    let of_file = ada.log("docs", "commit", "path=main.typ").await;
     assert_eq!(of_file[0]["summary"], "One more");
 }
 
@@ -654,18 +618,13 @@ async fn a_file_that_became_a_folder_can_be_restored_and_back() {
     let remote = app
         .workspace("docs", &[("notes", "A file.\n"), ("b/x.typ", "In b.\n")])
         .await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
     let original = remote.head().to_string();
-    let edits = format!("{}/edits?path=notes", session.path);
-    let restore = format!("{}/restore", session.path);
-    let restore_all = format!("{}/restore-all", session.path);
 
-    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    let opened = session.get("edits?path=notes").await.json()["as_of"].clone();
     session.remove("notes").await.ok();
     graces.write("notes/a.typ", "Grace's.\n").await.ok();
     session.remove("b/x.typ").await.ok();
@@ -680,40 +639,37 @@ async fn a_file_that_became_a_folder_can_be_restored_and_back() {
 
     // Grace wrote in the folder that would go.
     let body = json!({ "path": "notes", "commit": original, "as_of": opened });
-    let warned = ada.post(&restore, body).await.expect(StatusCode::CONFLICT);
-    let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+    let warned = session
+        .post("restore", body)
+        .await
+        .refused(StatusCode::CONFLICT);
     assert_eq!(warned["edited_by"][0]["name"], "Grace");
 
     for path in ["notes", "b/x.typ"] {
         let body = json!({ "path": path, "commit": original });
-        ada.post(&restore, body).await.ok();
+        session.post("restore", body).await.ok();
     }
     assert_eq!(session.files().await, ["b/x.typ", "notes"]);
     assert_eq!(session.read("notes").await.text(), "A file.\n");
     assert_eq!(session.read("b/x.typ").await.text(), "In b.\n");
     for (path, was) in [("notes/a.typ", "Grace's.\nMore.\n"), ("b", "A file now.\n")] {
-        let saved = ada
-            .get(&format!("{}/saved?path={path}", session.path))
-            .await
-            .json();
-        let id = saved[0]["id"].as_str().unwrap();
-        let content = ada.get(&format!("/api/w/docs/saved/{id}")).await.text();
+        let query = format!("path={path}");
+        let saved = ada.log("docs", "saved", &query).await;
+        let content = ada.saved("docs", &saved[0]["id"]).await;
         assert_eq!(content, was, "{path}");
     }
 
     // One of the two can be committed without the other.
-    let commit = format!("{}/commit", session.path);
-    let body = json!({ "message": "Notes", "paths": ["notes"] });
-    ada.post(&commit, body).await.ok();
+    session.commit_only("Notes", &["notes"]).await.ok();
     assert_eq!(remote.read("notes").unwrap(), "A file.\n");
     assert_eq!(remote.read("b").unwrap(), "A file now.\n");
     assert_eq!(session.files().await, ["b/x.typ", "notes"]);
 
     let body = json!({ "commit": swapped });
-    ada.post(&restore_all, body).await.ok();
+    session.post("restore-all", body).await.ok();
     assert_eq!(session.files().await, ["b", "notes/a.typ"]);
     let body = json!({ "commit": original });
-    ada.post(&restore_all, body).await.ok();
+    session.post("restore-all", body).await.ok();
     assert_eq!(session.files().await, ["b/x.typ", "notes"]);
 }
 
@@ -726,12 +682,8 @@ async fn a_restored_link_is_a_link_and_a_restored_script_can_run() {
     let remote = app.workspace("docs", &files).await;
     remote.make_executable("Script", "run.sh");
     let original = remote.link("Link", "link.typ", "main.typ").to_string();
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let restore = format!("{}/restore", session.path);
-    let restore_all = format!("{}/restore-all", session.path);
-    let commit = format!("{}/commit", session.path);
     let paths = ["link.typ", "run.sh"];
 
     for all in [false, true] {
@@ -744,16 +696,15 @@ async fn a_restored_link_is_a_link_and_a_restored_script_can_run() {
 
         if all {
             let body = json!({ "commit": original });
-            ada.post(&restore_all, body).await.ok();
+            session.post("restore-all", body).await.ok();
         } else {
             for path in paths {
                 let body = json!({ "path": path, "commit": original });
-                ada.post(&restore, body).await.ok();
+                session.post("restore", body).await.ok();
             }
         }
         session.write("other.typ", "Left out.\n").await.ok();
-        let body = json!({ "message": "Restore", "paths": paths });
-        ada.post(&commit, body).await.ok();
+        session.commit_only("Restore", &paths).await.ok();
         assert!(remote.is_link_at(remote.head(), "link.typ"));
         assert!(remote.is_executable_at(remote.head(), "run.sh"));
         assert_eq!(remote.read("link.typ").unwrap(), "main.typ");
@@ -768,13 +719,11 @@ async fn restoring_only_the_executable_bit_can_be_committed() {
     let plain = remote.head();
     let original = remote.make_executable("Script", "run.sh").to_string();
     remote.commit_tree_of("Not a script", plain);
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     let body = json!({ "path": "run.sh", "commit": original });
-    let restore = format!("{}/restore", session.path);
-    ada.post(&restore, body).await.ok();
+    session.post("restore", body).await.ok();
     // Follow an outside push first, then commit.
     remote.push("Outside", &[("other.typ", "Other.\n")]);
     session.saved("other.typ", "Other.\n").await;
@@ -792,12 +741,10 @@ async fn a_reverted_image_stays_reverted_when_main_also_changed_its_mode() {
     let restored = remote.make_executable("New runs", "a.png").to_string();
     remote.push_bytes("Old", &[("a.png", old)]);
     let runs = remote.make_executable("Runs", "a.png");
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     let body = json!({ "path": "a.png", "commit": restored });
-    let restore = format!("{}/restore", session.path);
-    ada.post(&restore, body).await.ok();
+    session.post("restore", body).await.ok();
     session.write("main.typ", "= Mine\n").await.ok();
 
     remote.push_bytes("Same image", &[("a.png", new), ("one.typ", b"1\n")]);
@@ -820,13 +767,11 @@ async fn main_adding_the_same_content_as_a_restored_file_is_followed() {
     remote.delete("No link", "link.typ");
     remote.delete("No script", "build");
     remote.push("Folder", &[("build/a.typ", "A.\n")]);
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let restore = format!("{}/restore", session.path);
     for path in ["build", "link.typ"] {
         let body = json!({ "path": path, "commit": original });
-        ada.post(&restore, body).await.ok();
+        session.post("restore", body).await.ok();
     }
 
     remote.delete("No folder", "build/a.typ");
@@ -852,20 +797,18 @@ async fn main_adding_the_same_content_as_a_restored_file_is_followed() {
 async fn a_renamed_file_can_be_restored_to_before_its_rename() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     remote.push("First", &[("draft.typ", "First.\nAnd more.\n")]);
     let first = remote.head().to_string();
     let before_it = remote.parents(remote.head())[0].to_string();
     remote.push("Second", &[("draft.typ", "Second.\nAnd more.\n")]);
     let session = ada.start_session("docs").await;
-    let restore = format!("{}/restore", session.path);
 
     session.rename("draft.typ", "essay.typ").await.ok();
     // Another file taking the old name changes nothing.
     session.write("draft.typ", "Another.\n").await.ok();
     let body = json!({ "path": "essay.typ", "commit": first });
-    ada.post(&restore, body.clone()).await.ok();
+    session.post("restore", body.clone()).await.ok();
     assert_eq!(
         session.read("essay.typ").await.text(),
         "First.\nAnd more.\n"
@@ -874,14 +817,12 @@ async fn a_renamed_file_can_be_restored_to_before_its_rename() {
         .write("essay.typ", "Second.\nAnd more.\n")
         .await
         .ok();
-    ada.delete(&format!("{}/files/draft.typ", session.path))
-        .await
-        .ok();
+    session.remove("draft.typ").await.ok();
     session.commit("Rename the draft").await.ok();
 
     session.rename("essay.typ", "paper.typ").await.ok();
     let body = json!({ "path": "paper.typ", "commit": first });
-    ada.post(&restore, body).await.ok();
+    session.post("restore", body).await.ok();
     assert_eq!(
         session.read("paper.typ").await.text(),
         "First.\nAnd more.\n"
@@ -891,7 +832,10 @@ async fn a_renamed_file_can_be_restored_to_before_its_rename() {
 
     // Before it was there under any name.
     let body = json!({ "path": "paper.typ", "commit": before_it });
-    ada.post(&restore, body).await.expect(StatusCode::NOT_FOUND);
+    session
+        .post("restore", body)
+        .await
+        .expect(StatusCode::NOT_FOUND);
 }
 
 /// The history lists a version under the name the file had then. It goes back
@@ -900,10 +844,8 @@ async fn a_renamed_file_can_be_restored_to_before_its_rename() {
 async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let first_text = "First.\nAnd more.\n";
     // Another file had the later name then.
     let files = [("draft.typ", first_text), ("essay.typ", "Another.\n")];
@@ -912,7 +854,6 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     remote.delete("Drop the other", "essay.typ");
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
-    let restore = format!("{}/restore", session.path);
     let by_old_name = json!({ "path": "draft.typ", "commit": first });
 
     session.rename("draft.typ", "essay.typ").await.ok();
@@ -920,21 +861,21 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     let second_text = "Second.\nAnd more.\n";
     session.write("essay.typ", second_text).await.ok();
     session.commit("Edit the essay").await.ok();
-    let restored = ada.post(&restore, by_old_name.clone()).await.json();
+    let restored = session.post("restore", by_old_name.clone()).await.json();
     assert_eq!(restored["path"], "essay.typ");
     assert_eq!(session.read("essay.typ").await.text(), first_text);
     let saved = restored["saved"].clone();
 
     // Also through a rename that isn't committed, and warned about under the new name.
     session.rename("essay.typ", "paper.typ").await.ok();
-    let edits = format!("{}/edits?path=draft.typ", session.path);
-    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    let opened = session.get("edits?path=draft.typ").await.json()["as_of"].clone();
     graces.write("paper.typ", "Grace's.\n").await.ok();
     let mut warned = by_old_name.clone();
     warned["as_of"] = opened;
-    let refused = ada.post(&restore, warned).await;
-    let refused = refused.expect(StatusCode::CONFLICT);
-    let refused: Value = serde_json::from_slice(&refused.body).unwrap();
+    let refused = session
+        .post("restore", warned)
+        .await
+        .refused(StatusCode::CONFLICT);
     assert_eq!(refused["path"], "paper.typ");
     // Going ahead replaces the file she was warned about, also if there is a
     // new one under the old name by then.
@@ -942,12 +883,15 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     let mut confirmed = by_old_name.clone();
     confirmed["into"] = refused["path"].clone();
     confirmed["force"] = json!(true);
-    ada.post(&restore, confirmed).await.ok();
+    session.post("restore", confirmed).await.ok();
     assert_eq!(session.read("paper.typ").await.text(), first_text);
     assert_eq!(session.read("draft.typ").await.text(), "New.\n");
     session.remove("draft.typ").await.ok();
     let body = json!({ "path": "essay.typ", "saved": saved });
-    assert_eq!(ada.post(&restore, body).await.json()["path"], "paper.typ");
+    assert_eq!(
+        session.post("restore", body).await.json()["path"],
+        "paper.typ"
+    );
     assert_eq!(session.read("paper.typ").await.text(), second_text);
     let files = session.files().await;
     let old = ["draft.typ", "essay.typ"].map(str::to_owned);
@@ -956,7 +900,7 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     // Two files were moved away from the name: neither is replaced.
     session.write("essay.typ", "Unrelated.\n").await.ok();
     session.rename("essay.typ", "a.typ").await.ok();
-    let restored = ada.post(&restore, by_old_name.clone()).await.json();
+    let restored = session.post("restore", by_old_name.clone()).await.json();
     assert_eq!(restored["path"], "draft.typ");
     assert_eq!(session.read("a.typ").await.text(), "Unrelated.\n");
     assert_eq!(session.read("paper.typ").await.text(), second_text);
@@ -965,7 +909,7 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     // A deleted file comes back under the name it had.
     session.remove("paper.typ").await.ok();
     session.commit("Delete the paper").await.ok();
-    let restored = ada.post(&restore, by_old_name).await.json();
+    let restored = session.post("restore", by_old_name).await.json();
     assert_eq!(restored["path"], "draft.typ");
     assert_eq!(session.read("draft.typ").await.text(), first_text);
 }
@@ -978,38 +922,40 @@ async fn a_restore_warns_about_edits_that_were_committed_or_deleted_the_file() {
     let app = App::start().await;
     let files = [("a.typ", "= A\n"), ("b.typ", "= B\n")];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
     let original = remote.head().to_string();
-    let edits = format!("{}/edits?path=a.typ", session.path);
-    let restore = format!("{}/restore", session.path);
-    let restore_all = format!("{}/restore-all", session.path);
 
-    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    let opened = session.get("edits?path=a.typ").await.json()["as_of"].clone();
     graces.write("a.typ", "= Grace's A\n").await.ok();
     graces.commit("Grace's").await.ok();
     graces.remove("b.typ").await.ok();
 
     for path in ["a.typ", "b.typ"] {
         let body = json!({ "path": path, "commit": original, "as_of": opened });
-        let warned = ada.post(&restore, body).await.expect(StatusCode::CONFLICT);
-        let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+        let warned = session
+            .post("restore", body)
+            .await
+            .refused(StatusCode::CONFLICT);
         assert_eq!(warned["edited_by"][0]["name"], "Grace", "{path}");
     }
     let body = json!({ "commit": original, "as_of": opened });
-    let warned = ada.post(&restore_all, body).await;
-    let warned: Value = serde_json::from_slice(&warned.expect(StatusCode::CONFLICT).body).unwrap();
+    let warned = session
+        .post("restore-all", body)
+        .await
+        .refused(StatusCode::CONFLICT);
     assert_eq!(support::names(&warned["edited"]), ["a.typ", "b.typ"]);
 
     // Not about edits from before she opened it.
-    let opened = ada.get(&edits).await.json()["as_of"].clone();
-    assert_eq!(ada.get(&edits).await.json()["editors"], json!([]));
+    let opened = session.get("edits?path=a.typ").await.json()["as_of"].clone();
+    assert_eq!(
+        session.get("edits?path=a.typ").await.json()["editors"],
+        json!([])
+    );
     let body = json!({ "path": "a.typ", "commit": original, "as_of": opened });
-    assert!(ada.post(&restore, body).await.json()["saved"].is_string());
+    assert!(session.post("restore", body).await.json()["saved"].is_string());
 }
 
 /// Grace deletes one file of a folder and renames the folder, after committing
@@ -1020,17 +966,13 @@ async fn a_restore_still_warns_after_the_folder_is_renamed() {
     let app = App::start().await;
     let files = [("notes/a.typ", "= A\n"), ("notes/b.typ", "= B\n")];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
     let original = remote.head().to_string();
-    let edits = format!("{}/edits?path=notes/a.typ", session.path);
-    let restore = format!("{}/restore", session.path);
 
-    let opened = ada.get(&edits).await.json()["as_of"].clone();
+    let opened = session.get("edits?path=notes/a.typ").await.json()["as_of"].clone();
     graces.write("notes/a.typ", "= Grace's A\n").await.ok();
     graces.commit("Grace's").await.ok();
     graces.remove("notes/b.typ").await.ok();
@@ -1040,8 +982,10 @@ async fn a_restore_still_warns_after_the_folder_is_renamed() {
 
     for (path, commit) in [("notes/b.typ", &original), ("archive/a.typ", &archived)] {
         let body = json!({ "path": path, "commit": commit, "as_of": opened });
-        let warned = ada.post(&restore, body).await.expect(StatusCode::CONFLICT);
-        let warned: Value = serde_json::from_slice(&warned.body).unwrap();
+        let warned = session
+            .post("restore", body)
+            .await
+            .refused(StatusCode::CONFLICT);
         assert_eq!(warned["edited_by"][0]["name"], "Grace", "{path}");
     }
 }
@@ -1052,8 +996,7 @@ async fn a_file_made_into_a_folder_can_be_committed_after_a_push() {
     let app = App::start().await;
     let files = [("main.typ", "= Title\n"), ("chapters", "One file.\n")];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.remove("chapters").await.ok();
     session.write("chapters/one.typ", "One.\n").await.ok();
@@ -1071,23 +1014,23 @@ async fn a_file_added_to_a_folder_restored_as_a_file_is_a_conflict() {
     let files = [("main.typ", "= Title\n"), ("chapters", "One file.\n")];
     let remote = app.workspace("docs", &files).await;
     let then = remote.push("Edit", &[("main.typ", "= New title\n")]);
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.remove("chapters").await.ok();
     session.write("chapters/one.typ", "One.\n").await.ok();
     session.commit("Split").await.ok();
 
-    let restore_all = format!("{}/restore-all", session.path);
     let version = json!({ "commit": then.to_string() });
-    ada.post(&restore_all, version).await.ok();
+    session.post("restore-all", version).await.ok();
     remote.push(
         "Add two",
         &[("chapters/two.typ", "Two.\n"), ("other.typ", "Other.\n")],
     );
     session.saved("other.typ", "Other.\n").await;
-    let clash = session.commit("One file again").await;
-    let clash: Value = serde_json::from_slice(&clash.expect(StatusCode::CONFLICT).body).unwrap();
+    let clash = session
+        .commit("One file again")
+        .await
+        .refused(StatusCode::CONFLICT);
     assert_eq!(clash["conflicts"], json!(["chapters"]), "{clash}");
     assert_eq!(remote.read("chapters/two.typ").unwrap(), "Two.\n");
     session.resolve("chapters", "theirs").await.ok();
@@ -1104,24 +1047,24 @@ async fn a_folder_clash_is_listed_with_one_over_the_executable_bit() {
     let plain = remote.head();
     let then = remote.make_executable("Script", "run.sh");
     remote.commit_tree_of("Not a script", plain);
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.remove("chapters").await.ok();
     session.write("chapters/one.typ", "One.\n").await.ok();
     session.commit("Split").await.ok();
 
-    let restore_all = format!("{}/restore-all", session.path);
     let version = json!({ "commit": then.to_string() });
-    ada.post(&restore_all, version).await.ok();
+    session.post("restore-all", version).await.ok();
     remote.delete("Drop the script", "run.sh");
     remote.push(
         "Add two",
         &[("chapters/two.typ", "Two.\n"), ("other.typ", "Other.\n")],
     );
     session.saved("other.typ", "Other.\n").await;
-    let clash = session.commit("As it was").await;
-    let clash: Value = serde_json::from_slice(&clash.expect(StatusCode::CONFLICT).body).unwrap();
+    let clash = session
+        .commit("As it was")
+        .await
+        .refused(StatusCode::CONFLICT);
     assert_eq!(clash["conflicts"], json!(["chapters", "run.sh"]), "{clash}");
     session.resolve("run.sh", "theirs").await.ok();
     session.resolve("chapters", "theirs").await.ok();
