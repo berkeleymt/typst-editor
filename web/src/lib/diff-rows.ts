@@ -55,14 +55,3 @@ function markWords(before: Line, after: Line, oldText: string, newText: string) 
 }
 
 export type Pick = 'mine' | 'theirs' | 'both'
-
-/** The changes in a comparison: each is the row it starts at and its rows. */
-export function changesIn(rows: DiffRow[]): { start: number; rows: DiffRow[] }[] {
-  const found: { start: number; rows: DiffRow[] }[] = []
-  rows.forEach((row, i) => {
-    if (row.same) return
-    if (i > 0 && !rows[i - 1].same) found.at(-1)!.rows.push(row)
-    else found.push({ start: i, rows: [row] })
-  })
-  return found
-}
