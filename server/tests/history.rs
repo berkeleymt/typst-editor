@@ -290,6 +290,11 @@ async fn the_workspace_has_one_history() {
     assert_eq!(journal["entries"].as_array().unwrap().len(), 3);
     assert_eq!(journal["names"], json!(["journal.typ", "notes.typ"]));
     assert_eq!(all["names"], json!([]));
+    // Under a name it no longer has, up to the rename that ended it.
+    assert_eq!(
+        summaries(&log("?path=notes.typ").await["entries"]),
+        ["Rename notes", "Add chapters"]
+    );
     // One folder, saved versions included.
     let chapters = log("?folder=chapters").await;
     assert_eq!(summaries(&chapters["entries"]), ["Add chapters"]);

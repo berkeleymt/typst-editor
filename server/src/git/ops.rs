@@ -1207,7 +1207,8 @@ pub fn log(
         let mut keep = true;
         if let Some(path) = &following {
             let touched = entry.files.iter().find(|f| f.path == *path);
-            keep = touched.is_some() || entry.resolved.is_some();
+            let renamed_away = entry.files.iter().any(|f| f.from.as_ref() == Some(path));
+            keep = touched.is_some() || renamed_away || entry.resolved.is_some();
             // Before this commit the file had another name.
             if let Some(from) = touched.and_then(|f| f.from.clone()) {
                 names.push(from.clone());
