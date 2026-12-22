@@ -446,6 +446,22 @@ fn lines(text: &[u8]) -> Vec<&[u8]> {
     text.split_inclusive(|byte| *byte == b'\n').collect()
 }
 
+/// The summary of commits made for a session to start from (see `follow`).
+const SESSION_BASE: &str = "Session base";
+
+/// The default branch's commit that a session based on `base` is on.
+pub fn branch_commit(repo: &Repository, base: Oid) -> Result<Oid> {
+    let mut commit = repo.find_commit(base)?;
+    // Commits on the branch are by the people who made them, not the editor.
+    let editor = editor_signature()?;
+    while commit.summary().ok().flatten() == Some(SESSION_BASE)
+        && commit.author().email_bytes() == editor.email_bytes()
+    {
+        commit = commit.parent(0)?;
+    }
+    Ok(commit.id())
+}
+
 /// Marks, in a session's base commit, a file that base has with changes from
 /// both sides already in it: `Started-from: <version on the branch> <path>`.
 const STARTED_FROM: &str = "Started-from: ";
@@ -477,7 +493,7 @@ fn session_base_message(marks: &[(String, String)]) -> String {
     let marks = marks
         .iter()
         .map(|(version, path)| format!("\n{STARTED_FROM}{version} {path}"));
-    format!("Session base\n{}", marks.collect::<String>())
+    format!("{SESSION_BASE}\n{}", marks.collect::<String>())
 }
 
 /// What the session changed relative to `base`.
