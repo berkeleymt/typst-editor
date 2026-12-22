@@ -1,7 +1,8 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use git2::{
@@ -1193,6 +1194,22 @@ pub struct LogFilter {
 
 /// What `commit` changed relative to the commit before it on the branch. A
 /// file moved without much editing is one renamed file.
+/// The files each commit changed, kept once worked out: comparing thousands of
+/// commits takes seconds, and a commit never changes.
+#[derive(Default)]
+pub struct ChangesCache(Mutex<HashMap<Oid, Arc<[ChangedFile]>>>);
+
+impl ChangesCache {
+    fn of(&self, repo: &Repository, commit: &git2::Commit) -> Result<Arc<[ChangedFile]>> {
+        if let Some(files) = self.0.lock().unwrap().get(&commit.id()) {
+            return Ok(files.clone());
+        }
+        let files: Arc<[ChangedFile]> = commit_changes_of(repo, commit)?.into();
+        self.0.lock().unwrap().insert(commit.id(), files.clone());
+        Ok(files)
+    }
+}
+
 pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec<ChangedFile>> {
     let old = match commit.parent(0) {
         Ok(parent) => Some(parent.tree()?),
@@ -1221,7 +1238,12 @@ pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec
     Ok(files)
 }
 
-fn log_commit(repo: &Repository, commit: &git2::Commit, path: Option<&str>) -> Result<LogCommit> {
+fn log_commit(
+    repo: &Repository,
+    changes: &ChangesCache,
+    commit: &git2::Commit,
+    path: Option<&str>,
+) -> Result<LogCommit> {
     let author = commit.author();
     Ok(LogCommit {
         commit: commit.id().to_string(),
@@ -1235,14 +1257,19 @@ fn log_commit(repo: &Repository, commit: &git2::Commit, path: Option<&str>) -> R
             .flatten()
             .unwrap_or_default()
             .to_owned(),
-        files: commit_changes_of(repo, commit)?,
+        files: changes.of(repo, commit)?.to_vec(),
         resolved: resolved_conflict(repo, commit, path),
     })
 }
 
 /// One commit of the branch's history with what it changed.
 pub fn commit_details(repo: &Repository, commit: Oid) -> Result<LogCommit> {
-    log_commit(repo, &repo.find_commit(commit)?, None)
+    log_commit(
+        repo,
+        &ChangesCache::default(),
+        &repo.find_commit(commit)?,
+        None,
+    )
 }
 
 /// The branch's commits leading up to `from` that pass `filter`, newest
@@ -1250,6 +1277,7 @@ pub fn commit_details(repo: &Repository, commit: Oid) -> Result<LogCommit> {
 /// the file asked about has had.
 pub fn log(
     repo: &Repository,
+    changes: &ChangesCache,
     from: Oid,
     filter: &LogFilter,
     limit: usize,
@@ -1266,7 +1294,7 @@ pub fn log(
         }
         seen += 1;
         next = commit.parent(0).ok();
-        let entry = log_commit(repo, &commit, following.as_deref())?;
+        let entry = log_commit(repo, changes, &commit, following.as_deref())?;
 
         let mut keep = true;
         if let Some(path) = &following {
@@ -1324,7 +1352,12 @@ pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String
 
 /// Every path a file has had in the branch's last `limit` commits leading up
 /// to `from`, deleted ones included.
-pub fn paths(repo: &Repository, from: Oid, limit: usize) -> Result<BTreeSet<String>> {
+pub fn paths(
+    repo: &Repository,
+    changes: &ChangesCache,
+    from: Oid,
+    limit: usize,
+) -> Result<BTreeSet<String>> {
     let mut paths: BTreeSet<String> = list_files(repo, from)?
         .into_iter()
         .map(|file| file.path)
@@ -1333,11 +1366,9 @@ pub fn paths(repo: &Repository, from: Oid, limit: usize) -> Result<BTreeSet<Stri
     for _ in 0..limit {
         let Some(commit) = next else { break };
         next = commit.parent(0).ok();
-        let old = next.as_ref().map(|parent| parent.tree()).transpose()?;
-        let diff = repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
-        for delta in diff.deltas() {
-            let path = delta.new_file().path().or(delta.old_file().path());
-            paths.extend(path.and_then(Path::to_str).map(str::to_owned));
+        for file in changes.of(repo, &commit)?.iter() {
+            paths.insert(file.path.clone());
+            paths.extend(file.from.clone());
         }
     }
     Ok(paths)

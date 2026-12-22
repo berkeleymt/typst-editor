@@ -27,6 +27,7 @@ pub struct RepoHandle {
     jobs: mpsc::Sender<Job>,
     remote_jobs: mpsc::Sender<Job>,
     path: Arc<PathBuf>,
+    changes: Arc<ops::ChangesCache>,
     /// `owner/name`, and the App to authenticate as, when the remote is GitHub.
     github: Option<(Arc<github::GithubApp>, Arc<str>)>,
 }
@@ -39,6 +40,7 @@ impl RepoHandle {
     ) -> Self {
         Self {
             path: Arc::new(local.path().to_owned()),
+            changes: Arc::default(),
             jobs: worker(local),
             remote_jobs: worker(remote),
             github,
@@ -65,6 +67,17 @@ impl RepoHandle {
         F: FnOnce(&Repository) -> Result<T> + Send + 'static,
     {
         run_on(&self.jobs, f).await
+    }
+
+    /// For reading many commits: on a thread and a repository handle of its
+    /// own, so that nothing waits for it.
+    pub async fn read_history<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Repository, &ops::ChangesCache) -> Result<T> + Send + 'static,
+    {
+        let (path, changes) = (self.path.clone(), self.changes.clone());
+        tokio::task::spawn_blocking(move || f(&Repository::open_bare(&*path)?, &changes)).await?
     }
 
     /// For work that fetches or pushes.
