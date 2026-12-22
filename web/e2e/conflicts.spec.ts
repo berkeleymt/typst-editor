@@ -150,6 +150,26 @@ test('a conflict in a renamed file is settled once, under its new name', async (
   expect(server.read(repo, 'final.typ')).toBe(settled)
 })
 
+test('a folder here can replace a file pushed under its name', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.replace('forms/waiver.typ', 'Waiver')
+  await alice.open('main.typ')
+  server.push(repo, { forms: 'A file' })
+
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  const mine = dialog.getByRole('region', { name: 'This session' })
+  await expect(mine).toContainText('A folder with this name.')
+  await expect(dialog.getByRole('region', { name: 'On main' })).toContainText('A file')
+  await mine.getByRole('button', { name: 'Use this' }).click()
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await alice.commit('Keep the folder')
+  expect(server.list(repo)).toEqual(['forms/waiver.typ', 'main.typ'])
+})
+
 test('a file here never replaces a folder pushed under its name, and renaming it keeps both', async ({ startSession, server }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
@@ -184,12 +204,11 @@ test('a commit that meets a conflicting push changes nothing, and names the file
   })
 
   await page.getByRole('button', { name: 'Commit 1' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Commit to main' })
-  await dialog.getByRole('button', { name: 'Commit 1 file' }).click()
-  await expect(dialog.getByRole('alert')).toHaveText(/^Nothing was committed\. .*: main\.typ\.$/)
-  await expect(dialog.getByText('settle its conflict first')).toBeVisible()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(panel.getByRole('alert')).toHaveText(/^Nothing was committed\. .*: main\.typ\.$/)
+  await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeDisabled()
   expect(server.read(repo, 'main.typ')).toBe('Main pushed')
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(page.getByRole('button', { name: 'Resolve' })).toBeVisible()
-  expect(await alice.text()).toBe('Main here')
+  expect(await alice.savedText('main.typ')).toBe('Main here')
 })
