@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod collab;
 mod config;
 mod db;
 mod git;
@@ -22,6 +23,7 @@ pub struct AppState {
     pub db: PgPool,
     pub oidc: Arc<auth::Oidc>,
     pub repos: Arc<git::Repos>,
+    pub collab: Arc<collab::Collab>,
 }
 
 #[tokio::main]
@@ -40,6 +42,7 @@ async fn main() -> Result<()> {
         db: db.clone(),
         oidc,
         repos,
+        collab: collab::Collab::new(db.clone()),
     };
 
     tokio::spawn(async move {

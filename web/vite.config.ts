@@ -10,6 +10,6 @@ export default defineConfig({
   resolve: { alias: { '@': new URL('./src', import.meta.url).pathname } },
   server: {
     port: 5173,
-    proxy: { '/api': server, '/auth': server },
+    proxy: { '/api': { target: server, ws: true }, '/auth': server },
   },
 })

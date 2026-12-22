@@ -7,11 +7,15 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
-    http::{StatusCode, header},
+    extract::{
+        DefaultBodyLimit, Path, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::{SinkExt, StreamExt};
 use git2::Oid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,6 +28,7 @@ use crate::{
         CurrentUser,
         perms::{Access, Read, Role, Workspace, Write},
     },
+    collab::{Connection, Out, Reset, SessionCtx},
     db::{self, EditSession, User},
     git::{
         RepoHandle,
@@ -52,6 +57,7 @@ pub fn routes() -> Router<AppState> {
                 .delete(delete_file)
                 .layer(DefaultBodyLimit::max(MAX_FILE_BYTES)),
         )
+        .route("/api/w/{workspace}/sessions/{session}/ws", get(live))
         .route("/api/w/{workspace}/sessions/{session}/rename", post(rename))
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
 }
@@ -308,7 +314,8 @@ async fn rename(
     autosave(&state, &access, session_id, change).await
 }
 
-/// Writes one change to the session's ref as an autosave commit.
+/// Writes one file operation to the session's ref as an autosave commit.
+/// Text is edited live instead; this is for new files, uploads, moves and deletes.
 async fn autosave(
     state: &AppState,
     access: &Access<Write>,
@@ -316,14 +323,74 @@ async fn autosave(
     change: Change,
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
+    let ctx = ctx(&session, &repo);
+    let touched = match &change {
+        Change::Put { path, .. } | Change::Delete { path } => vec![path.clone()],
+        Change::Rename { from, to } => vec![from.clone(), to.clone()],
+    };
+    // Live edits go to git first, so a move carries them along.
+    state.collab.flush(&ctx).await?;
     let author = author(&access.user);
-    repo.run(move |r| ops::commit_changes(r, &session.branch, &[change], &author, "Autosave"))
+    let refname = session.branch.clone();
+    repo.run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
         .await
         // The only ways this fails are ones the person caused: a missing
         // source or an existing target.
         .map_err(|e| bad(&e.to_string()))?;
+    // Live documents at those paths start again from what git now has.
+    state.collab.reset(&ctx, Reset::Paths(touched)).await?;
     db::record_edit(&state.db, session.id, &access.user.id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The session's websocket: live edits and cursors for the files a browser
+/// has open, and a nudge whenever the file tree changes.
+async fn live(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    // Browsers send cookies on cross-site websocket handshakes; only our own pages may connect.
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if origin != Some(state.config.public_url.as_str()) {
+        return Err(ApiError::Forbidden);
+    }
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let can_edit = access.role >= Role::Edit;
+    let connection = state
+        .collab
+        .join(&ctx(&session, &repo), access.user, can_edit)
+        .await?;
+    Ok(upgrade
+        .max_message_size(MAX_FILE_BYTES)
+        .on_upgrade(move |socket| relay(socket, connection)))
+}
+
+async fn relay(socket: WebSocket, mut connection: Connection) {
+    let (mut to_browser, mut from_browser) = socket.split();
+    let frames = connection.sender();
+    loop {
+        tokio::select! {
+            out = connection.out.recv() => {
+                let message = match out {
+                    Some(Out::Binary(bytes)) => Message::Binary(bytes.into()),
+                    Some(Out::Text(text)) => Message::Text(text.into()),
+                    // The session dropped this browser (closed, or it fell behind).
+                    None => break,
+                };
+                if to_browser.send(message).await.is_err() {
+                    break;
+                }
+            }
+            message = from_browser.next() => match message {
+                Some(Ok(Message::Binary(bytes))) => frames.send(bytes.to_vec()).await,
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -339,6 +406,8 @@ async fn commit(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = &access.workspace;
     let (session, repo, base) = session(&state, workspace, session_id).await?;
+    let ctx = ctx(&session, &repo);
+    state.collab.flush(&ctx).await?;
 
     let mut message = request
         .message
@@ -395,6 +464,8 @@ async fn commit(
     match outcome {
         Squash::Committed(commit) => {
             db::rebase_session(&state.db, session.id, &commit.to_string()).await?;
+            // The commit may have merged in changes from outside the session.
+            state.collab.reset(&ctx, Reset::Reconcile).await?;
             Ok(Json(json!({ "commit": commit.to_string() })))
         }
         Squash::NothingToCommit => Ok(Json(json!({ "commit": null }))),
@@ -420,6 +491,14 @@ async fn session(
         .ok_or(ApiError::NotFound)?;
     let base = Oid::from_str(&session.base_commit).map_err(anyhow::Error::from)?;
     Ok((session, repo(state, workspace).await?, base))
+}
+
+fn ctx(session: &EditSession, repo: &RepoHandle) -> SessionCtx {
+    SessionCtx {
+        id: session.id,
+        repo: repo.clone(),
+        refname: session.branch.clone(),
+    }
 }
 
 fn author(user: &User) -> Author {

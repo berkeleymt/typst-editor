@@ -1,5 +1,6 @@
 //! Postgres: who people are and their browser logins. Document content lives in git.
 
+mod live_docs;
 mod workspaces;
 
 use anyhow::Result;
@@ -7,6 +8,7 @@ use serde::Serialize;
 use sqlx::{PgPool, postgres::PgPoolOptions, types::Json};
 use time::OffsetDateTime;
 
+pub use live_docs::*;
 pub use workspaces::*;
 
 pub async fn connect(url: &str) -> Result<PgPool> {

@@ -133,7 +133,7 @@ pub fn read_file(repo: &Repository, commit: Oid, path: &str) -> Result<Option<Ve
 }
 
 /// Applies `changes` on top of the commit `refname` points at, as one new
-/// commit, and moves the ref to it.
+/// commit, and moves the ref to it. Changes that change nothing add no commit.
 pub fn commit_changes(
     repo: &Repository,
     refname: &str,
@@ -181,6 +181,9 @@ pub fn commit_changes(
         }
     }
     let tree = repo.find_tree(update.create_updated(repo, &base)?)?;
+    if tree.id() == base.id() {
+        return Ok(parent.id());
+    }
     let sig = signature(author)?;
     Ok(repo.commit(Some(refname), &sig, &sig, message, &tree, &[&parent])?)
 }

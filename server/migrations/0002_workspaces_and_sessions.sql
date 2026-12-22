@@ -52,10 +52,11 @@ CREATE TABLE session_contributors (
 CREATE TABLE live_docs (
     session_id uuid NOT NULL REFERENCES edit_sessions (id) ON DELETE CASCADE,
     path       text NOT NULL,
+    -- Changes whenever the document is started afresh from git, so a browser
+    -- never merges its saved copy of an older document into a newer one.
+    doc_id     uuid NOT NULL,
     -- Compacted Yjs state.
     snapshot   bytea NOT NULL,
-    -- Git blob id of the file at base_commit; null for a file new in the session.
-    base_blob  text,
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (session_id, path)
 );

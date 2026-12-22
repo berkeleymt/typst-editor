@@ -1,6 +1,6 @@
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import { useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { type FormEvent, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
 import { Editor } from '@/components/editor'
 import { FileTree } from '@/components/file-tree'
@@ -21,12 +21,14 @@ import {
   deleteFile,
   discardSession,
   fileUrl,
-  readFile,
+  meQuery,
   renamePath,
   sessionQuery,
   workspaceQuery,
   writeFile,
 } from '@/lib/api'
+import { type LiveFile, SessionSocket, userColor } from '@/lib/live'
+import { useResource } from '@/lib/use-resource'
 
 type Search = { file?: string }
 
@@ -42,10 +44,6 @@ export const Route = createFileRoute('/_app/w/$workspace/s/$session')({
   component: SessionPage,
 })
 
-type SaveState = 'saved' | 'unsaved' | 'saving' | 'error'
-/** Writes any edits still waiting to be saved. */
-type Flush = () => Promise<void>
-
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 const VIM_KEY = 'typst-editor:vim'
 
@@ -58,20 +56,22 @@ function SessionPage() {
   const { data: session } = useSuspenseQuery(sessionQuery(slug, id))
   const canEdit = workspace.role !== 'view'
 
-  const [saveState, setSaveState] = useState<SaveState>('saved')
   const [vimMode, setVimMode] = useState(() => localStorage.getItem(VIM_KEY) === 'on')
   const [committing, setCommitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const flushRef = useRef<Flush>(async () => {})
 
   const refresh = useCallback(() => queryClient.invalidateQueries(sessionQuery(slug, id)), [queryClient, slug, id])
+  const socket = useResource(
+    () => new SessionSocket(slug, id, refresh),
+    (socket) => socket.close(),
+    [slug, id, refresh],
+  )
   const open = (path: string | undefined) => navigate({ search: { file: path }, replace: !file })
 
   /** Runs a file operation, then reloads the tree; failures show above the editor. */
   async function change(operation: () => Promise<unknown>) {
     setError(null)
     try {
-      await flushRef.current()
       await operation()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -96,19 +96,12 @@ function SessionPage() {
         </Link>
         <span className="text-muted-foreground">/</span>
         <span className="truncate font-medium">{session.title}</span>
-        <span className="ml-auto text-xs text-muted-foreground" aria-live="polite">
-          {saveState === 'saving' && 'Saving…'}
-          {saveState === 'unsaved' && 'Unsaved changes'}
-          {saveState === 'error' && <span className="text-destructive">Couldn't save; retrying on your next edit</span>}
-          {saveState === 'saved' && exists && 'Saved'}
-        </span>
+        {socket && <SyncStatus socket={socket} />}
         <Button variant="ghost" size="sm" onClick={toggleVim} aria-pressed={vimMode}>
           Vim {vimMode ? 'on' : 'off'}
         </Button>
         {canEdit && (
-          <Button size="sm" disabled={session.changes.length === 0 && saveState === 'saved'} onClick={() => setCommitting(true)}>
-            Commit{session.changes.length > 0 && ` (${session.changes.length})`}
-          </Button>
+          <CommitButton socket={socket} changes={session.changes.length} onClick={() => setCommitting(true)} />
         )}
       </div>
 
@@ -142,17 +135,13 @@ function SessionPage() {
               {error}
             </p>
           )}
-          {exists ? (
+          {exists && socket ? (
             <FilePane
               key={file}
-              slug={slug}
-              session={id}
+              socket={socket}
               path={file}
               readOnly={!canEdit}
               vimMode={vimMode}
-              flushRef={flushRef}
-              onSaveState={setSaveState}
-              onSaved={refresh}
             />
           ) : (
             <p className="m-auto text-sm text-muted-foreground">
@@ -169,7 +158,6 @@ function SessionPage() {
           title={session.title}
           branch={workspace.default_branch}
           changes={session.changes}
-          flushRef={flushRef}
           onClose={() => setCommitting(false)}
         />
       )}
@@ -193,95 +181,83 @@ function SessionPage() {
   )
 }
 
+function SyncStatus({ socket }: { socket: SessionSocket }) {
+  const connection = useSyncExternalStore(socket.subscribe, socket.getConnection)
+  const unsaved = useSyncExternalStore(socket.subscribe, socket.getUnsaved)
+  return (
+    <span className="ml-auto text-xs text-muted-foreground" aria-live="polite">
+      {connection === 'offline' ? (
+        <span className="text-amber-600 dark:text-amber-400">Offline: edits are kept on this device</span>
+      ) : connection === 'connecting' ? (
+        'Connecting…'
+      ) : unsaved ? (
+        'Saving…'
+      ) : (
+        'Saved'
+      )}
+    </span>
+  )
+}
+
+function CommitButton({ socket, changes, onClick }: { socket: SessionSocket | null; changes: number; onClick: () => void }) {
+  const unsaved = useSyncExternalStore(
+    socket?.subscribe ?? (() => () => {}),
+    () => socket?.unsaved ?? false,
+  )
+  return (
+    <Button size="sm" disabled={changes === 0 && !unsaved} onClick={onClick}>
+      Commit{changes > 0 && ` (${changes})`}
+    </Button>
+  )
+}
+
 type FilePaneProps = {
-  slug: string
-  session: string
+  socket: SessionSocket
   path: string
   readOnly: boolean
   vimMode: boolean
-  flushRef: RefObject<Flush>
-  onSaveState: (state: SaveState) => void
-  onSaved: () => void
 }
 
-function FilePane({ slug, session, path, readOnly, vimMode, flushRef, onSaveState, onSaved }: FilePaneProps) {
-  const isImage = IMAGE.test(path)
-  const { data, error } = useQuery({
-    queryKey: ['file', slug, session, path],
-    queryFn: async () => {
-      const bytes = await readFile(slug, session, path)
-      try {
-        return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-      } catch {
-        return { text: null }
-      }
-    },
-    enabled: !isImage,
-    // The editor owns the text once loaded; reopening the file reads it again.
-    staleTime: Infinity,
-    gcTime: 0,
-  })
-
-  const pending = useRef<string | null>(null)
-  const timer = useRef<number>(undefined)
-  const saving = useRef<Promise<void>>(Promise.resolve())
-
-  const save = useCallback((): Promise<void> => {
-    window.clearTimeout(timer.current)
-    saving.current = saving.current.then(async () => {
-      const text = pending.current
-      if (text === null) return
-      pending.current = null
-      onSaveState('saving')
-      try {
-        await writeFile(slug, session, path, text)
-        if (pending.current === null) onSaveState('saved')
-        onSaved()
-      } catch {
-        // Keep the text so the next edit, or a commit, tries again.
-        pending.current ??= text
-        onSaveState('error')
-      }
-    })
-    return saving.current
-  }, [slug, session, path, onSaveState, onSaved])
-
-  useEffect(() => {
-    flushRef.current = save
-    onSaveState('saved')
-    return () => {
-      // Leaving the file: write what's left.
-      void save()
-      flushRef.current = async () => {}
-    }
-  }, [flushRef, save, onSaveState])
-
-  if (isImage) {
+function FilePane({ socket, path, readOnly, vimMode }: FilePaneProps) {
+  if (IMAGE.test(path)) {
     return (
       <div className="grid flex-1 place-items-center overflow-auto p-6">
-        <img src={fileUrl(slug, session, path)} alt={path} className="max-h-full max-w-full" />
+        <img src={fileUrl(socket.workspace, socket.sessionId, path)} alt={path} className="max-h-full max-w-full" />
       </div>
     )
   }
-  if (error) return <p className="m-auto text-sm text-destructive">Couldn't open {path}.</p>
-  if (!data) return null
-  if (data.text === null) {
+  return <LivePane socket={socket} path={path} readOnly={readOnly} vimMode={vimMode} />
+}
+
+function LivePane({ socket, path, readOnly, vimMode }: FilePaneProps) {
+  const { data: me } = useSuspenseQuery(meQuery)
+  const file = useResource<LiveFile>(
+    () => socket.open(path),
+    (file) => socket.release(file),
+    [socket, path],
+  )
+
+  const state = useSyncExternalStore(
+    file?.subscribe ?? (() => () => {}),
+    () => file?.state ?? 'loading',
+  )
+  const text = state === 'ready' ? file?.text : null
+  const awareness = state === 'ready' ? file?.awareness : null
+
+  // Your name and colour beside your cursor in other people's editors.
+  const user = useMemo(() => {
+    const color = userColor(me?.id ?? '')
+    return { name: me?.name ?? 'Someone', color, colorLight: `${color}33` }
+  }, [me])
+  useEffect(() => {
+    awareness?.setLocalStateField('user', user)
+  }, [awareness, user])
+
+  if (state === 'gone') {
     return <p className="m-auto text-sm text-muted-foreground">{path} isn't a text file, so it can't be edited here.</p>
   }
-
-  return (
-    <Editor
-      initial={data.text}
-      readOnly={readOnly}
-      vimMode={vimMode}
-      onChange={(text) => {
-        pending.current = text
-        onSaveState('unsaved')
-        window.clearTimeout(timer.current)
-        timer.current = window.setTimeout(save, 700)
-      }}
-    />
-  )
+  if (!text || !awareness) return null
+  return <Editor text={text} awareness={awareness} readOnly={readOnly} vimMode={vimMode} />
 }
 
 type CommitDialogProps = {
@@ -290,19 +266,15 @@ type CommitDialogProps = {
   title: string
   branch: string
   changes: ChangedFile[]
-  flushRef: RefObject<Flush>
   onClose: () => void
 }
 
-function CommitDialog({ slug, session, title, branch, changes, flushRef, onClose }: CommitDialogProps) {
+function CommitDialog({ slug, session, title, branch, changes, onClose }: CommitDialogProps) {
   const queryClient = useQueryClient()
   const [message, setMessage] = useState(title)
 
   const commit = useMutation({
-    mutationFn: async () => {
-      await flushRef.current()
-      return commitSession(slug, session, message)
-    },
+    mutationFn: () => commitSession(slug, session, message),
     onSuccess: () => queryClient.invalidateQueries(sessionQuery(slug, session)),
   })
   const conflicts = commit.error instanceof ApiError ? commit.error.body?.conflicts : undefined

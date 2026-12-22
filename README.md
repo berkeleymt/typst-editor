@@ -5,7 +5,7 @@ co-editing, automatic sync with GitHub, and history. Sign-in goes through
 id.berkeley.mt.
 
 Status: early. You can sign in, add a workspace for a repository, edit its
-files in a session and commit to the default branch. Live co-editing, preview
+files together live in a session and commit to the default branch. Preview
 and history come next.
 
 ## Layout
@@ -16,6 +16,9 @@ and history come next.
     permission check (`auth::perms`): a `Workspace` only comes out of the
     `Access` guard, so a route can't reach one without being checked.
   - `db`: queries and migrations (`server/migrations`, run at startup).
+  - `collab`: one task per session owning its Yjs documents (yrs); edits are
+    logged to Postgres, relayed over the session websocket and autosaved to
+    the session's git ref.
   - `git`: git2 behind one worker thread per repository; sessions are hidden
     refs (`refs/editor/sessions/<id>`) squashed onto the default branch.
 - `web/`: React with TanStack Router and Query, Tailwind and shadcn/ui, built with Vite.
