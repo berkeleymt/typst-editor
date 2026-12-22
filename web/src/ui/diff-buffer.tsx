@@ -180,13 +180,15 @@ function foldsOf(sections: Section[]) {
 const look = EditorView.theme({
   '.cm-content': { paddingBlock: '0 40vh' },
   // Headers go edge to edge, over the line numbers.
+  // A whole number of stripes to a line, so they run on evenly from one removed line to the next.
+  '.cm-content, .cm-gutters': { lineHeight: 'round(1.65em, 2px)' },
   '.cm-gutters': { zIndex: '1' },
   '.cm-diff-header': { position: 'relative', zIndex: '2', marginLeft: 'calc(-1 * var(--numbers))' },
   '.cm-diff-numbers .cm-gutterElement': { minWidth: '40px', paddingInline: '8px 10px', textAlign: 'right' },
   '.cm-gutterElement.cm-diff-added': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
   '.cm-gutterElement.cm-diff-removed': { backgroundColor: color.diffDeletedNumber, color: color.diffDeleted },
   '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)': { position: 'relative' },
-  '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)::before': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '4px' },
+  '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)::before': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '6px' },
   '.cm-gutterElement.cm-diff-added::before': { backgroundColor: color.diffAdded },
   // Striped, as in the gutter of the editor.
   '.cm-gutterElement.cm-diff-removed::before': { backgroundImage: `linear-gradient(0deg, transparent 50%, ${color.diffDeleted} 50%)`, backgroundSize: '2px 2px' },
