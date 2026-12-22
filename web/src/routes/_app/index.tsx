@@ -4,7 +4,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 
 import { AccountMenu } from '@/components/account-menu'
-import { createWorkspace, workspacesQuery } from '@/lib/api'
+import { createWorkspace, repoParams, workspacesQuery } from '@/lib/api'
 
 import { Button } from '../../ui/button'
 import { Dialog } from '../../ui/dialog'
@@ -60,7 +60,7 @@ function Home() {
           ) : (
             <List
               label="Workspaces"
-              rows={data.workspaces.map((w) => ({ id: w.name, link: { to: '/w/$workspace', params: { workspace: w.name } }, icon: <BookText size={16} />, title: w.name, detail: w.repo }))}
+              rows={data.workspaces.map((w) => ({ id: w.name, link: { to: '/$owner/$repo/$', params: repoParams(w.repo) }, icon: <BookText size={16} />, title: w.name, detail: w.repo }))}
             />
           )}
         </div>

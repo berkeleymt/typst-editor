@@ -89,7 +89,7 @@ export class Person {
     const before = await this.page.$('.cm-content')
     const isThere = await this.page.evaluate((url) => {
       // A page whose file was renamed goes to the new name by itself.
-      if (new URL(url, location.href).searchParams.get('file') === new URL(location.href).searchParams.get('file')) return true
+      if (decodeURI(new URL(url, location.href).pathname) === decodeURI(location.pathname)) return true
       window.history.pushState({}, '', url)
       return false
     }, this.session.page(path))
@@ -196,7 +196,8 @@ export class Person {
 
   /** Commits these files to the default branch, or every changed file if none are named, in the sidebar. */
   async commit(message: string, ...paths: string[]) {
-    if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
+    const { pathname } = new URL(this.page.url())
+    if (!pathname.startsWith(this.session.workspacePage)) await this.page.goto(this.session.link())
     await this.page.getByRole('button', { name: /^Commit/ }).click()
     const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
     // What was just typed or changed through the API can take a moment to be saved and to reach the page.
@@ -305,17 +306,17 @@ export class Session {
     this.workspaceApi = `/api/w/${workspace}`
     this.api = `${this.workspaceApi}/sessions/${id}`
     this.id = id
-    this.workspacePage = `/w/${workspace}`
+    this.workspacePage = `/${repo}`
   }
 
   /** The workspace with this file open, for reading or editing as before. */
   page(file: string) {
-    return `${this.workspacePage}?file=${encodeURIComponent(file)}`
+    return `${this.workspacePage}/${file.split('/').map(encodeURIComponent).join('/')}`
   }
 
   /** Opens the workspace, and the file if named, for editing, whatever this browser did before. */
   link(file?: string) {
-    return `${this.workspacePage}/s/${this.id}${file ? `?file=${encodeURIComponent(file)}` : ''}`
+    return `/w/${this.workspace}/s/${this.id}${file ? `?file=${encodeURIComponent(file)}` : ''}`
   }
 }
 

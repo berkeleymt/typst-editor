@@ -12,7 +12,7 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await alice.chooseForFile('drafts', 'Rename')
   await alice.page.getByLabel('New name').fill('chapters')
   await alice.page.keyboard.press('Enter')
-  await expect(alice.page).toHaveURL(/chapters(\/|%2F)intro\.typ/)
+  await expect(alice.page).toHaveURL(new RegExp(`${alice.session.workspacePage}/chapters/intro\\.typ$`))
 
   // The pinned preview follows too.
   await alice.open('main.typ')
@@ -233,7 +233,7 @@ test("a new workspace takes its repository's name, also in its address", async (
   await page.getByLabel('Repository').fill(`bmt/${name}`)
   await page.getByRole('button', { name: 'Add workspace' }).click()
   await page.getByRole('link', { name }).click()
-  await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
+  await expect(page).toHaveURL(`/bmt/${name}/main.typ`)
   const location = page.getByRole('navigation', { name: 'Location' })
   await expect(location).toHaveText(`bmt/${name}`)
   await expect(page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' })).toBeVisible()
@@ -245,11 +245,35 @@ test("a new workspace takes its repository's name, also in its address", async (
   // Another capitalization is the same workspace, still being edited.
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
-  await page.goto(`/w/${name.toLowerCase()}?file=main.typ`)
-  await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
+  await page.goto(`/BMT/${name.toLowerCase()}/main.typ`)
+  await expect(page).toHaveURL(`/bmt/${name}/main.typ`)
   await expect(page.getByRole('button', { name: 'Commit' })).toBeVisible()
-  await page.goto(`/W/${name.toLowerCase()}/history`)
-  await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
+  await location.getByRole('link', { name: 'bmt', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible()
+})
+
+test('links from before addresses had the repository and the file in them still work', async ({ startSession }) => {
+  const file = 'chapters/50% #1?.typ'
+  const [alice] = await startSession({ 'main.typ': 'Main', [file]: 'Odd' }, 'Alice')
+  const { page, session } = alice
+  const old = `/w/${session.workspace}`
+  await page.goto(`${old}?file=${encodeURIComponent(file)}`)
+  await expect(page).toHaveURL(session.page(file))
+  await expect(page.locator('.cm-content')).toContainText('Odd')
+  await page.reload()
+  await expect(page.locator('.cm-content')).toContainText('Odd')
+
+  await page.goto(`${old}?file=main.typ&changes=all`)
+  await expect(page).toHaveURL(`${session.page('main.typ')}?changes=all`)
+
+  await page.goto(old)
+  await expect(page).toHaveURL(session.page('main.typ'))
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await page.goto(`${old}/history?path=main.typ&entry=${entries[0].id}`)
+  await expect(page).toHaveURL(`${session.page('main.typ')}?commit=${entries[0].id}`)
+  await page.goto(`${old}/history/${entries[0].id}?file=main.typ`)
+  await expect(page).toHaveURL(`${session.page('main.typ')}?at=${entries[0].id}`)
+  await expect(page.getByText('Main', { exact: true }).first()).toBeVisible()
 })
 
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {

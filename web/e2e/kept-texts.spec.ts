@@ -71,6 +71,11 @@ test('text typed offline is shown to someone who lost access while the editor wa
   await page.getByRole('button', { name: 'Show your unsent edits' }).click()
   await expect(page.getByRole('listitem', { name: 'main.typ' })).toContainText('Alpha unsent')
 
+  // So is an old link.
+  await page.goto(`/w/${bob.session.workspace}?file=main.typ`)
+  await page.getByRole('button', { name: 'Show your unsent edits' }).click()
+  await expect(page.getByRole('listitem', { name: 'main.typ' })).toContainText('Alpha unsent')
+
   // It is still sent if Bob gets access again.
   server.setOthersRole(bob.session.workspace, 'edit')
   await page.goto(address)
