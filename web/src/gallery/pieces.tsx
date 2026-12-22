@@ -35,6 +35,7 @@ export function Pieces() {
   const [width, setWidth] = useState(240)
   const [file, setFile] = useState('handbook/arrival.typ')
   const [list, setList] = useState(files)
+  const [folders, setFolders] = useState<string[]>([])
   const [tabs, setTabs] = useState(['handbook/arrival.typ', 'lib/style.typ', 'main.typ', 'letters/welcome.typ'])
   const [tab, setTab] = useState<string | undefined>('handbook/arrival.typ')
   const [vim, setVim] = useState(true)
@@ -68,6 +69,8 @@ export function Pieces() {
                 onDuplicate={(path) => setList([...list, path.replace(/(\.[^./]*)?$/, '-copy$1')])}
                 onDownload={() => {}}
                 onHistory={() => {}}
+                onCreateFolder={(path) => setFolders([...folders, path])}
+                emptyFolders={folders}
                 onDelete={(path) => setList(list.filter((p) => p !== path))}
                 onUpload={(dir, added) => setList([...list, ...added.map((f) => (dir ? `${dir}/${f.name}` : f.name))])}
               />
