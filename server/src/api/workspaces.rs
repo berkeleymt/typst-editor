@@ -495,13 +495,10 @@ async fn rename(
         })
         .await?
     };
-    let change = Change::Rename {
-        from: from.clone(),
-        to: to.clone(),
-    };
+    let change = Change::Rename { from, to };
     let done = autosave(&state, &access, session_id, change).await?;
     db::record_renames(&state.db, session.id, &moved).await?;
-    db::move_file_edits(&state.db, session.id, &from, &to).await?;
+    db::move_file_edits(&state.db, session.id, &moved).await?;
     Ok(done)
 }
 

@@ -310,28 +310,42 @@ pub async fn forget_file_changes(
 }
 
 /// Who edited a file goes with it when it, or the folder it is in, is renamed.
-pub async fn move_file_edits(db: &PgPool, session_id: Uuid, from: &str, to: &str) -> Result<()> {
-    let (from_folder, to_folder) = (format!("{from}/"), format!("{to}/"));
+/// `moved` is the `(from, to)` of each file that moved.
+pub async fn move_file_edits(
+    db: &PgPool,
+    session_id: Uuid,
+    moved: &[(String, String)],
+) -> Result<()> {
+    let (from, to): (Vec<&str>, Vec<&str>) =
+        moved.iter().map(|(from, to)| (&**from, &**to)).unzip();
     let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM file_edits WHERE session_id = $1 AND path = ANY($2)")
+        .bind(session_id)
+        .bind(&to)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
-        "DELETE FROM file_edits
-         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
+        "UPDATE file_edits e SET path = moved.now
+         FROM unnest($2::text[], $3::text[]) AS moved (before, now)
+         WHERE e.session_id = $1 AND e.path = moved.before",
     )
     .bind(session_id)
-    .bind(to)
-    .bind(&to_folder)
+    .bind(&from)
+    .bind(&to)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE file_edits
-         SET path = CASE WHEN path = $2 THEN $4 ELSE $5 || substr(path, length($3) + 1) END
-         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
+        "INSERT INTO past_file_edits (session_id, path, user_id, last_edit_at)
+         SELECT e.session_id, moved.now, e.user_id, e.last_edit_at
+         FROM past_file_edits e
+         JOIN unnest($2::text[], $3::text[]) AS moved (before, now) ON e.path = moved.before
+         WHERE e.session_id = $1
+         ON CONFLICT (session_id, path, user_id) DO UPDATE
+         SET last_edit_at = greatest(past_file_edits.last_edit_at, excluded.last_edit_at)",
     )
     .bind(session_id)
-    .bind(from)
-    .bind(&from_folder)
-    .bind(to)
-    .bind(&to_folder)
+    .bind(&from)
+    .bind(&to)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
