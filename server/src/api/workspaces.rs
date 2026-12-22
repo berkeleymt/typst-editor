@@ -232,12 +232,12 @@ async fn create(
 
     // The creator keeps admin through their own row; staff get edit through the
     // configured group. Finer rules later are more rows, not more code.
-    let mut roles = vec![("user", user.id.as_str(), "admin")];
+    let mut roles = vec![(db::Subject::User(&user.id), Role::Admin)];
     if let Some(group) = &state.config.admin_group {
-        roles.push(("group", group, "admin"));
+        roles.push((db::Subject::Group(group), Role::Admin));
     }
     if let Some(group) = &state.config.staff_group {
-        roles.push(("group", group, "edit"));
+        roles.push((db::Subject::Group(group), Role::Edit));
     }
     let created = db::create_workspace(
         &state.db,
