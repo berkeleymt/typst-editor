@@ -12,9 +12,9 @@ use ::typst::{
     Library, LibraryExt, World,
     diag::{FileError, FileResult, PackageError, Severity, SourceDiagnostic},
     foundations::{Bytes, Datetime},
-    layout::{Abs, PagedDocument, Point},
-    syntax::{FileId, Source, package::PackageSpec},
-    text::{Font, FontBook},
+    layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
+    syntax::{FileId, Source, Span, SyntaxKind, package::PackageSpec},
+    text::{Font, FontBook, Glyph},
     utils::LazyHash,
 };
 use git2::{Oid, Repository};
@@ -117,7 +117,8 @@ pub struct PagePlace {
     pub y: f64,
 }
 
-/// The source that produced what is at `place`, if it is in the workspace. Blocking.
+/// The source that produced what is at `place`, or the text nearest to it when
+/// nothing of the workspace's is right there. Blocking.
 pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, ExportError> {
     let world = job.world()?;
     let document = compile(&world)?;
@@ -129,15 +130,14 @@ pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, Ex
         return Ok(None);
     };
     let click = Point::new(Abs::pt(place.x), Abs::pt(place.y));
-    let Some(Jump::File(id, offset)) =
-        typst_ide::jump_from_click(&world, &document, &page.frame, click)
-    else {
+    let exact = match typst_ide::jump_from_click(&world, &document, &page.frame, click) {
+        // Text that comes from a package has no file to open here.
+        Some(Jump::File(id, offset)) if id.package().is_none() => Some((id, offset)),
+        _ => None,
+    };
+    let Some((id, offset)) = exact.or_else(|| nearest_text(&world, &page.frame, click)) else {
         return Ok(None);
     };
-    // Text that comes from a package has no file to open here.
-    if id.package().is_some() {
-        return Ok(None);
-    }
     let Ok(source) = world.source(id) else {
         return Ok(None);
     };
@@ -149,6 +149,157 @@ pub fn source_at(job: &Job, place: &PagePlace) -> Result<Option<SourcePlace>, Ex
         line: line + 1,
         column: column + 1,
     }))
+}
+
+/// How far above or below a line of text a click still counts as meant for it, in points.
+const REACH: f64 = 36.0;
+
+/// A letter on a page, and how far it is from a click.
+struct Letter<'a> {
+    /// Above or below, then to the side: the line that was clicked comes before the ones around it.
+    distance: (f64, f64),
+    span: (Span, u16),
+    /// The run of text it is in, and where in it.
+    text: &'a str,
+    at: usize,
+    /// How much further its end is in the source, if the click was past its middle.
+    past: usize,
+}
+
+/// The workspace's own text closest to `click`.
+fn nearest_text(world: &SessionWorld, frame: &Frame, click: Point) -> Option<(FileId, usize)> {
+    let mut letters = Vec::new();
+    letters_near(frame, Transform::identity(), click, &mut letters);
+    letters.sort_by(|a, b| {
+        let (a, b) = (a.distance, b.distance);
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
+    letters.iter().find_map(|letter| {
+        let (span, offset) = letter.span;
+        if span.is_detached() {
+            return written_out(world, letter);
+        }
+        let id = span.id().filter(|id| id.package().is_none())?;
+        let source = world.source(id).ok()?;
+        let node = source.find(span)?;
+        let range = node.range();
+        let at = match node.kind() {
+            SyntaxKind::Text | SyntaxKind::MathText => {
+                (range.start + usize::from(offset) + letter.past).min(range.end)
+            }
+            _ => range.start,
+        };
+        Some((id, at))
+    })
+}
+
+/// Finds text that Typst has no origin for, such as a title given to a template
+/// as a string, by looking for it in the workspace's files, the main one first.
+fn written_out(world: &SessionWorld, letter: &Letter) -> Option<(FileId, usize)> {
+    let text = letter.text.trim();
+    // Shorter text, like a page number, is found in unrelated places.
+    if text.chars().count() < 4 {
+        return None;
+    }
+    let mut ids: Vec<FileId> = world.files.lock().unwrap().keys().copied().collect();
+    ids.retain(|id| {
+        id.package().is_none() && id.vpath().as_rootless_path().extension() == Some("typ".as_ref())
+    });
+    ids.sort_by_key(|id| (*id != world.main, id.vpath().as_rootless_path().to_owned()));
+    ids.into_iter().find_map(|id| {
+        let start = world.source(id).ok()?.text().find(text)?;
+        let trimmed = letter.text.len() - letter.text.trim_start().len();
+        let within = (letter.at + letter.past).saturating_sub(trimmed);
+        Some((id, start + within.min(text.len())))
+    })
+}
+
+fn letters_near<'a>(
+    frame: &'a Frame,
+    to_page: Transform,
+    click: Point,
+    letters: &mut Vec<Letter<'a>>,
+) {
+    for (pos, item) in frame.items() {
+        match item {
+            FrameItem::Group(group) => {
+                let to_page = to_page
+                    .pre_concat(Transform::translate(pos.x, pos.y))
+                    .pre_concat(group.transform);
+                letters_near(&group.frame, to_page, click, letters);
+            }
+            FrameItem::Text(text) => {
+                // Glyphs go from left to right, so right-to-left text has its last letter first.
+                let start_of = |glyph: Option<&Glyph>| glyph.map(|glyph| glyph.range().start);
+                let is_reversed = start_of(text.glyphs.first()) > start_of(text.glyphs.last());
+                let mut x = pos.x;
+                for glyph in &text.glyphs {
+                    let (left, right) = (x, x + glyph.x_advance.at(text.size));
+                    x = right;
+                    let (top, bottom) = (pos.y - text.size, pos.y);
+                    // The text can be turned or mirrored on the page.
+                    let corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+                        .map(|(x, y)| Point::new(x, y).transform(to_page));
+                    let (down, across) = gaps(click, corners);
+                    if down > REACH {
+                        continue;
+                    }
+                    let from_side = |x| {
+                        let side = Point::new(x, (top + bottom) / 2.0).transform(to_page);
+                        (click - side).hypot()
+                    };
+                    let (start, end) = if is_reversed {
+                        (right, left)
+                    } else {
+                        (left, right)
+                    };
+                    letters.push(Letter {
+                        distance: (down, across),
+                        span: glyph.span,
+                        text: &text.text,
+                        at: glyph.range().start,
+                        past: if from_side(end) < from_side(start) {
+                            glyph.range().len()
+                        } else {
+                            0
+                        },
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// How far `click` is above or below the box with these corners, given in order around it,
+/// and how far to its side at the box's nearest height, in points.
+fn gaps(click: Point, corners: [Point; 4]) -> (f64, f64) {
+    let click = (click.x.to_pt(), click.y.to_pt());
+    let corners = corners.map(|corner| (corner.x.to_pt(), corner.y.to_pt()));
+    let low = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
+    let high = corners
+        .iter()
+        .map(|c| c.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let row = click.1.clamp(low, high);
+
+    // Where the box starts and ends at that height.
+    let (mut start, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (i, &a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % corners.len()];
+        if row < a.1.min(b.1) || row > a.1.max(b.1) {
+            continue;
+        }
+        let xs = if a.1 == b.1 {
+            [a.0, b.0]
+        } else {
+            [a.0 + (b.0 - a.0) * (row - a.1) / (b.1 - a.1); 2]
+        };
+        start = xs.into_iter().fold(start, f64::min);
+        end = xs.into_iter().fold(end, f64::max);
+    }
+    let across = (start - click.0).max(click.0 - end).max(0.0);
+    ((row - click.1).abs(), across)
 }
 
 /// Where the text at `place` ends up on the pages, if anywhere. Blocking.
