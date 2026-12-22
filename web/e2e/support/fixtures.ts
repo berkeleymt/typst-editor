@@ -79,6 +79,17 @@ export class Person {
     await this.page.keyboard.type(text, { delay: 15 })
   }
 
+  /** Swaps the open file's whole text for this, pasted in one go. */
+  async replaceText(text: string) {
+    await this.content.click()
+    await this.page.keyboard.press('Control+a')
+    await this.content.evaluate((content, pasted) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', pasted)
+      content.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    }, text)
+  }
+
   async deleteLastCharacters(line: number, count: number) {
     await this.goToEndOf(line)
     for (let i = 0; i < count; i++) await this.page.keyboard.press('Backspace')
@@ -139,6 +150,11 @@ export class Person {
   async replace(path: string, content: string) {
     const response = await this.context.request.put(`${this.session.api}/files/${path}`, { data: content })
     expect(response.ok(), await response.text()).toBe(true)
+  }
+
+  /** The pages in the preview. They also hold CSS, which `getByText` matches too. */
+  get preview() {
+    return this.page.locator('.typst-pages')
   }
 
   /** The file as the server has saved it to the session's git ref. */
