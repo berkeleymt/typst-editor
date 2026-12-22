@@ -54,6 +54,7 @@ pub struct Request {
 pub struct Job {
     pub commit: String,
     pub main: String,
+    pub utc_offset: i16,
     pub task: Task,
 }
 
@@ -151,6 +152,7 @@ fn work(args: Vec<OsString>) -> Result<()> {
         repo: &repo,
         commit: request.commit.parse()?,
         main: &request.main,
+        utc_offset: request.utc_offset,
         packages: &packages,
         runtime: runtime.handle(),
     };
