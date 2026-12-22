@@ -8,6 +8,7 @@
  */
 import type { Page } from '@playwright/test'
 
+import { handbook } from './support/documents.ts'
 import { expect, test } from './support/fixtures.ts'
 
 const BUDGET = {
@@ -19,7 +20,10 @@ const BUDGET = {
   warmPreviewMs: 6000,
 }
 
-const previewText = (page: Page) => page.locator('.typst-pages svg').first()
+// Tracing copies the whole page at every step, which takes longer than what is measured here.
+test.use({ trace: 'off' })
+
+const previewText = (page: Page) => page.locator('.typst-page').first()
 
 test('quick open, keystroke to preview, and a warm second visit stay within budget', async ({ startSession }) => {
   const [person] = await startSession({ 'main.typ': '= Demo\n', 'handbook/welcome.typ': '= Welcome\n' }, 'Alice')
@@ -79,3 +83,44 @@ test('quick open, keystroke to preview, and a warm second visit stay within budg
   expect(keystroke).toBeLessThan(BUDGET.keystrokeToPreviewMs)
   expect(warm).toBeLessThan(BUDGET.warmPreviewMs)
 })
+
+for (const count of [12, 52] as const) {
+  test(`typing in a chapter of a ${count}-page document reaches the preview within budget`, async ({ startSession }) => {
+    const [person] = await startSession(handbook(count), 'Alice')
+    const { page } = person
+    await person.open('main.typ')
+    await page.getByRole('button', { name: 'Pin preview' }).click()
+    await expect(page.locator('.typst-page')).toHaveCount(count, { timeout: 90_000 })
+    await person.switchTo('chapters/02.typ')
+    await person.typeAtEndOf(1, ' ')
+    await page.waitForTimeout(2000)
+
+    const times: number[] = []
+    for (const letter of 'zqzqzq') {
+      // In place before the key is pressed, or the press could be missed.
+      const typed = await page.evaluateHandle(() => {
+        const pages = document.querySelector('.typst-pages')!.shadowRoot!
+        const before = pages.textContent
+        const pressed = new Promise<number>((resolve) =>
+          addEventListener('keydown', () => resolve(performance.now()), { once: true, capture: true }),
+        )
+        const drawn = new Promise<number>((resolve) => {
+          const observer = new MutationObserver(() => {
+            if (pages.textContent === before) return
+            observer.disconnect()
+            // The frame after the one that draws it.
+            requestAnimationFrame(() => setTimeout(() => resolve(performance.now())))
+          })
+          observer.observe(pages, { childList: true, subtree: true })
+        })
+        return { ms: Promise.all([pressed, drawn]).then(([from, to]) => to - from) }
+      })
+      await page.keyboard.type(letter)
+      times.push(await typed.evaluate(({ ms }) => ms))
+      await page.waitForTimeout(1500)
+    }
+    console.log(`${count} pages, keystroke to preview: ${times.map((time) => time.toFixed(0)).join(', ')} ms`)
+    const median = times.toSorted((a, b) => a - b)[3]
+    expect(median).toBeLessThan(BUDGET.keystrokeToPreviewMs)
+  })
+}

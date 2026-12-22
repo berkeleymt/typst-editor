@@ -179,6 +179,15 @@ class Emitter {
   }
 }
 
+/** A document as this device has it. It outlives the `LiveFile` when the file is renamed. */
+type Copy = {
+  doc: Y.Doc
+  awareness: Awareness
+  /** Which document on the server `doc` is a copy of. */
+  docId: string
+  stored: IndexeddbPersistence
+}
+
 export class LiveFile extends Emitter {
   state: FileState = 'loading'
   /** The file's new path, once `state` is `'moved'`. */
@@ -196,11 +205,16 @@ export class LiveFile extends Emitter {
   private socket: SessionSocket
   readonly path: string
 
-  constructor(socket: SessionSocket, path: string) {
+  constructor(socket: SessionSocket, path: string, copy?: Copy) {
     super()
     this.socket = socket
     this.path = path
     this.cacheKey = docKey(socket.sessionId, path)
+    if (copy) {
+      this.adopt(copy)
+      if (this.text?.length) this.state = 'ready'
+      return
+    }
     // Opened before on this device: show the saved copy without waiting for the server.
     const known = localStorage.getItem(this.cacheKey)
     if (known) void this.use(known)
@@ -216,34 +230,71 @@ export class LiveFile extends Emitter {
   private async use(docId: string) {
     if (this.docId === docId) return
     this.discard()
-    this.docId = docId
-    localStorage.setItem(this.cacheKey, docId)
-
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
     const stored = new IndexeddbPersistence(storeName(this.socket.sessionId, docId), doc)
-    this.doc = doc
-    this.awareness = awareness
-    this.stored = stored
-    this.loaded = stored.whenSynced
-
-    doc.on('update', (update: Uint8Array, origin: unknown) => {
-      if (origin === this.socket || origin === stored) return
-      // Until then the server may not be listening; its `StateVector` is answered with these edits too.
-      const sent = this.synced && this.socket.send(frame(Kind.Update, this.path, update))
-      this.socket.noteLocalEdit(this.path, sent)
-    })
-    awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
-      if (origin === this.socket) return
-      const changed = [...added, ...updated, ...removed]
-      this.socket.send(frame(Kind.Awareness, this.path, encodeAwarenessUpdate(awareness, changed)))
-    })
+    this.adopt({ doc, awareness, docId, stored })
 
     await stored.whenSynced
     if (this.doc !== doc) return
     // A saved copy with content can be edited right away; an empty one waits for the server.
     if (doc.getText(TEXT).length > 0) this.setState('ready')
     this.sync()
+  }
+
+  /** Makes this the document shown for the file, and sends what is typed in it from here. */
+  private adopt({ doc, awareness, docId, stored }: Copy) {
+    this.doc = doc
+    this.awareness = awareness
+    this.docId = docId
+    this.stored = stored
+    this.loaded = stored.whenSynced
+    localStorage.setItem(this.cacheKey, docId)
+    doc.on('update', this.edited)
+    awareness.on('update', this.announced)
+  }
+
+  /** Takes over a document that was renamed to this path, which someone here had already opened. */
+  join(copy: Copy) {
+    if (!this.doc) {
+      this.adopt(copy)
+      if (this.text?.length) this.setState('ready')
+      return
+    }
+    // Opened from the same saved copy, which may not have had the last edits yet.
+    if (this.docId === copy.docId) {
+      // Named as coming from elsewhere, so undo here doesn't take back what others typed.
+      Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(copy.doc), copy.stored)
+    }
+    localStorage.setItem(this.cacheKey, copy.docId)
+    void copy.stored.destroy()
+    copy.awareness.destroy()
+    copy.doc.destroy()
+  }
+
+  /** Gives up the document, to go on as another file. */
+  private handOver(): Copy | null {
+    const { doc, awareness, docId, stored } = this
+    if (!doc || !awareness || !docId || !stored) return null
+    // Whoever follows to the new name announces their cursor again there.
+    this.disconnected()
+    doc.off('update', this.edited)
+    awareness.off('update', this.announced)
+    this.doc = this.awareness = this.docId = this.stored = null
+    return { doc, awareness, docId, stored }
+  }
+
+  private edited = (update: Uint8Array, origin: unknown) => {
+    if (origin === this.socket || origin === this.stored) return
+    // Until then the server may not be listening; its `StateVector` is answered with these edits too.
+    const sent = this.synced && this.socket.send(frame(Kind.Update, this.path, update))
+    this.socket.noteLocalEdit(this.path, sent)
+  }
+
+  private announced = ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
+    if (origin === this.socket || !this.awareness) return
+    const changed = [...added, ...updated, ...removed]
+    this.socket.send(frame(Kind.Awareness, this.path, encodeAwarenessUpdate(this.awareness, changed)))
   }
 
   /** Asks the server for what this copy is missing; it asks back for the reverse. */
@@ -295,16 +346,10 @@ export class LiveFile extends Emitter {
       }
       case Kind.Moved: {
         await this.loaded
-        const stored = this.stored
-        this.stored = null
-        // Let go of the saved copy without erasing it: the file at the new path reads it.
-        await stored?.destroy()
         this.movedTo = new TextDecoder().decode(payload)
-        this.socket.noteMoved(this.path, this.movedTo, this.docId)
-        this.awareness?.destroy()
-        this.doc?.destroy()
-        this.doc = this.awareness = this.docId = null
+        this.socket.noteMoved(this.path, this.movedTo, this.handOver())
         this.setState('moved')
+        this.socket.letGoIfDone(this.movedTo)
         break
       }
       case Kind.Update:
@@ -639,26 +684,32 @@ export class SessionSocket extends Emitter {
     this.letGo(path)
   }
 
-  /** The file at `from` was renamed to `to`; its saved copy and unsent edits go with it. */
-  noteMoved(from: string, to: string, docId: string | null) {
+  /** The file at `from` was renamed to `to`; its document and unsent edits go with it. */
+  noteMoved(from: string, to: string, copy: Copy | null) {
     localStorage.removeItem(docKey(this.sessionId, from))
-    if (docId) localStorage.setItem(docKey(this.sessionId, to), docId)
-    const entry = this.files.get(from)
-    if (entry?.users === 0) this.files.delete(from)
+    this.files.delete(from)
     const others = this.unsentIn(from).filter((mark) => mark.tab !== this.tab)
-    if (!this.forget(from)) return
-    this.markUnsent(to)
-    writeList(unsentKey(this.sessionId), [
-      ...unsentMarks(this.sessionId),
-      ...others.map((mark) => ({ ...mark, path: to })),
-    ])
-    // Follow the file at its new path until the edits are sent.
-    if (!this.files.has(to)) {
-      const file = new LiveFile(this, to)
+    if (this.forget(from)) {
+      this.markUnsent(to)
+      writeList(unsentKey(this.sessionId), [
+        ...unsentMarks(this.sessionId),
+        ...others.map((mark) => ({ ...mark, path: to })),
+      ])
+    }
+    const there = this.files.get(to)?.file
+    if (copy && there && there.state !== 'gone' && there.state !== 'moved') {
+      there.join(copy)
+    } else if (copy) {
+      const file = new LiveFile(this, to, copy)
       this.files.set(to, { file, users: 0 })
       file.connected()
     }
     this.emit()
+  }
+
+  /** Stops following `path` if no editor took it up after a rename and nothing is left to send. */
+  letGoIfDone(path: string) {
+    if (!this.unsent.has(path)) this.letGo(path)
   }
 
   /** The session was discarded: keep what was never sent and stop. */
