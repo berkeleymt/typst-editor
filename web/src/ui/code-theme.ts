@@ -75,7 +75,7 @@ const look = EditorView.theme({
   '.cm-docs': { boxSizing: 'border-box', maxWidth: '560px', maxHeight: '320px', overflowY: 'auto', padding: '8px 12px', lineHeight: '1.5' },
   '.cm-docs pre, .cm-docs code': { fontFamily: font.code, fontSize: text.small, fontVariantLigatures: 'none' },
   '.cm-docs pre': { margin: '0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
-  '.cm-docs-signature + *, .cm-docs-text + .cm-docs-parameters': {
+  '.cm-docs-signature + *, .cm-docs-text + .cm-docs-parameters, * + .cm-docs-links': {
     marginTop: '8px',
     paddingTop: '8px',
     borderTop: `1px solid ${color.line}`,

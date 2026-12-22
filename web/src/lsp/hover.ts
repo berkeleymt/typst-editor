@@ -10,7 +10,7 @@ import { marked, type Token } from 'marked'
 
 type Position = { line: number; character: number }
 type Hover = { contents: string; range?: { start: Position; end: Position } }
-type Docs = { signature: string | null; about: string; parameters: { name: string; about: string }[] }
+type Docs = { signature: string | null; about: string; parameters: { name: string; about: string }[]; links: string }
 
 const isCode = (token: Token | undefined, lang: string) => token?.type === 'code' && token.lang === lang
 const source = (tokens: Token[]) =>
@@ -27,12 +27,16 @@ function tidy(signature: string) {
     .slice('let '.length)
     .replace(/\) = any$/, ')')
     .replace(/\) = ([^\n]+)$/, ') -> $1')
-    .replace(/^( {2}[^\s:]+): any,$/gm, '$1,')
+    .replace(/^( {2}[^\s:]+): any(?=,$| = )/gm, '$1')
 }
 
 function readDocs(markdown: string): Docs {
-  const tokens = marked.lexer(markdown).filter((token) => token.type !== 'hr')
-  const signature = isCode(tokens[0], 'typc') ? tidy((tokens.shift() as { text: string }).text) : null
+  const all = marked.lexer(markdown)
+  const signature = isCode(all[0], 'typc') ? tidy((all.shift() as { text: string }).text) : null
+  // Links about the whole name, like "Open docs", come last, after a line of their own.
+  const line = all.findLastIndex((token) => token.type === 'hr')
+  const end = line >= 0 && /^\[Open [^\n]*$/.test(source(all.slice(line + 1))) ? line : all.length
+  const tokens = all.slice(0, end).filter((token) => token.type !== 'hr')
   const about: Token[] = []
   const parameters: { name: string; about: Token[] }[] = []
   let section = about
@@ -45,7 +49,7 @@ function readDocs(markdown: string): Docs {
       const type = tokens[next]
       if (token.depth === 2 && isCode(type, 'typc') && /^type:/.test((type as { text: string }).text)) {
         section = []
-        parameters.push({ name: token.text.replace(/ \(named\)$/, ''), about: section })
+        parameters.push({ name: token.text.replace(/ \((positional|named|rest)\)$/, ''), about: section })
         i = next
         continue
       }
@@ -56,6 +60,7 @@ function readDocs(markdown: string): Docs {
     signature,
     about: source(about),
     parameters: parameters.map(({ name, about }) => ({ name, about: source(about) })).filter(({ about }) => about !== ''),
+    links: source(all.slice(end + 1)),
   }
 }
 
@@ -66,7 +71,7 @@ function element(tag: string, className?: string, html?: string) {
   return node
 }
 
-function render(plugin: LSPPlugin, { signature, about, parameters }: Docs) {
+function render(plugin: LSPPlugin, { signature, about, parameters, links }: Docs) {
   const html = (markdown: string) => plugin.docToHTML(markdown, 'markdown')
   const dom = element('div', 'cm-docs')
   if (signature) dom.append(element('div', 'cm-docs-signature', html(`\`\`\`typc\n${signature}\n\`\`\``)))
@@ -80,6 +85,7 @@ function render(plugin: LSPPlugin, { signature, about, parameters }: Docs) {
     }
     dom.append(list)
   }
+  if (links) dom.append(element('div', 'cm-docs-text cm-docs-links', html(links)))
   return dom
 }
 
@@ -98,7 +104,7 @@ async function docsAt(view: EditorView, pos: number): Promise<Tooltip | null> {
   })
   if (!hover) return null
   const docs = readDocs(hover.contents)
-  if (!docs.signature && !docs.about && docs.parameters.length === 0) return null
+  if (!docs.signature && !docs.about && !docs.links && docs.parameters.length === 0) return null
   const { doc } = view.state
   return {
     pos: hover.range ? offset(doc, hover.range.start) : pos,
