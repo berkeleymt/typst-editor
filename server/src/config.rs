@@ -33,6 +33,8 @@ pub struct Config {
     pub typst_timeout: Duration,
     /// How often to check repositories with open sessions for outside pushes.
     pub sync_interval: Duration,
+    /// How long a git remote may go silent before giving up on it.
+    pub git_timeout: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
     pub github_webhook_secret: Option<String>,
     /// Drafts commit descriptions with a language model; without it there are no drafts.
@@ -100,6 +102,12 @@ impl Config {
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(30),
+            ),
+            git_timeout: Duration::from_secs(
+                env::var("GIT_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(20),
             ),
             github_webhook_secret: env::var("GITHUB_WEBHOOK_SECRET")
                 .ok()
