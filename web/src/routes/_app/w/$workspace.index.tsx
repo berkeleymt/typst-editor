@@ -29,6 +29,7 @@ import {
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { hasUnsentEdits, keepUnsentTexts, SessionSocket } from '@/lib/live'
+import { announceTyping } from '@/lib/quiet'
 import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
@@ -144,6 +145,10 @@ function Workspace({ slug }: { slug: string }) {
   const [vimMode, setVimMode] = useState('normal')
 
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
+  function openPalette(mode: 'files' | 'commands') {
+    announceTyping()
+    setPalette(mode)
+  }
   const [isCommitting, setIsCommitting] = useState(false)
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingHistory, setIsShowingHistory] = useState(false)
@@ -304,8 +309,8 @@ function Workspace({ slug }: { slug: string }) {
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
   const commands: Command[] = [
-    { id: 'open', title: 'Go to file', shortcut: 'mod+p', ex: ['open'], run: () => setPalette('files') },
-    { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => setPalette('commands') },
+    { id: 'open', title: 'Go to file', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
+    { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: () => setIsCommitting(true) },
     { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
@@ -336,7 +341,7 @@ function Workspace({ slug }: { slug: string }) {
   function source() {
     if (!file) {
       return (
-        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => setPalette('files')}>Find a file</Button>}>
+        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => openPalette('files')}>Find a file</Button>}>
           Pick one on the left.
         </EmptyState>
       )
@@ -371,7 +376,7 @@ function Workspace({ slug }: { slug: string }) {
         <PanelLeft size={15} />
       </IconToggle>
       <Where parents={[{ label: 'Workspaces', link: { to: '/' } }]} here={workspace.name} />
-      <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => setPalette('files')}>
+      <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => openPalette('files')}>
         <Search size={15} />
       </IconButton>
       <Popover

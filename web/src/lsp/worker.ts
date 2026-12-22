@@ -6,6 +6,7 @@
 import init, { TinymistLanguageServer } from 'tinymist-web'
 import wasmUrl from 'tinymist-web/pkg/tinymist_bg.wasm?url'
 
+import { quiet } from '@/lib/quiet'
 import { encodePath, fileUri, localPackage, type Spec } from '@/typst/files'
 
 import { LanguagePackages } from './packages'
@@ -146,7 +147,9 @@ self.onmessage = (event: MessageEvent<string | Setup | Refresh>) => {
         return sendFiles([...watched].filter((uri) => uri.startsWith(ROOT) && changed.has(pathOf(uri).slice(3))), false)
       }
       filesUrl = data.setup.filesUrl
+      await quiet()
       await init({ module_or_path: wasmUrl })
+      await quiet()
       server = new TinymistLanguageServer({
         sendEvent: (event: number) => {
           pendingEvents.push(event)
