@@ -1,7 +1,7 @@
 /** The workspace's history screen, against the real server. */
 import type { Page } from '@playwright/test'
 
-import { expect, expectText, type Person, test } from './support/fixtures.ts'
+import { expect, expectText, LOADING, type Person, test } from './support/fixtures.ts'
 import type { Server } from './support/server.ts'
 
 const FILES = {
@@ -47,8 +47,7 @@ test('the history lists every commit and shows what each one changed', async ({ 
 
   const { page } = alice
   await page.goto(alice.session.workspacePage)
-  await page.getByRole('button', { name: 'More', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'History' }).click()
+  await alice.chooseFromMore('History')
   await expect(versions(page).getByRole('option')).toHaveCount(4)
   await expect(versions(page)).toContainText('Today')
 
@@ -408,12 +407,12 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await version(page, 'Change main.typ, part.typ').click()
   await shown(page).getByRole('button', { name: 'Browse this version' }).click()
 
-  const preview = page.locator('.typst-pages')
-  await expect(preview).toContainText('badgers', { timeout: 60_000 })
+  const preview = alice.preview
+  await expect(preview).toContainText('badgers', LOADING)
   await expect(preview).not.toContainText('otters')
 
   await page.getByRole('row', { name: 'part.typ' }).click()
-  const editor = page.locator('.cm-content')
+  const editor = alice.content
   await expect(editor).toContainText('Sixteen badgers.')
   await expect(preview).toContainText('Zoo guide.')
   await editor.click()
@@ -439,10 +438,10 @@ test("an old file that doesn't compile doesn't show another file's pages", async
   await openHistory(alice)
   await shown(page).getByRole('button', { name: 'Browse this version' }).click()
   await page.getByRole('row', { name: 'good.typ' }).click()
-  const preview = page.locator('.typst-pages')
-  await expect(preview).toContainText('badgers', { timeout: 60_000 })
+  const preview = alice.preview
+  await expect(preview).toContainText('badgers', LOADING)
   await page.getByRole('row', { name: 'broken.typ' }).click()
-  await expect(page.getByText('1 error', { exact: true })).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible(LOADING)
   await expect(page.getByRole('row', { name: 'broken.typ' }).getByRole('img', { name: 'Has errors' })).toBeVisible()
   await expect(page.locator('.cm-lintRange-error')).toHaveText('"gone.typ"')
   await expect(preview).not.toContainText('badgers')
@@ -459,10 +458,10 @@ test('following a problem in an old version keeps previewing the file it came fr
   await openHistory(alice)
   await shown(page).getByRole('button', { name: 'Browse this version' }).click()
   await page.getByRole('row', { name: 'guide.typ' }).click()
-  await expect(page.getByText('1 error in this version')).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText('1 error in this version')).toBeVisible(LOADING)
   const problems = await alice.openProblems()
   await problems.getByRole('button', { name: 'part.typ' }).click()
-  await expect(page.locator('.cm-content')).toContainText('#let broken')
+  await expect(alice.content).toContainText('#let broken')
   await page.waitForTimeout(2000)
   const count = page.getByText('1 error', { exact: true })
   await expect(count).toBeVisible()
