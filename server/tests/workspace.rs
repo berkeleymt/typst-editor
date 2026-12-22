@@ -216,6 +216,26 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     }
 }
 
+/// The editor counts an emoji as two columns.
+#[tokio::test]
+async fn jumps_count_columns_as_the_editor_does() {
+    let app = App::start().await;
+    let line = "#place(dx: 100pt)[😀😀]#place(dx: 200pt)[Walrus]";
+    let text = format!("#set page(margin: 0pt)\n{line}\n");
+    app.workspace("docs", &[("main.typ", &text)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+
+    let before = &line[..line.find("Walrus").unwrap()];
+    let column = before.encode_utf16().count() + 1;
+    let click = json!({ "main": "main.typ", "page": 1, "x": 201.0, "y": 5.0 });
+    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    assert_eq!(source["column"], column);
+    let walrus = json!({ "main": "main.typ", "path": "main.typ", "line": 2, "column": column });
+    let page = ada.post("/api/w/docs/main/jump/page", walrus).await.json();
+    assert_eq!(page["x"], 200.0);
+}
+
 #[tokio::test]
 async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
     let app = App::start().await;
@@ -906,6 +926,30 @@ async fn clicks_do_not_each_compile_the_document() {
     ada.put(&file, "Badgers\n").await.ok();
     let source = ada.post(&jump("source"), click).await.json();
     assert_eq!(source["line"], 1);
+}
+
+/// Asking for a file that isn't in the document doesn't make later clicks look there.
+#[tokio::test]
+async fn clicks_only_lead_to_files_of_the_document() {
+    let app = App::start().await;
+    // Typst has no origin for a page number, so its text is looked for in the files.
+    let numbering = r#"numbering: "Bad" + "gers 1", number-align: top + left"#;
+    let main = format!(
+        "#set page(margin: 20pt, {numbering})
+#v(200pt)
+Hi
+"
+    );
+    let files = [("main.typ", main.as_str()), ("aside.typ", "Badgers 1\n")];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let aside = json!({ "main": "main.typ", "path": "aside.typ", "line": 1, "column": 1 });
+    let page = ada.post("/api/w/docs/main/jump/page", aside).await.json();
+    assert_eq!(page, json!(null));
+    let click = json!({ "main": "main.typ", "page": 1, "x": 30.0, "y": 10.0 });
+    let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+    assert_eq!(source, json!(null));
 }
 
 /// Documents stay compiled between clicks, but large ones not all at once.
