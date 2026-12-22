@@ -99,6 +99,8 @@ type Search = {
   at?: string
   /** The list of changes to commit is open. */
   committing?: true
+  /** The history to open on arriving: of a file, of a folder if it ends in a slash, or `/` for all of it. */
+  history?: string
 }
 
 const word = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
@@ -109,6 +111,7 @@ export const Route = createFileRoute('/_app/$owner/$repo/$')({
     commit: word(search.commit),
     at: word(search.at),
     committing: search.committing === true || undefined,
+    history: word(search.history),
   }),
   loader: async ({ context: { queryClient }, params: { repo: slug } }) => {
     const workspace = await queryClient.ensureQueryData(workspaceQuery(slug))
@@ -133,6 +136,7 @@ const never = () => () => {}
 /** The same workspace, with another file open. */
 const fileAt = (path: string | undefined) => (old: { owner: string; repo: string }) => ({ ...old, _splat: path })
 const nobody: Present[] = []
+const aboutOf = (history: string): HistoryAbout => (history === '/' ? {} : history.endsWith('/') ? { folder: history.slice(0, -1) } : { path: history })
 
 function RefusedPage({ error }: { error: unknown }) {
   const { repo: slug } = Route.useParams()
@@ -150,7 +154,7 @@ function WorkspacePage() {
 function Workspace({ slug }: { slug: string }) {
   const { owner, _splat } = Route.useParams()
   const file = _splat || undefined
-  const { changes: openChange, commit: openCommit, at: browsed, committing: isCommitOpen = false } = Route.useSearch()
+  const { changes: openChange, commit: openCommit, at: browsed, committing: isCommitOpen = false, history: askedHistory } = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
   const { data: workspace, error: refused } = useSuspenseQuery(workspaceQuery(slug))
@@ -272,7 +276,7 @@ function Workspace({ slug }: { slug: string }) {
     void navigate({ search: (old) => ({ ...old, ...(isOpen && { at: undefined }), committing: isOpen || undefined }), replace: true })
   }
   const closeChanges = () => void navigate({ search: {}, replace: true })
-  const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(null)
+  const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(() => (askedHistory ? aboutOf(askedHistory) : null))
   const [historyQuery, setHistoryQuery] = useState('')
   /** The commit last opened from one file's history, which shows that file first. */
   const [openedFor, setOpenedFor] = useState<{ commit: string; names: string[] } | null>(null)
@@ -333,6 +337,8 @@ function Workspace({ slug }: { slug: string }) {
   const hasArrived = useRef(false)
   const arrive = useEffectEvent(() => {
     if (!file && compiled && !compared && !openCommit) show(compiled)
+    // Said once: closing it has to last through a reload.
+    else if (askedHistory) void navigate({ search: (old) => ({ ...old, history: undefined }), replace: true })
   })
   const isLoaded = files !== undefined
   useEffect(() => {
@@ -712,6 +718,34 @@ function Workspace({ slug }: { slug: string }) {
         )}
       </BarGroup>
       {others.length > 0 && <People people={others} />}
+      <HistoryMenu
+        slug={slug}
+        branch={branch}
+        trigger={
+          browsed ? (
+            <CommitButton commit={browsed} summary={browsedEntry?.summary} />
+          ) : (
+            <BranchButton branch={branch} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
+          )
+        }
+        about={historyAbout}
+        onAbout={setHistoryAbout}
+        query={historyQuery}
+        onQuery={setHistoryQuery}
+        working={joinedId && joined ? { session: joined, form: commitForm } : null}
+        onOpenWorking={(path) => (path ? showChanges(path) : void navigate({ search: { commit: openCommit, committing: true } }))}
+        selected={openCommit}
+        onOpen={({ id }, names) => {
+          setOpenedFor(names.length > 0 ? { commit: id, names } : null)
+          showCommit(id)
+        }}
+        onBrowse={(commit) => void browseAt(commit)}
+      />
+      {browsed && (
+        <Button size="sm" onPress={backToNow}>
+          Back to now
+        </Button>
+      )}
       {sessionId ? (
         session && (
           <>
@@ -829,30 +863,6 @@ function Workspace({ slug }: { slug: string }) {
         }
         status={
           <StatusBar flush bare>
-            <HistoryMenu
-              slug={slug}
-              branch={branch}
-              trigger={
-                browsed ? (
-                  <CommitButton commit={browsed} summary={browsedEntry?.summary} />
-                ) : (
-                  <BranchButton slug={slug} branch={branch} session={sessionId} hasChanges={canCommit} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
-                )
-              }
-              about={historyAbout}
-              onAbout={setHistoryAbout}
-              query={historyQuery}
-              onQuery={setHistoryQuery}
-              working={joinedId && joined ? { session: joined, form: commitForm } : null}
-              onOpenWorking={(path) => (path ? showChanges(path) : void navigate({ search: { commit: openCommit, committing: true } }))}
-              selected={openCommit}
-              onOpen={({ id }, names) => {
-                setOpenedFor(names.length > 0 ? { commit: id, names } : null)
-                showCommit(id)
-              }}
-              onBrowse={(commit) => void browseAt(commit)}
-            />
-            {browsed && <StatusItem onPress={backToNow}>Back to now</StatusItem>}
             {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
             {sessionId && connection === 'signed-out' && (
               <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>

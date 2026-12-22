@@ -204,7 +204,7 @@ test('the uncommitted edits are above the commits and open the changes', async (
   await openList(page)
   await working(page).click()
   await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: /, history$/ })).toHaveText('main*')
+  await expect(page.getByRole('button', { name: /, history$/, includeHidden: true })).toHaveText('main')
 
   await page.keyboard.press('Escape')
   await alice.open('chapters/rooms.typ')

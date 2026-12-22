@@ -357,6 +357,36 @@ test('links from before addresses had the repository and the file in them still 
   await expect(page.getByText('Main', { exact: true }).first()).toBeVisible()
 })
 
+test('links to the old history screen open the same history', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'chapters/rooms.typ': 'Rooms' }, 'Alice')
+  const { page, session } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' changed')
+  await alice.commit('Change the main file')
+  const old = `/w/${session.workspace}/history`
+  const list = page.getByRole('dialog', { name: 'History' })
+  const change = list.getByRole('row', { name: /Change the main file/ })
+
+  await page.goto(`${old}?path=main.typ`)
+  await expect(change).toBeVisible()
+  await expect(list.getByRole('button', { name: 'Show every commit' })).toBeVisible()
+  await expect(page).toHaveURL(session.page('main.typ'))
+
+  await page.goto(`${old}?folder=chapters`)
+  await expect(list.getByText('chapters', { exact: true })).toBeVisible()
+  await expect(list.getByRole('row').first()).toBeVisible()
+  await expect(change).toBeHidden()
+
+  await page.goto(old)
+  await expect(change).toBeVisible()
+  await expect(list.getByText('chapters', { exact: true })).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(list).toBeHidden()
+  await page.reload()
+  await expect(page.locator('.cm-content')).toContainText('Main changed')
+  await expect(list).toBeHidden()
+})
+
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
   const long = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n')
   const [alice, bob] = await startSession({ 'main.typ': long, 'old.typ': 'One\nTwo', 'dir/moved.typ': 'Same', 'bytes.bin': 'Text' }, 'Alice', 'Bob')
@@ -812,18 +842,6 @@ test('an open SVG is drawn, and its scripts never run as the site', async ({ sta
   // An image itself never runs scripts, but one opened in a tab of its own does, as the site its address is on.
   await expect(image).toHaveAttribute('src', /^data:image\/svg\+xml/)
   expect(await page.evaluate(() => localStorage.getItem('ran'))).toBeNull()
-})
-
-test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
-  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
-  const branch = (person: typeof alice) => person.page.getByRole('button', { name: /, history$/ })
-  await alice.open('main.typ')
-  await bob.open('main.typ')
-  await expect(branch(alice)).toHaveText('main')
-  await alice.typeAtEndOf(1, ' changed')
-  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main*')
-  await alice.commit('Change main')
-  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main')
 })
 
 test("a file's menu duplicates, downloads, copies its path and shows its history", async ({ startSession }) => {
