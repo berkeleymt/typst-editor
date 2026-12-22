@@ -39,10 +39,23 @@ test('quick open, keystroke to preview, and a warm second visit stay within budg
   for (let i = 0; i < 5; i++) {
     await box.fill('main')
     await found.waitFor({ state: 'detached' })
-    const started = performance.now()
+    // Timed in the page: Playwright's own steps take most of the budget on a slow machine.
+    const typed = await box.evaluateHandle((box) => {
+      const dialog = box.closest('[role=dialog]')!
+      const ms = new Promise<number>((resolve) =>
+        box.addEventListener('input', () => {
+          const started = performance.now()
+          const look = () => {
+            if (dialog.textContent!.includes('welcome.typ')) resolve(performance.now() - started)
+            else requestAnimationFrame(look)
+          }
+          look()
+        }, { once: true, capture: true }),
+      )
+      return { ms }
+    })
     await box.fill('welc')
-    await found.waitFor()
-    tries.push(performance.now() - started)
+    tries.push(await typed.evaluate(({ ms }) => ms))
   }
   // The middle one, since a single try can land on a pause of the machine's.
   const quickOpen = tries.sort((a, b) => a - b)[2]

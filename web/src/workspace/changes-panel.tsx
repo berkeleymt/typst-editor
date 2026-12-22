@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type Dispatch, type SetStateAction, useEffect, useRef } from 'react'
+import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef } from 'react'
 import { Dialog, DialogTrigger } from 'react-aria-components'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
@@ -171,7 +171,11 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
           renames={renames}
           notes={notes}
           ticks={{ ticked: new Set(picked), disabled: clashing, onChange: tick }}
-          details={(path) => <FileCounts slug={slug} session={session} path={path} isOpen={path === selected} />}
+          details={(path, letter) => (
+            <FileCounts slug={slug} session={session} path={path} isOpen={path === selected} change={changes.get(path)}>
+              {letter}
+            </FileCounts>
+          )}
           onSelect={onSelect}
         />
       </div>
@@ -184,7 +188,6 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
         {allowed.length > 0 && (
           <TextField
             label="What changed"
-            hint={typed === null && draft ? 'Drafted for you. Edit it as you like.' : undefined}
             multiline
             placeholder={suggested}
             value={message}
@@ -212,8 +215,15 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   )
 }
 
-function FileCounts({ slug, session, path, isOpen }: { slug: string; session: SessionView; path: string; isOpen: boolean }) {
+/** The counts of a file's lines and the letter of its change, which the counts are enough without when only lines changed. */
+function FileCounts({ slug, session, path, isOpen, change, children }: { slug: string; session: SessionView; path: string; isOpen: boolean; change?: ChangeKind; children: ReactNode }) {
   const size = session.files.find((f) => f.path === path)?.size ?? 0
-  const { counts } = useFileChange(slug, session, path, { enabled: isOpen || size <= MAX_COUNTED_BYTES })
-  return counts && <LineCounts {...counts} />
+  const { counts, isLoading } = useFileChange(slug, session, path, { enabled: isOpen || size <= MAX_COUNTED_BYTES })
+  const isCounted = isLoading || (counts && counts.added + counts.removed > 0)
+  return (
+    <>
+      {counts && <LineCounts {...counts} />}
+      {!(change === 'modified' && isCounted) && children}
+    </>
+  )
 }
