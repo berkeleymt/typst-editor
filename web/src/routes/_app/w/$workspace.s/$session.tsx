@@ -39,7 +39,7 @@ import {
   writeFile,
 } from '@/lib/api'
 import { type Command, useCommands } from '@/lib/commands'
-import { filesChanged, typstLanguage } from '@/lsp/client'
+import { typstLanguage, updateLanguage } from '@/lsp/client'
 import { type LiveFile, SessionSocket, userColor } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 import { Preview } from '@/preview/preview'
@@ -153,13 +153,8 @@ function SessionPage() {
     setPinned(next)
   }
 
-  // Files that changed other than by typing here (a collaborator, an outside push) are re-read by tinymist.
-  const blobs = useRef(new Map<string, string>())
-  useEffect(() => {
-    const changed = session.files.filter((f) => blobs.current.has(f.path) && blobs.current.get(f.path) !== f.blob)
-    blobs.current = new Map(session.files.map((f) => [f.path, f.blob]))
-    filesChanged(slug, id, changed.map((f) => f.path).filter((path) => path !== file))
-  }, [session.files, slug, id, file])
+  // After every render: the server starts only once a Typst file is on screen.
+  useEffect(() => updateLanguage(slug, id, { files: session.files, editing: file }))
 
   async function showInSource(place: PagePlace) {
     if (!main) return
