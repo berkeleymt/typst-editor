@@ -189,6 +189,27 @@ test('the uncommitted edits are above the commits and open the changes', async (
   await expect(working(page)).toBeHidden()
 })
 
+test('other branches are in the graph, to look at', async ({ startSession, server }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page, session } = alice
+  server.pushBranch(session.repo, 'new-rooms', { 'chapters/rooms.typ': 'Forty rooms.\n' })
+  server.push(session.repo, { 'main.typ': '= Guide\n' })
+
+  await openHistory(alice)
+  await expect(async () => {
+    await page.reload()
+    await openList(page)
+    await expect(version(page, 'Change chapters/rooms.typ')).toContainText('new-rooms', { timeout: 1000 })
+    await expect(versions(page).getByRole('row', { name: 'Change main.typ', exact: true })).toContainText('main', { timeout: 1000 })
+  }).toPass()
+
+  await look(page, 'Change chapters/rooms.typ')
+  await expect(shown(page)).toContainText('Forty rooms.')
+  await expect(shown(page).getByRole('button', { name: /Restore/ })).toHaveCount(0)
+  await browseAt(page, 'Change chapters/rooms.typ')
+  await expect(page.getByRole('button', { name: 'Back to now' })).toBeVisible()
+})
+
 test('a link to an old saved copy opens it', async ({ startSession, server }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await bob.replace('main.typ', "Bob's draft.\n")

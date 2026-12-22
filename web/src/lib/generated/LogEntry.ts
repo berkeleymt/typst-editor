@@ -18,7 +18,15 @@ parent: string | null,
 /**
  * Seconds since the Unix epoch.
  */
-time: number, author: LogAuthor, summary: string, files: Array<ChangedFile>, resolved: ResolvedConflict | null, } | { "kind": "saved", id: string, time: number, 
+time: number, author: LogAuthor, summary: string, files: Array<ChangedFile>, resolved: ResolvedConflict | null, 
+/**
+ * The other branches whose newest commit this is.
+ */
+branches: Array<string>, 
+/**
+ * Whether it is only on other branches, not on the default one.
+ */
+aside: boolean, } | { "kind": "saved", id: string, time: number, 
 /**
  * Whose action replaced the content.
  */

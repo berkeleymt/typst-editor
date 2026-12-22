@@ -12,6 +12,7 @@ import { FolderOpen, Search, X } from '@/ui/icons'
 import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
+import { type GraphRow, layOut } from './graph'
 import { personOf } from './person'
 
 const styles = stylex.create({
@@ -28,21 +29,28 @@ const styles = stylex.create({
   working: { color: color.accentText },
   clean: { color: color.ink3 },
   count: { flexShrink: 0, fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums' },
+  branch: { flexShrink: 0, maxWidth: 140, paddingInline: 5, borderWidth: 1, borderColor: color.line, borderRadius: radius.inner, fontSize: text.small, color: color.ink2 },
   browse: { display: 'flex' },
   away: { opacity: 0 },
   center: { display: 'grid', placeItems: 'center', flexGrow: 1, minHeight: 0, color: color.ink3 },
   more: { display: 'grid', placeItems: 'center', height: 30, color: color.ink3 },
 })
 
-/** One row of the graph: the branch, with a line joining it where a conflict was settled. Saved texts sit beside it. */
-function Graph({ entry, isFirst, isLast, isWhole }: { entry: LogEntry; isFirst: boolean; isLast: boolean; isWhole: boolean }) {
-  const isCommit = entry.kind === 'commit'
+/** More branches than this side by side share the last line. */
+const MOST_LANES = 8
+
+const laneX = (lane: number) => 10 + 10 * Math.min(lane, MOST_LANES - 1)
+
+/** One row of the graph: a line for each branch, joined where one starts from another. Saved texts sit beside them. */
+function Graph({ entry, row, width }: { entry: LogEntry; row: GraphRow | undefined; width: number }) {
+  const x = laneX(row?.lane ?? (entry.kind === 'saved' ? 1 : 0))
   return (
-    <svg aria-hidden width={26} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph)}>
-      {/* What is left out between the found ones would make the line untrue. */}
-      {isWhole && <path d={`M10 ${isFirst ? 15 : 0}V${isLast ? 15 : 30}`} />}
-      {isWhole && isCommit && entry.resolved && <path d="M10 15C17 15 20 19 20 27" />}
-      {isCommit ? <circle cx={10} cy={15} r={3.5} fill="currentColor" stroke="none" /> : <circle cx={20} cy={15} r={3} />}
+    <svg aria-hidden width={width} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph)}>
+      {row?.above.map((lane) => <path key={`above ${lane}`} d={`M${laneX(lane)} 0V15`} />)}
+      {row?.below.map((lane) => <path key={`below ${lane}`} d={`M${laneX(lane)} 15V30`} />)}
+      {row?.joining.map((lane) => <path key={`joining ${lane}`} d={`M${laneX(lane)} 0C${laneX(lane)} 10 ${x + 8} 15 ${x} 15`} />)}
+      {row && entry.kind === 'commit' && entry.resolved && <path d={`M${x} 15C${x + 7} 15 ${laneX(row.free)} 19 ${laneX(row.free)} 27`} />}
+      {entry.kind === 'commit' ? <circle cx={x} cy={15} r={3.5} fill="currentColor" stroke="none" /> : <circle cx={x} cy={15} r={3} />}
     </svg>
   )
 }
@@ -61,6 +69,8 @@ export type HistoryAbout = { path?: string; folder?: string }
 
 type Props = {
   slug: string
+  /** The default branch's name. */
+  branch: string
   /** A `BranchButton` or `CommitButton`. */
   trigger: ReactNode
   /** Null while it is closed. */
@@ -96,7 +106,7 @@ export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
 
 type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & HistoryAbout & { onAll: () => void; onClose: () => void }
 
-function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
+function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWorking, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
   const q = useDeferredValue(query.trim())
   const log = useInfiniteQuery({ ...logQuery(slug, { path, folder, q }), placeholderData: keepPreviousData })
   // Something new shifts the pages after it, which can repeat an entry.
@@ -111,7 +121,11 @@ function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, s
   const about = path ?? folder
   const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
   const top = working && !q && (!about || working.paths.some(isAbout)) ? working : null
-  const isOnNewest = top?.base === entries.find((entry) => entry.kind === 'commit')?.id
+  // What is left out between the found ones would make the lines untrue.
+  const graph = !q && !about ? layOut(entries, top?.base, log.hasNextPage) : undefined
+  const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))
+  const width = laneX(lanes - 1) + 6
+  const newest = graph && entries.find((entry) => entry.kind === 'commit' && !entry.aside)?.id
   const openWorking = () => {
     onClose()
     onOpenWorking(path)
@@ -126,9 +140,9 @@ function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, s
         onAction={openWorking}
         className={(s) => cls(styles.row, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusRow)}
       >
-        <svg aria-hidden width={26} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph, styles.working)}>
-          {isOnNewest && !about && <path d="M10 19V30" />}
-          <circle cx={10} cy={15} r={4} />
+        <svg aria-hidden width={width} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph, styles.working)}>
+          {graph?.hasLine && <path d={`M${laneX(graph.start)} 19V30`} />}
+          <circle cx={laneX(graph?.start ?? 0)} cy={15} r={4} />
         </svg>
         <span {...stylex.props(shared.grow, shared.truncate, paths.length === 0 && styles.clean)}>{title}</span>
         {paths.length > 0 && !about && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
@@ -138,6 +152,7 @@ function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, s
 
   function row(entry: LogEntry, i: number) {
     const at = new Date(entry.time * 1000)
+    const names = entry.kind === 'commit' ? [...(entry.id === newest ? [branch] : []), ...entry.branches] : []
     return (
       <GridListItem
         key={entry.id}
@@ -148,8 +163,13 @@ function Commits({ slug, path, folder, query, onQuery, working, onOpenWorking, s
       >
         {(s) => (
           <>
-            <Graph entry={entry} isFirst={i === 0 && !(top && isOnNewest)} isLast={i === entries.length - 1 && !log.hasNextPage} isWhole={!q && !about} />
+            <Graph entry={entry} row={graph?.rows[i]} width={width} />
             <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
+            {names.map((name) => (
+              <span key={name} title={name} className={cls(styles.branch, shared.truncate)}>
+                {name}
+              </span>
+            ))}
             {entry.kind === 'commit' && (
               <span {...stylex.props(styles.browse, !s.isHovered && !s.isFocusVisible && !s.isFocusVisibleWithin && styles.away)}>
                 <IconButton

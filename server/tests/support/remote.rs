@@ -126,6 +126,19 @@ impl Remote {
         self.repo().refname_to_id("refs/heads/main").unwrap()
     }
 
+    /// Someone else makes a branch at `commit`, or moves it there.
+    pub fn branch(&self, name: &str, commit: Oid) {
+        self.repo()
+            .reference(&format!("refs/heads/{name}"), commit, true, "branch")
+            .unwrap();
+    }
+
+    pub fn delete_branch(&self, name: &str) {
+        let repo = self.repo();
+        let mut branch = repo.find_reference(&format!("refs/heads/{name}")).unwrap();
+        branch.delete().unwrap();
+    }
+
     /// Someone else force-pushes `main` to `commit`.
     pub fn force(&self, commit: Oid) {
         self.repo()
