@@ -77,6 +77,12 @@ function resolvePackage(spec: Spec): string | undefined {
 /** What the answer to these depends on may be in a package that is still downloading. */
 const NEEDS_PACKAGES = new Set(['textDocument/completion', 'textDocument/definition', 'textDocument/hover', 'textDocument/signatureHelp'])
 
+/** The editor only knows plain locations, not links. */
+function toLocations(result: unknown) {
+  if (!Array.isArray(result)) return result
+  return result.map((link) => ('targetUri' in link ? { uri: link.targetUri, range: link.targetSelectionRange } : link))
+}
+
 /** Requests tinymist makes of its client. */
 function fromServer({ id, method, params }: { id: number; method: string; params: any }) {
   let result: unknown = null
@@ -102,10 +108,10 @@ async function fromPage(message: Rpc) {
     pump()
     return
   }
-  const ask = async () => {
+  const ask = async (params = message.params ?? {}) => {
     let result: unknown
     try {
-      result = await server.on_request(message.method!, message.params ?? {})
+      result = await server.on_request(message.method!, params)
     } catch (error) {
       result = { code: -32603, message: String(error) }
     }
@@ -117,6 +123,14 @@ async function fromPage(message: Rpc) {
   let result = await ask()
   // Asking may have been what started a download.
   if (waits && (await packages.settled())) result = await ask()
+  if (message.method === 'textDocument/definition') {
+    // tinymist finds nothing with the cursor right after a name at the end of a line.
+    const { position, ...rest } = message.params as { position: { line: number; character: number } }
+    if (result == null && position.character > 0) {
+      result = await ask({ ...rest, position: { ...position, character: position.character - 1 } })
+    }
+    result = toLocations(result)
+  }
   post(isError(result) ? { jsonrpc: '2.0', id: message.id, error: result } : { jsonrpc: '2.0', id: message.id, result })
 }
 

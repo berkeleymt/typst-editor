@@ -1,9 +1,10 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use git2::{
@@ -947,8 +948,9 @@ pub fn squash(
 
     let sides = sides(repo, head.id(), base, session, renames)?;
     let mut merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
-    if merged.has_conflicts() {
-        return Ok(Squash::Conflicts(conflicting_paths(repo, &sides)?));
+    let conflicting = conflicts_in(&merged, &sides)?;
+    if !conflicting.is_empty() {
+        return Ok(Squash::Conflicts(conflicting));
     }
 
     let tree = repo.find_tree(merged.write_tree_to(repo)?)?;
@@ -1254,18 +1256,32 @@ pub fn is_conflicting(
 
 fn conflicting_paths(repo: &Repository, sides: &Sides) -> Result<Vec<String>> {
     let merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
+    conflicts_in(&merged, sides)
+}
+
+fn conflicts_in(merged: &git2::Index, sides: &Sides) -> Result<Vec<String>> {
     let mut paths: Vec<String> = merged
         .conflicts()?
         .filter_map(|c| c.ok())
         .filter_map(|c| c.our.or(c.their).or(c.ancestor))
         .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
         .collect();
+    // Git misses some files that one side has where the other has a folder.
+    // Writing the merge would lose one of the two.
+    let all: HashSet<String> = merged
+        .iter()
+        .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
+        .collect();
+    let folders = all.iter().flat_map(|path| {
+        let ends = path.match_indices('/').map(|(end, _)| end);
+        ends.map(|end| &path[..end])
+    });
+    paths.extend(folders.filter(|f| all.contains(*f)).map(str::to_owned));
     paths.sort();
     paths.dedup();
     // A file the branch renamed is listed under its new name too, where the
     // session has nothing to settle.
-    let id = |tree: &git2::Tree, path: &str| tree.get_path(Path::new(path)).ok().map(|e| e.id());
-    let changed = |path: &String| id(&sides.session, path) != id(&sides.base, path);
+    let changed = |path: &String| entry_at(&sides.session, path) != entry_at(&sides.base, path);
     if paths.iter().any(changed) {
         paths.retain(changed);
     }
@@ -1654,6 +1670,22 @@ pub struct LogFilter {
     pub author: Option<String>,
 }
 
+/// The files each commit changed, kept once worked out: comparing thousands of
+/// commits takes seconds, and a commit never changes.
+#[derive(Default)]
+pub struct ChangesCache(Mutex<HashMap<Oid, Arc<[ChangedFile]>>>);
+
+impl ChangesCache {
+    fn of(&self, repo: &Repository, commit: &git2::Commit) -> Result<Arc<[ChangedFile]>> {
+        if let Some(files) = self.0.lock().unwrap().get(&commit.id()) {
+            return Ok(files.clone());
+        }
+        let files: Arc<[ChangedFile]> = commit_changes_of(repo, commit)?.into();
+        self.0.lock().unwrap().insert(commit.id(), files.clone());
+        Ok(files)
+    }
+}
+
 /// What the file called `path` at `head` was called at `commit`, an earlier
 /// commit on the branch. `None` if it wasn't there yet.
 pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<Option<String>> {
@@ -1678,6 +1710,54 @@ pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<
             name = from;
         }
         at = parent;
+    }
+    Ok(Some(name))
+}
+
+/// What a file that isn't at `head` any more is called there: `path` is its name
+/// at `commit`, or its last one if `commit` is `None` or not on the branch
+/// itself. `None` if it was deleted.
+pub fn name_since(
+    repo: &Repository,
+    head: Oid,
+    commit: Option<Oid>,
+    path: &str,
+) -> Result<Option<String>> {
+    // The commits after the one to start from, latest first.
+    let mut later = Vec::new();
+    let mut since_last = None;
+    let mut at = repo.find_commit(head)?;
+    loop {
+        if since_last.is_none() && file_entry(repo, at.id(), path)?.is_some() {
+            since_last = Some(later.len());
+            if commit.is_none() {
+                break;
+            }
+        }
+        if Some(at.id()) == commit {
+            since_last = Some(later.len());
+            break;
+        }
+        let Ok(parent) = at.parent(0) else {
+            break;
+        };
+        later.push(std::mem::replace(&mut at, parent));
+    }
+    later.truncate(since_last.unwrap_or(0));
+
+    let mut name = path.to_owned();
+    for commit in later.iter().rev() {
+        if file_entry(repo, commit.id(), &name)?.is_some() {
+            continue;
+        }
+        let changes = commit_changes_of(repo, commit)?;
+        let Some(renamed) = changes
+            .into_iter()
+            .find(|file| file.from.as_deref() == Some(&*name))
+        else {
+            return Ok(None);
+        };
+        name = renamed.path;
     }
     Ok(Some(name))
 }
@@ -1712,7 +1792,12 @@ pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec
     Ok(files)
 }
 
-fn log_commit(repo: &Repository, commit: &git2::Commit, path: Option<&str>) -> Result<LogCommit> {
+fn log_commit(
+    repo: &Repository,
+    changes: &ChangesCache,
+    commit: &git2::Commit,
+    path: Option<&str>,
+) -> Result<LogCommit> {
     let author = commit.author();
     Ok(LogCommit {
         commit: commit.id().to_string(),
@@ -1726,14 +1811,19 @@ fn log_commit(repo: &Repository, commit: &git2::Commit, path: Option<&str>) -> R
             .flatten()
             .unwrap_or_default()
             .to_owned(),
-        files: commit_changes_of(repo, commit)?,
+        files: changes.of(repo, commit)?.to_vec(),
         resolved: resolved_conflict(repo, commit, path),
     })
 }
 
 /// One commit of the branch's history with what it changed.
 pub fn commit_details(repo: &Repository, commit: Oid) -> Result<LogCommit> {
-    log_commit(repo, &repo.find_commit(commit)?, None)
+    log_commit(
+        repo,
+        &ChangesCache::default(),
+        &repo.find_commit(commit)?,
+        None,
+    )
 }
 
 /// The branch's commits leading up to `from` that pass `filter`, newest
@@ -1741,6 +1831,7 @@ pub fn commit_details(repo: &Repository, commit: Oid) -> Result<LogCommit> {
 /// the file asked about has had.
 pub fn log(
     repo: &Repository,
+    changes: &ChangesCache,
     from: Oid,
     filter: &LogFilter,
     limit: usize,
@@ -1757,7 +1848,7 @@ pub fn log(
         }
         seen += 1;
         next = commit.parent(0).ok();
-        let entry = log_commit(repo, &commit, following.as_deref())?;
+        let entry = log_commit(repo, changes, &commit, following.as_deref())?;
 
         let mut keep = true;
         if let Some(path) = &following {
@@ -1815,7 +1906,12 @@ pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String
 
 /// Every path a file has had in the branch's last `limit` commits leading up
 /// to `from`, deleted ones included.
-pub fn paths(repo: &Repository, from: Oid, limit: usize) -> Result<BTreeSet<String>> {
+pub fn paths(
+    repo: &Repository,
+    changes: &ChangesCache,
+    from: Oid,
+    limit: usize,
+) -> Result<BTreeSet<String>> {
     let mut paths: BTreeSet<String> = list_files(repo, from)?
         .into_iter()
         .map(|file| file.path)
@@ -1824,11 +1920,9 @@ pub fn paths(repo: &Repository, from: Oid, limit: usize) -> Result<BTreeSet<Stri
     for _ in 0..limit {
         let Some(commit) = next else { break };
         next = commit.parent(0).ok();
-        let old = next.as_ref().map(|parent| parent.tree()).transpose()?;
-        let diff = repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
-        for delta in diff.deltas() {
-            let path = delta.new_file().path().or(delta.old_file().path());
-            paths.extend(path.and_then(Path::to_str).map(str::to_owned));
+        for file in changes.of(repo, &commit)?.iter() {
+            paths.insert(file.path.clone());
+            paths.extend(file.from.clone());
         }
     }
     Ok(paths)
