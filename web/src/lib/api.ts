@@ -86,8 +86,13 @@ const sessionUrl = (slug: string, session: string) => `/api/w/${slug}/sessions/$
 /** Each path segment encoded, slashes kept. */
 const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 
-export const fileUrl = (slug: string, session: string, path: string) =>
-  `${sessionUrl(slug, session)}/files/${encodePath(path)}`
+/** Where the preview reads a session's files from. */
+export const filesUrl = (slug: string, session: string) => `${sessionUrl(slug, session)}/files`
+
+/** Where the preview reads the files of a commit from. */
+export const filesAtUrl = (slug: string, commit: string) => `/api/w/${slug}/history/${commit}/files`
+
+export const fileUrl = (slug: string, session: string, path: string) => `${filesUrl(slug, session)}/${encodePath(path)}`
 
 /** The session as it is now, compiled to PDF by the server. */
 export const pdfUrl = (slug: string, session: string, main: string) =>
@@ -136,7 +141,7 @@ export const fileAtQuery = (slug: string, commit: string, path: string) =>
     queryKey: ['file-at', slug, commit, path],
     queryFn: async () => {
       try {
-        const bytes = await request(`/api/w/${slug}/history/${commit}/files/${encodePath(path)}`).then((r) => r.arrayBuffer())
+        const bytes = await request(`${filesAtUrl(slug, commit)}/${encodePath(path)}`).then((r) => r.arrayBuffer())
         return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       } catch {
         return null

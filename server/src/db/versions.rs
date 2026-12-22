@@ -211,6 +211,20 @@ pub async fn workspace_saved_versions(
     .await?)
 }
 
+/// The id and name of everyone whose action left a saved version in the workspace.
+pub async fn workspace_replacers(db: &PgPool, workspace_id: Uuid) -> Result<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT u.id, u.name
+         FROM saved_versions v
+         JOIN edit_sessions s ON s.id = v.session_id
+         JOIN users u ON u.id = v.replaced_by
+         WHERE s.workspace_id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await?)
+}
+
 /// Everyone's id, name and email, to put ids to the names in git.
 pub async fn people(db: &PgPool) -> Result<Vec<(String, String, Option<String>)>> {
     Ok(sqlx::query_as("SELECT id, name, email FROM users")
