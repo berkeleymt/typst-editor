@@ -64,7 +64,8 @@ const look = EditorView.theme({
   '.cm-vim-panel': { padding: '5px 14px', fontFamily: font.code, fontSize: text.body },
   '.cm-vim-panel input': { fontFamily: font.code, color: color.ink },
 
-  '.cm-tooltip': { ...floating, overflow: 'hidden', fontFamily: font.ui, fontSize: text.body },
+  // Below dialogs, which can open while one shows.
+  '.cm-tooltip': { ...floating, zIndex: '30', overflow: 'hidden', fontFamily: font.ui, fontSize: text.body },
   '.cm-tooltip-autocomplete > ul': { padding: '4px', fontFamily: `${font.code} !important`, maxHeight: '260px' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 8px !important', borderRadius: radius.inner },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: color.pressed, color: color.ink },
