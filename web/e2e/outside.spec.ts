@@ -63,3 +63,28 @@ test('a commit dropped from main by a force-push leaves the editor too', async (
   expect(server.read(repo, 'main.typ')).toBe('Alpha typed\nBravo\nCharlie')
   expect(server.read(repo, 'other.typ')).toBe('Other kept')
 })
+
+test('a refused push says why, and the same commit goes in once it is let through', async ({ startSession, server }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' typed')
+  await expectText([alice], 'main.typ', 'Alpha typed\nBravo\nCharlie')
+
+  server.refusePushes(repo, 'main is protected')
+  await page.getByRole('button', { name: 'Commit 1' }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  await panel.getByLabel('What changed').fill('Type more')
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(panel.getByRole('alert')).toContainText('main is protected')
+  await expect(panel.getByLabel('What changed')).toHaveValue('Type more')
+  expect(server.read(repo, 'main.typ')).toBe(FILES['main.typ'])
+  expect(await alice.savedText('main.typ')).toBe('Alpha typed\nBravo\nCharlie')
+
+  server.acceptPushes(repo)
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(page.getByText('Committed to main')).toBeVisible()
+  expect(server.read(repo, 'main.typ')).toBe('Alpha typed\nBravo\nCharlie')
+  expect(server.newestMessage(repo)).toMatch(/^Type more\n/)
+})
