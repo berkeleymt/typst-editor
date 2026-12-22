@@ -6,8 +6,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::header,
-    response::{IntoResponse, Response},
     routing::get,
 };
 use serde::{Deserialize, Serialize};
@@ -296,13 +294,8 @@ async fn saved_version(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, version)): Path<(String, Uuid)>,
-) -> Result<Response, ApiError> {
-    let content = db::saved_version_content(&state.db, access.workspace.id, version)
+) -> Result<Vec<u8>, ApiError> {
+    db::saved_version_content(&state.db, access.workspace.id, version)
         .await?
-        .ok_or(ApiError::NotFound)?;
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        content,
-    )
-        .into_response())
+        .ok_or(ApiError::NotFound)
 }

@@ -5,14 +5,18 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use git2::Oid;
+use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    ApiError, author, bad, browse::commit_now, clean_path, ctx, files::FileQuery, session,
+    ApiError, author, bad,
+    browse::{commit_now, in_history},
+    clean_path, ctx,
+    files::FileQuery,
+    session, session_again,
 };
 use crate::{
     AppState,
@@ -105,6 +109,60 @@ enum Restored {
     NoSuchVersion,
 }
 
+/// The name that `file`, as it was called in the version from `source` or is
+/// called now, has in the session. `file` itself if there is no telling.
+fn name_here(
+    r: &Repository,
+    branch: &str,
+    refname: &str,
+    renames: Vec<(String, String)>,
+    source: Option<Oid>,
+    file: String,
+) -> anyhow::Result<String> {
+    let tip = ops::ref_head(r, refname)?;
+    if ops::file_entry(r, tip, &file)?.is_some() {
+        return Ok(file);
+    }
+    let head = ops::branch_head(r, branch)?;
+    let Some(name) = ops::name_since(r, head, source, &file)? else {
+        return Ok(file);
+    };
+    let mut moved = renames.into_iter().filter(|(from, _)| *from == name);
+    let name = match (moved.next(), moved.next()) {
+        (None, _) => name,
+        (Some((_, to)), None) => to,
+        // Another file got the name and moved too: no telling which is it.
+        _ => return Ok(file),
+    };
+    let is_here = ops::file_entry(r, tip, &name)?.is_some();
+    Ok(if is_here { name } else { file })
+}
+
+/// The version of the session's `file` at `commit`, where it may have been
+/// called `asked` or something else again.
+fn entry_at(
+    r: &Repository,
+    branch: &str,
+    commit: Oid,
+    asked: &str,
+    file: &str,
+    renames: &[(String, String)],
+) -> anyhow::Result<Option<ops::Entry>> {
+    let head = ops::branch_head(r, branch)?;
+    if !in_history(r, head, commit) {
+        return Ok(None);
+    }
+    if let Some(entry) = ops::file_entry(r, commit, asked)? {
+        return Ok(Some(entry));
+    }
+    let renamed = renames.iter().find(|(_, to)| to == file);
+    let name = renamed.map_or(file, |(from, _)| from);
+    match ops::name_at(r, head, commit, name)? {
+        Some(name) => ops::file_entry(r, commit, &name),
+        None => Ok(None),
+    }
+}
+
 /// Replaces a file with an older version of it. What it replaces is saved
 /// first, and everyone in the session is told.
 async fn restore(
@@ -143,51 +201,14 @@ async fn restore(
                 } else {
                     let (branch, refname) = (branch.clone(), refname.clone());
                     let renames = renames.clone();
-                    repo.run(move |r| {
-                        let tip = ops::ref_head(r, &refname)?;
-                        let is_here = |path: &str| -> anyhow::Result<bool> {
-                            Ok(ops::file_entry(r, tip, path)?.is_some())
-                        };
-                        if is_here(&file)? {
-                            return Ok(file);
-                        }
-                        let head = ops::branch_head(r, &branch)?;
-                        let Some(name) = ops::name_since(r, head, source.ok(), &file)? else {
-                            return Ok(file);
-                        };
-                        let mut moved = renames.into_iter().filter(|(from, _)| *from == name);
-                        let name = match (moved.next(), moved.next()) {
-                            (None, _) => name,
-                            (Some((_, to)), None) => to,
-                            // Another file got the name and moved too: no telling which is it.
-                            _ => return Ok(file),
-                        };
-                        Ok(if is_here(&name)? { name } else { file })
-                    })
-                    .await?
+                    repo.run(move |r| name_here(r, &branch, &refname, renames, source.ok(), file))
+                        .await?
                 };
                 let version = match source {
                     Ok(commit) => {
                         let file = file.clone();
-                        repo.run(move |r| {
-                            // Only history, as in `read_file_at`.
-                            let head = ops::branch_head(r, &branch)?;
-                            if commit != head
-                                && !r.graph_descendant_of(head, commit).unwrap_or(false)
-                            {
-                                return Ok(None);
-                            }
-                            if let Some(entry) = ops::file_entry(r, commit, &asked)? {
-                                return Ok(Some(entry));
-                            }
-                            let renamed = renames.iter().find(|(_, to)| *to == file);
-                            let name = renamed.map_or(&file, |(from, _)| from);
-                            match ops::name_at(r, head, commit, name)? {
-                                Some(name) => ops::file_entry(r, commit, &name),
-                                None => Ok(None),
-                            }
-                        })
-                        .await?
+                        repo.run(move |r| entry_at(r, &branch, commit, &asked, &file, &renames))
+                            .await?
                     }
                     Err(saved) => {
                         match db::saved_version_content(&db, workspace_id, saved).await? {
@@ -240,13 +261,12 @@ async fn restore(
                     return Ok(Restored::Unchanged { path: file });
                 }
                 let (mut kept, mut removed) = (None, Vec::new());
-                let by = std::slice::from_ref(&user_id);
                 for (path, content) in &replaced {
                     let saved = db::save_version(&db, session_id, path, content, &user_id).await?;
                     if *path == file {
                         kept = Some(saved);
                     } else {
-                        db::record_file_edits(&db, session_id, path, by).await?;
+                        db::record_file_edit(&db, session_id, path, &user_id).await?;
                         removed.push(path.clone());
                     }
                 }
@@ -274,8 +294,7 @@ async fn restore(
     match restored {
         Restored::Done { path, kept, .. } => {
             db::record_edit(&state.db, session.id).await?;
-            let by = std::slice::from_ref(&access.user.id);
-            db::record_file_edits(&state.db, session.id, &path, by).await?;
+            db::record_file_edit(&state.db, session.id, &path, &access.user.id).await?;
             let notice = json!({
                 "type": "restored",
                 "path": path,
@@ -322,10 +341,7 @@ async fn discard_file(
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<Option<(Option<Uuid>, Option<String>)>> = async {
-                let session = db::open_session(&db, workspace_id, session_id)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
-                let base = Oid::from_str(&session.base_commit)?;
+                let (session, base) = session_again(&db, workspace_id, session_id).await?;
                 let renames = db::session_renames(&db, session_id).await?;
                 let (refname, path) = (session.branch.clone(), file.clone());
                 let recorded = renames.clone();
@@ -523,9 +539,8 @@ async fn restore_all(
 
     match restored {
         RestoredAll::Done(files) => {
-            let by = std::slice::from_ref(&access.user.id);
             for (path, _) in &files {
-                db::record_file_edits(&state.db, session.id, path, by).await?;
+                db::record_file_edit(&state.db, session.id, path, &access.user.id).await?;
             }
             let files: Vec<serde_json::Value> = files
                 .into_iter()

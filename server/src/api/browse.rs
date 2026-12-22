@@ -6,11 +6,9 @@ use std::time::Duration;
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::header,
-    response::{IntoResponse, Response},
     routing::get,
 };
-use git2::Oid;
+use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,7 +30,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/w/{workspace}/main", get(main_files))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
-        .route("/api/w/{workspace}/history/{commit}/search", get(search_at))
+        .route("/api/w/{workspace}/history/{commit}/search", get(search))
         .route(
             "/api/w/{workspace}/history/{commit}/files/{*path}",
             get(read_file_at),
@@ -89,18 +87,12 @@ async fn read_file_at(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, commit, path)): Path<(String, String, String)>,
-) -> Result<Response, ApiError> {
+) -> Result<Vec<u8>, ApiError> {
     let path = clean_path(&path)?;
     let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
-    let content = repo
-        .run(move |r| ops::read_file(r, commit, &path))
+    repo.run(move |r| ops::read_file(r, commit, &path))
         .await?
-        .ok_or(ApiError::NotFound)?;
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        content,
-    )
-        .into_response())
+        .ok_or(ApiError::NotFound)
 }
 
 /// Looks at the remote before showing the default branch. What is here is
@@ -157,6 +149,12 @@ pub async fn main_now(
     Ok((repo, commit))
 }
 
+/// Whether `commit` is in the history of the branch at `head`, and not something
+/// else the clone holds, like a session's autosave.
+pub fn in_history(repo: &Repository, head: Oid, commit: Oid) -> bool {
+    commit == head || repo.graph_descendant_of(head, commit).unwrap_or(false)
+}
+
 /// A commit of the default branch's history, by its id.
 pub async fn commit_now(
     state: &AppState,
@@ -165,26 +163,9 @@ pub async fn commit_now(
 ) -> Result<(RepoHandle, Oid), ApiError> {
     let commit = Oid::from_str(commit).map_err(|_| ApiError::NotFound)?;
     let (repo, head) = main_now(state, workspace).await?;
-    // Only history, not whatever else the clone holds (sessions' autosaves).
-    let known = repo
-        .run(move |r| Ok(commit == head || r.graph_descendant_of(head, commit).unwrap_or(false)))
-        .await?;
-    if !known {
+    if !repo.run(move |r| Ok(in_history(r, head, commit))).await? {
         return Err(ApiError::NotFound);
     }
-    Ok((repo, commit))
-}
-
-/// The session as it is right now, edits not yet autosaved included.
-pub async fn session_now(
-    state: &AppState,
-    workspace: &Workspace,
-    session_id: Uuid,
-) -> Result<(RepoHandle, Oid), ApiError> {
-    let (session, repo, _) = session(state, workspace, session_id).await?;
-    state.collab.flush(&ctx(&session, &repo)).await?;
-    let refname = session.branch.clone();
-    let commit = repo.run(move |r| ops::ref_head(r, &refname)).await?;
     Ok((repo, commit))
 }
 
@@ -193,35 +174,44 @@ struct SearchQuery {
     q: String,
 }
 
-/// Searches the session's text files as they are right now.
+/// The version of the workspace that a route under `history/{commit}` or
+/// `sessions/{session}` is about.
+#[derive(Deserialize)]
+pub struct Version {
+    commit: Option<String>,
+    session: Option<Uuid>,
+}
+
+impl Version {
+    /// Its files as a commit: a session's as they are right now, edits not yet
+    /// autosaved included.
+    pub async fn files(
+        self,
+        state: &AppState,
+        workspace: &Workspace,
+    ) -> Result<(RepoHandle, Oid), ApiError> {
+        let Some(id) = self.session else {
+            return commit_now(state, workspace, &self.commit.unwrap_or_default()).await;
+        };
+        let (session, repo, _) = session(state, workspace, id).await?;
+        state.collab.flush(&ctx(&session, &repo)).await?;
+        let commit = repo.run(move |r| ops::ref_head(r, &session.branch)).await?;
+        Ok((repo, commit))
+    }
+}
+
+/// Searches the text files.
 async fn search(
     State(state): State<AppState>,
     access: Access<Read>,
-    Path((_, session_id)): Path<(String, Uuid)>,
+    Path(version): Path<Version>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<Vec<ops::SearchHit>>, ApiError> {
     let needle = query.q.trim().to_owned();
     if needle.is_empty() {
         return Ok(Json(Vec::new()));
     }
-    let (repo, commit) = session_now(&state, &access.workspace, session_id).await?;
-    let hits = repo
-        .run(move |r| ops::search(r, commit, &needle, 200))
-        .await?;
-    Ok(Json(hits))
-}
-
-async fn search_at(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, commit)): Path<(String, String)>,
-    Query(query): Query<SearchQuery>,
-) -> Result<Json<Vec<ops::SearchHit>>, ApiError> {
-    let needle = query.q.trim().to_owned();
-    if needle.is_empty() {
-        return Ok(Json(Vec::new()));
-    }
-    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    let (repo, commit) = version.files(&state, &access.workspace).await?;
     let hits = repo
         .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;

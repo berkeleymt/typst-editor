@@ -5,12 +5,11 @@ use axum::{
     extract::{Path, State},
     routing::post,
 };
-use git2::Oid;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, author, bad, clean_path, ctx, email_or_placeholder, session};
+use super::{ApiError, author, bad, clean_path, ctx, email_or_placeholder, session, session_again};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -70,10 +69,7 @@ async fn commit(
         .exclusive(&ctx, move || async move {
             let outcome: anyhow::Result<Option<(Squash, bool)>> = async {
                 // Read after the flush: it records who edited, and a sync may have moved the base.
-                let session = db::open_session(&db, workspace_id, session_id)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
-                let base = Oid::from_str(&session.base_commit)?;
+                let (session, base) = session_again(&db, workspace_id, session_id).await?;
 
                 // Credit everyone who edited the files being committed, not
                 // only whoever clicked commit.

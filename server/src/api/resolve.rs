@@ -5,12 +5,11 @@ use axum::{
     extract::{Path, State},
     routing::post,
 };
-use git2::Oid;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, bad, clean_path, ctx, session};
+use super::{ApiError, bad, clean_path, ctx, session, session_again};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -99,10 +98,7 @@ async fn resolve(
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<(Resolved, Option<Uuid>)> = async {
-                let session = db::open_session(&db, workspace_id, session_id)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
-                let base = Oid::from_str(&session.base_commit)?;
+                let (session, base) = session_again(&db, workspace_id, session_id).await?;
                 let (refname, file) = (session.branch.clone(), path.clone());
                 let renames = db::session_renames(&db, session_id).await?;
                 let (resolved, before, after, started_from, folder) = repo
@@ -155,8 +151,7 @@ async fn resolve(
                     )
                     .await?;
                     if wrote {
-                        let by = std::slice::from_ref(&user_id);
-                        db::record_file_edits(&db, session_id, &path, by).await?;
+                        db::record_file_edit(&db, session_id, &path, &user_id).await?;
                     }
                     // What the session had is saved, as a restore does.
                     if let Some(before) = before.filter(|b| replaces && after.as_ref() != Some(b)) {
