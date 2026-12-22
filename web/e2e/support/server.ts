@@ -84,8 +84,8 @@ export class Server {
     const work = this.workTree(repo)
     mkdirSync(work, { recursive: true })
     git(work, 'init', '-q', '-b', 'main')
-    git(work, 'init', '-q', '--bare', '-b', 'main', join(this.dir, 'remotes', repo))
-    git(work, 'remote', 'add', 'origin', join(this.dir, 'remotes', repo))
+    git(work, 'init', '-q', '--bare', '-b', 'main', this.remote(repo))
+    git(work, 'remote', 'add', 'origin', this.remote(repo))
     this.push(repo, files)
   }
 
@@ -100,6 +100,29 @@ export class Server {
     git(work, 'add', '-A')
     git(work, 'commit', '-q', '-m', `Change ${Object.keys(files).join(', ')}`)
     git(work, 'push', '-q', 'origin', 'main')
+  }
+
+  /** Makes a branch at the head of `main`, outside the editor. */
+  createBranch(repo: string, name: string) {
+    git(this.remote(repo), 'branch', name, 'main')
+  }
+
+  deleteBranch(repo: string, name: string) {
+    git(this.remote(repo), 'branch', '-D', name)
+  }
+
+  /** Force-pushes `main` back to before its newest commit. */
+  dropNewestCommit(repo: string) {
+    git(this.remote(repo), 'update-ref', 'refs/heads/main', 'main~1')
+  }
+
+  /** The file as it is on the repository's `main`. */
+  read(repo: string, path: string): string {
+    return git(this.remote(repo), 'show', `main:${path}`).toString()
+  }
+
+  private remote(repo: string) {
+    return join(this.dir, 'remotes', repo)
   }
 
   private workTree(repo: string) {

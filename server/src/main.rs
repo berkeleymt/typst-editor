@@ -3,6 +3,7 @@ mod auth;
 mod collab;
 mod config;
 mod db;
+mod drafts;
 mod git;
 mod sync;
 mod typst;
@@ -29,6 +30,7 @@ pub struct AppState {
     pub repos: Arc<git::Repos>,
     pub collab: Arc<collab::Collab>,
     pub packages: Arc<typst::PackageCache>,
+    pub drafter: Option<Arc<drafts::Drafter>>,
 }
 
 #[tokio::main]
@@ -54,6 +56,10 @@ async fn main() -> Result<()> {
         repos,
         collab: collab::Collab::new(db.clone()),
         packages: Arc::new(typst::PackageCache::new(config.data_dir.join("packages"))),
+        drafter: config
+            .openrouter_api_key
+            .clone()
+            .map(|key| Arc::new(drafts::Drafter::new(&config.openrouter_url, key))),
     };
 
     tokio::spawn(async move {

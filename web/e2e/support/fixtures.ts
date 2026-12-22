@@ -123,9 +123,14 @@ export class Person {
 
   /** Commits the session to the default branch. */
   async commit(message: string) {
+    expect(await this.commitIfChanged(message)).not.toBeNull()
+  }
+
+  /** Like `commit`, but gives null when the default branch already has all of it. */
+  async commitIfChanged(message: string): Promise<string | null> {
     const response = await this.context.request.post(`${this.session.api}/commit`, { data: { message } })
     expect(response.ok(), await response.text()).toBe(true)
-    expect((await response.json()).commit).not.toBeNull()
+    return (await response.json()).commit
   }
 
   /** Finds the newest version in the open file's history that shows `text`, and restores it. */

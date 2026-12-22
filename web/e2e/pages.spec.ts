@@ -6,7 +6,7 @@ import { expect, test } from './support/fixtures.ts'
 /** The first preview in a browser waits for the compiler to load. */
 const LOADING = { timeout: 60_000 }
 
-test.fail('the preview comes back once text that crashed the compiler is gone', async ({ startSession }) => {
+test('the preview comes back once text that crashed the compiler is gone', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Badger' }, 'Alice')
   await alice.open('main.typ')
   await expect(alice.preview.getByText('Badger')).toBeAttached(LOADING)

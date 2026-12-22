@@ -1,6 +1,6 @@
 import { createTypstRenderer, type TypstRenderer } from '@myriaddreamin/typst.ts/renderer'
 import rendererWasm from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace } from '@/lib/api'
@@ -43,6 +43,9 @@ type Props = {
   reveal?: PagePlace | null
 }
 
+/** How long one compile may take before the worker is taken to be stuck; as long as the server gives a PDF. */
+const COMPILE_LIMIT_MS = 30_000
+
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
 export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Props) {
@@ -54,6 +57,17 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
   // The renderer can only draw one document at a time; newer pages wait their turn.
   const drawing = useRef<Promise<unknown>>(Promise.resolve())
   const [ready, setReady] = useState(false)
+  // A crash leaves the compiler unusable, and a compile can't be interrupted, so
+  // either ends the worker. The next change starts another: trying the same
+  // document again would only end that one too.
+  const [run, setRun] = useState(0)
+  const stopped = useRef(false)
+  const revive = useRef(() => {
+    if (!stopped.current) return
+    stopped.current = false
+    setStatus({ state: 'starting' })
+    setRun((n) => n + 1)
+  })
   const [status, setStatus] = useState<Status>({ state: 'starting' })
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
 
@@ -61,10 +75,29 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     const created = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
     worker.current = created
     const send = (message: ToWorker) => created.postMessage(message)
+    let compiling = latest.current
+    let timer: number | undefined
+    const stop = (message: string) => {
+      window.clearTimeout(timer)
+      created.terminate()
+      worker.current = null
+      stopped.current = true
+      setReady(false)
+      setStatus({ state: 'failed', message })
+      // What stopped it has been changed since.
+      if (latest.current > compiling) revive.current()
+    }
+    created.onerror = (event) => stop(event.message || "the compiler didn't load")
     created.onmessage = async ({ data }: MessageEvent<FromWorker>) => {
-      if (data.type === 'ready') setReady(true)
-      else if (data.type === 'failed') setStatus({ state: 'failed', message: data.message })
-      else if (data.id === latest.current) {
+      if (data.type === 'ready') return setReady(true)
+      if (data.type === 'failed') return stop(data.message)
+      if (data.type === 'compiling') {
+        compiling = data.id
+        timer = window.setTimeout(() => stop('the document takes too long to compile'), COMPILE_LIMIT_MS)
+        return
+      }
+      window.clearTimeout(timer)
+      if (data.id === latest.current) {
         setDiagnostics(data.diagnostics)
         setStatus({ state: 'ok', ms: data.ms })
         // On an error keep showing the last good pages.
@@ -83,34 +116,62 @@ export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Pr
     }
     send({ type: 'init' })
     return () => {
+      window.clearTimeout(timer)
       created.terminate()
       worker.current = null
       setReady(false)
     }
-  }, [])
+  }, [run])
 
   useEffect(() => {
     first.current = latest.current + 1
     if (container.current) shadowOf(container.current).replaceChildren()
   }, [filesUrl, main])
 
-  const compile = useRef(() => {})
+  // Compiles once after everything that changed together has been sent: a new
+  // worker must not compile the saved text before it has the live text.
+  const mainPath = useRef(main)
+  const scheduled = useRef(false)
+  const compile = useRef(() => {
+    if (scheduled.current) return
+    scheduled.current = true
+    queueMicrotask(() => {
+      scheduled.current = false
+      if (stopped.current) return revive.current()
+      worker.current?.postMessage({ type: 'compile', id: ++latest.current, main: mainPath.current } satisfies ToWorker)
+    })
+  })
   useEffect(() => {
-    compile.current = () => worker.current?.postMessage({ type: 'compile', id: ++latest.current, main } satisfies ToWorker)
+    mainPath.current = main
   }, [main])
+
+  // What a compile reads besides the live text. Saving the open file only catches
+  // up with that text, so it changes nothing here.
+  const saved = useMemo(
+    () => files.map(({ path, blob }) => (path === live?.path ? path : `${path} ${blob}`)).join('\n'),
+    [files, live?.path],
+  )
+  useEffect(() => revive.current(), [filesUrl, saved, main])
 
   // Saved files changed (an autosave, an upload, someone else's edit to another file).
   useEffect(() => {
     if (!ready) return
     const tree = files.map(({ path, blob }) => ({ path, blob }))
     worker.current?.postMessage({ type: 'tree', filesUrl, files: tree } satisfies ToWorker)
-    compile.current()
-  }, [ready, filesUrl, files, main])
+  }, [ready, filesUrl, files])
+  useEffect(() => {
+    if (ready) compile.current()
+  }, [ready, filesUrl, saved, main])
 
   // The open file: recompile on every edit, ahead of the autosave.
   useEffect(() => {
-    if (!ready || !live) return
+    if (!live) return
     const { path, text } = live
+    if (!ready) {
+      const changed = () => revive.current()
+      text.observe(changed)
+      return () => text.unobserve(changed)
+    }
     const push = () => {
       worker.current?.postMessage({ type: 'text', path, text: text.toString() } satisfies ToWorker)
       compile.current()
