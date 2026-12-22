@@ -147,8 +147,11 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   }).toPass({ timeout: 60_000 })
   await page.keyboard.press('Control+o')
   await expect(cursorLine).toHaveText('#answer-line')
+  // Also from insert mode.
+  await page.keyboard.press('i')
   await page.keyboard.press('F12')
   await expect(cursorLine).toContainText('#let answer-line')
+  await page.keyboard.press('Escape')
   await page.keyboard.press('Control+o')
   await expect(cursorLine).toHaveText('#answer-line')
 
@@ -158,6 +161,23 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   await page.keyboard.press('Control+o')
   await page.keyboard.press('x')
   await expect(cursorLine).toHaveText('#let itle(body) = strong(body)')
+})
+
+test('Ctrl+O goes back to where the last jump in another file ended', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one\ntwo\nthree', 'two.typ': 'uno\ndos\ntres' }, 'Alice')
+  const { page } = alice
+  const cursorLine = page.locator('.cm-activeLine')
+  await alice.useVim()
+  await alice.open('one.typ')
+  await page.locator('.cm-content').click()
+  await page.keyboard.type('gg0Ggg')
+  await alice.switchTo('two.typ')
+  await expect(page.locator('.cm-content')).toContainText('uno')
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.type('0G')
+  await expect(cursorLine).toHaveText('tres')
+  await page.keyboard.press('Control+o')
+  await expect(cursorLine).toHaveText('uno')
 })
 
 test('vim messages are red only for problems', async ({ startSession }) => {

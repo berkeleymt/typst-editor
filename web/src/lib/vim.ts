@@ -57,7 +57,14 @@ CodeMirror.prototype.openNotification = function (template, options) {
 
 // All editors share the list of jumps, and a position in one file means nothing in another.
 const { jumpList } = Vim.getVimGlobalState_()
-const { move } = jumpList
+const { add, move } = jumpList
+let lastJumpIn: unknown
+jumpList.add = (cm, from, to) => {
+  // `add` leaves out `from` when the last position is the same, also when that one is in another file.
+  if (cm !== lastJumpIn) add(cm, from, from)
+  lastJumpIn = cm
+  add(cm, from, to)
+}
 jumpList.move = (cm, offset) => {
   const mark = move(cm, offset)
   return mark?.cm === cm ? mark : undefined
@@ -66,11 +73,15 @@ jumpList.move = (cm, offset) => {
 /** The editor a definition was last asked for in. */
 let askedIn: EditorView | undefined
 
+export function goToDefinition(view: EditorView) {
+  askedIn = view
+  return jumpToDefinition(view)
+}
+
 Vim.defineAction('goToDefinition', (cm: CodeMirror) => {
-  askedIn = cm.cm6
-  if (!jumpToDefinition(cm.cm6)) vimProblem(cm, 'Definitions can be opened only in Typst files that are being edited')
+  if (!goToDefinition(cm.cm6)) vimProblem(cm, 'Definitions can be opened only in Typst files that are being edited')
 })
-for (const keys of ['gd', '<F12>']) Vim.mapCommand(keys, 'action', 'goToDefinition', {}, { context: 'normal' })
+Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
 
 /** Lets Ctrl+O go back from a definition in the same file. In another file, there is nothing of this one to go back to. */
 export const definitionJumps = EditorView.updateListener.of(({ view, startState, state, transactions }) => {
