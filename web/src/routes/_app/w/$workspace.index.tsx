@@ -223,7 +223,9 @@ function Workspace({ slug }: { slug: string }) {
   /** Tabs and the pinned preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
     tabs.moved(from, to)
-    setCommitForm((old) => ({ ...old, left: new Set([...old.left].map((path) => movedPath(path, from, to))) }))
+    // A folder's deleted files stay where they were.
+    const deleted = new Set(session?.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
+    setCommitForm((old) => ({ ...old, left: new Set([...old.left].map((path) => (deleted.has(path) ? path : movedPath(path, from, to)))) }))
     const path = pinned.find(has)
     const next = path && movedPath(path, from, to)
     if (next && next !== path) pin([...new Set([next, ...pinned])])

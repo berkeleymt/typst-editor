@@ -342,6 +342,29 @@ test("a folder's checkbox takes every changed file in it", async ({ startSession
   expect(server.read(session.repo, 'guides/a.typ')).toBe('A')
 })
 
+test('renaming a folder leaves its unticked deleted file unticked', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'guides/a.typ': 'A', 'guides/gone.typ': 'Gone' }, 'Alice')
+  const { page } = alice
+  await alice.remove('guides/gone.typ')
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  const panel = page.getByRole('region', { name: 'Changes', exact: true })
+  const gone = panel.getByRole('checkbox', { name: 'guides/gone.typ', exact: true })
+  await expect(gone).toBeChecked()
+  await tick(panel, 'guides/gone.typ')
+
+  await page.getByText('Files', { exact: true }).click()
+  await page.getByRole('row', { name: 'guides', exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('docs')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('row', { name: 'docs', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: /^Commit/ }).click()
+  await expect(panel.getByRole('checkbox', { name: 'docs/a.typ', exact: true })).toBeChecked()
+  await expect(gone).not.toBeChecked()
+})
+
 test('committing one of two changed files leaves the other uncommitted', async ({ startSession, server }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { repo } = alice.session
