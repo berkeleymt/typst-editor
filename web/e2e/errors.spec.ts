@@ -62,11 +62,33 @@ test('an error inside a package is marked where the document uses it', async ({ 
   await expect(page.locator('.cm-lintRange-error')).toHaveText('stamp()', FIRST)
   await expect(page.getByText('No pages to show')).toBeVisible()
   await page.getByRole('button', { name: '1 error' }).click()
-  await expect(page.getByRole('dialog', { name: 'Problems' })).toContainText(/expected length, found integer.*lib\.typ:1.*from main\.typ:2/)
+  await expect(page.getByRole('dialog', { name: 'Problems' })).toContainText(/expected length, found integer.*lib\.typ:1.*from line 2/)
 })
 
 test('an error is underlined in the right place after an emoji and an unusual line break', async ({ startSession }) => {
   const [person] = await startSession({ 'main.typ': 'One\u2028🦡 two\n🦡 #missing\n' }, 'Alice')
   await person.open('main.typ')
   await expect(person.page.locator('.cm-lintRange-error')).toHaveText('missing', { timeout: 60_000 })
+})
+
+test('without any pages, the preview lists the errors, and choosing one opens its line', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'main.typ': 'Welcome, badgers.\n\n#include "handbook/check-in.typ"\n', 'handbook/check-in.typ': 'Doors open.\n\n#(1 2)\n#(3 4)\n' },
+    'Alice',
+  )
+  const { page } = person
+  await person.open('main.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  const errors = page.getByRole('list', { name: 'Errors' })
+  await expect(errors.getByRole('listitem')).toHaveCount(2, FIRST)
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await errors.getByRole('button', { name: 'handbook/check-in.typ:4' }).click()
+  await expect(page.locator('.cm-content')).toBeFocused()
+  await expect(page.getByText(/^Ln 4, /)).toBeVisible()
+
+  // The open file's errors need only their line.
+  await expect(errors.getByRole('listitem').last()).toHaveText(/Line 4from main\.typ:3$/)
+  await person.replaceText('Doors open.\n')
+  await expect(page.locator('.typst-pages')).toContainText('Doors open.')
+  await expect(errors).toHaveCount(0)
 })

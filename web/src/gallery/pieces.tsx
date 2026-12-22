@@ -121,8 +121,8 @@ export function Pieces() {
             <StatusSpace />
             <Problems
               problems={[
-                { severity: 'error', message: 'expected expression', where: 'handbook/arrival.typ:12', place: {} },
-                { severity: 'warning', message: 'unknown font family: garamond', where: 'main.typ:3', place: {} },
+                { severity: 'error', message: 'expected expression', where: { path: 'handbook/arrival.typ', line: 12 }, place: {} },
+                { severity: 'warning', message: 'unknown font family: garamond', where: { path: 'main.typ', line: 3 }, place: {} },
               ]}
               onOpen={() => {}}
             />
