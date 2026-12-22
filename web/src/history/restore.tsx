@@ -77,7 +77,7 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
           label: 'Open Changes',
           run: () => {
             rememberEditing(slug, true)
-            void navigate({ to: '/w/$workspace', params: { workspace: slug }, search: { file, changes: file ?? 'all' } })
+            void navigate({ to: '/w/$workspace', params: { workspace: slug }, search: { file, commit: true } })
           },
         },
       })
