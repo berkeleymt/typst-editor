@@ -11,9 +11,9 @@ export type Diagnostic = {
 }
 
 export type ToWorker =
-  | { type: 'init'; workspace: string; session: string }
-  /** Every file in the session, with the blob id that changes when its content does. */
-  | { type: 'tree'; files: { path: string; blob: string }[] }
+  | { type: 'init' }
+  /** Every file there is, with the blob id that changes when its content does. Each is read from `filesUrl/{path}`. */
+  | { type: 'tree'; filesUrl: string; files: { path: string; blob: string }[] }
   /** The live text of an open file, which may be ahead of what is saved. */
   | { type: 'text'; path: string; text: string }
   /** The file is no longer open; use the saved content again. */
