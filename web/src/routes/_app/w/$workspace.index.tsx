@@ -39,6 +39,7 @@ import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, logEntryQuery } from '@/lib/history'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
+import { findByName } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
@@ -499,8 +500,14 @@ function Workspace({ slug }: { slug: string }) {
   /** Nothing can be committed before a conflict is settled. */
   const isStuck = conflicts.length > 0 && changedCount === conflicts.length
 
+  function openByName(name: string) {
+    const path = findByName((files ?? []).map((f) => f.path), name, file)
+    if (!path) return `No file named ${name}`
+    show(path)
+  }
+
   const commands: Command[] = [
-    { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
+    { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open', 'e', 'edit'], run: () => openPalette('files'), runWith: openByName },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId && !browsed, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
