@@ -39,11 +39,11 @@ const styles = stylex.create({
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
   content: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: '100%', minWidth: 0, paddingRight: 8 },
   indent: (level: number, start: number) => ({ paddingLeft: start + (level - 1) * 14 }),
-  chevron: { display: 'grid', placeItems: 'center', width: 14, height: 14, color: color.ink3 },
+  chevron: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 14, height: 14, color: color.ink3 },
   chevronIcon: { transitionProperty: 'rotate', transitionDuration: motion.quick },
   open: { rotate: '90deg' },
   spacer: { width: 14, flexShrink: 0 },
-  icon: { color: color.ink3 },
+  icon: { flexShrink: 0, color: color.ink3 },
   // Bold is wider, and there is little room for the name here.
   selectedTicked: { fontWeight: 400 },
   // In line with a checkbox in the header.
