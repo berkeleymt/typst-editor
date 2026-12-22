@@ -90,6 +90,26 @@ impl Remote {
         .unwrap()
     }
 
+    /// Someone else pushes a commit to `main` that deletes `path`.
+    pub fn delete(&self, message: &str, path: &str) -> Oid {
+        let repo = self.repo();
+        let parent = repo.find_commit(self.head()).unwrap();
+        let mut index = git2::Index::new().unwrap();
+        index.read_tree(&parent.tree().unwrap()).unwrap();
+        index.remove(Path::new(path), 0).unwrap();
+        let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
+        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        repo.commit(
+            Some("refs/heads/main"),
+            &who,
+            &who,
+            message,
+            &tree,
+            &[&parent],
+        )
+        .unwrap()
+    }
+
     pub fn head(&self) -> Oid {
         self.repo().refname_to_id("refs/heads/main").unwrap()
     }
