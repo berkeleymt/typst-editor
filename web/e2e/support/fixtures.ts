@@ -242,13 +242,16 @@ export class Person {
   /** Waits until the file conflicts with main, and keeps one side. */
   async settle(path: string, keep: 'mine' | 'theirs') {
     const { request } = this.context
+    let shown: { mine_version: string; theirs_version: string } | undefined
     await expect
       .poll(async () => {
         const session = await (await request.get(this.session.api)).json()
-        return session.conflicts.map((conflict: { path: string }) => conflict.path)
+        shown = session.conflicts.find((conflict: { path: string }) => conflict.path === path)
+        return shown
       })
-      .toContain(path)
-    await ok(request.post(`${this.session.api}/resolve`, { data: { path, keep } }))
+      .toBeDefined()
+    const { mine_version, theirs_version } = shown!
+    await ok(request.post(`${this.session.api}/resolve`, { data: { path, keep, mine_version, theirs_version } }))
   }
 
   /** Replaces the whole file through the API, as an upload does. */
