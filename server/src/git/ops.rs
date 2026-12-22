@@ -142,12 +142,19 @@ fn callbacks(token: &Token) -> git2::RemoteCallbacks<'_> {
     callbacks
 }
 
-/// Brings every branch up to date with the remote.
-pub fn fetch(repo: &Repository, token: &Token) -> Result<()> {
+/// Brings `branch` up to date with the remote. Only that branch: a branch that
+/// was replaced on the remote by one inside it (`x` by `x/y`) can't be fetched
+/// while the old one is still here, and would fail the whole fetch. Tags likewise.
+pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
     let mut options = git2::FetchOptions::new();
     options.remote_callbacks(callbacks(token));
+    options.download_tags(git2::AutotagOption::None);
     repo.find_remote("origin")?
-        .fetch(&[] as &[&str], Some(&mut options), None)
+        .fetch(
+            &[format!("+refs/heads/{branch}:refs/heads/{branch}")],
+            Some(&mut options),
+            None,
+        )
         .context("fetching from the remote")
 }
 
@@ -1155,7 +1162,7 @@ mod tests {
         }
         let url = format!("file://{}", dir.path().join("remote.git").display());
         let repo = open_or_clone(&dir.path().join("clone.git"), &url).unwrap();
-        fetch(&repo, &None).unwrap();
+        fetch(&repo, "main", &None).unwrap();
         (dir, remote, repo)
     }
 

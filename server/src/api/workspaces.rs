@@ -305,7 +305,7 @@ async fn start_session(
         let refname = refname.clone();
         let token = repo.token().await?;
         repo.run(move |r| {
-            ops::fetch(r, &token)?;
+            ops::fetch(r, &branch, &token)?;
             let base = ops::branch_head(r, &branch)?;
             ops::set_ref(r, &refname, base, "start session")?;
             Ok(base)
@@ -1013,7 +1013,7 @@ async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle
             if let Ok(head) = ops::branch_head(r, &branch) {
                 return Ok(head);
             }
-            ops::fetch(r, &token)?;
+            ops::fetch(r, &branch, &token)?;
             ops::branch_head(r, &branch)
         })
         .await?;
@@ -1592,7 +1592,7 @@ async fn main_files(
         .run(move |r| {
             // Sessions are kept up to date in the background; without one,
             // nothing else looks at the remote.
-            if let Err(e) = ops::fetch(r, &token) {
+            if let Err(e) = ops::fetch(r, &branch, &token) {
                 tracing::warn!("fetching before browsing: {e:#}");
             }
             let head = ops::branch_head(r, &branch)?;
@@ -1743,7 +1743,7 @@ async fn commit(
                         loop {
                             // Start from what the remote has now; this also drops a
                             // local commit whose push lost a race.
-                            ops::fetch(r, &token)?;
+                            ops::fetch(r, &branch, &token)?;
                             // Changes the default branch has made too stop being the
                             // session's, or it would undo a later revert of them.
                             let head = ops::branch_head(r, &branch)?;
@@ -1780,7 +1780,7 @@ async fn commit(
                                     return Ok(Some((outcome, Some(new_base), None, paths)));
                                 }
                                 Err(e) if attempt == PUSH_ATTEMPTS => {
-                                    ops::fetch(r, &token)?;
+                                    ops::fetch(r, &branch, &token)?;
                                     return Err(e);
                                 }
                                 Err(_) => attempt += 1,
