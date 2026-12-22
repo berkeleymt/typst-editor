@@ -44,10 +44,11 @@ export function useFileTabs(workspace: string, file: string | undefined, show: (
       setTabs((old) => ({ ...withFile(old, path), passing: old.passing === path ? null : old.passing }))
       show(path)
     },
-    close(path: string) {
+    /** Closes a tab; `go` shows the next one if it was the open file's. */
+    close(path: string, go: (next: string | undefined) => void = show) {
       const left = tabs.paths.filter((p) => p !== path)
       setTabs({ ...tabs, paths: left })
-      if (path === file) show(left[Math.min(tabs.paths.indexOf(path), left.length - 1)])
+      if (path === file) go(left[Math.min(tabs.paths.indexOf(path), left.length - 1)])
     },
     /** A file, or every file in a folder, has a new name. */
     moved(from: string, to: string) {

@@ -200,9 +200,13 @@ test('open files stay in their tabs while a commit is looked at', async ({ start
   await page.getByRole('button', { name: 'History', exact: true }).click()
   await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/, /Change main/])
+  // Closing the file behind it leaves the commit open.
+  await page.getByRole('button', { name: 'Close main.typ' }).click()
+  await expect(page.getByRole('article')).toBeVisible()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /Change main/])
   await page.getByRole('button', { name: /^Close Change main/ }).click()
-  await expect(page.locator('.cm-content')).toContainText('Main')
-  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
+  await expect(page.locator('.cm-content')).toContainText('Other')
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/])
 })
 
 test("a new workspace takes its repository's name, also in its address", async ({ server, signIn }) => {
@@ -414,7 +418,7 @@ test('a line shows under the title of the files while they are scrolled', async 
   const [alice] = await startSession({ 'main.typ': 'Main', ...files }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  const header = page.getByText('Files', { exact: true }).locator('..')
+  const header = page.getByRole('radiogroup', { name: 'Sidebar' }).locator('..')
   const tree = page.getByRole('treegrid', { name: 'Files' })
   await expect(tree.getByRole('row', { name: 'part-10.typ' })).toBeVisible()
   await expect(header).toHaveCSS('box-shadow', 'none')

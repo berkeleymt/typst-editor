@@ -190,11 +190,15 @@ function Workspace({ slug }: { slug: string }) {
   const show = (path: string | undefined, isRenamed = false) => {
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
-    // The changes stay in the editor's place while their file gets a new name.
-    if (isRenamed && compared) return void navigate({ search: { file: path, changes: compared === file ? path : compared, commit: openCommit }, replace: true })
+    // The changes, or a commit, stay in the editor's place while the file gets a new name.
+    if (isRenamed && (compared || openCommit)) return void navigate({ search: { file: path, changes: compared && compared === file ? path : openChange, commit: openCommit, at: browsed }, replace: true })
     void navigate({ search: { file: path, changes: isChanges ? 'all' : undefined, at: browsed }, replace: !file && !compared && !openCommit })
   }
   const tabs = useFileTabs(slug, file, show)
+  function closeFile(path: string) {
+    if (!openCommit) return tabs.close(path)
+    tabs.close(path, (next) => void navigate({ search: { file: next, changes: isChanges ? 'all' : undefined, commit: openCommit, at: browsed }, replace: true }))
+  }
   const showCommit = (id: string | undefined) => {
     keepPlace()
     if (id && view === 'read') setView('split')
@@ -386,7 +390,10 @@ function Workspace({ slug }: { slug: string }) {
     const found = await jumpToPage(at, compiled, { path: file, ...cursor.get() })
     if (found) setReveal(found)
   }
-  const exportPdf = () => at && compiled && window.open(pdfUrl(at, compiled), '_blank', 'noreferrer')
+  function exportPdf() {
+    const url = opened.version && opened.main ? pdfUrl(commitUrl(slug, opened.version.commit), opened.main) : at && compiled && pdfUrl(at, compiled)
+    if (url) window.open(url, '_blank', 'noreferrer')
+  }
 
   const conflicts = useMemo(() => (sessionId ? (session?.conflicts ?? []) : []), [sessionId, session])
   const changes = useMemo(() => {
@@ -421,7 +428,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
     { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !openCommit, run: () => void showInPreview() },
-    { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!compiled, run: () => void exportPdf() },
+    { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: hasPages, run: exportPdf },
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
     { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
     { id: 'close', title: 'Close this file', ex: ['q', 'quit', 'wq', 'x'], enabled: !!compared || !!openCommit || !!file, run: () => (openCommit ? commitTabs.close(openCommit) : compared ? showChanges() : file && tabs.close(file)) },
@@ -552,7 +559,7 @@ function Workspace({ slug }: { slug: string }) {
           label="More"
           align="end"
           entries={[
-            { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
+            { label: 'Export PDF', icon: <Download size={14} />, disabled: !hasPages, run: exportPdf },
             ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
             ...(workspace.role === 'admin'
               ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
@@ -718,7 +725,7 @@ function Workspace({ slug }: { slug: string }) {
         {isSourceShown && (
           <Pane>
             <div {...stylex.props(styles.tabRow)}>
-              <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={tabs.close} extras={extraTabs} extra={openCommit ?? (compared ? 'changes' : undefined)} />
+              <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={closeFile} extras={extraTabs} extra={openCommit ?? (compared ? 'changes' : undefined)} />
               <div {...stylex.props(styles.tabActions)}>
                 <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory(file)}>
                   <History size={15} />
