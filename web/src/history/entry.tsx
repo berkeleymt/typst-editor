@@ -31,10 +31,11 @@ type Props = {
   isAbout?: (file: ChangedFile) => boolean
   onShowFile: (path: string) => void
   onRestored: () => void
+  onBrowse: (commit: string) => void
 }
 
 /** What one commit changed, or one saved text, file by file. */
-export function Entry({ slug, entry, isAbout, onShowFile, onRestored }: Props) {
+export function Entry({ slug, entry, isAbout, onShowFile, onRestored, onBrowse }: Props) {
   const { restore, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: filesOf(entry)[0]?.path, onRestored })
   const at = new Date(entry.time * 1000)
   const all = filesOf(entry)
@@ -53,6 +54,7 @@ export function Entry({ slug, entry, isAbout, onShowFile, onRestored }: Props) {
             {entry.kind === 'commit' && <span {...stylex.props(styles.hash)}>{entry.id.slice(0, 7)}</span>}
           </div>
         </div>
+        {entry.kind === 'commit' && <Button onPress={() => onBrowse(entry.id)}>Browse this version</Button>}
         {restore && entry.kind === 'commit' && (
           <Button isDisabled={isRestoring} onPress={() => restore({ commit: entry.id })}>
             Restore whole workspace

@@ -53,10 +53,11 @@ type Props = {
   back: ReactNode
   onFilter: (filter: HistoryFilter) => void
   onSelect: (id: string) => void
+  onBrowse: (commit: string) => void
 }
 
 /** Everything that happened in a workspace: the list on the left, what the chosen entry changed on the right. */
-export function HistoryScreen({ slug, filter, selected, back, onFilter, onSelect }: Props) {
+export function HistoryScreen({ slug, filter, selected, back, onFilter, onSelect, onBrowse }: Props) {
   const log = useInfiniteQuery(logQuery(slug, filter))
   const { data, hasNextPage, isFetching, fetchNextPage } = log
   const entries = useMemo(() => {
@@ -114,7 +115,7 @@ export function HistoryScreen({ slug, filter, selected, back, onFilter, onSelect
       </section>
       <div {...stylex.props(styles.detail)}>
         {entry ? (
-          <Entry key={entry.id} slug={slug} entry={entry} isAbout={isAbout} onShowFile={(path) => onFilter({ path })} onRestored={() => onSelect(entry.id)} />
+          <Entry key={entry.id} slug={slug} entry={entry} isAbout={isAbout} onShowFile={(path) => onFilter({ path })} onRestored={() => onSelect(entry.id)} onBrowse={onBrowse} />
         ) : log.isPending || linked.isFetching ? (
           <Loading />
         ) : (
