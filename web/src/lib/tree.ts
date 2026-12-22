@@ -23,3 +23,13 @@ export function buildTree(paths: string[]): TreeNode[] {
   sort(root.children!)
   return root.children!
 }
+
+/** The file someone means by `name`: a path from the top or from the open file's folder, or the end of only one path. */
+export function findByName(paths: string[], name: string, open: string | undefined): string | undefined {
+  const inFolder = (folder: string) => decodeURIComponent(new URL(name.split('/').map(encodeURIComponent).join('/'), `file:///${folder}`).pathname.slice(1))
+  const folder = (open ?? '').split('/').slice(0, -1).map((part) => `${encodeURIComponent(part)}/`).join('')
+  const exact = [inFolder(''), inFolder(folder)].find((path) => paths.includes(path))
+  if (exact) return exact
+  const ending = paths.filter((path) => path.endsWith(`/${name}`))
+  return ending.length === 1 ? ending[0] : undefined
+}

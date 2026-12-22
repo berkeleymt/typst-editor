@@ -89,3 +89,101 @@ test('read only text shows the cursor only with vim keys on', async ({ startSess
   await expect(shownCursors).toHaveCount(0)
   expect(await colorOf(2)).toBe(await colorOf(1))
 })
+
+test(':e opens files, and alone asks which', async ({ startSession }) => {
+  const [alice] = await startSession(
+    { 'main.typ': 'the main file', 'chapters/one.typ': 'chapter one', 'chapters/two.typ': 'chapter two', 'lib/style.typ': 'the styles' },
+    'Alice',
+  )
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  const content = page.locator('.cm-content')
+  const run = async (command: string) => {
+    await content.click()
+    await page.keyboard.type(command)
+    await page.keyboard.press('Enter')
+  }
+
+  await run(':e chapters/one.typ')
+  await expect(content).toHaveText('chapter one')
+  // From the open file's folder.
+  await run(':e two.typ')
+  await expect(content).toHaveText('chapter two')
+  await run(':edit ../main.typ')
+  await expect(content).toHaveText('the main file')
+  await run(':open style.typ')
+  await expect(content).toHaveText('the styles')
+
+  await run(':e missing.typ')
+  await expect(page.locator('.cm-vim-problem')).toHaveText('No file named missing.typ')
+  await expect(content).toHaveText('the styles')
+
+  await run(':e')
+  await expect(page.getByRole('dialog')).toBeVisible()
+})
+
+test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
+  const [alice] = await startSession(
+    {
+      'main.typ': '#import "lib/style.typ": title\n#let answer-line = [Answer]\n#title[Hi]\n#answer-line\n',
+      'lib/style.typ': '// Styles\n#let title(body) = strong(body)\n',
+    },
+    'Alice',
+  )
+  const { page } = alice
+  const cursorLine = page.locator('.cm-activeLine')
+  await alice.useVim()
+  await alice.open('main.typ')
+  // Once the language server is up.
+  await expect(async () => {
+    await alice.goToEndOf(4)
+    await page.keyboard.type('gd')
+    await expect(cursorLine).toContainText('#let answer-line', { timeout: 2000 })
+  }).toPass({ timeout: 60_000 })
+  await page.keyboard.press('Control+o')
+  await expect(cursorLine).toHaveText('#answer-line')
+
+  await alice.goToEndOf(3)
+  await page.keyboard.type('0lgd')
+  await expect(cursorLine).toContainText('#let title(body)')
+})
+
+test('vim messages are red only for problems', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'cat cat\ndog\ncat' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  const message = page.locator('.cm-vim-message')
+  const run = async (command: string) => {
+    await page.locator('.cm-content').click()
+    await page.keyboard.type(command)
+    await page.keyboard.press('Enter')
+  }
+  const color = () => message.evaluate((element) => getComputedStyle(element).color)
+
+  await run(':%s/cat/cow/g')
+  await expect(message).toHaveText('3 substitutions on 2 lines')
+  expect(await alice.text()).toBe('cow cow\ndog\ncow')
+  const plain = await color()
+  expect(plain).toBe(await page.locator('.cm-panels').first().evaluate((panel) => getComputedStyle(panel).color))
+
+  await run(':%s/dog/pig/')
+  await expect(message).toHaveText('1 substitution on 1 line')
+  expect(await color()).toBe(plain)
+
+  await run(':%s/horse/pig/')
+  await expect(message).toHaveText('No matches for /horse/im')
+  expect(await color()).not.toBe(plain)
+
+  // Refused, after another command replaced things without a message.
+  await run(':g/cow/s/cow/hen/')
+  await run(':%s/pig/fox/c')
+  await page.keyboard.press('n')
+  await expect(message).toHaveText('Nothing replaced')
+  expect(await alice.text()).toBe('hen cow\npig\nhen')
+
+  await run(':nonsense')
+  await expect(message).toHaveText('Not an editor command ":nonsense"')
+  expect(await color()).not.toBe(plain)
+})
