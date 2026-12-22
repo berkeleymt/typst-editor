@@ -205,6 +205,80 @@ async fn deleted_files_and_images_are_settled_by_keeping_one_side() {
     );
 }
 
+#[tokio::test]
+async fn a_file_main_made_a_link_is_settled_by_keeping_one_side() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("other.typ", "Ada's.\n").await.ok();
+    remote.link("Link", "other.typ", "main.typ");
+
+    let conflict = session.conflict("other.typ").await;
+    assert_eq!(conflict["parts"], Value::Null);
+    merged(
+        &session,
+        "other.typ",
+        "main.typ",
+        &conflict["theirs_version"],
+    )
+    .await
+    .expect(StatusCode::BAD_REQUEST);
+    session.resolve("other.typ", "theirs").await.ok();
+    session.write("main.typ", "Edited.\n").await.ok();
+    session.commit("Keep the link").await.ok();
+    assert!(remote.is_link_at(remote.head(), "other.typ"));
+}
+
+#[tokio::test]
+async fn merged_text_is_executable_when_main_made_it_so() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("other.typ", "Ada's.\n").await.ok();
+    remote.push("Edit", &[("other.typ", "Main's.\n")]);
+    remote.make_executable("Make it run", "other.typ");
+    remote.push("Last", &[("last.typ", "Last.\n")]);
+    assert!(
+        support::eventually(async || session.view().await["files"]
+            .to_string()
+            .contains("last.typ"))
+        .await
+    );
+
+    let conflict = session.conflict("other.typ").await;
+    merged(
+        &session,
+        "other.typ",
+        "Both.\n",
+        &conflict["theirs_version"],
+    )
+    .await
+    .ok();
+    session.commit("Both").await.ok();
+    assert_eq!(remote.read("other.typ").unwrap(), "Both.\n");
+    assert!(remote.is_executable_at(remote.head(), "other.typ"));
+}
+
+#[tokio::test]
+async fn a_large_text_can_be_settled() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("other.typ", "Ada's.\n").await.ok();
+    remote.push("Edit", &[("other.typ", "Main's.\n")]);
+
+    let conflict = session.conflict("other.typ").await;
+    let large = "1,2,3\n".repeat(600_000);
+    merged(&session, "other.typ", &large, &conflict["theirs_version"])
+        .await
+        .ok();
+    session.commit("Large").await.ok();
+    assert!(remote.read("other.typ").unwrap() == large);
+}
+
 /// Ada reads a conflict and works out a merge; Grace keeps typing in the file
 /// meanwhile. Ada's merge was made without Grace's new text, so it is refused
 /// instead of overwriting it, and whatever settling does replace is kept.

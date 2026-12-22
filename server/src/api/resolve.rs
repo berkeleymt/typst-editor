@@ -2,14 +2,14 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     routing::post,
 };
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, bad, clean_path, ctx, session, session_again};
+use super::{ApiError, bad, clean_path, ctx, files::MAX_FILE_BYTES, session, session_again};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -21,7 +21,8 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new().route(
         "/api/w/{workspace}/sessions/{session}/resolve",
-        post(resolve),
+        // As JSON, a text can take twice its size: a line break is two characters.
+        post(resolve).layer(DefaultBodyLimit::max(2 * MAX_FILE_BYTES)),
     )
 }
 
@@ -181,7 +182,7 @@ async fn resolve(
             "main has a folder with this name; rename the file, or take main's version",
         )),
         Resolved::NotText => Err(bad(
-            "a deleted file or one that isn't text can only be settled by keeping one side",
+            "a deleted file, a link or one that isn't text can only be settled by keeping one side",
         )),
     }
 }

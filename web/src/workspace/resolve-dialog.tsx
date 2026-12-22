@@ -56,7 +56,8 @@ const styles = stylex.create({
 })
 
 type FileConflict = Conflict & { edited_by: { id: string; name: string }[] }
-type Draft = { choices: Choices; whole?: 'mine' | 'theirs' }
+/** `whole` is one side of a file that can't be cut up, and `of` the versions it was picked from. */
+type Draft = { choices: Choices; whole?: { side: 'mine' | 'theirs'; of: string } }
 
 type Props = {
   slug: string
@@ -99,9 +100,12 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
   // A file can be called `constructor`, which every object has.
   const draftIn = (all: Record<string, Draft>): Draft => (Object.hasOwn(all, path) ? all[path] : { choices: {} })
   const draft = draftIn(drafts)
+  // Another version is another choice.
+  const versions = JSON.stringify([conflict.mine_version, conflict.theirs_version, conflict.folder])
+  const whole = draft.whole?.of === versions ? draft.whole.side : undefined
   const change = (next: (old: Draft) => Draft) => setDrafts((all) => ({ ...all, [path]: next(draftIn(all)) }))
   const clashes = parts?.filter((p) => p.kind === 'clash') ?? []
-  const left = parts ? clashes.filter((c) => !draft.choices[c.key]?.pick).length : draft.whole ? 0 : 1
+  const left = parts ? clashes.filter((c) => !draft.choices[c.key]?.pick).length : whole ? 0 : 1
   const by = conflict.edited_by.map((p) => p.name).join(', ')
 
   const choose = (keys: string[], choice: Choice) =>
@@ -109,7 +113,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
 
   function send() {
     if (parts) settle.mutate({ conflict, text: settledText(parts, draft.choices) })
-    else if (draft.whole) settle.mutate({ conflict, keep: draft.whole })
+    else if (whole) settle.mutate({ conflict, keep: whole })
   }
 
   const failed = settle.error && settle.variables?.conflict.path === path ? settle.error : null
@@ -157,7 +161,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
           )}
         </>
       ) : (
-        <WholeSides conflict={conflict} branch={branch} by={by} picked={draft.whole} onPick={(whole) => change((old) => ({ ...old, whole }))} />
+        <WholeSides conflict={conflict} branch={branch} by={by} picked={whole} onPick={(side) => change((old) => ({ ...old, whole: { side, of: versions } }))} />
       )}
     </div>
   )
@@ -254,7 +258,7 @@ function ClashSides({ clash, number, count, branch, by, choice, onChoose }: Clas
 
 type WholeProps = { conflict: FileConflict; branch: string; by: string; picked?: 'mine' | 'theirs'; onPick: (side: 'mine' | 'theirs') => void }
 
-/** For what can't be put together from text: a deleted file, a folder, an image. */
+/** For what can't be put together from text: a deleted file, a folder, a link, an image. */
 function WholeSides({ conflict, branch, by, picked, onPick }: WholeProps) {
   const { folder, path } = conflict
   const about = (side: 'mine' | 'theirs') => {

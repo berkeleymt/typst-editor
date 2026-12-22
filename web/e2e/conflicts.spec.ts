@@ -77,6 +77,26 @@ test('a file deleted here and changed on main is settled by picking a side', asy
   await expect.poll(() => alice.savedText('other.typ')).toBe('Other pushed')
 })
 
+test('a side picked for a whole file is asked for again once the file changed on main', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.fileRow('other.typ').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Delete/ }).click()
+  await page.getByRole('button', { name: 'Delete file' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  server.push(alice.session.repo, { 'other.typ': 'Other pushed' })
+
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  const settle = dialog.getByRole('button', { name: 'Settle this file' })
+  await dialog.getByRole('region', { name: 'This session' }).getByRole('button', { name: 'Use this' }).click()
+  await expect(settle).toBeEnabled()
+  server.push(alice.session.repo, { 'other.typ': 'Other pushed again' })
+  await expect(dialog.getByRole('region', { name: 'On main' })).toContainText('Other pushed again')
+  await expect(settle).toBeDisabled()
+})
+
 test('a choice never moves to another conflict with the same texts', () => {
   const clash = (at: number, theirs = 'theirs') => ({ kind: 'clash' as const, mine: 'mine', theirs, at })
   const keysOf = (version: string, ...clashes: ReturnType<typeof clash>[]) => withKeys(clashes, version).map((p) => p.kind === 'clash' && p.key)

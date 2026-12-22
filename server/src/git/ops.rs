@@ -1119,7 +1119,7 @@ pub struct Conflict {
     /// folder and drops the other side's file.
     pub folder: Option<Side>,
     /// The file cut into what merges by itself and what is to be settled;
-    /// `None` if either side isn't text.
+    /// `None` if either side isn't text or is a link.
     pub parts: Option<Vec<Part>>,
 }
 
@@ -1155,8 +1155,13 @@ pub fn conflicts(
             let base = text(&sides.base, &path);
             let mine = text(&sides.session, &path);
             let theirs = text(&sides.head, &path);
+            let is_linked = [&sides.session, &sides.head]
+                .iter()
+                .any(|tree| is_link(tree, &path));
             let parts = match (&mine, &theirs) {
-                (Some(mine), Some(theirs)) => Some(parts(base.as_deref(), mine, theirs)?),
+                (Some(mine), Some(theirs)) if !is_linked => {
+                    Some(parts(base.as_deref(), mine, theirs)?)
+                }
                 _ => None,
             };
             Ok(Conflict {
@@ -1243,7 +1248,7 @@ pub enum Resolved {
     Done(Oid),
     /// One of the two versions is no longer the one the choice was made looking at.
     Stale,
-    /// One side deleted the file or it isn't text, so there is nothing to merge into.
+    /// One side deleted the file, or it is a link or not text, so there is nothing to merge into.
     NotText,
     /// The default branch has a folder where the session's file is.
     Folder,
@@ -1300,10 +1305,13 @@ pub fn resolve(
         return Ok(Resolved::Stale);
     }
     if matches!(keep, Keep::Merged { .. }) {
-        let is_text = |commit: Oid, path: &str| -> Result<bool> {
-            Ok(read_file(repo, commit, path)?.is_some_and(|b| String::from_utf8(b).is_ok()))
+        let is_text = |tree: &git2::Tree, path: &str| -> Result<bool> {
+            let Some(id) = file_content(tree, path) else {
+                return Ok(false);
+            };
+            Ok(std::str::from_utf8(repo.find_blob(id)?.content()).is_ok())
         };
-        if !is_text(head, theirs_path)? || !is_text(tip, path)? {
+        if !is_text(&head_tree, theirs_path)? || !is_text(&tip_commit.tree()?, path)? {
             return Ok(Resolved::NotText);
         }
     }
@@ -1322,7 +1330,22 @@ pub fn resolve(
         Keep::Theirs => with_entry(repo, &tip_commit.tree()?, path, theirs)?,
         Keep::Merged { text, .. } => {
             let tree = tip_commit.tree()?;
-            let mode = file_mode(&tree.get_path(Path::new(path))?);
+            let is_executable = |tree: &git2::Tree, path: &str| {
+                plain_file(tree, path).is_some_and(|(_, mode)| mode == FileMode::BlobExecutable)
+            };
+            let was = is_executable(&base_commit.tree()?, path_before);
+            let mine = is_executable(&tree, path);
+            // Whichever side changed it.
+            let is_kept = if mine == was {
+                is_executable(&head_tree, theirs_path)
+            } else {
+                mine
+            };
+            let mode = if is_kept {
+                FileMode::BlobExecutable
+            } else {
+                FileMode::Blob
+            };
             let mut update = TreeUpdateBuilder::new();
             update.upsert(path, repo.blob(text.as_bytes())?, mode)?;
             repo.find_tree(update.create_updated(repo, &tree)?)?
@@ -1430,6 +1453,10 @@ fn with_entries<'r>(
 fn entry_at(tree: &git2::Tree, path: &str) -> Option<Entry> {
     let entry = tree.get_path(Path::new(path)).ok()?;
     Some((entry.id(), entry.filemode()))
+}
+
+fn is_link(tree: &git2::Tree, path: &str) -> bool {
+    entry_at(tree, path).is_some_and(|(_, mode)| mode == i32::from(FileMode::Link))
 }
 
 fn is_folder(tree: &git2::Tree, path: &str) -> bool {
