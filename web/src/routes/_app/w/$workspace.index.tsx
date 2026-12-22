@@ -427,7 +427,7 @@ function Workspace({ slug }: { slug: string }) {
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
   const commands: Command[] = [
-    { id: 'open', title: 'Go to file', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
+    { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
@@ -460,7 +460,7 @@ function Workspace({ slug }: { slug: string }) {
   function source() {
     if (!file) {
       return (
-        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => openPalette('files')}>Find a file</Button>}>
+        <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => openPalette('files')}>Search files and text</Button>}>
           Pick one on the left.
         </EmptyState>
       )
@@ -516,7 +516,7 @@ function Workspace({ slug }: { slug: string }) {
         <Where parents={[{ label: repoOwner(workspace.repo), link: { to: '/' } }]} here={workspace.name} />
       </BarGroup>
       <BarGroup>
-        <IconButton label="Find a file" keys="mod+p" size="sm" onPress={() => openPalette('files')}>
+        <IconButton label="Search files and text" keys="mod+p" size="sm" onPress={() => openPalette('files')}>
           <Search size={15} />
         </IconButton>
         <Popover
