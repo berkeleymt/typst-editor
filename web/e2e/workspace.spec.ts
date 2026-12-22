@@ -168,6 +168,27 @@ test('Escape while composing text leaves the list of changes open', async ({ sta
   await expect(panel).toBeHidden()
 })
 
+test('a button shrinks while it is clicked, not while what it opened is open', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' more')
+  for (const [name, opens] of [['1 uncommitted change', 'dialog'], ['More', 'menu']] as const) {
+    // Everything outside what is open is hidden from screen readers.
+    const button = page.getByRole('button', { name, exact: true, includeHidden: true })
+    await button.hover()
+    await page.mouse.down()
+    // A menu is open as soon as the button is down.
+    if (opens === 'dialog') await expect(button).toHaveCSS('scale', '0.97')
+    await page.mouse.up()
+    await expect(page.getByRole(opens)).toBeVisible()
+    await expect(button).toHaveCSS('scale', 'none')
+    await expect(button).toHaveAttribute('aria-expanded', 'true')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole(opens)).toBeHidden()
+  }
+})
+
 test("an admin turns drafted descriptions off in the workspace's settings", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
@@ -311,7 +332,7 @@ test('links from before addresses had the repository and the file in them still 
 
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
   const long = Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n')
-  const [alice, bob] = await startSession({ 'main.typ': long, 'old.typ': 'One\nTwo', 'dir/moved.typ': 'Same' }, 'Alice', 'Bob')
+  const [alice, bob] = await startSession({ 'main.typ': long, 'old.typ': 'One\nTwo', 'dir/moved.typ': 'Same', 'bytes.bin': 'Text' }, 'Alice', 'Bob')
   const { page, session } = alice
   const { api } = session
   await alice.open('main.typ')
@@ -321,6 +342,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   expect((await request.delete(`${api}/files/old.typ`)).ok()).toBe(true)
   expect((await request.put(`${api}/files/new.typ`, { data: 'A\nB\nC\n' })).ok()).toBe(true)
   expect((await request.put(`${api}/files/data.bin`, { data: Buffer.from([0xff, 0xfe, 0x00]) })).ok()).toBe(true)
+  expect((await request.put(`${api}/files/bytes.bin`, { data: Buffer.from([0xff, 0xfe, 0x01]) })).ok()).toBe(true)
   expect((await request.post(`${api}/rename`, { data: { from: 'dir/moved.typ', to: 'moved.typ' } })).ok()).toBe(true)
 
   const panel = await alice.openChanges()
@@ -331,6 +353,11 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(counts('old.typ')).toHaveAccessibleName('0 added, 2 removed')
   await expect(counts('new.typ')).toHaveAccessibleName('3 added, 0 removed')
   await expect(counts('moved.typ')).toBeHidden()
+  // Counts say enough of a file whose lines changed.
+  await expect(file('main.typ').getByRole('img', { name: 'changed', exact: true })).toBeHidden()
+  await expect(file('bytes.bin').getByRole('img', { name: 'changed', exact: true })).toBeVisible()
+  await expect(file('old.typ').getByRole('img', { name: 'deleted', exact: true })).toBeVisible()
+  await expect(file('new.typ').getByRole('img', { name: 'added', exact: true })).toBeVisible()
   await expect(file('moved.typ').getByRole('img', { name: 'moved from dir/moved.typ' })).toBeVisible()
   await expect(counts('data.bin')).toBeHidden()
 
@@ -352,7 +379,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(buffer.getByText('Two')).toBeInViewport()
   await alice.openChanges()
   await file('data.bin').click()
-  await expect(buffer.getByText("This isn't a text file")).toBeInViewport()
+  await expect(buffer.getByText("This isn't a text file").last()).toBeInViewport()
   await expect(buffer.getByText('Two')).not.toBeInViewport()
   await page.setViewportSize({ width: 1400, height: 850 })
 
@@ -370,7 +397,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
 
   // With nothing left to commit, the button goes too.
   await alice.openChanges()
-  await panel.getByRole('button', { name: 'Commit 5 files to main' }).click()
+  await panel.getByRole('button', { name: 'Commit 6 files to main' }).click()
   await expect(panel).toBeHidden()
   await expect(page.getByRole('button', { name: /uncommitted changes?$/i })).toBeHidden()
 })
