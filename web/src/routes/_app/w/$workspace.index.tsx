@@ -108,6 +108,19 @@ function Workspace({ slug }: { slug: string }) {
     (socket) => socket?.close(),
     [slug, sessionId, refresh],
   )
+  // The server drops the connection when someone's role is lowered, so ask for it again after one.
+  useEffect(() => {
+    if (!socket) return
+    let away = false
+    const unsubscribe = socket.subscribe(() => {
+      const connection = socket.getConnection()
+      if (connection === 'offline') away = true
+      if (connection !== 'connected' || !away) return
+      away = false
+      void queryClient.invalidateQueries(workspaceQuery(slug))
+    })
+    return () => void unsubscribe()
+  }, [socket, queryClient, slug])
   const connection = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.connection ?? 'connecting')
   const isUnsaved = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.unsaved ?? false)
 
