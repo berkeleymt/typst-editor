@@ -6,7 +6,8 @@ use anyhow::{Result, anyhow, bail};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Kind {
-    /// Client: start following a document. Server: its `doc_id` (16 bytes).
+    /// Client: start following a document, optionally naming the `doc_id` its
+    /// saved copy belongs to. Server: the document's `doc_id` (16 bytes).
     Open = 0,
     /// A state vector: "send me what I'm missing".
     StateVector = 1,
@@ -16,6 +17,8 @@ pub enum Kind {
     Awareness = 3,
     /// Client: stop following. Server: the document is gone (deleted, renamed, not text).
     Close = 4,
+    /// Server: the document was renamed; the payload is its new path.
+    Moved = 5,
 }
 
 pub struct Frame<'a> {
@@ -32,6 +35,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame<'_>> {
         2 => Kind::Update,
         3 => Kind::Awareness,
         4 => Kind::Close,
+        5 => Kind::Moved,
         other => bail!("unknown frame kind {other}"),
     };
     let mut reader = Reader(rest);

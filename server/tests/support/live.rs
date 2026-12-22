@@ -25,6 +25,7 @@ const STATE_VECTOR: u8 = 1;
 const UPDATE: u8 = 2;
 const AWARENESS: u8 = 3;
 const CLOSE: u8 = 4;
+const MOVED: u8 = 5;
 
 pub struct Live {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
@@ -36,6 +37,8 @@ pub struct Live {
     answered: HashSet<String>,
     /// Files the server said are gone.
     pub closed: HashSet<String>,
+    /// Files the server said were renamed, and to what.
+    pub moved: HashMap<String, String>,
     /// Times the server said the file tree changed.
     pub tree_changes: usize,
     /// Cursor updates received, by file.
@@ -68,6 +71,7 @@ impl Live {
             synced: HashSet::new(),
             answered: HashSet::new(),
             closed: HashSet::new(),
+            moved: HashMap::new(),
             tree_changes: 0,
             awareness: Vec::new(),
         })
@@ -81,16 +85,24 @@ impl Live {
     /// Opens a file this browser already holds a copy of, such as one edited
     /// while offline; both sides send what the other is missing.
     pub async fn open_with(&mut self, path: &str, doc: Doc) -> String {
+        self.reopen(path, doc, &[]).await;
+        self.text(path)
+    }
+
+    /// Opens a file the way a browser with a saved copy does: naming the
+    /// document the copy belongs to. Returns once the server has answered, by
+    /// syncing the file or by saying it is gone (`closed`) or renamed (`moved`).
+    pub async fn reopen(&mut self, path: &str, doc: Doc, doc_id: &[u8]) {
         self.docs.insert(path.to_owned(), doc);
-        self.send(OPEN, path, &[]).await;
-        let synced = self
+        self.send(OPEN, path, doc_id).await;
+        let answered = self
             .until(|live| {
                 (live.synced.contains(path) && live.answered.contains(path))
                     || live.closed.contains(path)
+                    || live.moved.contains_key(path)
             })
             .await;
-        assert!(synced, "the server never sent {path}");
-        self.text(path)
+        assert!(answered, "the server never answered for {path}");
     }
 
     /// Hands over this browser's copy of a file, for reconnecting with it.
@@ -228,6 +240,10 @@ impl Live {
             CLOSE => {
                 self.closed.insert(path);
             }
+            MOVED => {
+                self.moved
+                    .insert(path, String::from_utf8(payload.to_vec())?);
+            }
             other => bail!("unknown frame kind {other}"),
         }
         Ok(())
@@ -235,6 +251,18 @@ impl Live {
 
     /// Drops the connection without a goodbye, as a lost network does.
     pub fn vanish(self) {}
+
+    /// Waits for the server to end the connection; false if it stays up.
+    pub async fn ended(&mut self) -> bool {
+        let deadline = tokio::time::Instant::now() + SOON;
+        loop {
+            match tokio::time::timeout_at(deadline, self.socket.next()).await {
+                Ok(Some(Ok(Message::Close(_))) | Some(Err(_)) | None) => return true,
+                Ok(Some(Ok(message))) => self.receive(message).await.unwrap(),
+                Err(_) => return false,
+            }
+        }
+    }
 }
 
 pub fn write_varuint(out: &mut Vec<u8>, mut value: u64) {

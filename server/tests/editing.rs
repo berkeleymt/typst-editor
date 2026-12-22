@@ -2,6 +2,7 @@
 
 mod support;
 
+use reqwest::StatusCode;
 use support::{App, STAFF};
 use yrs::Text;
 
@@ -188,4 +189,112 @@ async fn a_push_to_the_open_file_changes_only_what_differs() {
         "= A longer title!\n\nFirst line. And more.\nRestored.\n",
     )
     .await;
+}
+
+/// Ada renames the file Grace is typing in offline. Grace's edits follow the
+/// file to its new name.
+#[tokio::test]
+async fn text_typed_offline_follows_a_file_renamed_meanwhile() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut a = session.live().await;
+    a.open("notes/a.typ").await;
+    let mut g = graces.live().await;
+    g.open("notes/a.typ").await;
+    let doc_id = g.doc_id("notes/a.typ").unwrap().to_vec();
+    let mut offline = g.take("notes/a.typ");
+    g.vanish();
+    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+
+    // The whole folder, so the file moves without being named itself.
+    session.rename("notes", "archive/2026").await.ok();
+    // Ada had it open and is told where it went.
+    assert!(a.until(|a| a.moved.contains_key("notes/a.typ")).await);
+    assert_eq!(a.moved["notes/a.typ"], "archive/2026/a.typ");
+
+    let mut g = graces.live().await;
+    g.reopen("notes/a.typ", offline, &doc_id).await;
+    assert_eq!(
+        g.moved.get("notes/a.typ").map(String::as_str),
+        Some("archive/2026/a.typ")
+    );
+    let offline = g.take("notes/a.typ");
+    g.reopen("archive/2026/a.typ", offline, &doc_id).await;
+    assert_eq!(g.doc_id("archive/2026/a.typ").unwrap(), doc_id);
+    assert_eq!(g.text("archive/2026/a.typ"), "A\nTyped on the train.\n");
+    session
+        .saved("archive/2026/a.typ", "A\nTyped on the train.\n")
+        .await;
+    assert!(!session.files().await.contains(&"notes/a.typ".to_owned()));
+}
+
+/// Ada deletes the file Grace is typing in offline. The delete stands: Grace
+/// is told the file is gone and it does not come back by itself.
+#[tokio::test]
+async fn a_file_deleted_meanwhile_stays_deleted() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut g = graces.live().await;
+    g.open("notes/a.typ").await;
+    let doc_id = g.doc_id("notes/a.typ").unwrap().to_vec();
+    let mut offline = g.take("notes/a.typ");
+    g.vanish();
+    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+
+    session.remove("notes/a.typ").await.ok();
+
+    let mut g = graces.live().await;
+    g.reopen("notes/a.typ", offline, &doc_id).await;
+    assert!(g.closed.contains("notes/a.typ"));
+    // Her browser still holds what she typed, to show her.
+    assert_eq!(g.text("notes/a.typ"), "A\nTyped on the train.\n");
+    g.listen(std::time::Duration::from_secs(3)).await;
+    assert_eq!(session.files().await, ["main.typ"]);
+}
+
+/// Ada discards the session while Grace is in it. Grace is cut off, and her
+/// browser can tell the session is gone rather than unreachable.
+#[tokio::test]
+async fn discarding_a_session_ends_it_for_everyone_in_it() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.append("main.typ", "Never committed.\n").await;
+    session
+        .saved("main.typ", "= Title\n\nFirst line.\nNever committed.\n")
+        .await;
+
+    ada.delete(&session.path)
+        .await
+        .expect(StatusCode::NO_CONTENT);
+
+    assert!(
+        g.ended().await,
+        "Grace stayed connected to a discarded session"
+    );
+    grace.get(&graces.path).await.expect(StatusCode::NOT_FOUND);
+    assert!(support::Live::connect(&grace, &graces.path).await.is_err());
+    assert_eq!(remote.read("main.typ").unwrap(), "= Title\n\nFirst line.\n");
+    assert_eq!(remote.refs(), ["refs/heads/main"]);
 }

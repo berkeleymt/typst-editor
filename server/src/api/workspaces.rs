@@ -314,6 +314,8 @@ async fn discard_session(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     db::close_session(&state.db, session.id).await?;
+    // Cuts off whoever is connected; their browsers find the session gone.
+    state.collab.close(session.id).await;
     repo.run(move |r| ops::delete_ref(r, &session.branch))
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -390,21 +392,25 @@ async fn autosave(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    let touched = match &change {
-        Change::Put { path, .. } | Change::Delete { path } => vec![path.clone()],
-        Change::Rename { from, to } => vec![from.clone(), to.clone()],
+    let reset = match &change {
+        Change::Put { path, .. } | Change::Delete { path } => Reset::Paths(vec![path.clone()]),
+        Change::Rename { from, to } => Reset::Moved {
+            from: from.clone(),
+            to: to.clone(),
+        },
     };
     let author = author(&access.user);
     let refname = session.branch.clone();
-    // Live edits go to git first, so a move carries them along; afterwards live
-    // documents at those paths start again from what git has.
+    // Live edits go to git first, so a move carries them along; afterwards the
+    // live documents follow what git has: moved with the file, or brought in
+    // line with its new content.
     state
         .collab
         .exclusive(&ctx, move || async move {
             let done = repo
                 .run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
                 .await;
-            let reset = done.is_ok().then_some(Reset::Paths(touched));
+            let reset = done.is_ok().then_some(reset);
             (done, reset)
         })
         .await?

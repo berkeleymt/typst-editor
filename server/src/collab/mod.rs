@@ -63,6 +63,8 @@ const TREE_CHANGED: &str = r#"{"type":"tree"}"#;
 pub enum Reset {
     /// These files or folders were deleted, moved or overwritten in git.
     Paths(Vec<String>),
+    /// A file or folder was renamed in git.
+    Moved { from: String, to: String },
     /// The session ref moved (a commit merged in outside changes).
     Reconcile,
 }
@@ -87,6 +89,8 @@ enum Cmd {
     Exclusive {
         job: Job,
     },
+    /// The session was discarded: drop everyone and stop.
+    Close,
 }
 
 /// Runs once the session's live edits are in git (or with why they aren't),
@@ -221,8 +225,11 @@ impl Collab {
     }
 
     /// The session is closed: stop its task. Anyone still connected is cut off.
-    pub fn close(&self, session_id: Uuid) {
-        self.sessions.lock().unwrap().remove(&session_id);
+    pub async fn close(&self, session_id: Uuid) {
+        let session = self.sessions.lock().unwrap().remove(&session_id);
+        if let Some(session) = session {
+            let _ = session.send(Cmd::Close).await;
+        }
     }
 }
 
@@ -290,9 +297,9 @@ impl Session {
             let due = self.autosave.map(|(due, _)| due);
             tokio::select! {
                 cmd = inbox.recv() => match cmd {
+                    // Dropping `self` drops every browser's channel, which ends its socket.
+                    Some(Cmd::Close) | None => break,
                     Some(cmd) => self.handle(cmd).await,
-                    // `Collab::close` dropped the session.
-                    None => break,
                 },
                 _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() => {
                     if let Err(e) = self.flush().await {
@@ -348,6 +355,7 @@ impl Session {
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);
             }
+            Cmd::Close => unreachable!("handled by `run`"),
             Cmd::Exclusive { job } => {
                 let flushed = self.flush().await;
                 if let Some(reset) = job(flushed).await {
@@ -381,7 +389,20 @@ impl Session {
         let path = frame.path;
         match frame.kind {
             Kind::Open => {
-                if !self.load(path).await? {
+                // A browser reopening a file names the document its saved copy
+                // belongs to. If that document was renamed meanwhile, point the
+                // browser to it so its unsent edits follow the file.
+                let held = Uuid::from_slice(frame.payload).ok();
+                let here = self.load(path).await?;
+                if let Some(held) = held
+                    && self.docs.get(path).is_none_or(|d| d.doc_id != held)
+                    && let Some(now) = db::live_doc_path(&self.db, self.ctx.id, held).await?
+                    && now != path
+                {
+                    self.send(conn, wire::encode(Kind::Moved, path, now.as_bytes()));
+                    return Ok(());
+                }
+                if !here {
                     self.send(conn, wire::encode(Kind::Close, path, &[]));
                     return Ok(());
                 }
@@ -486,6 +507,8 @@ impl Session {
                     self.send(other, bytes.to_vec());
                 }
             }
+            // Only the server says where a file went.
+            Kind::Moved => {}
             Kind::Close => {
                 if let Some(doc) = self.docs.get_mut(path) {
                     doc.subscribers.remove(&conn);
@@ -652,6 +675,31 @@ impl Session {
                             None => self.drop_doc(path),
                             // Overwritten (an upload, a restored version): an edit like any other.
                             Some(text) => self.replace_text(path, &text).await?,
+                        }
+                    }
+                }
+            }
+            Reset::Moved { from, to } => {
+                let folder = format!("{from}/");
+                let open: Vec<String> = self
+                    .docs
+                    .keys()
+                    .filter(|p| **p == from || p.starts_with(&folder))
+                    .cloned()
+                    .collect();
+                db::move_live_docs(&self.db, self.ctx.id, &from, &to).await?;
+                // Whoever has a moved file open is told where it went; the
+                // document is loaded again under its new name when they follow.
+                for path in open {
+                    let Some(doc) = self.docs.remove(&path) else {
+                        continue;
+                    };
+                    let now = format!("{to}{}", &path[from.len()..]);
+                    let frame = wire::encode(Kind::Moved, &path, now.as_bytes());
+                    for conn in doc.subscribers {
+                        self.send(conn, frame.clone());
+                        if let Some(c) = self.conns.get_mut(&conn) {
+                            c.awareness.remove(&path);
                         }
                     }
                 }
