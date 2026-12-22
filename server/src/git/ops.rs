@@ -107,6 +107,40 @@ pub fn with_both_sides(
     paths
 }
 
+/// `paths`, with everything that has to be committed along with them: the
+/// other side of renamed files, and deletions that make room for a chosen file
+/// (of a file named like a folder it is in, or of files in a folder that had
+/// its name).
+pub fn with_needed(
+    mut paths: Vec<String>,
+    changed: &[ChangedFile],
+    renames: &[(String, String)],
+) -> Vec<String> {
+    let inside = |path: &str, folder: &str| {
+        path.strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    loop {
+        let before = paths.len();
+        paths = with_both_sides(paths, changed, renames);
+        for file in changed {
+            let makes_room = matches!(file.kind, ChangeKind::Deleted)
+                && !paths.contains(&file.path)
+                && changed.iter().any(|put| {
+                    !matches!(put.kind, ChangeKind::Deleted)
+                        && paths.contains(&put.path)
+                        && (inside(&put.path, &file.path) || inside(&file.path, &put.path))
+                });
+            if makes_room {
+                paths.push(file.path.clone());
+            }
+        }
+        if paths.len() == before {
+            return paths;
+        }
+    }
+}
+
 /// Who git says made a commit. Shown as `Name <email>`.
 pub struct Author {
     name: String,
@@ -323,6 +357,33 @@ pub fn read_file(repo: &Repository, commit: Oid, path: &str) -> Result<Option<Ve
     }
 }
 
+/// The content of each file at `commit` whose path is `wanted`, sorted by path.
+/// Doesn't read the others.
+pub fn read_files(
+    repo: &Repository,
+    commit: Oid,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<Vec<u8>>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    let mut found = Vec::new();
+    tree.walk(TreeWalkMode::PreOrder, |dir, entry| {
+        if entry.kind() == Some(ObjectType::Blob)
+            && let Ok(name) = entry.name()
+        {
+            let path = format!("{dir}{name}");
+            if wanted(&path) {
+                found.push((path, entry.id()));
+            }
+        }
+        TreeWalkResult::Ok
+    })?;
+    found.sort();
+    found
+        .into_iter()
+        .map(|(_, blob)| Ok(repo.find_blob(blob)?.content().to_vec()))
+        .collect()
+}
+
 /// Applies `changes` on top of the commit `refname` points at, as one new
 /// commit, and moves the ref to it. Changes that change nothing add no commit.
 pub fn commit_changes(
@@ -375,6 +436,58 @@ pub fn commit_changes(
     Ok(repo.commit(Some(refname), &sig, &sig, message, &tree, &[&parent])?)
 }
 
+/// A file as git holds it: its content's id, and its mode, which tells links
+/// and executable files from plain ones.
+pub type Entry = (Oid, i32);
+
+/// The file `path` at `commit`; `None` if it isn't there or is a folder.
+pub fn file_entry(repo: &Repository, commit: Oid, path: &str) -> Result<Option<Entry>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    Ok(entry_at(&tree, path).filter(|_| !is_folder(&tree, path)))
+}
+
+/// `content` as the file `path` at `commit`, still executable if that is.
+pub fn content_entry(repo: &Repository, commit: Oid, path: &str, content: &[u8]) -> Result<Entry> {
+    let executable = i32::from(FileMode::BlobExecutable);
+    let now = file_entry(repo, commit, path)?;
+    let mode = match now {
+        Some((_, mode)) if mode == executable => mode,
+        _ => FileMode::Blob.into(),
+    };
+    Ok((repo.blob(content)?, mode))
+}
+
+/// The files that putting a file at `path` would replace, with their content:
+/// the one there now, those in a folder there, or one named like a folder that
+/// `path` is in.
+pub fn in_the_way(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut files = folder_files(repo, commit, path)?;
+    let folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+    for file in folders.chain([path]) {
+        if let Some(content) = read_file(repo, commit, file)? {
+            files.push((file.to_owned(), content));
+        }
+    }
+    Ok(files)
+}
+
+/// Makes each file exactly what is given, or deletes it, as one new commit on
+/// `refname`. Files and folders in the way go (see `in_the_way`).
+pub fn put_back(
+    repo: &Repository,
+    refname: &str,
+    files: &[(String, Option<Entry>)],
+    author: &Author,
+) -> Result<()> {
+    let parent = repo.find_commit(repo.refname_to_id(refname)?)?;
+    let tree = with_entries(repo, parent.tree()?, files)?;
+    if tree.id() != parent.tree_id() {
+        let sig = signature(author)?;
+        repo.commit(Some(refname), &sig, &sig, "Autosave", &tree, &[&parent])?;
+    }
+    Ok(())
+}
+
 /// The files in the folder `path` at `commit`, with their content; none if
 /// `path` isn't a folder there.
 pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
@@ -409,7 +522,7 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
     let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
     let (base_tree, session_tree, head_tree) = (tree(base)?, tree(session)?, tree(head)?);
     for file in changed_files(repo, base, session)? {
-        if entry_id(&session_tree, &file.path) == entry_id(&head_tree, &file.path)
+        if is_settled(&base_tree, &session_tree, &head_tree, &file.path)
             || with_shared_changes(repo, &base_tree, &session_tree, &head_tree, &file.path)?
                 .is_some()
         {
@@ -417,6 +530,21 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
         }
     }
     Ok(false)
+}
+
+/// Whether `head` has all of the session's change to `path`. A file both
+/// added is the branch's, also if only one of the two can run.
+fn is_settled(base: &git2::Tree, session: &git2::Tree, head: &git2::Tree, path: &str) -> bool {
+    let now = regular_file(session, path);
+    entry_at(session, path) == entry_at(head, path)
+        || (regular_file(base, path).is_none() && now.is_some() && now == regular_file(head, path))
+}
+
+/// The content of `path` if it is a file that isn't a link.
+fn regular_file(tree: &git2::Tree, path: &str) -> Option<Oid> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let regular = matches!(file_mode(&entry), FileMode::Blob | FileMode::BlobExecutable);
+    (regular && entry.kind() == Some(ObjectType::Blob)).then(|| entry.id())
 }
 
 fn entry_id(tree: &git2::Tree, path: &str) -> Option<Oid> {
@@ -432,6 +560,12 @@ fn with_shared_changes(
     head: &git2::Tree,
     path: &str,
 ) -> Result<Option<Oid>> {
+    // The same content is shared as a whole, also if it isn't text. Only
+    // whether the file can run may still differ.
+    let (was, now) = (regular_file(base, path), regular_file(session, path));
+    if was.is_some() && now.is_some() && was != now && now == regular_file(head, path) {
+        return Ok(now);
+    }
     let text = |tree: &git2::Tree| -> Option<git2::Blob> {
         let entry = tree.get_path(Path::new(path)).ok()?;
         let blob = repo.find_blob(entry.id()).ok()?;
@@ -621,17 +755,15 @@ pub fn select(repo: &Repository, base: Oid, session: Oid, paths: &[String]) -> R
     let base_commit = repo.find_commit(base)?;
     let session_tree = repo.find_commit(session)?.tree()?;
     let changed = changed_files(repo, base, session)?;
-    let mut update = TreeUpdateBuilder::new();
+    let mut files = Vec::new();
     for path in paths {
         if !changed.iter().any(|file| file.path == *path) {
             return Ok(None);
         }
-        match session_tree.get_path(Path::new(path)) {
-            Ok(entry) => update.upsert(path, entry.id(), file_mode(&entry))?,
-            Err(_) => update.remove(path)?,
-        };
+        let entry = entry_at(&session_tree, path).filter(|_| !is_folder(&session_tree, path));
+        files.push((path.clone(), entry));
     }
-    let tree = repo.find_tree(update.create_updated(repo, &base_commit.tree()?)?)?;
+    let tree = with_entries(repo, base_commit.tree()?, &files)?;
     let sig = editor_signature()?;
     Ok(Some(repo.commit(
         None,
@@ -785,6 +917,9 @@ pub fn squash(
         };
         files.push((file.path.clone(), entry));
     }
+    // Deletions go first: a settled path without a file was deleted, or was a
+    // folder, whose files are then put in.
+    files.sort_by_key(|(_, entry)| entry.is_some());
     let mut ours_tree = fork_tree.clone();
     for (path, entry) in &files {
         let entry = entry.map(|(id, mode)| (id, i32::from(mode)));
@@ -844,15 +979,15 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let mut base_update = TreeUpdateBuilder::new();
     let mut changed: Vec<ChangedFile> = Vec::new();
     for file in changed_files(repo, base, tip)? {
-        let (path, tip_id) = (&file.path, entry_id(&tip_tree, &file.path));
-        if tip_id == entry_id(&head_tree, path) {
+        let (path, tip_entry) = (&file.path, entry_at(&tip_tree, &file.path));
+        if is_settled(&base_tree, &tip_tree, &head_tree, path) {
             continue;
         }
         if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {
-            if Some(shared) == tip_id {
+            let mode = file_mode(&base_tree.get_path(Path::new(path))?);
+            if Some((shared, i32::from(mode))) == tip_entry {
                 continue;
             }
-            let mode = file_mode(&base_tree.get_path(Path::new(path))?);
             base_update.upsert(path, shared, mode)?;
         }
         changed.push(file);
@@ -1192,6 +1327,20 @@ fn with_entry<'r>(
     Ok(repo.find_tree(id)?)
 }
 
+/// `with_entry` for each file.
+fn with_entries<'r>(
+    repo: &'r Repository,
+    mut tree: git2::Tree<'r>,
+    files: &[(String, Option<Entry>)],
+) -> Result<git2::Tree<'r>> {
+    // Deletions first, so that none takes away what was just put there.
+    let (deleted, put): (Vec<_>, Vec<_>) = files.iter().partition(|(_, entry)| entry.is_none());
+    for (path, entry) in deleted.into_iter().chain(put) {
+        tree = with_entry(repo, &tree, path, *entry)?;
+    }
+    Ok(tree)
+}
+
 /// What `tree` has at `path`, as `with_entry` takes it.
 fn entry_at(tree: &git2::Tree, path: &str) -> Option<(Oid, i32)> {
     let entry = tree.get_path(Path::new(path)).ok()?;
@@ -1208,6 +1357,8 @@ fn file_mode(entry: &git2::TreeEntry) -> FileMode {
         FileMode::Tree
     } else if entry.filemode() == i32::from(FileMode::BlobExecutable) {
         FileMode::BlobExecutable
+    } else if entry.filemode() == i32::from(FileMode::Link) {
+        FileMode::Link
     } else {
         FileMode::Blob
     }
