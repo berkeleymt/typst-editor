@@ -213,6 +213,58 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     }
 }
 
+#[tokio::test]
+async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
+    let app = App::start().await;
+    let files = [
+        (
+            "main.typ",
+            "#set page(header: context query(heading).map(h => h.body).join())\n\
+             #set page(footer: context query(heading).map(h => h.body).join())\n\
+             #show heading: h => move(dy: -20pt, block(h.body))\n\
+             #outline()\n#outline(target: figure)\n#pagebreak()\n#include \"one.typ\"\n\
+             #pagebreak()\n#outline(target: figure)\n",
+        ),
+        (
+            "whole-captions.typ",
+            "#show outline.entry: it => it.element.caption\n\
+             #outline(target: figure)\n#pagebreak()\n#include \"one.typ\"\n",
+        ),
+        (
+            "bare-captions.typ",
+            "#show figure: f => place(bottom, float: true, block(f.body + linebreak() + f.caption.body))\n\
+             #outline(target: figure)\n#pagebreak()\n#include \"one.typ\"\n",
+        ),
+        (
+            "one.typ",
+            "= Check in\n\nBody text.\n\n== Desks\n\n#figure(placement: bottom, caption: [Floor plan], rect())\n",
+        ),
+    ];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let find_in = async |main: &str, line: u32, column: u32| {
+        let place = json!({ "main": main, "path": "one.typ", "line": line, "column": column });
+        let found = ada.post("/api/w/docs/main/jump/page", place).await.json();
+        (found["page"].clone(), found["y"].as_f64().unwrap())
+    };
+    let find = async |line, column| find_in("main.typ", line, column).await;
+    let (page, chapter) = find(1, 5).await;
+    let (_, body) = find(3, 2).await;
+    let (section_page, section) = find(5, 6).await;
+    assert_eq!((page, section_page), (json!(2), json!(2)));
+    let (caption_page, caption) = find(7, 43).await;
+    assert_eq!(caption_page, json!(2));
+    assert!(caption > section);
+    // Below the page's header, which also names both headings.
+    assert!(chapter > 50.0 && chapter < body && body < section);
+
+    // Entries that show the whole caption, and figures that show only its text.
+    for main in ["whole-captions.typ", "bare-captions.typ"] {
+        assert_eq!(find_in(main, 7, 43).await.0, json!(2), "{main}");
+    }
+}
+
 /// The two places are 26 hours apart, so it is never the same day in both.
 #[tokio::test]
 async fn a_pdf_has_the_date_where_the_person_is() {
@@ -229,6 +281,68 @@ async fn a_pdf_has_the_date_where_the_person_is() {
         let path = format!("/api/w/docs/main/pdf?main={main}&utc_offset={minutes}");
         let pdf = ada.get(&path).await.ok();
         assert!(pdf.body.starts_with(b"%PDF"), "{main}");
+    }
+}
+
+/// A PDF opens in a tab of its own, which shows whatever the server answers.
+#[tokio::test]
+async fn what_keeps_a_pdf_from_being_made_is_readable() {
+    let app = App::start().await;
+    let files = [
+        ("main.typ", "= Title\n#missing\n"),
+        ("table.typ", "#json(\"data.json\")\n"),
+        ("data.json", "{\n  \"a\": 1\n  \"b\": 2\n}\n"),
+        ("marked.typ", "#csv(\"marked.csv\")\n"),
+        ("marked.csv", "\u{feff}a,b\nc\nx,y\n"),
+        ("windows.typ", "#csv(\"windows.csv\")\n"),
+        ("windows.csv", "a,b\r\nc\r\n"),
+        ("mac.typ", "#csv(\"mac.csv\")\n"),
+        ("mac.csv", "a,b\rc\r"),
+    ];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for (main, place) in [
+        ("main", "main.typ, line 2: unknown variable: missing"),
+        ("table", "data.json, line 3: failed to parse JSON"),
+        ("marked", "marked.csv, line 2: failed to parse CSV"),
+        ("windows", "windows.csv, line 2: failed to parse CSV"),
+        ("mac", "mac.csv, line 2: failed to parse CSV"),
+    ] {
+        let answer = ada
+            .get(&format!("/api/w/docs/main/pdf?main={main}.typ"))
+            .await
+            .expect(StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(answer.headers["content-type"], "text/plain; charset=utf-8");
+        let text = String::from_utf8(answer.body).unwrap();
+        let start = format!("Couldn't make {main}.pdf: the document has errors.\n\n{place}");
+        assert!(text.starts_with(&start), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_pdf_is_named_after_its_file_in_any_script() {
+    let app = App::start().await;
+    app.workspace(
+        "docs",
+        &[("试卷.typ", "Hello\n"), ("a \"b\".typ", "Hello\n")],
+    )
+    .await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for (main, name) in [
+        (
+            "%E8%AF%95%E5%8D%B7.typ",
+            "inline; filename=\"document.pdf\"; filename*=UTF-8''%E8%AF%95%E5%8D%B7.pdf",
+        ),
+        (
+            "a%20%22b%22.typ",
+            "inline; filename=\"a b.pdf\"; filename*=UTF-8''a%20%22b%22.pdf",
+        ),
+    ] {
+        let path = format!("/api/w/docs/main/pdf?main={main}");
+        let pdf = ada.get(&path).await.ok();
+        assert_eq!(pdf.headers["content-disposition"], name);
     }
 }
 
@@ -256,6 +370,40 @@ async fn a_search_hit_shows_the_match_and_where_it_is() {
     let shown = hits[0]["text"].as_str().unwrap();
     assert!(shown.contains("word Badger sett. word"), "{shown}");
     assert!(shown.chars().count() <= 201, "{shown}");
+}
+
+#[tokio::test]
+async fn search_reads_the_encodings_excel_saves() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let row = "name;café\n";
+    let utf16: Vec<u8> = "\u{feff}"
+        .encode_utf16()
+        .chain(row.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    remote.push_bytes(
+        "Add tables",
+        &[
+            ("ansi.csv", b"name;caf\xe9\n"),
+            ("unicode.csv", &utf16),
+            ("photo.jpg", b"\xff\xd8\xff\xe0\x10caf\xe9"),
+            ("plot.pdf", b"%PDF-1.4\n%\xe2\xe3\n/Title (caf\xe9)\n"),
+        ],
+    );
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    ada.get("/api/w/docs/main").await.ok();
+
+    let hits = ada.get("/api/w/docs/main/search?q=caf%C3%A9").await.json();
+    let found: Vec<_> = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| (hit["path"].as_str().unwrap(), hit["text"].as_str().unwrap()))
+        .collect();
+    let row = row.trim();
+    assert_eq!(found, [("ansi.csv", row), ("unicode.csv", row)]);
 }
 
 #[tokio::test]
@@ -832,4 +980,44 @@ async fn a_workspace_goes_by_its_repositorys_name() {
     create("other/bmt_2027.docs")
         .await
         .expect(StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_pdf_uses_fonts_from_the_workspace() {
+    let app = App::start().await;
+    let source = "#set text(font: \"Handbk Sans Mono\")\nHello\n";
+    let remote = app.workspace("docs", &[("main.typ", source)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let pdf = async || {
+        ada.get("/api/w/docs/main/pdf?main=main.typ")
+            .await
+            .ok()
+            .body
+    };
+    let names_font = |pdf: &[u8]| pdf.windows(6).any(|w| w == b"Handbk");
+    assert!(!names_font(&pdf().await));
+
+    // A font Typst comes with, under a name it doesn't know.
+    let font = typst_assets::fonts()
+        .find_map(|font| {
+            let wide = |s: &str| s.bytes().flat_map(|b| [0, b]).collect::<Vec<u8>>();
+            let renamed = replace(font, b"DejaVu", b"Handbk");
+            let renamed = replace(&renamed, &wide("DejaVu"), &wide("Handbk"));
+            (renamed != font).then_some(renamed)
+        })
+        .unwrap();
+    remote.push_bytes("Add a font", &[("fonts/handbook.ttf", &font)]);
+    ada.get("/api/w/docs/main").await.ok();
+    assert!(names_font(&pdf().await));
+}
+
+fn replace(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut data = data.to_vec();
+    for at in 0..data.len() - from.len() {
+        if data[at..].starts_with(from) {
+            data[at..at + to.len()].copy_from_slice(to);
+        }
+    }
+    data
 }

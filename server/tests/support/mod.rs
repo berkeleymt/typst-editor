@@ -280,6 +280,7 @@ pub struct Person {
 
 pub struct Answer {
     pub status: StatusCode,
+    pub headers: header::HeaderMap,
     pub body: Vec<u8>,
     request: String,
 }
@@ -347,6 +348,7 @@ impl Person {
         let response = request.send().await.unwrap();
         Answer {
             status: response.status(),
+            headers: response.headers().clone(),
             body: response.bytes().await.unwrap().to_vec(),
             request: format!("{method} {path}"),
         }

@@ -52,7 +52,8 @@ export class Person {
 
   /** Moves to another file without loading the page again, so it works offline. */
   async switchTo(path: string) {
-    const before = await this.content.elementHandle()
+    // None if the open file was renamed or deleted.
+    const before = await this.page.$('.cm-content')
     await this.page.evaluate((url) => window.history.pushState({}, '', url), this.session.page(path))
     await before?.waitForElementState('hidden')
     await this.content.waitFor()
@@ -146,6 +147,19 @@ export class Person {
     return (await response.json()).commit
   }
 
+  /** Waits until the file conflicts with main, and keeps one side. */
+  async settle(path: string, keep: 'mine' | 'theirs') {
+    const { request } = this.context
+    await expect
+      .poll(async () => {
+        const session = await (await request.get(this.session.api)).json()
+        return session.conflicts.map((conflict: { path: string }) => conflict.path)
+      })
+      .toContain(path)
+    const response = await request.post(`${this.session.api}/resolve`, { data: { path, keep } })
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
   /** Finds the newest version in the open file's history that shows `text`, and restores it. */
   async restoreVersionWith(text: string) {
     await this.page.getByRole('button', { name: 'File history' }).click()
@@ -164,8 +178,13 @@ export class Person {
     throw new Error(`no version in the history shows "${text}"`)
   }
 
+  async delete(path: string) {
+    const response = await this.context.request.delete(`${this.session.api}/files/${path}`)
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
   /** Replaces the whole file through the API, as an upload does. */
-  async replace(path: string, content: string) {
+  async replace(path: string, content: string | Buffer) {
     const response = await this.context.request.put(`${this.session.api}/files/${path}`, { data: content })
     expect(response.ok(), await response.text()).toBe(true)
   }

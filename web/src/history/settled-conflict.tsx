@@ -1,0 +1,83 @@
+import { useQuery } from '@tanstack/react-query'
+import * as stylex from '@stylexjs/stylex'
+
+import type { ResolvedConflict } from '@/lib/generated/ResolvedConflict'
+import { type Content, contentQuery } from '@/lib/history'
+import { Button } from '@/ui/button'
+import { Diff, PlainText } from '@/ui/diff'
+import { shared } from '@/ui/styles'
+import { color } from '@/ui/tokens.stylex'
+import { Loading, Note } from './notes'
+import type { Target } from './restore'
+
+const styles = stylex.create({
+  sides: { display: 'grid', gridTemplateColumns: '1fr 1fr', borderBottomWidth: 1, borderColor: color.line },
+  side: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, height: 38, paddingInlineStart: 16, paddingInlineEnd: 8 },
+  divided: { borderLeftWidth: 1, borderColor: color.line },
+  who: { fontWeight: 500 },
+  where: { color: color.ink3, fontWeight: 400 },
+  result: { paddingBlock: 9, paddingInline: 16, fontWeight: 500, borderBlockWidth: 1, borderColor: color.line },
+})
+
+type Props = {
+  slug: string
+  /** The commit that settled it. */
+  commit: string
+  conflict: ResolvedConflict
+  path: string
+  onRestore?: (target: Target) => void
+  isRestoring: boolean
+}
+
+/** Both originals of a settled conflict side by side, and what was committed below. */
+export function SettledConflict({ slug, commit, conflict, path, onRestore, isRestoring }: Props) {
+  const ours = useQuery(contentQuery(slug, { commit: conflict.ours }, path))
+  const theirs = useQuery(contentQuery(slug, { commit: conflict.theirs }, path))
+  const result = useQuery(contentQuery(slug, { commit }, path))
+  const error = ours.error ?? theirs.error ?? result.error
+  if (error) return <Note>Couldn't load this conflict: {error.message}</Note>
+  if (!ours.data || !theirs.data || !result.data) return <Loading />
+
+  const side = (names: string[], where: string, source: string, content: Content, divided = false) => {
+    const who = new Intl.ListFormat('en').format(names) || where
+    return (
+      <div role="group" aria-label={who} {...stylex.props(styles.side, divided && styles.divided)}>
+        <span {...stylex.props(shared.grow, shared.truncate, styles.who)}>
+          {who}
+          <span {...stylex.props(styles.where)}>
+            {names.length > 0 && `, ${where.toLowerCase()}`}
+            {content.kind === 'missing' && ', deleted the file'}
+          </span>
+        </span>
+        {onRestore && content.kind !== 'missing' && (
+          <Button size="sm" isDisabled={isRestoring} onPress={() => onRestore({ path, source: { commit: source } })}>
+            Restore this
+          </Button>
+        )}
+      </div>
+    )
+  }
+
+  const isBinary = ours.data.kind === 'binary' || theirs.data.kind === 'binary'
+  return (
+    <>
+      <div {...stylex.props(styles.sides)}>
+        {side(conflict.ours_by, 'In the editor', conflict.ours, ours.data)}
+        {side(conflict.theirs_by, 'On main', conflict.theirs, theirs.data, true)}
+      </div>
+      {isBinary ? (
+        <Note>This isn't a text file, so its versions can't be shown here.</Note>
+      ) : (
+        <Diff before={textOf(ours.data)} after={textOf(theirs.data)} layout="split" isConflict />
+      )}
+      <h4 {...stylex.props(styles.result)}>Committed result</h4>
+      {result.data.kind === 'text' ? (
+        <PlainText text={result.data.text} />
+      ) : (
+        <Note>{result.data.kind === 'missing' ? 'The file was deleted.' : "This isn't a text file, so it can't be shown here."}</Note>
+      )}
+    </>
+  )
+}
+
+const textOf = (content: Content) => (content.kind === 'text' ? content.text : '')
