@@ -117,7 +117,10 @@ test("an admin turns drafted descriptions off in the workspace's settings", asyn
   await expect(drafts).toBeChecked()
   await drafts.click({ force: true })
   await expect(drafts).not.toBeChecked()
-  await expect(drafts).toBeEnabled()
+  // Saving doesn't take the focus away, so the keyboard still closes the window.
+  await expect(drafts).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(drafts).toBeHidden()
 
   await page.reload()
   await expect(await openSettings()).not.toBeChecked()
