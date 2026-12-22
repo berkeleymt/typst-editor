@@ -1,5 +1,5 @@
 /**
- * Compiles the session's Typst files off the main thread, so typing never
+ * Compiles a workspace's Typst files off the main thread, so typing never
  * waits on a compile. Files are read lazily from the server (synchronously,
  * which a worker may do) and kept until their blob id changes; open files
  * come from the editor's live text instead.
@@ -29,8 +29,8 @@ function fetchSync(url: string): Uint8Array | undefined {
   return request.status === 200 ? new Uint8Array(request.response as ArrayBuffer) : undefined
 }
 
-/** Session files under `/`, and unpacked packages under `/@memory/`. */
-class SessionFiles implements FsAccessModel {
+/** Workspace files under `/`, and unpacked packages under `/@memory/`. */
+class WorkspaceFiles implements FsAccessModel {
   memory = new MemoryAccessModel()
 
   private load(path: string) {
@@ -66,9 +66,9 @@ class SessionFiles implements FsAccessModel {
  */
 class Packages implements PackageRegistry {
   private unpacked = new Map<string, string | undefined>()
-  private files: SessionFiles
+  private files: WorkspaceFiles
 
-  constructor(files: SessionFiles) {
+  constructor(files: WorkspaceFiles) {
     this.files = files
   }
 
@@ -95,14 +95,13 @@ class Packages implements PackageRegistry {
 let compiler: TypstCompiler | undefined
 const shadowed = new Set<string>()
 
-async function init(workspace: string, session: string) {
-  filesUrl = `/api/w/${workspace}/sessions/${session}/files`
+async function init() {
   // The same font files the server's PDF export uses.
   const names: string[] = await fetch('/api/typst/fonts').then((r) => r.json())
   const fonts = await Promise.all(
     names.map((name) => fetch(`/api/typst/fonts/${name}`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
   )
-  const files = new SessionFiles()
+  const files = new WorkspaceFiles()
   const created = createTypstCompiler()
   await created.init({
     getModule: () => compilerWasm,
@@ -151,10 +150,11 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
     .then(async () => {
       switch (message.type) {
         case 'init':
-          await init(message.workspace, message.session)
+          await init()
           post({ type: 'ready' })
           break
         case 'tree':
+          filesUrl = message.filesUrl
           tree = new Map(message.files.map((f) => [f.path, f.blob]))
           break
         case 'text':

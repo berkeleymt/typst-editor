@@ -18,8 +18,8 @@ function getRenderer() {
 }
 
 type Props = {
-  workspace: string
-  session: string
+  /** Where the files are read from: a session's or a commit's. */
+  filesUrl: string
   files: FileEntry[]
   /** The file to compile. */
   main: string
@@ -33,7 +33,7 @@ type Props = {
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ workspace, session, files, main, live, onClickPage, reveal }: Props) {
+export function Preview({ filesUrl, files, main, live, onClickPage, reveal }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -67,13 +67,13 @@ export function Preview({ workspace, session, files, main, live, onClickPage, re
           .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
       }
     }
-    send({ type: 'init', workspace, session })
+    send({ type: 'init' })
     return () => {
       created.terminate()
       worker.current = null
       setReady(false)
     }
-  }, [workspace, session])
+  }, [])
 
   const compile = useRef(() => {})
   useEffect(() => {
@@ -83,9 +83,10 @@ export function Preview({ workspace, session, files, main, live, onClickPage, re
   // Saved files changed (an autosave, an upload, someone else's edit to another file).
   useEffect(() => {
     if (!ready) return
-    worker.current?.postMessage({ type: 'tree', files: files.map(({ path, blob }) => ({ path, blob })) } satisfies ToWorker)
+    const tree = files.map(({ path, blob }) => ({ path, blob }))
+    worker.current?.postMessage({ type: 'tree', filesUrl, files: tree } satisfies ToWorker)
     compile.current()
-  }, [ready, files, main])
+  }, [ready, filesUrl, files, main])
 
   // The open file: recompile on every edit, ahead of the autosave.
   useEffect(() => {
