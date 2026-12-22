@@ -21,6 +21,7 @@ const styles = stylex.create({
   root: { position: 'relative', height: '100%', minHeight: 0, overflow: 'hidden' },
   editor: { height: '100%' },
   stuck: { position: 'absolute', insetInline: 0, top: 0, zIndex: 5, overflow: 'hidden' },
+  covered: { visibility: 'hidden' },
   header: {
     display: 'flex',
     alignItems: 'center',
@@ -182,8 +183,13 @@ const look = EditorView.theme({
   '.cm-gutters': { zIndex: '1' },
   '.cm-diff-header': { position: 'relative', zIndex: '2', marginLeft: 'calc(-1 * var(--numbers))' },
   '.cm-diff-numbers .cm-gutterElement': { minWidth: '40px', paddingInline: '8px 10px', textAlign: 'right' },
-  '.cm-gutterElement.cm-diff-added': { backgroundColor: color.diffAddedNumber, color: color.diffAdded, boxShadow: `inset 4px 0 ${color.diffAdded}` },
-  '.cm-gutterElement.cm-diff-removed': { backgroundColor: color.diffDeletedNumber, color: color.diffDeleted, boxShadow: `inset 4px 0 ${color.diffDeleted}` },
+  '.cm-gutterElement.cm-diff-added': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
+  '.cm-gutterElement.cm-diff-removed': { backgroundColor: color.diffDeletedNumber, color: color.diffDeleted },
+  '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)': { position: 'relative' },
+  '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)::before': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '4px' },
+  '.cm-gutterElement.cm-diff-added::before': { backgroundColor: color.diffAdded },
+  // Striped, as in the gutter of the editor.
+  '.cm-gutterElement.cm-diff-removed::before': { backgroundImage: `linear-gradient(0deg, transparent 50%, ${color.diffDeleted} 50%)`, backgroundSize: '2px 2px' },
   '.cm-line.cm-diff-added': { backgroundColor: color.diffAddedLine },
   '.cm-line.cm-diff-removed': { backgroundColor: color.diffDeletedLine },
   '.cm-diff-added .cm-diff-word': { backgroundColor: color.diffAddedWord },
@@ -351,7 +357,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
       {files.map((file) =>
         createPortal(
           <>
-            {row(file)}
+            <div {...stylex.props(file === top && styles.covered)}>{row(file)}</div>
             {below?.(file)}
           </>,
           headers.get(file.path)!,
