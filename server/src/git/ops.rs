@@ -357,6 +357,33 @@ pub fn read_file(repo: &Repository, commit: Oid, path: &str) -> Result<Option<Ve
     }
 }
 
+/// The content of each file at `commit` whose path is `wanted`, sorted by path.
+/// Doesn't read the others.
+pub fn read_files(
+    repo: &Repository,
+    commit: Oid,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<Vec<u8>>> {
+    let tree = repo.find_commit(commit)?.tree()?;
+    let mut found = Vec::new();
+    tree.walk(TreeWalkMode::PreOrder, |dir, entry| {
+        if entry.kind() == Some(ObjectType::Blob)
+            && let Ok(name) = entry.name()
+        {
+            let path = format!("{dir}{name}");
+            if wanted(&path) {
+                found.push((path, entry.id()));
+            }
+        }
+        TreeWalkResult::Ok
+    })?;
+    found.sort();
+    found
+        .into_iter()
+        .map(|(_, blob)| Ok(repo.find_blob(blob)?.content().to_vec()))
+        .collect()
+}
+
 /// Applies `changes` on top of the commit `refname` points at, as one new
 /// commit, and moves the ref to it. Changes that change nothing add no commit.
 pub fn commit_changes(

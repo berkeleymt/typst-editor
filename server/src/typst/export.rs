@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use ::typst::{
@@ -63,10 +63,12 @@ pub struct Job<'a> {
 
 impl Job<'_> {
     fn world(&self) -> Result<SessionWorld<'_>, ExportError> {
+        // Our own handle on the clone: reading objects doesn't need the repository's worker.
+        let repo = Repository::open_bare(self.repo)?;
         Ok(SessionWorld {
             main: file_id(self.main),
-            // Our own handle on the clone: reading objects doesn't need the repository's worker.
-            repo: Mutex::new(Repository::open_bare(self.repo)?),
+            fonts: Fonts::with_workspace(&repo, self.commit)?,
+            repo: Mutex::new(repo),
             commit: self.commit,
             utc_offset: self.utc_offset,
             packages: self.packages,
@@ -353,24 +355,49 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
     }
 }
 
+/// The most faces read from one font collection; real ones have a few dozen.
+const MAX_FACES: u32 = 256;
+
 struct Fonts {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
 }
 
-/// Parsed once; the same font files the browser preview loads.
-fn fonts() -> &'static Fonts {
-    static FONTS: OnceLock<Fonts> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        let fonts: Vec<Font> = super::fonts()
-            .into_iter()
-            .flat_map(|data| Font::iter(Bytes::new(data)))
-            .collect();
-        Fonts {
+impl Fonts {
+    fn new(fonts: Vec<Font>) -> Self {
+        Self {
             book: LazyHash::new(FontBook::from_fonts(&fonts)),
             fonts,
         }
-    })
+    }
+
+    /// The fonts bundled with Typst, parsed once.
+    fn bundled() -> Arc<Self> {
+        static FONTS: OnceLock<Arc<Fonts>> = OnceLock::new();
+        FONTS
+            .get_or_init(|| {
+                let files = super::fonts().into_iter().map(Bytes::new);
+                Arc::new(Self::new(files.flat_map(Font::iter).collect()))
+            })
+            .clone()
+    }
+
+    /// Every font file in the workspace, then the bundled fonts: of two that match equally
+    /// well Typst takes the first.
+    fn with_workspace(repo: &Repository, commit: Oid) -> anyhow::Result<Arc<Self>> {
+        let bundled = Self::bundled();
+        let mut fonts = Vec::new();
+        for data in ops::read_files(repo, commit, super::is_font)? {
+            let data = Bytes::new(data);
+            // `Font::iter` trusts the number of faces the file claims to have.
+            fonts.extend((0..MAX_FACES).filter_map(|face| Font::new(data.clone(), face)));
+        }
+        if fonts.is_empty() {
+            return Ok(bundled);
+        }
+        fonts.extend(bundled.fonts.iter().cloned());
+        Ok(Arc::new(Self::new(fonts)))
+    }
 }
 
 fn library() -> &'static LazyHash<Library> {
@@ -382,6 +409,7 @@ type Archive = HashMap<PathBuf, Vec<u8>>;
 
 struct SessionWorld<'a> {
     main: FileId,
+    fonts: Arc<Fonts>,
     repo: Mutex<Repository>,
     commit: Oid,
     utc_offset: i16,
@@ -389,7 +417,7 @@ struct SessionWorld<'a> {
     runtime: &'a Handle,
     files: Mutex<HashMap<FileId, FileResult<Bytes>>>,
     /// Unpacked `@preview` packages, by `name-version`.
-    archives: Mutex<HashMap<String, Result<std::sync::Arc<Archive>, PackageError>>>,
+    archives: Mutex<HashMap<String, Result<Arc<Archive>, PackageError>>>,
 }
 
 impl SessionWorld<'_> {
@@ -430,12 +458,12 @@ impl SessionWorld<'_> {
             .ok_or_else(not_found)
     }
 
-    fn archive(&self, spec: &PackageSpec) -> Result<std::sync::Arc<Archive>, PackageError> {
+    fn archive(&self, spec: &PackageSpec) -> Result<Arc<Archive>, PackageError> {
         let key = format!("{}-{}", spec.name, spec.version);
         if let Some(known) = self.archives.lock().unwrap().get(&key) {
             return known.clone();
         }
-        let loaded = self.load_archive(spec).map(std::sync::Arc::new);
+        let loaded = self.load_archive(spec).map(Arc::new);
         self.archives.lock().unwrap().insert(key, loaded.clone());
         loaded
     }
@@ -491,7 +519,7 @@ impl World for SessionWorld<'_> {
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
-        &fonts().book
+        &self.fonts.book
     }
 
     fn main(&self) -> FileId {
@@ -515,7 +543,7 @@ impl World for SessionWorld<'_> {
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        fonts().fonts.get(index).cloned()
+        self.fonts.fonts.get(index).cloned()
     }
 
     fn today(&self, offset: Option<i64>) -> Option<Datetime> {
