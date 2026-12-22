@@ -175,15 +175,48 @@ struct WorkspaceView {
     #[serde(flatten)]
     workspace: Workspace,
     role: Role,
-    sessions: Vec<EditSession>,
+    sessions: Vec<SessionSummary>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SessionSummary {
+    #[serde(flatten)]
+    session: EditSession,
+    /// The files it has changed, so people can tell sessions apart.
+    changed: Vec<String>,
 }
 
 async fn show(
     State(state): State<AppState>,
     access: Access<Read>,
 ) -> Result<Json<WorkspaceView>, ApiError> {
+    let open = db::open_sessions(&state.db, access.workspace.id).await?;
+    let sessions = if open.is_empty() {
+        Vec::new()
+    } else {
+        let repo = repo(&state, &access.workspace).await?;
+        repo.run(move |r| {
+            open.into_iter()
+                .map(|session| {
+                    // A session whose ref can't be read is still listed.
+                    let changed = (|| -> anyhow::Result<Vec<String>> {
+                        let base = Oid::from_str(&session.base_commit)?;
+                        let tip = ops::ref_head(r, &session.branch)?;
+                        Ok(ops::changed_files(r, base, tip)?
+                            .into_iter()
+                            .map(|f| f.path)
+                            .collect())
+                    })()
+                    .unwrap_or_default();
+                    Ok(SessionSummary { session, changed })
+                })
+                .collect()
+        })
+        .await?
+    };
     Ok(Json(WorkspaceView {
-        sessions: db::open_sessions(&state.db, access.workspace.id).await?,
+        sessions,
         workspace: access.workspace,
         role: access.role,
     }))

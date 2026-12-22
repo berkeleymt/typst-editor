@@ -58,8 +58,17 @@ function WorkspacePage() {
                 params={{ workspace: slug, session: s.id }}
                 className="flex items-baseline justify-between gap-4 px-4 py-3 hover:bg-accent"
               >
-                <span className="font-medium">{s.title}</span>
-                <span className="text-xs text-muted-foreground">active {timeAgo(s.last_activity_at)}</span>
+                <span className="min-w-0">
+                  <span className="block font-medium">{s.title}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {s.changed.length === 0
+                      ? 'No changes yet'
+                      : `Changes ${s.changed.slice(0, 3).join(', ')}${s.changed.length > 3 ? ` and ${s.changed.length - 3} more` : ''}`}
+                  </span>
+                </span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  started {timeAgo(s.created_at)}, active {timeAgo(s.last_activity_at)}
+                </span>
               </Link>
             </li>
           ))}

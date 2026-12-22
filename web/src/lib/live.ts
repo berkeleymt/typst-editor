@@ -206,6 +206,7 @@ export class SessionSocket extends Emitter {
     this.onTreeChange = onTreeChange
     this.connect()
     window.addEventListener('online', this.reconnectNow)
+    window.addEventListener('offline', this.wentOffline)
   }
 
   getConnection = () => this.connection
@@ -248,6 +249,19 @@ export class SessionSocket extends Emitter {
     }
   }
 
+  /** The browser says the network is gone; a socket can take minutes to notice by itself. */
+  private wentOffline = () => {
+    const ws = this.ws
+    if (!ws || this.closed) return
+    this.ws = null
+    ws.onclose = null
+    ws.close()
+    this.files.forEach(({ file }) => file.disconnected())
+    this.setConnection('offline')
+    // The browser's `online` event reconnects; this covers it never firing.
+    this.timer = window.setTimeout(() => this.connect(), 10_000)
+  }
+
   private reconnectNow = () => {
     if (this.ws || this.closed) return
     window.clearTimeout(this.timer)
@@ -286,6 +300,7 @@ export class SessionSocket extends Emitter {
     this.closed = true
     window.clearTimeout(this.timer)
     window.removeEventListener('online', this.reconnectNow)
+    window.removeEventListener('offline', this.wentOffline)
     this.files.forEach(({ file }) => file.close())
     this.files.clear()
     this.ws?.close()

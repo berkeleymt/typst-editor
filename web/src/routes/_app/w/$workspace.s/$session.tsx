@@ -259,7 +259,14 @@ function SessionPage() {
 
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-64 shrink-0 flex-col border-r">
-          <Search slug={slug} session={id} onOpen={open} />
+          <Search
+            slug={slug}
+            session={id}
+            onOpen={(path, line) => {
+              setGoTo({ path, line, column: 1 })
+              void open(path)
+            }}
+          />
           <div className="min-h-0 flex-1">
           <FileTree
             files={session.files}

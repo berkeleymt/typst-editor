@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 
 import { searchQuery } from '@/lib/api'
 
-type Props = { slug: string; session: string; onOpen: (path: string) => void }
+type Props = { slug: string; session: string; onOpen: (path: string, line: number) => void }
 
 /** Finds text across the session's files. */
 export function Search({ slug, session, onOpen }: Props) {
@@ -37,7 +37,7 @@ export function Search({ slug, session, onOpen }: Props) {
             <li key={`${hit.path}:${hit.line}`}>
               <button
                 type="button"
-                onClick={() => onOpen(hit.path)}
+                onClick={() => onOpen(hit.path, hit.line)}
                 className="block w-full rounded px-2 py-1 text-left hover:bg-accent"
               >
                 <span className="block truncate text-xs text-muted-foreground">
