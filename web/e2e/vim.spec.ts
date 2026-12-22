@@ -58,3 +58,34 @@ test('an iPad, which says it is a Mac, keeps a place to type for its keyboard', 
   await page.keyboard.press('l')
   await expect(content).toHaveAttribute('contenteditable', 'true')
 })
+
+test('read only text shows the cursor only with vim keys on', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
+  const { page } = alice
+  await alice.discardSession()
+  await page.goto(alice.session.page('main.typ'))
+  await page.locator('.cm-line').nth(1).click()
+  const shownCursors = page.locator('.cm-cursor, .cm-fat-cursor').filter({ visible: true })
+  const colorOf = (line: number) =>
+    page.locator('.cm-lineNumbers .cm-gutterElement').filter({ hasText: String(line), visible: true }).evaluate((number) => getComputedStyle(number).color)
+  await expect(page.locator('.cm-activeLineGutter').filter({ hasText: '2' })).toBeVisible()
+  await expect(shownCursors).toHaveCount(0)
+  expect(await colorOf(2)).toBe(await colorOf(1))
+
+  await alice.toggleVim()
+  await page.locator('.cm-line').nth(1).click()
+  await page.keyboard.press('0')
+  const block = page.locator('.cm-fat-cursor')
+  await expect(block).toBeVisible()
+  await expect(block).toHaveText('t')
+  await page.keyboard.press('k')
+  await expect(block).toHaveText('o')
+  expect(await colorOf(1)).not.toBe(await colorOf(2))
+
+  await page.keyboard.press('x')
+  expect(await alice.text()).toBe('one\ntwo\nthree')
+
+  await alice.toggleVim()
+  await expect(shownCursors).toHaveCount(0)
+  expect(await colorOf(2)).toBe(await colorOf(1))
+})

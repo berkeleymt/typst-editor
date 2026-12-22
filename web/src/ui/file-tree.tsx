@@ -91,7 +91,7 @@ type Props = {
   canEdit: boolean
   /** Low rows with a line down each open folder. */
   tight?: boolean
-  /** Straight on the window, with no line under the title. */
+  /** Straight on the window, with no line under the title until the list is scrolled. */
   bare?: boolean
   onSelect: (path: string) => void
   /** A file was double-clicked. */
@@ -118,6 +118,7 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
 export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
+  const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
   const context = useContextMenu('File actions')
@@ -275,7 +276,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={title} flush={tight} bare={bare}>
+      <PaneHeader title={title} flush={tight} bare={bare} scrolled={scrolled}>
         {canEdit && (
           <>
             <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
@@ -289,6 +290,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
       </PaneHeader>
       <div
         {...stylex.props(styles.tree, tight && styles.tightTree, bare && styles.bareTree)}
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         onContextMenu={openMenu}
         onDoubleClick={(e) => {
           const path = (e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key
