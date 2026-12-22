@@ -146,13 +146,13 @@ test('commits are found by their words, person, files and id', async ({ startSes
 test("a file's history counts only its own lines, also when another file had its old name", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main.\n', 'draft.typ': 'One.\nTwo.\nThree.\n' }, 'Alice')
   await alice.rename('draft.typ', 'final.typ')
-  await alice.commit('Finish the draft')
+  await alice.commitIfChanged('Finish the draft')
   await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nGray.\n')
-  await alice.commit('Start another draft')
+  await alice.commitIfChanged('Start another draft')
   await alice.replace('final.typ', 'One.\nTwo.\nThree.\nFour.\n')
   await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nPink.\n')
   await alice.rename('draft.typ', 'notes.typ')
-  await alice.commit('Edit both')
+  await alice.commitIfChanged('Edit both')
 
   const { page } = alice
   await openHistory(alice)
