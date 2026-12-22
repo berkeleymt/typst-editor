@@ -39,7 +39,7 @@ const styles = stylex.create({
   deleted: { color: color.bad },
 })
 
-const kinds = { added: 'Added', modified: '', deleted: 'Deleted', renamed: 'Renamed' }
+const kinds = { added: 'Added', modified: 'Changed', deleted: 'Deleted', renamed: 'Renamed' }
 
 type Props = {
   slug: string
@@ -66,8 +66,9 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
   // Git doesn't say so when settling a conflict kept the file deleted.
   const result = useQuery({ ...contentQuery(slug, { commit: entry.id }, file.path), enabled: !!settled })
   const version = settled && result.data?.kind !== 'text' && result.data?.kind !== 'binary' ? null : versionIn(entry, file)
-  const kind = settled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
   const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
+  const isPlain = entry.kind === 'saved' || (file.kind === 'modified' && !!lines)
+  const kind = settled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : isPlain ? '' : kinds[file.kind]
   return (
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
       <div {...stylex.props(styles.header)}>
