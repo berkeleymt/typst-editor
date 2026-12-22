@@ -427,7 +427,7 @@ async fn show_session(
             Ok((
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
-                ops::conflicts(r, &branch, base, tip)?,
+                ops::conflicts(r, &branch, base, tip, &renames)?,
             ))
         })
         .await?
@@ -467,6 +467,7 @@ async fn discard_session(
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     let (ctx, db, session_id) = (ctx(&session, &repo), state.db.clone(), session.id);
+    let (workspace_id, user_id) = (access.workspace.id, access.user.id.clone());
     // In a task of its own, so that it is seen through even if the request is
     // dropped: a closed session with people still in it would lose their edits.
     tokio::spawn(async move {
@@ -476,6 +477,30 @@ async fn discard_session(
             .collab
             .exclusive(&ctx, move || async move {
                 let closed: anyhow::Result<()> = async {
+                    // As with one file, what is dropped can still be put back.
+                    let session = db::open_session(&db, workspace_id, session_id)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
+                    let base = Oid::from_str(&session.base_commit)?;
+                    let renames = db::session_renames(&db, session_id).await?;
+                    let refname = session.branch.clone();
+                    let dropped = repo
+                        .run(move |r| {
+                            let tip = ops::ref_head(r, &refname)?;
+                            let mut dropped = Vec::new();
+                            let changed = ops::changed_files(r, base, tip)?;
+                            for file in ops::with_renames(changed, &renames) {
+                                if let Some(content) = ops::read_file(r, tip, &file.path)? {
+                                    // A renamed file goes back to its old name.
+                                    dropped.push((file.from.unwrap_or(file.path), content));
+                                }
+                            }
+                            Ok(dropped)
+                        })
+                        .await?;
+                    for (path, content) in &dropped {
+                        db::save_version(&db, session_id, path, content, &user_id).await?;
+                    }
                     db::close_session(&db, session_id).await?;
                     repo.run(move |r| ops::delete_ref(r, &session.branch)).await
                 }
@@ -736,8 +761,12 @@ struct Restore {
 }
 
 enum Restored {
-    /// The id the replaced content was saved under; `None` if there was no file.
-    Done(Option<Uuid>),
+    Done {
+        /// The id the replaced content was saved under; `None` if there was no file.
+        kept: Option<Uuid>,
+        /// The other files that went, to make room for this one.
+        removed: Vec<String>,
+    },
     /// The file already is that version: nobody edited anything.
     Unchanged,
     EditedBy(Vec<db::FileEditor>),
@@ -774,16 +803,10 @@ async fn restore(
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<Restored> = async {
-                if let (Some(as_of), false) = (request.as_of, request.force) {
-                    let others =
-                        db::file_editors_since(&db, session_id, &file, as_of, &user_id).await?;
-                    if !others.is_empty() {
-                        return Ok(Restored::EditedBy(others));
-                    }
-                }
-                let content = match source {
+                let version = match source {
                     Ok(commit) => {
                         let file = file.clone();
+                        let renames = db::session_renames(&db, session_id).await?;
                         repo.run(move |r| {
                             // Only history, as in `read_file_at`.
                             let head = ops::branch_head(r, &branch)?;
@@ -792,45 +815,94 @@ async fn restore(
                             {
                                 return Ok(None);
                             }
-                            ops::read_file(r, commit, &file)
+                            if let Some(entry) = ops::file_entry(r, commit, &file)? {
+                                return Ok(Some(entry));
+                            }
+                            let renamed = renames.iter().find(|(_, to)| *to == file);
+                            let name = renamed.map_or(&file, |(from, _)| from);
+                            match ops::name_at(r, head, commit, name)? {
+                                Some(name) => ops::file_entry(r, commit, &name),
+                                None => Ok(None),
+                            }
                         })
                         .await?
                     }
-                    Err(saved) => db::saved_version_content(&db, workspace_id, saved).await?,
+                    Err(saved) => {
+                        match db::saved_version_content(&db, workspace_id, saved).await? {
+                            Some(content) => {
+                                let (refname, file) = (refname.clone(), file.clone());
+                                repo.run(move |r| {
+                                    let tip = ops::ref_head(r, &refname)?;
+                                    ops::content_entry(r, tip, &file, &content).map(Some)
+                                })
+                                .await?
+                            }
+                            None => None,
+                        }
+                    }
                 };
-                let Some(content) = content else {
+                let (current, replaced) = {
+                    let (refname, file) = (refname.clone(), file.clone());
+                    repo.run(move |r| {
+                        let tip = ops::ref_head(r, &refname)?;
+                        Ok((
+                            ops::file_entry(r, tip, &file)?,
+                            ops::in_the_way(r, tip, &file)?,
+                        ))
+                    })
+                    .await?
+                };
+                if let (Some(as_of), false) = (request.as_of, request.force) {
+                    // Also of what goes to make room for the file.
+                    let mut others: Vec<db::FileEditor> = Vec::new();
+                    for path in replaced.iter().map(|(path, _)| path).chain([&file]) {
+                        for editor in
+                            db::file_editors_since(&db, session_id, path, as_of, &user_id).await?
+                        {
+                            if !others.iter().any(|other| other.id == editor.id) {
+                                others.push(editor);
+                            }
+                        }
+                    }
+                    if !others.is_empty() {
+                        return Ok(Restored::EditedBy(others));
+                    }
+                }
+                let Some(version) = version else {
                     return Ok(Restored::NoSuchVersion);
                 };
-                let current = {
-                    let (refname, file) = (refname.clone(), file.clone());
-                    repo.run(move |r| ops::read_file(r, ops::ref_head(r, &refname)?, &file))
-                        .await?
-                };
-                if current.as_deref() == Some(content.as_slice()) {
+                if current == Some(version) {
                     return Ok(Restored::Unchanged);
                 }
-                let kept = match current {
-                    Some(current) => {
-                        Some(db::save_version(&db, session_id, &file, &current, &user_id).await?)
+                let (mut kept, mut removed) = (None, Vec::new());
+                let by = std::slice::from_ref(&user_id);
+                for (path, content) in &replaced {
+                    let saved = db::save_version(&db, session_id, path, content, &user_id).await?;
+                    if *path == file {
+                        kept = Some(saved);
+                    } else {
+                        db::record_file_edits(&db, session_id, path, by).await?;
+                        removed.push(path.clone());
                     }
-                    None => None,
-                };
-                let change = Change::Put {
-                    path: file,
-                    content,
-                };
-                repo.run(move |r| ops::commit_changes(r, &refname, &[change], &author, "Autosave"))
+                }
+                repo.run(move |r| ops::put_back(r, &refname, &[(file, Some(version))], &author))
                     .await?;
-                Ok(Restored::Done(kept))
+                Ok(Restored::Done { kept, removed })
             }
             .await;
-            let changed = matches!(done, Ok(Restored::Done(_)));
-            (done, changed.then_some(Reset::Paths(vec![path])))
+            let reset = match &done {
+                Ok(Restored::Done { removed, .. }) => {
+                    let changed = removed.iter().cloned().chain([path]);
+                    Some(Reset::Paths(changed.collect()))
+                }
+                _ => None,
+            };
+            (done, reset)
         })
         .await??;
 
     match restored {
-        Restored::Done(kept) => {
+        Restored::Done { kept, .. } => {
             db::record_edit(&state.db, session.id).await?;
             let by = std::slice::from_ref(&access.user.id);
             db::record_file_edits(&state.db, session.id, &request.path, by).await?;
@@ -929,6 +1001,7 @@ async fn discard_file(
                                 &branch,
                                 base,
                                 &refname,
+                                &path,
                                 &path,
                                 ops::Keep::Theirs,
                                 ops::Seen::default(),
@@ -1294,25 +1367,59 @@ async fn pdf(
     query: &PdfQuery,
 ) -> Result<Response, ApiError> {
     let main = clean_path(&query.main)?;
-    let name = main
-        .rsplit('/')
-        .next()
-        .unwrap_or(&main)
-        .trim_end_matches(".typ");
-    // Only plain characters can go in the header; the name is just a suggestion.
-    let name: String = name
+    let name = main.rsplit('/').next().unwrap_or(&main);
+    let name = name.strip_suffix(".typ").unwrap_or(name).to_owned();
+    let made = typst_job(state, at, main, query.utc_offset, Task::Pdf).await;
+    let ((), bytes) = match made {
+        // A PDF is opened in a tab of its own, so its problems are for a person to read there.
+        Err(ApiError::Unprocessable(details)) => {
+            return Ok(
+                (StatusCode::UNPROCESSABLE_ENTITY, problems(&name, &details)).into_response(),
+            );
+        }
+        made => made?,
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "application/pdf".to_owned()),
+        (header::CONTENT_DISPOSITION, disposition(&name)),
+    ];
+    Ok((headers, bytes).into_response())
+}
+
+/// Why there is no PDF, as plain text.
+fn problems(name: &str, details: &serde_json::Value) -> String {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    let mut lines = vec![format!(
+        "Couldn't make {name}.pdf: {}.",
+        text(&details["error"])
+    )];
+    for problem in details["diagnostics"].as_array().into_iter().flatten() {
+        let place = match (problem["path"].as_str(), problem["line"].as_u64()) {
+            (Some(path), Some(line)) => format!("{path}, line {line}: "),
+            (Some(path), None) => format!("{path}: "),
+            _ => String::new(),
+        };
+        lines.push(format!("\n{place}{}", text(&problem["message"])));
+        for hint in problem["hints"].as_array().into_iter().flatten() {
+            lines.push(format!("  Hint: {}", text(hint)));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Shows the PDF in the browser, to be saved as `name`.
+fn disposition(name: &str) -> String {
+    // Browsers use `filename*`, which can have any letters; `filename` is for anything older.
+    let plain: String = name
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let ((), bytes) = typst_job(state, at, main, query.utc_offset, Task::Pdf).await?;
-    let headers = [
-        (header::CONTENT_TYPE, "application/pdf".to_owned()),
-        (
-            header::CONTENT_DISPOSITION,
-            format!("inline; filename=\"{name}.pdf\""),
-        ),
-    ];
-    Ok((headers, bytes).into_response())
+    let plain = match plain.trim() {
+        "" => "document",
+        plain => plain,
+    };
+    let full = percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
+    format!("inline; filename=\"{plain}.pdf\"; filename*=UTF-8''{full}.pdf")
 }
 
 #[derive(Deserialize)]
@@ -1754,7 +1861,7 @@ async fn restore_all(
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<RestoredAll> = async {
                 // Each file that differs: what the session has, and what the commit had.
-                type Differing = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+                type Differing = (String, Option<Vec<u8>>, Option<ops::Entry>);
                 let differing: Vec<Differing> = {
                     let refname = refname.clone();
                     repo.run(move |r| {
@@ -1763,7 +1870,7 @@ async fn restore_all(
                             .into_iter()
                             .map(|file| {
                                 let now = ops::read_file(r, tip, &file.path)?;
-                                let then = ops::read_file(r, commit, &file.path)?;
+                                let then = ops::file_entry(r, commit, &file.path)?;
                                 Ok((file.path, now, then))
                             })
                             .collect()
@@ -1788,7 +1895,7 @@ async fn restore_all(
                 }
 
                 let mut files = Vec::new();
-                let mut changes = Vec::new();
+                let mut versions = Vec::new();
                 for (path, now, then) in differing {
                     if then.is_none() {
                         db::forget_renames_to(&db, session_id, &path).await?;
@@ -1799,20 +1906,12 @@ async fn restore_all(
                         }
                         None => None,
                     };
-                    changes.push(match then {
-                        Some(content) => Change::Put {
-                            path: path.clone(),
-                            content,
-                        },
-                        None => Change::Delete { path: path.clone() },
-                    });
+                    versions.push((path.clone(), then));
                     files.push((path, kept));
                 }
-                if !changes.is_empty() {
-                    repo.run(move |r| {
-                        ops::commit_changes(r, &refname, &changes, &author, "Autosave")
-                    })
-                    .await?;
+                if !versions.is_empty() {
+                    repo.run(move |r| ops::put_back(r, &refname, &versions, &author))
+                        .await?;
                 }
                 Ok(RestoredAll::Done(files))
             }
@@ -1994,7 +2093,7 @@ async fn commit(
                         let (refname, renames) = (session.branch.clone(), renames.clone());
                         let both = repo.run(move |r| {
                             let changed = ops::changed_files(r, base, ops::ref_head(r, &refname)?)?;
-                            Ok(ops::with_both_sides(paths, &changed, &renames))
+                            Ok(ops::with_needed(paths, &changed, &renames))
                         });
                         Some(both.await?)
                     }
@@ -2029,12 +2128,17 @@ async fn commit(
                                 if !paths.iter().all(known) {
                                     return Ok(None);
                                 }
+                                let paths = ops::with_needed(paths, &changed, &renames);
                                 // Only the chosen files' settled conflicts are recorded.
                                 settled.retain(|f| paths.contains(&f.path));
-                                Some(ops::with_both_sides(paths, &changed, &renames))
+                                Some(paths)
                             }
                             None => None,
                         };
+                        for file in &mut settled {
+                            file.path_before =
+                                ops::name_before(r, base, tip, &renames, &file.path)?;
+                        }
                         // Set if the session's base moved without a commit being made.
                         let mut moved = None;
                         let mut attempt = 1;
@@ -2064,8 +2168,9 @@ async fn commit(
                                 }
                                 None => tip,
                             };
-                            let outcome =
-                                ops::squash(r, &branch, base, chosen, &author, &message, &settled)?;
+                            let outcome = ops::squash(
+                                r, &branch, base, chosen, &author, &message, &settled, &renames,
+                            )?;
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(Some((outcome, None, moved, paths)));
                             };
@@ -2274,10 +2379,9 @@ async fn resolve(
                     .ok_or_else(|| anyhow::anyhow!("the session was closed"))?;
                 let base = Oid::from_str(&session.base_commit)?;
                 let (refname, file) = (session.branch.clone(), path.clone());
+                let renames = db::session_renames(&db, session_id).await?;
                 let (resolved, before, after, started_from, folder) = repo
                     .run(move |r| {
-                        let started_from = ops::started_from(r, base, &file)?;
-                        let before = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         let tip = ops::ref_head(r, &refname)?;
                         // Where the session has a folder, taking the other side
                         // replaces every file in it.
@@ -2288,14 +2392,26 @@ async fn resolve(
                         };
                         // Nothing to settle: taking a side would drop the other's
                         // changes that merge cleanly.
-                        if !ops::is_conflicting(r, &branch, base, tip, &file)? {
+                        if !ops::is_conflicting(r, &branch, base, tip, &renames, &file)? {
                             return Ok((Resolved::Stale, None, None, None, folder));
                         }
+                        let name_before = ops::name_before(r, base, tip, &renames, &file)?;
+                        let started_from = ops::started_from(r, base, &name_before)?;
+                        let before = ops::read_file(r, tip, &file)?;
                         let seen = ops::Seen {
                             mine: mine_version.as_deref(),
                             theirs: theirs_seen.as_ref().map(|seen| seen.as_deref()),
                         };
-                        let resolved = ops::resolve(r, &branch, base, &refname, &file, keep, seen)?;
+                        let resolved = ops::resolve(
+                            r,
+                            &branch,
+                            base,
+                            &refname,
+                            &file,
+                            &name_before,
+                            keep,
+                            seen,
+                        )?;
                         let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
                         Ok((resolved, before, after, started_from, folder))
                     })

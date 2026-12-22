@@ -486,6 +486,7 @@ pub async fn settled_conflicts(
         .into_iter()
         .map(
             |(path, ours, base_version, edited_by)| crate::git::ops::Settled {
+                path_before: path.clone(),
                 path,
                 ours,
                 base_version,
