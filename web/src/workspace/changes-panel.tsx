@@ -110,19 +110,19 @@ export function ChangesPanel({ heading, slug, session, branch, changes, renames,
   }
   return (
     <section aria-label="Changes" {...stylex.props(styles.root)}>
-      <PaneHeader flush bare title={heading}>
-        <Checkbox
-          aria-label="All files"
-          isSelected={picked.length > 0 && picked.length === allowed.length}
-          isIndeterminate={picked.length > 0 && picked.length < allowed.length}
-          isDisabled={allowed.length === 0}
-          onChange={(isTicked) => tick(allowed, isTicked)}
-        />
-      </PaneHeader>
       <div role="group" aria-label="Files to commit" {...stylex.props(styles.files)}>
         <FileTree
           title="Changed files"
-          heading={null}
+          heading={heading}
+          actions={
+            <Checkbox
+              aria-label="All files"
+              isSelected={picked.length > 0 && picked.length === allowed.length}
+              isIndeterminate={picked.length > 0 && picked.length < allowed.length}
+              isDisabled={allowed.length === 0}
+              onChange={(isTicked) => tick(allowed, isTicked)}
+            />
+          }
           tight
           bare
           files={paths}

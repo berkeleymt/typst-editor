@@ -385,3 +385,19 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   await bob.commit('Edit together')
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
 })
+
+test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {
+  const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
+  const [alice] = await startSession({ 'main.typ': 'Main', ...files }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const header = page.getByText('Files', { exact: true }).locator('..')
+  const tree = page.getByRole('treegrid', { name: 'Files' })
+  await expect(tree.getByRole('row', { name: 'part-10.typ' })).toBeVisible()
+  await expect(header).toHaveCSS('box-shadow', 'none')
+  await tree.hover()
+  await page.mouse.wheel(0, 45)
+  await expect(header).not.toHaveCSS('box-shadow', 'none')
+  await page.mouse.wheel(0, -100)
+  await expect(header).toHaveCSS('box-shadow', 'none')
+})

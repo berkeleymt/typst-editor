@@ -55,7 +55,8 @@ const styles = stylex.create({
   errorInside: { backgroundColor: color.bad },
   error: { display: 'grid', flexShrink: 0, color: color.bad },
   added: { color: color.ok },
-  modified: { color: color.accentText },
+  modified: { color: color.warn },
+  renamed: { color: color.accentText },
   removed: { color: color.bad },
   conflict: { color: color.warn },
   input: {
@@ -77,7 +78,7 @@ const marks = {
   added: { letter: 'A', name: 'added', style: styles.added },
   modified: { letter: 'M', name: 'changed', style: styles.modified },
   deleted: { letter: 'D', name: 'deleted', style: styles.removed },
-  renamed: { letter: 'R', name: 'renamed', style: styles.modified },
+  renamed: { letter: 'R', name: 'renamed', style: styles.renamed },
   conflict: { letter: '!', name: 'also changed on the main branch', style: styles.conflict },
 }
 
@@ -94,8 +95,9 @@ type Naming = { kind: 'new'; dir: string } | { kind: 'rename' | 'move'; path: st
 type Props = {
   /** Names the tree, and heads it unless there is a `heading`. */
   title: string
-  /** Null for no header at all. */
   heading?: ReactNode
+  /** At the right of the header. */
+  actions?: ReactNode
   files: string[]
   selected?: string
   changes?: Map<string, ChangeKind>
@@ -113,7 +115,7 @@ type Props = {
   canEdit?: boolean
   /** Low rows with a line down each open folder. */
   tight?: boolean
-  /** Straight on the window, with no line under the title. */
+  /** Straight on the window, with no line under the title until the list is scrolled. */
   bare?: boolean
   onSelect: (path: string) => void
   /** A file was double-clicked. */
@@ -143,9 +145,10 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
+  const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
   const context = useContextMenu('File actions')
@@ -332,22 +335,22 @@ export function FileTree({ title, heading, files, selected, changes, renames, er
 
   return (
     <div {...stylex.props(styles.root)}>
-      {heading !== null && (
-        <PaneHeader title={heading ?? title} flush={tight} bare={bare}>
-          {canEdit && (
-            <>
-              <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
-                <FilePlus size={15} />
-              </IconButton>
-              <IconButton label="Upload files" size="sm" onPress={() => startUpload(target)}>
-                <Upload size={15} />
-              </IconButton>
-            </>
-          )}
-        </PaneHeader>
-      )}
+      <PaneHeader title={heading ?? title} flush={tight} bare={bare} scrolled={scrolled}>
+        {actions}
+        {canEdit && (
+          <>
+            <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
+              <FilePlus size={15} />
+            </IconButton>
+            <IconButton label="Upload files" size="sm" onPress={() => startUpload(target)}>
+              <Upload size={15} />
+            </IconButton>
+          </>
+        )}
+      </PaneHeader>
       <div
         {...stylex.props(styles.tree, tight && styles.tightTree, bare && styles.bareTree)}
+        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         onContextMenu={openMenu}
         onDoubleClick={(e) => {
           const path = (e.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key
