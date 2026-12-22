@@ -42,6 +42,17 @@ export function diffRows(before: string, after: string): DiffRow[] {
   return rows
 }
 
+/** Lines `from` to `to`, counted from 0 and without the last, that took the place of `old_from` to `old_to`. */
+export type ChangedLines = { from: number; to: number; old_from: number; old_to: number }
+
+/** Which lines the changed rows from `start` to `end` are. */
+export function linesIn(rows: DiffRow[], start: number, end: number): ChangedLines {
+  const run = rows.slice(start, end)
+  const from = rows[start - 1]?.after?.number ?? 0
+  const old_from = rows[start - 1]?.before?.number ?? 0
+  return { from, to: from + run.filter((row) => row.after).length, old_from, old_to: old_from + run.filter((row) => row.before).length }
+}
+
 /** How many lines were added and removed, or null if that takes too long to work out. */
 export function countLines(before: string, after: string): { added: number; removed: number } | null {
   // A whole file has nothing to be compared with, so it's counted however long that takes.

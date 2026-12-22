@@ -1,6 +1,6 @@
 //! Reading the commits of a branch.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -9,9 +9,10 @@ use git2::{Oid, Repository};
 use serde::Serialize;
 
 use super::{
-    ChangeKind, ChangedFile, EDITED_BY_TRAILER, FORK_SEARCH, SETTLED_TRAILER, entry_at, file_entry,
-    list_files,
+    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, FORK_SEARCH, SETTLED_TRAILER, content_entry,
+    entry_at, file_entry, list_files,
 };
+use crate::git::parts;
 
 /// A conflict settled by a commit. Either original can be read at its commit
 /// and restored from it.
@@ -121,6 +122,8 @@ pub struct LogCommit {
     /// The whole description, which `summary` is the first paragraph of.
     pub message: String,
     pub files: Vec<ChangedFile>,
+    /// What the file asked about was called in it.
+    pub path: Option<String>,
     pub resolved: Option<ResolvedConflict>,
 }
 
@@ -139,17 +142,89 @@ pub struct LogFilter {
 /// The files each commit changed, kept once worked out: comparing thousands of
 /// commits takes seconds, and a commit never changes.
 #[derive(Default)]
-pub struct ChangesCache(Mutex<HashMap<Oid, Arc<[ChangedFile]>>>);
+pub struct ChangesCache {
+    files: Mutex<HashMap<Oid, Arc<[ChangedFile]>>>,
+    lines: Mutex<HashMap<Oid, LineCounts>>,
+}
+
+/// How many lines a change adds and removes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct LineCount {
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// The line counts of a commit's text files, by path.
+pub type LineCounts = BTreeMap<String, LineCount>;
 
 impl ChangesCache {
     fn of(&self, repo: &Repository, commit: &git2::Commit) -> Result<Arc<[ChangedFile]>> {
-        if let Some(files) = self.0.lock().unwrap().get(&commit.id()) {
+        if let Some(files) = self.files.lock().unwrap().get(&commit.id()) {
             return Ok(files.clone());
         }
         let files: Arc<[ChangedFile]> = commit_changes_of(repo, commit)?.into();
-        self.0.lock().unwrap().insert(commit.id(), files.clone());
+        self.files
+            .lock()
+            .unwrap()
+            .insert(commit.id(), files.clone());
         Ok(files)
     }
+
+    pub fn lines_of(&self, repo: &Repository, commit: Oid) -> Result<LineCounts> {
+        if let Some(lines) = self.lines.lock().unwrap().get(&commit) {
+            return Ok(lines.clone());
+        }
+        let commit = repo.find_commit(commit)?;
+        let new = commit.tree()?;
+        let old = commit.parent(0).ok().map(|c| c.tree()).transpose()?;
+        // Links to other repositories have no content here.
+        let read = |tree: &git2::Tree, path: &str| -> Option<Vec<u8>> {
+            let entry = tree.get_path(Path::new(path)).ok()?;
+            Some(repo.find_blob(entry.id()).ok()?.content().to_vec())
+        };
+        let mut lines = LineCounts::new();
+        for file in self.of(repo, &commit)?.iter() {
+            let from = file.from.as_ref().unwrap_or(&file.path);
+            let before = old.as_ref().and_then(|tree| read(tree, from));
+            let after = read(&new, &file.path);
+            if before.is_none() && after.is_none() {
+                continue;
+            }
+            let count = count_lines(before.unwrap_or_default(), after.unwrap_or_default())?;
+            if let Some(count) = count {
+                lines.insert(file.path.clone(), count);
+            }
+        }
+        let id = commit.id();
+        self.lines.lock().unwrap().insert(id, lines.clone());
+        Ok(lines)
+    }
+}
+
+/// `None` unless both are text.
+fn count_lines(before: Vec<u8>, after: Vec<u8>) -> Result<Option<LineCount>> {
+    let (Some(before), Some(after)) = (text_lines(before), text_lines(after)) else {
+        return Ok(None);
+    };
+    let (before, after) = (before.as_bytes(), after.as_bytes());
+    let patch = git2::Patch::from_buffers(before, None, after, None, None)?;
+    let (_, added, removed) = patch.line_stats()?;
+    Ok(Some(LineCount { added, removed }))
+}
+
+/// Text with every line ended the same way, also the last: only what a line
+/// says makes it another line, as in the comparisons the page shows.
+fn text_lines(content: Vec<u8>) -> Option<String> {
+    let text = String::from_utf8(content).ok()?;
+    if text.contains('\0') {
+        return None;
+    }
+    let mut text = text.replace("\r\n", "\n");
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    Some(text)
 }
 
 /// What the file called `path` at `head` was called at `commit`, an earlier
@@ -258,6 +333,95 @@ pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec
     Ok(files)
 }
 
+/// One change of a commit to a file: lines `from` to `to` (counted from 0, the
+/// last one not included) took the place of `old_from` to `old_to` of the
+/// version before it.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub struct ChangedLines {
+    pub from: usize,
+    pub to: usize,
+    pub old_from: usize,
+    pub old_to: usize,
+}
+
+pub enum Undone {
+    /// The file without the change; `None` if there is no file without it.
+    To(Option<Entry>),
+    /// What the commit changed was edited since.
+    Overlaps,
+}
+
+/// The file `path` at `tip` without what `commit` changed in it, or without
+/// just `change`; `asked` is its name at `commit`. `None` if the commit
+/// didn't change it.
+pub fn undo(
+    repo: &Repository,
+    commit: Oid,
+    asked: &str,
+    change: Option<ChangedLines>,
+    tip: Oid,
+    path: &str,
+) -> Result<Option<Undone>> {
+    let commit = repo.find_commit(commit)?;
+    let files = commit_changes_of(repo, &commit)?;
+    let Some(file) = files.into_iter().find(|file| file.path == asked) else {
+        return Ok(None);
+    };
+    let after = file_entry(repo, commit.id(), asked)?;
+    let before = match (file.kind, commit.parent(0)) {
+        (ChangeKind::Added, _) | (_, Err(_)) => None,
+        (_, Ok(parent)) => {
+            let name = file.from.as_deref().unwrap_or(asked);
+            file_entry(repo, parent.id(), name)?
+        }
+    };
+    let now = file_entry(repo, tip, path)?;
+    if change.is_none() && (now == after || now == before) {
+        return Ok(Some(Undone::To(before)));
+    }
+    let mode = |entry: Option<Entry>| entry.map(|(_, mode)| mode);
+    let (mode_before, mode_after, mode_now) = (mode(before), mode(after), mode(now));
+    // What a link says is not text to merge with a file's.
+    let is_link = |(_, mode): &Entry| *mode == i32::from(git2::FileMode::Link);
+    let text = |entry: Option<Entry>| {
+        let entry = entry.filter(|entry| !is_link(entry))?;
+        let content = repo.find_blob(entry.0).ok()?.content().to_vec();
+        let text = String::from_utf8(content).ok()?;
+        (!text.contains('\0')).then_some(text)
+    };
+    let (Some(before), Some(after), Some(now)) = (text(before), text(after), text(now)) else {
+        return Ok(Some(Undone::Overlaps));
+    };
+    let without = match change {
+        Some(change) => match put_lines_back(&before, &after, change) {
+            Some(text) => text,
+            None => return Ok(None),
+        },
+        None => before,
+    };
+    let Some(undone) = parts::also(&after, &now, &without)? else {
+        return Ok(Some(Undone::Overlaps));
+    };
+    let mut entry = content_entry(repo, tip, path, undone.as_bytes())?;
+    if let (None, Some(mode)) = (change, mode_before)
+        && mode_now == mode_after
+    {
+        entry.1 = mode;
+    }
+    Ok(Some(Undone::To(Some(entry))))
+}
+
+/// `after` with one change taken back; `None` if there are no such lines.
+fn put_lines_back(before: &str, after: &str, change: ChangedLines) -> Option<String> {
+    let old: Vec<_> = before.split_inclusive('\n').collect();
+    let new: Vec<_> = after.split_inclusive('\n').collect();
+    let back = old.get(change.old_from..change.old_to)?;
+    new.get(change.from..change.to)?;
+    Some(parts::join(
+        &[&new[..change.from], back, &new[change.to..]].concat(),
+    ))
+}
+
 fn log_commit(
     repo: &Repository,
     changes: &ChangesCache,
@@ -279,6 +443,7 @@ fn log_commit(
             .to_owned(),
         message: String::from_utf8_lossy(commit.message_bytes()).into_owned(),
         files: changes.of(repo, commit)?.to_vec(),
+        path: path.map(str::to_owned),
         resolved: resolved_conflict(repo, commit, path),
     })
 }
@@ -359,6 +524,53 @@ pub fn log(
     Ok((commits, names))
 }
 
+/// The nearest commit in `listed`, from this one back along first parents.
+pub fn first_listed(
+    repo: &Repository,
+    from: &str,
+    listed: &HashSet<&str>,
+) -> Result<Option<String>> {
+    let mut next = Some(repo.find_commit(Oid::from_str(from)?)?);
+    while let Some(commit) = next {
+        let id = commit.id().to_string();
+        if listed.contains(id.as_str()) {
+            return Ok(Some(id));
+        }
+        next = commit.parent(0).ok();
+    }
+    Ok(None)
+}
+
+/// Each other branch's own commits, newest first: from its newest back to one
+/// that is on `main` or that a branch before it already has.
+pub fn branch_logs(
+    repo: &Repository,
+    changes: &ChangesCache,
+    main: Oid,
+    limit: usize,
+) -> Result<Vec<Vec<LogCommit>>> {
+    let mut seen = HashSet::new();
+    let mut logs = Vec::new();
+    for (_, head) in super::other_branches(repo)? {
+        let mut log = Vec::new();
+        let mut next = Some(repo.find_commit(head)?);
+        while let Some(commit) = next {
+            let id = commit.id();
+            if seen.len() == limit
+                || id == main
+                || repo.graph_descendant_of(main, id)?
+                || !seen.insert(id)
+            {
+                break;
+            }
+            log.push(log_commit(repo, changes, &commit, None)?);
+            next = commit.parent(0).ok();
+        }
+        logs.push(log);
+    }
+    Ok(logs)
+}
+
 /// The name and email of everyone who wrote the branch's last `limit` commits
 /// leading up to `from`, latest first.
 pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String, String)>> {
@@ -411,6 +623,23 @@ mod tests {
         *,
     };
     use super::*;
+
+    #[test]
+    fn lines_are_counted_in_text_only() {
+        let count = |before: &[u8], after: &[u8]| {
+            let count = count_lines(before.to_vec(), after.to_vec()).unwrap();
+            count.map(|c| (c.added, c.removed))
+        };
+        assert_eq!(count(b"a\nb\nc\n", b"a\nB\nc\nd\n"), Some((2, 1)));
+        assert_eq!(count(b"", b"a\nb"), Some((2, 0)));
+        // Adding a line after one without a line break doesn't change that one.
+        assert_eq!(count(b"a", b"a\nb\n"), Some((1, 0)));
+        assert_eq!(count(b"a\r\nb", b"a\r\nb\r\nc\r\n"), Some((1, 0)));
+        assert_eq!(count(b"a\r\nb", b"a\nb\r\n"), Some((0, 0)));
+        assert_eq!(count(b"a\n", b"a\n"), Some((0, 0)));
+        assert_eq!(count(b"a\n", b"\xff\xfe"), None);
+        assert_eq!(count(b"a\0", b"a\n"), None);
+    }
 
     #[test]
     fn commits_elsewhere_dont_use_up_the_look_back_of_a_files_history() {

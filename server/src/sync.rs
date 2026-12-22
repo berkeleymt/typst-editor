@@ -27,7 +27,11 @@ pub async fn workspace(state: &AppState, workspace: &WorkspaceRepo) -> Result<()
             tracing::error!(session = %session.id, "following the default branch: {e:#}");
         }
     }
-    Ok(())
+    // Only the history shows these, so they come last.
+    let branch = workspace.default_branch.clone();
+    let token = repo.token().await?;
+    repo.run_remote(move |r| ops::fetch_others(r, &branch, &token))
+        .await
 }
 
 /// Like `workspace`, for the workspace with this id, in the background.

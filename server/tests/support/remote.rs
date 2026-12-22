@@ -56,6 +56,25 @@ impl Remote {
         add_commit(&repo, &who, message, &tree)
     }
 
+    /// Merges a commit into `main`, keeping `main`'s files.
+    pub fn merge(&self, message: &str, other: Oid) -> Oid {
+        let repo = self.repo();
+        let main = repo.find_reference("refs/heads/main").unwrap();
+        let main = main.peel_to_commit().unwrap();
+        let other = repo.find_commit(other).unwrap();
+        let who = Signature::now("Someone", "someone@example.com").unwrap();
+        let (tree, parents) = (main.tree().unwrap(), [&main, &other]);
+        repo.commit(
+            Some("refs/heads/main"),
+            &who,
+            &who,
+            message,
+            &tree,
+            &parents,
+        )
+        .unwrap()
+    }
+
     fn push_bytes_as(&self, author: &str, message: &str, files: &[(&str, &[u8])]) -> Oid {
         let repo = self.repo();
         let parent = repo
@@ -124,6 +143,19 @@ impl Remote {
 
     pub fn head(&self) -> Oid {
         self.repo().refname_to_id("refs/heads/main").unwrap()
+    }
+
+    /// Someone else makes a branch at `commit`, or moves it there.
+    pub fn branch(&self, name: &str, commit: Oid) {
+        self.repo()
+            .reference(&format!("refs/heads/{name}"), commit, true, "branch")
+            .unwrap();
+    }
+
+    pub fn delete_branch(&self, name: &str) {
+        let repo = self.repo();
+        let mut branch = repo.find_reference(&format!("refs/heads/{name}")).unwrap();
+        branch.delete().unwrap();
     }
 
     /// Someone else force-pushes `main` to `commit`.
