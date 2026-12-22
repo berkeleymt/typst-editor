@@ -24,6 +24,9 @@ function WorkspacePage() {
 
   return (
     <main className="mx-auto w-full max-w-3xl flex-1 p-6">
+      <Link to="/" className="mb-4 inline-block text-xs text-muted-foreground hover:text-foreground">
+        Workspaces
+      </Link>
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-lg font-semibold">{workspace.name}</h1>
@@ -31,12 +34,19 @@ function WorkspacePage() {
             {workspace.repo} · {workspace.default_branch}
           </p>
         </div>
-        {canEdit && (
-          <Button size="sm" onClick={() => start.mutate()} disabled={start.isPending}>
-            <Plus />
-            New session
+        <div className="flex gap-2">
+          <Button asChild variant="ghost" size="sm">
+            <Link to="/w/$workspace/history" params={{ workspace: slug }}>
+              History
+            </Link>
           </Button>
-        )}
+          {canEdit && (
+            <Button size="sm" onClick={() => start.mutate()} disabled={start.isPending}>
+              <Plus />
+              New session
+            </Button>
+          )}
+        </div>
       </div>
       {start.error && (
         <p role="alert" className="mt-4 text-sm text-destructive">

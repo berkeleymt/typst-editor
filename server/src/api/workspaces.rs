@@ -4,7 +4,7 @@
 //! autosave commits. Committing squashes them onto the default branch as one
 //! commit by the person, and pushes it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use axum::{
@@ -30,7 +30,7 @@ use crate::{
     AppState,
     auth::{
         self, CurrentUser,
-        perms::{self, Access, Read, Role, Workspace, Write},
+        perms::{self, Access, Manage, Read, Role, Workspace, Write},
     },
     collab::{Connection, Out, Reset, SessionCtx},
     db::{self, EditSession, User},
@@ -39,18 +39,25 @@ use crate::{
         ops::{self, Author, Change, ChangedFile, Resolved, Squash, TreeEntry},
     },
     sync,
-    typst::export::{self, ExportError},
+    typst::{
+        export,
+        process::{self, Failure, Task},
+    },
 };
 
 /// Uploads (images, fonts) go through the same route as text.
 const MAX_FILE_BYTES: usize = 25 * 1024 * 1024;
 /// How often a commit is retried when someone else pushes at the same moment.
 const PUSH_ATTEMPTS: usize = 3;
+/// How long opening the default branch waits to hear from the remote.
+const BROWSE_FETCH: Duration = Duration::from_secs(5);
+/// How much of the changes a commit description is drafted from.
+const MAX_DRAFT_BYTES: usize = 24 * 1024;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/workspaces", get(list).post(create))
-        .route("/api/w/{workspace}", get(show))
+        .route("/api/w/{workspace}", get(show).patch(change_settings))
         .route("/api/w/{workspace}/main", get(main_files))
         .route("/api/w/{workspace}/main/search", get(main_search))
         .route("/api/w/{workspace}/main/pdf", get(main_pdf))
@@ -62,7 +69,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/history", get(history))
         .route("/api/w/{workspace}/log", get(log))
         .route("/api/w/{workspace}/log/people", get(log_people))
-        .route("/api/w/{workspace}/log/{commit}", get(log_commit))
+        .route("/api/w/{workspace}/log/paths", get(log_paths))
+        .route("/api/w/{workspace}/log/{entry}", get(log_entry))
         .route("/api/w/{workspace}/saved/{version}", get(workspace_saved))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
         .route("/api/w/{workspace}/history/{commit}/search", get(search_at))
@@ -125,6 +133,10 @@ pub fn routes() -> Router<AppState> {
             get(saved_version),
         )
         .route("/api/w/{workspace}/sessions/{session}/commit", post(commit))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/draft",
+            post(draft_description),
+        )
         .route(
             "/api/w/{workspace}/sessions/{session}/resolve",
             post(resolve),
@@ -278,6 +290,20 @@ async fn show(
 }
 
 #[derive(Deserialize)]
+struct Settings {
+    draft_descriptions: bool,
+}
+
+async fn change_settings(
+    State(state): State<AppState>,
+    access: Access<Manage>,
+    Json(settings): Json<Settings>,
+) -> Result<StatusCode, ApiError> {
+    db::set_draft_descriptions(&state.db, access.workspace.id, settings.draft_descriptions).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
 struct NewSession {
     title: Option<String>,
 }
@@ -305,7 +331,7 @@ async fn start_session(
     let base = {
         let refname = refname.clone();
         let token = repo.token().await?;
-        repo.run(move |r| {
+        repo.run_remote(move |r| {
             ops::fetch(r, &branch, &token)?;
             let base = ops::branch_head(r, &branch)?;
             ops::set_ref(r, &refname, base, "start session")?;
@@ -415,11 +441,29 @@ async fn discard_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    db::close_session(&state.db, session.id).await?;
-    // Cuts off whoever is connected; their browsers find the session gone.
-    state.collab.close(session.id).await;
-    repo.run(move |r| ops::delete_ref(r, &session.branch))
-        .await?;
+    let (ctx, db, session_id) = (ctx(&session, &repo), state.db.clone(), session.id);
+    // In a task of its own, so that it is seen through even if the request is
+    // dropped: a closed session with people still in it would lose their edits.
+    tokio::spawn(async move {
+        // Not while a commit is under way, which needs the session until it is done.
+        // If the latest edits can't be saved first, the session stays as it is.
+        let closed = state
+            .collab
+            .exclusive(&ctx, move || async move {
+                let closed: anyhow::Result<()> = async {
+                    db::close_session(&db, session_id).await?;
+                    repo.run(move |r| ops::delete_ref(r, &session.branch)).await
+                }
+                .await;
+                (closed, None)
+            })
+            .await?;
+        // Cuts off whoever is connected; their browsers find the session gone.
+        state.collab.close(session_id).await;
+        closed
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -511,13 +555,10 @@ async fn rename(
         })
         .await?
     };
-    let change = Change::Rename {
-        from: from.clone(),
-        to: to.clone(),
-    };
+    let change = Change::Rename { from, to };
     let done = autosave(&state, &access, session_id, change).await?;
     db::record_renames(&state.db, session.id, &moved).await?;
-    db::move_file_edits(&state.db, session.id, &from, &to).await?;
+    db::move_file_edits(&state.db, session.id, &moved).await?;
     // Moving a file is a change to it, whoever typed in it before.
     let by = std::slice::from_ref(&access.user.id);
     for (_, now) in &moved {
@@ -1014,6 +1055,9 @@ impl Allowed {
 /// minutes to notice that the network went away, in either direction.
 const PING: &str = "ping";
 const PONG: &str = "pong";
+/// A browser asking whether its edits arrived. Unlike a heartbeat, which must
+/// be answered at once, this waits its turn behind them.
+const RECEIVED: &str = "received?";
 
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
     let (mut to_browser, mut from_browser) = socket.split();
@@ -1045,6 +1089,9 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                         if to_browser.send(Message::Text(PONG.into())).await.is_err() {
                             break;
                         }
+                    }
+                    Some(Ok(Message::Text(text))) if text.as_str() == RECEIVED => {
+                        frames.confirm().await;
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}
@@ -1142,12 +1189,17 @@ async fn session_now(
 async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle, Oid), ApiError> {
     let repo = repo(state, workspace).await?;
     let branch = workspace.default_branch.clone();
+    let known = {
+        let branch = branch.clone();
+        repo.run(move |r| Ok(ops::branch_head(r, &branch).ok()))
+            .await?
+    };
+    if let Some(head) = known {
+        return Ok((repo, head));
+    }
     let token = repo.token().await?;
     let commit = repo
-        .run(move |r| {
-            if let Ok(head) = ops::branch_head(r, &branch) {
-                return Ok(head);
-            }
+        .run_remote(move |r| {
             ops::fetch(r, &branch, &token)?;
             ops::branch_head(r, &branch)
         })
@@ -1155,37 +1207,35 @@ async fn main_now(state: &AppState, workspace: &Workspace) -> Result<(RepoHandle
     Ok((repo, commit))
 }
 
-/// Runs the Typst compiler over the files at `commit`, off the async runtime.
-async fn typst_job<T: Send + 'static>(
+/// Runs the Typst compiler over the files at `commit`, in a process of its own.
+async fn typst_job<T: serde::de::DeserializeOwned>(
     state: &AppState,
     (repo, commit): (RepoHandle, Oid),
     main: String,
-    f: impl FnOnce(&export::Job) -> Result<T, ExportError> + Send + 'static,
-) -> Result<T, ApiError> {
-    let (path, packages, runtime) = (
-        repo.path().to_owned(),
-        state.packages.clone(),
-        tokio::runtime::Handle::current(),
-    );
-    let done = tokio::task::spawn_blocking(move || {
-        f(&export::Job {
-            repo: &path,
-            commit,
-            main: &main,
-            packages: &packages,
-            runtime: &runtime,
+    task: Task,
+) -> Result<(T, Vec<u8>), ApiError> {
+    let request = process::Request {
+        repo: repo.path().to_owned(),
+        packages: state.packages.dir().to_owned(),
+        job: process::Job {
+            commit: commit.to_string(),
+            main,
+            task,
+        },
+    };
+    process::run(&request, state.config.typst_timeout)
+        .await
+        .map_err(|failure| match failure {
+            Failure::Document(diagnostics) => ApiError::Unprocessable(json!({
+                "error": "the document has errors",
+                "diagnostics": diagnostics,
+            })),
+            Failure::Limit(message) => ApiError::Unprocessable(json!({
+                "error": message,
+                "diagnostics": [],
+            })),
+            Failure::Other(e) => e.into(),
         })
-    })
-    .await
-    .map_err(anyhow::Error::from)?;
-    match done {
-        Ok(value) => Ok(value),
-        Err(ExportError::Document(diagnostics)) => Err(ApiError::Unprocessable(json!({
-            "error": "the document has errors",
-            "diagnostics": diagnostics,
-        }))),
-        Err(ExportError::Other(e)) => Err(e.into()),
-    }
 }
 
 /// The session as it is right now, compiled to PDF by the server.
@@ -1211,7 +1261,7 @@ async fn pdf(state: &AppState, at: (RepoHandle, Oid), main: &str) -> Result<Resp
         .chars()
         .filter(|c| (c.is_ascii_graphic() || *c == ' ') && *c != '"' && *c != '\\')
         .collect();
-    let bytes = typst_job(state, at, main, export::pdf).await?;
+    let ((), bytes) = typst_job(state, at, main, Task::Pdf).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/pdf".to_owned()),
         (
@@ -1247,7 +1297,7 @@ async fn source_place(
 ) -> Result<Json<Option<export::SourcePlace>>, ApiError> {
     let main = clean_path(&request.main)?;
     let place = request.place;
-    let found = typst_job(state, at, main, move |job| export::source_at(job, &place)).await?;
+    let (found, _) = typst_job(state, at, main, Task::SourceAt(place)).await?;
     Ok(Json(found))
 }
 
@@ -1277,7 +1327,7 @@ async fn page_place(
     let main = clean_path(&request.main)?;
     request.place.path = clean_path(&request.place.path)?;
     let place = request.place;
-    let found = typst_job(state, at, main, move |job| export::page_of(job, &place)).await?;
+    let (found, _) = typst_job(state, at, main, Task::PageOf(place)).await?;
     Ok(Json(found))
 }
 
@@ -1415,6 +1465,8 @@ impl LogEntry {
 #[ts(export)]
 struct LogPage {
     entries: Vec<LogEntry>,
+    /// Every name the file asked about has had; empty when not asking about one.
+    names: Vec<String>,
     /// The `offset` of the next page; `null` if this was the last.
     #[ts(type = "number | null")]
     next: Option<usize>,
@@ -1450,6 +1502,24 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         summary: commit.summary,
         files: commit.files,
         resolved: commit.resolved,
+    }
+}
+
+fn saved_entry(saved: db::SavedEntry) -> LogEntry {
+    LogEntry::Saved {
+        id: saved.id,
+        time: saved.created_at.unix_timestamp(),
+        summary: format!("Saved copy of {}", saved.path),
+        files: vec![ChangedFile {
+            path: saved.path,
+            kind: ops::ChangeKind::Modified,
+            from: None,
+        }],
+        author: LogAuthor {
+            id: Some(saved.user_id),
+            name: saved.user_name,
+        },
+        session: saved.session_id,
     }
 }
 
@@ -1507,21 +1577,7 @@ async fn log(
         .into_iter()
         .map(|commit| commit_entry(commit, &ids))
         .collect();
-    entries.extend(saved.into_iter().map(|saved| LogEntry::Saved {
-        id: saved.id,
-        time: saved.created_at.unix_timestamp(),
-        summary: format!("Saved copy of {}", saved.path),
-        files: vec![ChangedFile {
-            path: saved.path,
-            kind: ops::ChangeKind::Modified,
-            from: None,
-        }],
-        author: LogAuthor {
-            id: Some(saved.user_id),
-            name: saved.user_name,
-        },
-        session: saved.session_id,
-    }));
+    entries.extend(saved.into_iter().map(saved_entry));
     // Stable, so commits made in the same second stay in the branch's order.
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.time()));
 
@@ -1530,6 +1586,7 @@ async fn log(
     let end = query.offset + entries.len();
     Ok(Json(LogPage {
         entries,
+        names,
         next: (end < total).then_some(end),
     }))
 }
@@ -1560,13 +1617,30 @@ async fn log_people(
     Ok(Json(people))
 }
 
-/// One commit of the default branch's history and what it changed, file by file.
-async fn log_commit(
+/// Every file the workspace's history can be filtered by, deleted ones included.
+async fn log_paths(
     State(state): State<AppState>,
     access: Access<Read>,
-    Path((_, commit)): Path<(String, String)>,
+) -> Result<Json<BTreeSet<String>>, ApiError> {
+    let (repo, head) = main_now(&state, &access.workspace).await?;
+    let mut paths = repo.run(move |r| ops::paths(r, head, LOG_DEPTH)).await?;
+    paths.extend(db::workspace_saved_paths(&state.db, access.workspace.id).await?);
+    Ok(Json(paths))
+}
+
+/// One entry of the workspace's history, by its commit's or saved version's id.
+async fn log_entry(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, entry)): Path<(String, String)>,
 ) -> Result<Json<LogEntry>, ApiError> {
-    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    if let Ok(version) = Uuid::try_parse(&entry) {
+        let saved = db::workspace_saved_version(&state.db, access.workspace.id, version)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        return Ok(Json(saved_entry(saved)));
+    }
+    let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
     let details = repo.run(move |r| ops::commit_details(r, commit)).await?;
     Ok(Json(commit_entry(details, &author_ids(&state).await?)))
 }
@@ -1740,14 +1814,20 @@ async fn main_files(
 ) -> Result<Json<MainView>, ApiError> {
     let repo = repo(&state, &access.workspace).await?;
     let branch = access.workspace.default_branch.clone();
-    let token = repo.token().await?;
+    // Sessions are kept up to date in the background; without one, nothing
+    // else looks at the remote. What is here is shown if that takes too long.
+    let fetched = async {
+        let (branch, token) = (branch.clone(), repo.token().await?);
+        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
+            .await
+    };
+    match tokio::time::timeout(BROWSE_FETCH, fetched).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("fetching before browsing: {e:#}"),
+        Err(_) => tracing::warn!("fetching before browsing takes too long"),
+    }
     let (commit, files) = repo
         .run(move |r| {
-            // Sessions are kept up to date in the background; without one,
-            // nothing else looks at the remote.
-            if let Err(e) = ops::fetch(r, &branch, &token) {
-                tracing::warn!("fetching before browsing: {e:#}");
-            }
             let head = ops::branch_head(r, &branch)?;
             Ok((head, ops::list_files(r, head)?))
         })
@@ -1881,7 +1961,7 @@ async fn commit(
                 let token = repo.token().await?;
                 let mut settled = db::settled_conflicts(&db, session.id).await?;
                 let outcome = repo
-                    .run(move |r| {
+                    .run_remote(move |r| {
                         let (mut base, mut tip) = (base, ops::ref_head(r, &refname)?);
                         // Only the session's changed files can be chosen; a renamed
                         // one goes with both its old and new path.
@@ -1906,8 +1986,7 @@ async fn commit(
                         let mut moved = None;
                         let mut attempt = 1;
                         loop {
-                            // Start from what the remote has now; this also drops a
-                            // local commit whose push lost a race.
+                            // Start from what the remote has now.
                             ops::fetch(r, &branch, &token)?;
                             // Changes the default branch has made too stop being the
                             // session's, or it would undo a later revert of them.
@@ -1937,17 +2016,14 @@ async fn commit(
                             let Squash::Committed(commit) = outcome else {
                                 return Ok(Some((outcome, None, moved, paths)));
                             };
-                            match ops::push(r, &branch, &token) {
+                            match ops::push(r, &branch, commit, &token) {
                                 Ok(()) => {
                                     // The session carries on from the new commit,
                                     // still holding what wasn't chosen.
                                     let (new_base, _) = ops::follow(r, chosen, &refname, commit)?;
                                     return Ok(Some((outcome, Some(new_base), None, paths)));
                                 }
-                                Err(e) if attempt == PUSH_ATTEMPTS => {
-                                    ops::fetch(r, &branch, &token)?;
-                                    return Err(e);
-                                }
+                                Err(e) if attempt == PUSH_ATTEMPTS => return Err(e),
                                 Err(_) => attempt += 1,
                             }
                         }
@@ -1998,6 +2074,73 @@ async fn commit(
             "conflicts": paths,
         }))),
     }
+}
+
+#[derive(Deserialize)]
+struct DraftRequest {
+    /// The changed files that would be committed.
+    paths: Vec<String>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct DraftedDescription {
+    /// `null` if there is no draft: the workspace has them off, or the model
+    /// didn't answer in time.
+    text: Option<String>,
+}
+
+/// Drafts the description of a commit of the chosen files. Commits nothing.
+async fn draft_description(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<DraftRequest>,
+) -> Result<Json<DraftedDescription>, ApiError> {
+    let none = Json(DraftedDescription { text: None });
+    let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let Some(drafter) = state
+        .drafter
+        .as_ref()
+        .filter(|_| access.workspace.draft_descriptions)
+    else {
+        return Ok(none);
+    };
+
+    state.collab.flush(&ctx(&live, &repo)).await?;
+    // Read after the flush: a sync may have moved the base.
+    let (live, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let renames = db::session_renames(&state.db, live.id).await?;
+    let settled = db::settled_conflicts(&state.db, live.id).await?;
+    let changes = repo
+        .run(move |r| {
+            let tip = ops::ref_head(r, &live.branch)?;
+            let changed = ops::changed_files(r, base, tip)?;
+            let paths = ops::with_both_sides(request.paths, &changed, &renames);
+            // Settled by taking the default branch's version, so there is no change to show.
+            let taken: Vec<String> = settled
+                .into_iter()
+                .map(|f| f.path)
+                .filter(|p| paths.contains(p) && !changed.iter().any(|f| f.path == *p))
+                .collect();
+            let mut chosen = ops::with_renames(changed, &renames);
+            chosen.retain(|f| paths.contains(&f.path));
+            let mut text = ops::describe_changes(r, base, tip, &chosen, MAX_DRAFT_BYTES)?;
+            for path in taken {
+                text.push_str(&format!(
+                    "Settled a conflict in {path} by keeping the default branch's version\n"
+                ));
+            }
+            Ok(text)
+        })
+        .await?;
+    // Asked again right before sending: an admin may have turned drafts off meanwhile.
+    if changes.is_empty() || !db::draft_descriptions(&state.db, access.workspace.id).await? {
+        return Ok(none);
+    }
+    Ok(Json(DraftedDescription {
+        text: drafter.describe(&changes).await,
+    }))
 }
 
 /// Either `keep` (one whole side) or `text` with `theirs_version` (the two

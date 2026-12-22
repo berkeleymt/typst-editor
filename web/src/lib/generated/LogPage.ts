@@ -3,6 +3,10 @@ import type { LogEntry } from "./LogEntry";
 
 export type LogPage = { entries: Array<LogEntry>, 
 /**
+ * Every name the file asked about has had; empty when not asking about one.
+ */
+names: Array<string>, 
+/**
  * The `offset` of the next page; `null` if this was the last.
  */
 next: number | null, };
