@@ -139,6 +139,41 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
 }
 
 #[tokio::test]
+async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
+    let app = App::start().await;
+    let text = "#set page(width: 400pt, height: 400pt, margin: 0pt)
+#place(dx: 100pt, dy: 50pt)[שלום]
+#place(dx: 100pt, dy: 150pt, scale(x: -100%)[Mirrored])
+#place(dx: 150pt, dy: 250pt, rotate(-45deg, text(70pt)[M]))
+";
+    app.workspace("docs", &[("main.typ", text)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+
+    let column = |line: usize, word: &str| {
+        let line = text.lines().nth(line - 1).unwrap();
+        line[..line.find(word).unwrap()].chars().count() + 1
+    };
+    let (hebrew, mirrored) = (column(2, "שלום"), column(3, "Mirrored"));
+    for (x, y, line, column) in [
+        // Both start at their right edge.
+        (300.0, 55.0, 2, hebrew),
+        (50.0, 55.0, 2, hebrew + 4),
+        (300.0, 155.0, 3, mirrored),
+        (50.0, 155.0, 3, mirrored + 8),
+        // Just below the lowest corner of the turned letter.
+        (176.0, 316.0, 4, column(4, "M]")),
+    ] {
+        let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y });
+        let source = ada.post("/api/w/docs/main/jump/source", click).await.json();
+        assert_eq!(source["line"], line, "at {x}, {y}: {source}");
+        if line < 4 {
+            assert_eq!(source["column"], column, "at {x}, {y}: {source}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn main_can_be_browsed_without_a_session() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;

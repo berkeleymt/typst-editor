@@ -14,7 +14,7 @@ use ::typst::{
     foundations::{Bytes, Datetime},
     layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
     syntax::{FileId, Source, Span, SyntaxKind, package::PackageSpec},
-    text::{Font, FontBook},
+    text::{Font, FontBook, Glyph},
     utils::LazyHash,
 };
 use git2::{Oid, Repository};
@@ -229,23 +229,37 @@ fn letters_near<'a>(
                 letters_near(&group.frame, to_page, click, letters);
             }
             FrameItem::Text(text) => {
+                // Glyphs go from left to right, so right-to-left text has its last letter first.
+                let start_of = |glyph: Option<&Glyph>| glyph.map(|glyph| glyph.range().start);
+                let is_reversed = start_of(text.glyphs.first()) > start_of(text.glyphs.last());
                 let mut x = pos.x;
                 for glyph in &text.glyphs {
-                    let end = x + glyph.x_advance.at(text.size);
-                    let a = Point::new(x, pos.y - text.size).transform(to_page);
-                    let b = Point::new(end, pos.y).transform(to_page);
-                    x = end;
-                    let across = outside(click.x, a.x, b.x);
-                    let down = outside(click.y, a.y, b.y);
+                    let (left, right) = (x, x + glyph.x_advance.at(text.size));
+                    x = right;
+                    let (top, bottom) = (pos.y - text.size, pos.y);
+                    // The text can be turned or mirrored on the page.
+                    let corners = [(left, top), (right, top), (left, bottom), (right, bottom)]
+                        .map(|(x, y)| Point::new(x, y).transform(to_page));
+                    let across = outside(click.x, corners.map(|corner| corner.x));
+                    let down = outside(click.y, corners.map(|corner| corner.y));
                     if down > REACH {
                         continue;
                     }
+                    let from_side = |x| {
+                        let side = Point::new(x, (top + bottom) / 2.0).transform(to_page);
+                        (click - side).hypot()
+                    };
+                    let (start, end) = if is_reversed {
+                        (right, left)
+                    } else {
+                        (left, right)
+                    };
                     letters.push(Letter {
                         distance: (down, across),
                         span: glyph.span,
                         text: &text.text,
                         at: glyph.range().start,
-                        past: if click.x > (a.x + b.x) / 2.0 {
+                        past: if from_side(end) < from_side(start) {
                             glyph.range().len()
                         } else {
                             0
@@ -258,9 +272,11 @@ fn letters_near<'a>(
     }
 }
 
-/// How far `at` is outside the stretch between `a` and `b`, in points.
-fn outside(at: Abs, a: Abs, b: Abs) -> f64 {
-    (a.min(b) - at).max(at - a.max(b)).max(Abs::zero()).to_pt()
+/// How far `at` is outside the stretch that covers all of `corners`, in points.
+fn outside(at: Abs, corners: [Abs; 4]) -> f64 {
+    let [a, b, c, d] = corners;
+    let (low, high) = (a.min(b).min(c).min(d), a.max(b).max(c).max(d));
+    (low - at).max(at - high).max(Abs::zero()).to_pt()
 }
 
 /// Where the text at `place` ends up on the pages, if anywhere. Blocking.
