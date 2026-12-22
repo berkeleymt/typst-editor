@@ -73,7 +73,11 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await expect(shown(page)).toContainText('Alice, Today')
   await expect(shown(page)).toContainText('Doors open at 8.')
   await expect(shown(page)).toContainText('Doors open at 7.')
-  await look(page, 'Add a room')
+  await openList(page)
+  await expect(version(page, 'Add a room').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
+  await version(page, 'Add a room').click()
+  await expect(shown(page).getByRole('img', { name: '1 added, 1 removed' })).toBeVisible()
+  await expect(shown(page).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
   await expect(shown(page)).toContainText('Fifteen rooms.')
   await expect(shown(page)).toContainText('Sixteen rooms.')
   await expect(shown(page)).toContainText('Eighty teams.')
@@ -127,6 +131,25 @@ test('commits are found by their words, person, files and id', async ({ startSes
   await expect(version(page, 'Retitle')).toBeVisible()
   await find(page).press('Escape')
   await expect(versions(page)).toBeHidden()
+})
+
+test("a file's history counts only its own lines, also when another file had its old name", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main.\n', 'draft.typ': 'One.\nTwo.\nThree.\n' }, 'Alice')
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.commitIfChanged('Finish the draft')
+  await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nGray.\n')
+  await alice.commitIfChanged('Start another draft')
+  await alice.replace('final.typ', 'One.\nTwo.\nThree.\nFour.\n')
+  await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nPink.\n')
+  await alice.rename('draft.typ', 'notes.typ')
+  await alice.commitIfChanged('Edit both')
+
+  const { page } = alice
+  await openHistory(alice)
+  await expect(version(page, 'Edit both').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await alice.chooseForFile('final.typ', 'File history')
+  await expect(version(page, 'Edit both').getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
 })
 
 test('text that a restore replaced is in the history', async ({ startSession }) => {

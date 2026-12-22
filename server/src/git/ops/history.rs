@@ -1,6 +1,6 @@
 //! Reading the commits of a branch.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -121,6 +121,8 @@ pub struct LogCommit {
     /// The whole description, which `summary` is the first paragraph of.
     pub message: String,
     pub files: Vec<ChangedFile>,
+    /// What the file asked about was called in it.
+    pub path: Option<String>,
     pub resolved: Option<ResolvedConflict>,
 }
 
@@ -139,17 +141,89 @@ pub struct LogFilter {
 /// The files each commit changed, kept once worked out: comparing thousands of
 /// commits takes seconds, and a commit never changes.
 #[derive(Default)]
-pub struct ChangesCache(Mutex<HashMap<Oid, Arc<[ChangedFile]>>>);
+pub struct ChangesCache {
+    files: Mutex<HashMap<Oid, Arc<[ChangedFile]>>>,
+    lines: Mutex<HashMap<Oid, LineCounts>>,
+}
+
+/// How many lines a change adds and removes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct LineCount {
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// The line counts of a commit's text files, by path.
+pub type LineCounts = BTreeMap<String, LineCount>;
 
 impl ChangesCache {
     fn of(&self, repo: &Repository, commit: &git2::Commit) -> Result<Arc<[ChangedFile]>> {
-        if let Some(files) = self.0.lock().unwrap().get(&commit.id()) {
+        if let Some(files) = self.files.lock().unwrap().get(&commit.id()) {
             return Ok(files.clone());
         }
         let files: Arc<[ChangedFile]> = commit_changes_of(repo, commit)?.into();
-        self.0.lock().unwrap().insert(commit.id(), files.clone());
+        self.files
+            .lock()
+            .unwrap()
+            .insert(commit.id(), files.clone());
         Ok(files)
     }
+
+    pub fn lines_of(&self, repo: &Repository, commit: Oid) -> Result<LineCounts> {
+        if let Some(lines) = self.lines.lock().unwrap().get(&commit) {
+            return Ok(lines.clone());
+        }
+        let commit = repo.find_commit(commit)?;
+        let new = commit.tree()?;
+        let old = commit.parent(0).ok().map(|c| c.tree()).transpose()?;
+        // Links to other repositories have no content here.
+        let read = |tree: &git2::Tree, path: &str| -> Option<Vec<u8>> {
+            let entry = tree.get_path(Path::new(path)).ok()?;
+            Some(repo.find_blob(entry.id()).ok()?.content().to_vec())
+        };
+        let mut lines = LineCounts::new();
+        for file in self.of(repo, &commit)?.iter() {
+            let from = file.from.as_ref().unwrap_or(&file.path);
+            let before = old.as_ref().and_then(|tree| read(tree, from));
+            let after = read(&new, &file.path);
+            if before.is_none() && after.is_none() {
+                continue;
+            }
+            let count = count_lines(before.unwrap_or_default(), after.unwrap_or_default())?;
+            if let Some(count) = count {
+                lines.insert(file.path.clone(), count);
+            }
+        }
+        let id = commit.id();
+        self.lines.lock().unwrap().insert(id, lines.clone());
+        Ok(lines)
+    }
+}
+
+/// `None` unless both are text.
+fn count_lines(before: Vec<u8>, after: Vec<u8>) -> Result<Option<LineCount>> {
+    let (Some(before), Some(after)) = (text_lines(before), text_lines(after)) else {
+        return Ok(None);
+    };
+    let (before, after) = (before.as_bytes(), after.as_bytes());
+    let patch = git2::Patch::from_buffers(before, None, after, None, None)?;
+    let (_, added, removed) = patch.line_stats()?;
+    Ok(Some(LineCount { added, removed }))
+}
+
+/// Text with every line ended the same way, also the last: only what a line
+/// says makes it another line, as in the comparisons the page shows.
+fn text_lines(content: Vec<u8>) -> Option<String> {
+    let text = String::from_utf8(content).ok()?;
+    if text.contains('\0') {
+        return None;
+    }
+    let mut text = text.replace("\r\n", "\n");
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    Some(text)
 }
 
 /// What the file called `path` at `head` was called at `commit`, an earlier
@@ -279,6 +353,7 @@ fn log_commit(
             .to_owned(),
         message: String::from_utf8_lossy(commit.message_bytes()).into_owned(),
         files: changes.of(repo, commit)?.to_vec(),
+        path: path.map(str::to_owned),
         resolved: resolved_conflict(repo, commit, path),
     })
 }
@@ -458,6 +533,23 @@ mod tests {
         *,
     };
     use super::*;
+
+    #[test]
+    fn lines_are_counted_in_text_only() {
+        let count = |before: &[u8], after: &[u8]| {
+            let count = count_lines(before.to_vec(), after.to_vec()).unwrap();
+            count.map(|c| (c.added, c.removed))
+        };
+        assert_eq!(count(b"a\nb\nc\n", b"a\nB\nc\nd\n"), Some((2, 1)));
+        assert_eq!(count(b"", b"a\nb"), Some((2, 0)));
+        // Adding a line after one without a line break doesn't change that one.
+        assert_eq!(count(b"a", b"a\nb\n"), Some((1, 0)));
+        assert_eq!(count(b"a\r\nb", b"a\r\nb\r\nc\r\n"), Some((1, 0)));
+        assert_eq!(count(b"a\r\nb", b"a\nb\r\n"), Some((0, 0)));
+        assert_eq!(count(b"a\n", b"a\n"), Some((0, 0)));
+        assert_eq!(count(b"a\n", b"\xff\xfe"), None);
+        assert_eq!(count(b"a\0", b"a\n"), None);
+    }
 
     #[test]
     fn commits_elsewhere_dont_use_up_the_look_back_of_a_files_history() {

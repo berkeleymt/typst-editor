@@ -231,6 +231,16 @@ async fn the_workspace_has_one_history() {
         json!({ "id": null, "name": "Outsider" })
     );
     assert_eq!(find("Initial files")["parent"], Value::Null);
+    assert_eq!(
+        title["lines"],
+        json!({ "main.typ": { "added": 1, "removed": 3 } })
+    );
+    assert_eq!(
+        find("Initial files")["lines"]["main.typ"],
+        json!({ "added": 3, "removed": 0 })
+    );
+    let one = ada.get(&format!("/api/w/docs/log/{}", remote.head())).await;
+    assert_eq!(one.json()["lines"], title["lines"]);
     let saved: Vec<&Value> = entries
         .as_array()
         .unwrap()
@@ -267,6 +277,14 @@ async fn the_workspace_has_one_history() {
     assert_eq!(journal["entries"].as_array().unwrap().len(), 3);
     assert_eq!(journal["names"], json!(["journal.typ", "notes.typ"]));
     assert_eq!(all["names"], json!([]));
+    let called = |log: &Value| -> Vec<Value> {
+        let entries = log["entries"].as_array().unwrap();
+        entries.iter().map(|e| e["path"].clone()).collect()
+    };
+    assert_eq!(
+        called(&journal),
+        ["journal.typ", "journal.typ", "notes.typ"]
+    );
     // Under a name it no longer has, up to the rename that ended it.
     assert_eq!(
         summaries(&log("?path=notes.typ").await["entries"]),
