@@ -47,7 +47,7 @@ pub struct NewWorkspace<'a> {
 /// Returns `false` if there already is a workspace with the repository's name.
 pub async fn create_workspace(db: &PgPool, new: NewWorkspace<'_>) -> Result<bool> {
     let mut tx = db.begin().await?;
-    let id: Option<(Uuid,)> = sqlx::query_as(
+    let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO workspaces (repo, default_branch, created_by)
          VALUES ($1, $2, $3)
          ON CONFLICT DO NOTHING RETURNING id",
@@ -57,7 +57,7 @@ pub async fn create_workspace(db: &PgPool, new: NewWorkspace<'_>) -> Result<bool
     .bind(new.created_by)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id,)) = id else { return Ok(false) };
+    let Some(id) = id else { return Ok(false) };
     for (subject_type, subject, role) in new.roles {
         sqlx::query(
             "INSERT INTO workspace_roles (workspace_id, subject_type, subject, role)
