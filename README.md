@@ -74,6 +74,16 @@ look. `pnpm e2e -g "undo"` runs one test and `pnpm e2e --ui` steps through them.
 When a test fails, `pnpm exec playwright show-report` has the video and trace of
 every browser and the server's log; CI keeps the same report as an artifact.
 
+`web/e2e/random.spec.ts` has two or three people do random things in random
+order: type, delete, undo, switch files, go offline, stall, reload, rename,
+delete files, commit, push from outside, crash the server. Then it checks that
+everyone and the server have the same text, that nothing nobody deleted is gone
+(or, if its file was deleted, it is kept on its author's device), that undo only
+took back the person's own text, and that a commit has exactly the session. CI
+plays a few fixed seeds. `E2E_RUNS=50 pnpm e2e random` plays 50 new ones, as does
+the Random e2e workflow, run by hand. A failure prints what happened and the
+command that plays it again, like `E2E_SEED=120 pnpm e2e random`.
+
 `cargo test` also rewrites `web/src/lib/generated/`, the TypeScript types of the
 API's JSON, from the Rust types; commit what it changes.
 

@@ -5,7 +5,7 @@ import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
 import { fileAtQuery, meQuery } from '../lib/api'
-import type { SessionSocket } from '../lib/live'
+import type { LiveFile, SessionSocket } from '../lib/live'
 import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
 import { CodeEditor } from '../ui/code-editor'
@@ -118,20 +118,20 @@ export function LiveSource({ socket, path, onLiveText, onMoved, ...editor }: Liv
 
 /** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */
 export function useKeptOpen(socket: SessionSocket | null, path: string | undefined) {
-  const kept = useRef(new WeakMap<SessionSocket, Set<string>>())
+  const kept = useRef(new WeakMap<SessionSocket, Map<string, LiveFile>>())
   useEffect(() => {
     if (!socket || !path) return
-    const paths = kept.current.get(socket) ?? new Set()
-    kept.current.set(socket, paths)
+    const files = kept.current.get(socket) ?? new Map<string, LiveFile>()
+    kept.current.set(socket, files)
     const keep = (path: string) => {
-      if (paths.has(path)) return
-      paths.add(path)
       const file = socket.open(path)
+      if (files.get(path) === file) return socket.release(file)
+      files.set(path, file)
       const stop = file.subscribe(() => {
         if (file.state !== 'gone' && file.state !== 'moved') return
-        // Another file can be made at this path later.
+        // Another file can be made at this path later, or already have its name.
         stop()
-        paths.delete(path)
+        if (files.get(path) === file) files.delete(path)
         if (file.movedTo) keep(file.movedTo)
         socket.release(file)
       })
