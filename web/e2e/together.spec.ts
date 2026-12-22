@@ -222,6 +222,25 @@ test('offline edits by someone alone survive an outside push', async ({ startSes
   await expectText([bob], 'main.typ', 'Alpha offline\nBravo\nCharlie pushed')
 })
 
+test('an outside push to both ends of a file leaves offline edits and the cursor in the middle in place', async ({
+  startSession,
+  server,
+}) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await alice.goToEndOf(2)
+  await bob.goOffline()
+  await bob.typeAtEndOf(2, ' offline')
+  server.push(bob.session.repo, { 'main.typ': 'Alpha pushed\nBravo\nCharlie pushed' })
+  await expect.poll(() => alice.text()).toBe('Alpha pushed\nBravo\nCharlie pushed')
+  await alice.type(' here')
+  await expectText([alice], 'main.typ', 'Alpha pushed\nBravo here\nCharlie pushed')
+  await bob.goOnline()
+  // Both typed at the same spot; either may come first.
+  await expect.poll(() => bob.text()).toMatch(/^Alpha pushed\nBravo( here offline| offline here)\nCharlie pushed$/)
+  await expectText([alice, bob], 'main.typ', await bob.text())
+})
+
 test('an outside push to the open file leaves the cursor in place', async ({ startSession, server }) => {
   const [bob] = await startSession(FILES, 'Bob')
   await bob.open('main.typ')

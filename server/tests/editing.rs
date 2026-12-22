@@ -139,6 +139,35 @@ async fn text_typed_offline_merges_with_a_push_made_meanwhile() {
     );
 }
 
+/// A push changes the first and last lines while Grace, offline, types in
+/// the middle. Her text stays where she typed it.
+#[tokio::test]
+async fn text_typed_offline_stays_in_place_when_a_push_changes_both_ends() {
+    let app = App::start().await;
+    let remote = app
+        .workspace("docs", &[("main.typ", "one\ntwo\nthree\nfour\nfive\n")])
+        .await;
+    app.idp.person("grace", &[STAFF]);
+    let grace = app.sign_in("grace").await;
+    let session = grace.start_session("docs").await;
+    let mut g = session.live().await;
+    g.open("main.typ").await;
+    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
+    let mut offline = g.take("main.typ");
+    g.vanish();
+    support::live::edit(&mut offline, |t, txn| t.insert(txn, 13, " GRACE"));
+
+    let pushed = "ONE\nadded\ntwo\nthree\nfour\nFIVE\n";
+    remote.push("Both ends", &[("main.typ", pushed)]);
+    session.saved("main.typ", pushed).await;
+
+    let mut g = session.live().await;
+    g.reopen("main.typ", offline, &doc_id).await;
+    let merged = "ONE\nadded\ntwo\nthree GRACE\nfour\nFIVE\n";
+    session.saved("main.typ", merged).await;
+    assert_eq!(g.text("main.typ"), merged);
+}
+
 /// A push changes the file Ada has open. Her cursor stays where it was: what
 /// she types next lands where she was typing, not at the top of the file.
 #[tokio::test]
