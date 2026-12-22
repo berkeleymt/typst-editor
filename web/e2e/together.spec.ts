@@ -484,14 +484,14 @@ test('replacing the open file leaves the cursor in place', async ({ startSession
   await expectText([alice, bob], 'main.typ', 'Alpha replaced\nBravo here\nCharlie')
 })
 
-test.fail("restoring an old version keeps a colleague's newer text in the file's history", async ({ startSession }) => {
+test("restoring an old version keeps a colleague's newer text in the file's history", async ({ startSession }) => {
   const people = await startSession(FILES, 'Alice', 'Bob')
   const [alice, bob] = people
   await Promise.all(people.map((p) => p.open('main.typ')))
   await bob.typeAtEndOf(2, ' newest')
   await expectText(people, 'main.typ', 'Alpha\nBravo newest\nCharlie')
-  await alice.restoreVersionWith('Bravo')
+  await alice.restoreVersionWith('main.typ', 'Bravo')
   await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie')
-  await bob.restoreVersionWith('Bravo newest')
+  await bob.restoreVersionWith('main.typ', 'Bravo newest')
   await expectText(people, 'main.typ', 'Alpha\nBravo newest\nCharlie')
 })
