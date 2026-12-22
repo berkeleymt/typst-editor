@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { Link, type LinkProps } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 
 import { shared } from './styles'
 import { color, motion, radius } from './tokens.stylex'
@@ -37,7 +37,6 @@ const styles = stylex.create({
     outline: { default: 'none', ':focus-visible': '1.5px solid var(--focus-ring)' },
     outlineOffset: 2,
   },
-  owner: { color: color.ink3 },
   here: { fontWeight: 550 },
 })
 
@@ -70,26 +69,21 @@ export function BarGroup({ grow, children }: { grow?: boolean; children: ReactNo
   return <div {...stylex.props(styles.group, grow && styles.grow)}>{children}</div>
 }
 
-type WhereProps = { parents?: { label: string; link?: LinkProps }[]; here: string }
+type WhereProps = { parents?: { label: string; link: LinkProps }[]; here: string }
 
-/** Where you are, with links to the screens above. A parent with no screen of its own has no link. Pushes what follows it to the right. */
+/** Where you are, with links to the screens above. Pushes what follows it to the right. */
 export function Where({ parents = [], here }: WhereProps) {
   return (
     <nav aria-label="Location" {...stylex.props(styles.where)}>
       {parents.map(({ label, link }, i) => (
-        <span key={i}>
-          {link ? (
-            <Link {...link} {...stylex.props(styles.parent)}>
-              {label}
-            </Link>
-          ) : (
-            <span {...stylex.props(styles.owner)}>{label}</span>
-          )}
+        <Fragment key={i}>
+          <Link {...link} {...stylex.props(styles.parent)}>
+            {label}
+          </Link>
           <span aria-hidden {...stylex.props(styles.slash)}>
-            {' '}
             /
           </span>
-        </span>
+        </Fragment>
       ))}
       <span aria-current="page" {...stylex.props(styles.here, shared.truncate)}>
         {here}

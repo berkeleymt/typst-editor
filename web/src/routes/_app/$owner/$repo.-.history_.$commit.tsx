@@ -24,8 +24,7 @@ function VersionPage() {
         <>
           <Where
             parents={[
-              { label: 'BMT Typst', link: { to: '/' } },
-              { label: owner },
+              { label: owner, link: { to: '/' } },
               { label: repo, link: { to: '/$owner/$repo/$', params: { owner, repo, _splat: lastShown(repo) } } },
               { label: 'History', link: { to: '/$owner/$repo/-/history', params: { owner, repo }, search: { entry: commit } } },
             ]}
