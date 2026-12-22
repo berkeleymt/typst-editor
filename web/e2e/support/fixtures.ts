@@ -117,6 +117,12 @@ export class Person {
     await this.page.getByText('Offline').waitFor({ timeout })
   }
 
+  /** Signs out as another tab would, leaving this page as it is. */
+  async signOutElsewhere() {
+    const response = await this.context.request.post('/auth/logout')
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
   /** Waits until the page says that everything typed here is saved. */
   async seesSaved() {
     await this.page.getByText('Saved', { exact: true }).waitFor()
@@ -152,11 +158,6 @@ export class Person {
     throw new Error(`no version in the history shows "${text}"`)
   }
 
-  async rename(from: string, to: string) {
-    const response = await this.context.request.post(`${this.session.api}/rename`, { data: { from, to } })
-    expect(response.ok(), await response.text()).toBe(true)
-  }
-
   async delete(path: string) {
     const response = await this.context.request.delete(`${this.session.api}/files/${path}`)
     expect(response.ok(), await response.text()).toBe(true)
@@ -171,6 +172,22 @@ export class Person {
   /** The pages in the preview. They also hold CSS, which `getByText` matches too. */
   get preview() {
     return this.page.locator('.typst-pages')
+  }
+
+  async rename(from: string, to: string) {
+    const response = await this.context.request.post(`${this.session.api}/rename`, { data: { from, to } })
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
+  /** Drops the session's changes to a file, whoever made them. */
+  async discard(path: string) {
+    const response = await this.context.request.post(`${this.session.api}/discard`, { data: { path } })
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
+  async remove(path: string) {
+    const response = await this.context.request.delete(`${this.session.api}/files/${path}`)
+    expect(response.ok(), await response.text()).toBe(true)
   }
 
   /** The file as the server has saved it to the session's git ref. */
@@ -193,12 +210,17 @@ export class Person {
 export class Session {
   readonly api: string
   readonly repo: string
+  readonly workspace: string
+  /** The workspace's own page. */
+  readonly workspacePage: string
   private readonly path: string
 
   constructor(workspace: string, repo: string, id: string) {
     this.repo = repo
+    this.workspace = workspace
     this.api = `/api/w/${workspace}/sessions/${id}`
-    this.path = `/w/${workspace}/s/${id}`
+    this.workspacePage = `/w/${workspace}`
+    this.path = `${this.workspacePage}/s/${id}`
   }
 
   page(file: string) {

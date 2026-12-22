@@ -140,8 +140,8 @@ export function dismissKeptText(sessionId: string, dismissed: KeptText) {
 
 /** Keeps a text beside earlier ones of the same file, which may have been deleted more than once. */
 function keep(sessionId: string, kept: KeptText) {
-  dismissKeptText(sessionId, kept)
-  writeList(keptKey(sessionId), [...keptTexts(sessionId), kept])
+  const others = keptTexts(sessionId).filter((other) => other.path !== kept.path || other.text !== kept.text)
+  writeList(keptKey(sessionId), [...others, kept])
 }
 
 /**
@@ -262,7 +262,10 @@ export class LiveFile extends Emitter {
       return
     }
     // Opened from the same saved copy, which may not have had the last edits yet.
-    if (this.docId === copy.docId) Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(copy.doc))
+    if (this.docId === copy.docId) {
+      // Named as coming from elsewhere, so undo here doesn't take back what others typed.
+      Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(copy.doc), copy.stored)
+    }
     localStorage.setItem(this.cacheKey, copy.docId)
     void copy.stored.destroy()
     copy.awareness.destroy()
@@ -311,12 +314,20 @@ export class LiveFile extends Emitter {
     this.socket.send(frame(Kind.Open, this.path, this.docId ? uuidBytes(this.docId) : undefined))
   }
 
-  /** The socket dropped: other people's cursors are stale. */
+  /** The socket dropped: other people's cursors are stale here, and this person's are gone there. */
   disconnected() {
     this.synced = false
     if (!this.awareness || !this.doc) return
-    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc!.clientID)
+    const { meta } = this.awareness
+    const own = this.doc.clientID
+    const others = [...this.awareness.getStates().keys()].filter((id) => id !== own)
     removeAwarenessStates(this.awareness, others, this.socket)
+    // An announcement counts only with a newer clock than the last one, and on
+    // reconnecting the same ones are made again. So forget the others' clocks,
+    // and move this one past the removal, for which the server added 1.
+    for (const id of others) meta.delete(id)
+    const last = meta.get(own)
+    if (last) meta.set(own, { ...last, clock: last.clock + 2 })
   }
 
   async receive(kind: number, decoder: decoding.Decoder) {
@@ -435,7 +446,7 @@ export class SessionSocket extends Emitter {
    */
   private unsent: Set<string>
   /** Tells this tab's marks in localStorage from other tabs'. */
-  readonly tab = crypto.randomUUID()
+  readonly tab = Math.random().toString(36).slice(2)
   private edits = 0
   private kept: KeptText[]
   private notices: SessionNotice[] = []
@@ -662,11 +673,14 @@ export class SessionSocket extends Emitter {
 
   /** `path` can't be sent any more; if it had edits that may not have arrived, `text` is kept for the person. */
   noteUnsendable(path: string, text: string | null, reason: KeptText['reason']) {
-    if (!this.forget(path)) return
+    const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((paths) => paths?.has(path))
+    if (!mayBeLost && this.unsentIn(path).length === 0) return
+    // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
     if (text !== null) {
       keep(this.sessionId, { path, text, reason, at: Date.now() })
       this.kept = keptTexts(this.sessionId)
     }
+    this.forget(path)
     this.letGo(path)
   }
 

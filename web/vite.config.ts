@@ -18,7 +18,11 @@ const stylexDevCss: Plugin = {
 export default defineConfig({
   plugins: [
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),
-    stylex.vite({ useCSSLayers: true, unstable_moduleResolution: { type: 'commonJS', rootDir: import.meta.dirname } }),
+    stylex.vite({
+      useCSSLayers: true,
+      unstable_moduleResolution: { type: 'commonJS', rootDir: import.meta.dirname },
+      aliases: { '@/*': [`${import.meta.dirname}/src/*`] },
+    }),
     stylexDevCss,
     react(),
     tailwindcss(),
