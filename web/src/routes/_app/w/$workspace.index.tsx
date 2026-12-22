@@ -43,7 +43,7 @@ import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { BarGroup, Frame, Where } from '@/ui/frame'
-import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, ZoomIn, ZoomOut } from '@/ui/icons'
+import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
@@ -141,7 +141,6 @@ function Workspace({ slug }: { slug: string }) {
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
-  const [zoom, setZoom] = useState(1)
   const [problems, setProblems] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
@@ -373,12 +372,14 @@ function Workspace({ slug }: { slug: string }) {
     if (isImage(file)) return <ImageView src={fileUrlAt(at, file)} path={file} />
     if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
-      socket && (
+      socket &&
+      session && (
         <LiveSource
           key={file}
           {...editorOptions}
           socket={socket}
           path={file}
+          base={{ commit: session.base_commit, path: renames.get(file) ?? file }}
           onLiveText={setLiveText}
           onEdit={() => tabs.keep(file)}
           onMoved={(to) => followOpenFile(sessionId, file, to)}
@@ -579,18 +580,11 @@ function Workspace({ slug }: { slug: string }) {
                 onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
-                zoom={zoom}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
                       <Pin size={14} />
                     </IconToggle>
-                    <IconButton label="Zoom out" size="sm" onPress={() => setZoom(Math.max(0.5, zoom - 0.1))}>
-                      <ZoomOut size={15} />
-                    </IconButton>
-                    <IconButton label="Zoom in" size="sm" onPress={() => setZoom(Math.min(2, zoom + 0.1))}>
-                      <ZoomIn size={15} />
-                    </IconButton>
                     <IconButton label={view === 'read' ? 'Show the source again' : 'Show only the preview'} size="sm" onPress={() => setView(view === 'read' ? 'split' : 'read')}>
                       {view === 'read' ? <Collapse size={15} /> : <Expand size={15} />}
                     </IconButton>

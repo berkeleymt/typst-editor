@@ -40,3 +40,41 @@ test('a link to another place in the document scrolls there', async ({ startSess
   await alice.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
   await expect(target).toBeInViewport()
 })
+
+test('a new compiler takes over from one that has grown large, without redrawing the pages', async ({ startSession }) => {
+  // The compiler keeps the list made for each text there has been.
+  const [alice] = await startSession(
+    {
+      'main.typ': '#let x = "walrus"\nBadger\n#pagebreak()\n#let list(x) = range(1000000)\n#x #list(x).len()\n',
+      'closed.typ': 'Otter\r\nwith Windows line endings\r\n',
+    },
+    'Alice',
+  )
+  const { page } = alice
+  await alice.open('closed.typ')
+  await expect(alice.preview.getByText('Otter')).toBeAttached(LOADING)
+  await alice.switchTo('main.typ')
+  const badger = alice.preview.getByText('Badger')
+  await expect(badger).toBeAttached(LOADING)
+  await page.waitForLoadState('networkidle')
+
+  const drawn = await badger.elementHandle()
+  let started = false
+  let ended = false
+  page.on('worker', () => (started = true))
+  for (const worker of page.workers()) worker.on('close', () => (ended = true))
+
+  await alice.goToEndOf(1)
+  await page.keyboard.press('ArrowLeft')
+  let text = 'walrus'
+  while (!started && text.length < 60) {
+    await page.keyboard.type('b')
+    text += 'b'
+    await expect(alice.preview.getByText(text)).toBeAttached()
+    await page.waitForTimeout(1500)
+  }
+  await expect.poll(() => ended, LOADING).toBe(true)
+  expect(await badger.evaluate((now, before) => now === before, drawn)).toBe(true)
+  await page.keyboard.type('c')
+  await expect(alice.preview.getByText(`${text}c`)).toBeAttached()
+})

@@ -20,11 +20,11 @@ export type Diagnostic = DiagnosticPlace & {
 }
 
 /** One page as SVG; `width` and `height` are in points. */
-export type DrawnPage = { key: number; svg: string; width: number; height: number }
+export type DrawnPage = { key: string; svg: string; width: number; height: number }
 
 export type Pages = {
-  /** The key of each page, in order. A page keeps its key for as long as it looks the same. */
-  order: number[]
+  /** The key of each page, in order. Pages that look the same have the same key, whichever worker drew them. */
+  order: string[]
   /** The pages that weren't there last time. */
   added: DrawnPage[]
   /** Glyphs, clips and styles the pages refer to, when they changed. */
@@ -46,5 +46,8 @@ export type FromWorker =
   /** Sent before each compile, since the worker can't say anything during one. */
   | { type: 'compiling'; id: number }
   | { type: 'failed'; message: string }
-  /** Each one builds on the one before, so none may be skipped. `pages` is null when there are errors. */
-  | { type: 'compiled'; id: number; pages: Pages | null; diagnostics: Diagnostic[]; ms: number }
+  /**
+   * Each one builds on the one before, so none may be skipped. `pages` is null
+   * when there are errors. `bloated` asks for a new worker to take over.
+   */
+  | { type: 'compiled'; id: number; pages: Pages | null; diagnostics: Diagnostic[]; ms: number; bloated: boolean }

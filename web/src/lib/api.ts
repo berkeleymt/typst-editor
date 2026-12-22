@@ -194,6 +194,23 @@ export const fileAtQuery = (slug: string, commit: string, path: string) =>
   })
 
 
+/** A session's file before the session changed it; empty if the session added it. `base` is the session's base commit. */
+export const baseFileQuery = (slug: string, session: string, base: string, path: string) =>
+  queryOptions({
+    queryKey: ['base-file', slug, session, base, path],
+    queryFn: async () => {
+      try {
+        const bytes = await request(`${sessionUrl(slug, session)}/base/${encodePath(path)}`).then((r) => r.arrayBuffer())
+        // The editor's text keeps a byte order mark too.
+        return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) return ''
+        throw e
+      }
+    },
+    staleTime: Infinity,
+  })
+
 export const searchQuery = (at: string, q: string) =>
   queryOptions({
     queryKey: ['search', at, q],
