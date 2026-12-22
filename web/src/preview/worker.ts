@@ -6,9 +6,10 @@
  */
 import type { FsAccessModel, PackageRegistry, PackageResolveContext, PackageSpec } from '@myriaddreamin/typst.ts/internal.types'
 import { CompileFormatEnum, createTypstCompiler, type TypstCompiler } from '@myriaddreamin/typst.ts/compiler'
-import { MemoryAccessModel } from '@myriaddreamin/typst.ts/fs/memory'
 import { loadFonts, withAccessModel, withPackageRegistry } from '@myriaddreamin/typst.ts/options.init'
 import compilerWasm from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url'
+
+import { encodePath, fetchSync, localPackage, UniversePackages } from '@/typst/files'
 
 import type { Diagnostic, FromWorker, ToWorker } from './protocol'
 
@@ -18,82 +19,79 @@ const post = (message: FromWorker, transfer: Transferable[] = []) =>
 let filesUrl = ''
 /** Blob id per workspace path (no leading slash). */
 let tree = new Map<string, string>()
-const cache = new Map<string, { blob: string; data: Uint8Array; mtime: Date }>()
-const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+const cache = new Map<string, { blob: string; data: Uint8Array }>()
+const universe = new UniversePackages()
+const inUniverse = (path: string) => path.startsWith(UniversePackages.ROOT)
 
-function fetchSync(url: string): Uint8Array | undefined {
-  const request = new XMLHttpRequest()
-  request.open('GET', url, false)
-  request.responseType = 'arraybuffer'
-  request.send(null)
-  return request.status === 200 ? new Uint8Array(request.response as ArrayBuffer) : undefined
-}
-
-/** Workspace files under `/`, and unpacked packages under `/@memory/`. */
+/** Workspace files under `/`, and unpacked packages under `UniversePackages.ROOT`. */
 class WorkspaceFiles implements FsAccessModel {
-  memory = new MemoryAccessModel()
+  /** Paths Typst asked for that don't exist. */
+  missing = new Set<string>()
+  private started = new Date()
 
-  private load(path: string) {
-    const blob = tree.get(path.slice(1))
-    if (!blob) return undefined
-    const cached = cache.get(path)
-    if (cached?.blob === blob) return cached
-    const data = fetchSync(`${filesUrl}/${encodePath(path.slice(1))}`)
-    if (!data) return undefined
-    const entry = { blob, data, mtime: new Date() }
-    cache.set(path, entry)
-    return entry
-  }
-
-  getMTime(path: string) {
-    return path.startsWith('/@memory/') ? this.memory.getMTime(path) : this.load(path)?.mtime
+  getMTime() {
+    return this.started
   }
   isFile(path: string) {
-    return path.startsWith('/@memory/') ? this.memory.mData.has(path) : tree.has(path.slice(1))
+    const exists = inUniverse(path) ? universe.files.has(path) : tree.has(path.slice(1))
+    if (!exists) this.missing.add(path)
+    return exists
   }
   getRealPath(path: string) {
     return path
   }
   readAll(path: string) {
-    return path.startsWith('/@memory/') ? this.memory.readAll(path) : this.load(path)?.data
+    if (inUniverse(path)) return universe.files.get(path)
+    const blob = tree.get(path.slice(1))
+    if (!blob) return undefined
+    const cached = cache.get(path)
+    if (cached?.blob === blob) return cached.data
+    const { data } = fetchSync(`${filesUrl}/${encodePath(path.slice(1))}`)
+    // Typst remembers what it read; ask for it to be read again after a failure.
+    if (data) cache.set(path, { blob, data })
+    else this.missing.add(path)
+    return data
   }
 }
 
-/**
- * `@preview` packages come from Typst Universe through the server's cache.
- * `@local` packages are folders in the workspace: `packages/<name>/<version>/`,
- * or `packages/<name>/` for one that isn't versioned by folder.
- */
+/** `@local` packages are folders in the workspace; the server's PDF export finds them the same way. */
 class Packages implements PackageRegistry {
-  private unpacked = new Map<string, string | undefined>()
-  private files: WorkspaceFiles
-
-  constructor(files: WorkspaceFiles) {
-    this.files = files
-  }
-
   resolve(spec: PackageSpec, context: PackageResolveContext): string | undefined {
-    if (spec.namespace === 'local') {
-      const versioned = `packages/${spec.name}/${spec.version}`
-      return tree.has(`${versioned}/typst.toml`) ? `/${versioned}` : `/packages/${spec.name}`
-    }
+    if (spec.namespace === 'local') return `/${localPackage(spec, (path) => tree.has(path))}`
     if (spec.namespace !== 'preview') return undefined
-
-    const key = `${spec.name}-${spec.version}`
-    if (!this.unpacked.has(key)) {
-      const archive = fetchSync(`/api/typst/packages/preview/${key}.tar.gz`)
-      const dir = `/@memory/packages/preview/${spec.name}/${spec.version}`
-      if (archive) {
-        context.untar(archive, (path, data, mtime) => this.files.memory.insertFile(`${dir}/${path}`, data, new Date(mtime)))
-      }
-      this.unpacked.set(key, archive ? dir : undefined)
-    }
-    return this.unpacked.get(key)
+    return universe.resolve(spec, (archive, each) => context.untar(archive, each))
   }
 }
 
+const files = new WorkspaceFiles()
 let compiler: TypstCompiler | undefined
-const shadowed = new Set<string>()
+/** What the editor has for each open or lately open file. */
+const live = new Map<string, string>()
+/** Files closed since, with the blob saved at that time. */
+const closed = new Map<string, string>()
+
+/** Makes Typst read this file again, or take the editor's text if it has some. */
+function changed(path: string) {
+  const text = live.get(path)
+  if (text === undefined) compiler?.unmapShadow(`/${path}`)
+  else compiler?.addSource(`/${path}`, text)
+}
+
+function setTree(next: typeof tree) {
+  const before = tree
+  tree = next
+  for (const [path, blob] of closed) {
+    // Until the autosave lands, the saved content lacks what was typed last.
+    if (next.get(path) === blob) continue
+    closed.delete(path)
+    live.delete(path)
+    compiler?.unmapShadow(`/${path}`)
+  }
+  for (const path of new Set([...before.keys(), ...next.keys()])) {
+    if (before.get(path) !== next.get(path) && !live.has(path)) changed(path)
+  }
+  for (const path of cache.keys()) if (!next.has(path.slice(1))) cache.delete(path)
+}
 
 async function init() {
   // The same font files the server's PDF export uses.
@@ -101,11 +99,10 @@ async function init() {
   const fonts = await Promise.all(
     names.map((name) => fetch(`/api/typst/fonts/${name}`).then(async (r) => new Uint8Array(await r.arrayBuffer()))),
   )
-  const files = new WorkspaceFiles()
   const created = createTypstCompiler()
   await created.init({
     getModule: () => compilerWasm,
-    beforeBuild: [loadFonts(fonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages(files))],
+    beforeBuild: [loadFonts(fonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages())],
   })
   compiler = created
 }
@@ -114,6 +111,9 @@ async function compile(id: number, main: string) {
   if (!compiler) return
   post({ type: 'compiling', id })
   const started = performance.now()
+  // Look again for what wasn't there: a file that failed to load, a package that failed to download.
+  for (const path of files.missing) if (!live.has(path.slice(1))) compiler.unmapShadow(path)
+  files.missing.clear()
   const { result, diagnostics } = await compiler.compile({
     mainFilePath: `/${main}`,
     root: '/',
@@ -156,14 +156,16 @@ self.onmessage = (event: MessageEvent<ToWorker>) => {
           break
         case 'tree':
           filesUrl = message.filesUrl
-          tree = new Map(message.files.map((f) => [f.path, f.blob]))
+          setTree(new Map(message.files.map((f) => [f.path, f.blob])))
           break
         case 'text':
-          compiler?.addSource(`/${message.path}`, message.text)
-          shadowed.add(message.path)
+          closed.delete(message.path)
+          live.set(message.path, message.text)
+          changed(message.path)
           break
         case 'close':
-          if (shadowed.delete(message.path)) compiler?.unmapShadow(`/${message.path}`)
+          if (tree.has(message.path)) closed.set(message.path, tree.get(message.path)!)
+          else if (live.delete(message.path)) changed(message.path)
           break
         case 'compile':
           await compile(message.id, message.main)
