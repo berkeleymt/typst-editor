@@ -602,3 +602,31 @@ async fn a_save_does_not_wait_for_a_long_history() {
     assert_eq!(again, log);
     println!("history took {read:?}, then {cached:?}; a save {saved:?}");
 }
+
+/// With nobody editing, the history still shows what was just pushed, in the
+/// branch's order even if a computer's clock is wrong. Someone's commits are
+/// found however their email address is written.
+#[tokio::test]
+async fn the_history_shows_outside_pushes_in_order() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let me = ada.get("/api/me").await.json();
+    let log = async |query: &str| {
+        let page = ada.get(&format!("/api/w/docs/log{query}")).await.json();
+        summaries(&page["entries"])
+    };
+    assert_eq!(log("").await, ["Initial files"]);
+
+    remote.push_signed("Clock behind", "Ada@Example.org", 1_000_000_000);
+    remote.push("After it", &[("main.typ", "= After\n")]);
+    let newest_first = ["After it", "Clock behind", "Initial files"];
+    assert_eq!(log("").await, newest_first);
+    let person = format!("?person={}", me["id"].as_str().unwrap());
+    assert_eq!(log(&person).await, ["Clock behind"]);
+
+    remote.push("One more", &[("main.typ", "= More\n")]);
+    let of_file = ada.get("/api/w/docs/history?path=main.typ").await.json();
+    assert_eq!(of_file[0]["summary"], "One more");
+}

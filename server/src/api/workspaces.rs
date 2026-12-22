@@ -1072,7 +1072,7 @@ async fn history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<Vec<ops::HistoryEntry>>, ApiError> {
     let path = query.path.as_deref().map(clean_path).transpose()?;
-    let (repo, head) = main_now(&state, &access.workspace).await?;
+    let (repo, head) = main_fetched(&state, &access.workspace).await?;
     let entries = repo
         .read_history(move |r, _| ops::history(r, head, path.as_deref(), 200))
         .await?;
@@ -1138,6 +1138,34 @@ async fn session_now(
     let refname = session.branch.clone();
     let commit = repo.run(move |r| ops::ref_head(r, &refname)).await?;
     Ok((repo, commit))
+}
+
+/// Looks at the remote before showing the default branch. What is here is
+/// shown if that fails or takes too long.
+async fn fetch_to_browse(workspace: &Workspace, repo: &RepoHandle) {
+    let fetched = async {
+        let (branch, token) = (workspace.default_branch.clone(), repo.token().await?);
+        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
+            .await
+    };
+    match tokio::time::timeout(BROWSE_FETCH, fetched).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("fetching before browsing: {e:#}"),
+        Err(_) => tracing::warn!("fetching before browsing takes too long"),
+    }
+}
+
+/// The default branch with pushes made outside the editor. An open session
+/// has it kept up to date in the background; without one, nothing else looks
+/// at the remote.
+async fn main_fetched(
+    state: &AppState,
+    workspace: &Workspace,
+) -> Result<(RepoHandle, Oid), ApiError> {
+    if db::open_sessions(&state.db, workspace.id).await?.is_empty() {
+        fetch_to_browse(workspace, &repo(state, workspace).await?).await;
+    }
+    main_now(state, workspace).await
 }
 
 /// The default branch as this server last saw it; fetched first if this
@@ -1517,7 +1545,12 @@ async fn log(
         emails,
         author: query.author.clone(),
     };
-    let (repo, head) = main_now(&state, &access.workspace).await?;
+    // Later pages carry on from what the first one found.
+    let (repo, head) = if query.offset == 0 {
+        main_fetched(&state, &access.workspace).await?
+    } else {
+        main_now(&state, &access.workspace).await?
+    };
     let (commits, names) = repo
         .read_history(move |r, changes| ops::log(r, changes, head, &filter, LOG_DEPTH))
         .await?;
@@ -1531,16 +1564,29 @@ async fn log(
     )
     .await?;
 
-    let mut entries: Vec<LogEntry> = commits
-        .into_iter()
-        .map(|commit| commit_entry(commit, &ids))
-        .collect();
-    entries.extend(saved.into_iter().map(saved_entry));
+    // Each with the time it is sorted by. Commits stay in the branch's order: one
+    // made by a computer whose clock is behind counts as made with the one before.
+    let mut entries: Vec<(i64, LogEntry)> = Vec::new();
+    let mut at = i64::MIN;
+    for commit in commits.into_iter().rev() {
+        at = at.max(commit.time);
+        entries.push((at, commit_entry(commit, &ids)));
+    }
+    entries.reverse();
+    entries.extend(saved.into_iter().map(|version| {
+        let entry = saved_entry(version);
+        (entry.time(), entry)
+    }));
     // Stable, so commits made in the same second stay in the branch's order.
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.time()));
+    entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
 
     let total = entries.len();
-    let entries: Vec<LogEntry> = entries.into_iter().skip(query.offset).take(limit).collect();
+    let entries: Vec<LogEntry> = entries
+        .into_iter()
+        .skip(query.offset)
+        .take(limit)
+        .map(|(_, entry)| entry)
+        .collect();
     let end = query.offset + entries.len();
     Ok(Json(LogPage {
         entries,
@@ -1784,18 +1830,7 @@ async fn main_files(
 ) -> Result<Json<MainView>, ApiError> {
     let repo = repo(&state, &access.workspace).await?;
     let branch = access.workspace.default_branch.clone();
-    // Sessions are kept up to date in the background; without one, nothing
-    // else looks at the remote. What is here is shown if that takes too long.
-    let fetched = async {
-        let (branch, token) = (branch.clone(), repo.token().await?);
-        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
-            .await
-    };
-    match tokio::time::timeout(BROWSE_FETCH, fetched).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::warn!("fetching before browsing: {e:#}"),
-        Err(_) => tracing::warn!("fetching before browsing takes too long"),
-    }
+    fetch_to_browse(&access.workspace, &repo).await;
     let (commit, files) = repo
         .run(move |r| {
             let head = ops::branch_head(r, &branch)?;
