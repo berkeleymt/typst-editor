@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
 
 import { Avatar } from './avatar'
@@ -7,6 +7,7 @@ import { ChevronRight, CircleAlert, Copy, Download, FilePlus, FileText, Folder, 
 import { isMac, matches } from '../lib/commands'
 import { buildTree, type TreeNode } from '../lib/tree'
 import { IconButton } from './button'
+import { Checkbox } from './choice'
 import { type MenuEntry, useContextMenu } from './menu'
 import { PaneHeader } from './pane'
 import type { Person } from './person'
@@ -43,13 +44,21 @@ const styles = stylex.create({
   open: { rotate: '90deg' },
   spacer: { width: 14, flexShrink: 0 },
   icon: { flexShrink: 0, color: color.ink3 },
+  // Bold is wider, and there is little room for the name here.
+  selectedTicked: { fontWeight: 400 },
+  // In line with a checkbox in the header.
+  ticked: { paddingRight: 4 },
+  // As much room as there is goes to the name.
+  tickedMark: { marginLeft: -3 },
+  tick: { display: 'grid', placeItems: 'center', width: 14, height: 14, flexShrink: 0 },
   deleted: { textDecorationLine: 'line-through', color: color.ink3 },
   mark: { fontSize: text.micro, fontWeight: 600, width: 10, textAlign: 'center', flexShrink: 0 },
   inside: { width: 6, height: 6, marginInline: 2, borderRadius: radius.full, backgroundColor: color.accentText, flexShrink: 0 },
   errorInside: { backgroundColor: color.bad },
   error: { display: 'grid', flexShrink: 0, color: color.bad },
   added: { color: color.ok },
-  modified: { color: color.accentText },
+  modified: { color: color.warn },
+  renamed: { color: color.accentText },
   removed: { color: color.bad },
   conflict: { color: color.warn },
   input: {
@@ -71,8 +80,15 @@ const marks = {
   added: { letter: 'A', name: 'added', style: styles.added },
   modified: { letter: 'M', name: 'changed', style: styles.modified },
   deleted: { letter: 'D', name: 'deleted', style: styles.removed },
-  renamed: { letter: 'R', name: 'renamed', style: styles.modified },
+  renamed: { letter: 'R', name: 'renamed', style: styles.renamed },
   conflict: { letter: '!', name: 'also changed on the main branch', style: styles.conflict },
+}
+
+/** Checkboxes on the files, and on folders for all the files in them. */
+export type Ticks = {
+  ticked: Set<string>
+  disabled: Set<string>
+  onChange: (paths: string[], isTicked: boolean) => void
 }
 
 const RENAME_KEYS = 'f2'
@@ -82,7 +98,11 @@ const NEW = '\0new'
 type Naming = { kind: 'new'; dir: string } | { kind: 'rename' | 'move'; path: string }
 
 type Props = {
+  /** Names the tree, and heads it unless there is a `heading`. */
   title: string
+  heading?: ReactNode
+  /** At the right of the header. */
+  actions?: ReactNode
   files: string[]
   selected?: string
   changes?: Map<string, ChangeKind>
@@ -92,9 +112,16 @@ type Props = {
   errors?: Set<string>
   /** Who has each file open. */
   people?: Map<string, Person[]>
-  canEdit: boolean
+  ticks?: Ticks
+  /** Shown at the end of a file's row, before its change. */
+  details?: (path: string) => ReactNode
+  /** Shown when the pointer rests on a file. */
+  notes?: Map<string, string>
+  canEdit?: boolean
   /** Where this browser remembers the open folders. */
   storageKey?: string
+  /** Folders are open until closed, instead of the other way around. */
+  startOpen?: boolean
   /** Low rows with a line down each open folder. */
   tight?: boolean
   /** Straight on the window, with no line under the title until the list is scrolled. */
@@ -102,18 +129,18 @@ type Props = {
   onSelect: (path: string) => void
   /** A file was double-clicked. */
   onKeep?: (path: string) => void
-  onCreate: (path: string) => void
-  onRename: (from: string, to: string) => void
+  onCreate?: (path: string) => void
+  onRename?: (from: string, to: string) => void
   onDuplicate?: (path: string) => void
   onDownload?: (path: string) => void
   onHistory?: (path: string, isFolder: boolean) => void
-  onDelete: (path: string) => void
+  onDelete?: (path: string) => void
   onDiscard?: (path: string) => void
-  onUpload: (dir: string, files: File[]) => void
+  onUpload?: (dir: string, files: File[]) => void
 }
 
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
-const pathAt = (target: EventTarget) => (target as Element).closest<HTMLElement>('[data-key]')?.dataset.key ?? ''
+const idAt = (target: EventTarget) => (target as Element).closest<HTMLElement>('[data-key]')?.dataset.key ?? ''
 
 async function copyPath(path: string) {
   try {
@@ -131,6 +158,11 @@ const foldersTo = (path: string) => path.split('/').slice(0, -1).map((_, i, part
 
 const storedFolders = (key?: string) => new Set((key && localStorage.getItem(key)?.split('\n')) || [])
 
+/** A deleted file can have the name of a folder that took its place, so folders end in a slash. */
+const folderId = (path: string) => `${path}/`
+const idOf = (node: TreeNode) => (node.children ? folderId(node.path) : node.path)
+const pathOf = (id: string) => id.replace(/\/$/, '')
+
 function foldersIn(nodes: TreeNode[]): string[] {
   return nodes.flatMap((n) => (n.children ? [n.path, ...foldersIn(n.children)] : []))
 }
@@ -140,11 +172,19 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
   return at === dir ? [{ name: '', path: NEW }, ...mapped] : mapped
 }
 
-export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, storageKey, tight, bare, onSelect, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload }: Props) {
+function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
+  if (!from) return marks[change].name
+  const isMove = change === 'renamed' && from.split('/').at(-1) === name
+  return `${isMove ? 'moved' : marks[change].name} from ${from}`
+}
+
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, startOpen = false, tight, bare, onSelect, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
-  const [opened, setOpened] = useState(() => storedFolders(storageKey))
-  const saved = useRef(opened)
-  const open = (paths: string[]) => setOpened((old) => new Set([...old, ...paths]))
+  // The folders that are not as they start.
+  const [toggled, setToggled] = useState(() => storedFolders(storageKey))
+  const saved = useRef(toggled)
+  const open = (paths: string[]) =>
+    setToggled((old) => new Set(startOpen ? [...old].filter((path) => !paths.includes(path)) : [...old, ...paths]))
   // The folders of the open file open with it, and can be closed again.
   const [revealed, setRevealed] = useState<string>()
   if (selected !== revealed) {
@@ -155,15 +195,15 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
     if (!storageKey) return
     // Only what changed here is written, as another tab may have changed other folders.
     const stored = storedFolders(storageKey)
-    for (const path of saved.current) if (!opened.has(path)) stored.delete(path)
-    for (const path of opened) if (!saved.current.has(path)) stored.add(path)
-    saved.current = opened
+    for (const path of saved.current) if (!toggled.has(path)) stored.delete(path)
+    for (const path of toggled) if (!saved.current.has(path)) stored.add(path)
+    saved.current = toggled
     try {
       localStorage.setItem(storageKey, [...stored].join('\n'))
     } catch {
       // The browser's storage is full: the folders are only remembered until the page closes.
     }
-  }, [storageKey, opened])
+  }, [storageKey, toggled])
   const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const uploadDir = useRef('')
@@ -179,10 +219,10 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
   // The open file's folder is gone once its last file is.
   const beside = selected ? parentOf(selected) : ''
   const target = folder ?? (folders.includes(beside) ? beside : '')
-  const expanded = folders.filter((path) => opened.has(path))
+  const expanded = folders.filter((path) => toggled.has(path) !== startOpen)
 
   function toggle(path: string) {
-    setOpened((old) => {
+    setToggled((old) => {
       const next = new Set(old)
       if (!next.delete(path)) next.add(path)
       return next
@@ -202,6 +242,9 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
   const isTaken = (path: string) =>
     files.some((other) => (other === path || other.startsWith(`${path}/`)) && changes?.get(other) !== 'deleted')
 
+  const isGone = (id: string) =>
+    !files.some((other) => (other === id || (id.endsWith('/') && other.startsWith(id))) && changes?.get(other) !== 'deleted')
+
   function finish(value: string) {
     const name = value.trim().replace(/^\/+|\/+$/g, '')
     setNaming(null)
@@ -212,21 +255,23 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
     if (from !== null && to.startsWith(`${from}/`)) return void toast({ tone: 'bad', title: `${from} can't go inside itself` })
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
     // What was moved stays in sight, and a renamed folder stays as open as it was.
-    const inside = from === null ? [] : [...opened].filter((path) => path === from || path.startsWith(`${from}/`))
-    open([...foldersTo(to), ...inside.map((path) => to + path.slice(from!.length))])
-    if (from === null) onCreate(to)
-    else onRename(from, to)
+    const inside = from === null ? [] : [...toggled].filter((path) => path === from || path.startsWith(`${from}/`))
+    setToggled((old) => new Set([...old, ...inside.map((path) => to + path.slice(from!.length))]))
+    open(foldersTo(to))
+    if (from === null) onCreate?.(to)
+    else onRename?.(from, to)
   }
 
   function openMenu(event: MouseEvent) {
-    const path = pathAt(event.target)
-    if (path === NEW || (!path && !canEdit)) return
-    const isFile = files.includes(path)
-    const isGone = !isTaken(path)
+    const id = idAt(event.target)
+    if (id === NEW || (!id && !canEdit)) return
+    const path = pathOf(id)
+    const isFile = id !== '' && id === path
+    const isLive = !isGone(id)
     const dir = isFile ? parentOf(path) : path
     const groups: MenuEntry[][] = [[], [], [], []]
     const [edit, take, add, remove] = groups
-    if (canEdit && path && !isGone) {
+    if (canEdit && path && isLive) {
       edit.push({ label: 'Rename', icon: <Pencil size={14} />, keys: RENAME_KEYS, run: () => setNaming({ kind: 'rename', path }) })
       if (isFile && onDuplicate) edit.push({ label: 'Duplicate', icon: <Copy size={14} />, run: () => onDuplicate(path) })
       edit.push({ label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ kind: 'move', path }) })
@@ -236,7 +281,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
     }
     if (path) {
       take.push({ label: 'Copy path', icon: <Link size={14} />, run: () => void copyPath(path) })
-      if (isFile && !isGone && onDownload) take.push({ label: 'Download', icon: <Download size={14} />, run: () => onDownload(path) })
+      if (isFile && isLive && onDownload) take.push({ label: 'Download', icon: <Download size={14} />, run: () => onDownload(path) })
       if (onHistory) take.push({ label: isFile ? 'File history' : 'Folder history', icon: <History size={14} />, run: () => onHistory(path, !isFile) })
     }
     if (canEdit) {
@@ -244,7 +289,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
         { label: 'New file', icon: <FilePlus size={14} />, run: () => startNew(dir) },
         { label: 'Upload files', icon: <Upload size={14} />, run: () => startUpload(dir) },
       )
-      if (isFile && !isGone) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete(path) })
+      if (isFile && isLive) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete?.(path) })
     }
     const entries = groups.filter((group) => group.length > 0).flatMap((group, i) => (i > 0 ? ['separator' as const, ...group] : group))
     context.show(event, entries)
@@ -269,27 +314,46 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
     />
   )
 
+  function tickOf(node: TreeNode, { ticked, disabled, onChange }: Ticks) {
+    const inside = node.children ? files.filter((path) => path.startsWith(`${node.path}/`)) : [node.path]
+    const allowed = inside.filter((path) => !disabled.has(path))
+    const count = allowed.filter((path) => ticked.has(path)).length
+    return (
+      <span {...stylex.props(styles.tick)}>
+        <Checkbox
+          quiet
+          slot={null}
+          aria-label={node.path}
+          isSelected={count > 0 && count === allowed.length}
+          isIndeterminate={count > 0 && count < allowed.length}
+          isDisabled={allowed.length === 0}
+          onChange={(isOn) => onChange(allowed, isOn)}
+        />
+      </span>
+    )
+  }
+
   const item = (node: TreeNode) => {
-    const change = changes?.get(node.path)
-    const changeName = change && (renames?.has(node.path) ? `${marks[change].name} from ${renames.get(node.path)}` : marks[change].name)
+    const change = node.children ? undefined : changes?.get(node.path)
+    const changeName = change && nameOfChange(change, node, renames?.get(node.path))
     const here = people?.get(node.path) ?? []
-    const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path)
+    const isNaming = node.path === NEW || (naming !== null && naming.kind !== 'new' && naming.path === node.path && !isGone(idOf(node)))
     const changedInside = node.children && changes && [...changes.keys()].some((path) => path.startsWith(`${node.path}/`))
     const errorInside = node.children && errors && [...errors].some((path) => path.startsWith(`${node.path}/`))
     return (
       <TreeItem
-        key={node.path}
-        id={node.path}
+        key={idOf(node)}
+        id={idOf(node)}
         textValue={node.name || 'New file'}
         className={(s) =>
-          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isFocusVisible && shared.focusRow)
+          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow)
         }
       >
         <TreeItemContent>
           {({ level, isExpanded }) => {
             const Icon = node.children ? (isExpanded ? FolderOpen : Folder) : /\.(png|jpe?g|svg|gif|webp|pdf)$/i.test(node.name) ? Image : FileText
             return (
-              <div {...stylex.props(styles.content, styles.indent(level, tight ? 6 : 4))}>
+              <div title={ticks && [node.path, notes?.get(node.path)].filter(Boolean).join('\n')} {...stylex.props(styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4))}>
                 {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
                 {node.children ? (
                   <Button slot="chevron" className={cls(styles.chevron)}>
@@ -309,30 +373,33 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
                     <Avatar person={p} size={17} />
                   </span>
                 ))}
-                {errors?.has(node.path) && (
+                {!node.children && errors?.has(node.path) && (
                   <span role="img" aria-label="Has errors" title="Has errors" {...stylex.props(styles.error)}>
                     <CircleAlert size={14} />
                   </span>
                 )}
+                {!node.children && details?.(node.path)}
                 {change && (
-                  <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, marks[change].style)}>
+                  <span role="img" aria-label={changeName} title={changeName} {...stylex.props(styles.mark, ticks && styles.tickedMark, marks[change].style)}>
                     {marks[change].letter}
                   </span>
                 )}
                 {errorInside && !isExpanded && <span role="img" aria-label="Has errors" {...stylex.props(styles.inside, styles.errorInside)} />}
                 {changedInside && !isExpanded && <span role="img" aria-label="Has changes" {...stylex.props(styles.inside)} />}
+                {ticks && tickOf(node, ticks)}
               </div>
             )
           }}
         </TreeItemContent>
-        {node.children && <Collection items={node.children.map((n) => ({ ...n, id: n.path }))}>{item}</Collection>}
+        {node.children && <Collection items={node.children.map((n) => ({ ...n, id: idOf(n) }))}>{item}</Collection>}
       </TreeItem>
     )
   }
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={title} flush={tight} bare={bare} scrolled={scrolled}>
+      <PaneHeader title={heading ?? title} flush={tight} bare={bare} scrolled={scrolled}>
+        {actions}
         {canEdit && (
           <>
             <IconButton label="New file" size="sm" onPress={() => startNew(target)}>
@@ -349,15 +416,16 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         onContextMenu={openMenu}
         onDoubleClick={(e) => {
-          const path = pathAt(e.target)
+          const path = idAt(e.target)
           if ( files.includes(path)) onKeep?.(path)
         }}
         onKeyDownCapture={(e) => {
           if (!(e.target instanceof HTMLInputElement)) {
-            const path = pathAt(e.target)
-            if (!canEdit || !path || !isTaken(path)) return
+            const id = idAt(e.target)
+            if (!canEdit || isGone(id)) return
+            const path = pathOf(id)
             if (matches(e, RENAME_KEYS)) setNaming({ kind: 'rename', path })
-            else if (matches(e, DELETE_KEYS) && files.includes(path)) onDelete(path)
+            else if (matches(e, DELETE_KEYS) && id === path) onDelete?.(path)
             else return
             e.preventDefault()
             e.stopPropagation()
@@ -377,15 +445,16 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
       >
         <Tree
           aria-label={title}
-          items={nodes.map((n) => ({ ...n, id: n.path }))}
-          dependencies={[changes, renames, errors, people, naming]}
+          items={nodes.map((n) => ({ ...n, id: idOf(n) }))}
+          dependencies={[changes, renames, errors, people, naming, ticks, details, notes]}
           selectionMode="single"
-          selectedKeys={folder !== null ? [folder] : selected ? [selected] : []}
+          selectedKeys={folder !== null ? [folderId(folder)] : selected ? [selected] : []}
           onSelectionChange={(keys) => {
             // Pressing the selected row again reports nothing selected.
-            const path = ([...keys] as string[])[0] ?? folder ?? selected
-            if (!path || path === NEW) return
-            if (folders.includes(path)) {
+            const id = ([...keys] as string[])[0] ?? (folder === null ? selected : folderId(folder))
+            if (!id || id === NEW) return
+            const path = pathOf(id)
+            if (id !== path) {
               setClicked({ folder: path, file: selected })
               toggle(path)
             } else {
@@ -393,8 +462,10 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
               onSelect(path)
             }
           }}
-          expandedKeys={expanded}
-          onExpandedChange={(keys) => setOpened((old) => new Set([...[...old].filter((path) => !folders.includes(path)), ...([...keys] as string[])]))}
+          expandedKeys={expanded.map(folderId)}
+          onExpandedChange={(keys) =>
+            setToggled((old) => new Set([...[...old].filter((path) => !folders.includes(path)), ...folders.filter((path) => keys.has(folderId(path)) !== startOpen)]))
+          }
         >
           {item}
         </Tree>
@@ -408,7 +479,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
         onChange={(e) => {
           const dir = uploadDir.current
           if (dir) open([...foldersTo(dir), dir])
-          onUpload(dir, [...(e.target.files ?? [])])
+          onUpload?.(dir, [...(e.target.files ?? [])])
           e.target.value = ''
         }}
       />
