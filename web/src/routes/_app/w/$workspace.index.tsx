@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
@@ -9,6 +9,7 @@ import {
   commitUrl,
   deleteFile,
   duplicateFile,
+  filesAtUrl,
   fileUrlAt,
   jumpToPage,
   jumpToSource,
@@ -29,10 +30,16 @@ import {
   workspaceQuery,
   writeFile,
 } from '@/lib/api'
+import { Entry } from '@/history/entry'
+import { type HistoryAbout, HistoryMenu } from '@/history/history-menu'
+import { Loading } from '@/history/notes'
+import { useCommit } from '@/history/use-commit'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
+import { filesAtQuery, logEntryQuery } from '@/lib/history'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
+import { findByName } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
@@ -42,7 +49,7 @@ import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
 import { ConfirmDialog } from '@/ui/dialog'
 import { Banner, EmptyState, Spinner } from '@/ui/feedback'
-import { FileTabs } from '@/ui/file-tabs'
+import { type ExtraTab, FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { BarGroup, Frame, Where } from '@/ui/frame'
 import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings } from '@/ui/icons'
@@ -51,9 +58,10 @@ import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
-import { Problems, StatusBar, StatusItem, StatusSpace, SyncStatus, VimMode } from '@/ui/status-bar'
+import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, VimMode } from '@/ui/status-bar'
 import { toast } from '@/ui/toast'
 import { color, radius } from '../../../ui/tokens.stylex'
+import { BranchButton, CommitButton } from '@/workspace/branch-button'
 import { ChangesPane, type Jump } from '@/workspace/changes-pane'
 import { ChangesMenu, type CommitForm, emptyForm } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
@@ -78,8 +86,12 @@ type Search = {
   file?: string
   /** The file the changes are open at; not there while they are closed. */
   changes?: string
+  /** The commit or saved text open in a tab. */
+  commit?: string
+  /** The commit that the whole workspace is shown at, instead of as it is now. */
+  at?: string
   /** The list of changes to commit is open. */
-  commit?: true
+  committing?: true
 }
 
 const word = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
@@ -88,7 +100,9 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
   validateSearch: (search: Record<string, unknown>): Search => ({
     file: word(search.file),
     changes: word(search.changes),
-    commit: search.commit === true || undefined,
+    commit: word(search.commit),
+    at: word(search.at),
+    committing: search.committing === true || undefined,
   }),
   loader: async ({ context: { queryClient }, params: { workspace: slug } }) => {
     const workspace = await queryClient.ensureQueryData(workspaceQuery(slug))
@@ -146,7 +160,7 @@ function WorkspacePage() {
 }
 
 function Workspace({ slug }: { slug: string }) {
-  const { file, changes: openChange, commit: isCommitOpen = false } = Route.useSearch()
+  const { file, changes: openChange, commit: openCommit, at: browsed, committing: isCommitOpen = false } = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
   const { data: workspace, error: refused } = useSuspenseQuery(workspaceQuery(slug))
@@ -154,16 +168,23 @@ function Workspace({ slug }: { slug: string }) {
   const canEdit = workspace.role !== 'view'
 
   const [isEditing, setIsEditing] = useState(() => wasEditing(slug))
-  const sessionId = (canEdit && isEditing && workspace.sessions[0]?.id) || null
+  const joinedId = (canEdit && isEditing && workspace.sessions[0]?.id) || null
+  // An older version is only read, but the session stays connected for when this comes back to it.
+  const sessionId = browsed ? null : joinedId
   const { data: session } = useQuery({ ...sessionQuery(slug, sessionId ?? ''), enabled: sessionId !== null })
-  const { data: main } = useQuery({ ...mainQuery(slug), enabled: sessionId === null })
+  // Still there while an older commit is on screen.
+  const { data: joined } = useQuery({ ...sessionQuery(slug, joinedId ?? ''), enabled: joinedId !== null })
+  const { data: newest } = useQuery({ ...mainQuery(slug), enabled: sessionId === null && !browsed })
+  const { data: older, error: missing } = useQuery({ ...filesAtQuery(slug, browsed ?? ''), enabled: !!browsed })
+  const { data: browsedEntry } = useQuery({ ...logEntryQuery(slug, browsed ?? ''), enabled: !!browsed })
+  const main = browsed ? older : newest
   const files = (sessionId ? session : main)?.files
   const at = sessionId ? sessionUrl(slug, sessionId) : main && commitUrl(slug, main.commit)
 
   /** The file that the changes, in the editor's place, are open at. */
   const compared = sessionId !== null && openChange ? openChange : null
 
-  const socket = useSession(sessionId)
+  const socket = useSession(joinedId)
   // The server drops the connection when someone's role is lowered, so ask for it again after one.
   useEffect(() => {
     if (!socket) return
@@ -211,15 +232,25 @@ function Workspace({ slug }: { slug: string }) {
   const show = (path: string | undefined, isRenamed = false) => {
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
-    // What is open stays open while the file gets a new name.
+    // The changes, or a commit, stay in the editor's place while the file gets a new name.
     if (isRenamed) return void navigate({ search: (old) => ({ ...old, file: path, changes: old.changes === file ? path : old.changes }), replace: true })
     // The list of changes can be what the address was for.
-    void navigate({ search: (old) => ({ file: path, commit: file ? undefined : old.commit }), replace: !file && !compared })
+    void navigate({ search: (old) => ({ file: path, at: browsed, committing: file ? undefined : old.committing }), replace: !file && !compared && !openCommit })
   }
   const tabs = useFileTabs(slug, file, show)
+  function closeFile(path: string) {
+    if (!openCommit) return tabs.close(path)
+    tabs.close(path, (next) => void navigate({ search: { file: next, commit: openCommit, at: browsed }, replace: true }))
+  }
+  const showCommit = (id: string | undefined) => {
+    keepPlace()
+    if (id && view === 'read') setView('split')
+    void navigate({ search: { file, commit: id, at: browsed } })
+  }
+  const commitTabs = useFileTabs(`${slug}:commits`, openCommit, showCommit)
   /** For when the editor comes back: the cursor is then where it was. */
   function keepPlace() {
-    if (file && !compared) setGoTo({ path: file, ...cursor.get() })
+    if (file && !compared && !openCommit) setGoTo({ path: file, ...cursor.get() })
   }
   function showChanges(path: string) {
     keepPlace()
@@ -227,9 +258,31 @@ function Workspace({ slug }: { slug: string }) {
     setJump({ path })
     void navigate({ search: { file, changes: path }, replace: !!compared })
   }
-  const setIsCommitOpen = (isOpen: boolean) => void navigate({ search: (old) => ({ ...old, commit: isOpen || undefined }), replace: true })
+  // An older commit has no list of changes, so opening it goes back to now.
+  const setIsCommitOpen = (isOpen: boolean) => void navigate({ search: (old) => ({ ...old, ...(isOpen && { at: undefined }), committing: isOpen || undefined }), replace: true })
   const closeChanges = () => void navigate({ search: { file }, replace: true })
-  const showHistory = (path?: string) => void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { path } })
+  const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(null)
+  const [historyQuery, setHistoryQuery] = useState('')
+  /** The commit last opened from one file's history, which shows that file first. */
+  const [openedFor, setOpenedFor] = useState<{ commit: string; names: string[] } | null>(null)
+  function showHistory(about: HistoryAbout = {}) {
+    setHistoryQuery('')
+    setHistoryAbout(about)
+  }
+  async function browseAt(commit: string) {
+    try {
+      // Read first, so the screen changes once.
+      await queryClient.ensureQueryData(filesAtQuery(slug, commit))
+    } catch (e) {
+      return failed("Couldn't open that version", e)
+    }
+    keepPlace()
+    void navigate({ search: { file, at: commit } })
+  }
+  function backToNow() {
+    keepPlace()
+    void navigate({ search: { file, commit: openCommit } })
+  }
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
@@ -242,17 +295,23 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
-  useKeptOpen(socket, exists && !isImage(file) ? file : undefined)
+  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined)
 
   // The preview follows the open file unless it is kept on one.
   const pinKey = `typst-editor:main:${slug}`
   // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
   const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
   const compiled = pinned.find(has) || (exists && file.endsWith('.typ') && file) || (has('main.typ') && 'main.typ') || null
+  const opened = useCommit(slug, openCommit, pinned)
+  const hasPages = compiled !== null || !!opened.main
+  const isPreviewShown = view !== 'write' && hasPages
+  const isSourceShown = view !== 'read' || !hasPages
+  const shownHere = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
+  const shown = browsed || openCommit ? null : shownHere
   // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
   const hasArrived = useRef(false)
   const arrive = useEffectEvent(() => {
-    if (!file && compiled) show(compiled)
+    if (!file && compiled && !compared && !openCommit) show(compiled)
   })
   const isLoaded = files !== undefined
   useEffect(() => {
@@ -260,9 +319,6 @@ function Workspace({ slug }: { slug: string }) {
     hasArrived.current = true
     arrive()
   }, [isLoaded])
-  const isPreviewShown = view !== 'write' && compiled !== null
-  const isSourceShown = view !== 'read' || compiled === null
-  const shown = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
   useEffect(() => socket?.lookAt(shown), [socket, shown])
   function pin(next: string[]) {
     if (next.length > 0) localStorage.setItem(pinKey, next.join('\n'))
@@ -295,7 +351,8 @@ function Workspace({ slug }: { slug: string }) {
     void queryClient.invalidateQueries(query)
   }
   function togglePin() {
-    pin(pinned.length > 0 || !compiled ? [] : [compiled])
+    const previewed = opened.main ?? compiled
+    pin(pinned.length > 0 || !previewed ? [] : [previewed])
   }
 
   // After every render: the server starts only once a Typst file is on screen,
@@ -308,7 +365,12 @@ function Workspace({ slug }: { slug: string }) {
     rememberEditing(slug, editing)
     setIsEditing(editing)
     // The same place as before, now that the editor is a new one.
-    if (file) setGoTo({ path: file, ...cursor.get() })
+    if (file && !openCommit) setGoTo({ path: file, ...cursor.get() })
+  }
+  /** The workspace as it is now, to work on. */
+  function editNow(path = file) {
+    switchTo(true)
+    void navigate({ search: { file: path } })
   }
   const edit = useMutation({
     mutationFn: async () => {
@@ -392,16 +454,26 @@ function Workspace({ slug }: { slug: string }) {
   function openAt(place: SourcePlace) {
     if (view === 'read') setView('split')
     setGoTo({ ...place })
-    if (place.path !== file || compared) void navigate({ search: { file: place.path } })
+    if (place.path !== file || compared || openCommit) void navigate({ search: { file: place.path, at: browsed } })
   }
-  const openProblem = ({ place }: Problem) => place && openAt(place)
+  function openProblem({ place }: Problem) {
+    if (!place) return
+    if (!hasCommitPages || !opened.version) return openAt(place)
+    if (view === 'read') setView('split')
+    // It is in the commit's files, not in the ones here now.
+    setGoTo({ ...place })
+    void navigate({ search: { file: place.path, at: opened.version.commit } })
+  }
   async function showInPreview() {
     if (!compiled || !file || !at) return
     if (view === 'write') setView('split')
     const found = await jumpToPage(at, compiled, { path: file, ...cursor.get() })
     if (found) setReveal(found)
   }
-  const exportPdf = () => at && compiled && window.open(pdfUrl(at, compiled), '_blank', 'noreferrer')
+  function exportPdf() {
+    const url = opened.version && opened.main ? pdfUrl(commitUrl(slug, opened.version.commit), opened.main) : at && compiled && pdfUrl(at, compiled)
+    if (url) window.open(url, '_blank', 'noreferrer')
+  }
 
   const conflicts = useMemo(() => (sessionId ? (session?.conflicts ?? []) : []), [sessionId, session])
   const changes = useMemo(() => {
@@ -423,27 +495,36 @@ function Workspace({ slug }: { slug: string }) {
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
+  function openByName(name: string) {
+    const path = findByName((files ?? []).map((f) => f.path), name, file)
+    if (!path) return `No file named ${name}`
+    show(path)
+  }
+
   const commands: Command[] = [
-    { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
+    { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open', 'e', 'edit'], run: () => openPalette('files'), runWith: openByName },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
-    { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId, run: () => edit.mutate() },
+    { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId && !browsed, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: () => setIsCommitOpen(true) },
     { id: 'changes', title: 'Show what changed', enabled: canCommit, run: () => setIsCommitOpen(true) },
     { id: 'resolve', title: 'Settle conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
-    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory(file) },
+    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory({ path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
-    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists, run: () => void showInPreview() },
-    { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!compiled, run: () => void exportPdf() },
+    { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
+    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !openCommit, run: () => void showInPreview() },
+    { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: hasPages, run: exportPdf },
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
     { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
-    { id: 'close', title: 'Close this file', ex: ['q', 'quit', 'wq', 'x'], enabled: !!compared || !!file, run: () => (compared ? closeChanges() : file && tabs.close(file)) },
+    { id: 'close', title: 'Close this file', ex: ['q', 'quit', 'wq', 'x'], enabled: !!compared || !!openCommit || !!file, run: () => (openCommit ? commitTabs.close(openCommit) : compared ? closeChanges() : file && tabs.close(file)) },
     { id: 'vim', title: vim ? 'Turn vim keys off' : 'Turn vim keys on', run: () => setVim(!vim) },
     { id: 'stop', title: 'Stop editing', enabled: !!sessionId, run: () => switchTo(false) },
   ]
   useCommands(commands)
 
+  // A commit's pages are of other files than the ones listed here.
+  const hasCommitPages = !!opened.version && !!opened.main
   const marks = useMemo(() => marksIn(problems, file), [problems, file])
-  const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
+  const errorFiles = useMemo(() => (hasCommitPages ? undefined : filesWithErrors(problems)), [problems, hasCommitPages])
 
   const editorOptions = {
     marks,
@@ -465,12 +546,12 @@ function Workspace({ slug }: { slug: string }) {
     if (!exists || !at) {
       return (
         <EmptyState icon={<FileText size={20} />} title={changes.get(file) === 'deleted' ? 'This file was deleted' : 'No such file'}>
-          {changes.get(file) === 'deleted' ? `${file} goes from ${branch} when that is committed.` : `${file} isn't in this workspace.`}
+          {changes.get(file) === 'deleted' ? `${file} goes from ${branch} when that is committed.` : browsed ? `${file} wasn't in this version.` : `${file} isn't in this workspace.`}
         </EmptyState>
       )
     }
     if (isImage(file)) return <ImageView src={fileUrlAt(at, file)} path={file} />
-    if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
+    if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} workspace={slug} commit={main.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
       socket &&
       session && (
@@ -490,9 +571,34 @@ function Workspace({ slug }: { slug: string }) {
 
   // Following a link or going back jumps too.
   const openJump = useMemo(() => (jump && jump.path === compared ? jump : { path: compared ?? '' }), [jump, compared])
-  const extraTab = compared
-    ? { name: 'Uncommitted changes', icon: <GitCommitHorizontal size={14} />, onClose: closeChanges }
-    : undefined
+  const openEntries = useQueries({ queries: commitTabs.paths.map((id) => logEntryQuery(slug, id)) })
+  const extraTabs: ExtraTab[] = commitTabs.paths.map((id, i) => ({
+    id,
+    name: openEntries[i].data?.summary ?? id.slice(0, 7),
+    icon: <History size={13} />,
+    isPassing: commitTabs.passing === id,
+    onKeep: () => commitTabs.keep(id),
+    onSelect: () => showCommit(id),
+    onClose: () => commitTabs.close(id),
+  }))
+  if (compared) extraTabs.push({ id: 'changes', name: 'Uncommitted changes', icon: <GitCommitHorizontal size={14} />, onClose: closeChanges })
+
+  function commitPane() {
+    if (opened.error) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{opened.error.message}</EmptyState>
+    if (opened.entry?.id !== openCommit || !opened.entry) return <Loading />
+    const about = openedFor?.commit === openCommit ? openedFor?.names : undefined
+    return (
+      <Entry
+        key={openCommit}
+        slug={slug}
+        entry={opened.entry}
+        isAbout={about ? (changed) => about.includes(changed.path) || (!!changed.from && about.includes(changed.from)) : undefined}
+        onShowFile={(path) => showHistory({ path })}
+        onEdit={editNow}
+        onBrowse={(commit) => void browseAt(commit)}
+      />
+    )
+  }
 
   const bar = (
     <>
@@ -527,8 +633,7 @@ function Workspace({ slug }: { slug: string }) {
           label="More"
           align="end"
           entries={[
-            { label: 'History', icon: <History size={14} />, run: () => showHistory() },
-            { label: 'Export PDF', icon: <Download size={14} />, disabled: !compiled, run: () => void exportPdf() },
+            { label: 'Export PDF', icon: <Download size={14} />, disabled: !hasPages, run: exportPdf },
             ...(sessionId ? ['separator' as const, { label: 'Stop editing', icon: <Eye size={14} />, run: () => switchTo(false) }] : []),
             ...(workspace.role === 'admin'
               ? ['separator' as const, { label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) }]
@@ -569,7 +674,7 @@ function Workspace({ slug }: { slug: string }) {
             <Lock size={13} />
             Read only
           </span>
-          {canEdit && (
+          {canEdit && !browsed && (
             <Button variant="primary" isPending={edit.isPending} onPress={() => edit.mutate()}>
               <Pencil size={15} weight="bold" />
               Edit
@@ -577,13 +682,20 @@ function Workspace({ slug }: { slug: string }) {
           )}
         </>
       )}
-      <IconToggle plain label={isPreviewShown ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!compiled} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
+      <IconToggle plain label={isPreviewShown ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!hasPages} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
         <PanelRight size={15} />
       </IconToggle>
     </>
   )
 
   if (isRefusal(refused)) return <NoAccess slug={slug} />
+  if (missing) {
+    return (
+      <EmptyState icon={<History size={20} />} title="Couldn't open that version" action={<Button onPress={backToNow}>Back to now</Button>}>
+        {missing.message}
+      </EmptyState>
+    )
+  }
   if (!files || !at) {
     return (
       <Frame bar={bar}>
@@ -621,7 +733,7 @@ function Workspace({ slug }: { slug: string }) {
                   }}
                   onDuplicate={(path) => void duplicate(path)}
                   onDownload={(path) => void downloadFile(path)}
-                  onHistory={(path, isFolder) => (isFolder ? void navigate({ to: '/w/$workspace/history', params: { workspace: slug }, search: { folder: path } }) : showHistory(path))}
+                  onHistory={(path, isFolder) => showHistory(isFolder ? { folder: path } : { path })}
                   onDelete={setDeleting}
                   onUpload={(dir, uploads) =>
                     void change("Couldn't upload", (id) =>
@@ -636,37 +748,54 @@ function Workspace({ slug }: { slug: string }) {
         }
         status={
           <StatusBar flush bare>
-            {vim && (compared || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
-            {sessionId ? (
-              <>
-                <SyncStatus state={connection === 'offline' || connection === 'signed-out' ? connection : connection !== 'connected' ? 'connecting' : isUnsaved ? 'saving' : 'saved'} />
-                {connection === 'signed-out' && (
-                  <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>
-                    Sign in
-                  </StatusItem>
-                )}
-              </>
-            ) : (
-              <StatusItem>The latest {branch}</StatusItem>
+            <HistoryMenu
+              slug={slug}
+              trigger={
+                browsed ? (
+                  <CommitButton commit={browsed} summary={browsedEntry?.summary} />
+                ) : (
+                  <BranchButton slug={slug} branch={branch} session={sessionId} hasChanges={canCommit} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
+                )
+              }
+              about={historyAbout}
+              onAbout={setHistoryAbout}
+              query={historyQuery}
+              onQuery={setHistoryQuery}
+              working={joinedId && joined ? { session: joined, form: commitForm } : null}
+              onOpenWorking={(path) => (path ? showChanges(path) : void navigate({ search: { file, commit: openCommit, committing: true } }))}
+              selected={openCommit}
+              onOpen={({ id }, names) => {
+                setOpenedFor(names.length > 0 ? { commit: id, names } : null)
+                showCommit(id)
+              }}
+              onBrowse={(commit) => void browseAt(commit)}
+            />
+            {browsed && <StatusItem onPress={backToNow}>Back to now</StatusItem>}
+            {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
+            {sessionId && connection === 'signed-out' && (
+              <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>
+                Sign in
+              </StatusItem>
             )}
+            {vim && !openCommit && (compared || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
-            {sessionId && !compared && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
+            {sessionId && !compared && !openCommit && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
         }
       >
         {isSourceShown && (
           <Pane>
             <div {...stylex.props(styles.tabRow)}>
-              <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={tabs.close} extra={extraTab} />
+              <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={closeFile} extras={extraTabs} extra={openCommit ?? (compared ? 'changes' : undefined)} />
               <div {...stylex.props(styles.tabActions)}>
-                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory(file)}>
+                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory({ path: file })}>
                   <History size={15} />
                 </IconButton>
               </div>
             </div>
             <KeptTextsBanner slug={slug} />
-            {conflicts.length > 0 && !compared && (
+            {conflicts.length > 0 && !compared && !openCommit && (
               <Banner
                 tone="warn"
                 action={
@@ -680,7 +809,9 @@ function Workspace({ slug }: { slug: string }) {
               </Banner>
             )}
             <div {...stylex.props(styles.source)}>
-              {compared && session && socket ? (
+              {openCommit ? (
+                commitPane()
+              ) : compared && session && socket ? (
                 <>
                   {file && exists && !isImage(file) && <FollowRename socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />}
                   <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} onLiveText={setLiveText} />
@@ -691,22 +822,28 @@ function Workspace({ slug }: { slug: string }) {
             </div>
           </Pane>
         )}
-        {compiled && (
+        {hasPages && (
           <>
             {isPreviewShown && isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
             <Pane width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
               <Preview
-                filesUrl={`${at}/files`}
-                version={sessionId ?? 'committed'}
-                files={files}
-                main={compiled}
-                live={sessionId ? liveText : null}
-                onClickPage={(place) => void showInSource(place)}
-                onEnterPages={() => void (at && prepareJumps(at, compiled))}
+                {...(opened.version && opened.main
+                  ? { filesUrl: filesAtUrl(slug, opened.version.commit), version: opened.version.commit, files: opened.version.files, main: opened.main, at: opened.version.commit.slice(0, 7), live: null }
+                  : {
+                      filesUrl: `${at}/files`,
+                      version: sessionId ?? browsed ?? 'committed',
+                      files,
+                      main: compiled ?? '',
+                      at: browsed?.slice(0, 7),
+                      live: sessionId ? liveText : null,
+                      onClickPage: (place) => void showInSource(place),
+                      onEnterPages: () => void (compiled && prepareJumps(at, compiled)),
+                    })}
                 reveal={reveal}
                 onProblems={setProblems}
                 open={file}
                 onOpenProblem={openProblem}
+                canFix={!browsed && !openCommit}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>

@@ -144,12 +144,12 @@ test('an address opens the list of changes, with and without a file', async ({ s
   await expect.poll(() => alice.savedText('main.typ')).toMatch(/ more$/)
 
   const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
-  for (const search of ['?file=main.typ&commit=true', '?commit=true']) {
+  for (const search of ['?file=main.typ&committing=true', '?committing=true']) {
     await page.goto(new URL(page.url()).pathname + search)
     await expect(panel.getByRole('button', { name: 'Commit 1 file to main' })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(panel).toBeHidden()
-    expect(page.url()).not.toContain('commit')
+    expect(page.url()).not.toContain('committing')
   }
 })
 
@@ -226,16 +226,32 @@ test('a narrow title bar with many people in it keeps the file tree button click
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('closing the history brings back the open files', async ({ startSession }) => {
+test('open files stay in their tabs while a commit is looked at', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
   await alice.open('other.typ')
   await alice.typeAtEndOf(1, '!')
   await alice.open('main.typ')
-  await alice.chooseFromMore('History')
-  await expect(page).toHaveURL(/\/history/)
-  await page.getByRole('navigation', { name: 'Location' }).getByRole('link', { name: alice.session.workspace }).click()
-  await expect(alice.content).toContainText('Main')
+  await page.getByRole('button', { name: /, history$/ }).click()
+  await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/, /Change main/])
+  // Closing the file behind it leaves the commit open.
+  await page.getByRole('button', { name: 'Close main.typ' }).click()
+  await expect(page.getByRole('article')).toBeVisible()
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /Change main/])
+  await page.getByRole('button', { name: /^Close Change main/ }).click()
+  await expect(alice.content).toContainText('Other')
+  await expect(page.getByRole('tab')).toHaveText([/other\.typ/])
+})
+
+test('open files are still there after a visit to the list of workspaces', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('other.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.open('main.typ')
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').first().click()
+  await page.getByRole('link', { name: alice.session.workspacePage.split('/').at(-1)! }).click()
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
 
@@ -259,15 +275,13 @@ test("a new workspace takes its repository's name, also in its address", async (
 
   // Another capitalization is the same workspace, still being edited.
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   await page.goto(`/w/${name.toLowerCase()}?file=main.typ`)
   await expect(page).toHaveURL(new RegExp(`/w/${name}\\?file=main.typ$`))
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   await page.goto(`/W/${name.toLowerCase()}/history`)
-  await expect(page).toHaveURL(new RegExp(`/w/${name}/history$`))
-  await expect(location).toHaveText(`bmt/${name}/History`)
-  await location.getByRole('link', { name: 'bmt', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`/w/${name}(\\?|$)`))
 })
 
 test('the sidebar counts the changed lines of each file, and opens them all in one tab', async ({ startSession }) => {
@@ -451,6 +465,18 @@ test('the cursor stays in its line of the changes while its file changes', async
   await put('a.typ', 'Alpha new\nLast')
   await expect(page.locator('.cm-line', { hasText: 'Last' })).toBeVisible()
   expect(await current()).toBe('One')
+
+  // A selection up to there doesn't take in lines added after it.
+  await page.locator('.cm-line', { hasText: 'Alpha new' }).click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+ArrowDown')
+  const selected = () => page.evaluate(() => getSelection()?.toString())
+  const before = await selected()
+  await put('a.typ', 'Alpha new\nLast\nLater')
+  await expect(page.locator('.cm-line', { hasText: 'Later' })).toBeVisible()
+  expect(before).toContain('Last')
+  expect(await selected()).not.toContain('Later')
 })
 
 test('finding text at the end of folded lines shows it', async ({ startSession }) => {
@@ -596,7 +622,6 @@ test('a deleted folder has no actions for the file that took its name', async ({
   await expect(page.getByLabel('New name')).toHaveCount(1)
   await page.getByLabel('New name').fill('moved.typ')
   await page.keyboard.press('Enter')
-  // Until the rename is saved there is no such file, which stops a poll.
   await expect(async () => expect(await alice.savedText('moved.typ')).toBe('New notes')).toPass({ timeout: 10_000 })
 })
 
@@ -657,13 +682,25 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   expect(await alice.sessionIds()).toEqual([])
 
   await Promise.all(people.map(({ page }) => page.getByRole('button', { name: 'Edit', exact: true }).click()))
-  for (const { page } of people) await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  for (const { page } of people) await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeHidden()
   expect(await alice.sessionIds()).toHaveLength(1)
 
   await alice.typeAtEndOf(1, ' together')
   await expect.poll(() => bob.text()).toBe('Main together')
   await bob.commit('Edit together')
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
+})
+
+test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const branch = (person: typeof alice) => person.page.getByRole('button', { name: /, history$/ })
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  await expect(branch(alice)).toHaveText('main')
+  await alice.typeAtEndOf(1, ' changed')
+  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main*')
+  await alice.commit('Change main')
+  for (const person of [alice, bob]) await expect(branch(person)).toHaveText('main')
 })
 
 test("a file's menu duplicates, downloads, copies its path and shows its history", async ({ startSession }) => {
@@ -710,13 +747,12 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await expect(row('renamed.typ')).toHaveCount(0)
 
   await choose('drafts', 'Folder history')
-  await expect(page).toHaveURL(/\/history\?folder=drafts/)
-  await expect(files).toHaveCount(0)
-  await page.goBack()
+  const history = page.getByRole('dialog', { name: 'History' })
+  await expect(history.getByTitle('drafts', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
   await choose('intro.typ', 'File history')
-  await expect(page).toHaveURL(/\/history\?path=drafts(\/|%2F)intro\.typ/)
-  await expect(files).toHaveCount(0)
-  await page.goBack()
+  await expect(history.getByTitle('drafts/intro.typ', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
 
   // Without a session, only what changes nothing.
   await page.getByRole('button', { name: 'More', exact: true }).click()
