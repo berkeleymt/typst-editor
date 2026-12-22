@@ -139,8 +139,8 @@ export class Server {
   }
 
   /** Every file on the repository's `main`. */
-  files(repo: string): string[] {
-    return git(this.remote(repo), 'ls-tree', '-r', '--name-only', 'main').toString().split('\n').filter(Boolean)
+  list(repo: string): string[] {
+    return git(this.remote(repo), 'ls-tree', '-r', '--name-only', 'main').toString().trim().split('\n')
   }
 
   private remote(repo: string) {

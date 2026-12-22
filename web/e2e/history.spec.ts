@@ -253,7 +253,7 @@ test('a version from before a rename goes into the file under its new name', asy
   await shown(page).getByRole('button', { name: /^Restore file / }).click()
   await expect(page.getByText('Restored final.typ')).toBeVisible()
   await alice.commit('Back to pencils')
-  expect(server.files(alice.session.repo)).toEqual(['final.typ'])
+  expect(server.list(alice.session.repo)).toEqual(['final.typ'])
   expect(server.read(alice.session.repo, 'final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
 })
 
@@ -270,7 +270,7 @@ test('a file that became a folder can be restored', async ({ startSession, serve
   await expect(page.getByText('Restored notes')).toBeVisible()
   await expect(version(page, 'Saved copy of notes/a.typ')).toBeVisible()
   await alice.commit('One file again')
-  expect(server.files(alice.session.repo)).toEqual(['notes'])
+  expect(server.list(alice.session.repo)).toEqual(['notes'])
   expect(server.read(alice.session.repo, 'notes')).toBe('A file.\n')
 })
 
