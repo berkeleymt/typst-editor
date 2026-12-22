@@ -755,3 +755,43 @@ async fn a_folder_cannot_be_moved_into_itself() {
         ["library/style.typ", "main.typ", "notes.typ"]
     );
 }
+
+#[tokio::test]
+async fn the_pdf_uses_fonts_from_the_workspace() {
+    let app = App::start().await;
+    let source = "#set text(font: \"Handbk Sans Mono\")\nHello\n";
+    let remote = app.workspace("docs", &[("main.typ", source)]).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let pdf = async || {
+        ada.get("/api/w/docs/main/pdf?main=main.typ")
+            .await
+            .ok()
+            .body
+    };
+    let names_font = |pdf: &[u8]| pdf.windows(6).any(|w| w == b"Handbk");
+    assert!(!names_font(&pdf().await));
+
+    // A font Typst comes with, under a name it doesn't know.
+    let font = typst_assets::fonts()
+        .find_map(|font| {
+            let wide = |s: &str| s.bytes().flat_map(|b| [0, b]).collect::<Vec<u8>>();
+            let renamed = replace(font, b"DejaVu", b"Handbk");
+            let renamed = replace(&renamed, &wide("DejaVu"), &wide("Handbk"));
+            (renamed != font).then_some(renamed)
+        })
+        .unwrap();
+    remote.push_bytes("Add a font", &[("fonts/handbook.ttf", &font)]);
+    ada.get("/api/w/docs/main").await.ok();
+    assert!(names_font(&pdf().await));
+}
+
+fn replace(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut data = data.to_vec();
+    for at in 0..data.len() - from.len() {
+        if data[at..].starts_with(from) {
+            data[at..at + to.len()].copy_from_slice(to);
+        }
+    }
+    data
+}
