@@ -94,6 +94,17 @@ impl Remote {
         self.repo().refname_to_id("refs/heads/main").unwrap()
     }
 
+    /// Someone else makes a branch or tag (a full ref name) at `main`.
+    pub fn create_ref(&self, name: &str) {
+        self.repo()
+            .reference(name, self.head(), true, "create")
+            .unwrap();
+    }
+
+    pub fn delete_ref(&self, name: &str) {
+        self.repo().find_reference(name).unwrap().delete().unwrap();
+    }
+
     /// The commits on `main`, newest first.
     pub fn log(&self) -> Vec<Commit> {
         let repo = self.repo();
