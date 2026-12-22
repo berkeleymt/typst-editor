@@ -118,16 +118,31 @@ test('several missing files are each named where they are used', async ({ startS
         '#context [🦡 #image("a.png")]\n' +
         '#context image(\n"//maps two/b.png")\n' +
         '#context image(asset)\n' +
-        '#context { import "@preview/banner:0.1.0": * }\n',
+        '#context image("old-a.png".replace("old-", ""))\n' +
+        '#context image("old-a.png")\n' +
+        '#context { import "@preview/banner:0.1.0": * }\n' +
+        '#import "@preview/outer:0.1.0": inner\n#context inner()\n',
     },
     'Alice',
   )
   const { page } = person
-  await page.context().route('**/api/typst/packages/preview/banner-*', (route) => route.fulfill({ status: 503 }))
+  await page.context().route('**/api/typst/packages/**', (route) =>
+    route.request().url().includes('outer-')
+      ? route.fulfill({
+          body: packageArchive({
+            'typst.toml': '[package]\nname = "outer"\nversion = "0.1.0"\nentrypoint = "lib.typ"\n',
+            'lib.typ': '#let inner() = { import "@preview/inner:1.0.0": * }\n',
+          }),
+        })
+      : route.fulfill({ status: 503 }),
+  )
   await person.open('main.typ')
   await expect(page.getByText('file not found (searched at a.png)')).toBeVisible(FIRST)
   await expect(page.getByText('file not found (searched at maps two/b.png)')).toBeVisible()
-  // Only the import is blamed on the download.
+  // A path that is worked out isn't guessed at.
+  await expect(page.getByText('file not found (searched at old-a.png)')).toHaveCount(1)
+  // Only the imports are blamed on the downloads.
   await expect(page.getByText("couldn't download @preview/banner:0.1.0")).toHaveCount(1)
-  await expect(page.getByText('4 errors', { exact: true })).toBeVisible()
+  await expect(page.getByText("couldn't download @preview/inner:1.0.0")).toHaveCount(1)
+  await expect(page.getByText('7 errors', { exact: true })).toBeVisible()
 })

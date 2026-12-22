@@ -109,20 +109,33 @@ async function init() {
 
 type RawDiagnostic = { package: string; path: string; range: string; severity: string; message: string }
 
-/** Where a diagnostic starts, counted from 0. The compiler reports `line:column-line:column`. */
-function startOf({ range }: RawDiagnostic) {
-  const [line, column] = range.split('-')[0].split(':').map(Number)
-  return { line: line || 0, column: column || 0 }
+/** Where a diagnostic starts and ends, counted from 0. The compiler reports `line:column-line:column`. */
+function spanOf({ range }: RawDiagnostic) {
+  const [start, end] = range.split('-').map((place) => {
+    const [line, column] = place.split(':').map(Number)
+    return { line: line || 0, column: column || 0 }
+  })
+  return { start, end: end ?? start }
 }
 
-/** The path or package name written in quotes at a diagnostic, if there is one. */
+/** The folder of the package a diagnostic is in, or the workspace's. */
+function rootOf(d: RawDiagnostic) {
+  const spec = /^@?([^/]+)\/([^:]+):(.+)$/.exec(d.package)
+  if (!spec) return ''
+  const [, namespace, name, version] = spec
+  if (namespace === 'local') return `/${localPackage({ namespace, name, version }, (path) => tree.has(path))}`
+  return `${UniversePackages.ROOT}${name}/${version}`
+}
+
+/** The path or package name a diagnostic is about, if it is written out there in quotes. */
 function quotedAt(d: RawDiagnostic): string | undefined {
-  if (d.package) return undefined
-  const text = live.get(d.path.slice(1)) ?? new TextDecoder().decode(files.readAll(d.path))
-  const { line, column } = startOf(d)
+  const path = rootOf(d) + d.path
+  const text = live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))
+  const { start, end } = spanOf(d)
+  if (start.line !== end.line) return undefined
   // Typst counts characters; JavaScript would count an emoji as two.
-  const rest = [...(text.split('\n')[line] ?? '')].slice(column).join('')
-  return /^"([^"\\]*)"/.exec(rest)?.[1]
+  const written = [...(text.split('\n')[start.line] ?? '')].slice(start.column, end.column).join('')
+  return /^"([^"\\]*)"$/.exec(written)?.[1]
 }
 
 /** A path written in the file `from`, as a path from the root. */
@@ -141,7 +154,7 @@ function missingAt(d: RawDiagnostic): string | undefined {
   const quoted = quotedAt(d)
   const spec = /^@preview\/([^:]+):(.+)$/.exec(quoted ?? '')
   const folder = spec && `${UniversePackages.ROOT}${spec[1]}/${spec[2]}/`
-  const written = quoted === undefined ? undefined : resolvePath(d.path, quoted)
+  const written = quoted === undefined ? undefined : rootOf(d) + resolvePath(d.path, quoted)
   const found = missing.find((path) => (folder ? path.startsWith(folder) : path === written))
   return found ?? (missing.length === 1 ? missing[0] : undefined)
 }
@@ -165,7 +178,7 @@ function explain(d: RawDiagnostic): string {
 function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   const list: Diagnostic[] = []
   for (const d of raw) {
-    const { line, column } = startOf(d)
+    const { line, column } = spanOf(d).start
     const place: DiagnosticPlace = {
       path: d.package ? `${d.package}: ${d.path}` : d.path.replace(/^\//, ''),
       line: line + 1,
