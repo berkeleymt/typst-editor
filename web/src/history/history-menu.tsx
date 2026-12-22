@@ -152,8 +152,9 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
   const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
   const names = log.data?.pages[0].names ?? []
   /** What a commit did to what the history is of, summed. */
-  const linesOf = (lines: LogCommit['lines']) => {
-    const counts = Object.entries(lines).flatMap(([file, count]) => (count && (isAbout(file) || names.includes(file)) ? [count] : []))
+  const linesOf = ({ files, lines }: LogCommit) => {
+    const isShown = (file: string | null) => file !== null && (isAbout(file) || names.includes(file))
+    const counts = files.filter(({ path, from }) => isShown(path) || isShown(from)).flatMap(({ path }) => lines[path] ?? [])
     return { added: sum(counts.map((count) => count.added)), removed: sum(counts.map((count) => count.removed)) }
   }
   const top = working && !q && (!about || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
@@ -222,7 +223,7 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
                 </IconButton>
               </span>
             )}
-            {entry.kind === 'commit' && <LineCounts {...linesOf(entry.lines)} />}
+            {entry.kind === 'commit' && <LineCounts {...linesOf(entry)} />}
             <Avatar person={personOf(entry.author)} size={16} />
             <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
               {shortTime(at)}

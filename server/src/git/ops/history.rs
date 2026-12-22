@@ -200,19 +200,28 @@ impl ChangesCache {
 }
 
 /// `None` unless both are text.
-fn count_lines(mut before: Vec<u8>, mut after: Vec<u8>) -> Result<Option<LineCount>> {
-    for content in [&mut before, &mut after] {
-        if content.contains(&0) || std::str::from_utf8(content).is_err() {
-            return Ok(None);
-        }
-        // A last line without a line break is the same line as one with it.
-        if content.last().is_some_and(|last| *last != b'\n') {
-            content.push(b'\n');
-        }
-    }
-    let patch = git2::Patch::from_buffers(&before, None, &after, None, None)?;
+fn count_lines(before: Vec<u8>, after: Vec<u8>) -> Result<Option<LineCount>> {
+    let (Some(before), Some(after)) = (text_lines(before), text_lines(after)) else {
+        return Ok(None);
+    };
+    let (before, after) = (before.as_bytes(), after.as_bytes());
+    let patch = git2::Patch::from_buffers(before, None, after, None, None)?;
     let (_, added, removed) = patch.line_stats()?;
     Ok(Some(LineCount { added, removed }))
+}
+
+/// Text with every line ended the same way, also the last: only what a line
+/// says makes it another line, as in the comparisons the page shows.
+fn text_lines(content: Vec<u8>) -> Option<String> {
+    let text = String::from_utf8(content).ok()?;
+    if text.contains('\0') {
+        return None;
+    }
+    let mut text = text.replace("\r\n", "\n");
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    Some(text)
 }
 
 /// What the file called `path` at `head` was called at `commit`, an earlier
@@ -532,6 +541,8 @@ mod tests {
         assert_eq!(count(b"", b"a\nb"), Some((2, 0)));
         // Adding a line after one without a line break doesn't change that one.
         assert_eq!(count(b"a", b"a\nb\n"), Some((1, 0)));
+        assert_eq!(count(b"a\r\nb", b"a\r\nb\r\nc\r\n"), Some((1, 0)));
+        assert_eq!(count(b"a\r\nb", b"a\nb\r\n"), Some((0, 0)));
         assert_eq!(count(b"a\n", b"a\n"), Some((0, 0)));
         assert_eq!(count(b"a\n", b"\xff\xfe"), None);
         assert_eq!(count(b"a\0", b"a\n"), None);
