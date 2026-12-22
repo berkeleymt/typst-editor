@@ -663,3 +663,15 @@ test('a copy or download has what was just typed, also when that is slow to arri
   await expect(page).toHaveURL(/main-copy\.typ/)
   await expect(editor).toHaveText('Again. Typed. Main')
 })
+
+test('the file tree shows a deleted file beside the folder that took its name, and the other way around', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', forms: 'A file', 'notes/old.typ': 'Old' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.remove('forms')
+  await alice.replace('forms/waiver.typ', 'Waiver')
+  await alice.remove('notes/old.typ')
+  await alice.replace('notes', 'A file now')
+
+  const names = alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row')
+  await expect(names).toHaveText([/^forms$/, /^waiver\.typA$/, /^notes$/, /^old\.typD$/, /^formsD$/, /^main\.typ$/, /^notesA$/])
+})
