@@ -26,10 +26,14 @@ test('each part of a conflict is settled by itself, and both sides can be edited
   const settle = dialog.getByRole('button', { name: 'Settle this file' })
   await expect(settle).toBeDisabled()
 
-  await first.getByRole('textbox', { name: "main's version" }).click()
+  await first.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Edit' }).click()
   await page.keyboard.press('End')
   await page.keyboard.type(' and fixed')
   await first.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click()
+
+  // The result follows an edit made after picking.
+  const result = first.getByRole('region', { name: 'Result' })
+  await expect(result.locator('.cm-content')).toHaveText('line 2 pushed and fixed')
 
   // Closing it loses nothing.
   await dialog.getByRole('button', { name: 'Later' }).click()
@@ -43,6 +47,7 @@ test('each part of a conflict is settled by itself, and both sides can be edited
   await expect(first.getByRole('textbox', { name: "main's version" })).toHaveText('line 2 pushed and fixed')
 
   await second.getByRole('button', { name: 'Keep both' }).click()
+  await expect(second.getByRole('region', { name: 'Result' }).locator('.cm-line')).toHaveText(['line 18 from here', 'line 18 pushed again'])
   await page.screenshot({ path: info.outputPath('conflict.png') })
   await settle.click()
   await expect(dialog).toHaveCount(0)
