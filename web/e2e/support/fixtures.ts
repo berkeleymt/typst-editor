@@ -240,6 +240,10 @@ export class Person {
     await ok(this.context.request.put(`${this.session.api}/files/${path}`, { data: content }))
   }
 
+  async delete(path: string) {
+    await ok(this.context.request.delete(`${this.session.api}/files/${path}`))
+  }
+
   /** Discards the session through the API, so that nobody is editing the workspace. */
   async discardSession() {
     await ok(this.context.request.delete(this.session.api))
