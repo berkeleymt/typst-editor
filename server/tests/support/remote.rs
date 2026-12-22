@@ -144,6 +144,15 @@ impl Remote {
         self.repo().find_reference(name).unwrap().delete().unwrap();
     }
 
+    /// Makes the repository run `script` as a git hook.
+    pub fn hook(&self, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let hooks = self.repo().path().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join(name), script).unwrap();
+        std::fs::set_permissions(hooks.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
     /// The commits on `main`, newest first.
     pub fn log(&self) -> Vec<Commit> {
         let repo = self.repo();

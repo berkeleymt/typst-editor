@@ -1,0 +1,291 @@
+//! Commit descriptions drafted by a language model.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use support::{
+    ADMINS, App, Body, STAFF, Session,
+    model::{Behaviour, Model},
+};
+
+const FILES: &[(&str, &str)] = &[
+    ("check-in.typ", "= Check-in\n\nDoors open at 8:30.\n"),
+    (
+        "parking.typ",
+        "= Parking\n\nPark in lot A, behind the gym.\n",
+    ),
+    ("snacks.typ", "= Snacks\n\nBagels and juice.\n"),
+];
+
+async fn app(model: &Model) -> App {
+    let settings = [
+        ("OPENROUTER_API_KEY", "test-key"),
+        ("OPENROUTER_URL", model.url.as_str()),
+    ];
+    let app = App::start_with(&settings).await;
+    app.idp.person("ada", &[STAFF]);
+    app
+}
+
+async fn draft(session: &Session<'_>, paths: &[&str]) -> Value {
+    let url = format!("{}/draft", session.path);
+    let answer = session.person.post(&url, json!({ "paths": paths })).await;
+    answer.json()["text"].clone()
+}
+
+async fn conflicted(session: &Session<'_>, path: &str) {
+    let reached =
+        support::eventually(async || support::names(&session.view().await["conflicts"]) == [path])
+            .await;
+    assert!(reached, "{path} never showed up as a conflict");
+}
+
+fn sent(request: &Value) -> &str {
+    request["messages"][1]["content"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn a_draft_is_made_from_the_chosen_files_only() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    // Still being typed when the Commit window opens.
+    let mut live = session.live().await;
+    live.open("check-in.typ").await;
+    live.append("check-in.typ", "Bring a signed waiver.\n")
+        .await;
+    session
+        .write("snacks.typ", "= Snacks\n\nSecret pizza.\n")
+        .await
+        .ok();
+    let rename = json!({ "from": "parking.typ", "to": "venue/parking.typ" });
+    ada.post(&format!("{}/rename", session.path), rename)
+        .await
+        .ok();
+
+    model.says("\"Ask for a signed waiver at check-in.\"\n");
+    let text = draft(&session, &["check-in.typ", "venue/parking.typ"]).await;
+    assert_eq!(text, "Ask for a signed waiver at check-in");
+
+    let asked = model.asked();
+    assert_eq!(asked.len(), 1);
+    let changes = sent(&asked[0]);
+    assert!(changes.contains("+Bring a signed waiver."), "{changes}");
+    assert!(
+        changes.contains("Renamed parking.typ to venue/parking.typ"),
+        "{changes}"
+    );
+    assert!(!changes.contains("pizza"), "{changes}");
+    assert_eq!(
+        asked[0]["provider"],
+        json!({ "only": ["amazon-bedrock"], "zdr": true, "data_collection": "deny" })
+    );
+
+    // Nothing was committed, and files that aren't changed give nothing to describe.
+    assert_eq!(remote.log().len(), 1);
+    assert_eq!(draft(&session, &["nonexistent.typ"]).await, Value::Null);
+    assert_eq!(draft(&session, &[]).await, Value::Null);
+    assert!(model.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_rewritten_renamed_file_is_still_one_rename() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("snacks.typ", "lunch.typ").await.ok();
+    session
+        .write("lunch.typ", "Sandwiches at noon.\n")
+        .await
+        .ok();
+
+    model.says("Replace snacks with lunch");
+    draft(&session, &["lunch.typ"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(
+        changes.contains("Renamed snacks.typ to lunch.typ"),
+        "{changes}"
+    );
+    assert!(changes.contains("-Bagels and juice."), "{changes}");
+    assert!(changes.contains("+Sandwiches at noon."), "{changes}");
+    assert!(!changes.contains("Deleted"), "{changes}");
+}
+
+#[tokio::test]
+async fn a_folder_in_a_deleted_files_place_is_not_sent_with_it() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", &[("notes", "Old notes.\n"), ("main.typ", "Hi.\n")])
+        .await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("notes").await.ok();
+    session
+        .write("notes/secret.typ", "Not chosen.\n")
+        .await
+        .ok();
+
+    model.says("Delete the old notes");
+    draft(&session, &["notes"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(changes.contains("Deleted notes"), "{changes}");
+    assert!(!changes.contains("Not chosen"), "{changes}");
+}
+
+#[tokio::test]
+async fn a_conflict_settled_with_mains_version_can_be_described() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+    remote.push("Rewrite", &[("snacks.typ", "Cake.\n")]);
+    conflicted(&session, "snacks.typ").await;
+    session.resolve("snacks.typ", "theirs").await.ok();
+
+    model.says("Keep main's snacks");
+    assert_eq!(draft(&session, &["snacks.typ"]).await, "Keep main's snacks");
+    let asked = model.asked();
+    assert!(sent(&asked[0]).contains("Settled a conflict in snacks.typ"));
+}
+
+#[tokio::test]
+async fn a_conflict_settled_with_your_version_is_not_called_mains_after_a_rename() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+    remote.push("Rewrite", &[("snacks.typ", "Cake.\n")]);
+    conflicted(&session, "snacks.typ").await;
+    session.resolve("snacks.typ", "mine").await.ok();
+    session.rename("snacks.typ", "lunch.typ").await.ok();
+
+    model.says("Offer fruit for lunch");
+    draft(&session, &["lunch.typ"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(
+        changes.contains("Renamed snacks.typ to lunch.typ"),
+        "{changes}"
+    );
+    assert!(changes.contains("+Fruit."), "{changes}");
+    assert!(!changes.contains("Settled"), "{changes}");
+}
+
+#[tokio::test]
+async fn a_huge_change_is_cut_short_without_hiding_the_other_files() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session
+        .write("check-in.typ", "é".repeat(500_000))
+        .await
+        .ok();
+    session
+        .write("logo.png", b"\x89PNG\0\0\xff\xfe".to_vec())
+        .await
+        .ok();
+    session
+        .write("snacks.typ", "= Snacks\n\nFruit.\n")
+        .await
+        .ok();
+
+    model.says("Add the logo");
+    draft(&session, &["check-in.typ", "logo.png", "snacks.typ"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(changes.len() < 30_000, "{}", changes.len());
+    assert!(changes.contains("Added logo.png"));
+    assert!(changes.contains("+Fruit."));
+}
+
+#[tokio::test]
+async fn without_a_usable_answer_there_is_no_draft_and_committing_still_works() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+
+    model.will(Behaviour::Fails);
+    assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);
+    model.says(&"I can't describe this. ".repeat(20));
+    assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);
+
+    // A commit goes through while the model hangs, and the draft gives up soon.
+    model.will(Behaviour::Hangs);
+    let started = Instant::now();
+    let committing = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        session.commit("Fruit").await.ok();
+        started.elapsed()
+    };
+    let (text, committed) = tokio::join!(draft(&session, &["snacks.typ"]), committing);
+    assert_eq!(text, Value::Null);
+    assert!(committed < Duration::from_secs(3), "{committed:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(remote.read("snacks.typ").unwrap(), "Fruit.\n");
+}
+
+#[tokio::test]
+async fn an_admin_can_turn_drafts_off_and_nothing_is_sent() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("grace", &[ADMINS]);
+    let (ada, grace) = (app.sign_in("ada").await, app.sign_in("grace").await);
+    let session = ada.start_session("docs").await;
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+    model.says("Offer fruit");
+    let set = |on: bool| Some(Body::Json(json!({ "draft_descriptions": on })));
+
+    ada.send(Method::PATCH, "/api/w/docs", set(false))
+        .await
+        .expect(StatusCode::FORBIDDEN);
+    assert_eq!(draft(&session, &["snacks.typ"]).await, "Offer fruit");
+    model.asked();
+
+    grace
+        .send(Method::PATCH, "/api/w/docs", set(false))
+        .await
+        .ok();
+    assert_eq!(
+        ada.get("/api/w/docs").await.json()["draft_descriptions"],
+        false
+    );
+    assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);
+    assert!(model.asked().is_empty());
+
+    grace
+        .send(Method::PATCH, "/api/w/docs", set(true))
+        .await
+        .ok();
+    assert_eq!(draft(&session, &["snacks.typ"]).await, "Offer fruit");
+}
+
+#[tokio::test]
+async fn without_a_key_there_are_no_drafts() {
+    let app = App::start().await;
+    app.idp.person("ada", &[STAFF]);
+    app.workspace("docs", FILES).await;
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("snacks.typ", "Fruit.\n").await.ok();
+    assert_eq!(draft(&session, &["snacks.typ"]).await, Value::Null);
+}

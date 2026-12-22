@@ -72,21 +72,14 @@ export const olderText = arrival
   .replace('  ("7:30", "Volunteers arrive", "North entrance"),\n', '')
   .replace('- Lost and found: see @closing\n', '')
 
+const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000)
+
 export const versions: Version[] = [
-  {
-    id: 'c1',
-    summary: 'Resolved a conflict',
-    author: theo,
-    when: '20 minutes ago',
-    sides: [
-      { id: 'c1-ours', by: 'You and Theo' },
-      { id: 'c1-main', by: 'Jonah' },
-    ],
-  },
-  { id: 's1', summary: 'Text Theo replaced', author: theo, when: '40 minutes ago', saved: 'restore' },
-  { id: '1', summary: 'Open the doors earlier', author: mina, when: '2 hours ago' },
-  { id: 's2', summary: 'Text Priya discarded', author: priya, when: 'yesterday', saved: 'discard' },
-  { id: '2', summary: 'Add the seating formula', author: theo, when: 'yesterday' },
-  { id: '3', summary: 'List who to call', author: priya, when: '3 days ago' },
-  { id: '4', summary: 'Split the handbook into chapters', author: jonah, when: 'last week' },
+  { id: 'c1', summary: 'Resolved a conflict', author: theo, at: hoursAgo(0.3) },
+  { id: 's1', summary: 'Saved copy of handbook/arrival.typ', author: theo, at: hoursAgo(0.7), saved: true },
+  { id: '1', summary: 'Open the doors earlier', author: mina, at: hoursAgo(2) },
+  { id: 's2', summary: 'Saved copy of handbook/closing.typ', author: priya, at: hoursAgo(25), saved: true },
+  { id: '2', summary: 'Add the seating formula', author: theo, at: hoursAgo(26) },
+  { id: '3', summary: 'List who to call', author: priya, at: hoursAgo(74) },
+  { id: '4', summary: 'Split the handbook into chapters', author: jonah, at: hoursAgo(170) },
 ]
