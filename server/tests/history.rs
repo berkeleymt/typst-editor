@@ -441,6 +441,36 @@ async fn the_workspace_can_be_browsed_at_any_commit() {
     }
 }
 
+/// Discarding everything keeps a copy of each file that had uncommitted edits,
+/// a renamed one under the name it goes back to.
+#[tokio::test]
+async fn discarding_a_session_keeps_copies_of_its_edits() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("main.typ", "renamed.typ").await.ok();
+    session.write("renamed.typ", "= Mine\n").await.ok();
+    session.write("new.typ", "New.\n").await.ok();
+    ada.delete(&session.path)
+        .await
+        .expect(StatusCode::NO_CONTENT);
+
+    let log = ada.get("/api/w/docs/log").await.json();
+    let saved = log["entries"].as_array().unwrap().iter();
+    let saved = saved.filter(|e| e["kind"] == "saved");
+    let mut copies = Vec::new();
+    for entry in saved {
+        let url = format!("/api/w/docs/saved/{}", entry["id"].as_str().unwrap());
+        let path = entry["files"][0]["path"].as_str().unwrap().to_owned();
+        copies.push((path, ada.get(&url).await.text()));
+    }
+    copies.sort();
+    let expected = [("main.typ", "= Mine\n"), ("new.typ", "New.\n")];
+    assert_eq!(copies, expected.map(|(p, c)| (p.to_owned(), c.to_owned())));
+}
+
 /// The whole workspace goes back to an earlier commit, as uncommitted edits:
 /// deleted files return, added ones go, and nothing typed since is lost.
 #[tokio::test]
@@ -778,9 +808,14 @@ async fn main_adding_the_same_content_as_a_restored_file_is_followed() {
         ("one.typ", "1\n"),
     ];
     remote.push("The same", files);
-    session.saved("one.typ", "1\n").await;
-    let changes = session.view().await["changes"].clone();
-    assert_eq!(support::names(&changes), ["link.typ"]);
+    let mut changes = Value::Null;
+    let followed = support::eventually(async || {
+        changes = session.view().await["changes"].clone();
+        support::names(&changes) == ["link.typ"]
+    })
+    .await;
+    assert!(followed, "{changes}");
+    assert_eq!(session.read("one.typ").await.text(), "1\n");
 }
 
 /// A version from before a file was renamed goes back into the file under the
