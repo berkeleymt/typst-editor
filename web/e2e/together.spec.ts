@@ -303,6 +303,27 @@ for (const change of ['renamed', 'deleted'] as const) {
   })
 }
 
+test('offline edits in two files follow them when a colleague swaps their names', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('third.typ'), bob.open('other.typ')])
+  await bob.switchTo('main.typ')
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' one')
+  await bob.switchTo('other.typ')
+  await bob.typeAtEndOf(1, ' two')
+  await alice.rename('main.typ', 'swap.typ')
+  await alice.rename('other.typ', 'main.typ')
+  await alice.rename('swap.typ', 'other.typ')
+  await bob.goOnline()
+  await expect.poll(() => alice.savedText('other.typ')).toBe('Alpha one\nBravo\nCharlie')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Other two')
+  // Editing carries on under the new names, with its undo history.
+  await bob.switchTo('third.typ')
+  await bob.switchTo('main.typ')
+  await bob.undo()
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Other')
+})
+
 test('offline edits made in two tabs are both sent after closing them', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
