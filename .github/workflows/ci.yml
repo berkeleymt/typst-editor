@@ -61,7 +61,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm build
 
-  # The whole app in a real browser: the latency budgets and the warm-visit cache.
+  # The whole app in real browsers. `pnpm e2e` starts everything it needs.
   e2e:
     # Playwright 1.56 has no browser dependencies for the newer ubuntu-latest.
     runs-on: ubuntu-24.04
@@ -79,22 +79,16 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - run: docker compose up -d --wait
-      - run: dev/seed.sh
-      - run: pnpm install --frozen-lockfile && pnpm build && pnpm exec playwright install --with-deps chromium
+      - run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium
         working-directory: web
-      - run: cargo build --locked
-        working-directory: server
-      - name: Start the server
-        working-directory: server
-        run: |
-          set -a && . ../.env.example && set +a
-          PUBLIC_URL=http://localhost:3000 STATIC_DIR=../web/dist ./target/debug/typst-editor > ../server.log 2>&1 &
-          timeout 60 sh -c 'until curl -sf localhost:3000/healthz; do sleep 1; done'
       - run: pnpm e2e
         working-directory: web
-      - if: failure()
-        run: cat server.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: web/playwright-report
+          retention-days: 14
 
   image:
     runs-on: ubuntu-latest

@@ -1,0 +1,112 @@
+/** The real server, with a database, clones and git remotes of its own. */
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const ROOT = fileURLToPath(new URL('../../..', import.meta.url)).replace(/\/$/, '')
+export const APP_URL = 'http://localhost:3100'
+export const OIDC_URL = 'http://localhost:5557'
+const DATABASE = 'typst_e2e'
+
+export async function until(url: string, stopped = () => false) {
+  const deadline = Date.now() + 30_000
+  while (Date.now() < deadline && !stopped()) {
+    if (await fetch(url).then((r) => r.ok, () => false)) return
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error(`${url} did not come up`)
+}
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=Outsider', '-c', 'user.email=outsider@localhost', ...args], { cwd })
+
+export class Server {
+  private readonly dir = mkdtempSync(join(tmpdir(), 'typst-e2e-'))
+  readonly log = join(this.dir, 'server.log')
+  private readonly secretKey = randomBytes(32).toString('base64')
+  private process: ChildProcess | null = null
+
+  constructor() {
+    execFileSync(
+      'docker',
+      [
+        ...['compose', 'exec', '-T', 'postgres', 'psql', '-q', '-U', 'typst', '-d', 'postgres'],
+        ...['-c', `DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`, '-c', `CREATE DATABASE ${DATABASE}`],
+      ],
+      { cwd: ROOT, stdio: ['ignore', 'ignore', 'pipe'] },
+    )
+  }
+
+  async start() {
+    if (await fetch(APP_URL).then(() => true, () => false)) throw new Error(`something is already running on ${APP_URL}`)
+    const log = openSync(this.log, 'a')
+    const child = spawn(join(ROOT, 'server/target/debug/typst-editor'), {
+      stdio: ['ignore', log, log],
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        BIND: '[::]:3100',
+        PUBLIC_URL: APP_URL,
+        STATIC_DIR: join(ROOT, 'web/dist'),
+        DATABASE_URL: `postgres://typst:typst@localhost:5432/${DATABASE}`,
+        OIDC_ISSUER: OIDC_URL,
+        OIDC_CLIENT_ID: 'typst',
+        OIDC_CLIENT_SECRET: 'dev-secret',
+        SECRET_KEY: this.secretKey,
+        DATA_DIR: join(this.dir, 'data'),
+        GIT_REMOTE_BASE: `${this.dir}/remotes/`,
+        ADMIN_GROUP: 'authors',
+        STAFF_GROUP: 'authors',
+        SYNC_INTERVAL_SECS: '1',
+      },
+    })
+    closeSync(log)
+    this.process = child
+    await until(`${APP_URL}/healthz`, () => child.exitCode !== null)
+  }
+
+  /** Stops it the hard way, as a crash would: nothing gets a chance to be saved. */
+  async kill() {
+    const child = this.process
+    this.process = null
+    if (!child || child.exitCode !== null || child.signalCode !== null) return
+    const exited = once(child, 'exit')
+    child.kill('SIGKILL')
+    await exited
+  }
+
+  /** A git remote holding `files`, standing in for the GitHub repository `repo`. */
+  createRemote(repo: string, files: Record<string, string>) {
+    const work = this.workTree(repo)
+    mkdirSync(work, { recursive: true })
+    git(work, 'init', '-q', '-b', 'main')
+    git(work, 'init', '-q', '--bare', '-b', 'main', join(this.dir, 'remotes', repo))
+    git(work, 'remote', 'add', 'origin', join(this.dir, 'remotes', repo))
+    this.push(repo, files)
+  }
+
+  /** Pushes these files to the repository from outside the editor. */
+  push(repo: string, files: Record<string, string>) {
+    const work = this.workTree(repo)
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(work, path)), { recursive: true })
+      writeFileSync(join(work, path), content)
+    }
+    git(work, 'add', '-A')
+    git(work, 'commit', '-q', '-m', `Change ${Object.keys(files).join(', ')}`)
+    git(work, 'push', '-q', 'origin', 'main')
+  }
+
+  private workTree(repo: string) {
+    return join(this.dir, 'work', repo)
+  }
+
+  async dispose() {
+    await this.kill()
+    rmSync(this.dir, { recursive: true, force: true })
+  }
+}

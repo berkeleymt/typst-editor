@@ -1,14 +1,20 @@
 import { defineConfig } from '@playwright/test'
 
-// Runs against a server that is already up (see the README): the built app
-// served by the Rust server, with the dev Dex, Postgres and `dev/seed.sh`.
+import { APP_URL } from './e2e/support/server.ts'
+
 export default defineConfig({
   testDir: 'e2e',
+  globalSetup: './e2e/support/setup.ts',
   timeout: 120_000,
+  expect: { timeout: 20_000 },
+  // One server, and the latency budgets need the machine to themselves.
   workers: 1,
+  forbidOnly: !!process.env.CI,
+  reporter: [['list'], ['html', { open: 'never' }]],
   use: {
-    baseURL: process.env.APP_URL ?? 'http://localhost:3000',
+    baseURL: APP_URL,
     viewport: { width: 1400, height: 850 },
     serviceWorkers: 'allow',
+    trace: 'retain-on-failure',
   },
 })

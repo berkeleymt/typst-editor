@@ -1,0 +1,202 @@
+/**
+ * People editing together, each in a browser of their own.
+ *
+ * Everything that depends on how the screens look is in `Person`, so a change
+ * to them is a change here and not in every test.
+ */
+import { type BrowserContext, expect, type Page, test as base } from '@playwright/test'
+
+import { Server } from './server.ts'
+
+export { expect }
+
+export class Person {
+  readonly name: string
+  readonly page: Page
+  private readonly context: BrowserContext
+  readonly session: Session
+
+  constructor(name: string, page: Page, session: Session) {
+    this.name = name
+    this.page = page
+    this.context = page.context()
+    this.session = session
+  }
+
+  private get content() {
+    return this.page.locator('.cm-content')
+  }
+
+  /** Loads the session's page with this file open. */
+  async open(path: string) {
+    await this.page.goto(this.session.page(path))
+    await this.content.waitFor()
+  }
+
+  /** Moves to another file without loading the page again, so it works offline. */
+  async switchTo(path: string) {
+    const before = await this.content.elementHandle()
+    await this.page.evaluate((url) => window.history.pushState({}, '', url), this.session.page(path))
+    await before?.waitForElementState('hidden')
+    await this.content.waitFor()
+  }
+
+  /** The open file's text, without the names shown at other people's cursors. */
+  text(): Promise<string> {
+    return this.content.evaluate((content) => {
+      const copy = content.cloneNode(true) as HTMLElement
+      copy.querySelectorAll('.cm-ySelectionCaret').forEach((caret) => caret.remove())
+      return [...copy.querySelectorAll('.cm-line')].map((line) => line.textContent).join('\n')
+    })
+  }
+
+  /** Puts the cursor at the end of a line, counting from 1. */
+  async goToEndOf(line: number) {
+    await this.content.locator('.cm-line').nth(line - 1).click()
+    await this.page.keyboard.press('End')
+  }
+
+  /** Types at the end of a line, one key at a time. */
+  async typeAtEndOf(line: number, text: string) {
+    await this.goToEndOf(line)
+    await this.type(text)
+  }
+
+  /** Types wherever the cursor is now. */
+  async type(text: string) {
+    await this.page.keyboard.type(text, { delay: 15 })
+  }
+
+  async deleteLastCharacters(line: number, count: number) {
+    await this.goToEndOf(line)
+    for (let i = 0; i < count; i++) await this.page.keyboard.press('Backspace')
+  }
+
+  async undo() {
+    await this.content.press('Control+z')
+  }
+
+  async goOffline() {
+    await this.context.setOffline(true)
+    await this.page.getByText('Offline').waitFor()
+  }
+
+  async goOnline() {
+    await this.context.setOffline(false)
+  }
+
+  /** Waits until the page says that everything typed here is saved. */
+  async seesSaved() {
+    await this.page.getByText('Saved', { exact: true }).waitFor()
+  }
+
+  /** Commits the session to the default branch. */
+  async commit(message: string) {
+    const response = await this.context.request.post(`${this.session.api}/commit`, { data: { message } })
+    expect(response.ok(), await response.text()).toBe(true)
+    expect((await response.json()).commit).not.toBeNull()
+  }
+
+  /** Replaces the whole file, as restoring an old version does. */
+  async restore(path: string, content: string) {
+    const response = await this.context.request.put(`${this.session.api}/files/${path}`, { data: content })
+    expect(response.ok(), await response.text()).toBe(true)
+  }
+
+  /** The file as the server has saved it to the session's git ref. */
+  async savedText(path: string): Promise<string> {
+    const response = await this.context.request.get(`${this.session.api}/files/${path}`)
+    expect(response.ok(), await response.text()).toBe(true)
+    return response.text()
+  }
+}
+
+export class Session {
+  readonly api: string
+  readonly repo: string
+  private readonly path: string
+
+  constructor(workspace: string, repo: string, id: string) {
+    this.repo = repo
+    this.api = `/api/w/${workspace}/sessions/${id}`
+    this.path = `/w/${workspace}/s/${id}`
+  }
+
+  page(file: string) {
+    return `${this.path}?file=${encodeURIComponent(file)}`
+  }
+}
+
+/** Every one of them has exactly this text open, and the server has saved it. */
+export async function expectText(people: Person[], path: string, text: string) {
+  for (const person of people) {
+    await expect.poll(() => person.text(), { message: `${path} in ${person.name}'s editor` }).toBe(text)
+  }
+  await expect.poll(() => people[0].savedText(path), { message: `${path} as saved` }).toBe(text)
+}
+
+type Fixtures = {
+  /** Signs someone new in, in a browser of their own. */
+  signIn: (name: string) => Promise<Page>
+  /** Signs these people in to one new session on a new repository with these files. */
+  startSession: (files: Record<string, string>, ...names: string[]) => Promise<Person[]>
+}
+
+export const test = base.extend<Fixtures, { server: Server }>({
+  server: [
+    // oxlint-disable-next-line no-empty-pattern
+    async ({}, provide) => {
+      const server = new Server()
+      try {
+        await server.start()
+        await provide(server)
+      } finally {
+        await server.dispose()
+      }
+    },
+    { scope: 'worker', auto: true },
+  ],
+
+  signIn: async ({ browser, server }, provide, testInfo) => {
+    const open: { name: string; page: Page }[] = []
+    await provide(async (name) => {
+      const context = await browser.newContext({
+        // The tests' Dex signs in whoever this names.
+        extraHTTPHeaders: { 'X-Remote-User': name },
+        recordVideo: { dir: testInfo.outputPath('videos') },
+      })
+      const response = await context.request.get('/auth/login')
+      expect(response.ok(), `signing ${name} in`).toBe(true)
+      const page = await context.newPage()
+      open.push({ name, page })
+      return page
+    })
+
+    const failed = testInfo.status !== testInfo.expectedStatus
+    for (const { name, page } of open) {
+      await page.context().close()
+      if (failed) await testInfo.attach(`${name}'s browser`, { path: await page.video()!.path() })
+      else await page.video()!.delete()
+    }
+    if (failed) await testInfo.attach('server.log', { path: server.log, contentType: 'text/plain' })
+  },
+
+  startSession: async ({ server, signIn }, provide) => {
+    await provide(async (files, ...names) => {
+      const slug = `test-${crypto.randomUUID().slice(0, 8)}`
+      const repo = `bmt/${slug}`
+      server.createRemote(repo, files)
+
+      const pages: Page[] = []
+      for (const name of names) pages.push(await signIn(name))
+      const { request } = pages[0].context()
+      const created = await request.post('/api/workspaces', { data: { slug, name: slug, repo } })
+      expect(created.ok(), await created.text()).toBe(true)
+      const started = await request.post(`/api/w/${slug}/sessions`, { data: {} })
+      expect(started.ok(), await started.text()).toBe(true)
+
+      const session = new Session(slug, repo, (await started.json()).id)
+      return pages.map((page, i) => new Person(names[i], page, session))
+    })
+  },
+})

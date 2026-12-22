@@ -6,7 +6,9 @@
  * Budgets are generous so a slow CI machine doesn't fail them by chance; they
  * catch a change that makes something several times slower.
  */
-import { expect, type Page, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+
+import { expect, test } from './support/fixtures.ts'
 
 const BUDGET = {
   /** Typing in quick open until the matching file is listed. */
@@ -17,25 +19,12 @@ const BUDGET = {
   warmPreviewMs: 6000,
 }
 
-async function signIn(page: Page) {
-  await page.goto('/')
-  await page.getByText('Sign in with Discord').click()
-  await page.getByRole('heading', { name: 'Workspaces' }).waitFor()
-}
-
-async function openSession(page: Page) {
-  // The demo workspace points at the repository `dev/seed.sh` creates.
-  await page.request.post('/api/workspaces', { data: { slug: 'demo', name: 'Demo', repo: 'bmt/demo' } })
-  await page.goto('/w/demo')
-  await page.getByRole('button', { name: 'New session' }).click()
-  await page.getByText('Files').waitFor()
-}
-
 const previewText = (page: Page) => page.locator('.typst-pages svg').first()
 
-test('quick open, keystroke to preview, and a warm second visit stay within budget', async ({ page }) => {
-  await signIn(page)
-  await openSession(page)
+test('quick open, keystroke to preview, and a warm second visit stay within budget', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': '= Demo\n', 'handbook/welcome.typ': '= Welcome\n' }, 'Alice')
+  const { page } = person
+  await person.open('handbook/welcome.typ')
 
   // Quick open: results are filtered in the browser, so this is nearly instant.
   await page.keyboard.press('Control+p')

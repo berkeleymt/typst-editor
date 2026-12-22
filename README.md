@@ -55,8 +55,7 @@ Checks, as CI runs them:
 ```sh
 (cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
 (cd web && pnpm lint && pnpm build)
-# Browser test of the latency budgets, against the running app on :3000 serving web/dist:
-(cd web && pnpm e2e)
+(cd web && pnpm exec playwright install chromium && pnpm e2e)
 ```
 
 `cargo test` needs the Postgres from `docker compose`. Most of what it runs is
@@ -64,6 +63,15 @@ Checks, as CI runs them:
 a git remote on disk and a stand-in for id.berkeley.mt, and drives it the way
 browsers do, over HTTP and the session websocket. New server behaviour gets a
 test there rather than a unit test.
+
+`pnpm e2e` runs the browser tests in `web/e2e` against the real app. It builds
+the web app and the server, then starts Postgres, a Dex where each test browser
+is a different person, and the server on :3100 with its own database and local git
+remotes, so it doesn't touch your development data. Tests set up through the API and
+use `web/e2e/support/fixtures.ts` for everything that depends on how the screens
+look. `pnpm e2e -g "undo"` runs one test and `pnpm e2e --ui` steps through them.
+When a test fails, `pnpm exec playwright show-report` has the video and trace of
+every browser and the server's log; CI keeps the same report as an artifact.
 
 `cargo test` also rewrites `web/src/lib/generated/`, the TypeScript types of the
 API's JSON, from the Rust types; commit what it changes.

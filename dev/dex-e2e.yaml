@@ -1,0 +1,26 @@
+# The stand-in for id.berkeley.mt in the browser tests. Each test browser says
+# who it is in the X-Remote-User header, so several people can sign in at once.
+issuer: http://localhost:5557
+
+web:
+  http: 0.0.0.0:5557
+
+storage:
+  type: memory
+
+oauth2:
+  skipApprovalScreen: true
+
+connectors:
+  - type: authproxy
+    id: test
+    name: Test
+    config:
+      staticGroups: [authors]
+
+staticClients:
+  - id: typst
+    name: BMT Typst
+    secret: dev-secret
+    redirectURIs:
+      - http://localhost:3100/auth/callback
