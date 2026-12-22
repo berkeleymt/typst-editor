@@ -68,6 +68,18 @@ export class Person {
     })
   }
 
+  /** The lines marked as different from the default branch, as `number kind`. */
+  markedLines(): Promise<string[]> {
+    return this.content.evaluate((content) => {
+      const lines = [...content.querySelectorAll('.cm-line')].map((line) => line.getBoundingClientRect())
+      return [...document.querySelectorAll('.cm-changeGutter .cm-change')].map((mark) => {
+        const { top, bottom } = mark.parentElement!.getBoundingClientRect()
+        const line = lines.findIndex((box) => box.top < (top + bottom) / 2 && box.bottom > (top + bottom) / 2)
+        return `${line + 1} ${mark.className.replace('cm-change cm-change-', '')}`
+      })
+    })
+  }
+
   /** Puts the cursor at the end of a line, counting from 1. */
   async goToEndOf(line: number) {
     await this.content.locator('.cm-line').nth(line - 1).click()

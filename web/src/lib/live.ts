@@ -96,6 +96,15 @@ export type SessionNotice =
       at: number
     }
 
+/** Someone in the session. */
+export type Present = {
+  id: string
+  name: string
+  avatar_url: string | null
+  /** The files they have open: several with several tabs. */
+  paths: string[]
+}
+
 /** How often to send a heartbeat, and how long the server may stay silent. */
 const HEARTBEAT_MS = 5_000
 const SILENCE_MS = 15_000
@@ -490,6 +499,8 @@ export class SessionSocket extends Emitter {
   private edits = 0
   private kept: KeptText[]
   private notices: SessionNotice[] = []
+  private people: Present[] = []
+  private lookingAt: string | null = null
   /** Files with edits sent but not yet known to have arrived. */
   private inFlight = new Set<string>()
   /** Files in `unsent` whose edits were sent but aren't yet known to have arrived, with the marks those edits had. */
@@ -536,6 +547,20 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 
+  /** Everyone in the session, this person included; as last known while offline. */
+  getPeople = () => this.people
+
+  /** Tells the others which file this page shows. */
+  lookAt(path: string | null) {
+    if (this.lookingAt === path) return
+    this.lookingAt = path
+    this.sayLookingAt()
+  }
+
+  private sayLookingAt() {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'looking', path: this.lookingAt }))
+  }
+
   /** What the server announced since this page opened, oldest first. */
   getNotices = () => this.notices
 
@@ -556,6 +581,7 @@ export class SessionSocket extends Emitter {
       this.lastHeard = Date.now()
       window.clearInterval(this.heartbeat)
       this.heartbeat = window.setInterval(() => this.beat(ws), HEARTBEAT_MS)
+      this.sayLookingAt()
       this.setConnection('connected')
       this.files.forEach(({ file }) => file.connected())
       // Anything that changed while we were away.
@@ -577,6 +603,9 @@ export class SessionSocket extends Emitter {
         if (message.type === 'tree') {
           this.setUnsaved(false)
           this.onTreeChange()
+        } else if (message.type === 'people') {
+          this.people = message.people
+          this.emit()
         } else if (message.type === 'restored' || message.type === 'discarded' || message.type === 'restored_all') {
           this.notices = [...this.notices, { ...message, at: Date.now() }]
           this.emit()

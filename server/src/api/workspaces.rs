@@ -103,6 +103,10 @@ pub fn routes() -> Router<AppState> {
                 .delete(delete_file)
                 .layer(DefaultBodyLimit::max(MAX_FILE_BYTES)),
         )
+        .route(
+            "/api/w/{workspace}/sessions/{session}/base/{*path}",
+            get(read_base_file),
+        )
         .route("/api/w/{workspace}/sessions/{session}/ws", get(live))
         .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
         .route("/api/w/{workspace}/sessions/{session}/search", get(search))
@@ -522,6 +526,26 @@ async fn read_file(
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     let content = repo
         .run(move |r| ops::read_file(r, ops::ref_head(r, &session.branch)?, &path))
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        content,
+    )
+        .into_response())
+}
+
+/// A file as it was before the session changed it: what the session's changes
+/// are counted against, also when the default branch has moved on.
+async fn read_base_file(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id, path)): Path<(String, Uuid, String)>,
+) -> Result<Response, ApiError> {
+    let path = clean_path(&path)?;
+    let (_, repo, base) = session(&state, &access.workspace, session_id).await?;
+    let content = repo
+        .run(move |r| ops::read_file(r, base, &path))
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok((
@@ -1142,6 +1166,14 @@ const PONG: &str = "pong";
 /// be answered at once, this waits its turn behind them.
 const RECEIVED: &str = "received?";
 
+/// What else a browser says, as JSON.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum FromBrowser {
+    /// It shows this file now, or none.
+    Looking { path: Option<String> },
+}
+
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
     let (mut to_browser, mut from_browser) = socket.split();
     let frames = connection.sender();
@@ -1175,6 +1207,11 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                     }
                     Some(Ok(Message::Text(text))) if text.as_str() == RECEIVED => {
                         frames.confirm().await;
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(FromBrowser::Looking { path }) = serde_json::from_str(text.as_str()) {
+                            frames.looking(path.and_then(|p| clean_path(&p).ok())).await;
+                        }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}
