@@ -118,6 +118,13 @@ impl Remote {
         self.repo().refname_to_id("refs/heads/main").unwrap()
     }
 
+    /// Someone else force-pushes `main` to `commit`.
+    pub fn force(&self, commit: Oid) {
+        self.repo()
+            .reference("refs/heads/main", commit, true, "force-push")
+            .unwrap();
+    }
+
     /// Someone else makes a branch or tag (a full ref name) at `main`.
     pub fn create_ref(&self, name: &str) {
         self.repo()
@@ -190,6 +197,41 @@ impl Remote {
             &[&parent],
         )
         .unwrap()
+    }
+
+    /// Someone else pushes a commit to `main` with the files `commit` has.
+    pub fn commit_tree_of(&self, message: &str, commit: Oid) -> Oid {
+        let repo = self.repo();
+        let parent = repo.find_commit(self.head()).unwrap();
+        let tree = repo.find_commit(commit).unwrap().tree().unwrap();
+        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        let main = Some("refs/heads/main");
+        repo.commit(main, &who, &who, message, &tree, &[&parent])
+            .unwrap()
+    }
+
+    /// Someone else pushes a commit to `main` that makes `path` a link to `target`.
+    pub fn link(&self, message: &str, path: &str, target: &str) -> Oid {
+        let repo = self.repo();
+        let parent = repo.find_commit(self.head()).unwrap();
+        let blob = repo.blob(target.as_bytes()).unwrap();
+        let tree = git2::build::TreeUpdateBuilder::new()
+            .upsert(path, blob, git2::FileMode::Link)
+            .unwrap()
+            .create_updated(&repo, &parent.tree().unwrap())
+            .unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let who = Signature::now("Someone Else", "else@example.org").unwrap();
+        let main = Some("refs/heads/main");
+        repo.commit(main, &who, &who, message, &tree, &[&parent])
+            .unwrap()
+    }
+
+    /// Whether `path` is a link at `commit`.
+    pub fn is_link_at(&self, commit: Oid, path: &str) -> bool {
+        let repo = self.repo();
+        let tree = repo.find_commit(commit).unwrap().tree().unwrap();
+        tree.get_path(Path::new(path)).unwrap().filemode() == 0o120000
     }
 
     /// Whether `path` is an executable file at `commit`.

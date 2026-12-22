@@ -23,7 +23,7 @@ pub async fn workspace(state: &AppState, workspace: &WorkspaceRepo) -> Result<()
         })
         .await?;
     for session in db::open_sessions(&state.db, workspace.id).await? {
-        if let Err(e) = follow(state, &repo, workspace.id, session.id, head).await {
+        if let Err(e) = follow(state, &repo, workspace, session.id, head).await {
             tracing::error!(session = %session.id, "following the default branch: {e:#}");
         }
     }
@@ -43,11 +43,11 @@ pub fn workspace_soon(state: &AppState, workspace: WorkspaceRepo) {
 async fn follow(
     state: &AppState,
     repo: &RepoHandle,
-    workspace_id: Uuid,
+    workspace: &WorkspaceRepo,
     session_id: Uuid,
     head: Oid,
 ) -> Result<()> {
-    let Some(session) = db::open_session(&state.db, workspace_id, session_id).await? else {
+    let Some(session) = db::open_session(&state.db, workspace.id, session_id).await? else {
         return Ok(());
     };
     // Checked first without disturbing the session: this is the usual case.
@@ -62,17 +62,19 @@ async fn follow(
         refname: session.branch.clone(),
     };
     let (db, repo) = (state.db.clone(), repo.clone());
+    let (workspace_id, branch) = (workspace.id, workspace.default_branch.clone());
     let followed = state
         .collab
         .exclusive(&ctx, move || async move {
             let followed: Result<bool> = async {
-                // Read again: a commit may have moved the session meanwhile.
+                // Read again: a commit may have moved the session and the branch meanwhile.
                 let Some(session) = db::open_session(&db, workspace_id, session_id).await? else {
                     return Ok(false);
                 };
                 let base = Oid::from_str(&session.base_commit)?;
                 let new_base = repo
                     .run(move |r| {
+                        let head = ops::branch_head(r, &branch)?;
                         if up_to_date(r, base, head)? {
                             return Ok(None);
                         }
@@ -96,7 +98,8 @@ async fn follow(
     Ok(())
 }
 
-/// Whether a session based on `base` already includes `head`.
+/// Whether a session based on `base` is on `head`. Being on a later commit
+/// doesn't count: the default branch was put back to `head` since.
 fn up_to_date(repo: &git2::Repository, base: Oid, head: Oid) -> Result<bool> {
-    Ok(base == head || repo.graph_descendant_of(base, head)?)
+    Ok(ops::branch_commit(repo, base)? == head)
 }
