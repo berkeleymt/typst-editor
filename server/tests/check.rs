@@ -173,3 +173,46 @@ async fn changes_to_a_package_are_checked() {
     session.write(toml, manifest("other.typ")).await.ok();
     assert_eq!(broken(&check(&session, &[toml]).await), ["letter.typ"]);
 }
+
+#[tokio::test]
+async fn a_template_renamed_on_the_default_branch_is_checked() {
+    let app = App::start().await;
+    let style = "#let gold = orange\n#let a = 1\n#let b = 2\n#let c = 3\n#let d = 4\n";
+    let poster = "#import \"style.typ\": gold\n#text(gold)[Owls]\n";
+    let files = [("style.typ", style), ("poster.typ", poster)];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let edited = style.replace("gold", "amber");
+    session.write("style.typ", edited).await.ok();
+
+    let poster = poster.replace("style", "theme");
+    remote.rename("style.typ", "theme.typ", style);
+    remote.push("Follow the rename", &[("poster.typ", &poster)]);
+    ada.get("/api/w/docs/main").await.ok();
+    let checked = check(&session, &["style.typ"]).await;
+    assert_eq!(broken(&checked), ["poster.typ"]);
+}
+
+#[tokio::test]
+async fn a_change_the_default_branch_made_too_is_no_conflict() {
+    let app = App::start().await;
+    let files = [
+        ("style.typ", "#let gold = orange\n#let size = 1pt\n"),
+        (
+            "poster.typ",
+            "#import \"style.typ\": gold\n#text(gold)[Owls]\n",
+        ),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let both = "#let amber = orange\n#let size = 2pt\n";
+    session.write("style.typ", both).await.ok();
+
+    let shared = "#let gold = orange\n#let size = 2pt\n";
+    remote.push("Same size", &[("style.typ", shared)]);
+    ada.get("/api/w/docs/main").await.ok();
+    let checked = check(&session, &["style.typ"]).await;
+    assert_eq!(broken(&checked), ["poster.typ"]);
+}

@@ -2487,24 +2487,38 @@ async fn check(
     let renames = db::session_renames(&state.db, live.id).await?;
     let found = repo
         .run(move |r| {
-            let tip = ops::ref_head(r, &live.branch)?;
-            let base = ops::session_base(r, recorded, tip)?;
+            let mut tip = ops::ref_head(r, &live.branch)?;
+            let mut base = ops::session_base(r, recorded, tip)?;
+            // Compared on the default branch, which can have changes the session doesn't.
+            let before = ops::branch_head(r, &branch)?;
+            if ops::has_settled_changes(r, base, tip, before)? {
+                // As the commit does first, but on a copy of the session.
+                let copy = format!("refs/checks/{}", Uuid::new_v4());
+                r.reference(&copy, tip, false, "check")?;
+                let followed = ops::follow(r, base, &copy, before);
+                r.find_reference(&copy)?.delete()?;
+                (base, tip) = followed?;
+            }
             let changed = ops::changed_files(r, base, tip)?;
             let mut paths = ops::with_needed(request.paths, &changed, &renames);
             paths.retain(|p| changed.iter().any(|f| f.path == *p));
             let Some(chosen) = ops::select(r, base, tip, &paths)? else {
                 return Ok(None);
             };
-            // Compared on the default branch, which can have changes the session doesn't.
-            let before = ops::branch_head(r, &branch)?;
             let Some(after) = ops::preview_squash(r, before, base, chosen, &renames)? else {
                 return Ok(None);
             };
             let moved = ops::current_renames(&changed, &renames);
+            // An edit to a file the default branch renamed lands under its new name.
+            let mut edited: Vec<String> = ops::changed_files(r, before, after)?
+                .into_iter()
+                .map(|f| f.path)
+                .collect();
+            edited.extend(paths.iter().cloned());
             // A deleted file is only used by what still names it, which the earlier uses tell.
             let uses = [ops::uses(r, before)?, ops::uses(r, after)?];
             let mut documents = Vec::new();
-            for path in ops::reached(&uses, &paths) {
+            for path in ops::reached(&uses, &edited) {
                 if !path.ends_with(".typ") || ops::read_file(r, after, &path)?.is_none() {
                     continue;
                 }
