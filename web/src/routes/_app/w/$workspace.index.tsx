@@ -15,6 +15,7 @@ import {
   meQuery,
   type PagePlace,
   pdfUrl,
+  prepareJumps,
   renamePath,
   searchQuery,
   sessionQuery,
@@ -532,6 +533,7 @@ function Workspace({ slug }: { slug: string }) {
                 main={compiled}
                 live={sessionId ? liveText : null}
                 onClickPage={(place) => void showInSource(place)}
+                onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setFound}
                 actions={
