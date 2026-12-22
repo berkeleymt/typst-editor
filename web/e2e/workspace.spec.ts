@@ -39,6 +39,16 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
 })
 
+test('icons beside a name too long to fit line up with the others', async ({ startSession }) => {
+  const long = 'online-power-round-answer-sheets-for-every-room'
+  const [alice] = await startSession({ 'main.typ': 'Main', 'letters/a.typ': 'A', [`${long}/b.typ`]: 'B' }, 'Alice')
+  await alice.open('main.typ')
+  const files = alice.page.getByRole('treegrid', { name: 'Files' })
+  const icons = (row: string) =>
+    files.getByRole('row', { name: row }).locator('svg').evaluateAll((all) => all.map((icon) => [icon.getBoundingClientRect().x, icon.getBoundingClientRect().width]))
+  expect(await icons(long)).toEqual(await icons('letters'))
+})
+
 test('Enter does not create a file while the search is still running', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Project overview' }, 'Alice')
   await alice.open('main.typ')
