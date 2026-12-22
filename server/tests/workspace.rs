@@ -3,6 +3,9 @@
 
 mod support;
 
+use std::{collections::HashSet, time::Duration};
+
+use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{App, STAFF, names};
@@ -565,4 +568,25 @@ async fn a_document_that_exhausts_the_compiler_takes_nothing_down() {
     }
     let pdf = ada.get("/api/w/docs/main/pdf?main=main.typ").await.ok();
     assert!(pdf.body.starts_with(b"%PDF"));
+}
+
+/// A whole class pressing Edit at once neither fails nor keeps the server
+/// from answering anyone else.
+#[tokio::test]
+async fn a_crowd_pressing_edit_at_once_all_get_in() {
+    let app = App::start().await;
+    app.idp.person("ada", &[STAFF]);
+    app.workspace("w", &[("main.typ", "hello\n")]).await;
+    let ada = app.sign_in("ada").await;
+
+    let crowd = join_all((0..40).map(|_| ada.post("/api/w/w/sessions", json!({}))));
+    let answers = tokio::time::timeout(Duration::from_secs(20), crowd)
+        .await
+        .expect("the server froze");
+    let ids: HashSet<String> = answers
+        .into_iter()
+        .map(|answer| answer.json()["id"].to_string())
+        .collect();
+    assert_eq!(ids.len(), 1, "more than one session was started");
+    app.anonymous().get("/readyz").await.ok();
 }

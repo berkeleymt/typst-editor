@@ -212,6 +212,31 @@ test('offline edits sync after moving on to another file', async ({ startSession
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })
 
+test('offline edits are sent after a reload even when the saved copy is slow to read', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' offline')
+  // Long enough for the edit to be on Bob's disk.
+  await bob.page.waitForTimeout(500)
+  await bob.page.goto('about:blank')
+  await bob.goOnline()
+  await bob.page.addInitScript(() => {
+    const open = indexedDB.open.bind(indexedDB)
+    indexedDB.open = (...args) => {
+      const request = open(...args)
+      Object.defineProperty(request, 'onsuccess', {
+        set(handler) {
+          request.addEventListener('success', (event) => setTimeout(() => handler(event), 1500))
+        },
+      })
+      return request
+    }
+  })
+  await bob.open('other.typ')
+  await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
+})
+
 test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession }) => {
   const [bob] = await startSession(FILES, 'Bob')
   await bob.open('other.typ')
@@ -235,6 +260,25 @@ test('offline edits by someone alone survive an outside push', async ({ startSes
   await expect.poll(() => bob.savedText('main.typ')).toContain('pushed')
   await bob.goOnline()
   await expectText([bob], 'main.typ', 'Alpha offline\nBravo\nCharlie pushed')
+})
+
+test('an outside push to both ends of a file leaves offline edits and the cursor in the middle in place', async ({
+  startSession,
+  server,
+}) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await alice.goToEndOf(2)
+  await bob.goOffline()
+  await bob.typeAtEndOf(2, ' offline')
+  server.push(bob.session.repo, { 'main.typ': 'Alpha pushed\nBravo\nCharlie pushed' })
+  await expect.poll(() => alice.text()).toBe('Alpha pushed\nBravo\nCharlie pushed')
+  await alice.type(' here')
+  await expectText([alice], 'main.typ', 'Alpha pushed\nBravo here\nCharlie pushed')
+  await bob.goOnline()
+  // Both typed at the same spot; either may come first.
+  await expect.poll(() => bob.text()).toMatch(/^Alpha pushed\nBravo( here offline| offline here)\nCharlie pushed$/)
+  await expectText([alice, bob], 'main.typ', await bob.text())
 })
 
 test('an outside push to the open file leaves the cursor in place', async ({ startSession, server }) => {
