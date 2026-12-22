@@ -78,6 +78,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/saved/{version}", get(workspace_saved))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
         .route("/api/w/{workspace}/history/{commit}/search", get(search_at))
+        .route("/api/w/{workspace}/history/{commit}/uses", get(uses_at))
         .route("/api/w/{workspace}/history/{commit}/pdf", get(pdf_at))
         .route(
             "/api/w/{workspace}/history/{commit}/jump/source",
@@ -118,6 +119,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/sessions/{session}/ws", get(live))
         .route("/api/w/{workspace}/sessions/{session}/pdf", get(export_pdf))
         .route("/api/w/{workspace}/sessions/{session}/search", get(search))
+        .route("/api/w/{workspace}/sessions/{session}/uses", get(uses))
         .route(
             "/api/w/{workspace}/sessions/{session}/jump/source",
             post(jump_to_source),
@@ -1340,6 +1342,16 @@ async fn search(
     Ok(Json(hits))
 }
 
+/// Which files each Typst file in the session uses.
+async fn uses(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+) -> Result<Json<ops::Uses>, ApiError> {
+    let (repo, commit) = session_now(&state, &access.workspace, session_id).await?;
+    Ok(Json(repo.run(move |r| ops::uses(r, commit)).await?))
+}
+
 #[derive(Deserialize)]
 struct PdfQuery {
     /// The file to compile.
@@ -1665,6 +1677,15 @@ async fn search_at(
         .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
+}
+
+async fn uses_at(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, commit)): Path<(String, String)>,
+) -> Result<Json<ops::Uses>, ApiError> {
+    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    Ok(Json(repo.run(move |r| ops::uses(r, commit)).await?))
 }
 
 async fn pdf_at(

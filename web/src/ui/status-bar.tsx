@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { Button, Dialog, DialogTrigger } from 'react-aria-components'
 
-import { Check, CircleAlert, CloudOff, TriangleAlert } from './icons'
+import { Check, CircleAlert, CloudOff, FileText, TriangleAlert } from './icons'
 import { Spinner } from './feedback'
 import { Floating } from './menu'
 import { cls, shared } from './styles'
@@ -125,6 +125,41 @@ export function Problems<P extends Problem>({ problems, onOpen }: { problems: P[
                   </li>
                 )
               })}
+            </ul>
+          )}
+        </Dialog>
+      </Floating>
+    </DialogTrigger>
+  )
+}
+
+/** How many files use the open one; opens the list of them. */
+export function UsedBy({ users, onOpen }: { users: { path: string; through?: string }[]; onOpen: (path: string) => void }) {
+  if (users.length === 0) return null
+  return (
+    <DialogTrigger>
+      <Button className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>Used by {plural(users.length, 'file')}</Button>
+      <Floating placement="top end">
+        <Dialog aria-label="Used by" className={cls(styles.problems)}>
+          {({ close }) => (
+            <ul role="list" aria-label="Used by">
+              {users.map(({ path, through }) => (
+                <li key={path}>
+                  <Button
+                    onPress={() => {
+                      close()
+                      onOpen(path)
+                    }}
+                    className={(s) => cls(styles.problem, s.isHovered && styles.problemHovered, s.isFocusVisible && shared.focusInset)}
+                  >
+                    <FileText size={15} {...stylex.props(styles.problemIcon)} />
+                    <span {...stylex.props(shared.grow, styles.words)}>
+                      <span>{path}</span>
+                      {through && <span {...stylex.props(styles.where)}>through {through}</span>}
+                    </span>
+                  </Button>
+                </li>
+              ))}
             </ul>
           )}
         </Dialog>

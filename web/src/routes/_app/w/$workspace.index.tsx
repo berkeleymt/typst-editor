@@ -22,6 +22,7 @@ import {
   sessionUrl,
   type SourcePlace,
   startSession,
+  usesQuery,
   workspaceQuery,
   writeFile,
 } from '@/lib/api'
@@ -30,6 +31,7 @@ import { rememberEditing, wasEditing } from '@/lib/editing'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
+import { documentsAmong, usersOf } from '@/lib/uses'
 import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
 import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
@@ -47,7 +49,7 @@ import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
-import { Problems, StatusBar, StatusItem, StatusSpace, SyncStatus, VimMode } from '@/ui/status-bar'
+import { Problems, StatusBar, StatusItem, StatusSpace, SyncStatus, UsedBy, VimMode } from '@/ui/status-bar'
 import { toast } from '@/ui/toast'
 import { color, radius } from '../../../ui/tokens.stylex'
 import { CommitDialog } from '@/workspace/commit-dialog'
@@ -206,6 +208,9 @@ function Workspace({ slug }: { slug: string }) {
     moved(from, to)
     void queryClient.invalidateQueries(query)
   }
+  const { data: uses } = useQuery({ ...usesQuery(at ?? '', files ?? []), enabled: !!at && !!files })
+  const users = useMemo(() => (uses && file ? usersOf(uses, file) : []), [uses, file])
+  const previewable = useMemo(() => (uses && compiled ? documentsAmong(uses, usersOf(uses, compiled)).slice(0, 3) : []), [uses, compiled])
   function togglePin() {
     pin(pinned.length > 0 || !compiled ? [] : [compiled])
   }
@@ -523,6 +528,7 @@ function Workspace({ slug }: { slug: string }) {
             )}
             <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
             <StatusSpace />
+            <UsedBy users={users} onOpen={show} />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
         }
@@ -571,6 +577,22 @@ function Workspace({ slug }: { slug: string }) {
                 onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
+                whenEmpty={
+                  previewable.length > 0 && (
+                    <EmptyState
+                      icon={<FileText size={20} />}
+                      title={`${nameOf(compiled)} has no pages of its own`}
+                      action={previewable.map((path) => (
+                        <Button key={path} size="sm" onPress={() => pin([path])}>
+                          <Pin size={14} />
+                          Preview {path}
+                        </Button>
+                      ))}
+                    >
+                      Keep the preview on a document that uses it to see your changes there.
+                    </EmptyState>
+                  )
+                }
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>

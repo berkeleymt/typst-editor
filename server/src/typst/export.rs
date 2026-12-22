@@ -583,18 +583,13 @@ impl SessionWorld<'_> {
         let path = id.vpath().as_rootless_path();
         match id.package() {
             None => self.read_from_repo(path),
-            // `@local` packages are folders in the workspace: `packages/<name>/<version>/`,
-            // or `packages/<name>/` for one that isn't versioned by folder.
             Some(spec) if spec.namespace == "local" => {
-                let versioned = Path::new("packages")
-                    .join(spec.name.as_str())
-                    .join(spec.version.to_string());
-                let dir = if self.read_from_repo(&versioned.join("typst.toml")).is_ok() {
-                    versioned
-                } else {
-                    Path::new("packages").join(spec.name.as_str())
+                let dir = {
+                    let repo = self.repo.lock().unwrap();
+                    ops::local_package_dir(&repo, self.commit, spec)
                 };
-                self.read_from_repo(&dir.join(path))
+                let (dir, _) = dir.map_err(|e| FileError::Other(Some(e.to_string().into())))?;
+                self.read_from_repo(&Path::new(&dir).join(path))
             }
             Some(spec) if spec.namespace == "preview" => {
                 let archive = self.archive(spec).map_err(FileError::Package)?;

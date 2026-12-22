@@ -35,6 +35,9 @@ const STYLE = `
   .pseudo-link:hover { fill: rgb(0 0 0 / 8%); }
 `
 
+/** What a page with anything on it has. */
+const DRAWN = 'use, image, path, foreignObject'
+
 /**
  * The pages on screen. Typst's pages carry styles for any `svg` (like
  * `fill: none`), so they are drawn in a shadow root where those can't reach
@@ -109,6 +112,11 @@ class Sheets {
     this.pages.replaceChildren()
   }
 
+  /** Whether nothing is drawn on any page. */
+  isEmpty() {
+    return this.all().every((sheet) => !sheet.querySelector(DRAWN))
+  }
+
   all() {
     return [...this.pages.children] as HTMLElement[]
   }
@@ -132,6 +140,8 @@ type Props = {
   reveal?: PagePlace | null
   /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
   onProblems?: (problems: Problem[]) => void
+  /** Shown instead of pages that have nothing on them. */
+  whenEmpty?: ReactNode
   /** Buttons at the end of the header. */
   actions?: ReactNode
 }
@@ -166,12 +176,13 @@ const styles = stylex.create({
   note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
   // Only once they stay out of date: half-typed code often fails for a moment.
   stale: { opacity: 0.6, transitionDelay: '600ms' },
+  hidden: { visibility: 'hidden' },
   blank: { position: 'absolute', inset: 0, display: 'grid' },
 })
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, whenEmpty, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -196,6 +207,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   const [status, setStatus] = useState<Status>({ state: 'starting' })
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([])
   const [pagesShown, setPagesShown] = useState<'none' | 'current' | 'stale'>('none')
+  const [isEmpty, setIsEmpty] = useState(false)
   const isStarting = status.state === 'starting'
   useEffect(() => (isStarting ? previewStarting() : undefined), [isStarting])
 
@@ -278,6 +290,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
         sheets.current?.show(data.pages)
         shown.current = data.id
         setPagesShown('current')
+        setIsEmpty(sheets.current?.isEmpty() ?? false)
       } else if (current) {
         keepLast()
       }
@@ -478,7 +491,9 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   useEffect(() => () => onProblems?.([]), [onProblems])
   const isBlank = pagesShown === 'none' && problems.some((p) => p.severity === 'error')
 
-  const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), pagesShown === 'stale' && styles.stale)
+  const instead = pagesShown !== 'none' && isEmpty ? whenEmpty : null
+
+  const pages = stylex.props(styles.pages, !!instead && styles.hidden, zoom !== null && styles.zoomed(zoom), pagesShown === 'stale' && styles.stale)
 
   return (
     <div {...stylex.props(styles.root)}>
@@ -512,6 +527,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           className={`typst-pages ${pages.className}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
+        {instead && <div {...stylex.props(styles.blank)}>{instead}</div>}
         {isBlank && (
           <div {...stylex.props(styles.blank)}>
             <EmptyState icon={<CircleAlert size={20} />} title="No pages to show">
