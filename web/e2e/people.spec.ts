@@ -1,5 +1,5 @@
 /** Who someone is: what they may do, and what they are called. */
-import { expect, expectText, test } from './support/fixtures.ts'
+import { expect, expectText, Person, test } from './support/fixtures.ts'
 
 const FILES = {
   'main.typ': 'Alpha\nBravo\nCharlie',
@@ -46,6 +46,26 @@ test('edits that were not sent are kept when someone may only view from now on',
   await expect(bob.page.getByText('You can only view this workspace now')).toBeVisible()
   await expect(bob.page.getByText('They are kept in this browser')).toBeVisible()
   await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
+})
+
+test('edits kept from two tabs are not sent when their owner may edit again', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+  await Promise.all([bob.open('main.typ'), tab.open('main.typ')])
+  await bob.goOffline()
+  await tab.seesOffline()
+  await bob.typeAtEndOf(1, ' one')
+  await tab.typeAtEndOf(2, ' two')
+  server.setOthersRole(bob.session.workspace, 'view')
+  await bob.goOnline()
+  await expect(bob.page.getByText('You can only view this workspace now')).toBeVisible()
+  await expect(tab.page.getByText('You can only view this workspace now')).toBeVisible()
+  await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'Alpha one\nBravo two\nCharlie' }])
+
+  server.setOthersRole(bob.session.workspace, 'edit')
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(3, ' three')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha\nBravo\nCharlie three')
 })
 
 test('a text too big to keep holds up neither the others nor the notice', async ({ startSession, server }) => {
