@@ -212,6 +212,31 @@ test('offline edits sync after moving on to another file', async ({ startSession
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })
 
+test('offline edits are sent after a reload even when the saved copy is slow to read', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' offline')
+  // Long enough for the edit to be on Bob's disk.
+  await bob.page.waitForTimeout(500)
+  await bob.page.goto('about:blank')
+  await bob.goOnline()
+  await bob.page.addInitScript(() => {
+    const open = indexedDB.open.bind(indexedDB)
+    indexedDB.open = (...args) => {
+      const request = open(...args)
+      Object.defineProperty(request, 'onsuccess', {
+        set(handler) {
+          request.addEventListener('success', (event) => setTimeout(() => handler(event), 1500))
+        },
+      })
+      return request
+    }
+  })
+  await bob.open('other.typ')
+  await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
+})
+
 test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession }) => {
   const [bob] = await startSession(FILES, 'Bob')
   await bob.open('other.typ')
