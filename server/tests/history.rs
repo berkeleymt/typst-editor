@@ -2,8 +2,6 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
-
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{App, STAFF};
@@ -566,41 +564,28 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
         .expect(StatusCode::NOT_FOUND);
 }
 
-/// Reading a long history doesn't hold up someone saving, and is only slow once.
+/// What is remembered from reading the history once still gives the right
+/// answer the next time, also after another commit.
 #[tokio::test]
-async fn a_save_does_not_wait_for_a_long_history() {
+async fn reading_the_history_again_gives_the_same_commits() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    for n in 0..1500 {
-        remote.push(&format!("Edit {n}"), &[("notes.typ", &format!("{n}\n"))]);
-    }
     app.idp.person("ada", &[STAFF]);
     let ada = app.sign_in("ada").await;
     let session = ada.start_session("docs").await;
-    session.write("main.typ", "= Before\n").await.ok();
+    remote.push("Notes", &[("notes.typ", "Notes.\n")]);
+    session.saved("notes.typ", "Notes.\n").await;
 
-    let start = Instant::now();
-    let read = async {
-        let log = ada.get("/api/w/docs/log?limit=1").await.json();
-        (log, start.elapsed())
-    };
-    let save = async {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        session.write("main.typ", "= After\n").await.ok();
-        start.elapsed()
-    };
-    let ((log, read), saved) = tokio::join!(read, save);
-    assert_eq!(log["next"], 1);
-    assert!(
-        saved < read,
-        "saved after {saved:?}, history after {read:?}"
-    );
+    let log = "/api/w/docs/log";
+    let first = ada.get(log).await.json();
+    assert_eq!(support::names(&first["entries"][0]["files"]), ["notes.typ"]);
+    assert_eq!(ada.get(log).await.json(), first);
 
-    let start = Instant::now();
-    let again = ada.get("/api/w/docs/log?limit=1").await.json();
-    let cached = start.elapsed();
-    assert_eq!(again, log);
-    println!("history took {read:?}, then {cached:?}; a save {saved:?}");
+    session.write("main.typ", "= After\n").await.ok();
+    session.commit("After").await.ok();
+    let after = ada.get(log).await.json();
+    assert_eq!(support::names(&after["entries"][0]["files"]), ["main.typ"]);
+    assert_eq!(after["entries"][1], first["entries"][0]);
 }
 
 /// Grace edits a file and commits it, or deletes it, while Ada looks at an old

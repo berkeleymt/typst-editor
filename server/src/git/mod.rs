@@ -176,3 +176,36 @@ impl Repos {
             .clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The history is still being read when the other work is asked for, and
+    /// only finishes once that is done.
+    #[tokio::test]
+    async fn reading_history_holds_up_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Repository::init_bare(dir.path()).unwrap();
+        let remote = Repository::open_bare(dir.path()).unwrap();
+        let repo = RepoHandle::spawn(local, remote, None);
+
+        let (reading, started) = oneshot::channel();
+        let (finish, finished) = mpsc::channel();
+        let history = tokio::spawn({
+            let repo = repo.clone();
+            async move {
+                repo.read_history(move |_, _| {
+                    let _ = reading.send(());
+                    Ok(finished.recv_timeout(std::time::Duration::from_secs(20))?)
+                })
+                .await
+            }
+        });
+        started.await.unwrap();
+        repo.run(|_| Ok(())).await.unwrap();
+        repo.run_remote(|_| Ok(())).await.unwrap();
+        let _ = finish.send(());
+        history.await.unwrap().unwrap();
+    }
+}
