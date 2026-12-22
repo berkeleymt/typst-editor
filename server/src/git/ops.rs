@@ -1,6 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -1255,6 +1255,27 @@ pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String
         next = commit.parent(0).ok();
     }
     Ok(authors)
+}
+
+/// Every path a file has had in the branch's last `limit` commits leading up
+/// to `from`, deleted ones included.
+pub fn paths(repo: &Repository, from: Oid, limit: usize) -> Result<BTreeSet<String>> {
+    let mut paths: BTreeSet<String> = list_files(repo, from)?
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    let mut next = Some(repo.find_commit(from)?);
+    for _ in 0..limit {
+        let Some(commit) = next else { break };
+        next = commit.parent(0).ok();
+        let old = next.as_ref().map(|parent| parent.tree()).transpose()?;
+        let diff = repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
+        for delta in diff.deltas() {
+            let path = delta.new_file().path().or(delta.old_file().path());
+            paths.extend(path.and_then(Path::to_str).map(str::to_owned));
+        }
+    }
+    Ok(paths)
 }
 
 /// The commits leading up to `from`, newest first; with `path`, only those

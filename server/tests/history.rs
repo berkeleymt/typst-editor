@@ -288,6 +288,8 @@ async fn the_workspace_has_one_history() {
         ["Edit journal", "Rename notes", "Add chapters"]
     );
     assert_eq!(journal["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(journal["names"], json!(["journal.typ", "notes.typ"]));
+    assert_eq!(all["names"], json!([]));
     // One folder, saved versions included.
     let chapters = log("?folder=chapters").await;
     assert_eq!(summaries(&chapters["entries"]), ["Add chapters"]);
@@ -310,6 +312,18 @@ async fn the_workspace_has_one_history() {
         summaries(&log("?path=journal.typ&author=Outsider").await["entries"]),
         ["Add chapters"]
     );
+    // The rename is Ada's, but the file's earlier name still comes along.
+    assert_eq!(
+        log("?path=journal.typ&author=Outsider").await["names"],
+        json!(["journal.typ", "notes.typ"])
+    );
+
+    // Which files the list can be filtered by: names no longer in use, too.
+    let paths = reader.get("/api/w/docs/log/paths").await.json();
+    let paths = paths.as_array().unwrap();
+    for path in ["main.typ", "chapters/one.typ", "journal.typ", "notes.typ"] {
+        assert!(paths.contains(&json!(path)), "{path} in {paths:?}");
+    }
 
     // Who the list can be filtered by: Grace only has a saved version.
     assert_eq!(
@@ -333,6 +347,11 @@ async fn the_workspace_has_one_history() {
         ])
     );
     let unknown = "/api/w/docs/log/0123456789012345678901234567890123456789";
+    reader.get(unknown).await.expect(StatusCode::NOT_FOUND);
+    // A saved version, the same way.
+    let entry = format!("/api/w/docs/log/{}", dropped["saved"].as_str().unwrap());
+    assert_eq!(&reader.get(&entry).await.json(), saved[0]);
+    let unknown = "/api/w/docs/log/01234567-89ab-4def-8123-456789abcdef";
     reader.get(unknown).await.expect(StatusCode::NOT_FOUND);
 
     // Saved text can be read by someone who can only view, and outlives its session.

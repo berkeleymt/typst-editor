@@ -4,7 +4,7 @@
 //! autosave commits. Committing squashes them onto the default branch as one
 //! commit by the person, and pushes it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use axum::{
@@ -62,7 +62,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/history", get(history))
         .route("/api/w/{workspace}/log", get(log))
         .route("/api/w/{workspace}/log/people", get(log_people))
-        .route("/api/w/{workspace}/log/{commit}", get(log_commit))
+        .route("/api/w/{workspace}/log/paths", get(log_paths))
+        .route("/api/w/{workspace}/log/{entry}", get(log_entry))
         .route("/api/w/{workspace}/saved/{version}", get(workspace_saved))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
         .route("/api/w/{workspace}/history/{commit}/search", get(search_at))
@@ -1377,6 +1378,8 @@ impl LogEntry {
 #[ts(export)]
 struct LogPage {
     entries: Vec<LogEntry>,
+    /// Every name the file asked about has had; empty when not asking about one.
+    names: Vec<String>,
     /// The `offset` of the next page; `null` if this was the last.
     #[ts(type = "number | null")]
     next: Option<usize>,
@@ -1412,6 +1415,24 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         summary: commit.summary,
         files: commit.files,
         resolved: commit.resolved,
+    }
+}
+
+fn saved_entry(saved: db::SavedEntry) -> LogEntry {
+    LogEntry::Saved {
+        id: saved.id,
+        time: saved.created_at.unix_timestamp(),
+        summary: format!("Saved copy of {}", saved.path),
+        files: vec![ChangedFile {
+            path: saved.path,
+            kind: ops::ChangeKind::Modified,
+            from: None,
+        }],
+        author: LogAuthor {
+            id: Some(saved.user_id),
+            name: saved.user_name,
+        },
+        session: saved.session_id,
     }
 }
 
@@ -1469,21 +1490,7 @@ async fn log(
         .into_iter()
         .map(|commit| commit_entry(commit, &ids))
         .collect();
-    entries.extend(saved.into_iter().map(|saved| LogEntry::Saved {
-        id: saved.id,
-        time: saved.created_at.unix_timestamp(),
-        summary: format!("Saved copy of {}", saved.path),
-        files: vec![ChangedFile {
-            path: saved.path,
-            kind: ops::ChangeKind::Modified,
-            from: None,
-        }],
-        author: LogAuthor {
-            id: Some(saved.user_id),
-            name: saved.user_name,
-        },
-        session: saved.session_id,
-    }));
+    entries.extend(saved.into_iter().map(saved_entry));
     // Stable, so commits made in the same second stay in the branch's order.
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.time()));
 
@@ -1492,6 +1499,7 @@ async fn log(
     let end = query.offset + entries.len();
     Ok(Json(LogPage {
         entries,
+        names,
         next: (end < total).then_some(end),
     }))
 }
@@ -1522,13 +1530,30 @@ async fn log_people(
     Ok(Json(people))
 }
 
-/// One commit of the default branch's history and what it changed, file by file.
-async fn log_commit(
+/// Every file the workspace's history can be filtered by, deleted ones included.
+async fn log_paths(
     State(state): State<AppState>,
     access: Access<Read>,
-    Path((_, commit)): Path<(String, String)>,
+) -> Result<Json<BTreeSet<String>>, ApiError> {
+    let (repo, head) = main_now(&state, &access.workspace).await?;
+    let mut paths = repo.run(move |r| ops::paths(r, head, LOG_DEPTH)).await?;
+    paths.extend(db::workspace_saved_paths(&state.db, access.workspace.id).await?);
+    Ok(Json(paths))
+}
+
+/// One entry of the workspace's history, by its commit's or saved version's id.
+async fn log_entry(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path((_, entry)): Path<(String, String)>,
 ) -> Result<Json<LogEntry>, ApiError> {
-    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    if let Ok(version) = Uuid::try_parse(&entry) {
+        let saved = db::workspace_saved_version(&state.db, access.workspace.id, version)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        return Ok(Json(saved_entry(saved)));
+    }
+    let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
     let details = repo.run(move |r| ops::commit_details(r, commit)).await?;
     Ok(Json(commit_entry(details, &author_ids(&state).await?)))
 }
