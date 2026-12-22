@@ -7,7 +7,7 @@ mod seal;
 use axum::{
     Router,
     extract::{FromRequestParts, Query, State},
-    http::{StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode, request::Parts},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -40,20 +40,29 @@ impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let jar = CookieJar::from_headers(&parts.headers);
-        let token = jar
-            .get(SESSION_COOKIE)
-            .ok_or(ApiError::Unauthorized)?
-            .value();
-        let session_id = session_id(token);
-
-        refresh_if_due(state, &session_id).await;
-
-        db::session_user(&state.db, &session_id)
+        signed_in(state, &parts.headers)
             .await?
             .map(CurrentUser)
             .ok_or(ApiError::Unauthorized)
     }
+}
+
+/// Who the request's session cookie signs in, if anyone, with their groups
+/// rechecked when due. Long-lived connections call it again to find out
+/// whether that is still so.
+pub async fn signed_in(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<db::User>, ApiError> {
+    let jar = CookieJar::from_headers(headers);
+    let Some(cookie) = jar.get(SESSION_COOKIE) else {
+        return Ok(None);
+    };
+    let session_id = session_id(cookie.value());
+
+    refresh_if_due(state, &session_id).await;
+
+    Ok(db::session_user(&state.db, &session_id).await?)
 }
 
 async fn refresh_if_due(state: &AppState, session_id: &str) {
@@ -251,8 +260,11 @@ fn removal(name: &'static str) -> Cookie<'static> {
 }
 
 /// Only paths on this site, so `return_to` can't send people elsewhere.
+/// Browsers drop tabs and line breaks from addresses: `/\t/` is `//` to them.
 fn is_local_path(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(|c: char| c == '\\' || c.is_control())
 }
 
 #[cfg(test)]
@@ -264,6 +276,8 @@ mod tests {
         assert!(is_local_path("/w/problems/file.typ"));
         assert!(!is_local_path("//evil.example"));
         assert!(!is_local_path("/\\evil.example"));
+        assert!(!is_local_path("/\t/evil.example"));
+        assert!(!is_local_path("/\n/evil.example"));
         assert!(!is_local_path("https://evil.example"));
     }
 

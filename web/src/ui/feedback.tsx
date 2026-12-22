@@ -25,7 +25,7 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 4,
     flexShrink: 0,
-    height: 18,
+    height: 20,
     paddingInline: 6,
     borderRadius: radius.inner,
     fontSize: text.micro,
@@ -33,7 +33,7 @@ const styles = stylex.create({
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
   },
-  banner: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, paddingBlock: 6, paddingInline: 12 },
+  banner: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingBlock: 6, paddingInline: 12 },
 
   empty: {
     display: 'flex',

@@ -261,6 +261,9 @@ struct LiveDoc {
     subscribers: HashSet<ConnId>,
     /// Updates logged since the last snapshot.
     logged: usize,
+    /// An update could not be logged. The next one logged is the whole
+    /// document, and until then it isn't written to git either.
+    log_incomplete: bool,
     /// Edited since the last autosave to git.
     dirty: bool,
     /// The ids of the people who edited it since the last autosave.
@@ -475,7 +478,18 @@ impl Session {
                     // Nothing new (a resend); don't log or relay it.
                     return Ok(());
                 }
-                db::append_live_update(&self.db, self.ctx.id, path, frame.payload).await?;
+                // The edit is in the document now, so whatever happens to the
+                // log, everyone else gets it and an autosave is due.
+                let logged = if doc.log_incomplete {
+                    let whole = doc.snapshot();
+                    db::append_live_update(&self.db, self.ctx.id, path, &whole).await
+                } else {
+                    db::append_live_update(&self.db, self.ctx.id, path, frame.payload).await
+                };
+                doc.log_incomplete = logged.is_err();
+                if let Err(e) = logged {
+                    tracing::error!(session = %self.ctx.id, path, "logging an edit: {e:#}");
+                }
                 doc.logged += 1;
                 doc.dirty = true;
                 if !doc.editors.contains(&editor.id) {
@@ -570,7 +584,7 @@ impl Session {
                             return Ok(false);
                         }
                         Some(text) => {
-                            if set_text(&doc, &text) {
+                            if set_text(&doc, &text)? {
                                 let snapshot = doc
                                     .transact()
                                     .encode_state_as_update_v1(&StateVector::default());
@@ -603,6 +617,7 @@ impl Session {
                 doc,
                 subscribers: HashSet::new(),
                 logged,
+                log_incomplete: false,
                 dirty: false,
                 editors: Vec::new(),
             },
@@ -624,6 +639,15 @@ impl Session {
 
     /// Autosaves every edited document to the session's git ref.
     async fn flush(&mut self) -> Result<()> {
+        // Postgres comes before git: after a crash, documents are put together
+        // from what is there, and one that lacks edits git has would undo or
+        // repeat them.
+        for (path, doc) in &mut self.docs {
+            if doc.log_incomplete {
+                db::append_live_update(&self.db, self.ctx.id, path, &doc.snapshot()).await?;
+                doc.log_incomplete = false;
+            }
+        }
         let changes: Vec<Change> = self
             .docs
             .iter()
@@ -640,16 +664,10 @@ impl Session {
 
         // Autosaves are squashed away at commit; who wrote one only matters for `git log` on the ref.
         let author = self.editors.first().map_or_else(
-            || Author {
-                name: "BMT Typst".into(),
-                email: "typst@berkeley.mt".into(),
-            },
-            |u| Author {
-                name: u.name.clone(),
-                email: u
-                    .email
-                    .clone()
-                    .unwrap_or_else(|| format!("{}@users.noreply.id.berkeley.mt", u.id)),
+            || Author::new("BMT Typst", "typst@berkeley.mt"),
+            |u| {
+                let placeholder = || format!("{}@users.noreply.id.berkeley.mt", u.id);
+                Author::new(&u.name, &u.email.clone().unwrap_or_else(placeholder))
             },
         );
         let refname = self.ctx.refname.clone();
@@ -658,8 +676,8 @@ impl Session {
             .run(move |r| ops::commit_changes(r, &refname, &changes, &author, "Autosave"))
             .await?;
 
-        for editor in std::mem::take(&mut self.editors) {
-            db::record_edit(&self.db, self.ctx.id, &editor.id).await?;
+        if !std::mem::take(&mut self.editors).is_empty() {
+            db::record_edit(&self.db, self.ctx.id).await?;
         }
         for (path, doc) in self.docs.iter_mut().filter(|(_, d)| d.dirty) {
             // Everything logged is in git now; the snapshot alone is enough to resume.
@@ -745,7 +763,7 @@ impl Session {
             return Ok(());
         };
         let before = doc.doc.transact().state_vector();
-        if !set_text(&doc.doc, text) {
+        if !set_text(&doc.doc, text)? {
             return Ok(());
         }
         let update = doc.doc.transact().encode_diff_v1(&before);
@@ -819,39 +837,111 @@ impl Session {
     }
 }
 
-/// Makes the document read `text` by replacing only the part that differs, so
+/// Makes the document read `text` by replacing only the parts that differ, so
 /// that edits made elsewhere to the rest of it still land where they were
 /// typed. Says whether anything changed.
-fn set_text(doc: &Doc, text: &str) -> bool {
+fn set_text(doc: &Doc, text: &str) -> Result<bool> {
     let shared = doc.get_or_insert_text(TEXT);
     let mut txn = doc.transact_mut();
     let current = shared.get_string(&txn);
     if current == text {
-        return false;
+        return Ok(false);
     }
-    // Offsets are in UTF-8 bytes (yrs's default), cut at character boundaries.
-    let prefix: usize = current
-        .chars()
-        .zip(text.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let suffix: usize = current[prefix..]
-        .chars()
-        .rev()
-        .zip(text[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum();
-    let removed = current.len() - prefix - suffix;
-    if removed > 0 {
-        shared.remove_range(&mut txn, prefix as u32, removed as u32);
+    // Without a newline at its end, a last line that text is added after would
+    // count as changed, and could be matched with a later copy of itself. So
+    // both get one for now.
+    let with_newline = |text: &str| {
+        let end = if text.ends_with('\n') { "" } else { "\n" };
+        format!("{text}{end}")
+    };
+    let (old, new) = (with_newline(&current), with_newline(text));
+    let parts = changed_parts(&old, &new)?;
+    if old != current {
+        shared.insert(&mut txn, current.len() as u32, "\n");
     }
-    let inserted = &text[prefix..text.len() - suffix];
-    if !inserted.is_empty() {
-        shared.insert(&mut txn, prefix as u32, inserted);
+    // Last change first, so the offsets of those before it stay right.
+    for (at, old, new) in parts.into_iter().rev() {
+        // Offsets are in UTF-8 bytes (yrs's default), cut at character boundaries.
+        let prefix: usize = old
+            .chars()
+            .zip(new.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        let suffix: usize = old[prefix..]
+            .chars()
+            .rev()
+            .zip(new[prefix..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        let start = (at + prefix) as u32;
+        let removed = old.len() - prefix - suffix;
+        if removed > 0 {
+            shared.remove_range(&mut txn, start, removed as u32);
+        }
+        let inserted = &new[prefix..new.len() - suffix];
+        if !inserted.is_empty() {
+            shared.insert(&mut txn, start, inserted);
+        }
     }
-    true
+    if new != text {
+        shared.remove_range(&mut txn, text.len() as u32, 1);
+    }
+    Ok(true)
+}
+
+/// The lines that differ, as (offset in `old`, old text, new text), in order.
+/// Lines changed one for one are separate parts.
+fn changed_parts<'a>(old: &'a str, new: &'a str) -> Result<Vec<(usize, &'a str, &'a str)>> {
+    let mut options = git2::DiffOptions::new();
+    options.context_lines(0).interhunk_lines(0).force_text(true);
+    let patch = git2::Patch::from_buffers(
+        old.as_bytes(),
+        None,
+        new.as_bytes(),
+        None,
+        Some(&mut options),
+    )?;
+    let (old_lines, new_lines) = (line_offsets(old), line_offsets(new));
+    // Git counts lines from 1, and names the line before when there are none.
+    let first = |start: u32, count: u32| (start - u32::from(count > 0)) as usize;
+    let mut parts = Vec::new();
+    for i in 0..patch.num_hunks() {
+        let (hunk, _) = patch.hunk(i)?;
+        let (o, n) = (
+            first(hunk.old_start(), hunk.old_lines()),
+            first(hunk.new_start(), hunk.new_lines()),
+        );
+        let (o_len, n_len) = (hunk.old_lines() as usize, hunk.new_lines() as usize);
+        if o_len == n_len {
+            parts.extend((0..o_len).map(|k| {
+                (
+                    old_lines[o + k],
+                    &old[old_lines[o + k]..old_lines[o + k + 1]],
+                    &new[new_lines[n + k]..new_lines[n + k + 1]],
+                )
+            }));
+        } else {
+            parts.push((
+                old_lines[o],
+                &old[old_lines[o]..old_lines[o + o_len]],
+                &new[new_lines[n]..new_lines[n + n_len]],
+            ));
+        }
+    }
+    Ok(parts)
+}
+
+/// Where each line starts, and where the last one ends.
+fn line_offsets(text: &str) -> Vec<usize> {
+    let mut end = 0;
+    std::iter::once(0)
+        .chain(text.split_inclusive('\n').map(|line| {
+            end += line.len();
+            end
+        }))
+        .collect()
 }
 
 /// Applies a browser's update and says whether it changed the document.

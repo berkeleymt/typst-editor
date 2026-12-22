@@ -14,7 +14,7 @@ const floating = {
 }
 
 const look = EditorView.theme({
-  '&': { height: '100%', fontSize: '13.5px', backgroundColor: 'transparent', color: color.ink },
+  '&': { height: '100%', fontSize: text.code, backgroundColor: 'transparent', color: color.ink },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: font.code, lineHeight: '1.65', fontVariantLigatures: 'none' },
   '.cm-content': { paddingBlock: '4px 40vh', caretColor: color.ink },

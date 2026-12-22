@@ -13,7 +13,7 @@ use axum::{
 };
 use serde_json::json;
 
-use crate::{AppState, auth::CurrentUser, db};
+use crate::{AppState, auth::CurrentUser, db, git::ops::RemoteError};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -71,13 +71,28 @@ impl IntoResponse for ApiError {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, json!({ "error": message })),
             Self::Conflict(details) => (StatusCode::CONFLICT, details),
             Self::Unprocessable(details) => (StatusCode::UNPROCESSABLE_ENTITY, details),
-            Self::Internal(e) => {
-                tracing::error!("{e:#}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "something went wrong" }),
-                )
-            }
+            Self::Internal(e) => match e.chain().find_map(|cause| cause.downcast_ref()) {
+                // The repository on the other end is the cause, and the person
+                // can act on that: ask for access, look at branch protection, retry.
+                Some(remote) => {
+                    tracing::warn!("{e:#}");
+                    let (kind, reason) = match remote {
+                        RemoteError::Refused(reason) => ("refused", reason.as_str()),
+                        RemoteError::Unreachable(reason) => ("unreachable", *reason),
+                    };
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        json!({ "error": remote.to_string(), "remote": kind, "reason": reason }),
+                    )
+                }
+                None => {
+                    tracing::error!("{e:#}");
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "error": "something went wrong" }),
+                    )
+                }
+            },
         };
         (status, Json(body)).into_response()
     }

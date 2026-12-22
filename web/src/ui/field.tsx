@@ -19,10 +19,10 @@ import { color, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
   field: { display: 'flex', flexDirection: 'column', gap: 6, width: '100%' },
-  label: { fontSize: text.small, lineHeight: '16px', fontWeight: 500, color: color.ink2 },
-  hint: { fontSize: text.small, lineHeight: '16px', color: color.ink3 },
-  error: { fontSize: text.small, lineHeight: '16px', color: color.bad },
-  area: { height: 'auto', minHeight: 64, paddingBlock: 4, resize: 'none', fieldSizing: 'content' },
+  label: { fontSize: text.small, lineHeight: '18px', fontWeight: 500, color: color.ink2 },
+  hint: { fontSize: text.small, lineHeight: '18px', color: color.ink3 },
+  error: { fontSize: text.small, lineHeight: '18px', color: color.bad },
+  area: { height: 'auto', minHeight: 70, paddingBlock: 4, resize: 'none', fieldSizing: 'content' },
   search: { position: 'relative', width: '100%' },
   searchInput: { paddingInline: 28, '::-webkit-search-cancel-button': { display: 'none' } },
   searchIcon: { position: 'absolute', left: 8, top: 7, color: color.ink3, pointerEvents: 'none' },
@@ -86,7 +86,7 @@ export function TextField({ label, hint, error, placeholder, multiline, code, ..
         {multiline ? (
           <TextArea placeholder={placeholder} className={(s) => cls(...fieldLook(s), styles.area, code && shared.code)} />
         ) : (
-          <AriaInput placeholder={placeholder} className={(s) => cls(...fieldLook(s), code && shared.code)} />
+          <AriaInput placeholder={placeholder} className={(s) => cls(...fieldLook(s), code && shared.inlineCode)} />
         )}
       </FieldParts>
     </AriaTextField>
