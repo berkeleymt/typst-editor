@@ -8,9 +8,9 @@ import { cls, shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
-  diff: { fontFamily: font.code, fontVariantLigatures: 'none', fontSize: text.small, lineHeight: '20px', paddingBlock: 6, overflow: 'auto', height: '100%' },
+  diff: { fontFamily: font.code, fontVariantLigatures: 'none', fontSize: text.body, lineHeight: '22px', paddingBlock: 6, overflow: 'auto', height: '100%' },
   columns: { display: 'grid', gridTemplateColumns: '1fr 1fr' },
-  line: { display: 'flex', minHeight: 20 },
+  line: { display: 'flex', minHeight: 22 },
   divided: { borderLeftWidth: 1, borderColor: color.line },
   number: { width: 40, flexShrink: 0, paddingRight: 10, textAlign: 'right', color: color.ink3, userSelect: 'none' },
   sign: { width: 16, flexShrink: 0, userSelect: 'none', color: color.ink3 },
@@ -30,7 +30,7 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 8,
     width: '100%',
-    height: 26,
+    height: 28,
     marginBlock: 4,
     paddingLeft: 24,
     gridColumn: '1 / -1',
