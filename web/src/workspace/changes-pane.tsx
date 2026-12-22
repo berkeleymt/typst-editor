@@ -10,6 +10,7 @@ import { inTreeOrder } from '@/lib/tree'
 import { Button } from '@/ui/button'
 import { DiffBuffer } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
+import { ImageDiff } from '@/ui/image-diff'
 import { shared } from '@/ui/styles'
 import { LineCounts } from './line-counts'
 import { useKeptOpen, useLiveFile } from './source'
@@ -94,6 +95,7 @@ export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, o
             )}
           </>
         )}
+        below={({ path, images }) => images && <ImageDiff path={path} {...images} />}
       />
     </>
   )
@@ -114,7 +116,7 @@ const ignore = () => {}
 
 /** Reads one file for the text; draws nothing itself. */
 function LoadedFile({ slug, session, socket, path, isKept, onLoaded }: FileProps) {
-  const { change, before: savedBefore, after: savedAfter, counts, isBinary, error } = useFileChange(slug, session, path)
+  const { change, before: savedBefore, after: savedAfter, counts, images, isUnchanged, isBinary, error } = useFileChange(slug, session, path, { withImages: true })
   // Undo still works after leaving and coming back.
   useKeptOpen(socket, isKept ? path : undefined)
   // The editor and the shared text have no carriage returns.
@@ -125,21 +127,24 @@ function LoadedFile({ slug, session, socket, path, isKept, onLoaded }: FileProps
   const canEdit = session.files.some((f) => f.path === path)
   const message = error?.message
 
-  const canType = canEdit && !isBinary && before !== undefined && after !== undefined
+  const canType = canEdit && !images && !isBinary && before !== undefined && after !== undefined
   const { file, state } = useLiveFile(socket, canType ? path : null, ignore)
   const live = state === 'ready' ? (file?.text ?? undefined) : undefined
 
   const read = useCallback((): BufferFile => {
     const file = { path, from, counts, canEdit }
     if (isSettled) return { ...file, note: 'Nothing changes in this file. The commit records how its conflict was settled.' }
-    if (isBinary) return { ...file, note: "This isn't a text file, so its changes can't be shown here." }
     if (message) return { ...file, note: `Couldn't load this file: ${message}` }
+    if (from && isUnchanged && !isKept) return { ...file, note: 'Moved without other changes.' }
+    // The empty line is the space below them.
+    if (images) return { ...file, images, note: '' }
+    if (isBinary) return { ...file, note: "This isn't a text file, so its changes can't be shown here." }
     if (before === undefined || after === undefined) return { ...file, note: 'Loading…' }
     if (before === after && after !== '' && !isKept) return { ...file, note: isSameButEndings ? 'Only the line endings changed.' : 'Moved without other changes.' }
     if (before === '' && after === '' && !live) return { ...file, note: 'This file is empty.' }
     if (!counts && !isKept) return { ...file, note: 'Too much changed in this file to show here.' }
     return { ...file, before, after, live }
-  }, [path, from, counts, canEdit, isSettled, isBinary, message, before, after, isSameButEndings, isKept, live])
+  }, [path, from, counts, canEdit, isSettled, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live])
 
   useEffect(() => onLoaded((old) => new Map(old).set(path, read())), [onLoaded, path, read])
   return null

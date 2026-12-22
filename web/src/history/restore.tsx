@@ -30,15 +30,15 @@ type Props = {
   /** The entry being looked at, and one of its files. */
   entry: string
   path?: string
-  /** Opens the file for editing, or the workspace when not given. */
-  onEdit: (path?: string) => void
+  /** Opens the list of uncommitted changes, with the file behind it if there is one. */
+  onOpenChanges: (path?: string) => void
 }
 
 /**
  * Puts versions back into the workspace's session, as uncommitted changes.
  * `restore` is missing for people who can only view.
  */
-export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (target: Target) => void; isRestoring: boolean; dialog: ReactNode } {
+export function useRestore({ slug, entry, path, onOpenChanges }: Props): { restore?: (target: Target) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const open = workspace?.sessions[0]?.id
@@ -68,11 +68,11 @@ export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (t
     onSuccess: async (file) => {
       toast({
         tone: 'ok',
-        title: file ? `Restored ${file}` : 'Restored the whole workspace',
-        detail: "It isn't on main until someone commits.",
+        title: file ? `Restored ${file.split('/').at(-1)}` : 'Restored the whole workspace',
+        detail: 'Commit to add it to main.',
         action: {
-          label: file ? 'Open file' : 'Open workspace',
-          run: () => onEdit(file),
+          label: 'Open Changes',
+          run: () => onOpenChanges(file),
         },
       })
       await Promise.all(['log', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))

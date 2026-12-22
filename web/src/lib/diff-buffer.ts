@@ -9,6 +9,8 @@ export type BufferFile = {
   from?: string | null
   counts?: { added: number; removed: number } | null
   canEdit?: boolean
+  /** What to draw for an image. */
+  images?: { before: Blob | null; after: Blob | null }
 } & (
   | {
       before: string
