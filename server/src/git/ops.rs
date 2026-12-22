@@ -980,7 +980,12 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let mut changed: Vec<ChangedFile> = Vec::new();
     for file in changed_files(repo, base, tip)? {
         let (path, tip_entry) = (&file.path, entry_at(&tip_tree, &file.path));
-        if is_settled(&base_tree, &tip_tree, &head_tree, path) {
+        // Both sides can also have dropped a file for a folder, or `head` for
+        // nothing: then only what is in the session's folder is its change.
+        let no_file = |tree| entry_at(tree, path).is_none() || is_folder(tree, path);
+        if is_settled(&base_tree, &tip_tree, &head_tree, path)
+            || (no_file(&tip_tree) && no_file(&head_tree))
+        {
             continue;
         }
         if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {
@@ -1011,7 +1016,11 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
                 // Only where the session has a folder there. And checked in
                 // `tree` too: an earlier file of the same folder has already
                 // put the folder in place.
+                // A file `from` has as well stays: the session is already
+                // compared against it, as after settling this same clash.
+                let from_has_file = entry_at(from, folder).is_some() && !is_folder(from, folder);
                 let in_the_way = is_folder(&tip_tree, folder)
+                    && !from_has_file
                     && entry_at(&tree, folder).is_some()
                     && !is_folder(&tree, folder);
                 if in_the_way {
