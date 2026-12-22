@@ -68,30 +68,28 @@ test('folders start closed, except those of the open file, and stay as they were
   await isOpen('chapters', true)
 })
 
-test('the folders of changed files start open in the sidebar', async ({ startSession }) => {
+test('the folders of changed files start open', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
-  const { page, session } = alice
   await alice.open('main.typ')
-  expect((await page.context().request.put(`${session.api}/files/drafts/intro.typ`, { data: 'New' })).ok()).toBe(true)
-  await page.getByRole('button', { name: /^Commit/ }).click()
-  const row = (tree: string, name: string) => page.getByRole('treegrid', { name: tree, exact: true }).getByRole('row', { name, exact: true })
-  await expect(row('Changed files', 'intro.typ')).toBeVisible()
-  await row('Changed files', 'drafts').click()
-  await expect(row('Changed files', 'intro.typ')).toBeHidden()
+  await alice.replace('drafts/intro.typ', 'New')
+  const panel = await alice.openChanges()
+  const row = (name: string) => panel.getByRole('row', { name, exact: true })
+  await expect(row('intro.typ')).toBeVisible()
+  await row('drafts').click()
+  await expect(row('intro.typ')).toBeHidden()
+})
 
-  const sidebar = page.getByRole('radiogroup', { name: 'Sidebar' })
-  await sidebar.getByText('Files').click()
-  await expect(row('Files', 'drafts')).toHaveAttribute('aria-expanded', 'false')
-
-  // The open file's folder stays closed after a look at the changes.
+test("the open file's folder stays closed after the files were hidden", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
   await alice.open('drafts/intro.typ')
-  await expect(row('Files', 'drafts')).toHaveAttribute('aria-expanded', 'true')
-  await row('Files', 'drafts').click()
-  await expect(row('Files', 'drafts')).toHaveAttribute('aria-expanded', 'false')
-  await sidebar.getByText('Changes').click()
-  await expect(row('Changed files', 'intro.typ')).toBeVisible()
-  await sidebar.getByText('Files').click()
-  await expect(row('Files', 'drafts')).toHaveAttribute('aria-expanded', 'false')
+  const folder = alice.fileRow('drafts')
+  await expect(folder).toHaveAttribute('aria-expanded', 'true')
+  await folder.click()
+  await expect(folder).toHaveAttribute('aria-expanded', 'false')
+  await alice.page.getByRole('button', { name: 'Hide files' }).click()
+  await expect(folder).toBeHidden()
+  await alice.page.getByRole('button', { name: 'Show files' }).click()
+  await expect(folder).toHaveAttribute('aria-expanded', 'false')
 })
 
 test('two tabs on a workspace both have their open folders remembered', async ({ startSession }) => {
@@ -1204,6 +1202,8 @@ test('the file tree shows a deleted file beside the folder that took its name, a
   await alice.replace('notes', 'A file now')
 
   const names = alice.page.getByRole('treegrid', { name: 'Files' }).getByRole('row')
+  // Until then, the file has the name of the folder to click.
+  await expect(names).toHaveText([/^forms$/, /^notes$/, /^formsD$/, /^main\.typ$/, /^notesA$/])
   for (const folder of ['forms', 'notes']) await names.filter({ hasText: new RegExp(`^${folder}$`) }).click()
   await expect(names).toHaveText([/^forms$/, /^waiver\.typA$/, /^notes$/, /^old\.typD$/, /^formsD$/, /^main\.typ$/, /^notesA$/])
 })

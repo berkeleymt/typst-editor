@@ -42,6 +42,7 @@ for (const mode of ['reading', 'editing'] as const) {
     await page.goto(mode === 'editing' ? session.link('main.typ') : session.page('main.typ'))
     await expect(content).toContainText('Main')
     await expect(preview).toContainText('Main', { timeout: 90_000 })
+    await page.getByRole('row', { name: 'a', exact: true }).click()
     network.slowDown({ megabitsPerSecond: 100, delayMs: ROUND_TRIP_MS })
 
     const tries: number[] = []
