@@ -1244,8 +1244,7 @@ fn conflicts_in(merged: &git2::Index, sides: &Sides) -> Result<Vec<String>> {
     paths.dedup();
     // A file the branch renamed is listed under its new name too, where the
     // session has nothing to settle.
-    let id = |tree: &git2::Tree, path: &str| tree.get_path(Path::new(path)).ok().map(|e| e.id());
-    let changed = |path: &String| id(&sides.session, path) != id(&sides.base, path);
+    let changed = |path: &String| entry_at(&sides.session, path) != entry_at(&sides.base, path);
     if paths.iter().any(changed) {
         paths.retain(changed);
     }

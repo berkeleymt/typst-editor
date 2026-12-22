@@ -966,3 +966,35 @@ async fn a_file_added_to_a_folder_restored_as_a_file_is_a_conflict() {
     assert_eq!(session.read("chapters/two.typ").await.text(), "Two.\n");
     assert_eq!(session.read("chapters/one.typ").await.text(), "One.\n");
 }
+
+/// A clash over a folder doesn't hide one over whether a script can run.
+#[tokio::test]
+async fn a_folder_clash_is_listed_with_one_over_the_executable_bit() {
+    let app = App::start().await;
+    let files = [("chapters", "One file.\n"), ("run.sh", "echo hi\n")];
+    let remote = app.workspace("docs", &files).await;
+    let plain = remote.head();
+    let then = remote.make_executable("Script", "run.sh");
+    remote.commit_tree_of("Not a script", plain);
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("chapters").await.ok();
+    session.write("chapters/one.typ", "One.\n").await.ok();
+    session.commit("Split").await.ok();
+
+    let restore_all = format!("{}/restore-all", session.path);
+    let version = json!({ "commit": then.to_string() });
+    ada.post(&restore_all, version).await.ok();
+    remote.delete("Drop the script", "run.sh");
+    remote.push(
+        "Add two",
+        &[("chapters/two.typ", "Two.\n"), ("other.typ", "Other.\n")],
+    );
+    session.saved("other.typ", "Other.\n").await;
+    let clash = session.commit("As it was").await;
+    let clash: Value = serde_json::from_slice(&clash.expect(StatusCode::CONFLICT).body).unwrap();
+    assert_eq!(clash["conflicts"], json!(["chapters", "run.sh"]), "{clash}");
+    session.resolve("run.sh", "theirs").await.ok();
+    session.resolve("chapters", "theirs").await.ok();
+}
