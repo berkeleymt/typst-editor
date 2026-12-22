@@ -518,7 +518,7 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   }
 
   await openMenu('intro.typ')
-  await expect(page.getByRole('menuitem')).toHaveText([/^Rename/, 'Duplicate', 'Move', 'Copy path', 'Download', 'File history', 'New file', 'Upload files', /^Delete/])
+  await expect(page.getByRole('menuitem')).toHaveText([/^Rename/, 'Duplicate', 'Move', 'Copy path', 'Download', 'File history', 'New file', 'New folder', 'Upload files', /^Delete/])
   await page.keyboard.press('Escape')
 
   // Both take what was typed a moment ago, before it is autosaved.
@@ -560,6 +560,93 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await page.getByRole('menuitem', { name: 'Stop editing' }).click()
   await openMenu('intro.typ')
   await expect(page.getByRole('menuitem')).toHaveText(['Copy path', 'Download', 'File history'])
+})
+
+test('a new folder takes an uploaded image, which goes into the open document', async ({ startSession }) => {
+  const [alice] = await startSession({ 'guides/main.typ': '= Venue\n\nRooms', 'notes.typ': 'Notes' }, 'Alice')
+  const { page } = alice
+  await alice.open('guides/main.typ')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => files.getByRole('row', { name, exact: true })
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await expect(page.getByRole('button', { name: 'Upload files to guides' })).toBeVisible()
+
+  await row('notes.typ').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'New folder' }).click()
+  await page.getByLabel('Folder name').fill('pictures')
+  await page.keyboard.press('Enter')
+  await expect(row('pictures')).toBeVisible()
+
+  const choosing = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Upload files to pictures' }).click()
+  await (await choosing).setFiles({ name: 'map.png', mimeType: 'image/png', buffer: png })
+  await expect(page.getByText('To the folder pictures')).toBeVisible()
+  await expect(row('map.png')).toBeVisible()
+  await page.getByRole('button', { name: 'Insert in main.typ' }).click()
+  await expect.poll(() => alice.text()).toBe('= Venue\n#image("../pictures/map.png")\n\nRooms')
+
+  // Later, from the image's own menu; the cursor is still on the line of the first.
+  await row('map.png').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Insert in main.typ' }).click()
+  await expect.poll(() => alice.text()).toBe('= Venue\n#image("../pictures/map.png")\n#image("../pictures/map.png")\n\nRooms')
+
+  // Inside code, where `#` is an error, it goes below that code.
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('#let cover() = {\n  1\n}\nEnd')
+  await page.locator('.cm-line', { hasText: '1' }).click()
+  await row('map.png').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Insert in main.typ' }).click()
+  await expect.poll(() => alice.text()).toBe('#let cover() = {\n  1\n}\n#image("../pictures/map.png")\nEnd')
+
+  const code = '#let snippet = ```text\nexample\n```\n#let sample = (`a\n(b`, "c\n(d")\n'
+  const sample = '\n\n````text\n``` {\n````'
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText(`${code}Introduction${sample}`)
+  await page.locator('.cm-line', { hasText: 'Introduction' }).click()
+  await row('map.png').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Insert in main.typ' }).click()
+  await expect.poll(() => alice.text()).toBe(`${code}Introduction\n#image("../pictures/map.png")${sample}`)
+})
+
+test('a folder with nothing in it can be renamed and deleted', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const row = (name: string) => files.getByRole('row', { name, exact: true })
+  const choose = async (name: string, action: string | RegExp) => {
+    await row(name).click({ button: 'right' })
+    await page.getByRole('menuitem', { name: action }).click()
+  }
+  // A browser would turn `drafts/../main.typ` into `main.typ`, and empty that file.
+  await page.getByRole('button', { name: 'New folder' }).click()
+  await page.getByLabel('Folder name').fill('drafts/..')
+  await page.keyboard.press('Enter')
+  await expect(page.getByText("drafts/.. can't be used as a name")).toBeVisible()
+  await expect(row('drafts')).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'New folder' }).click()
+  await page.getByLabel('Folder name').fill('drafts')
+  await page.keyboard.press('Enter')
+  await choose('drafts', /^Rename/)
+  await page.getByLabel('New name').fill('sponsors')
+  await page.keyboard.press('Enter')
+  await expect(row('drafts')).toHaveCount(0)
+
+  await expect(page.getByRole('button', { name: 'Upload files to sponsors' })).toBeVisible()
+  await page.getByRole('button', { name: 'New file' }).click()
+  await page.getByLabel('File name').fill('handout.typ')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/sponsors(\/|%2F)handout\.typ/)
+
+  await page.getByRole('button', { name: 'New folder' }).click()
+  await page.getByLabel('Folder name').fill('spare')
+  await page.keyboard.press('Enter')
+  await choose('spare', /^Delete/)
+  await expect(row('spare')).toHaveCount(0)
+  await expect(row('handout.typ')).toBeVisible()
 })
 
 test('the row a menu was opened on is outlined until the menu closes', async ({ startSession }) => {
