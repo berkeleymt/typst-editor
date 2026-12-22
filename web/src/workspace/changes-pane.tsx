@@ -3,6 +3,7 @@ import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, us
 
 import type { SessionView } from '@/lib/api'
 import type { BufferFile } from '@/lib/diff-buffer'
+import { inTreeOrder } from '@/lib/tree'
 import { Button } from '@/ui/button'
 import { DiffBuffer } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
@@ -30,7 +31,7 @@ type Loaded = Map<string, BufferFile>
 /** Everything that isn't committed, as one text in the editor's place. */
 export function ChangesPane({ slug, session, jump, vimKeys, onEdit }: Props) {
   const [loaded, setLoaded] = useState<Loaded>(new Map())
-  const list = uncommittedPaths(session).join('\n')
+  const list = inTreeOrder(uncommittedPaths(session)).join('\n')
   const paths = useMemo(() => (list ? list.split('\n') : []), [list])
   const files = useMemo(() => paths.map((path) => loaded.get(path) ?? { path, note: 'Loading…' }), [paths, loaded])
 

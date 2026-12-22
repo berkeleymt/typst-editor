@@ -178,6 +178,9 @@ function foldsOf(sections: Section[]) {
 
 const look = EditorView.theme({
   '.cm-content': { paddingBlock: '0 40vh' },
+  // Headers go edge to edge, over the line numbers.
+  '.cm-gutters': { zIndex: '1' },
+  '.cm-diff-header': { position: 'relative', zIndex: '2', marginLeft: 'calc(-1 * var(--numbers))' },
   '.cm-diff-numbers .cm-gutterElement': { minWidth: '40px', paddingInline: '8px 10px', textAlign: 'right' },
   '.cm-gutterElement.cm-diff-added': { backgroundColor: color.diffAddedNumber, color: color.diffAdded, boxShadow: `inset 4px 0 ${color.diffAdded}` },
   '.cm-gutterElement.cm-diff-removed': { backgroundColor: color.diffDeletedNumber, color: color.diffDeleted, boxShadow: `inset 4px 0 ${color.diffDeleted}` },
@@ -239,7 +242,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     let dom = headers.get(path)
     if (!dom) {
       dom = document.createElement('div')
-      dom.dataset.path = path
+      dom.className = 'cm-diff-header'
       headers.set(path, dom)
     }
     return dom
@@ -282,7 +285,10 @@ export function DiffBuffer({ label, files, jump, collapsed = none, readOnly, vim
     codeTheme,
     look,
     EditorView.updateListener.of((update) => {
-      if (update.geometryChanged) queueMicrotask(() => view.current === update.view && scrolled(update.view))
+      if (!update.geometryChanged) return
+      const { dom } = update.view
+      dom.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
+      queueMicrotask(() => view.current === update.view && scrolled(update.view))
     }),
   ])
 
