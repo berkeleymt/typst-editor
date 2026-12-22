@@ -124,6 +124,37 @@ for (const vim of [false, true]) {
       await page.keyboard.press('Meta+l')
       await expect.poll(() => page.evaluate(() => getSelection()?.toString().trim())).toBe('Welcome')
     })
+
+    test('⌃- goes back to where the cursor was in other files, and ⌃⇧- forward', async ({ startSession }) => {
+      const [alice] = await startSession({ 'one.typ': 'one\ntwo', 'two.typ': 'uno\ndos\ntres', 'dot.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' }, 'Alice')
+      const { page } = alice
+      await onMac(page)
+      if (vim) await alice.useVim()
+      await alice.open('one.typ')
+      await alice.goToEndOf(2)
+      await alice.fileRow('two.typ').click()
+      await expect(alice.content).toContainText('uno')
+      await alice.goToEndOf(3)
+      const isAt = async (path: string, line: string) => {
+        await expect(page).toHaveURL(alice.session.page(path))
+        await expect(page.locator('.cm-activeLine')).toHaveText(line)
+        await expect(alice.content).toBeFocused()
+      }
+
+      await page.keyboard.press('Control+-')
+      await isAt('one.typ', 'two')
+      await page.keyboard.press('Control+-')
+      await isAt('one.typ', 'two')
+      await page.keyboard.press('Control+Shift+-')
+      await isAt('two.typ', 'tres')
+      await page.keyboard.press('Control+Shift+-')
+      await isAt('two.typ', 'tres')
+
+      await alice.fileRow('dot.svg').click()
+      await expect(page.getByRole('img', { name: 'dot.svg' })).toBeVisible()
+      await page.keyboard.press('Control+-')
+      await isAt('two.typ', 'tres')
+    })
   })
 }
 
@@ -134,6 +165,10 @@ test('the keys away from macOS', async ({ startSession }) => {
   await alice.fileRow('parking.typ').dblclick()
   await expect(tab(alice, 'parking.typ')).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Alt+1')
+  await expect(tab(alice, 'main.typ')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Control+Alt+-')
+  await expect(tab(alice, 'parking.typ')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Control+Alt+Shift+-')
   await expect(tab(alice, 'main.typ')).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Control+Alt+b')
   await expect(page.getByRole('button', { name: 'Show preview' })).toBeVisible()

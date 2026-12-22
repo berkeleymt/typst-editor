@@ -65,13 +65,34 @@ export class Jumps {
       this.put(head, (old) => old === head)
       this.index--
     }
+    const jump = this.step(by)
+    if (jump?.path === this.path) return Math.min(jump.offset, state.doc.length)
+    if (jump) this.open(jump)
+  }
+
+  /** The same for keys that also work without vim's, or with something else in the editor's place, like an image. */
+  go(by: number) {
+    const { view } = this
+    if (!view?.dom.isConnected) {
+      const jump = this.step(by)
+      if (jump) this.open(jump)
+      return
+    }
+    const anchor = this.walk(view.state, by)
+    if (anchor === undefined) return
+    view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }), userEvent: 'select' })
+    view.focus()
+  }
+
+  private step(by: number): Jump | undefined {
     let to = this.index + by
     // Files can be deleted.
     while (this.list[to] && this.list[to].path !== this.path && !this.files.has(this.list[to].path)) to += Math.sign(by)
-    const jump = this.list[to]
-    if (!jump) return
-    this.index = to
-    if (jump.path === this.path) return Math.min(jump.offset, state.doc.length)
+    if (this.list[to]) this.index = to
+    return this.list[to]
+  }
+
+  private open(jump: Jump) {
     this.next = jump
     this.files.open(jump.path)
   }
