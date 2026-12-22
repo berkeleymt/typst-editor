@@ -39,7 +39,7 @@ import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { Frame, Where } from '@/ui/frame'
-import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, ZoomIn, ZoomOut } from '@/ui/icons'
+import { Collapse, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { Palette } from '@/ui/palette'
 import { Pane, ResizeHandle } from '@/ui/pane'
@@ -135,7 +135,7 @@ function Workspace({ slug }: { slug: string }) {
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
-  const [zoom, setZoom] = useState(1)
+  const [zoom, setZoom] = useState<number | null>(null)
   const [errors, setErrors] = useState(0)
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
@@ -513,17 +513,12 @@ function Workspace({ slug }: { slug: string }) {
                 onOpenProblem={openAt}
                 onErrors={setErrors}
                 zoom={zoom}
+                onZoom={setZoom}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
                       <Pin size={14} />
                     </IconToggle>
-                    <IconButton label="Zoom out" size="sm" onPress={() => setZoom(Math.max(0.5, zoom - 0.1))}>
-                      <ZoomOut size={15} />
-                    </IconButton>
-                    <IconButton label="Zoom in" size="sm" onPress={() => setZoom(Math.min(2, zoom + 0.1))}>
-                      <ZoomIn size={15} />
-                    </IconButton>
                     <IconButton label={view === 'read' ? 'Show the source again' : 'Show only the preview'} size="sm" onPress={() => setView(view === 'read' ? 'split' : 'read')}>
                       {view === 'read' ? <Collapse size={15} /> : <Expand size={15} />}
                     </IconButton>

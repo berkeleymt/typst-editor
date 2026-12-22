@@ -6,12 +6,15 @@ import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace, SourcePlace } from '@/lib/api'
 
+import { IconButton } from '../ui/button'
 import { Spinner } from '../ui/feedback'
+import { FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
 import { PaneHeader } from '../ui/pane'
-import { cls, shared } from '../ui/styles'
+import { shared } from '../ui/styles'
 import { color, radius, text } from '../ui/tokens.stylex'
 
 import type { Diagnostic, FromWorker, ToWorker } from './protocol'
+import { separatePages } from './pages'
 import { linkedPlace, sanitizedPages } from './sanitize'
 
 let rendererPromise: Promise<TypstRenderer> | undefined
@@ -28,8 +31,11 @@ function getRenderer() {
 // a shadow root where those can't reach the rest of the app.
 const pageStyle = () => {
   const style = document.createElement('style')
-  style.textContent =
-    ':host > svg { display: block; max-width: 100%; height: auto; background: white; box-shadow: 0 0 0 1px rgb(0 0 0 / 11%); }'
+  // Without a `--point`, the widest page fills the width there is.
+  style.textContent = `
+    .sheet { flex-shrink: 0; width: calc(var(--width) * var(--point, 100% / var(--widest))); height: auto; background: white; box-shadow: 0 0 0 1px rgb(0 0 0 / 11%); }
+    .shared { position: absolute; width: 0; height: 0; }
+  `
   return style
 }
 
@@ -53,7 +59,9 @@ type Props = {
   onOpenProblem?: (place: SourcePlace) => void
   /** Called when the number of errors changes. */
   onErrors?: (count: number) => void
-  zoom?: number
+  /** Pixels per point, or null to fit the pages to the width. */
+  zoom: number | null
+  onZoom: (zoom: number | null) => void
   /** Buttons at the end of the header. */
   actions?: ReactNode
 }
@@ -61,10 +69,15 @@ type Props = {
 /** How long one compile may take before the worker is taken to be stuck; as long as the server gives a PDF. */
 const COMPILE_LIMIT_MS = 30_000
 
+const ZOOM_STEP = 1.2
+const MIN_ZOOM = 0.25
+const MAX_ZOOM = 6
+
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.window },
-  pages: (zoom: number) => ({ width: 'fit-content', maxWidth: zoom > 1 ? 'none' : '100%', marginInline: 'auto', zoom }),
+  pages: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 },
+  zoomed: (zoom: number) => ({ width: 'max-content', minWidth: '100%', '--point': `${zoom}px` }),
   marker: {
     position: 'absolute',
     width: 12,
@@ -87,7 +100,7 @@ const styles = stylex.create({
 
 type Status = { state: 'starting' } | { state: 'ok'; ms: number } | { state: 'failed'; message: string }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom = 1, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, live, onClickPage, reveal, onOpenProblem, onErrors, zoom, onZoom, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -160,7 +173,9 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
             if (id !== latest.current || !container.current) return
             const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
             if (!container.current) return
-            shadowOf(container.current).replaceChildren(pageStyle(), sanitizedPages(svg))
+            const content = sanitizedPages(svg)
+            separatePages(content)
+            shadowOf(container.current).replaceChildren(pageStyle(), content)
             drawn.current = from
           })
           .catch((e) => setStatus({ state: 'failed', message: e instanceof Error ? e.message : String(e) }))
@@ -237,6 +252,34 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   const marker = useRef<HTMLDivElement>(null)
   const pages = () => [...(container.current?.shadowRoot?.querySelectorAll<SVGGElement>('g.typst-page') ?? [])]
 
+  /** Pixels per point on screen now, or null without pages. */
+  const scale = () => pages()[0]?.getScreenCTM()?.a ?? null
+
+  function zoomBy(factor: number) {
+    const now = scale()
+    if (now) onZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, now * factor)))
+  }
+
+  // Whether zoomed or fitted to a new width, the middle of the view stays on the same spot.
+  useEffect(() => {
+    const [view, content] = [scroller.current, container.current]
+    if (!view || !content) return
+    let before = { scale: scale(), width: content.offsetWidth, height: content.offsetHeight }
+    const observer = new ResizeObserver(() => {
+      const after = { scale: scale(), width: content.offsetWidth, height: content.offsetHeight }
+      if (before.scale && after.scale && before.scale !== after.scale) {
+        const [x, y] = [view.clientWidth / 2, view.clientHeight / 2]
+        view.scrollTo({
+          left: ((view.scrollLeft + x) * after.width) / before.width - x,
+          top: ((view.scrollTop + y) * after.height) / before.height - y,
+        })
+      }
+      before = after
+    })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [])
+
   const pressed = useRef({ x: 0, y: 0 })
 
   function onClick(event: React.MouseEvent) {
@@ -284,6 +327,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
   const errors = diagnostics.filter((d) => d.severity === 'error').length
   useEffect(() => onErrors?.(errors), [onErrors, errors])
 
+  const sheets = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom))
+
   return (
     <div {...stylex.props(styles.root)}>
       <PaneHeader flush tinted title={main}>
@@ -293,6 +338,17 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
             Starting…
           </span>
         )}
+        {zoom !== null && (
+          <IconButton label="Fit to width" size="sm" onPress={() => onZoom(null)}>
+            <FitWidth size={15} />
+          </IconButton>
+        )}
+        <IconButton label="Zoom out" size="sm" onPress={() => zoomBy(1 / ZOOM_STEP)}>
+          <ZoomOut size={15} />
+        </IconButton>
+        <IconButton label="Zoom in" size="sm" onPress={() => zoomBy(ZOOM_STEP)}>
+          <ZoomIn size={15} />
+        </IconButton>
         {actions}
       </PaneHeader>
       <div ref={scroller} {...stylex.props(styles.scroller)}>
@@ -300,7 +356,8 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, rev
           ref={container}
           onPointerDown={(event) => (pressed.current = { x: event.clientX, y: event.clientY })}
           onClick={onClick}
-          className={`typst-pages ${cls(styles.pages(zoom))}`}
+          {...sheets}
+          className={`typst-pages ${sheets.className}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
       </div>

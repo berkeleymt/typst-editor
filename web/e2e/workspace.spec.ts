@@ -59,7 +59,7 @@ test("pages of a draft go away with it when the branch's file has errors", async
   const [alice] = await startSession({ 'main.typ': '#missing' }, 'Alice')
   await alice.open('main.typ')
   const problems = alice.page.getByRole('list', { name: 'Problems' })
-  const pages = alice.page.locator('.typst-pages svg')
+  const pages = alice.page.locator('.typst-pages .sheet')
   await expect(problems).toBeVisible()
   await alice.deleteLastCharacters(1, '#missing'.length)
   await alice.type('Fixed')
