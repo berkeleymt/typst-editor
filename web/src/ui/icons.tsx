@@ -20,6 +20,7 @@ export {
   CheckCircle as CircleCheck,
   CloudSlash as CloudOff,
   Code,
+  Link,
   Copy,
   DownloadSimple as Download,
   Eye,
