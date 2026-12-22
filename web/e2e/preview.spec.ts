@@ -92,6 +92,11 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   await expect(alice.preview).toContainText('Second page changed')
   expect(await width()).toBeCloseTo(fitted / 1.2, 0)
 
+  await page.getByRole('button', { name: 'Hide preview' }).click()
+  await expect(alice.preview).toBeHidden()
+  await page.getByRole('button', { name: 'Show preview' }).click()
+  await expect.poll(width).toBeCloseTo(fitted / 1.2, 0)
+
   // Near the end, where the shorter document can't be scrolled as far.
   await scroller.evaluate((view) => view.scrollTo(0, view.scrollHeight))
   await page.getByRole('button', { name: 'Zoom in' }).click()

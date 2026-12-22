@@ -152,15 +152,40 @@ function rootOf(d: RawDiagnostic) {
   return `${UniversePackages.ROOT}${name}/${version}`
 }
 
-/** The path or package name a diagnostic is about, if it is written out there in quotes. */
-function quotedAt(d: RawDiagnostic): string | undefined {
-  const path = rootOf(d) + d.path
+/** A line as Typst splits them, and where it starts for the editor, which has fewer kinds of line break. */
+type Line = { text: string; editorLine: number; editorColumn: number }
+
+/** The lines of the file a diagnostic is in, as the compiler read them. */
+function linesOf(path: string): Line[] {
   const text = live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))
+  const lines: Line[] = []
+  let [start, editorLine, editorStart] = [0, 1, 0]
+  const add = (end: number) => lines.push({ text: text.slice(start, end), editorLine, editorColumn: start - editorStart + 1 })
+  for (const { 0: ending, index } of text.matchAll(/\r\n|[\n\v\f\r\x85\u2028\u2029]/g)) {
+    add(index)
+    start = index + ending.length
+    if (!/[\r\n]/.test(ending)) continue
+    editorLine++
+    editorStart = start
+  }
+  add(text.length)
+  return lines
+}
+
+/** Part of a line by Typst's columns, which count characters; JavaScript would count an emoji as two. */
+const sliceOf = (line: Line | undefined, from: number, to: number) => [...(line?.text ?? '')].slice(from, to).join('')
+
+/** One of Typst's places as the editor counts it, from 1. */
+function editorSpot(lines: Line[], { line, column }: { line: number; column: number }) {
+  const at = lines[line]
+  return { line: at?.editorLine ?? 1, column: (at?.editorColumn ?? 1) + sliceOf(at, 0, column).length }
+}
+
+/** The path or package name a diagnostic is about, if it is written out there in quotes. */
+function quotedAt(d: RawDiagnostic, lines: Line[]): string | undefined {
   const { start, end } = spanOf(d)
   if (start.line !== end.line) return undefined
-  // Typst counts characters; JavaScript would count an emoji as two.
-  const written = [...(text.split('\n')[start.line] ?? '')].slice(start.column, end.column).join('')
-  return /^"([^"\\]*)"$/.exec(written)?.[1]
+  return /^"([^"\\]*)"$/.exec(sliceOf(lines[start.line], start.column, end.column))?.[1]
 }
 
 /** A path written in the file `from`, as a path from the root. */
@@ -174,9 +199,9 @@ function resolvePath(from: string, path: string) {
 }
 
 /** Which of the missing files a diagnostic is about, if that is certain. */
-function missingAt(d: RawDiagnostic): string | undefined {
+function missingAt(d: RawDiagnostic, lines: Line[]): string | undefined {
   const missing = [...files.missing]
-  const quoted = quotedAt(d)
+  const quoted = quotedAt(d, lines)
   const spec = /^@preview\/([^:]+):(.+)$/.exec(quoted ?? '')
   const folder = spec && `${UniversePackages.ROOT}${spec[1]}/${spec[2]}/`
   const written = quoted === undefined ? undefined : rootOf(d) + resolvePath(d.path, quoted)
@@ -185,10 +210,10 @@ function missingAt(d: RawDiagnostic): string | undefined {
 }
 
 /** The compiler calls every file that isn't there a directory; says what is really wrong. */
-function explain(d: RawDiagnostic): string {
+function explain(d: RawDiagnostic, lines: Line[]): string {
   const wrong = 'failed to load file (is a directory)'
   if (!d.message.startsWith(wrong)) return d.message
-  const path = missingAt(d)
+  const path = missingAt(d, lines)
   let actual = 'file not found'
   if (path && inUniverse(path)) {
     const name = universe.failed(path)
@@ -202,14 +227,22 @@ function explain(d: RawDiagnostic): string {
 
 function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   const list: Diagnostic[] = []
+  // There can be thousands of errors in one file.
+  const read = new Map<string, Line[]>()
   for (const d of raw) {
-    const { line, column } = spanOf(d).start
+    const span = spanOf(d)
+    const file = rootOf(d) + d.path
+    const lines = read.get(file) ?? linesOf(file)
+    read.set(file, lines)
+    const [start, end] = [editorSpot(lines, span.start), editorSpot(lines, span.end)]
     const place: DiagnosticPlace = {
       path: d.path.replace(/^\//, ''),
       package: d.package || undefined,
-      line: line + 1,
-      column: column + 1,
-      message: explain(d),
+      line: start.line,
+      column: start.column,
+      endLine: end.line,
+      endColumn: end.column,
+      message: explain(d, lines),
     }
     // After each error come the places that led to it, as hints.
     if (d.severity === 'hint') list.at(-1)?.trace.push(place)

@@ -1827,8 +1827,9 @@ pub fn commit_details(repo: &Repository, commit: Oid) -> Result<LogCommit> {
 }
 
 /// The branch's commits leading up to `from` that pass `filter`, newest
-/// first, looking at no more than `limit` commits. Also returns every name
-/// the file asked about has had.
+/// first, looking at no more than `limit` commits. Ones that didn't touch the
+/// file or folder asked about are cheap to pass over, so they don't count.
+/// Also returns every name the file asked about has had.
 pub fn log(
     repo: &Repository,
     changes: &ChangesCache,
@@ -1846,8 +1847,16 @@ pub fn log(
         if seen == limit {
             break;
         }
-        seen += 1;
         next = commit.parent(0).ok();
+        if let Some(path) = following.as_deref().or(filter.folder.as_deref()) {
+            let before = next.as_ref().map(|parent| parent.tree()).transpose()?;
+            let before = before.and_then(|tree| entry_at(&tree, path));
+            let untouched = entry_at(&commit.tree()?, path) == before;
+            if untouched && resolved_conflict(repo, &commit, following.as_deref()).is_none() {
+                continue;
+            }
+        }
+        seen += 1;
         let entry = log_commit(repo, changes, &commit, following.as_deref())?;
 
         let mut keep = true;
@@ -2761,5 +2770,37 @@ mod tests {
             "lib/util.typ"
         );
         assert!(search(&repo, head, "absent", 50).unwrap().is_empty());
+    }
+
+    #[test]
+    fn commits_elsewhere_dont_use_up_the_look_back_of_a_files_history() {
+        let (_dir, _remote, repo) = fixture();
+        let (session, _) = start_session(&repo);
+        for content in ["one", "two", "three"] {
+            let change = [put("main.typ", content)];
+            commit_changes(&repo, &session, &change, &author(), "Elsewhere").unwrap();
+        }
+        let head = ref_head(&repo, &session).unwrap();
+        let summaries = |filter: LogFilter| -> Vec<String> {
+            let (commits, _) = log(&repo, &ChangesCache::default(), head, &filter, 1).unwrap();
+            commits.into_iter().map(|commit| commit.summary).collect()
+        };
+        assert_eq!(summaries(LogFilter::default()), ["Elsewhere"]);
+        let path = Some("lib/util.typ".to_owned());
+        assert_eq!(
+            summaries(LogFilter {
+                path,
+                ..Default::default()
+            }),
+            ["Initial"]
+        );
+        let folder = Some("lib".to_owned());
+        assert_eq!(
+            summaries(LogFilter {
+                folder,
+                ..Default::default()
+            }),
+            ["Initial"]
+        );
     }
 }

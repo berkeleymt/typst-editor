@@ -43,6 +43,8 @@ export type Connection =
   | 'connecting'
   | 'connected'
   | 'offline'
+  /** Nobody is signed in here any more; it connects once someone is. */
+  | 'signed-out'
   /** The session was discarded; nothing more can be sent to it. */
   | 'ended'
 export type FileState =
@@ -55,15 +57,15 @@ export type FileState =
   | 'moved'
 
 /**
- * Text typed on this device that could not be sent: its file was deleted, or
- * its session discarded, while this device was offline. Nothing brings the
- * file back; this is kept so the person can copy or download what they wrote.
+ * Text typed on this device that could not be sent: its file was deleted, its
+ * session discarded, or the person may only view the workspace now. This is
+ * kept so they can copy or download what they wrote.
  */
 export type KeptText = {
   path: string
   /** The whole file as this device last had it, unsent edits included. */
   text: string
-  reason: 'deleted' | 'discarded'
+  reason: 'deleted' | 'discarded' | 'read-only'
   /** When it was set aside, in milliseconds since the epoch. */
   at: number
 }
@@ -145,23 +147,48 @@ function keep(sessionId: string, kept: KeptText) {
   writeList(keptKey(sessionId), [...others, kept])
 }
 
+/** Whether this device has edits of a session that may not have reached the server. */
+export const hasUnsentEdits = (sessionId: string) => unsentMarks(sessionId).length > 0
+
+/** Held by every tab that has a session open, so its saved copies aren't deleted while one still types in them. */
+function withOpenLock<T>(sessionId: string, mode: LockMode, run: () => Promise<T>): Promise<T> {
+  // Browsers have no locks on plain HTTP; tabs don't wait for each other there.
+  const locks = navigator.locks as LockManager | undefined
+  return locks ? locks.request(`typst-editor:open:${sessionId}`, { mode }, run) : run()
+}
+
 /**
- * Sets aside every unsent edit of a session that no longer exists and returns
- * all its kept texts. For a page that finds the session gone (404) without a
- * `SessionSocket`; a socket does this itself when it finds out.
+ * Sets aside every unsent edit of a session that can't take them any more, as
+ * soon as no tab has it open, and returns all its kept texts. For a page that
+ * finds the session gone (404) without a `SessionSocket`, which does this
+ * itself when it finds out, and for one whose person may only view the
+ * workspace now.
  */
-export async function keepUnsentTexts(sessionId: string): Promise<KeptText[]> {
-  for (const [docId, path] of new Map(unsentMarks(sessionId).map((mark) => [mark.docId, mark.path]))) {
-    const doc = new Y.Doc()
-    const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
-    await stored.whenSynced
-    keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason: 'discarded', at: Date.now() })
-    await stored.clearData()
-    doc.destroy()
-    localStorage.removeItem(docKey(sessionId, path))
-  }
-  localStorage.removeItem(unsentKey(sessionId))
-  return keptTexts(sessionId)
+export function keepUnsentTexts(sessionId: string, reason: KeptText['reason'] = 'discarded'): Promise<KeptText[]> {
+  return withOpenLock(sessionId, 'exclusive', async () => {
+    for (const [docId, path] of new Map(unsentMarks(sessionId).map((mark) => [mark.docId, mark.path]))) {
+      const doc = new Y.Doc()
+      const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
+      await stored.whenSynced
+      try {
+        // A copy with nothing in it, not even deleted text, was already set aside by another tab.
+        if (doc.store.clients.size)
+          keep(sessionId, { path, text: doc.getText(TEXT).toString(), reason, at: Date.now() })
+      } catch {
+        // No room for it: the saved copy and its marks stay.
+        doc.destroy()
+        continue
+      }
+      await stored.clearData()
+      doc.destroy()
+      if (localStorage.getItem(docKey(sessionId, path)) === docId) localStorage.removeItem(docKey(sessionId, path))
+      writeList(
+        unsentKey(sessionId),
+        unsentMarks(sessionId).filter((mark) => mark.docId !== docId),
+      )
+    }
+    return keptTexts(sessionId)
+  })
 }
 
 /** Heard by every tab, the signing-out one included: a document open in any would otherwise stay. */
@@ -514,6 +541,7 @@ export class SessionSocket extends Emitter {
   private retry = 0
   private timer: number | undefined
   private closed = false
+  private releaseLock!: () => void
   readonly workspace: string
   readonly sessionId: string
   /** Called when the file tree may have changed. */
@@ -524,6 +552,8 @@ export class SessionSocket extends Emitter {
     this.workspace = workspace
     this.sessionId = sessionId
     this.onTreeChange = onTreeChange
+    const released = new Promise<void>((resolve) => (this.releaseLock = resolve))
+    void withOpenLock(sessionId, 'shared', () => released)
     this.unsent = new Set(unsentMarks(sessionId).map((mark) => mark.docId))
     this.kept = keptTexts(sessionId)
     this.followUnsent()
@@ -605,13 +635,14 @@ export class SessionSocket extends Emitter {
       this.lost()
       this.files.forEach(({ file }) => file.disconnected())
       if (this.closed) return
-      this.setConnection('offline')
+      if (this.connection !== 'signed-out') this.setConnection('offline')
       // Back off up to 10 s between attempts.
       this.timer = window.setTimeout(() => this.connect(), Math.min(10_000, 500 * 2 ** this.retry++))
-      // The socket can't say why it closed; ask whether the session still exists.
+      // The socket can't say why it closed; ask whether the session still exists and who is asking.
       void fetch(`/api/w/${this.workspace}/sessions/${this.sessionId}`).then(
         (response) => {
           if (response.status === 404) void this.ended()
+          else if (!this.closed && !this.ws) this.setConnection(response.status === 401 ? 'signed-out' : 'offline')
         },
         () => {},
       )
@@ -812,6 +843,7 @@ export class SessionSocket extends Emitter {
     const files = [...this.files.values()]
     this.files.clear()
     for (const { file } of files) file.close()
+    this.releaseLock()
     this.kept = await keepUnsentTexts(this.sessionId)
     this.unsent.clear()
     this.emit()
@@ -866,6 +898,7 @@ export class SessionSocket extends Emitter {
     this.ws = null
     // Now rather than once the socket has closed: signing out clears these marks right after.
     this.lost()
+    this.releaseLock()
     ws?.close()
   }
 
