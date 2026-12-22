@@ -4,6 +4,8 @@
 //! autosave commits. Committing squashes them onto the default branch as one
 //! commit by the person, and pushes it.
 
+use std::time::Duration;
+
 use axum::{
     Json, Router,
     body::Bytes,
@@ -651,12 +653,18 @@ async fn live(
         .await?;
     Ok(upgrade
         .max_message_size(MAX_FILE_BYTES)
-        .on_upgrade(move |socket| relay(socket, connection)))
+        .on_upgrade(move |socket| relay(socket, connection, state.config.live_timeout)))
 }
 
-async fn relay(socket: WebSocket, mut connection: Connection) {
+/// A browser's heartbeat and the answer to it. A socket alone can take
+/// minutes to notice that the network went away, in either direction.
+const PING: &str = "ping";
+const PONG: &str = "pong";
+
+async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration) {
     let (mut to_browser, mut from_browser) = socket.split();
     let frames = connection.sender();
+    let mut heard = tokio::time::Instant::now();
     loop {
         tokio::select! {
             out = connection.out.recv() => {
@@ -670,11 +678,21 @@ async fn relay(socket: WebSocket, mut connection: Connection) {
                     break;
                 }
             }
-            message = from_browser.next() => match message {
-                Some(Ok(Message::Binary(bytes))) => frames.send(bytes.to_vec()).await,
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {}
+            message = from_browser.next() => {
+                heard = tokio::time::Instant::now();
+                match message {
+                    Some(Ok(Message::Binary(bytes))) => frames.send(bytes.to_vec()).await,
+                    Some(Ok(Message::Text(text))) if text.as_str() == PING => {
+                        if to_browser.send(Message::Text(PONG.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
             },
+            // Gone without a goodbye: leave, so others stop seeing their cursor.
+            _ = tokio::time::sleep_until(heard + timeout) => break,
         }
     }
 }

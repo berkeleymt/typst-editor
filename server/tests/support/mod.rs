@@ -43,10 +43,16 @@ pub struct App {
     dir: TempDir,
     server: Option<Child>,
     port: u16,
+    settings: Vec<(String, String)>,
 }
 
 impl App {
     pub async fn start() -> Self {
+        Self::start_with(&[]).await
+    }
+
+    /// Starts the server with these settings on top of the usual ones.
+    pub async fn start_with(settings: &[(&str, &str)]) -> Self {
         let admin_db = std::env::var("TEST_DATABASE_URL")
             .unwrap_or_else(|_| "postgres://typst:typst@localhost:5432/typst".into());
         let name = format!("test_{}", uuid::Uuid::new_v4().simple());
@@ -69,6 +75,10 @@ impl App {
             dir,
             server: None,
             port,
+            settings: settings
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
         };
         app.start_server().await;
         app
@@ -95,6 +105,7 @@ impl App {
             .env("GROUP_RECHECK_SECS", "1")
             .env("SYNC_INTERVAL_SECS", "1")
             .env("GITHUB_WEBHOOK_SECRET", WEBHOOK_SECRET)
+            .envs(self.settings.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::from(log))
             .spawn()

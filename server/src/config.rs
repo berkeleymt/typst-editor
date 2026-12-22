@@ -26,6 +26,9 @@ pub struct Config {
     pub github_app: Option<(String, String)>,
     /// How often a signed-in person's groups are rechecked with the issuer.
     pub group_recheck: Duration,
+    /// How long a browser in a session may stay silent before it is taken to
+    /// be gone. Browsers send a heartbeat every few seconds.
+    pub live_timeout: Duration,
     /// How often to check repositories with open sessions for outside pushes.
     pub sync_interval: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
@@ -74,6 +77,12 @@ impl Config {
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(300),
+            ),
+            live_timeout: Duration::from_secs(
+                env::var("LIVE_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(30),
             ),
             sync_interval: Duration::from_secs(
                 env::var("SYNC_INTERVAL_SECS")

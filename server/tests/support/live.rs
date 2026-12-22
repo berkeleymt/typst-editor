@@ -41,6 +41,8 @@ pub struct Live {
     pub moved: HashMap<String, String>,
     /// Times the server said the file tree changed.
     pub tree_changes: usize,
+    /// Heartbeats the server has answered.
+    pub pongs: usize,
     /// Other things the server announced to the session, as JSON.
     pub notices: Vec<serde_json::Value>,
     /// Cursor updates received, by file.
@@ -75,6 +77,7 @@ impl Live {
             closed: HashSet::new(),
             moved: HashMap::new(),
             tree_changes: 0,
+            pongs: 0,
             notices: Vec::new(),
             awareness: Vec::new(),
         })
@@ -207,6 +210,10 @@ impl Live {
     async fn receive(&mut self, message: Message) -> Result<()> {
         let bytes = match message {
             Message::Text(text) => {
+                if text.as_str() == "pong" {
+                    self.pongs += 1;
+                    return Ok(());
+                }
                 let notice: serde_json::Value = serde_json::from_str(text.as_str())?;
                 if notice["type"] == "tree" {
                     self.tree_changes += 1;
@@ -253,6 +260,14 @@ impl Live {
             other => bail!("unknown frame kind {other}"),
         }
         Ok(())
+    }
+
+    /// The heartbeat a browser sends every few seconds.
+    pub async fn ping(&mut self) {
+        self.socket
+            .send(Message::Text("ping".into()))
+            .await
+            .unwrap();
     }
 
     /// Drops the connection without a goodbye, as a lost network does.

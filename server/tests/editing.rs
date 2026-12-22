@@ -298,3 +298,144 @@ async fn discarding_a_session_ends_it_for_everyone_in_it() {
     assert_eq!(remote.read("main.typ").unwrap(), "= Title\n\nFirst line.\n");
     assert_eq!(remote.refs(), ["refs/heads/main"]);
 }
+
+/// Grace's network drops packets without closing anything. The server notices
+/// she has gone quiet and takes her cursor away; Ada, whose browser keeps
+/// sending heartbeats, stays.
+#[tokio::test]
+async fn someone_who_goes_silent_is_taken_to_be_gone() {
+    let app = App::start_with(&[("LIVE_TIMEOUT_SECS", "2")]).await;
+    app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.send_awareness(
+        "main.typ",
+        &support::live::awareness(7, 1, r#"{"user":"grace"}"#),
+    )
+    .await;
+    assert!(
+        a.until(|a| !a.awareness.is_empty()).await,
+        "Ada never saw Grace's cursor"
+    );
+    let seen = a.awareness.len();
+
+    // Grace says nothing more; Ada's browser keeps its heartbeat going.
+    for _ in 0..8 {
+        a.ping().await;
+        a.listen(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(a.pongs >= 7, "heartbeats went unanswered");
+    assert!(
+        a.awareness.len() > seen,
+        "Grace's cursor was never taken away"
+    );
+    let (_, removal) = a.awareness.last().unwrap();
+    assert!(
+        removal.ends_with(b"null"),
+        "the last cursor update should remove Grace"
+    );
+    assert!(g.ended().await, "the server kept a silent connection");
+    // Ada is still connected and editing.
+    a.append("main.typ", "Still here.\n").await;
+    session
+        .saved("main.typ", "= Title\n\nFirst line.\nStill here.\n")
+        .await;
+}
+
+/// Ada commits while main has a push the session hasn't picked up, so the
+/// commit merges it in. Grace, in the same file, keeps her place.
+#[tokio::test]
+async fn a_commit_that_merges_a_push_leaves_cursors_where_they_were() {
+    // No polling: the push is first seen by the commit itself.
+    let app = App::start_with(&[("SYNC_INTERVAL_SECS", "3600")]).await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+
+    a.append("main.typ", "Ada's line.\n").await;
+    g.shows("main.typ", "= Title\n\nFirst line.\nAda's line.\n")
+        .await;
+    let cursor = g.cursor_after("main.typ", "First line.");
+    remote.push(
+        "Retitle",
+        &[("main.typ", "= A much longer title\n\nFirst line.\n")],
+    );
+
+    session.commit("Add a line").await.ok();
+    let merged = "= A much longer title\n\nFirst line.\nAda's line.\n";
+    assert_eq!(remote.read("main.typ").unwrap(), merged);
+    g.shows("main.typ", merged).await;
+
+    let at = g.resolve("main.typ", &cursor);
+    g.insert("main.typ", at, " Grace was here.").await;
+    let after = "= A much longer title\n\nFirst line. Grace was here.\nAda's line.\n";
+    a.shows("main.typ", after).await;
+    session.saved("main.typ", after).await;
+}
+
+/// The same as the restart case, without one: everyone leaves, so the server
+/// lets go of the documents; a commit happens; Grace's offline text survives.
+#[tokio::test]
+async fn text_typed_offline_survives_everyone_leaving_and_a_commit() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    app.idp.person("grace", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let grace = app.sign_in("grace").await;
+    let session = ada.start_session("docs").await;
+    let graces = grace.session("docs", &session.id);
+
+    let mut g = graces.live().await;
+    g.open("main.typ").await;
+    g.append("main.typ", "Sent before the train.\n").await;
+    session
+        .saved(
+            "main.typ",
+            "= Title\n\nFirst line.\nSent before the train.\n",
+        )
+        .await;
+    let doc_id = g.doc_id("main.typ").unwrap().to_vec();
+    let mut offline = g.take("main.typ");
+    g.vanish();
+    support::live::edit(&mut offline, |t, txn| t.push(txn, "Typed on the train.\n"));
+
+    // Nobody is connected now. Ada comes, edits another file, commits and leaves.
+    let mut a = session.live().await;
+    a.open("notes/a.typ").await;
+    a.append("notes/a.typ", "More.\n").await;
+    session.saved("notes/a.typ", "A\nMore.\n").await;
+    session.commit("Notes").await.ok();
+    assert_eq!(
+        remote.read("main.typ").unwrap(),
+        "= Title\n\nFirst line.\nSent before the train.\n"
+    );
+    a.vanish();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    let mut g = graces.live().await;
+    g.reopen("main.typ", offline, &doc_id).await;
+    assert_eq!(g.doc_id("main.typ").unwrap(), doc_id);
+    let full = "= Title\n\nFirst line.\nSent before the train.\nTyped on the train.\n";
+    assert_eq!(g.text("main.typ"), full);
+    session.saved("main.typ", full).await;
+    session.commit("From the train").await.ok();
+    assert_eq!(remote.read("main.typ").unwrap(), full);
+}

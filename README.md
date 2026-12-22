@@ -94,5 +94,6 @@ API's JSON, from the Rust types; commit what it changes.
 | `GITHUB_WEBHOOK_SECRET` | Verifies deliveries to `/api/github/webhook` (the App's push events); unset, the webhook is off |
 | `SYNC_INTERVAL_SECS` | How often repositories with open sessions are checked for outside pushes; defaults to 30 |
 | `GROUP_RECHECK_SECS` | How often a signed-in person's groups are read again from the issuer; defaults to 300 |
+| `LIVE_TIMEOUT_SECS` | How long a browser in a session may be silent before it is taken to be gone; browsers send a heartbeat every 5 seconds. Defaults to 30 |
 | `BIND` | Defaults to `[::]:3000` |
 | `STATIC_DIR` | The built web app to serve; set in the image, unset in development |
