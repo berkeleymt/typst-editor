@@ -54,21 +54,21 @@ const marks = StateField.define<RangeSet<GutterMarker>>({
   update: (shown, tr) => (tr.startState.field(changes) === tr.state.field(changes) ? shown : mark(tr.state)),
 })
 
-const bar = { position: 'absolute', insetBlock: '0', left: '0', width: '4px', zIndex: '1' }
+const bar = { position: 'absolute', insetBlock: '0', left: '0', width: '6px', zIndex: '1' }
 
 const look = EditorView.theme({
   // As wide with nothing to show, so the text doesn't move when something changes.
   // The mark for deleted lines reaches past the gutter.
-  '.cm-changeGutter': { width: '6px', overflow: 'visible' },
+  '.cm-changeGutter': { width: '8px', overflow: 'visible' },
   '.cm-changeGutter .cm-gutterElement': { position: 'relative' },
   '.cm-change': { ...bar, transition: `width ${motion.quick}` },
-  '.cm-change-near': { width: '6px' },
+  '.cm-change-near': { width: '8px' },
   // Easier to hit than the mark itself: reaches over the space left of the line numbers.
-  '.cm-change::after': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '14px' },
+  '.cm-change::after': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '16px' },
   '.cm-change-added': { backgroundColor: color.diffAdded },
   '.cm-change-changed': { backgroundColor: color.diffEdited },
-  '.cm-change-removed, .cm-change-removedBelow': { width: '10px', height: '4px', backgroundColor: color.diffDeleted },
-  '.cm-change-removed.cm-change-near, .cm-change-removedBelow.cm-change-near': { width: '14px' },
+  '.cm-change-removed, .cm-change-removedBelow': { width: '12px', height: '4px', backgroundColor: color.diffDeleted },
+  '.cm-change-removed.cm-change-near, .cm-change-removedBelow.cm-change-near': { width: '16px' },
   '.cm-change-removed::after, .cm-change-removedBelow::after': { insetBlock: '-5px' },
   '.cm-change-removed': { insetBlock: '-2px auto' },
   '.cm-change-removedBelow': { insetBlock: 'auto 0' },
