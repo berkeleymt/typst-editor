@@ -390,7 +390,7 @@ impl Fonts {
         for data in ops::read_files(repo, commit, super::is_font)? {
             let data = Bytes::new(data);
             // `Font::iter` trusts the number of faces the file claims to have.
-            fonts.extend((0..MAX_FACES).map_while(|face| Font::new(data.clone(), face)));
+            fonts.extend((0..MAX_FACES).filter_map(|face| Font::new(data.clone(), face)));
         }
         if fonts.is_empty() {
             return Ok(bundled);
