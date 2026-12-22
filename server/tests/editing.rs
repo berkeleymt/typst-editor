@@ -68,6 +68,8 @@ async fn a_duplicate_has_what_was_just_typed_and_replaces_nothing() {
     let mut live = session.live().await;
     live.open("notes/a.typ").await;
     live.append("notes/a.typ", "typed\n").await;
+    live.ask_received().await;
+    assert!(live.until(|live| live.received == 1).await);
     let url = format!("{}/duplicate", session.path);
     let body = serde_json::json!({ "path": "notes/a.typ" });
     let (first, second) =
