@@ -191,13 +191,13 @@ export class Person {
 
   /** Waits until the page says that everything typed here is saved. */
   async seesSaved() {
-    await this.page.getByText('Saved', { exact: true }).waitFor()
+    await this.page.getByRole('button', { name: /, history$/ }).locator('[aria-busy=false]').waitFor()
   }
 
   /** Commits these files to the default branch, or every changed file if none are named, in the sidebar. */
   async commit(message: string, ...paths: string[]) {
     const { pathname } = new URL(this.page.url())
-    if (!pathname.startsWith(this.session.workspacePage) || pathname.includes('/-/')) await this.page.goto(this.session.link())
+    if (!pathname.startsWith(this.session.workspacePage)) await this.page.goto(this.session.link())
     await this.page.getByRole('button', { name: /^Commit/ }).click()
     const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
     // What was just typed or changed through the API can take a moment to be saved and to reach the page.

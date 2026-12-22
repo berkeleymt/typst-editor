@@ -10,7 +10,7 @@ const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 /** Opens the newest commit in the history. */
 async function openNewest({ page, session }: Person) {
   const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
-  await page.goto(`${session.workspacePage}/-/history?entry=${entries[0].id}`)
+  await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
 }
 
 const image = (page: Page, name: string) => page.getByRole('article').getByRole('img', { name, exact: true })

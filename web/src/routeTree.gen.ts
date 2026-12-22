@@ -16,8 +16,6 @@ import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppOwnerRepoRouteImport } from './routes/_app/$owner/$repo'
 import { Route as AppOwnerRepoSplatRouteImport } from './routes/_app/$owner/$repo.$'
 import { Route as AppWWorkspaceSplatRouteImport } from './routes/_app/w/$workspace.$'
-import { Route as AppOwnerRepoHistoryRouteImport } from './routes/_app/$owner/$repo.-.history'
-import { Route as AppOwnerRepoHistoryCommitRouteImport } from './routes/_app/$owner/$repo.-.history_.$commit'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -53,17 +51,6 @@ const AppWWorkspaceSplatRoute = AppWWorkspaceSplatRouteImport.update({
   path: '/w/$workspace/$',
   getParentRoute: () => AppRoute,
 } as any)
-const AppOwnerRepoHistoryRoute = AppOwnerRepoHistoryRouteImport.update({
-  id: '/-/history',
-  path: '/-/history',
-  getParentRoute: () => AppOwnerRepoRoute,
-} as any)
-const AppOwnerRepoHistoryCommitRoute =
-  AppOwnerRepoHistoryCommitRouteImport.update({
-    id: '/-/history_/$commit',
-    path: '/-/history/$commit',
-    getParentRoute: () => AppOwnerRepoRoute,
-  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -72,8 +59,6 @@ export interface FileRoutesByFullPath {
   '/$owner/$repo': typeof AppOwnerRepoRouteWithChildren
   '/$owner/$repo/$': typeof AppOwnerRepoSplatRoute
   '/w/$workspace/$': typeof AppWWorkspaceSplatRoute
-  '/$owner/$repo/-/history': typeof AppOwnerRepoHistoryRoute
-  '/$owner/$repo/-/history/$commit': typeof AppOwnerRepoHistoryCommitRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
@@ -82,8 +67,6 @@ export interface FileRoutesByTo {
   '/$owner/$repo': typeof AppOwnerRepoRouteWithChildren
   '/$owner/$repo/$': typeof AppOwnerRepoSplatRoute
   '/w/$workspace/$': typeof AppWWorkspaceSplatRoute
-  '/$owner/$repo/-/history': typeof AppOwnerRepoHistoryRoute
-  '/$owner/$repo/-/history/$commit': typeof AppOwnerRepoHistoryCommitRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -94,8 +77,6 @@ export interface FileRoutesById {
   '/_app/$owner/$repo': typeof AppOwnerRepoRouteWithChildren
   '/_app/$owner/$repo/$': typeof AppOwnerRepoSplatRoute
   '/_app/w/$workspace/$': typeof AppWWorkspaceSplatRoute
-  '/_app/$owner/$repo/-/history': typeof AppOwnerRepoHistoryRoute
-  '/_app/$owner/$repo/-/history_/$commit': typeof AppOwnerRepoHistoryCommitRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -106,8 +87,6 @@ export interface FileRouteTypes {
     | '/$owner/$repo'
     | '/$owner/$repo/$'
     | '/w/$workspace/$'
-    | '/$owner/$repo/-/history'
-    | '/$owner/$repo/-/history/$commit'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
@@ -116,8 +95,6 @@ export interface FileRouteTypes {
     | '/$owner/$repo'
     | '/$owner/$repo/$'
     | '/w/$workspace/$'
-    | '/$owner/$repo/-/history'
-    | '/$owner/$repo/-/history/$commit'
   id:
     | '__root__'
     | '/_app'
@@ -127,8 +104,6 @@ export interface FileRouteTypes {
     | '/_app/$owner/$repo'
     | '/_app/$owner/$repo/$'
     | '/_app/w/$workspace/$'
-    | '/_app/$owner/$repo/-/history'
-    | '/_app/$owner/$repo/-/history_/$commit'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -188,33 +163,15 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppWWorkspaceSplatRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/$owner/$repo/-/history': {
-      id: '/_app/$owner/$repo/-/history'
-      path: '/-/history'
-      fullPath: '/$owner/$repo/-/history'
-      preLoaderRoute: typeof AppOwnerRepoHistoryRouteImport
-      parentRoute: typeof AppOwnerRepoRoute
-    }
-    '/_app/$owner/$repo/-/history_/$commit': {
-      id: '/_app/$owner/$repo/-/history_/$commit'
-      path: '/-/history/$commit'
-      fullPath: '/$owner/$repo/-/history/$commit'
-      preLoaderRoute: typeof AppOwnerRepoHistoryCommitRouteImport
-      parentRoute: typeof AppOwnerRepoRoute
-    }
   }
 }
 
 interface AppOwnerRepoRouteChildren {
   AppOwnerRepoSplatRoute: typeof AppOwnerRepoSplatRoute
-  AppOwnerRepoHistoryRoute: typeof AppOwnerRepoHistoryRoute
-  AppOwnerRepoHistoryCommitRoute: typeof AppOwnerRepoHistoryCommitRoute
 }
 
 const AppOwnerRepoRouteChildren: AppOwnerRepoRouteChildren = {
   AppOwnerRepoSplatRoute: AppOwnerRepoSplatRoute,
-  AppOwnerRepoHistoryRoute: AppOwnerRepoHistoryRoute,
-  AppOwnerRepoHistoryCommitRoute: AppOwnerRepoHistoryCommitRoute,
 }
 
 const AppOwnerRepoRouteWithChildren = AppOwnerRepoRoute._addFileChildren(

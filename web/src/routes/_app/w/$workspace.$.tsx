@@ -6,19 +6,20 @@ import { isRefusal, NoAccess } from '@/workspace/no-access'
 
 /** Links from when addresses had the workspace's name instead of its repository, and the open file in `?file=`. */
 export const Route = createFileRoute('/_app/w/$workspace/$')({
-  validateSearch: (search: Record<string, unknown>) => search,
-  beforeLoad: async ({ context, params: { workspace, _splat = '' }, search: { file, ...search } }) => {
+  validateSearch: (search: Record<string, unknown>) => search as Partial<Record<string, string>>,
+  beforeLoad: async ({ context, params: { workspace, _splat = '' }, search: { file, path, entry, changes, commit, at } }) => {
     const { name, repo } = await context.queryClient.ensureQueryData(workspaceQuery(workspace))
-    const params = repoParams(repo)
     const [screen, id] = _splat.split('/')
-    if (screen === 'history') {
-      throw id
-        ? redirect({ to: '/$owner/$repo/-/history/$commit', params: { ...params, commit: id }, search: { file: file as string | undefined }, replace: true })
-        : redirect({ to: '/$owner/$repo/-/history', params, search, replace: true })
-    }
     // Each session had an address of its own once.
     if (screen === 's') rememberEditing(name, true)
-    throw redirect({ to: '/$owner/$repo/$', params: { ...params, _splat: typeof file === 'string' ? file : undefined }, search: { changes: search.changes as string | undefined }, replace: true })
+    // The history had screens of its own too: `history?entry=` for one commit, and `history/<commit>` for the files at it.
+    const isHistory = screen === 'history'
+    throw redirect({
+      to: '/$owner/$repo/$',
+      params: { ...repoParams(repo), _splat: file ?? path },
+      search: { changes, commit: commit ?? entry, at: isHistory && id ? id : at },
+      replace: true,
+    })
   },
   errorComponent: RefusedPage,
 })

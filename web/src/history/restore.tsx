@@ -1,9 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useParams } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
 import { ApiError, startSession, workspaceQuery } from '@/lib/api'
-import { rememberEditing } from '@/lib/editing'
 import { editsQuery, restoreFile, restoreWorkspace, type Source } from '@/lib/history'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
@@ -32,17 +30,16 @@ type Props = {
   /** The entry being looked at, and one of its files. */
   entry: string
   path?: string
-  onRestored: () => void
+  /** Opens the file for editing, or the workspace when not given. */
+  onEdit: (path?: string) => void
 }
 
 /**
  * Puts versions back into the workspace's session, as uncommitted changes.
  * `restore` is missing for people who can only view.
  */
-export function useRestore({ slug, entry, path, onRestored }: Props): { restore?: (target: Target) => void; isRestoring: boolean; dialog: ReactNode } {
+export function useRestore({ slug, entry, path, onEdit }: Props): { restore?: (target: Target) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
-  const { owner } = useParams({ from: '/_app/$owner/$repo' })
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const open = workspace?.sessions[0]?.id
   // The server's time when this version was opened, which later edits by others are told by.
@@ -69,20 +66,16 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
       return undefined
     },
     onSuccess: async (file) => {
-      onRestored()
       toast({
         tone: 'ok',
         title: file ? `Restored ${file}` : 'Restored the whole workspace',
         detail: "It isn't on main until someone commits.",
         action: {
           label: file ? 'Open file' : 'Open workspace',
-          run: () => {
-            rememberEditing(slug, true)
-            void navigate({ to: '/$owner/$repo/$', params: { owner, repo: slug, _splat: file } })
-          },
+          run: () => onEdit(file),
         },
       })
-      await Promise.all(['log', 'log-paths', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
+      await Promise.all(['log', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
     },
     onError: (error, { target }) => {
       const edited = editedSince(error, target)

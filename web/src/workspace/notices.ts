@@ -14,19 +14,18 @@ export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
   const say = useEffectEvent((notice: SessionNotice) => {
     if (notice.by.id === me?.id) return
     const all = notice.type === 'restored_all'
-    const saved = all ? notice.files.some((file) => file.saved) : notice.saved
+    const saved = all ? notice.files.find((file) => file.saved) : notice.saved && notice
     const title = all
       ? `${notice.by.name} restored the whole workspace to an earlier version`
       : notice.type === 'restored'
         ? `${notice.by.name} restored ${notice.path} to an earlier version`
         : `${notice.by.name} discarded the changes in ${notice.path}`
-    const search = all ? {} : { path: notice.path, entry: notice.saved ?? undefined }
     toast({
       tone: 'ok',
       stays: true,
       title,
       detail: saved ? 'What was there before is in the history.' : undefined,
-      action: saved ? { label: 'Show it', run: () => void navigate({ to: '/$owner/$repo/-/history', params: repoParams(repo), search }) } : undefined,
+      action: saved ? { label: 'Show it', run: () => void navigate({ to: '/$owner/$repo/$', params: { ...repoParams(repo), _splat: saved.path }, search: { commit: saved.saved ?? undefined } }) } : undefined,
     })
   })
 
