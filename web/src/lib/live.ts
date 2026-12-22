@@ -177,6 +177,8 @@ export class LiveFile extends Emitter {
   private stored: IndexeddbPersistence | null = null
   /** Settles once this device's saved copy is in `doc`. */
   private loaded: Promise<unknown> = Promise.resolve()
+  /** The server got everything in `doc` on this connection, and gets each edit as it is made. */
+  private synced = false
   private readonly cacheKey: string
   private socket: SessionSocket
   readonly path: string
@@ -214,7 +216,9 @@ export class LiveFile extends Emitter {
 
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin === this.socket || origin === stored) return
-      this.socket.noteLocalEdit(this.path, this.socket.send(frame(Kind.Update, this.path, update)))
+      // Until then the server may not be listening; its `StateVector` is answered with these edits too.
+      const sent = this.synced && this.socket.send(frame(Kind.Update, this.path, update))
+      this.socket.noteLocalEdit(this.path, sent)
     })
     awareness.on('update', ({ added, updated, removed }: Record<string, number[]>, origin: unknown) => {
       if (origin === this.socket) return
@@ -248,6 +252,7 @@ export class LiveFile extends Emitter {
 
   /** The socket dropped: other people's cursors are stale. */
   disconnected() {
+    this.synced = false
     if (!this.awareness || !this.doc) return
     const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc!.clientID)
     removeAwarenessStates(this.awareness, others, this.socket)
@@ -293,7 +298,8 @@ export class LiveFile extends Emitter {
         if (!doc || this.doc !== doc) break
         // Everything the server lacks, including what was typed offline.
         if (this.socket.send(frame(Kind.Update, this.path, Y.encodeStateAsUpdate(doc, payload)))) {
-          this.socket.noteCaughtUp(this.path)
+          this.synced = true
+          this.socket.noteResent(this.path)
         }
         break
       }
@@ -333,6 +339,7 @@ export class LiveFile extends Emitter {
     this.awareness?.destroy()
     this.doc?.destroy()
     this.doc = this.awareness = this.stored = this.docId = null
+    this.synced = false
     if (this.state === 'ready') this.setState('loading')
   }
 
@@ -357,8 +364,10 @@ export class SessionSocket extends Emitter {
   private notices: SessionNotice[] = []
   /** Files with edits sent but not yet known to have arrived. */
   private inFlight = new Set<string>()
-  /** The part of `inFlight` sent before the heartbeat now awaiting its answer. */
-  private beforePing = new Set<string>()
+  /** Files in `unsent` whose edits were sent but aren't yet known to have arrived. */
+  private resent = new Set<string>()
+  /** What was in `inFlight` and `resent` when the server was last asked what arrived, until it answers. */
+  private asked: { inFlight: Set<string>; resent: Set<string> } | null = null
   private lastHeard = 0
   private heartbeat: number | undefined
   private ws: WebSocket | null = null
@@ -427,10 +436,12 @@ export class SessionSocket extends Emitter {
     ws.onmessage = (event) => {
       this.lastHeard = Date.now()
       if (typeof event.data === 'string') {
-        if (event.data === 'pong') {
-          // Frames arrive in order: everything sent before that heartbeat is there.
-          this.beforePing.forEach((path) => this.inFlight.delete(path))
-          this.beforePing.clear()
+        if (event.data === 'pong') return
+        if (event.data === 'received') {
+          const resent = this.asked?.resent
+          this.asked = null
+          resent?.forEach((path) => this.noteCaughtUp(path))
+          this.askReceived()
           return
         }
         const message = JSON.parse(event.data)
@@ -489,19 +500,30 @@ export class SessionSocket extends Emitter {
     if (this.ws !== ws) return window.clearInterval(this.heartbeat)
     if (ws.readyState !== WebSocket.OPEN) return
     if (Date.now() - this.lastHeard > SILENCE_MS) return this.drop(1_000)
-    this.inFlight.forEach((path) => this.beforePing.add(path))
     ws.send('ping')
+  }
+
+  /** Asks the server to say when it has handled everything sent so far, unless it is still to answer. */
+  private askReceived() {
+    if (this.asked || this.inFlight.size + this.resent.size === 0) return
+    if (this.ws?.readyState !== WebSocket.OPEN) return
+    this.asked = { inFlight: this.inFlight, resent: this.resent }
+    this.inFlight = new Set()
+    this.resent = new Set()
+    this.ws.send('received?')
   }
 
   /** The socket is gone: edits that may not have arrived count as unsent. */
   private lost() {
     window.clearInterval(this.heartbeat)
-    if (this.inFlight.size > 0) {
-      this.inFlight.forEach((path) => this.unsent.add(path))
+    const maybeLost = [...this.inFlight, ...(this.asked?.inFlight ?? [])]
+    if (maybeLost.length > 0) {
+      maybeLost.forEach((path) => this.unsent.add(path))
       this.storeUnsent()
     }
     this.inFlight.clear()
-    this.beforePing.clear()
+    this.resent.clear()
+    this.asked = null
   }
 
   private reconnectNow = () => {
@@ -517,15 +539,23 @@ export class SessionSocket extends Emitter {
     return true
   }
 
-  /** Something was typed in `path`; `sent` is false if there was no connection to send it on. */
+  /** Something was typed in `path`; `sent` is false if the server isn't following along. */
   noteLocalEdit(path: string, sent: boolean) {
     if (sent) {
       this.inFlight.add(path)
+      this.askReceived()
     } else if (!this.unsent.has(path)) {
       this.unsent.add(path)
       this.storeUnsent()
     }
     this.setUnsaved(true)
+  }
+
+  /** Everything this device has of `path` was sent; it is caught up once the server has it. */
+  noteResent(path: string) {
+    if (!this.unsent.has(path)) return
+    this.resent.add(path)
+    this.askReceived()
   }
 
   /** The server now has everything this device has of `path` (or the file is gone). */
