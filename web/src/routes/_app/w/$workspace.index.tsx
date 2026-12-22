@@ -39,7 +39,7 @@ import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, logEntryQuery } from '@/lib/history'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
-import { isValidPath, movedPath } from '@/lib/tree'
+import { findByName, isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
 import { IMAGE } from '@/lsp/files'
@@ -535,8 +535,14 @@ function Workspace({ slug }: { slug: string }) {
   const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
   const canCommit = sessionId !== null && (changedCount > 0 || isUnsaved)
 
+  function openByName(name: string) {
+    const path = findByName((files ?? []).map((f) => f.path), name, file)
+    if (!path) return `No file named ${name}`
+    show(path)
+  }
+
   const commands: Command[] = [
-    { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open'], run: () => openPalette('files') },
+    { id: 'open', title: 'Search files and text', shortcut: 'mod+p', ex: ['open', 'e', 'edit'], run: () => openPalette('files'), runWith: openByName },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !sessionId && !browsed, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
@@ -887,6 +893,7 @@ function Workspace({ slug }: { slug: string }) {
                 onProblems={setProblems}
                 open={file}
                 onOpenProblem={openProblem}
+                isAlone={!isSourceShown}
                 canFix={!browsed && !openCommit}
                 actions={
                   <>

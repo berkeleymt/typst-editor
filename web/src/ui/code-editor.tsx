@@ -17,6 +17,7 @@ import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from './read-only'
 import { editorSetup } from '../lib/editor-setup'
 import { sharedUndo, undoManagerFor } from '../lib/undo'
+import { definitionJumps } from '../lib/vim'
 
 const styles = stylex.create({ root: { height: '100%', minHeight: 0, overflow: 'hidden' } })
 
@@ -150,6 +151,7 @@ export function CodeEditor({ handle, text, awareness, readOnly, vimKeys = false,
           readOnly === undefined ? [] : readOnlyText(readOnly),
           keys.current.of(vimAtStart()),
           keyRepeat,
+          definitionJumps,
           sharedUndo(text),
           // Before the line numbers, so it is left of them. There with nothing to compare too,
           // so the text doesn't move when Edit is pressed.

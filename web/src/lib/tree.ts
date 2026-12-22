@@ -33,3 +33,13 @@ export const movedPath = (path: string, from: string, to: string) =>
 /** Whether the server takes it, and a browser leaves it as it is: `a/../b` in an address turns into `b`. */
 export const isValidPath = (path: string) =>
   !path.includes('\\') && path.split('/').every((part) => !['', '.', '..', '.git'].includes(part.toLowerCase()))
+
+/** The file someone means by `name`: a path from the top or from the open file's folder (only that with `./` or `../`), or the end of only one path. */
+export function findByName(paths: string[], name: string, open: string | undefined): string | undefined {
+  const inFolder = (folder: string) => decodeURIComponent(new URL(name.split('/').map(encodeURIComponent).join('/'), `file:///${folder}`).pathname.slice(1))
+  const folder = (open ?? '').split('/').slice(0, -1).map((part) => `${encodeURIComponent(part)}/`).join('')
+  const exact = (/^\.\.?\//.test(name) ? [inFolder(folder)] : [inFolder(''), inFolder(folder)]).find((path) => paths.includes(path))
+  if (exact) return exact
+  const ending = paths.filter((path) => path.endsWith(`/${name}`))
+  return ending.length === 1 ? ending[0] : undefined
+}

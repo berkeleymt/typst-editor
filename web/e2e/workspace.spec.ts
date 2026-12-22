@@ -1,6 +1,7 @@
 /** The workspace screen: its files, its palette and what the preview shows. */
 import { readFileSync } from 'node:fs'
 
+import { png } from './support/documents.ts'
 import { expect, expectText, LOADING, test, tick } from './support/fixtures.ts'
 
 test('files and whole folders can be moved', async ({ startSession }) => {
@@ -469,6 +470,28 @@ test('a workspace is read only until Edit, and pressing it together starts one s
   expect(server.read(alice.session.repo, 'main.typ')).toBe('Main together')
 })
 
+test('an open image keeps its shape, and is never larger than it is or than fits', async ({ startSession }) => {
+  const [{ page, session }] = await startSession(
+    { 'main.typ': '', 'wide.png': png(2400, 600), 'tall.png': png(600, 2400), 'small.png': png(40, 40) },
+    'Alice',
+  )
+  const size = async (path: string) => {
+    await page.goto(session.page(path))
+    const image = page.getByRole('img', { name: path })
+    await expect.poll(() => image.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth)).toBeTruthy()
+    const { width, height } = (await image.boundingBox())!
+    return [Math.round(width), Math.round(height)]
+  }
+  expect(await size('wide.png')).toEqual([480, 120])
+  expect(await size('tall.png')).toEqual([120, 480])
+  expect(await size('small.png')).toEqual([40, 40])
+
+  await page.setViewportSize({ width: 1280, height: 400 })
+  const [width, height] = await size('tall.png')
+  expect(height).toBeLessThan(400)
+  expect(Math.abs(height / width - 4)).toBeLessThan(0.1)
+})
+
 test('the bottom bar has a star after the branch while there are uncommitted edits', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
   const branch = (person: typeof alice) => person.page.getByRole('button', { name: /, history$/ })
@@ -739,6 +762,36 @@ test('a right click elsewhere moves the open menu there', async ({ startSession 
   await page.mouse.click(x, y, { button: 'right' })
   await menu.getByRole('menuitem', { name: 'Rename' }).click()
   await expect(page.getByLabel('New name')).toHaveValue('other.typ')
+})
+
+test('the open tab scrolls into view, clear of where the tabs fade out', async ({ startSession }) => {
+  const names = Array.from({ length: 10 }, (_, i) => `chapter-number-${i}.typ`)
+  const [alice] = await startSession(Object.fromEntries(names.map((name) => [name, name])), 'Alice')
+  const { page } = alice
+  // Files opened by their address keep their tabs.
+  for (const name of names) await alice.open(name)
+  const tabs = page.getByRole('tablist', { name: 'Open files' })
+  const tab = (name: string) => tabs.getByRole('tab', { name })
+  const mask = () => tabs.evaluate((list) => {
+    const style = getComputedStyle(list.parentElement!)
+    return [style.getPropertyValue('--fade-left'), style.getPropertyValue('--fade-right')]
+  })
+  await expect(tab(names[9])).toBeInViewport({ ratio: 1 })
+  await expect.poll(mask).toEqual(['32px', '0px'])
+  await alice.switchTo(names[0])
+  await expect(tab(names[0])).toBeInViewport({ ratio: 1 })
+  await expect.poll(mask).toEqual(['0px', '32px'])
+  await alice.switchTo(names[5])
+  await expect(tab(names[5])).toBeInViewport({ ratio: 1 })
+  await expect.poll(mask).toEqual(['32px', '32px'])
+
+  // A row hardly wider than the tab still shows all of it.
+  await alice.switchTo(names[9])
+  await tabs.evaluate((list) => {
+    list.parentElement!.style.width = `${list.querySelector<HTMLElement>('[aria-selected=true]')!.offsetWidth + 10}px`
+  })
+  await expect.poll(() => tabs.evaluate((list) => list.parentElement!.clientWidth)).toBeLessThan(240)
+  await expect(tab(names[9]).getByRole('button')).toBeInViewport({ ratio: 1 })
 })
 
 test('a copy or download has what was just typed, also when that is slow to arrive', async ({ startSession }) => {
