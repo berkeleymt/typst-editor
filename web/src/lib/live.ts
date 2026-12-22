@@ -519,7 +519,7 @@ export class SessionSocket extends Emitter {
     const maybeLost = [...this.inFlight, ...(this.asked?.inFlight ?? [])]
     if (maybeLost.length > 0) {
       maybeLost.forEach((path) => this.unsent.add(path))
-      this.storeUnsent()
+      this.storeUnsent({ add: maybeLost })
     }
     this.inFlight.clear()
     this.resent.clear()
@@ -546,7 +546,7 @@ export class SessionSocket extends Emitter {
       this.askReceived()
     } else if (!this.unsent.has(path)) {
       this.unsent.add(path)
-      this.storeUnsent()
+      this.storeUnsent({ add: [path] })
     }
     this.setUnsaved(true)
   }
@@ -561,7 +561,7 @@ export class SessionSocket extends Emitter {
   /** The server now has everything this device has of `path` (or the file is gone). */
   noteCaughtUp(path: string) {
     if (!this.unsent.delete(path)) return
-    this.storeUnsent()
+    this.storeUnsent({ remove: path })
     this.letGo(path)
   }
 
@@ -584,7 +584,7 @@ export class SessionSocket extends Emitter {
     const maybeLost = [this.unsent, this.inFlight, this.asked?.inFlight].filter((paths) => paths?.delete(path))
     this.resent.delete(path)
     this.asked?.resent.delete(path)
-    this.storeUnsent()
+    this.storeUnsent({ remove: path })
     return maybeLost.length > 0
   }
 
@@ -606,7 +606,7 @@ export class SessionSocket extends Emitter {
     if (entry?.users === 0) this.files.delete(from)
     if (!this.forget(from)) return
     this.unsent.add(to)
-    this.storeUnsent()
+    this.storeUnsent({ add: [to] })
     // Follow the file at its new path until the edits are sent.
     if (!this.files.has(to)) {
       const file = new LiveFile(this, to)
@@ -629,8 +629,11 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 
-  private storeUnsent() {
-    writeList(unsentKey(this.sessionId), [...this.unsent])
+  /** Changes only these files in the stored list: other tabs keep theirs in it too. */
+  private storeUnsent({ add = [], remove }: { add?: string[]; remove?: string }) {
+    const key = unsentKey(this.sessionId)
+    const stored = readList<string>(key).filter((path) => path !== remove)
+    writeList(key, [...new Set([...stored, ...add])])
   }
 
   /** Starts following a file. Each `open` needs one `release`. */

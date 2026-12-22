@@ -1,5 +1,5 @@
 /** Several people in one session: whatever happens, everyone ends up with the same text. */
-import { expect, expectText, test } from './support/fixtures.ts'
+import { expect, expectText, Person, test } from './support/fixtures.ts'
 
 // `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
 
@@ -281,6 +281,24 @@ for (const change of ['renamed', 'deleted'] as const) {
     else await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text }])
   })
 }
+
+test('offline edits made in two tabs are both sent after closing them', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  const tab = new Person('Bob', { page: await bob.page.context().newPage(), network: bob.network }, bob.session)
+  await tab.open('other.typ')
+  await bob.goOffline()
+  await bob.typeAtEndOf(1, ' one')
+  await tab.typeAtEndOf(1, ' two')
+  // Long enough for the edits to be on Bob's disk.
+  await tab.page.waitForTimeout(500)
+  await tab.page.close()
+  await bob.page.goto('about:blank')
+  await bob.goOnline()
+  await bob.open('third.typ')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha one\nBravo\nCharlie')
+  await expect.poll(() => alice.savedText('other.typ')).toBe('Other two')
+})
 
 test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession }) => {
   const [bob] = await startSession(FILES, 'Bob')
