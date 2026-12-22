@@ -157,6 +157,7 @@ export class Person {
     if (!this.page.url().includes(`${this.session.workspacePage}?`)) await this.page.goto(this.session.link())
     await this.page.getByRole('button', { name: /^Commit/ }).click()
     const panel = this.page.getByRole('region', { name: 'Changes', exact: true })
+    await this.seesSaved()
     // Changes made through the API can reach the page a moment later.
     const [id] = await this.sessionIds()
     const { changes, settled } = await (await this.context.request.get(`${this.session.workspaceApi}/sessions/${id}`)).json()
