@@ -26,7 +26,8 @@ export function localPackage({ name, version }: Spec, has: (path: string) => boo
 
 /** `@preview` packages, downloaded through the server's cache and unpacked in memory. */
 export class UniversePackages {
-  static readonly ROOT = '/@universe/'
+  /** No workspace file is under `.git`: git doesn't allow it. */
+  static readonly ROOT = '/.git/universe/'
   /** Every unpacked file, by its path under `ROOT`. */
   readonly files = new Map<string, Uint8Array>()
   private known = new Map<string, 'unpacked' | 'missing'>()
