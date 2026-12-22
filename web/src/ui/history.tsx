@@ -11,6 +11,8 @@ import { color, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
   list: { padding: 6, overflow: 'auto', height: '100%' },
+  // The resize handle adds the rest of the gap on the right.
+  bare: { paddingTop: 0, paddingInlineStart: 8, paddingInlineEnd: 2 },
   day: { paddingInline: 8, paddingTop: 12, paddingBottom: 4, fontSize: text.small, lineHeight: '18px', fontWeight: 550, color: color.ink3 },
   item: { display: 'flex', gap: 10, paddingBlock: 7, paddingInline: 8, borderRadius: radius.control, cursor: 'default' },
   hovered: { backgroundColor: color.hover },
@@ -31,6 +33,8 @@ export type Version = {
 }
 
 type Props = {
+  /** Straight on the window, in line with the file tree. */
+  bare?: boolean
   versions: Version[]
   selected?: string
   onSelect: (id: string) => void
@@ -50,7 +54,7 @@ function byDay(versions: Version[]) {
 }
 
 /** Versions by day, newest first. */
-export function VersionList({ versions, selected, onSelect, onMore, isLoadingMore }: Props) {
+export function VersionList({ bare, versions, selected, onSelect, onMore, isLoadingMore }: Props) {
   const days = useMemo(() => byDay(versions), [versions])
   return (
     <ListBox
@@ -61,7 +65,7 @@ export function VersionList({ versions, selected, onSelect, onMore, isLoadingMor
       selectionBehavior="replace"
       selectedKeys={selected ? [selected] : []}
       onSelectionChange={(keys) => onSelect(String([...keys][0]))}
-      className={cls(styles.list)}
+      className={cls(styles.list, bare && styles.bare)}
     >
       <Collection items={days}>
         {(day) => (

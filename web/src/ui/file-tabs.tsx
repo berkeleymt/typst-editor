@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { Button, Tab, TabList, Tabs } from 'react-aria-components'
 
-import { X } from './icons'
+import { History, X } from './icons'
 import { cls, shared } from './styles'
 import { color, motion, radius } from './tokens.stylex'
 
@@ -33,12 +33,16 @@ const styles = stylex.create({
   // Open at the bottom, so the tab and the text below it are one surface.
   selected: { color: color.ink, backgroundColor: color.panel, borderBottomColor: 'transparent' },
   passing: { fontStyle: 'italic' },
+  icon: { flexShrink: 0 },
   folder: { color: color.ink3 },
   close: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 18, height: 18, borderRadius: radius.inner, color: 'inherit' },
   closeHovered: { backgroundColor: color.pressed, color: color.ink },
   hidden: { opacity: 0 },
   dot: { width: 6, height: 6, borderRadius: radius.full, backgroundColor: color.ink3 },
 })
+
+/** The old version's tab, among paths. */
+const VERSION = '\0version'
 
 type Props = {
   paths: string[]
@@ -51,11 +55,16 @@ type Props = {
   onKeep?: (path: string) => void
   onSelect: (path: string) => void
   onClose: (path: string) => void
+  /** An old version of the workspace, open in a tab of its own after the files. It is the selected one. */
+  version?: { name: string; onClose: () => void }
 }
 
 /** The files that are open, as a code editor shows them: joined to the text below. */
-export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose }: Props) {
+export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose, version }: Props) {
   const names = paths.map((path) => path.split('/').at(-1)!)
+  const items = paths.map((id, i) => ({ id, name: names[i] }))
+  if (version) items.push({ id: VERSION, name: version.name })
+  const close = (id: string) => (id === VERSION ? version?.onClose() : onClose(id))
   return (
     <div
       onKeyDownCapture={(e) => {
@@ -64,12 +73,12 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
         const path = (e.target as HTMLElement).closest<HTMLElement>('[role=tab]')?.dataset.key
         if (path === undefined) return
         e.preventDefault()
-        onClose(path)
+        close(path)
       }}
       {...stylex.props(styles.keys)}
     >
-      <Tabs selectedKey={selected ?? ''} onSelectionChange={(key) => onSelect(String(key))} className={cls(styles.tabs)}>
-        <TabList aria-label="Open files" items={paths.map((id, i) => ({ id, name: names[i] }))} dependencies={[changed, paths, passing]} className={cls(styles.list)}>
+      <Tabs selectedKey={version ? VERSION : (selected ?? '')} onSelectionChange={(key) => key !== VERSION && onSelect(String(key))} className={cls(styles.tabs)}>
+        <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, version]} className={cls(styles.list)}>
           {({ id, name }) => {
             const isChanged = !!changed?.has(id)
             return (
@@ -80,21 +89,22 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
               >
                 {(s) => (
                   <>
+                    {id === VERSION && <History size={14} {...stylex.props(styles.icon)} />}
                     <span
                       {...stylex.props(shared.truncate, id === passing && styles.passing)}
-                      onAuxClick={(e) => e.button === 1 && onClose(id)}
-                      onDoubleClick={() => onKeep?.(id)}
+                      onAuxClick={(e) => e.button === 1 && close(id)}
+                      onDoubleClick={() => id !== VERSION && onKeep?.(id)}
                     >
                       {name}
                       {/* Two files of the same name are told apart by their folder. */}
-                      {names.filter((n) => n === name).length > 1 && (
+                      {id !== VERSION && names.filter((n) => n === name).length > 1 && (
                         <span {...stylex.props(styles.folder)}> {id.split('/').slice(0, -1).join('/') || '/'}</span>
                       )}
                     </span>
                     <Button
                       aria-label={isChanged ? `Close ${name}, not committed` : `Close ${name}`}
                       excludeFromTabOrder
-                      onPress={() => onClose(id)}
+                      onPress={() => close(id)}
                       className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !isChanged && !s.isHovered && !s.isSelected && styles.hidden)}
                     >
                       {isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}

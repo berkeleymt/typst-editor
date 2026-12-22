@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { type MouseEvent, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type MouseEvent, useMemo, useRef, useState } from 'react'
 import { Button, Collection, Tree, TreeItem, TreeItemContent } from 'react-aria-components'
 
 import { Avatar } from './avatar'
@@ -78,7 +78,9 @@ const NEW = '\0new'
 type Naming = { kind: 'new'; dir: string } | { kind: 'rename' | 'move'; path: string }
 
 type Props = {
+  /** Names the tree, and heads it unless there is a `heading`. */
   title: string
+  heading?: ReactNode
   files: string[]
   selected?: string
   changes?: Map<string, ChangeKind>
@@ -115,7 +117,7 @@ function withNew(nodes: TreeNode[], dir: string, at = ''): TreeNode[] {
   return at === dir ? [{ name: '', path: NEW }, ...mapped] : mapped
 }
 
-export function FileTree({ title, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
+export function FileTree({ title, heading, files, selected, changes, renames, errors, people, canEdit, tight, bare, onSelect, onKeep, onCreate, onRename, onDelete, onDiscard, onUpload }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
   const picker = useRef<HTMLInputElement>(null)
@@ -275,7 +277,7 @@ export function FileTree({ title, files, selected, changes, renames, errors, peo
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={title} flush={tight} bare={bare}>
+      <PaneHeader title={heading ?? title} flush={tight} bare={bare}>
         {canEdit && (
           <>
             <IconButton label="New file" size="sm" onPress={() => startNew(target)}>

@@ -1,9 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
 import { ApiError, startSession, workspaceQuery } from '@/lib/api'
-import { rememberEditing } from '@/lib/editing'
 import { editsQuery, restoreFile, restoreWorkspace, type Source } from '@/lib/history'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
@@ -33,15 +31,16 @@ type Props = {
   entry: string
   path?: string
   onRestored: () => void
+  /** Opens the file for editing, or the workspace when not given. */
+  onEdit: (path?: string) => void
 }
 
 /**
  * Puts versions back into the workspace's session, as uncommitted changes.
  * `restore` is missing for people who can only view.
  */
-export function useRestore({ slug, entry, path, onRestored }: Props): { restore?: (target: Target) => void; isRestoring: boolean; dialog: ReactNode } {
+export function useRestore({ slug, entry, path, onRestored, onEdit }: Props): { restore?: (target: Target) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const open = workspace?.sessions[0]?.id
   // The server's time when this version was opened, which later edits by others are told by.
@@ -75,10 +74,7 @@ export function useRestore({ slug, entry, path, onRestored }: Props): { restore?
         detail: "It isn't on main until someone commits.",
         action: {
           label: file ? 'Open file' : 'Open workspace',
-          run: () => {
-            rememberEditing(slug, true)
-            void navigate({ to: '/w/$workspace', params: { workspace: slug }, search: { file } })
-          },
+          run: () => onEdit(file),
         },
       })
       await Promise.all(['log', 'log-paths', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
