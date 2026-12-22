@@ -525,7 +525,7 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
     let tree = |commit: Oid| -> Result<git2::Tree> { Ok(repo.find_commit(commit)?.tree()?) };
     let (base_tree, session_tree, head_tree) = (tree(base)?, tree(session)?, tree(head)?);
     for file in changed_files(repo, base, session)? {
-        if entry_at(&session_tree, &file.path) == entry_at(&head_tree, &file.path)
+        if is_settled(&base_tree, &session_tree, &head_tree, &file.path)
             || with_shared_changes(repo, &base_tree, &session_tree, &head_tree, &file.path)?
                 .is_some()
         {
@@ -533,6 +533,13 @@ pub fn has_settled_changes(repo: &Repository, base: Oid, session: Oid, head: Oid
         }
     }
     Ok(false)
+}
+
+/// Whether `head` has all of the session's change to `path`. A file both
+/// added is the branch's, also if only one of the two can run.
+fn is_settled(base: &git2::Tree, session: &git2::Tree, head: &git2::Tree, path: &str) -> bool {
+    entry_at(session, path) == entry_at(head, path)
+        || (entry_id(base, path).is_none() && entry_id(session, path) == entry_id(head, path))
 }
 
 fn entry_id(tree: &git2::Tree, path: &str) -> Option<Oid> {
@@ -548,6 +555,12 @@ fn with_shared_changes(
     head: &git2::Tree,
     path: &str,
 ) -> Result<Option<Oid>> {
+    // The same content is shared as a whole, also if it isn't text. Only
+    // whether the file can run may still differ.
+    let (was, now) = (entry_id(base, path), entry_id(session, path));
+    if was.is_some() && was != now && now == entry_id(head, path) {
+        return Ok(now.filter(|id| repo.find_blob(*id).is_ok()));
+    }
     let text = |tree: &git2::Tree| -> Option<git2::Blob> {
         let entry = tree.get_path(Path::new(path)).ok()?;
         let blob = repo.find_blob(entry.id()).ok()?;
@@ -846,13 +859,12 @@ pub fn squash(
         };
         files.push((file.path.clone(), entry));
     }
+    // Deletions go first: a settled path without a file was deleted, or was a
+    // folder, whose files are then put in.
+    files.sort_by_key(|(_, entry)| entry.is_some());
     let mut ours_tree = fork_tree.clone();
     for (path, entry) in &files {
         let entry = entry.map(|(id, mode)| (id, i32::from(mode)));
-        // The session had a folder there, not nothing: its files are in place.
-        if entry.is_none() && is_folder(&ours_tree, path) {
-            continue;
-        }
         ours_tree = with_entry(repo, &ours_tree, path, entry)?;
     }
     let summary = message.lines().next().unwrap_or_default();
@@ -910,7 +922,7 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     let mut changed: Vec<ChangedFile> = Vec::new();
     for file in changed_files(repo, base, tip)? {
         let (path, tip_entry) = (&file.path, entry_at(&tip_tree, &file.path));
-        if tip_entry == entry_at(&head_tree, path) {
+        if is_settled(&base_tree, &tip_tree, &head_tree, path) {
             continue;
         }
         if let Some(shared) = with_shared_changes(repo, &base_tree, &tip_tree, &head_tree, path)? {
