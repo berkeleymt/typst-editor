@@ -4,7 +4,6 @@ import { queryOptions } from '@tanstack/react-query'
 export type { ChangedFile } from './generated/ChangedFile'
 export type { Conflict } from './generated/Conflict'
 export type { EditSession } from './generated/EditSession'
-export type { HistoryEntry } from './generated/HistoryEntry'
 export type { MainView } from './generated/MainView'
 export type { PagePlace } from './generated/PagePlace'
 export type { Role } from './generated/Role'
@@ -18,7 +17,6 @@ export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 import type { DraftedDescription } from './generated/DraftedDescription'
 import type { FileEditor } from './generated/FileEditor'
-import type { HistoryEntry } from './generated/HistoryEntry'
 import type { MainView } from './generated/MainView'
 import type { PagePlace } from './generated/PagePlace'
 import type { SearchHit } from './generated/SearchHit'
@@ -162,13 +160,6 @@ export const commitSession = (slug: string, session: string, message: string, pa
 
 export const resolveConflict = (slug: string, session: string, path: string, keep: 'mine' | 'theirs') =>
   json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, keep }))
-
-
-export const historyQuery = (slug: string, path: string) =>
-  queryOptions({
-    queryKey: ['history', slug, path],
-    queryFn: () => json<HistoryEntry[]>(`/api/w/${slug}/history?path=${encodeURIComponent(path)}`),
-  })
 
 /** The file's text at a commit, or null if it didn't exist then or isn't text. */
 export const fileAtQuery = (slug: string, commit: string, path: string) =>

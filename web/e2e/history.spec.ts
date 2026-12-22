@@ -285,6 +285,19 @@ test('someone who can only view is not offered to restore', async ({ startSessio
   await expect(shown(page).getByRole('button', { name: /Restore/ })).toHaveCount(0)
 })
 
+test("the clock above a file opens the file's history", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('chapters/rooms.typ', 'Twelve rooms.\n')
+  await alice.commit('Count the rooms')
+  await alice.open('main.typ')
+
+  const { page } = alice
+  await page.getByRole('button', { name: 'File history' }).click()
+  await expect(page).toHaveURL((url) => url.pathname === `${alice.session.workspacePage}/history` && url.searchParams.get('path') === 'main.typ')
+  await expect(version(page, 'Change main.typ, chapters/rooms.typ')).toBeVisible()
+  await expect(version(page, 'Count the rooms')).toHaveCount(0)
+})
+
 test('the whole workspace is restored without committing it', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.replace('main.typ', '= New\n')
@@ -436,6 +449,25 @@ test("an old file that doesn't compile doesn't show another file's pages", async
   await page.getByRole('row', { name: 'notes.md' }).click()
   await expect(page.getByText('1 error', { exact: true })).toBeHidden()
   await expect(page.getByRole('img', { name: 'Has errors' })).toHaveCount(0)
+})
+
+test('following a problem in an old version keeps previewing the file it came from', async ({ startSession }) => {
+  const files = { 'guide.typ': '#import "part.typ": broken\nSixteen badgers. #broken()\n', 'part.typ': '#let broken() = missing\n' }
+  const [alice] = await startSession(files, 'Alice')
+
+  const { page } = alice
+  await openHistory(alice)
+  await shown(page).getByRole('button', { name: 'Browse this version' }).click()
+  await page.getByRole('row', { name: 'guide.typ' }).click()
+  const problems = await alice.openProblems({ timeout: 60_000 })
+  await problems.getByRole('button', { name: 'part.typ' }).click()
+  await expect(page.locator('.cm-content')).toContainText('#let broken')
+  await page.waitForTimeout(2000)
+  const count = page.getByText('1 error', { exact: true })
+  await expect(count).toBeVisible()
+
+  await page.getByRole('row', { name: 'part.typ' }).click()
+  await expect(count).toBeHidden()
 })
 
 test('a narrow window still has room for what can be done with a version', async ({ startSession }) => {

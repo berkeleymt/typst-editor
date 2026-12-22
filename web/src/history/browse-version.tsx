@@ -44,24 +44,27 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
   const { data: entry } = useQuery(logEntryQuery(slug, commit))
   const [goTo, setGoTo] = useState<SourcePlace | null>(null)
   const [problems, setProblems] = useState<Problem[]>([])
+  // The file being previewed when a click in the preview led to another one.
+  const [cameFrom, setCameFrom] = useState<{ main: string; to: string } | null>(null)
 
   const paths = useMemo(() => tree.data?.files.map((f) => f.path) ?? [], [tree.data])
   const has = (path: string) => paths.includes(path)
   const open = file ?? (has('main.typ') ? 'main.typ' : paths[0])
-  const main = has('main.typ') ? 'main.typ' : open?.endsWith('.typ') && has(open) ? open : null
+  const followed = cameFrom?.to === open ? cameFrom?.main : undefined
+  const main = has('main.typ') ? 'main.typ' : followed ?? (open?.endsWith('.typ') && has(open) ? open : null)
   const marks = useMemo(() => marksIn(problems, open), [problems, open])
   const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
   const at = entry && new Date(entry.time * 1000)
 
+  function openAt(place: SourcePlace) {
+    setGoTo({ ...place })
+    setCameFrom(main ? { main, to: place.path } : null)
+    onOpen(place.path)
+  }
   async function showSource(place: PagePlace) {
     if (!main) return
     const found = await jumpToSourceAt(slug, commit, main, place)
     if (found) openAt(found)
-  }
-
-  function openAt({ path, line, column }: SourcePlace) {
-    setGoTo({ path, line, column })
-    onOpen(path)
   }
 
   return (
@@ -96,7 +99,10 @@ export function BrowseVersion({ slug, commit, file, onOpen, onClose }: Props) {
               selected={open}
               errors={errorFiles}
               canEdit={false}
-              onSelect={onOpen}
+              onSelect={(path) => {
+                setCameFrom(null)
+                onOpen(path)
+              }}
               onCreate={ignore}
               onRename={ignore}
               onDelete={ignore}

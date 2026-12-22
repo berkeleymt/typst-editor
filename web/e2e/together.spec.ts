@@ -71,6 +71,19 @@ for (const keys of ['normal', 'vim']) {
   })
 }
 
+test("undo still works after a look at the file's history", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(2, ' typed')
+  await expectText([alice], 'main.typ', 'Alpha\nBravo typed\nCharlie')
+  await alice.page.getByRole('button', { name: 'File history' }).click()
+  await alice.page.getByRole('option', { name: 'Change main.typ, other.typ' }).waitFor()
+  await alice.page.goBack()
+  await alice.goToEndOf(2)
+  await alice.undo()
+  await expectText([alice], 'main.typ', FILES['main.typ'])
+})
+
 test('undo still works after a colleague renames the file', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
