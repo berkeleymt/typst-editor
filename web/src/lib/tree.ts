@@ -23,3 +23,9 @@ export function buildTree(paths: string[]): TreeNode[] {
   sort(root.children!)
   return root.children!
 }
+
+/** The paths in the order the file tree shows them. */
+export function inTreeOrder(paths: string[]): string[] {
+  const read = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.children ? read(n.children) : [n.path]))
+  return read(buildTree(paths))
+}

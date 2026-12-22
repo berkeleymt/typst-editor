@@ -1,0 +1,57 @@
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { checkDocuments } from './api'
+
+type Chosen = { slug: string; session: string; paths: string[]; version: string }
+
+/** While people type, only a pause is checked. */
+const PAUSE_MS = 800
+/** The longest that pressing Commit waits; after it the commit goes ahead unchecked. */
+const WAIT_MS = 10_000
+
+const pause = (signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, PAUSE_MS)
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    })
+  })
+
+/**
+ * The documents that a commit of `paths` would break, from the latest check
+ * that finished. Another `version` of the same files is checked again.
+ */
+export function useBrokenDocuments({ slug, session, paths, version }: Chosen) {
+  const queryClient = useQueryClient()
+  const chosen = paths.toSorted()
+  const queryKey = ['broken-documents', slug, session, chosen, version]
+  const [isWaiting, setIsWaiting] = useState(false)
+  const { data } = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      await pause(signal)
+      return checkDocuments(slug, session, chosen, signal)
+    },
+    enabled: chosen.length > 0,
+    placeholderData: keepPreviousData,
+    gcTime: 0,
+    staleTime: Infinity,
+    retry: false,
+  })
+  const shown = chosen.length > 0 && data ? data.broken : []
+
+  /** Whether there are broken documents that aren't in `broken` yet; they are once this answers. A check that fails finds none. */
+  async function findsMore() {
+    let checked = queryClient.getQueryData<typeof data>(queryKey)
+    if (!checked) {
+      setIsWaiting(true)
+      await queryClient.cancelQueries({ queryKey })
+      checked = await checkDocuments(slug, session, chosen, AbortSignal.timeout(WAIT_MS)).catch(() => undefined)
+      if (checked) queryClient.setQueryData(queryKey, checked)
+      setIsWaiting(false)
+    }
+    return !!checked?.broken.some(({ path }) => !shown.some((known) => known.path === path))
+  }
+  return { broken: shown, isWaiting, findsMore }
+}
