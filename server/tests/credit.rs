@@ -90,6 +90,15 @@ async fn renaming_and_deleting_earn_credit() {
     assert_eq!(remote.read("renamed.typ").as_deref(), Some("A.\n"));
     assert!(credits_grace(&remote.log()[0].message));
 
+    // A new file under the old name isn't the renamed one: Grace has no part in it.
+    graces.rename("renamed.typ", "moved.typ").await.ok();
+    session.write("renamed.typ", "Ada's new file.\n").await.ok();
+    let only = json!({ "message": "New file", "paths": ["renamed.typ"] });
+    ada.post(&commit, only).await.ok();
+    assert_eq!(co_authors(&remote.log()[0].message), [] as [&str; 0]);
+    assert_eq!(remote.read("moved.typ"), None);
+    graces.rename("moved.typ", "a.typ").await.ok();
+
     let delete = format!("{}/files/b.typ", graces.path);
     grace.delete(&delete).await.ok();
     session.commit("Delete").await.ok();

@@ -1743,14 +1743,20 @@ async fn commit(
                 // Credit everyone who edited the files being committed, not
                 // only whoever clicked commit.
                 // A renamed file may be chosen by its old name; its editors
-                // are kept under the new one.
+                // are kept under the new one. Only what is a rename right now
+                // counts, as for what the commit takes.
                 let renames = db::session_renames(&db, session.id).await?;
-                let edited: Option<Vec<String>> = paths.as_ref().map(|paths| {
-                    let other_side = renames.iter().filter_map(|(from, to)| {
-                        (paths.contains(from) || paths.contains(to)).then_some([from, to])
-                    });
-                    paths.iter().chain(other_side.flatten()).cloned().collect()
-                });
+                let edited = match paths.clone() {
+                    Some(paths) => {
+                        let (refname, renames) = (session.branch.clone(), renames.clone());
+                        let both = repo.run(move |r| {
+                            let changed = ops::changed_files(r, base, ops::ref_head(r, &refname)?)?;
+                            Ok(ops::with_both_sides(paths, &changed, &renames))
+                        });
+                        Some(both.await?)
+                    }
+                    None => None,
+                };
                 let co_authors: Vec<String> = db::editors_of(&db, session.id, edited.as_deref())
                     .await?
                     .into_iter()
