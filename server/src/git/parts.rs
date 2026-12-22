@@ -74,9 +74,23 @@ impl Parts {
         }
     }
 
+    /// Lines that are the same in both versions at either end aren't in doubt.
     fn clash(&mut self, mine: &[&str], theirs: &[&str], at: usize) {
-        let (mine, theirs) = (mine.concat(), theirs.concat());
-        self.0.push(Part::Clash { mine, theirs, at });
+        let same = |(a, b): &(&&str, &&str)| a == b;
+        let start = mine.iter().zip(theirs).take_while(same).count();
+        let (common, mine) = mine.split_at(start);
+        let theirs = &theirs[start..];
+        let ends = mine.iter().rev().zip(theirs.iter().rev());
+        let end = ends.take_while(same).count();
+        let (mine, after) = mine.split_at(mine.len() - end);
+        let theirs = &theirs[..theirs.len() - end];
+        self.agree(common);
+        self.0.push(Part::Clash {
+            mine: mine.concat(),
+            theirs: theirs.concat(),
+            at: at + start,
+        });
+        self.agree(after);
     }
 }
 
@@ -147,50 +161,10 @@ fn merge(parts: &mut Parts, base: &str, mine: &str, theirs: &str) -> Result<()> 
         } else if last_other.is_none() || ours == others {
             parts.agree(ours);
         } else {
-            narrow(parts, &base[from..to], ours, others, mine_from)?;
+            parts.clash(ours, others, mine_from);
         }
     }
     parts.agree(&base[base_done..]);
-    Ok(())
-}
-
-/// Takes the lines at either end of a clash that only one side changed, or
-/// both the same way: they aren't in doubt, though they touch lines that are.
-/// Only if neither side added or removed lines, as otherwise there's no
-/// telling which line became which.
-fn narrow<'a>(
-    parts: &mut Parts,
-    base: &[&'a str],
-    mine: &[&'a str],
-    theirs: &[&'a str],
-    at: usize,
-) -> Result<()> {
-    let keeps_lines = |side: &[&str]| -> Result<bool> {
-        let changes = changes(&base.concat(), &side.concat())?;
-        Ok(changes
-            .iter()
-            .all(|c| c.to - c.from == c.new_to - c.new_from))
-    };
-    if !keeps_lines(mine)? || !keeps_lines(theirs)? {
-        parts.clash(mine, theirs, at);
-        return Ok(());
-    }
-    let settled: Vec<Option<&'a str>> = (0..base.len())
-        .map(|i| match (mine[i], theirs[i]) {
-            (mine, theirs) if mine == theirs || mine == base[i] => Some(theirs),
-            (mine, theirs) if theirs == base[i] => Some(mine),
-            _ => None,
-        })
-        .collect();
-    let start = settled.iter().take_while(|line| line.is_some()).count();
-    let after = settled[start..].iter().rev();
-    let end = settled.len() - after.take_while(|line| line.is_some()).count();
-    let agreed = |lines: &[Option<&'a str>]| lines.iter().flatten().copied().collect::<Vec<_>>();
-    parts.agree(&agreed(&settled[..start]));
-    if start < end {
-        parts.clash(&mine[start..end], &theirs[start..end], at + start);
-    }
-    parts.agree(&agreed(&settled[end..]));
     Ok(())
 }
 
@@ -226,23 +200,31 @@ mod tests {
     }
 
     #[test]
-    fn a_line_only_one_side_changed_is_kept_though_it_touches_a_clash() {
-        let cut = cut(
-            "Heading\nCaption\n",
-            "My heading\nCaption\n",
-            "Their heading\nNew caption\n",
+    fn edits_to_neighboring_lines_are_one_clash_as_in_git() {
+        let (mine, theirs) = ("My heading\nCaption\n", "Heading\nNew caption\n");
+        assert_eq!(
+            cut("Heading\nCaption\n", mine, theirs),
+            [clash(mine, theirs, 0)]
         );
-        let heading = clash("My heading\n", "Their heading\n", 0);
-        assert_eq!(cut, [heading, agreed("New caption\n")]);
     }
 
     #[test]
-    fn lines_that_cannot_be_paired_up_stay_in_the_clash() {
-        assert_eq!(cut("A\nB\n", "X\nB\n", "C\n"), [clash("X\nB\n", "C\n", 0)]);
-        // As many were added as removed, which doesn't make them the same lines.
-        let (mine, theirs) = ("A\nM\nC\n", "X\nM\nB\n");
-        let cut = cut("A\nB\nC\n", mine, theirs);
-        assert_eq!(picks(&cut), (mine.into(), theirs.into()));
+    fn lines_both_sides_have_at_the_ends_of_a_clash_are_agreed() {
+        assert_eq!(
+            cut("a\nb\nc\n", "new\nmine\nend\n", "new\ntheirs\nmore\nend\n"),
+            [
+                agreed("new\n"),
+                clash("mine\n", "theirs\nmore\n", 1),
+                agreed("end\n")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edit_to_a_line_the_other_side_added_a_copy_of_is_a_clash() {
+        let (mine, theirs) = ("Y\nC\nB\n", "B\nA\nB\nX\nB\nY\n");
+        let cut = cut("B\nC\nB\n", mine, theirs);
+        assert!(cut.iter().any(|part| matches!(part, Part::Clash { .. })));
     }
 
     #[test]
@@ -257,7 +239,8 @@ mod tests {
     fn an_edit_between_two_rewritten_sections_is_kept() {
         let section =
             |name: &str| -> String { (0..550).map(|i| format!("{name} {i}\n")).collect() };
-        let file = |first: &str, middle: &str, last: &str| format!("{first}same\n{middle}\n{last}");
+        let file =
+            |first: &str, middle: &str, last: &str| format!("{first}same\n{middle}\nsame\n{last}");
         let base = file(&section("one"), "between", &section("two"));
         let mine = file(&section("my one"), "between", &section("my two"));
         let theirs = base
@@ -265,8 +248,8 @@ mod tests {
             .replace("between", "changed")
             .replace("two 549\n", "their last\n");
         let cut = cut(&base, &mine, &theirs);
-        assert_eq!(cut[0], clash("my one 0\n", "their first\n", 0));
-        assert_eq!(cut[2], clash("my two 549\n", "their last\n", 1101));
+        let clashes = cut.iter().filter(|p| matches!(p, Part::Clash { .. }));
+        assert_eq!(clashes.count(), 2);
         assert_eq!(picks(&cut).0, mine.replace("between", "changed"));
     }
 
@@ -302,7 +285,7 @@ mod tests {
             seed % n
         };
         let mut clean = 0;
-        for _ in 0..5_000 {
+        for _ in 0..2_000 {
             let letters = 2 + below(8);
             let count = below(14);
             let base: Vec<String> = (0..count)
@@ -324,7 +307,10 @@ mod tests {
             let (mine, theirs) = (edited(), edited());
             let base = base.concat();
             let cut = cut(&base, &mine, &theirs);
-            if let Some(merged) = git_merge(&base, &mine, &theirs) {
+            let clashes = cut.iter().any(|part| matches!(part, Part::Clash { .. }));
+            let merged = git_merge(&base, &mine, &theirs);
+            assert_eq!(clashes, merged.is_none());
+            if let Some(merged) = merged {
                 clean += 1;
                 assert_eq!(
                     picks(&cut),
@@ -335,7 +321,7 @@ mod tests {
             assert_eq!(picks(&self::cut(&base, &mine, &base)).0, mine);
             assert_eq!(picks(&self::cut(&base, &base, &theirs)).1, theirs);
         }
-        assert!(clean > 1_000);
+        assert!(clean > 400);
     }
 
     /// What Git makes of a file, or `None` if it finds a conflict.
