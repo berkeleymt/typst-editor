@@ -64,6 +64,8 @@ fn current_renames<'a>(
     for rename in renames {
         let (from, to) = rename;
         if is(from, ChangeKind::Deleted)
+            // A link replaced by a file counts as deleted and added.
+            && !is(from, ChangeKind::Added)
             && is(to, ChangeKind::Added)
             && !current.iter().any(|(taken, _)| taken == from)
         {
@@ -2006,6 +2008,22 @@ mod tests {
             assert_eq!(signature.name().unwrap(), kept);
         }
         assert!(signature(&Author::new("Ada", "<>")).is_ok());
+    }
+
+    #[test]
+    fn a_file_that_took_a_renamed_links_place_is_kept() {
+        let change = |path: &str, kind| ChangedFile {
+            path: path.into(),
+            kind,
+            from: None,
+        };
+        let changed = vec![
+            change("moved.typ", ChangeKind::Added),
+            change("style.typ", ChangeKind::Deleted),
+            change("style.typ", ChangeKind::Added),
+        ];
+        let renames = [("style.typ".to_owned(), "moved.typ".to_owned())];
+        assert_eq!(with_renames(changed.clone(), &renames), changed);
     }
 
     fn put(path: &str, content: &str) -> Change {
