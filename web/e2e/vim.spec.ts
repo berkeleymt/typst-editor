@@ -159,25 +159,79 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   await page.keyboard.type('0lgd')
   await expect(cursorLine).toContainText('#let title(body)')
   await page.keyboard.press('Control+o')
-  await page.keyboard.press('x')
-  await expect(cursorLine).toHaveText('#let itle(body) = strong(body)')
+  await expect(cursorLine).toHaveText('#title[Hi]')
+  await page.keyboard.press('Control+i')
+  await expect(cursorLine).toContainText('#let title(body)')
 })
 
-test('Ctrl+O goes back to where the last jump in another file ended', async ({ startSession }) => {
-  const [alice] = await startSession({ 'one.typ': 'one\ntwo\nthree', 'two.typ': 'uno\ndos\ntres' }, 'Alice')
+test('Ctrl+O and Ctrl+I go through the places jumped from in every file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one\ntwo\nthree', 'two.typ': 'uno\ndos\ntres', 'three.typ': 'eins\nzwei' }, 'Alice')
   const { page } = alice
+  const content = page.locator('.cm-content')
   const cursorLine = page.locator('.cm-activeLine')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const edit = async (file: string) => {
+    await page.keyboard.type(`:e ${file}`)
+    await page.keyboard.press('Enter')
+  }
+  const back = async (line: string, keys = 'Control+o') => {
+    await page.keyboard.press(keys)
+    await expect(cursorLine).toHaveText(line)
+  }
   await alice.useVim()
   await alice.open('one.typ')
-  await page.locator('.cm-content').click()
-  await page.keyboard.type('gg0Ggg')
-  await alice.switchTo('two.typ')
-  await expect(page.locator('.cm-content')).toContainText('uno')
   await page.locator('.cm-line').first().click()
-  await page.keyboard.type('0G')
+  await page.keyboard.type('0j')
+  await edit('two.typ')
+  await expect(content).toContainText('uno')
+  await page.keyboard.type('G')
   await expect(cursorLine).toHaveText('tres')
+  await files.getByRole('row', { name: 'three.typ' }).click()
+  await expect(content).toContainText('eins')
+  await page.locator('.cm-line').first().click()
+
+  await back('tres')
+  await back('uno')
+  await back('two')
+  // Nothing before it.
+  await back('two')
+  await back('uno', 'Control+i')
+  await back('tres', 'Control+i')
+  await page.keyboard.type('2')
+  await back('two')
+
+  // Places move with the text.
+  await page.keyboard.type('Onew')
+  await page.keyboard.press('Escape')
+  await edit('two.typ')
+  await expect(content).toContainText('uno')
+  await back('new')
+  await back('eins')
+  await back('tres')
+  await back('two')
+})
+
+test('Ctrl+O finds renamed files, and passes over deleted ones', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one', 'two.typ': 'two', 'three.typ': 'three' }, 'Alice')
+  const { page } = alice
+  const content = page.locator('.cm-content')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  await alice.useVim()
+  await alice.open('one.typ')
+  await alice.rename('one.typ', 'first.typ')
+  await expect(page).toHaveURL(/first\.typ/)
+  for (const file of ['two', 'three']) {
+    await content.click()
+    await page.keyboard.type(`:e ${file}.typ`)
+    await page.keyboard.press('Enter')
+    await expect(content).toHaveText(file)
+  }
+  await alice.remove('two.typ')
+  await expect(files.getByRole('row', { name: 'two.typ' }).getByText('two.typ')).toHaveCSS('text-decoration-line', 'line-through')
+  await content.click()
   await page.keyboard.press('Control+o')
-  await expect(cursorLine).toHaveText('uno')
+  await expect(content).toHaveText('one')
+  await expect(page).toHaveURL(/first\.typ/)
 })
 
 test('vim messages are red only for problems', async ({ startSession }) => {

@@ -21,7 +21,7 @@ const styles = stylex.create({
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'text' | 'awareness' | 'language' | 'compareTo'>
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'text' | 'path' | 'awareness' | 'language' | 'compareTo'>
 
 export const ImageView = ({ src, path }: { src: string; path: string }) => (
   <div {...stylex.props(styles.imagePane)}>
@@ -57,7 +57,7 @@ export function CommittedSource({ workspace, commit, path, ...editor }: Committe
   )
 
   if (text === null) return <NotText path={path} />
-  return shared && <CodeEditor {...editor} text={shared.doc.getText('content')} awareness={shared.awareness} />
+  return shared && <CodeEditor {...editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
 }
 
 type LiveProps = EditorOptions & {
@@ -107,7 +107,7 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
   }, [onLiveText, path, text])
 
   if (state === 'gone') return <NotText path={path} />
-  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return text && awareness && <CodeEditor {...editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
 function useLiveFile(socket: SessionSocket, path: string, onMoved: (to: string) => void) {

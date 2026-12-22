@@ -37,6 +37,7 @@ import { useCommit } from '@/history/use-commit'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, logEntryQuery } from '@/lib/history'
+import { Jumps } from '@/lib/jumps'
 import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { findByName } from '@/lib/tree'
@@ -202,6 +203,7 @@ function Workspace({ slug }: { slug: string }) {
   const isUnsaved = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.unsaved ?? false)
 
   const [cursor] = useState(() => new Cursor())
+  const [jumps] = useState(() => new Jumps())
   const [goTo, setGoTo] = useState<SourcePlace | null>(null)
   const [reveal, setReveal] = useState<PagePlace | null>(null)
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
@@ -231,6 +233,7 @@ function Workspace({ slug }: { slug: string }) {
   const [deleting, setDeleting] = useState<string | null>(null)
 
   const show = (path: string | undefined, isRenamed = false) => {
+    jumps.leaveFor(path)
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
     // The changes, or a commit, stay in the editor's place while the file gets a new name.
@@ -329,6 +332,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** Tabs and the pinned preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
+    jumps.moved((path) => movedPath(path, from, to))
     tabs.moved(from, to)
     // A folder's deleted files stay where they were.
     const deleted = new Set(session?.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
@@ -362,6 +366,8 @@ function Workspace({ slug }: { slug: string }) {
   useEffect(() => {
     if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: show })
   })
+
+  useEffect(() => jumps.update({ has, open: show }))
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)
@@ -455,6 +461,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   function openAt(place: SourcePlace) {
     if (view === 'read') setView('split')
+    jumps.leaveFor(place.path)
     setGoTo({ ...place })
     if (place.path !== file || compared || openCommit) void navigate({ search: { file: place.path, changes: isChanges ? 'all' : undefined, at: browsed } })
   }
@@ -530,6 +537,7 @@ function Workspace({ slug }: { slug: string }) {
 
   const editorOptions = {
     marks,
+    jumps,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: goTo?.path === file ? goTo : null,
