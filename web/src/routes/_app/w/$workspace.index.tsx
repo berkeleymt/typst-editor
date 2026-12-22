@@ -58,6 +58,8 @@ import { color, radius } from '../../../ui/tokens.stylex'
 import { CommitDialog } from '@/workspace/commit-dialog'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
+import { KeptTextsBanner, KeptTextsButton } from '@/workspace/kept-texts'
+import { useNoticeToasts } from '@/workspace/notices'
 import { CommittedSource, ImageView, isImage, LiveSource, type LiveSourceHandle, useKeptOpen } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { useFileTabs } from '@/workspace/use-file-tabs'
@@ -83,6 +85,7 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
     await (session ? queryClient.ensureQueryData(sessionQuery(slug, session.id)) : queryClient.ensureQueryData(mainQuery(slug)))
   },
   component: WorkspacePage,
+  errorComponent: RefusedPage,
 })
 
 const nameOf = (path: string) => path.split('/').at(-1)!
@@ -97,6 +100,32 @@ function saveAs(name: string, bytes: ArrayBuffer) {
 }
 const never = () => () => {}
 const nobody: Present[] = []
+
+const isRefusal = (error: unknown) => error instanceof ApiError && (error.status === 403 || error.status === 404)
+
+function RefusedPage({ error }: { error: unknown }) {
+  const { workspace: slug } = Route.useParams()
+  if (!isRefusal(error)) throw error
+  return <NoAccess slug={slug} />
+}
+
+function NoAccess({ slug }: { slug: string }) {
+  const navigate = Route.useNavigate()
+  return (
+    <EmptyState
+      icon={<Lock size={20} />}
+      title="You no longer have access"
+      action={
+        <>
+          <Button onPress={() => void navigate({ to: '/' })}>Back to workspaces</Button>
+          <KeptTextsButton slug={slug} />
+        </>
+      }
+    >
+      Someone took you off this workspace, or it was deleted.
+    </EmptyState>
+  )
+}
 
 /** The workspace's files: the default branch, read only, until Edit joins the session everyone edits in. */
 function WorkspacePage() {
@@ -135,6 +164,7 @@ function Workspace({ slug }: { slug: string }) {
     return () => void unsubscribe()
   }, [socket, queryClient, slug])
   const connection = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.connection ?? 'connecting')
+  useNoticeToasts(slug, socket)
   const isUnsaved = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.unsaved ?? false)
 
   const [cursor] = useState(() => new Cursor())
@@ -262,7 +292,7 @@ function Workspace({ slug }: { slug: string }) {
   const liveId = workspace.sessions[0]?.id
   const lowered = useEffectEvent((id: string) => {
     const hasUnsent = hasUnsentEdits(id)
-    void keepUnsentTexts(id, 'read-only')
+    void keepUnsentTexts(slug, id, 'read-only')
     if (!isEditing && !hasUnsent) return
     if (isEditing) switchTo(false)
     toast({
@@ -353,6 +383,7 @@ function Workspace({ slug }: { slug: string }) {
     setGoTo({ ...place })
     if (place.path !== file) void navigate({ search: { file: place.path } })
   }
+  const openProblem = ({ place }: Problem) => place && openAt(place)
   async function showInPreview() {
     if (!compiled || !file || !at) return
     if (view === 'write') setView('split')
@@ -516,17 +547,7 @@ function Workspace({ slug }: { slug: string }) {
     </>
   )
 
-  if (refused instanceof ApiError && (refused.status === 403 || refused.status === 404)) {
-    return (
-      <EmptyState
-        icon={<Lock size={20} />}
-        title="You no longer have access"
-        action={<Button onPress={() => void navigate({ to: '/' })}>Back to workspaces</Button>}
-      >
-        Someone took you off {workspace.name}, or it was deleted.
-      </EmptyState>
-    )
-  }
+  if (isRefusal(refused)) return <NoAccess slug={slug} />
   if (!files || !at) {
     return (
       <Frame bar={bar}>
@@ -589,7 +610,7 @@ function Workspace({ slug }: { slug: string }) {
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
+            <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -609,6 +630,7 @@ function Workspace({ slug }: { slug: string }) {
                 </IconToggle>
               </div>
             </div>
+            <KeptTextsBanner slug={slug} />
             {conflicts.length > 0 && (
               <Banner
                 tone="warn"
@@ -639,6 +661,8 @@ function Workspace({ slug }: { slug: string }) {
                 onEnterPages={() => void (at && prepareJumps(at, compiled))}
                 reveal={reveal}
                 onProblems={setProblems}
+                open={file}
+                onOpenProblem={openProblem}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>

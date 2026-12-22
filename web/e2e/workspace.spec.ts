@@ -38,6 +38,16 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await expect(alice.preview.getByText('Intro')).toBeAttached({ timeout: 60_000 })
 })
 
+test('icons beside a name too long to fit line up with the others', async ({ startSession }) => {
+  const long = 'online-power-round-answer-sheets-for-every-room'
+  const [alice] = await startSession({ 'main.typ': 'Main', 'letters/a.typ': 'A', [`${long}/b.typ`]: 'B' }, 'Alice')
+  await alice.open('main.typ')
+  const files = alice.page.getByRole('treegrid', { name: 'Files' })
+  const icons = (row: string) =>
+    files.getByRole('row', { name: row }).locator('svg').evaluateAll((all) => all.map((icon) => [icon.getBoundingClientRect().x, icon.getBoundingClientRect().width]))
+  expect(await icons(long)).toEqual(await icons('letters'))
+})
+
 test('Enter does not create a file while the search is still running', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Project overview' }, 'Alice')
   await alice.open('main.typ')
@@ -195,7 +205,7 @@ test('closing the history brings back the open files', async ({ startSession }) 
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'History' }).click()
   await expect(page).toHaveURL(/\/history/)
-  await page.getByRole('navigation', { name: 'Location' }).getByRole('link').last().click()
+  await page.getByRole('navigation', { name: 'Location' }).getByRole('link', { name: alice.session.workspace }).click()
   await expect(page.locator('.cm-content')).toContainText('Main')
   await expect(page.getByRole('tab')).toHaveText([/other\.typ/, /main\.typ/])
 })
@@ -420,4 +430,37 @@ test('a line shows under the title of the files while they are scrolled', async 
   await expect(header).not.toHaveCSS('box-shadow', 'none')
   await page.mouse.wheel(0, -100)
   await expect(header).toHaveCSS('box-shadow', 'none')
+})
+
+test('a right click elsewhere moves the open menu there', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('drafts/intro.typ')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const menu = page.getByRole('menu', { name: 'File actions' })
+  // By position: a menu that is open hides the rows from assistive technology.
+  const spotIn = async (name: string, left: number) => {
+    const box = (await files.getByRole('row', { name, exact: true }).boundingBox())!
+    return { x: box.x + left, y: box.y + box.height / 2 }
+  }
+  // Each is further left, as the open menu covers what is below and to the right.
+  const spots = [await spotIn('drafts', 60), await spotIn('other.typ', 40), await spotIn('drafts', 20)]
+
+  for (const [i, { x, y }] of spots.entries()) {
+    await page.mouse.click(x, y, { button: 'right' })
+    await expect(menu).toHaveCount(1)
+    await expect(menu.getByRole('menuitem', { name: 'Folder history' })).toHaveCount(i === 1 ? 0 : 1)
+    await expect.poll(async () => Math.abs((await menu.boundingBox())!.y - y)).toBeLessThan(12)
+  }
+  // It has the keyboard, and a plain click still only closes it.
+  await page.keyboard.press('ArrowDown')
+  await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeFocused()
+  const { x, y } = await spotIn('other.typ', 10)
+  await page.mouse.click(x, y)
+  await expect(menu).toHaveCount(0)
+  await expect(page).toHaveURL(/intro\.typ/)
+
+  await page.mouse.click(x, y, { button: 'right' })
+  await menu.getByRole('menuitem', { name: 'Rename' }).click()
+  await expect(page.getByLabel('New name')).toHaveValue('other.typ')
 })
