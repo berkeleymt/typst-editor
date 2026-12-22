@@ -232,6 +232,57 @@ test('Ctrl+O finds renamed files, and passes over deleted ones', async ({ startS
   await expect(page).toHaveURL(/first\.typ/)
 })
 
+test('Ctrl+O goes back to another place on the same line', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'cat cat' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.content.click()
+  await page.keyboard.type('0*')
+  await page.keyboard.press('Control+o')
+  await page.keyboard.type('iA')
+  await expect(alice.content).toHaveText('Acat cat')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+i')
+  await page.keyboard.type('iB')
+  await expect(alice.content).toHaveText('Acat Bcat')
+})
+
+test('Ctrl+O finds a file that someone else renamed', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'one.typ': 'one', 'two.typ': 'two' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('one.typ')
+  await alice.content.click()
+  await page.keyboard.type(':e two.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.content).toHaveText('two')
+  await bob.rename('one.typ', 'first.typ')
+  await expect(alice.fileRow('first.typ')).toBeVisible()
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(alice.content).toHaveText('one')
+  await expect(page).toHaveURL(/first\.typ/)
+})
+
+test('Ctrl+O goes to the end of a file with Windows line endings that is shorter now', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one\r\ntwo\r\nend', 'two.typ': 'uno' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('one.typ')
+  await alice.content.click()
+  await page.keyboard.type('Gonot committed')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type(':e two.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.content).toHaveText('uno')
+  await alice.chooseFromMore('Stop editing')
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(page.locator('.cm-activeLine')).toHaveText('end')
+})
+
 test('vim messages are red only for problems', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'cat cat\ndog\ncat' }, 'Alice')
   const { page } = alice

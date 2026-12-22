@@ -40,7 +40,11 @@ export class Jumps {
   add(state: EditorState, offset: number) {
     const lineOf = (offset: number) => state.doc.lineAt(Math.min(offset, state.doc.length)).number
     // Each line is there once, where it was last.
-    this.list = this.list.filter((jump) => jump.path !== this.path || lineOf(jump.offset) !== lineOf(offset))
+    this.put(offset, (old) => lineOf(old) === lineOf(offset))
+  }
+
+  private put(offset: number, replaces: (old: number) => boolean) {
+    this.list = this.list.filter((jump) => jump.path !== this.path || !replaces(jump.offset))
     this.list.push({ path: this.path, offset })
     this.list = this.list.slice(-MOST)
     this.index = this.list.length
@@ -56,7 +60,9 @@ export class Jumps {
   /** Goes `by` places forward, or back when negative. Gives the offset when that is in the open file, and otherwise opens the other one. */
   walk(state: EditorState, by: number): number | undefined {
     if (by < 0 && this.index === this.list.length) {
-      this.add(state, state.selection.main.head)
+      // The place to go back to can be on this same line.
+      const { head } = state.selection.main
+      this.put(head, (old) => old === head)
       this.index--
     }
     let to = this.index + by

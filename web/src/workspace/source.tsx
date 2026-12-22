@@ -205,7 +205,8 @@ function openAhead(socket: SessionSocket, path: string) {
 const keptOpen = new WeakMap<SessionSocket, Map<string, LiveFile>>()
 
 /** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */
-export function useKeptOpen(socket: SessionSocket | null, path: string | undefined) {
+export function useKeptOpen(socket: SessionSocket | null, path: string | undefined, onMoved: (from: string, to: string) => void) {
+  const moved = useEffectEvent(onMoved)
   useEffect(() => {
     if (!socket || !path) return
     const files = keptOpen.get(socket) ?? new Map<string, LiveFile>()
@@ -219,7 +220,10 @@ export function useKeptOpen(socket: SessionSocket | null, path: string | undefin
         // Another file can be made at this path later, or already have its name.
         stop()
         if (files.get(path) === file) files.delete(path)
-        if (file.movedTo) keep(file.movedTo)
+        if (file.movedTo) {
+          moved(path, file.movedTo)
+          keep(file.movedTo)
+        }
         socket.release(file)
       })
     }

@@ -1,6 +1,6 @@
 import { indentWithTab } from '@codemirror/commands'
 import { type Diagnostic, setDiagnostics } from '@codemirror/lint'
-import { Compartment, EditorState, type Extension, type Text } from '@codemirror/state'
+import { Compartment, EditorState, type Extension, Text } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
@@ -147,7 +147,8 @@ export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly
   const comparedAtStart = useEffectEvent(() => compareWith(compareTo ?? null))
 
   useEffect(() => {
-    const doc = text.toString()
+    // Its length can differ from the string's: a Windows line ending counts as one.
+    const doc = Text.of(text.toString().split(/\r\n?|\n/))
     const { jumps, path } = jumpsAtStart()
     const cursor = jumps.startIn(path, doc.length)
     const editor = new EditorView({

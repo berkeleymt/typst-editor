@@ -287,7 +287,7 @@ function Workspace({ slug }: { slug: string }) {
     return byPath
   }, [others])
   const loadAhead = useLoadAhead(socket, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
-  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined)
+  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, (from, to) => jumps.moved((path) => movedPath(path, from, to)))
 
   // The preview follows the open file unless it is kept on one.
   const pinKey = `typst-editor:main:${slug}`
