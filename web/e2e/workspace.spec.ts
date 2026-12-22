@@ -226,7 +226,7 @@ test("a new workspace takes its repository's name, also in its address", async (
   await page.getByLabel('Repository').fill(`bmt/${name}`)
   await page.getByRole('button', { name: 'Add workspace' }).click()
   await page.getByRole('link', { name }).click()
-  await expect(page).toHaveURL(`/bmt/${name}`)
+  await expect(page).toHaveURL(`/bmt/${name}/main.typ`)
   const location = page.getByRole('navigation', { name: 'Location' })
   await expect(location).toHaveText(`bmt/${name}`)
   await expect(page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ' })).toBeVisible()
@@ -262,7 +262,7 @@ test('links from before addresses had the repository and the file in them still 
   await expect(page).toHaveURL(`${session.page('main.typ')}?changes=all`)
 
   await page.goto(old)
-  await expect(page).toHaveURL(session.workspacePage)
+  await expect(page).toHaveURL(session.page('main.typ'))
   await page.goto(`${old}/history?path=main.typ`)
   await expect(page).toHaveURL(`${session.workspacePage}/-/history?path=main.typ`)
   await page.getByRole('button', { name: 'Browse this version' }).click()

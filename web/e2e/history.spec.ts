@@ -315,7 +315,7 @@ test('the whole workspace is restored without committing it', async ({ startSess
   // Nothing was committed.
   await expect(versions(page).getByRole('option', { name: 'Rewrite' })).toHaveCount(1)
   await page.getByRole('button', { name: 'Open workspace' }).click()
-  await expect(page).toHaveURL((url) => url.pathname === alice.session.workspacePage)
+  await expect(page).toHaveURL(alice.session.page('main.typ'))
 })
 
 test("others' edits are not replaced unasked when their times can't be read", async ({ startSession }) => {
@@ -429,7 +429,7 @@ test('the whole workspace can be browsed as it was, with its preview', async ({ 
   await location.getByRole('link', { name: 'History' }).click()
   await expect(shown(page)).toHaveAccessibleName('Change main.typ, part.typ')
   await location.getByRole('link').last().click()
-  await expect(page).toHaveURL((url) => url.pathname === alice.session.workspacePage)
+  await expect(page).toHaveURL(alice.session.page('main.typ'))
 })
 
 test("an old file that doesn't compile doesn't show another file's pages", async ({ startSession }) => {
