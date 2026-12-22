@@ -33,8 +33,11 @@ test('sections fold, and a folded heading shows that something in it changed', a
   await expect(lines.first()).not.toContainText('!')
   await expect(lines).toHaveCount(8)
 
-  await page.locator('.cm-foldPlaceholder').click()
+  // Clicking the heading's mark opens the section at what changed.
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: ['c'], after: ['c!'] })
   await expect.poll(() => alice.markedLines()).toEqual(['5 changed'])
+  await alice.clickMark(1)
 
   // Lines gone right after a section are not inside it.
   await bob.deleteLastCharacters(5, 1)

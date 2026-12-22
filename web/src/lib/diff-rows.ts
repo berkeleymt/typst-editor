@@ -38,12 +38,22 @@ export function diffRows(before: string, after: string): DiffRow[] {
 }
 
 function markWords(before: Line, after: Line, oldText: string, newText: string) {
-  const words = diffWordsWithSpace(oldText, newText)
+  const words = changedWords(oldText, newText)
+  if (!words) return
+  before.spans = words.before
+  after.spans = words.after
+}
+
+/** What changed inside a line; null when too little stayed the same for that to say much. */
+export function changedWords(before: string, after: string): { before: Span[]; after: Span[] } | null {
+  const words = diffWordsWithSpace(before, after)
   const kept = words.filter((w) => !w.added && !w.removed).reduce((n, w) => n + w.value.trim().length, 0)
   // Lines with little in common are a replacement; marking scraps of them only adds noise.
-  if (kept < Math.max(oldText.length, newText.length) * 0.35) return
-  before.spans = words.filter((w) => !w.added).map((w) => ({ text: w.value, changed: !!w.removed }))
-  after.spans = words.filter((w) => !w.removed).map((w) => ({ text: w.value, changed: !!w.added }))
+  if (kept < Math.max(before.length, after.length) * 0.35) return null
+  return {
+    before: words.filter((w) => !w.added).map((w) => ({ text: w.value, changed: !!w.removed })),
+    after: words.filter((w) => !w.removed).map((w) => ({ text: w.value, changed: !!w.added })),
+  }
 }
 
 export type Pick = 'mine' | 'theirs' | 'both'

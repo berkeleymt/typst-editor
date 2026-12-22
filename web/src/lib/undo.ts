@@ -20,6 +20,13 @@ function step(view: EditorView, direction: 'undo' | 'redo') {
   return true
 }
 
+/** Makes one edit undoable by itself, apart from what was typed just before and after it. */
+export function asOwnStep(view: EditorView, edit: () => void) {
+  view.state.facet(undoManager)?.stopCapturing()
+  edit()
+  view.state.facet(undoManager)?.stopCapturing()
+}
+
 /** Makes each vim command, and each visit to insert mode, its own undo step. */
 const vimSteps = ViewPlugin.define((view) => {
   let vim = getCM(view)

@@ -85,6 +85,21 @@ export class Person {
     })
   }
 
+  /** Clicks the nth mark in the gutter, counting from 1. */
+  async clickMark(n: number) {
+    await this.page.locator('.cm-changeGutter .cm-change').nth(n - 1).click()
+  }
+
+  /** What an opened change shows was there before, and the new lines it points out. */
+  openedChange(): Promise<{ before: string[]; after: string[] }> {
+    return this.content.evaluate((content) => {
+      const copy = content.cloneNode(true) as HTMLElement
+      copy.querySelectorAll('.cm-ySelectionCaret').forEach((caret) => caret.remove())
+      const texts = (selector: string) => [...copy.querySelectorAll(selector)].map((line) => line.textContent)
+      return { before: texts('.cm-before-line'), after: texts('.cm-newLine') }
+    })
+  }
+
   /** Puts the cursor at the end of a line, counting from 1. */
   async goToEndOf(line: number) {
     await this.content.locator('.cm-line').nth(line - 1).click()

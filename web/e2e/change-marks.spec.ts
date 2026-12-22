@@ -55,3 +55,58 @@ test('a paste too long to compare line by line is still taken, and marked', asyn
   expect(marks.length).toBeGreaterThan(10)
   expect(marks.every((mark) => mark.endsWith(' added'))).toBe(true)
 })
+
+test('clicking a mark shows the change, and reverting it leaves the others', async ({ startSession }) => {
+  const original = 'One\nTwo\nThree\nFour\nFive\nSix'
+  const [alice, bob] = await startSession({ 'main.typ': original }, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  const change = alice.page.getByRole('group', { name: 'Change' })
+  const revert = change.getByRole('button', { name: 'Revert' })
+  await alice.typeAtEndOf(1, ' more')
+  await alice.typeAtEndOf(2, '\nNew')
+  await alice.deleteLastCharacters(5, '\nFour'.length)
+  await alice.deleteLastCharacters(6, '\nSix'.length)
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '3 added', '5 removed', '5 removedBelow'])
+
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: ['One'], after: ['One more'] })
+  await expect(alice.page.locator('.cm-newText')).toHaveText(' more')
+  await alice.clickMark(1)
+  await expect(change).toBeHidden()
+
+  // Follows what others type in it, and closes when that puts it back.
+  await alice.clickMark(1)
+  await bob.typeAtEndOf(1, '!')
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['One'], after: ['One more!'] })
+  await bob.deleteLastCharacters(1, ' more!'.length)
+  await expect(change).toBeHidden()
+
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: [], after: ['New'] })
+  await revert.click()
+  await expect(change).toBeHidden()
+  await expect.poll(() => bob.text()).toBe('One\nTwo\nThree\nFive')
+  await alice.undo()
+  await expect.poll(() => bob.text()).toBe('One\nTwo\nNew\nThree\nFive')
+  await alice.clickMark(1)
+  await revert.click()
+
+  await alice.clickMark(2)
+  expect(await alice.openedChange()).toEqual({ before: ['Six'], after: [] })
+  await revert.click()
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: ['Four'], after: [] })
+  await revert.click()
+  await expect.poll(() => bob.text()).toBe(original)
+  await expect.poll(() => alice.savedText('main.typ')).toBe(original)
+  expect(await alice.markedLines()).toEqual([])
+})
+
+test('reverting the last change puts the final newline back too', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\n' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.deleteLastCharacters(3, '\nTwo\n'.length)
+  await alice.clickMark(1)
+  await alice.page.getByRole('button', { name: 'Revert' }).click()
+  await expect.poll(() => alice.savedText('main.typ')).toBe('One\nTwo\n')
+})

@@ -40,6 +40,8 @@ const colors: [string, string][] = [
   ['Accent', color.accent],
   ['Selected', color.accentSoft],
   ['Added, saved', color.ok],
+  ['Edited', color.changed],
+  ['Edited, as a bar', color.changedBar],
   ['Warning', color.warn],
   ['Error, deleted', color.bad],
 ]
