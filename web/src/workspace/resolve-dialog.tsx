@@ -225,7 +225,7 @@ function ClashSides({ clash, number, count, branch, by, choice, onChoose }: Clas
   const theirs = choice.theirs ?? shownText(clash.theirs)
   const { pick } = choice
   const side = (own: Pick) => ({ isPicked: pick === own || pick === 'both', isDropped: !!pick && pick !== own && pick !== 'both', onPick: () => onChoose({ pick: own }) })
-  const result = pick && shownText(settledText([clash], { [clash.key]: choice }))
+  const result = pick && settledText([clash], { [clash.key]: choice })
   return (
     <div role="group" aria-label={`Conflict ${number} of ${count}`} {...stylex.props(styles.clash)}>
       <div {...stylex.props(styles.sides)}>
@@ -245,7 +245,7 @@ function ClashSides({ clash, number, count, branch, by, choice, onChoose }: Clas
       {result !== undefined && (
         <section aria-label="Result" {...stylex.props(styles.result)}>
           <h3 {...stylex.props(styles.resultTitle)}>{result === '' ? 'These lines will be gone from the file.' : 'What the file will say'}</h3>
-          {result !== '' && <ClashText key={result} label="Result" initial={result} />}
+          {result !== '' && <ClashText key={result} label="Result" initial={shownText(result)} />}
         </section>
       )}
     </div>

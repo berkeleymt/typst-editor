@@ -105,3 +105,29 @@ test('a file named like a built-in property can be settled', async ({ startSessi
   await expect(dialog).toHaveCount(0)
   await expectText([alice], 'constructor', 'Text pushed')
 })
+
+test('the result tells a kept blank line from lines that go away', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\n' }, 'Alice')
+  const { page } = alice
+  const { repo } = alice.session
+  await alice.replace('main.typ', '\nTwo\n')
+  await alice.open('main.typ')
+  server.push(repo, { 'main.typ': 'One pushed\nTwo\n' })
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  const dialog = page.getByRole('dialog')
+  const mine = dialog.getByRole('region', { name: 'This session' }).getByRole('button', { name: 'Use this' })
+  const result = dialog.getByRole('region', { name: 'Result' })
+  await mine.click()
+  await expect(result).toContainText('What the file will say')
+  await expect(result.locator('.cm-line')).toHaveCount(1)
+  await dialog.getByRole('button', { name: 'Settle this file' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => alice.savedText('main.typ')).toBe('\nTwo\n')
+
+  await alice.commit('Blank')
+  await alice.replace('main.typ', 'Two\n')
+  server.push(repo, { 'main.typ': 'Three\nTwo\n' })
+  await page.getByRole('button', { name: 'Resolve' }).click()
+  await mine.click()
+  await expect(result).toHaveText('These lines will be gone from the file.')
+})
