@@ -213,7 +213,6 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     }
 }
 
-/// The two places are 26 hours apart, so it is never the same day in both.
 #[tokio::test]
 async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
     let app = App::start().await;
@@ -266,6 +265,7 @@ async fn jumping_from_a_chapter_heading_skips_the_table_of_contents() {
     }
 }
 
+/// The two places are 26 hours apart, so it is never the same day in both.
 #[tokio::test]
 async fn a_pdf_has_the_date_where_the_person_is() {
     let app = App::start().await;
@@ -281,6 +281,68 @@ async fn a_pdf_has_the_date_where_the_person_is() {
         let path = format!("/api/w/docs/main/pdf?main={main}&utc_offset={minutes}");
         let pdf = ada.get(&path).await.ok();
         assert!(pdf.body.starts_with(b"%PDF"), "{main}");
+    }
+}
+
+/// A PDF opens in a tab of its own, which shows whatever the server answers.
+#[tokio::test]
+async fn what_keeps_a_pdf_from_being_made_is_readable() {
+    let app = App::start().await;
+    let files = [
+        ("main.typ", "= Title\n#missing\n"),
+        ("table.typ", "#json(\"data.json\")\n"),
+        ("data.json", "{\n  \"a\": 1\n  \"b\": 2\n}\n"),
+        ("marked.typ", "#csv(\"marked.csv\")\n"),
+        ("marked.csv", "\u{feff}a,b\nc\nx,y\n"),
+        ("windows.typ", "#csv(\"windows.csv\")\n"),
+        ("windows.csv", "a,b\r\nc\r\n"),
+        ("mac.typ", "#csv(\"mac.csv\")\n"),
+        ("mac.csv", "a,b\rc\r"),
+    ];
+    app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for (main, place) in [
+        ("main", "main.typ, line 2: unknown variable: missing"),
+        ("table", "data.json, line 3: failed to parse JSON"),
+        ("marked", "marked.csv, line 2: failed to parse CSV"),
+        ("windows", "windows.csv, line 2: failed to parse CSV"),
+        ("mac", "mac.csv, line 2: failed to parse CSV"),
+    ] {
+        let answer = ada
+            .get(&format!("/api/w/docs/main/pdf?main={main}.typ"))
+            .await
+            .expect(StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(answer.headers["content-type"], "text/plain; charset=utf-8");
+        let text = String::from_utf8(answer.body).unwrap();
+        let start = format!("Couldn't make {main}.pdf: the document has errors.\n\n{place}");
+        assert!(text.starts_with(&start), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_pdf_is_named_after_its_file_in_any_script() {
+    let app = App::start().await;
+    app.workspace(
+        "docs",
+        &[("试卷.typ", "Hello\n"), ("a \"b\".typ", "Hello\n")],
+    )
+    .await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    for (main, name) in [
+        (
+            "%E8%AF%95%E5%8D%B7.typ",
+            "inline; filename=\"document.pdf\"; filename*=UTF-8''%E8%AF%95%E5%8D%B7.pdf",
+        ),
+        (
+            "a%20%22b%22.typ",
+            "inline; filename=\"a b.pdf\"; filename*=UTF-8''a%20%22b%22.pdf",
+        ),
+    ] {
+        let path = format!("/api/w/docs/main/pdf?main={main}");
+        let pdf = ada.get(&path).await.ok();
+        assert_eq!(pdf.headers["content-disposition"], name);
     }
 }
 
@@ -308,6 +370,40 @@ async fn a_search_hit_shows_the_match_and_where_it_is() {
     let shown = hits[0]["text"].as_str().unwrap();
     assert!(shown.contains("word Badger sett. word"), "{shown}");
     assert!(shown.chars().count() <= 201, "{shown}");
+}
+
+#[tokio::test]
+async fn search_reads_the_encodings_excel_saves() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let row = "name;café\n";
+    let utf16: Vec<u8> = "\u{feff}"
+        .encode_utf16()
+        .chain(row.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    remote.push_bytes(
+        "Add tables",
+        &[
+            ("ansi.csv", b"name;caf\xe9\n"),
+            ("unicode.csv", &utf16),
+            ("photo.jpg", b"\xff\xd8\xff\xe0\x10caf\xe9"),
+            ("plot.pdf", b"%PDF-1.4\n%\xe2\xe3\n/Title (caf\xe9)\n"),
+        ],
+    );
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    ada.get("/api/w/docs/main").await.ok();
+
+    let hits = ada.get("/api/w/docs/main/search?q=caf%C3%A9").await.json();
+    let found: Vec<_> = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| (hit["path"].as_str().unwrap(), hit["text"].as_str().unwrap()))
+        .collect();
+    let row = row.trim();
+    assert_eq!(found, [("ansi.csv", row), ("unicode.csv", row)]);
 }
 
 #[tokio::test]

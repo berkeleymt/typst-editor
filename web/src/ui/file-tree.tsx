@@ -234,7 +234,7 @@ export function FileTree({ title, files, selected, changes, renames, people, can
                 ) : (
                   <span {...stylex.props(styles.spacer)} />
                 )}
-                <Icon size={15} weight={node.path === selected ? 'fill' : 'regular'} {...stylex.props(styles.icon)} />
+                <Icon size={15} {...stylex.props(styles.icon)} />
                 {isNaming ? (
                   nameField(node.name)
                 ) : (
