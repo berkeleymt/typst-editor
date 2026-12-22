@@ -1408,18 +1408,15 @@ async fn log_people(
     let ids = author_ids(&state).await?;
     let (repo, head) = main_now(&state, &access.workspace).await?;
     let authors = repo.run(move |r| ops::authors(r, head, LOG_DEPTH)).await?;
-    let saved =
-        db::workspace_saved_versions(&state.db, access.workspace.id, None, None, None, None)
-            .await?;
+    let replacers = db::workspace_replacers(&state.db, access.workspace.id).await?;
 
     let committed = authors.into_iter().map(|(name, email)| LogAuthor {
         id: ids.get(&email.to_lowercase()).cloned(),
         name,
     });
-    let replaced = saved.into_iter().map(|saved| LogAuthor {
-        id: Some(saved.user_id),
-        name: saved.user_name,
-    });
+    let replaced = replacers
+        .into_iter()
+        .map(|(id, name)| LogAuthor { id: Some(id), name });
     let mut seen = HashSet::new();
     let mut people: Vec<LogAuthor> = committed
         .chain(replaced)
