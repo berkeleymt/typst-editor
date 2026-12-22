@@ -422,6 +422,7 @@ async fn discard_session(
     // dropped: a closed session with people still in it would lose their edits.
     tokio::spawn(async move {
         // Not while a commit is under way, which needs the session until it is done.
+        // If the latest edits can't be saved first, the session stays as it is.
         let closed = state
             .collab
             .exclusive(&ctx, move || async move {
@@ -432,10 +433,10 @@ async fn discard_session(
                 .await;
                 (closed, None)
             })
-            .await;
+            .await?;
         // Cuts off whoever is connected; their browsers find the session gone.
         state.collab.close(session_id).await;
-        closed?
+        closed
     })
     .await
     .map_err(anyhow::Error::from)??;
