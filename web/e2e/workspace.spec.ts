@@ -59,7 +59,7 @@ test('Enter does not create a file while the search is still running', async ({ 
 test("pages of a draft go away with it when the branch's file has errors", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': '#missing' }, 'Alice')
   await alice.open('main.typ')
-  const problems = alice.page.getByRole('list', { name: 'Problems' })
+  const problems = alice.page.getByText('1 error', { exact: true })
   const pages = alice.page.locator('.typst-pages .sheet')
   await expect(problems).toBeVisible()
   await alice.deleteLastCharacters(1, '#missing'.length)

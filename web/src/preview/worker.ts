@@ -152,15 +152,20 @@ function rootOf(d: RawDiagnostic) {
   return `${UniversePackages.ROOT}${name}/${version}`
 }
 
+/** The lines of the file a diagnostic is in, as the compiler read them. */
+function linesOf(d: RawDiagnostic): string[] {
+  const path = rootOf(d) + d.path
+  return (live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))).split('\n')
+}
+
+/** Part of a line by Typst's columns, which count characters; JavaScript would count an emoji as two. */
+const sliceOf = (line: string | undefined, from: number, to: number) => [...(line ?? '')].slice(from, to).join('')
+
 /** The path or package name a diagnostic is about, if it is written out there in quotes. */
 function quotedAt(d: RawDiagnostic): string | undefined {
-  const path = rootOf(d) + d.path
-  const text = live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))
   const { start, end } = spanOf(d)
   if (start.line !== end.line) return undefined
-  // Typst counts characters; JavaScript would count an emoji as two.
-  const written = [...(text.split('\n')[start.line] ?? '')].slice(start.column, end.column).join('')
-  return /^"([^"\\]*)"$/.exec(written)?.[1]
+  return /^"([^"\\]*)"$/.exec(sliceOf(linesOf(d)[start.line], start.column, end.column))?.[1]
 }
 
 /** A path written in the file `from`, as a path from the root. */
@@ -203,12 +208,16 @@ function explain(d: RawDiagnostic): string {
 function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   const list: Diagnostic[] = []
   for (const d of raw) {
-    const { line, column } = spanOf(d).start
+    const { start, end } = spanOf(d)
+    const lines = linesOf(d)
+    const columnOf = ({ line, column }: typeof start) => sliceOf(lines[line], 0, column).length + 1
     const place: DiagnosticPlace = {
       path: d.path.replace(/^\//, ''),
       package: d.package || undefined,
-      line: line + 1,
-      column: column + 1,
+      line: start.line + 1,
+      column: columnOf(start),
+      endLine: end.line + 1,
+      endColumn: columnOf(end),
       message: explain(d),
     }
     // After each error come the places that led to it, as hints.

@@ -31,6 +31,7 @@ import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
+import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
 import { People } from '@/ui/avatar'
 import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
@@ -79,6 +80,7 @@ export const Route = createFileRoute('/_app/w/$workspace/')({
 
 const nameOf = (path: string) => path.split('/').at(-1)!
 const failed = (title: string, e: unknown) => toast({ tone: 'bad', title, detail: e instanceof Error ? e.message : String(e) })
+const NO_PROBLEMS: Problem[] = []
 const never = () => () => {}
 const nobody: Present[] = []
 
@@ -137,7 +139,7 @@ function Workspace({ slug }: { slug: string }) {
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
-  const [errors, setErrors] = useState(0)
+  const [found, setFound] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
   const [relative, setRelative] = useStoredSwitch('typst-editor:relative-numbers')
@@ -301,7 +303,12 @@ function Workspace({ slug }: { slug: string }) {
   ]
   useCommands(commands)
 
+  const problems = compiled ? found : NO_PROBLEMS
+  const marks = useMemo(() => marksIn(problems, file), [problems, file])
+  const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
+
   const editorOptions = {
+    marks,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: goTo?.path === file ? goTo : null,
@@ -450,6 +457,7 @@ function Workspace({ slug }: { slug: string }) {
                   changes={sessionId ? changes : undefined}
                   renames={renames}
                   people={people}
+                  errors={errorFiles}
                   canEdit={sessionId !== null}
                   onSelect={show}
                   onKeep={tabs.keep}
@@ -477,7 +485,7 @@ function Workspace({ slug }: { slug: string }) {
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            {isPreviewShown && <Problems count={errors} onPress={() => setView('split')} />}
+            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
             <StatusSpace />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -513,10 +521,10 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.source)}>{source()}</div>
           </Pane>
         )}
-        {isPreviewShown && (
+        {compiled && (
           <>
-            {isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
-            <Pane width={isSourceShown ? previewWidth : undefined}>
+            {isPreviewShown && isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
+            <Pane width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
               <Preview
                 filesUrl={`${at}/files`}
                 version={sessionId ?? 'committed'}
@@ -525,8 +533,7 @@ function Workspace({ slug }: { slug: string }) {
                 live={sessionId ? liveText : null}
                 onClickPage={(place) => void showInSource(place)}
                 reveal={reveal}
-                onOpenProblem={openAt}
-                onErrors={setErrors}
+                onProblems={setFound}
                 actions={
                   <>
                     <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>

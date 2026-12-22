@@ -1,0 +1,66 @@
+/** Errors in a document: where they are marked, and what stays of the preview. */
+import { expect, test } from './support/fixtures.ts'
+
+/** The first preview waits for the compiler to load. */
+const FIRST = { timeout: 90_000 }
+
+test('an error is underlined where it is, marked in the tree and listed, and the last pages stay', async ({ startSession }) => {
+  const [person] = await startSession(
+    { 'main.typ': 'Welcome, badgers.\n\n#include "handbook/check-in.typ"\n', 'handbook/check-in.typ': 'Doors open at nine.\n' },
+    'Alice',
+  )
+  const { page } = person
+  const pages = page.locator('.typst-pages')
+  const underlined = page.locator('.cm-lintRange-error')
+  const marked = (file: string) => page.getByRole('row', { name: file }).getByRole('img', { name: 'Has errors' })
+  await person.open('main.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await expect(pages).toContainText('Doors open at nine.', FIRST)
+
+  // Characters outside the basic plane count as one to Typst and two to the editor.
+  await person.replace('handbook/check-in.typ', 'Doors open.\n\n🦡🦡 #late and #text(size: 11)[soon]\n')
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  await expect(marked('check-in.typ')).toBeVisible()
+  await expect(marked('main.typ')).toHaveCount(0)
+  await expect(underlined).toHaveCount(0)
+  await expect(pages).toContainText('Doors open at nine.')
+  await expect(pages).toHaveCSS('opacity', '0.6')
+
+  await page.getByRole('button', { name: '1 error' }).click()
+  await page.getByRole('dialog', { name: 'Problems' }).getByRole('button', { name: /unknown variable: late.*handbook\/check-in\.typ:3/ }).click()
+  await expect(underlined).toHaveText('late')
+  await expect(page.locator('.cm-content')).toBeFocused()
+  await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
+  await underlined.hover()
+  await expect(page.locator('.cm-tooltip-lint')).toHaveText('unknown variable: late')
+
+  // With the preview hidden, errors still show.
+  await page.getByRole('button', { name: 'Hide preview' }).click()
+  await person.replaceText('Doors open at ten.\n')
+  await expect(underlined).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '1 error' })).toHaveCount(0)
+  await expect(marked('check-in.typ')).toHaveCount(0)
+  await person.replaceText('#')
+  await expect(underlined).toHaveText('#')
+  await person.replaceText('Doors open at ten.\n')
+  await page.getByRole('button', { name: 'Show preview' }).click()
+  await expect(pages).toContainText('Doors open at ten.')
+  await expect(pages).toHaveCSS('opacity', '1')
+})
+
+test('an error inside a package is marked where the document uses it', async ({ startSession }) => {
+  const [person] = await startSession(
+    {
+      'main.typ': '#import "@local/seal:0.1.0": stamp\n#stamp()\n',
+      'packages/seal/0.1.0/typst.toml': '[package]\nname = "seal"\nversion = "0.1.0"\nentrypoint = "lib.typ"\n',
+      'packages/seal/0.1.0/lib.typ': '#let stamp() = text(size: 11)[Seal]\n',
+    },
+    'Alice',
+  )
+  const { page } = person
+  await person.open('main.typ')
+  await expect(page.locator('.cm-lintRange-error')).toHaveText('stamp()', FIRST)
+  await expect(page.getByText('No pages to show')).toBeVisible()
+  await page.getByRole('button', { name: '1 error' }).click()
+  await expect(page.getByRole('dialog', { name: 'Problems' })).toContainText(/expected length, found integer.*lib\.typ:1.*from main\.typ:2/)
+})
