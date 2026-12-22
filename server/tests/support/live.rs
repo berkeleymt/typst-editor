@@ -47,6 +47,7 @@ pub struct Live {
     pub received: usize,
     /// Other things the server announced to the session, as JSON.
     pub notices: Vec<serde_json::Value>,
+    people: serde_json::Value,
     /// Cursor updates received, by file.
     pub awareness: Vec<(String, Vec<u8>)>,
 }
@@ -82,6 +83,7 @@ impl Live {
             pongs: 0,
             received: 0,
             notices: Vec::new(),
+            people: serde_json::Value::Null,
             awareness: Vec::new(),
         })
     }
@@ -224,6 +226,8 @@ impl Live {
                 let notice: serde_json::Value = serde_json::from_str(text.as_str())?;
                 if notice["type"] == "tree" {
                     self.tree_changes += 1;
+                } else if notice["type"] == "people" {
+                    self.people = notice["people"].clone();
                 } else {
                     self.notices.push(notice);
                 }
@@ -275,6 +279,27 @@ impl Live {
             .send(Message::Text("ping".into()))
             .await
             .unwrap();
+    }
+
+    /// Says which file this browser shows.
+    pub async fn look_at(&mut self, path: Option<&str>) {
+        let message = serde_json::json!({ "type": "looking", "path": path });
+        self.socket
+            .send(Message::Text(message.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    /// Who is here as the server last said: ids with the files they have open.
+    pub fn here(&self) -> Vec<(String, Vec<String>)> {
+        let people = self.people.as_array().cloned().unwrap_or_default();
+        people
+            .iter()
+            .map(|p| {
+                let paths = serde_json::from_value(p["paths"].clone()).unwrap();
+                (p["id"].as_str().unwrap().to_owned(), paths)
+            })
+            .collect()
     }
 
     /// Asks to hear once every edit sent so far is stored.
