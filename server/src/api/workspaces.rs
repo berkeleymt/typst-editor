@@ -1943,6 +1943,9 @@ async fn resolve(
             "error": "the file changed since this was decided; look at its new versions",
             "stale": true,
         }))),
+        Resolved::Folder => Err(bad(
+            "main has a folder with this name; rename the file, or take main's version",
+        )),
         Resolved::NotText => Err(bad(
             "a deleted file or one that isn't text can only be settled by keeping one side",
         )),

@@ -552,3 +552,119 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     session.commit("Plain").await.ok();
     assert_eq!(remote.parents(remote.head()).len(), 1);
 }
+
+/// Main gets a file named like a folder the session added files in. The
+/// session keeps receiving outside changes to other files, and taking main's
+/// file drops the session's folder.
+#[tokio::test]
+async fn a_file_pushed_where_the_session_has_a_folder_can_be_settled() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("forms/waiver.typ", "Waiver.\n").await.ok();
+    remote.push("A file called forms", &[("forms", "A file.\n")]);
+    remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
+    let followed =
+        support::eventually(async || session.read("other.typ").await.text() == "Main's other.\n")
+            .await;
+    assert!(followed, "the session stopped taking outside changes");
+    assert_eq!(session.read("forms/waiver.typ").await.text(), "Waiver.\n");
+
+    let found = conflict(&session, "forms").await;
+    assert_eq!(found["folder"], "mine");
+    assert_eq!(found["theirs"], "A file.\n");
+    session.commit("Mine").await.expect(StatusCode::CONFLICT);
+    assert_eq!(remote.read("forms").as_deref(), Some("A file.\n"));
+
+    session.resolve("forms", "theirs").await.ok();
+    let view = session.view().await;
+    assert_eq!(view["conflicts"], json!([]));
+    assert_eq!(view["changes"], json!([]));
+    assert_eq!(session.read("forms").await.text(), "A file.\n");
+    session
+        .read("forms/waiver.typ")
+        .await
+        .expect(StatusCode::NOT_FOUND);
+}
+
+/// Keeping the session's folder instead replaces main's file with it.
+#[tokio::test]
+async fn a_folder_in_the_session_can_replace_a_file_pushed_in_its_place() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("forms/waiver.typ", "Waiver.\n").await.ok();
+    remote.push("A file called forms", &[("forms", "A file.\n")]);
+    conflict(&session, "forms").await;
+
+    session.resolve("forms", "mine").await.ok();
+    session.commit("Forms are a folder").await.ok();
+    assert_eq!(
+        remote.read("forms/waiver.typ").as_deref(),
+        Some("Waiver.\n")
+    );
+}
+
+/// The other way round: the session adds a file where main adds a folder.
+/// Keeping the file would delete main's folder, so that is refused; renaming
+/// the file keeps both.
+#[tokio::test]
+async fn a_folder_pushed_where_the_session_has_a_file_is_not_deleted() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("notes", "Mine.\n").await.ok();
+    remote.push("A folder called notes", &[("notes/x.typ", "Outside.\n")]);
+    remote.push("Unrelated", &[("other.typ", "Main's other.\n")]);
+    let followed =
+        support::eventually(async || session.read("other.typ").await.text() == "Main's other.\n")
+            .await;
+    assert!(followed, "the session stopped taking outside changes");
+
+    let found = conflict(&session, "notes").await;
+    assert_eq!(found["folder"], "theirs");
+    assert_eq!(found["mine"], "Mine.\n");
+    session.commit("Mine").await.expect(StatusCode::CONFLICT);
+    session
+        .resolve("notes", "mine")
+        .await
+        .expect(StatusCode::BAD_REQUEST);
+
+    session.rename("notes", "notes.typ").await.ok();
+    session.commit("Mine, renamed").await.ok();
+    assert_eq!(remote.read("notes/x.typ").as_deref(), Some("Outside.\n"));
+    assert_eq!(remote.read("notes.typ").as_deref(), Some("Mine.\n"));
+    assert_eq!(session.read("notes/x.typ").await.text(), "Outside.\n");
+}
+
+/// Taking main's folder drops the session's file, which stays recoverable.
+#[tokio::test]
+async fn a_folder_pushed_in_place_of_the_sessions_file_can_be_taken() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let session = ada.start_session("docs").await;
+
+    session.write("notes", "Mine.\n").await.ok();
+    remote.push("A folder called notes", &[("notes/x.typ", "Outside.\n")]);
+    conflict(&session, "notes").await;
+
+    let settled = session.resolve("notes", "theirs").await.json();
+    assert!(
+        settled["saved"].is_string(),
+        "the dropped file wasn't saved"
+    );
+    let view = session.view().await;
+    assert_eq!(view["conflicts"], json!([]));
+    assert_eq!(session.read("notes/x.typ").await.text(), "Outside.\n");
+}

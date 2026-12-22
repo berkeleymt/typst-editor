@@ -529,21 +529,21 @@ pub fn follow(repo: &Repository, base: Oid, session_ref: &str, head: Oid) -> Res
     }
 
     // `head`, with each file the session changed put back to `from`'s version.
+    // Where `head` has a file named like a folder the session's file is in,
+    // that file is left out, so the two clash at commit instead of the
+    // session's files silently replacing it.
     let overlay = |from: &git2::Tree| -> Result<git2::Tree> {
-        let mut update = TreeUpdateBuilder::new();
+        let mut tree = head_tree.clone();
         for file in &changed {
-            let path = Path::new(&file.path);
-            match from.get_path(path) {
-                Ok(entry) => {
-                    update.upsert(&file.path, entry.id(), file_mode(&entry))?;
+            for (end, _) in file.path.match_indices('/') {
+                let folder = &file.path[..end];
+                if entry_at(&head_tree, folder).is_some() && !is_folder(&head_tree, folder) {
+                    tree = with_entry(repo, &tree, folder, None)?;
                 }
-                Err(_) if head_tree.get_path(path).is_ok() => {
-                    update.remove(&file.path)?;
-                }
-                Err(_) => {}
             }
+            tree = with_entry(repo, &tree, &file.path, entry_at(from, &file.path))?;
         }
-        Ok(repo.find_tree(update.create_updated(repo, &head_tree)?)?)
+        Ok(tree)
     };
     let new_base_tree = overlay(&base_tree)?;
     let new_tip_tree = overlay(&tip_tree)?;
@@ -589,6 +589,18 @@ pub struct Conflict {
     /// Identifies the session's version, to send back when settling so that
     /// text typed since isn't overwritten; `None` if the session deleted the file.
     pub mine_version: Option<String>,
+    /// Set when one side has a folder where the other has a file: which side
+    /// the folder is on. That side's text is `None`; taking it takes the
+    /// folder and drops the other side's file.
+    pub folder: Option<Side>,
+}
+
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Mine,
+    Theirs,
 }
 
 /// The files that committing the session onto `branch` would conflict on.
@@ -615,6 +627,13 @@ pub fn conflicts(
                     .ok()
                     .map(|entry| entry.id().to_string()),
                 mine_version: file_version(repo, session, &path)?,
+                folder: if is_folder(&head_tree, &path) {
+                    Some(Side::Theirs)
+                } else if is_folder(&repo.find_commit(session)?.tree()?, &path) {
+                    Some(Side::Mine)
+                } else {
+                    None
+                },
                 path,
             })
         })
@@ -655,6 +674,8 @@ pub enum Resolved {
     Stale,
     /// One side deleted the file or it isn't text, so there is nothing to merge into.
     NotText,
+    /// The default branch has a folder where the session's file is.
+    Folder,
 }
 
 /// Settles a conflict on `path`, so the next commit goes through.
@@ -692,19 +713,15 @@ pub fn resolve(
         }
     }
 
+    // Keeping a file where the default branch has a folder would delete
+    // everything in that folder.
+    if matches!(keep, Keep::Mine) && is_folder(&head_tree, path) {
+        return Ok(Resolved::Folder);
+    }
+
     // `tree` with `path` as the default branch has it now.
     let with_theirs = |tree: &git2::Tree| -> Result<git2::Tree> {
-        let mut update = TreeUpdateBuilder::new();
-        match head_tree.get_path(Path::new(path)) {
-            Ok(entry) => {
-                update.upsert(path, entry.id(), file_mode(&entry))?;
-            }
-            Err(_) if tree.get_path(Path::new(path)).is_ok() => {
-                update.remove(path)?;
-            }
-            Err(_) => {}
-        }
-        Ok(repo.find_tree(update.create_updated(repo, tree)?)?)
+        with_entry(repo, tree, path, entry_at(&head_tree, path))
     };
 
     // Comparing against the default branch's version makes the session's
@@ -740,6 +757,66 @@ pub fn resolve(
     )?;
     set_ref(repo, session_ref, new_tip, "resolve")?;
     Ok(Resolved::Done(new_base))
+}
+
+/// `tree` with `path` holding `entry` (an object id and its file mode), or
+/// nothing. Whatever is in the way goes: a file where a folder of `path` has
+/// to be, a folder where the file has to be. Folders left empty are dropped.
+fn with_entry<'r>(
+    repo: &'r Repository,
+    tree: &git2::Tree,
+    path: &str,
+    entry: Option<(Oid, i32)>,
+) -> Result<git2::Tree<'r>> {
+    fn set(
+        repo: &Repository,
+        tree: Option<&git2::Tree>,
+        parts: &[&str],
+        entry: Option<(Oid, i32)>,
+    ) -> Result<Option<Oid>> {
+        let mut builder = repo.treebuilder(tree)?;
+        let name = parts[0];
+        let inside = if parts.len() == 1 {
+            entry
+        } else {
+            let folder = builder
+                .get(name)?
+                .filter(|e| e.kind() == Some(ObjectType::Tree))
+                .map(|e| e.id());
+            if folder.is_none() && entry.is_none() {
+                // Nothing of `path` is here to remove.
+                return Ok(tree.map(|tree| tree.id()));
+            }
+            let folder = folder.map(|id| repo.find_tree(id)).transpose()?;
+            set(repo, folder.as_ref(), &parts[1..], entry)?
+                .map(|id| (id, i32::from(FileMode::Tree)))
+        };
+        match inside {
+            Some((id, mode)) => {
+                builder.insert(name, id, mode)?;
+            }
+            None if builder.get(name)?.is_some() => builder.remove(name)?,
+            None => {}
+        }
+        Ok((!builder.is_empty()).then(|| builder.write()).transpose()?)
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let id = match set(repo, Some(tree), &parts, entry)? {
+        Some(id) => id,
+        None => repo.treebuilder(None)?.write()?,
+    };
+    Ok(repo.find_tree(id)?)
+}
+
+/// What `tree` has at `path`, as `with_entry` takes it.
+fn entry_at(tree: &git2::Tree, path: &str) -> Option<(Oid, i32)> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    Some((entry.id(), entry.filemode()))
+}
+
+fn is_folder(tree: &git2::Tree, path: &str) -> bool {
+    let entry = tree.get_path(Path::new(path)).ok();
+    entry.is_some_and(|entry| entry.kind() == Some(ObjectType::Tree))
 }
 
 fn file_mode(entry: &git2::TreeEntry) -> FileMode {
