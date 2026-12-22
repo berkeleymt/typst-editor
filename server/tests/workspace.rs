@@ -259,6 +259,39 @@ async fn a_search_hit_shows_the_match_and_where_it_is() {
 }
 
 #[tokio::test]
+async fn search_reads_the_encodings_excel_saves() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let row = "name;café\n";
+    let utf16: Vec<u8> = "\u{feff}"
+        .encode_utf16()
+        .chain(row.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    remote.push_bytes(
+        "Add tables",
+        &[
+            ("ansi.csv", b"name;caf\xe9\n"),
+            ("unicode.csv", &utf16),
+            ("photo.jpg", b"\xff\xd8\xff\xe0\x10caf\xe9"),
+        ],
+    );
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    ada.get("/api/w/docs/main").await.ok();
+
+    let hits = ada.get("/api/w/docs/main/search?q=caf%C3%A9").await.json();
+    let found: Vec<_> = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| (hit["path"].as_str().unwrap(), hit["text"].as_str().unwrap()))
+        .collect();
+    let row = row.trim();
+    assert_eq!(found, [("ansi.csv", row), ("unicode.csv", row)]);
+}
+
+#[tokio::test]
 async fn main_can_be_browsed_without_a_session() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
