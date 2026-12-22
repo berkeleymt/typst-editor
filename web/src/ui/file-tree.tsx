@@ -43,12 +43,9 @@ const styles = stylex.create({
   open: { rotate: '90deg' },
   spacer: { width: 14, flexShrink: 0 },
   icon: { color: color.ink3 },
-  // The checkbox takes the icon's place, so nothing moves when it shows.
-  tickable: { position: 'relative', display: 'grid', placeItems: 'center', width: 16, height: 16, flexShrink: 0 },
-  tick: { position: 'absolute', inset: 0, opacity: { default: 0, '@media (hover: none)': 1 } },
-  tickShown: { opacity: 1 },
-  underTick: { opacity: { default: 1, '@media (hover: none)': 0 } },
-  iconHidden: { opacity: 0 },
+  // In line with a checkbox in the header.
+  ticked: { paddingRight: 4 },
+  tick: { display: 'grid', placeItems: 'center', width: 16, height: 16, flexShrink: 0 },
   deleted: { textDecorationLine: 'line-through', color: color.ink3 },
   mark: { fontSize: text.micro, fontWeight: 600, width: 10, textAlign: 'center', flexShrink: 0 },
   inside: { width: 6, height: 6, marginInline: 2, borderRadius: radius.full, backgroundColor: color.accentText, flexShrink: 0 },
@@ -243,14 +240,12 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     />
   )
 
-  const isAllTicked = !ticks || files.every((path) => ticks.ticked.has(path) || ticks.disabled.has(path))
-
-  function tickOf(node: TreeNode, { ticked, disabled, onChange }: Ticks, isShown: boolean) {
+  function tickOf(node: TreeNode, { ticked, disabled, onChange }: Ticks) {
     const inside = node.children ? files.filter((path) => path.startsWith(`${node.path}/`)) : [node.path]
     const allowed = inside.filter((path) => !disabled.has(path))
     const count = allowed.filter((path) => ticked.has(path)).length
     return (
-      <span {...stylex.props(styles.tick, isShown && styles.tickShown)}>
+      <span {...stylex.props(styles.tick)}>
         <Checkbox
           slot={null}
           aria-label={node.path}
@@ -280,11 +275,10 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         }
       >
         <TreeItemContent>
-          {({ level, isExpanded, isHovered, isFocusVisible, isFocusVisibleWithin }) => {
+          {({ level, isExpanded }) => {
             const Icon = node.children ? (isExpanded ? FolderOpen : Folder) : /\.(png|jpe?g|svg|gif|webp|pdf)$/i.test(node.name) ? Image : FileText
-            const isTickShown = !isAllTicked || isHovered || isFocusVisible || isFocusVisibleWithin
             return (
-              <div title={notes?.get(node.path)} {...stylex.props(styles.content, styles.indent(level, tight ? 6 : 4))}>
+              <div title={notes?.get(node.path)} {...stylex.props(styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4))}>
                 {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
                 {node.children ? (
                   <Button slot="chevron" className={cls(styles.chevron)}>
@@ -293,14 +287,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
                 ) : (
                   <span {...stylex.props(styles.spacer)} />
                 )}
-                {ticks ? (
-                  <span {...stylex.props(styles.tickable)}>
-                    <Icon size={15} {...stylex.props(styles.icon, styles.underTick, isTickShown && styles.iconHidden)} />
-                    {tickOf(node, ticks, isTickShown)}
-                  </span>
-                ) : (
-                  <Icon size={15} {...stylex.props(styles.icon)} />
-                )}
+                <Icon size={15} {...stylex.props(styles.icon)} />
                 {isNaming ? (
                   nameField(naming?.kind === 'move' ? node.path : node.name)
                 ) : (
@@ -324,6 +311,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
                 )}
                 {errorInside && !isExpanded && <span role="img" aria-label="Has errors" {...stylex.props(styles.inside, styles.errorInside)} />}
                 {changedInside && !isExpanded && <span role="img" aria-label="Has changes" {...stylex.props(styles.inside)} />}
+                {ticks && tickOf(node, ticks)}
               </div>
             )
           }}
