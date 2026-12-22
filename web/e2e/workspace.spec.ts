@@ -258,39 +258,79 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(counts('data.bin')).toBeHidden()
 
   // All of them open in one tab, at the file that was clicked, and it stays ticked.
-  const changesIn = (path: string) => page.getByRole('region', { name: `Changes in ${path}` })
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
   await file('main.typ').click()
-  await expect(changesIn('main.typ')).toContainText('Line 2 edited')
-  await expect(changesIn('main.typ')).toContainText('15 unchanged lines')
-  await expect(changesIn('moved.typ')).toContainText('Moved without other changes.')
-  await expect(changesIn('data.bin')).toContainText("This isn't a text file")
-  await expect(changesIn('old.typ')).toContainText('Two')
-  await expect(changesIn('old.typ').getByRole('button', { name: /^Edit file/ })).toBeHidden()
+  await expect(buffer).toContainText('Line 2 edited')
+  await expect(buffer).toContainText('15 unchanged lines')
+  await expect(buffer).toContainText('Moved without other changes.')
+  await expect(buffer).toContainText("This isn't a text file")
+  await expect(buffer.getByText('Two')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit file old.typ' })).toBeHidden()
   await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).toBeChecked()
 
-  await page.setViewportSize({ width: 1400, height: 400 })
+  await page.setViewportSize({ width: 1400, height: 300 })
   await file('old.typ').click()
-  await expect(changesIn('old.typ').getByText('Two')).toBeInViewport()
-  await expect(changesIn('data.bin').getByText("This isn't a text file")).not.toBeInViewport()
+  await expect(buffer.getByText('Two')).toBeInViewport()
   await file('data.bin').click()
-  await expect(changesIn('data.bin').getByText("This isn't a text file")).toBeInViewport()
+  await expect(buffer.getByText("This isn't a text file")).toBeInViewport()
+  await expect(buffer.getByText('Two')).not.toBeInViewport()
   await page.setViewportSize({ width: 1400, height: 850 })
 
   // They follow what others type meanwhile.
   await bob.open('main.typ')
   await bob.typeAtEndOf(3, ' by Bob')
-  await expect(changesIn('main.typ')).toContainText('Line 3 by Bob')
+  await expect(buffer).toContainText('Line 3 by Bob')
   await expect(counts('main.typ')).toHaveAccessibleName('2 added, 2 removed')
 
   // Editing the file leaves the list open.
   await page.getByRole('button', { name: 'Edit file main.typ' }).click()
-  await expect(changesIn('main.typ')).toBeHidden()
+  await expect(buffer).toBeHidden()
   await expect(page.locator('.cm-content')).toContainText('Line 2 edited')
   await expect(file('main.typ')).toBeVisible()
 
   await panel.getByRole('button', { name: 'Commit 5 files to main' }).click()
   await expect(panel).toContainText('No changes')
 })
+
+for (const keys of ['normal', 'vim']) {
+  test(`the cursor, selection and search run through every changed file, with ${keys} keys`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'Alpha old', 'b.typ': 'Beta old' }, 'Alice')
+    const { page, session } = alice
+    const { request } = page.context()
+    for (const [path, data] of [['a.typ', 'Alpha new'], ['b.typ', 'Beta new']]) {
+      expect((await request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
+    }
+    if (keys === 'vim') await alice.useVim()
+    await alice.open('a.typ')
+    await page.getByRole('button', { name: /^Commit/ }).click()
+    await page.getByRole('region', { name: 'Changes', exact: true }).getByRole('row', { name: 'a.typ', exact: true }).click()
+    const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+    await expect(buffer).toContainText('Beta new')
+    const line = page.locator('.cm-activeLine')
+
+    await buffer.getByText('Alpha old').click()
+    if (keys === 'vim') {
+      await page.keyboard.type('G')
+      await expect(line).toHaveText('Beta new')
+      await page.keyboard.type('gg/Beta old')
+      await page.keyboard.press('Enter')
+      await expect(line).toHaveText('Beta old')
+      await page.keyboard.type('i')
+    } else {
+      await page.keyboard.press('ControlOrMeta+a')
+      const selected = () => page.evaluate(() => getSelection()?.toString().split('\n'))
+      await expect.poll(selected).toEqual(expect.arrayContaining(['Alpha old', 'Alpha new', 'Beta old', 'Beta new']))
+      await page.keyboard.press('ControlOrMeta+f')
+      await page.keyboard.type('Beta old')
+      await page.keyboard.press('Enter')
+      await expect(page.locator('.cm-searchMatch-selected')).toHaveText('Beta old')
+      await page.keyboard.press('Escape')
+      await page.keyboard.type('x')
+    }
+    await expect(page.getByText('Press Edit file to change this')).toBeVisible()
+    expect(await alice.savedText('b.typ')).toBe('Beta new')
+  })
+}
 
 test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
@@ -309,9 +349,9 @@ test('a rename while the changes are open keeps the file open and unticked', asy
 
   await tick(panel, 'main.typ')
   await panel.getByRole('row', { name: 'main.typ', exact: true }).click()
-  await expect(page.getByRole('region', { name: 'Changes in main.typ' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit file main.typ' })).toBeVisible()
   await bob.rename('main.typ', 'moved.typ')
-  await expect(page.getByRole('region', { name: 'Changes in moved.typ' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit file moved.typ' })).toBeVisible()
   await expect(panel.getByRole('checkbox', { name: 'moved.typ', exact: true })).not.toBeChecked()
   await page.getByRole('button', { name: 'Edit file moved.typ' }).click()
   await expect(page.locator('.cm-content')).toContainText('Main edited')
