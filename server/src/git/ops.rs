@@ -165,19 +165,25 @@ impl std::fmt::Display for RemoteError {
 
 impl std::error::Error for RemoteError {}
 
+const UNREACHABLE: &str = "the repository couldn't be reached";
+const NOT_FOUND: &str = "the repository wasn't found";
+const NO_ACCESS: &str = "the editor was refused access to the repository";
+
 /// A failed fetch or push, as a `RemoteError` when the remote is the cause.
 /// The error's own text can name hosts and paths, so it only goes to the log.
 fn remote_error(e: git2::Error, doing: &'static str) -> anyhow::Error {
     use git2::{ErrorClass, ErrorCode};
+    // Over HTTP, a refusal only shows as the status code in the error's text.
+    let status = |code: &str| {
+        e.class() == ErrorClass::Http && e.message().ends_with(&format!("status code: {code}"))
+    };
     let reason = match (e.code(), e.class()) {
-        (ErrorCode::Auth, _) => "the editor was refused access to the repository",
-        (ErrorCode::NotFound, ErrorClass::Repository | ErrorClass::Http) => {
-            "the repository wasn't found"
-        }
-        (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Ssl | ErrorClass::Ssh) => {
-            "the repository couldn't be reached"
-        }
-        (_, ErrorClass::Os) => "the repository couldn't be reached",
+        (ErrorCode::Auth, _) => NO_ACCESS,
+        _ if status("401") || status("403") => NO_ACCESS,
+        (ErrorCode::NotFound, ErrorClass::Repository | ErrorClass::Http) => NOT_FOUND,
+        _ if status("404") => NOT_FOUND,
+        (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Ssl | ErrorClass::Ssh) => UNREACHABLE,
+        (_, ErrorClass::Os) => UNREACHABLE,
         _ => return anyhow::Error::new(e).context(doing),
     };
     tracing::warn!("{doing}: {e}");
@@ -1239,6 +1245,39 @@ mod tests {
             path: path.into(),
             content: content.into(),
         }
+    }
+
+    /// What fetching says when the repository's host answers every request
+    /// with this HTTP status.
+    fn fetch_answered(status: &str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/bmt/docs", listener.local_addr().unwrap());
+        let response =
+            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init_bare(dir.path()).unwrap();
+        repo.remote("origin", &url).unwrap();
+        let failed = fetch(&repo, "main", &None).unwrap_err();
+        let remote = failed.downcast_ref::<RemoteError>();
+        remote.map_or_else(
+            || format!("not a remote error: {failed:#}"),
+            ToString::to_string,
+        )
+    }
+
+    #[test]
+    fn a_repository_that_is_gone_or_closed_to_the_editor_says_which() {
+        assert_eq!(fetch_answered("404 Not Found"), NOT_FOUND);
+        assert_eq!(fetch_answered("403 Forbidden"), NO_ACCESS);
+        assert_eq!(fetch_answered("401 Unauthorized"), NO_ACCESS);
+        assert_eq!(fetch_answered("500 Internal Server Error"), UNREACHABLE);
     }
 
     /// A remote with one commit on `main`, and a clone of it as the editor keeps.
