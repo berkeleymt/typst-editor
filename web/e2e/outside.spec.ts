@@ -1,6 +1,4 @@
 // Changes made to the repository outside the editor, while people have it open.
-//
-// `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
 import { expect, expectText, test } from './support/fixtures.ts'
 
 const FILES = {
@@ -46,7 +44,7 @@ test('a fix made here and outside stays reverted once it is reverted outside', a
   expect(server.read(repo, 'main.typ')).toBe('Alpha\nBravo\nCharlie pushed')
 })
 
-test.fail('a commit dropped from main by a force-push leaves the editor too', async ({ startSession, server }) => {
+test('a commit dropped from main by a force-push leaves the editor too', async ({ startSession, server }) => {
   const people = await startSession(FILES, 'Alice', 'Bob')
   const [alice, bob] = people
   const { repo } = alice.session

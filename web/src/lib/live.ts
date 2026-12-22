@@ -114,6 +114,17 @@ function writeList(key: string, list: unknown[]) {
   else localStorage.setItem(key, JSON.stringify(list))
 }
 
+/**
+ * A tab has edits in `path` that may not have reached the server. Tabs share
+ * the list and the saved copies, so any of them can send what a closed one
+ * left. Each edit renews its tab's mark: removing a mark that was read before
+ * the saved copy never drops an edit made after it.
+ */
+type Unsent = { path: string; tab: string; edit: number }
+
+const unsentMarks = (sessionId: string) => readList<Unsent>(unsentKey(sessionId))
+const sameMark = (a: Unsent, b: Unsent) => a.path === b.path && a.tab === b.tab && a.edit === b.edit
+
 /** The texts kept for a session, also once the session itself is gone. */
 export function keptTexts(sessionId: string): KeptText[] {
   return readList<KeptText>(keptKey(sessionId))
@@ -139,7 +150,7 @@ function keep(sessionId: string, kept: KeptText) {
  * `SessionSocket`; a socket does this itself when it finds out.
  */
 export async function keepUnsentTexts(sessionId: string): Promise<KeptText[]> {
-  for (const path of readList<string>(unsentKey(sessionId))) {
+  for (const path of new Set(unsentMarks(sessionId).map((mark) => mark.path))) {
     const docId = localStorage.getItem(docKey(sessionId, path))
     if (docId) {
       const doc = new Y.Doc()
@@ -305,11 +316,12 @@ export class LiveFile extends Emitter {
         // Until the saved copy is in, what was typed offline is missing from `doc`.
         const doc = this.doc
         await this.loaded
+        const marks = await this.readOtherTabs()
         if (!doc || this.doc !== doc) break
         // Everything the server lacks, including what was typed offline.
         if (this.socket.send(frame(Kind.Update, this.path, Y.encodeStateAsUpdate(doc, payload)))) {
           this.synced = true
-          this.socket.noteResent(this.path)
+          this.socket.noteResent(this.path, marks)
         }
         break
       }
@@ -326,11 +338,29 @@ export class LiveFile extends Emitter {
   }
 
   /**
+   * Adds what other tabs saved but may not have sent; they may be closed by
+   * now. Returns the marks of all edits that `doc` then has.
+   */
+  private async readOtherTabs(): Promise<Unsent[]> {
+    const { doc, docId, socket } = this
+    const marks = socket.unsentIn(this.path)
+    if (!doc || !docId || marks.every((mark) => mark.tab === socket.tab)) return marks
+    const saved = new Y.Doc()
+    const stored = new IndexeddbPersistence(storeName(socket.sessionId, docId), saved)
+    await stored.whenSynced
+    if (this.doc === doc) Y.applyUpdate(doc, Y.encodeStateAsUpdate(saved), this.stored)
+    await stored.destroy()
+    saved.destroy()
+    return marks
+  }
+
+  /**
    * This copy can no longer be sent. If it holds edits the server never got,
    * keeps its text for the person before the copy is thrown away.
    */
   async setAside(reason: KeptText['reason']) {
     await this.loaded
+    await this.readOtherTabs()
     this.socket.noteUnsendable(this.path, this.doc?.getText(TEXT).toString() ?? null, reason)
   }
 
@@ -365,19 +395,22 @@ export class SessionSocket extends Emitter {
   /** True from a local edit until the server has autosaved it to git. */
   private edited = false
   /**
-   * Files with edits made while disconnected that the server hasn't received.
-   * Kept in localStorage, and followed until sent even when no editor shows
+   * Files with edits made while disconnected that the server hasn't received,
+   * by this tab or an earlier one. Marked in localStorage, and followed until sent even when no editor shows
    * them: after switching files, or closing the tab and coming back.
    */
   private unsent: Set<string>
+  /** Tells this tab's marks in localStorage from other tabs'. */
+  readonly tab = Math.random().toString(36).slice(2)
+  private edits = 0
   private kept: KeptText[]
   private notices: SessionNotice[] = []
   /** Files with edits sent but not yet known to have arrived. */
   private inFlight = new Set<string>()
-  /** Files in `unsent` whose edits were sent but aren't yet known to have arrived. */
-  private resent = new Set<string>()
+  /** Files in `unsent` whose edits were sent but aren't yet known to have arrived, with the marks those edits had. */
+  private resent = new Map<string, Unsent[]>()
   /** What was in `inFlight` and `resent` when the server was last asked what arrived, until it answers. */
-  private asked: { inFlight: Set<string>; resent: Set<string> } | null = null
+  private asked: { inFlight: Set<string>; resent: Map<string, Unsent[]> } | null = null
   private lastHeard = 0
   private heartbeat: number | undefined
   private ws: WebSocket | null = null
@@ -395,7 +428,7 @@ export class SessionSocket extends Emitter {
     this.workspace = workspace
     this.sessionId = sessionId
     this.onTreeChange = onTreeChange
-    this.unsent = new Set(readList<string>(unsentKey(sessionId)))
+    this.unsent = new Set(unsentMarks(sessionId).map((mark) => mark.path))
     this.kept = keptTexts(sessionId)
     for (const path of this.unsent) this.files.set(path, { file: new LiveFile(this, path), users: 0 })
     this.connect()
@@ -450,7 +483,7 @@ export class SessionSocket extends Emitter {
         if (event.data === 'received') {
           const resent = this.asked?.resent
           this.asked = null
-          resent?.forEach((path) => this.noteCaughtUp(path))
+          resent?.forEach((marks, path) => this.noteCaughtUp(path, marks))
           this.askReceived()
           return
         }
@@ -519,18 +552,14 @@ export class SessionSocket extends Emitter {
     if (this.ws?.readyState !== WebSocket.OPEN) return
     this.asked = { inFlight: this.inFlight, resent: this.resent }
     this.inFlight = new Set()
-    this.resent = new Set()
+    this.resent = new Map()
     this.ws.send('received?')
   }
 
   /** The socket is gone: edits that may not have arrived count as unsent. */
   private lost() {
     window.clearInterval(this.heartbeat)
-    const maybeLost = [...this.inFlight, ...(this.asked?.inFlight ?? [])]
-    if (maybeLost.length > 0) {
-      maybeLost.forEach((path) => this.unsent.add(path))
-      this.storeUnsent()
-    }
+    for (const path of new Set([...this.inFlight, ...(this.asked?.inFlight ?? [])])) this.markUnsent(path)
     this.inFlight.clear()
     this.resent.clear()
     this.asked = null
@@ -554,25 +583,23 @@ export class SessionSocket extends Emitter {
     if (sent) {
       this.inFlight.add(path)
       this.askReceived()
-    } else if (!this.unsent.has(path)) {
-      this.unsent.add(path)
-      this.storeUnsent()
+    } else {
+      this.markUnsent(path)
     }
     this.setUnsaved(true)
   }
 
-  /** Everything this device has of `path` was sent; it is caught up once the server has it. */
-  noteResent(path: string) {
-    if (!this.unsent.has(path)) return
-    this.resent.add(path)
+  /** Everything this tab has of `path` was sent, the edits of `marks` included; it is caught up once the server has it. */
+  noteResent(path: string, marks: Unsent[]) {
+    if (!this.unsent.has(path) && marks.length === 0) return
+    this.resent.set(path, marks)
     this.askReceived()
   }
 
-  /** The server now has everything this device has of `path` (or the file is gone). */
-  noteCaughtUp(path: string) {
-    if (!this.unsent.delete(path)) return
-    this.storeUnsent()
-    this.letGo(path)
+  /** The server now has everything this tab has of `path`, the edits of `marks` included. */
+  private noteCaughtUp(path: string, marks: Unsent[]) {
+    this.unmark(marks)
+    if (this.unsent.delete(path)) this.letGo(path)
   }
 
   /** Stops following `path`, which has nothing left to send, unless an editor shows it. */
@@ -591,17 +618,18 @@ export class SessionSocket extends Emitter {
    * edit that comes too late, so one still on its way counts too.
    */
   private forget(path: string): boolean {
+    const marks = this.unsentIn(path)
+    this.unmark(marks)
     const maybeLost = [this.unsent, this.inFlight, this.asked?.inFlight].filter((paths) => paths?.delete(path))
     this.resent.delete(path)
     this.asked?.resent.delete(path)
-    this.storeUnsent()
-    return maybeLost.length > 0
+    return maybeLost.length > 0 || marks.length > 0
   }
 
   /** `path` can't be sent any more; if it had edits that may not have arrived, `text` is kept for the person. */
   noteUnsendable(path: string, text: string | null, reason: KeptText['reason']) {
     const mayBeLost = [this.unsent, this.inFlight, this.asked?.inFlight].some((paths) => paths?.has(path))
-    if (!mayBeLost) return
+    if (!mayBeLost && this.unsentIn(path).length === 0) return
     // First, so that if the browser has no room for it, the edits stay marked and their saved copy stays too.
     if (text !== null) {
       keep(this.sessionId, { path, text, reason, at: Date.now() })
@@ -617,9 +645,13 @@ export class SessionSocket extends Emitter {
     if (docId) localStorage.setItem(docKey(this.sessionId, to), docId)
     const entry = this.files.get(from)
     if (entry?.users === 0) this.files.delete(from)
+    const others = this.unsentIn(from).filter((mark) => mark.tab !== this.tab)
     if (!this.forget(from)) return
-    this.unsent.add(to)
-    this.storeUnsent()
+    this.markUnsent(to)
+    writeList(unsentKey(this.sessionId), [
+      ...unsentMarks(this.sessionId),
+      ...others.map((mark) => ({ ...mark, path: to })),
+    ])
     // Follow the file at its new path until the edits are sent.
     if (!this.files.has(to)) {
       const file = new LiveFile(this, to)
@@ -642,8 +674,21 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 
-  private storeUnsent() {
-    writeList(unsentKey(this.sessionId), [...this.unsent])
+  /** The marks of edits in `path` that may not have reached the server, this tab's and others'. */
+  unsentIn(path: string): Unsent[] {
+    return unsentMarks(this.sessionId).filter((mark) => mark.path === path)
+  }
+
+  /** This tab has an edit in `path` that may not have reached the server. */
+  private markUnsent(path: string) {
+    this.unsent.add(path)
+    const others = unsentMarks(this.sessionId).filter((mark) => mark.path !== path || mark.tab !== this.tab)
+    writeList(unsentKey(this.sessionId), [...others, { path, tab: this.tab, edit: ++this.edits }])
+  }
+
+  private unmark(marks: Unsent[]) {
+    const left = unsentMarks(this.sessionId).filter((mark) => !marks.some((gone) => sameMark(mark, gone)))
+    writeList(unsentKey(this.sessionId), left)
   }
 
   /** Starts following a file. Each `open` needs one `release`. */
