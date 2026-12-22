@@ -71,6 +71,15 @@ const look = EditorView.theme({
   '.cm-completionMatchedText': { textDecoration: 'none', color: color.accentText, fontWeight: '600' },
   '.cm-completionDetail': { color: color.ink3, fontStyle: 'normal' },
   '.cm-lintRange-error': { backgroundImage: 'none', textDecoration: `underline wavy ${color.bad} 1px`, textUnderlineOffset: '3px' },
+  '.cm-lintRange-warning': { backgroundImage: 'none', textDecoration: `underline wavy ${color.warn} 1px`, textUnderlineOffset: '3px' },
+  '.cm-lintRange-active': { backgroundColor: 'transparent' },
+  '.cm-lintPoint-error::after': { borderBottomColor: color.bad },
+  '.cm-lintPoint-warning::after': { borderBottomColor: color.warn },
+  '.cm-tooltip-lint': { padding: '8px 12px', maxWidth: '560px' },
+  '.cm-diagnostic': { padding: '0', margin: '0', border: 'none' },
+  '.cm-diagnostic + .cm-diagnostic': { marginTop: '6px' },
+  '.cm-diagnostic-error': { color: color.bad },
+  '.cm-diagnostic-warning': { color: color.warn },
 
   // Other people's cursors; y-codemirror sets each one's color.
   '.cm-ySelectionCaret': { borderWidth: '0 1px' },

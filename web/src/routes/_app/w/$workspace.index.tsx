@@ -32,6 +32,7 @@ import { useResource } from '@/lib/use-resource'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { updateLanguage } from '@/lsp/client'
 import { Preview } from '@/preview/preview'
+import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
 import { Button, IconButton, IconToggle } from '@/ui/button'
 import { Switch } from '@/ui/choice'
 import { ConfirmDialog } from '@/ui/dialog'
@@ -136,7 +137,7 @@ function Workspace({ slug }: { slug: string }) {
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
   const [zoom, setZoom] = useState(1)
-  const [errors, setErrors] = useState(0)
+  const [problems, setProblems] = useState<Problem[]>([])
 
   const [vim, setVim] = useStoredSwitch('typst-editor:vim')
   const [relative, setRelative] = useStoredSwitch('typst-editor:relative-numbers')
@@ -289,7 +290,11 @@ function Workspace({ slug }: { slug: string }) {
   ]
   useCommands(commands)
 
+  const marks = useMemo(() => marksIn(problems, file), [problems, file])
+  const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
+
   const editorOptions = {
+    marks,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: goTo?.path === file ? goTo : null,
@@ -432,6 +437,7 @@ function Workspace({ slug }: { slug: string }) {
                   selected={file}
                   changes={sessionId ? changes : undefined}
                   renames={renames}
+                  errors={errorFiles}
                   canEdit={sessionId !== null}
                   onSelect={show}
                   onKeep={tabs.keep}
@@ -459,7 +465,7 @@ function Workspace({ slug }: { slug: string }) {
             ) : (
               <StatusItem>The latest {branch}</StatusItem>
             )}
-            {isPreviewShown && <Problems count={errors} onPress={() => setView('split')} />}
+            <Problems problems={problems} onOpen={({ place }) => place && openAt(place)} />
             <StatusSpace />
             {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
           </StatusBar>
@@ -495,10 +501,10 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.source, !sessionId && styles.sourceToRead)}>{source()}</div>
           </Pane>
         )}
-        {isPreviewShown && (
+        {compiled && (
           <>
-            {isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
-            <Pane width={isSourceShown ? previewWidth : undefined}>
+            {isPreviewShown && isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
+            <Pane width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
               <Preview
                 filesUrl={`${at}/files`}
                 version={sessionId ?? 'committed'}
@@ -507,8 +513,7 @@ function Workspace({ slug }: { slug: string }) {
                 live={sessionId ? liveText : null}
                 onClickPage={(place) => void showInSource(place)}
                 reveal={reveal}
-                onOpenProblem={openAt}
-                onErrors={setErrors}
+                onProblems={setProblems}
                 zoom={zoom}
                 actions={
                   <>

@@ -54,22 +54,22 @@ test('the preview notices files added, renamed and deleted after it first asked 
   const [person] = await startSession({ 'main.typ': '#include "part.typ"\n' }, 'Alice')
   const { page } = person
   await person.open('main.typ')
-  await expect(page.getByText('1 problem', { exact: true })).toBeVisible(FIRST)
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible(FIRST)
 
   await person.replace('part.typ', 'Sixteen badgers.\n')
   await expect(pages(page)).toContainText('Sixteen badgers.')
-  await expect(page.getByText('1 problem', { exact: true })).toBeHidden()
+  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
 
   await person.rename('part.typ', 'other.typ')
-  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
   await person.rename('other.typ', 'part.typ')
-  await expect(page.getByText('1 problem', { exact: true })).toBeHidden()
+  await expect(page.getByText('1 error', { exact: true })).toBeHidden()
 
   // Also while it is open.
   await page.getByRole('button', { name: 'Keep previewing this file' }).click()
   await person.switchTo('part.typ')
   await person.remove('part.typ')
-  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 error', { exact: true })).toBeVisible()
 })
 
 test('a package whose download failed is tried again, and is known to completion', async ({ startSession }) => {
@@ -88,7 +88,8 @@ test('a package whose download failed is tried again, and is known to completion
       : route.fulfill({ status: 503 }),
   )
   await person.open('main.typ')
-  await expect(page.getByText("couldn't download @preview/banner:0.1.0")).toBeVisible(FIRST)
+  await expect(await person.openProblems(FIRST)).toContainText("couldn't download @preview/banner:0.1.0")
+  await page.keyboard.press('Escape')
 
   working = true
   await person.typeAtEndOf(2, ' World')
@@ -103,7 +104,8 @@ test('a font uploaded to the workspace is used, and a missing one gives a warnin
   const [person] = await startSession({ 'main.typ': '#set text(font: "Handbk Sans Mono")\nHello\n' }, 'Alice')
   const { page } = person
   await person.open('main.typ')
-  await expect(page.getByText('unknown font family: handbk sans mono')).toBeVisible(FIRST)
+  await expect(await person.openProblems(FIRST)).toContainText('unknown font family: handbk sans mono')
+  await page.keyboard.press('Escape')
   const before = await drawn(page)
 
   const { request } = page.context()
@@ -113,7 +115,7 @@ test('a font uploaded to the workspace is used, and a missing one gives a warnin
     const renamed = renamedFont(font, 'DejaVu Sans Mono', 'Handbk Sans Mono')
     if (!renamed.equals(font)) await person.replace(`fonts/${name}.ttf`, renamed)
   }
-  await expect(page.getByText('unknown font family')).toBeHidden()
+  await expect(page.getByText('1 warning', { exact: true })).toBeHidden()
   await expect(pages(page)).toContainText('Hello')
   await expect.poll(() => drawn(page)).not.toBe(before)
 })
@@ -123,15 +125,15 @@ test('errors name the missing file, and one in an included file counts once', as
     { 'main.typ': '#include "chapters/one.typ"\n', 'chapters/one.typ': '#image("missing-north-desk.png")\n' },
     'Alice',
   )
-  const { page } = person
   await person.open('main.typ')
-  await expect(page.getByText('file not found (searched at chapters/missing-north-desk.png)')).toBeVisible(FIRST)
-  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
+  const problems = await person.openProblems(FIRST)
+  await expect(problems).toContainText('file not found (searched at chapters/missing-north-desk.png)')
+  await expect(problems.getByRole('listitem')).toHaveCount(1)
 
   await person.replace('chapters/one.typ', '#text(size: 11)[Event check in]\n')
-  await expect(page.getByText('expected length, found integer')).toBeVisible()
-  await expect(page.getByText('from main.typ:1')).toBeVisible()
-  await expect(page.getByText('1 problem', { exact: true })).toBeVisible()
+  await expect(problems).toContainText('expected length, found integer')
+  await expect(problems).toContainText('from main.typ:1')
+  await expect(problems.getByRole('listitem')).toHaveCount(1)
 })
 
 test('several missing files are each named where they are used', async ({ startSession }) => {
@@ -161,14 +163,15 @@ test('several missing files are each named where they are used', async ({ startS
       : route.fulfill({ status: 503 }),
   )
   await person.open('main.typ')
-  await expect(page.getByText('file not found (searched at a.png)')).toBeVisible(FIRST)
-  await expect(page.getByText('file not found (searched at maps two/b.png)')).toBeVisible()
+  const problems = await person.openProblems(FIRST)
+  await expect(problems.getByText('file not found (searched at a.png)')).toBeVisible()
+  await expect(problems.getByText('file not found (searched at maps two/b.png)')).toBeVisible()
   // A path that is worked out isn't guessed at.
-  await expect(page.getByText('file not found (searched at old-a.png)')).toHaveCount(1)
+  await expect(problems.getByText('file not found (searched at old-a.png)')).toHaveCount(1)
   // Only the imports are blamed on the downloads.
-  await expect(page.getByText("couldn't download @preview/banner:0.1.0")).toHaveCount(1)
-  await expect(page.getByText("couldn't download @preview/inner:1.0.0")).toHaveCount(1)
-  await expect(page.getByText('7 problems', { exact: true })).toBeVisible()
+  await expect(problems.getByText("couldn't download @preview/banner:0.1.0")).toHaveCount(1)
+  await expect(problems.getByText("couldn't download @preview/inner:1.0.0")).toHaveCount(1)
+  await expect(problems.getByRole('listitem')).toHaveCount(7)
 })
 
 test('image names complete, from the folder of the file or of the workspace', async ({ startSession }) => {
