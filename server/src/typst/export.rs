@@ -355,6 +355,9 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
     }
 }
 
+/// The most faces read from one font collection; real ones have a few dozen.
+const MAX_FACES: u32 = 256;
+
 struct Fonts {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
@@ -379,23 +382,21 @@ impl Fonts {
             .clone()
     }
 
-    /// The bundled fonts and every font file in the workspace, as in the browser preview.
+    /// Every font file in the workspace, then the bundled fonts: of two that match equally
+    /// well Typst takes the first.
     fn with_workspace(repo: &Repository, commit: Oid) -> anyhow::Result<Arc<Self>> {
         let bundled = Self::bundled();
-        let mut added = Vec::new();
-        for file in ops::list_files(repo, commit)? {
-            if super::is_font(&file.path)
-                && let Some(data) = ops::read_file(repo, commit, &file.path)?
-            {
-                added.extend(Font::iter(Bytes::new(data)));
-            }
+        let mut fonts = Vec::new();
+        for data in ops::read_files(repo, commit, super::is_font)? {
+            let data = Bytes::new(data);
+            // `Font::iter` trusts the number of faces the file claims to have.
+            fonts.extend((0..MAX_FACES).map_while(|face| Font::new(data.clone(), face)));
         }
-        if added.is_empty() {
+        if fonts.is_empty() {
             return Ok(bundled);
         }
-        Ok(Arc::new(Self::new(
-            bundled.fonts.iter().cloned().chain(added).collect(),
-        )))
+        fonts.extend(bundled.fonts.iter().cloned());
+        Ok(Arc::new(Self::new(fonts)))
     }
 }
 
