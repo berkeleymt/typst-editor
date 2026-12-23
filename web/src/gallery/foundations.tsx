@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useState } from 'react'
 
-import { File, FileText, Folder, GitCommitHorizontal, History, Image, PanelLeft, Search, Settings, Users } from '../ui/icons'
+import { File, FileText, Folder, GitCommitHorizontal, History, Image, Search, Settings, Users } from '../ui/icons'
 import { Button } from '../ui/button'
 import { color, font, motion, radius, syntax, text } from '../ui/tokens.stylex'
 import { Panel, Row, Section } from './frame'
@@ -119,9 +119,9 @@ export function Foundations() {
           </div>
         </div>
       </Section>
-      <Section title="Icons" note="Phosphor, 16px beside text and 14px inside small controls.">
+      <Section title="Icons" note="From Zed, 16px beside text and 14px inside small controls.">
         <div {...stylex.props(styles.icons)}>
-          {[Folder, FileText, File, Image, Search, History, GitCommitHorizontal, Users, PanelLeft, Settings].map((Icon, i) => (
+          {[Folder, FileText, File, Image, Search, History, GitCommitHorizontal, Users, Settings].map((Icon, i) => (
             <Icon key={i} size={16} />
           ))}
         </div>
