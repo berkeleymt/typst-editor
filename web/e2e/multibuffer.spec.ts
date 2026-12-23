@@ -14,10 +14,11 @@ import { expect, test } from '@playwright/test'
 import fc from 'fast-check'
 import * as Y from 'yjs'
 
-import { applyEdits, changesIn, editBetween, excerptsIn, gapsOf, rangesOf, removedAt, type Section, shownLines, textOf, wholeCharacters, wholeEdits } from '../src/lib/buffer-edit.ts'
+import { applyEdits, changesIn, editBetween, excerptsIn, gapsOf, rangesOf, removedAt, type Section, sectionsBetween, sectionsOf, shownLines, textOf, wholeCharacters, wholeEdits } from '../src/lib/buffer-edit.ts'
 import { type BufferFile, type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
 import { around, partsOf, showAlso, showing, showMore } from '../src/lib/excerpts.ts'
 import { foldsIn, posOf } from '../src/lib/multibuffer.ts'
+import { undoManagerFor } from '../src/lib/undo.ts'
 import { offsetIn, pointIn } from '../src/lib/view.ts'
 import { Buffer, frozen, live, part } from './support/buffer.ts'
 
@@ -653,7 +654,71 @@ test.describe('changed words', () => {
   })
 })
 
-test.describe('random edits', () => {
+test.describe('undo', () => {
+  // Zed takes back C, D and E together.
+  test('history', () => {
+    const [one, two] = [live('one'), live('two')]
+    const both = new Buffer([same(one, 'a.txt'), same(two, 'b.txt')])
+    const own = alone(one)
+    const texts = () => [one.text.toString(), two.text.toString()]
+    const typeInBoth = () => both.dispatch({ changes: [both.startOf('one'), both.startOf('two')].map((from) => ({ from, insert: 'AB' })), userEvent: 'input.type' })
+
+    typeInBoth()
+    expect(texts()).toEqual(['ABone', 'ABtwo'])
+    both.undo.stopCapturing()
+    both.type('C', 2)
+    own.undo.stopCapturing()
+    own.type('D', 3)
+    own.undo.stopCapturing()
+    own.type('E', 4)
+    expect(texts()).toEqual(['ABCDEone', 'ABtwo'])
+    for (const after of ['ABCDone', 'ABCone', 'ABone']) {
+      both.undo.undo()
+      expect(texts()).toEqual([after, 'ABtwo'])
+    }
+    both.undo.undo()
+    expect(texts()).toEqual(['one', 'two'])
+    both.undo.redo()
+    expect(texts()).toEqual(['ABone', 'ABtwo'])
+    expect(both.lines).toEqual([' ABone', ' ABtwo'])
+
+    // Undone in one file only, the two halves come back one at a time.
+    undoManagerFor(one.text).undo()
+    expect(texts()).toEqual(['one', 'ABtwo'])
+    both.undo.undo()
+    expect(texts()).toEqual(['one', 'two'])
+    both.undo.redo()
+    expect(texts().filter((text) => text.startsWith('AB'))).toHaveLength(1)
+    both.undo.redo()
+    expect(texts()).toEqual(['ABone', 'ABtwo'])
+
+    both.undo.undo()
+    both.undo.undo()
+    expect(texts()).toEqual(['one', 'two'])
+    both.type('new', both.end('b.txt'))
+    both.undo.redo()
+    expect(texts()).toEqual(['one', 'twonew'])
+  })
+})
+
+test.describe('speed and random edits', () => {
+  test('excerpt_boundaries_in_range_stops_at_range_end', () => {
+    const files = Array.from({ length: 200 }, (_, i) => same(live(`${i} a\n${i} b\n${i} c`), `${i}.txt`))
+    const looked = new Set<string>()
+    const watched = sectionsOf(files).map((section): Section => ({
+      ...section,
+      get lines() {
+        looked.add(section.file.path)
+        return section.lines
+      },
+    }))
+    const { from } = watched[100]
+    expect(sectionsBetween(watched, from, from + 10).map(({ file }) => file.path)).toEqual(['100.txt'])
+    expect(excerptsIn(watched, from, from + 10)).toHaveLength(1)
+    changesIn(watched, from, from + 10)
+    expect([...looked]).toEqual(['100.txt'])
+  })
+
   test('text_for_range_with_diff_transform_boundary_inside_multibyte_character', () => {
     // Their first halves are the same.
     const now = live('a😀b')
