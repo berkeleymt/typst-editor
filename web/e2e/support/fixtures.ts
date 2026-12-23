@@ -198,13 +198,8 @@ export class Person {
     await this.context.setOffline(false)
   }
 
-  /** Waits long enough for what was typed offline to be on this browser's disk. */
-  async editsReachDisk() {
-    await this.page.waitForTimeout(500)
-  }
-
   async seesOffline(timeout?: number) {
-    await this.page.getByText('Offline').waitFor({ timeout })
+    await this.page.getByText('Disconnected.').waitFor({ timeout })
   }
 
   /** Signs out as another tab would, leaving this page as it is. */
@@ -322,13 +317,29 @@ export class Person {
     return (await ok(Promise.resolve(response))).text()
   }
 
-  /** Texts this browser kept because their file went away before they could be sent. */
-  keptTexts(): Promise<{ path: string; text: string }[]> {
-    return this.page.evaluate(() => {
-      const key = Object.keys(localStorage).find((key) => key.startsWith('typst-editor:kept:'))
-      const kept: { path: string; text: string }[] = JSON.parse((key && localStorage.getItem(key)) || '[]')
-      return kept.map(({ path, text }) => ({ path, text }))
-    })
+  /** The texts this page shows because they couldn't be sent, each in its file's tab. */
+  async leftovers(): Promise<{ path: string; text: string }[]> {
+    const { page, session } = this
+    const before = page.url()
+    const paths = await page.evaluate((key): string[] => JSON.parse(sessionStorage.getItem(key) ?? '{"paths":[]}').paths, `typst-editor:tabs:${session.workspace}`)
+    const found: { path: string; text: string }[] = []
+    const goTo = async (url: string) => {
+      await page.evaluate((url) => window.history.pushState({}, '', url), url)
+      await page.waitForTimeout(100)
+    }
+    for (const path of paths) {
+      await goTo(session.page(path))
+      found.push(...(await this.leftoversHere(path)))
+    }
+    await goTo(before)
+    return found
+  }
+
+  /** Those of one file, where the page is now. */
+  async leftoversHere(path: string) {
+    const shown = this.page.getByRole('region', { name: `Your text of ${path}` })
+    const texts = await shown.evaluateAll((all) => all.map((text) => [...text.children[0].children].map((line) => line.children[2].textContent).join('\n')))
+    return texts.map((text) => ({ path, text }))
   }
 }
 

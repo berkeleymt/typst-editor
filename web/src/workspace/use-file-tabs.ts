@@ -37,6 +37,8 @@ export function useFileTabs(workspace: string, file: string | undefined, show: (
     paths: tabs.paths,
     passing: tabs.passing,
     keep: (path: string) => setTabs((old) => (old.passing === path ? { ...old, passing: null } : old)),
+    /** Adds a tab that stays, without showing it. */
+    add: (path: string) => setTabs((old) => (old.paths.includes(path) ? old : { ...old, paths: [...old.paths, path] })),
     /** Opens a file in a tab that stays. */
     openToStay(path: string) {
       setTabs((old) => ({ ...withFile(old, path), passing: old.passing === path ? null : old.passing }))

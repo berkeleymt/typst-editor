@@ -12,26 +12,15 @@ const FILES = {
 async function loseEdits({ page }: Person) {
   await page.evaluate(() => {
     const { send } = WebSocket.prototype
+    Object.assign(window, { sendAgain: () => (WebSocket.prototype.send = send) })
     WebSocket.prototype.send = function (data) {
-      // 2 is an update: the edits. Nothing after them gets through either.
+      // 2 is an edit. Nothing after them gets through either.
       if (data instanceof Uint8Array && data[0] === 2) document.documentElement.dataset.lostEdit = ''
       if (document.documentElement.dataset.lostEdit === undefined) send.call(this, data)
     }
   })
   // Not a promise in the page: Chrome can garbage-collect one while Playwright waits for it.
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
-}
-
-/** Makes writes of the saved copies fail, as when Chrome leaves a page before they are done. */
-async function loseSavedCopies({ page }: Person) {
-  await page.evaluate(() => {
-    const { add } = IDBObjectStore.prototype
-    IDBObjectStore.prototype.add = function (...args) {
-      const request = add.apply(this, args)
-      this.transaction.abort()
-      return request
-    }
-  })
 }
 
 test('typing at the same time reaches everyone', async ({ startSession }) => {
@@ -348,30 +337,6 @@ test('offline edits sync after moving on to another file', async ({ startSession
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })
 
-test('offline edits are sent after a reload even when the saved copy is slow to read', async ({ startSession }) => {
-  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  await bob.goOffline()
-  await bob.typeAtEndOf(1, ' offline')
-  await bob.editsReachDisk()
-  await bob.page.goto('about:blank')
-  await bob.goOnline()
-  await bob.page.addInitScript(() => {
-    const open = indexedDB.open.bind(indexedDB)
-    indexedDB.open = (...args) => {
-      const request = open(...args)
-      Object.defineProperty(request, 'onsuccess', {
-        set(handler) {
-          request.addEventListener('success', (event) => setTimeout(() => handler(event), 1500))
-        },
-      })
-      return request
-    }
-  })
-  await bob.open('other.typ')
-  await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
-})
-
 test('offline edits are sent again when the connection drops while they are being sent', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
@@ -380,51 +345,19 @@ test('offline edits are sent again when the connection drops while they are bein
   const lost = loseEdits(bob)
   await bob.goOnline()
   await lost
-  await bob.open('other.typ')
+  await bob.goOffline()
+  await bob.page.evaluate(() => (window as unknown as { sendAgain: () => void }).sendAgain())
+  await bob.goOnline()
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })
 
 test('text typed right before the page loads another file is not lost', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  // What Chrome does to both when it leaves a page soon after typing, but only now and then.
+  // What Chrome does when it leaves a page soon after typing, but only now and then.
   const lost = loseEdits(bob)
-  await loseSavedCopies(bob)
   await bob.typeAtEndOf(1, ' new')
   await lost
-  await bob.open('other.typ')
-  await expectText([alice], 'main.typ', 'Alpha new\nBravo\nCharlie')
-})
-
-test('text typed right before leaving a page is not lost when another tab is sending older edits', async ({ startSession }) => {
-  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  // Only this tab is offline.
-  await bob.page.evaluate(() => {
-    window.WebSocket = class extends WebSocket {
-      constructor() {
-        super('ws://localhost:1')
-      }
-    }
-    window.dispatchEvent(new Event('offline'))
-  })
-  await loseSavedCopies(bob)
-  await bob.typeAtEndOf(1, ' new')
-
-  const tab = await bob.openTab()
-  const held: (() => void)[] = []
-  await tab.page.routeWebSocket(/\/ws$/, (ws) => {
-    ws.connectToServer().onMessage((message) => {
-      if (message === 'received') held.push(() => ws.send(message))
-      else ws.send(message)
-    })
-  })
-  await tab.open('main.typ')
-  // It has sent what it found of the first tab's edits.
-  await expect.poll(() => held.length).toBe(1)
-  await bob.page.goto('about:blank')
-  held[0]()
-  await expect.poll(() => tab.page.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith('typst-editor:sending:')))).toBe(false)
   await bob.open('other.typ')
   await expectText([alice], 'main.typ', 'Alpha new\nBravo\nCharlie')
 })
@@ -440,8 +373,8 @@ for (const change of ['renamed', 'deleted'] as const) {
     bob.network.recover()
     const text = 'Alpha late\nBravo\nCharlie'
     if (change === 'renamed') await expect.poll(() => alice.savedText('moved.typ')).toBe(text)
-    // Kept on Bob's device to show him, as for text typed offline.
-    else await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text }])
+    // Shown to Bob, as for text typed offline.
+    else await expect.poll(() => bob.leftovers()).toEqual([{ path: 'main.typ', text }])
   })
 }
 
@@ -481,11 +414,10 @@ test('a renamed file stays open when the file list is the first to say so', asyn
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   const { page } = bob
   const held: (() => void)[] = []
-  await page.routeWebSocket(/\/ws$/, (ws) => {
+  await page.routeWebSocket(/\/live\?/, (ws) => {
     const server = ws.connectToServer()
     server.onMessage((message) => {
-      // 5 says where a file went.
-      if (typeof message !== 'string' && message[0] === 5) held.push(() => ws.send(message))
+      if (typeof message === 'string' && message.includes('"moved":{"')) held.push(() => ws.send(message))
       else ws.send(message)
     })
   })
@@ -527,113 +459,36 @@ for (const place of ['a commit is open', 'only the preview is shown']) {
   })
 }
 
-test('offline edits are all sent after a swap that only one of two tabs saw', async ({ startSession }) => {
-  const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
-  await Promise.all([alice.open('third.typ'), bob.open('main.typ')])
-  const tab = await bob.openTab()
-  await tab.open('other.typ')
-  await bob.goOffline()
-  await bob.typeAtEndOf(1, ' one')
-  await bob.editsReachDisk()
-  await bob.page.goto('about:blank')
-  await alice.rename('main.typ', 'swap.typ')
-  await alice.rename('other.typ', 'main.typ')
-  await alice.rename('swap.typ', 'other.typ')
-  await bob.goOnline()
-  // The page follows the file it has open to its new name.
-  await expect(tab.page).toHaveURL(/main\.typ/)
-  await expect.poll(() => tab.text()).toBe('Other')
-  await tab.goOffline()
-  // Now both documents were last known as main.typ.
-  await tab.typeAtEndOf(1, ' two')
-  await tab.page.waitForTimeout(500)
-  await tab.page.close()
-  await bob.goOnline()
-  await bob.open('third.typ')
-  await expect.poll(() => alice.savedText('main.typ')).toBe('Other two')
-  await expect.poll(() => alice.savedText('other.typ')).toBe('Alpha one\nBravo\nCharlie')
-})
+/** Types in main.typ while offline, then goes to the list of workspaces without loading a page. */
+async function typeOfflineAndLeave(person: Person) {
+  const leave = async () => {
+    await person.page.evaluate(() => window.history.pushState({}, '', '/'))
+    await expect(person.content).toHaveCount(0)
+  }
+  // Offline, only a page seen before can be shown.
+  await leave()
+  await person.switchTo('main.typ')
+  await person.goOffline()
+  await person.typeAtEndOf(1, ' late')
+  await leave()
+}
 
-test('text that did not arrive before leaving the session is sent on coming back', async ({ startSession }) => {
+test('edits made offline are sent after leaving the session', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  const lost = loseEdits(bob)
-  await bob.typeAtEndOf(1, ' late')
-  await lost
-  await bob.editsReachDisk()
-  await bob.page.evaluate(() => window.history.pushState({}, '', '/'))
-  await expect(bob.content).toHaveCount(0)
-  await bob.open('other.typ')
+  await typeOfflineAndLeave(bob)
+  await bob.goOnline()
   await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha late\nBravo\nCharlie')
 })
 
-test('offline edits made in two tabs are both sent after closing them', async ({ startSession }) => {
-  const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
-  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  const tab = await bob.openTab()
-  await tab.open('other.typ')
-  await bob.goOffline()
-  await bob.typeAtEndOf(1, ' one')
-  await tab.typeAtEndOf(1, ' two')
-  await tab.editsReachDisk()
-  await tab.page.close()
-  await bob.page.goto('about:blank')
+test('coming back to a session offline shows what was typed there', async ({ startSession }) => {
+  const [bob] = await startSession(FILES, 'Bob')
+  await bob.open('main.typ')
+  await typeOfflineAndLeave(bob)
+  await bob.switchTo('main.typ')
+  await expect.poll(() => bob.text()).toBe('Alpha late\nBravo\nCharlie')
   await bob.goOnline()
-  await bob.open('third.typ')
-  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha one\nBravo\nCharlie')
-  await expect.poll(() => alice.savedText('other.typ')).toBe('Other two')
-})
-
-for (const change of ['sent', 'kept if the file was deleted'] as const) {
-  test(`offline edits made in a tab that was closed are ${change}, though another shows the file`, async ({
-    startSession,
-  }) => {
-    const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-    await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
-    const tab = await bob.openTab()
-    await tab.open('main.typ')
-    await bob.goOffline()
-    await tab.typeAtEndOf(1, ' closed')
-    await bob.typeAtEndOf(2, ' open')
-    await tab.editsReachDisk()
-    await tab.page.close()
-    const text = 'Alpha closed\nBravo open\nCharlie'
-    if (change === 'sent') {
-      await bob.goOnline()
-      await expect.poll(() => alice.savedText('main.typ')).toBe(text)
-    } else {
-      await alice.remove('main.typ')
-      await bob.goOnline()
-      await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text }])
-    }
-  })
-}
-
-test('offline text from a deleted file is not lost when the browser has no room to keep it', async ({ startSession }) => {
-  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
-  await bob.goOffline()
-  await bob.typeAtEndOf(1, ' offline')
-  await bob.page.evaluate(() => {
-    for (let size = 4_000_000; size >= 1; size = Math.floor(size / 2)) {
-      try {
-        for (let i = 0; ; i++) localStorage.setItem(`filler-${size}-${i}`, 'x'.repeat(size))
-      } catch {
-        // Full for this size; fill the rest with smaller ones.
-      }
-    }
-  })
-  await alice.remove('main.typ')
-  const refused = bob.page.waitForEvent('pageerror')
-  await bob.goOnline()
-  await refused
-  await bob.page.evaluate(() => {
-    for (const key of Object.keys(localStorage)) if (key.startsWith('filler')) localStorage.removeItem(key)
-  })
-  await bob.open('other.typ')
-  await expect
-    .poll(() => bob.keptTexts())
-    .toEqual([{ path: 'main.typ', text: 'Alpha offline\nBravo\nCharlie' }])
+  await expect.poll(() => bob.savedText('main.typ')).toBe('Alpha late\nBravo\nCharlie')
 })
 
 test('the page says saved again after a colleague deleted a file edited offline', async ({ startSession }) => {
@@ -658,6 +513,65 @@ test('the page says saved when the autosave happened while offline', async ({ st
   await bob.seesSaved()
 })
 
+for (const back of ['made again', 'brought back'] as const) {
+  test(`edits made offline to a file that was deleted and ${back} stay out of the new one`, async ({ startSession }) => {
+    const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+    await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+    await bob.goOffline()
+    await bob.typeAtEndOf(1, ' offline')
+    await alice.remove('main.typ')
+    if (back === 'made again') await alice.replace('main.typ', 'New')
+    else await alice.discard('main.typ')
+    const now = back === 'made again' ? 'New' : FILES['main.typ']
+    await bob.goOnline()
+    await expect.poll(() => bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text: 'Alpha offline\nBravo\nCharlie' }])
+    // The new one is below it, to edit.
+    await expect.poll(() => bob.text()).toBe(now)
+    await bob.typeAtEndOf(1, '!')
+    await expect.poll(() => alice.savedText('main.typ')).toBe(now.replace(/^\w+/, '$&!'))
+  })
+}
+
+test('a warning comes before losing edits with the page, and only then', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  const { page } = bob
+  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+  let warnings = 0
+  page.on('dialog', (dialog) => {
+    warnings++
+    void dialog.dismiss()
+  })
+  const tryToLeave = () => page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+  await bob.typeAtEndOf(1, ' sent')
+  await bob.seesSaved()
+  expect(await tryToLeave()).toBe(true)
+
+  await bob.goOffline()
+  expect(await tryToLeave()).toBe(true)
+  await bob.type(' unsent')
+  expect(await tryToLeave()).toBe(false)
+  await page.close({ runBeforeUnload: true })
+  await expect.poll(() => warnings).toBe(1)
+  await expect.poll(() => bob.text()).toBe('Alpha sent unsent\nBravo\nCharlie')
+
+  await alice.remove('main.typ')
+  await bob.goOnline()
+  await expect.poll(() => bob.leftoversHere('main.typ')).toHaveLength(1)
+  expect(await tryToLeave()).toBe(false)
+  await page.getByRole('button', { name: 'Dismiss' }).click()
+  expect(await tryToLeave()).toBe(true)
+})
+
+test('a file that was not open yet opens once connected again', async ({ startSession }) => {
+  const [bob] = await startSession(FILES, 'Bob')
+  await bob.open('main.typ')
+  await bob.goOffline()
+  await bob.page.evaluate((url) => window.history.pushState({}, '', url), bob.session.page('other.typ'))
+  await expect(bob.page.getByText("other.typ opens once you're connected again.")).toBeVisible()
+  await bob.goOnline()
+  await expect.poll(() => bob.text()).toBe('Other')
+})
+
 test('text from a file deleted twice is kept both times', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
   await bob.open('main.typ')
@@ -668,19 +582,19 @@ test('text from a file deleted twice is kept both times', async ({ startSession 
     bob.network.recover()
   }
   await deleteWhileTyping()
-  await expect.poll(() => bob.keptTexts()).toEqual([{ path: 'main.typ', text: 'First late' }])
+  await expect.poll(() => bob.leftovers()).toEqual([{ path: 'main.typ', text: 'First late' }])
   await alice.replace('main.typ', 'Second')
-  await bob.open('main.typ')
+  await expect(bob.content).toHaveText('Second')
   await deleteWhileTyping()
   await expect
-    .poll(() => bob.keptTexts())
+    .poll(() => bob.leftovers())
     .toEqual([
       { path: 'main.typ', text: 'First late' },
       { path: 'main.typ', text: 'Second late' },
     ])
 })
 
-test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession }) => {
+test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession, server }) => {
   const [bob] = await startSession(FILES, 'Bob')
   await bob.open('other.typ')
   await bob.switchTo('main.typ')
@@ -691,7 +605,10 @@ test('"Saved" waits for offline edits in files that are no longer open', async (
   // An edit here is what makes the server save, and the page say so.
   await bob.typeAtEndOf(1, ' changed')
   await bob.seesSaved()
-  expect(await bob.savedText('main.typ')).toBe('Alpha offline\nBravo\nCharlie')
+  // The server has it by now, and writes it to git soon.
+  await server.kill()
+  await server.start()
+  await expect.poll(() => bob.savedText('main.typ')).toBe('Alpha offline\nBravo\nCharlie')
 })
 
 test('offline edits by someone alone survive an outside push', async ({ startSession, server }) => {

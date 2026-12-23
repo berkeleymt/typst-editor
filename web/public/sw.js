@@ -39,6 +39,12 @@ async function shell(request) {
   }
 }
 
+// Edits from a page that is going away, which can take its own requests with it.
+self.addEventListener('message', (event) => {
+  const { url, edits } = event.data ?? {}
+  if (edits) event.waitUntil(fetch(url, { method: 'POST', body: edits }).catch(() => {}))
+})
+
 self.addEventListener('fetch', (event) => {
   const { request } = event
   const url = new URL(request.url)

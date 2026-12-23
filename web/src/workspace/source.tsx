@@ -112,6 +112,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ed
     [socket, path],
   )
   const { file, state } = useLiveFile(socket, path, onMoved)
+  const connection = useSyncExternalStore(socket.subscribe, socket.getConnection)
   const text = state === 'ready' ? file?.text : null
   const awareness = state === 'ready' ? file?.awareness : null
 
@@ -134,6 +135,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ed
   }, [onLiveText, path, text])
 
   if (state === 'gone') return <NotText path={path} />
+  if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
   return text && awareness && <CodeEditor {...options} handle={editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 

@@ -39,18 +39,18 @@ const styles = stylex.create({
 export const StatusBar = ({ roomy, children }: { roomy?: boolean; children: ReactNode }) => <footer {...stylex.props(styles.bar, roomy && styles.roomy)}>{children}</footer>
 export const StatusSpace = () => <span {...stylex.props(styles.space)} />
 
-export function StatusItem({ href, children }: { href?: string; children: ReactNode }) {
+export function StatusItem({ href, isNewWindow, children }: { href?: string; isNewWindow?: boolean; children: ReactNode }) {
   if (!href) return <span {...stylex.props(styles.item)}>{children}</span>
   return (
-    <Link href={href} className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>
+    <Link href={href} target={isNewWindow ? '_blank' : undefined} className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>
       {children}
     </Link>
   )
 }
 
 const problemText = {
-  offline: 'Offline. Your edits are kept and sync when you reconnect.',
-  'signed-out': 'You were signed out. Your edits are kept and sync when you sign in again.',
+  offline: 'Disconnected. Keep this tab open to send your edits.',
+  'signed-out': 'You were signed out. Keep this tab open and sign in again to send your edits.',
 }
 
 /** Why edits aren't being saved. */

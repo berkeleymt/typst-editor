@@ -1127,7 +1127,7 @@ test('a file that opens late leaves the focus in the name being typed', async ({
   const { page } = alice
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
-  await page.routeWebSocket(/\/ws$/, (ws) => {
+  await page.routeWebSocket(/\/live\?/, (ws) => {
     const server = ws.connectToServer()
     server.onMessage(async (message) => {
       if (typeof message !== 'string' && message.includes('late.typ')) await released
@@ -1323,7 +1323,7 @@ test('a copy or download has what was just typed, also when that is slow to arri
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
   // Typing reaches the server a second late; requests don't.
-  await page.routeWebSocket(/\/ws$/, (ws) => {
+  await page.routeWebSocket(/\/live\?/, (ws) => {
     const server = ws.connectToServer()
     ws.onMessage((message) => void setTimeout(() => server.send(message), 1000))
   })

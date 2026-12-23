@@ -331,7 +331,7 @@ test('typing before the file has connected says so', async ({ startSession }) =>
   await alice.open('main.typ')
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
-  await page.routeWebSocket(/\/ws$/, (ws) => {
+  await page.routeWebSocket(/\/live\?/, (ws) => {
     const server = ws.connectToServer()
     server.onMessage(async (message) => {
       await released

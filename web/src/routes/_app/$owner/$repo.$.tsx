@@ -39,7 +39,8 @@ import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, type HistoryAbout, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
-import { foldersKey, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
+import { leftovers } from '@/lib/leftovers'
+import { endEditing, foldersKey, type Present } from '@/lib/live'
 import { nameOf } from '@/lib/paths'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
@@ -75,7 +76,7 @@ import { ChangesPane, type Jump } from '@/workspace/changes-pane'
 import { ChangesMenu, type CommitForm, emptyForm } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
-import { KeptTextsBanner } from '@/workspace/kept-texts'
+import { LeftoverTexts, useLeftovers } from '@/workspace/leftover-texts'
 import { isRefusal, NoAccess } from '@/workspace/no-access'
 import { useNoticeToasts } from '@/workspace/notices'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
@@ -275,6 +276,10 @@ function Workspace({ slug }: { slug: string }) {
     void navigate({ params: fileAt(path), search: (old) => ({ at: browsed, committing: file ? undefined : old.committing }), replace: !file && !compared && !openCommit })
   }
   const tabs = useFileTabs(slug, file, show)
+  const unsendable = useLeftovers(slug)
+  // Its tab shows it, also if that was closed.
+  const addTab = useEffectEvent(tabs.add)
+  useEffect(() => unsendable.forEach(({ path }) => addTab(path)), [unsendable])
   function closeFile(path: string) {
     if (!openCommit) return tabs.close(path)
     tabs.close(path, (next) => void navigate({ params: fileAt(next), search: { commit: openCommit, at: browsed }, replace: true }))
@@ -457,12 +462,14 @@ function Workspace({ slug }: { slug: string }) {
 
   const ended = useEffectEvent(async () => {
     switchTo(false)
+    // Someone else may see something else everywhere.
+    if (socket?.ended === 'someone-else') return queryClient.invalidateQueries()
     try {
       await queryClient.fetchQuery({ ...workspaceQuery(slug), retry: false })
     } catch {
       return
     }
-    toast({ tone: 'bad', title: 'Editing was closed', detail: `Someone discarded everything that was not committed. This is ${branch}.` })
+    if (socket?.ended === 'discarded') toast({ tone: 'bad', title: 'Editing was closed', detail: `Someone discarded everything that was not committed. This is ${branch}.` })
   })
   useEffect(() => {
     if (connection === 'ended') void ended()
@@ -470,14 +477,14 @@ function Workspace({ slug }: { slug: string }) {
 
   const liveId = workspace.sessions[0]?.id
   const lowered = useEffectEvent((id: string) => {
-    const hasUnsent = hasUnsentEdits(id)
-    void keepUnsentTexts(slug, id, 'read-only')
+    endEditing(id, 'read-only')
+    const hasUnsent = leftovers.of(slug).length > 0
     if (!isEditing && !hasUnsent) return
     if (isEditing) switchTo(false)
     toast({
       tone: 'bad',
       title: 'You can only view this workspace now',
-      detail: hasUnsent ? "Your last edits couldn't be sent. They are kept in this browser." : undefined,
+      detail: hasUnsent ? "Your last edits couldn't be sent. Copy them before you close this tab." : undefined,
     })
   })
   useEffect(() => {
@@ -952,7 +959,7 @@ function Workspace({ slug }: { slug: string }) {
           <StatusBar roomy>
             {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
             {sessionId && connection === 'signed-out' && (
-              <StatusItem href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
+              <StatusItem isNewWindow href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
             )}
             {vim && !openCommit && (compared || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} hrefOf={hrefOfProblem} />
@@ -962,7 +969,7 @@ function Workspace({ slug }: { slug: string }) {
           </StatusBar>
         }
       >
-        {socket && session && file && !isImage(file) && !isFileInEditor && (
+        {socket && session && file && (isImage(file) || !isFileInEditor) && (
           <FollowRename key={`${file} ${exists}`} socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />
         )}
         {socket && session && !chosen && lastPreviewed && lastPreviewed !== file && (
@@ -978,7 +985,7 @@ function Workspace({ slug }: { slug: string }) {
                 </IconButton>
               </div>
             </div>
-            <KeptTextsBanner slug={slug} />
+            {!compared && !openCommit && <LeftoverTexts leftovers={unsendable.filter(({ path }) => path === file)} />}
             {conflicts.length > 0 && !openCommit && (
               <Banner
                 tone="warn"
