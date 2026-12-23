@@ -1,6 +1,8 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
 mod history;
+mod likeness;
+mod onto;
 mod open;
 mod remote;
 mod search;
@@ -592,6 +594,19 @@ fn line_edits<'a>(old: &[u8], new: &'a [u8]) -> Result<Vec<LineEdit<'a>>> {
 /// to bottom. Neighbouring lines that were each replaced by
 /// one are separate, so that one of them can be taken without the other.
 pub fn changed_lines(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
+    let mut changed = Vec::new();
+    for (old, new) in line_hunks(old, new)? {
+        if old.len() == new.len() {
+            changed.extend(old.zip(new).map(|(old, new)| (old..old + 1, new..new + 1)));
+        } else {
+            changed.push((old, new));
+        }
+    }
+    Ok(changed)
+}
+
+/// The same, with neighbouring lines together.
+fn line_hunks(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
     let mut options = git2::DiffOptions::new();
     options.context_lines(0).interhunk_lines(0).force_text(true);
     let patch = git2::Patch::from_buffers(old, None, new, None, Some(&mut options))?;
@@ -600,18 +615,15 @@ pub fn changed_lines(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange
         let start = start as usize - usize::from(count > 0);
         start..start + count as usize
     };
-    let mut changed = Vec::new();
-    for index in 0..patch.num_hunks() {
-        let (hunk, _) = patch.hunk(index)?;
-        let old = range(hunk.old_start(), hunk.old_lines());
-        let new = range(hunk.new_start(), hunk.new_lines());
-        if old.len() == new.len() {
-            changed.extend(old.zip(new).map(|(old, new)| (old..old + 1, new..new + 1)));
-        } else {
-            changed.push((old, new));
-        }
-    }
-    Ok(changed)
+    (0..patch.num_hunks())
+        .map(|index| {
+            let (hunk, _) = patch.hunk(index)?;
+            Ok((
+                range(hunk.old_start(), hunk.old_lines()),
+                range(hunk.new_start(), hunk.new_lines()),
+            ))
+        })
+        .collect()
 }
 
 /// The text's lines, each with its line ending.
