@@ -678,7 +678,7 @@ pub fn changed_since(
         let files = changes.of(repo, &commit)?;
         for (path, by) in &mut changed {
             let is_about =
-                |file: &ChangedFile| file.path == *path || file.from.as_ref() == Some(path);
+                |file: &ChangedFile| file.path == *path || file.renamed_from() == Some(path);
             if files.iter().any(is_about) {
                 let names = people(&commit)?.into_iter();
                 by.extend(names.filter(|name| !by.contains(name)).collect::<Vec<_>>());
