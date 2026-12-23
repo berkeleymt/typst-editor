@@ -85,7 +85,7 @@ async fn changed_since(
         repo.read_history(move |r, changes| ops::changed_since(r, changes, seen, open, paths));
     let mut all = Vec::new();
     for (path, mut edited_by) in changed.await? {
-        for (_, name, _) in db::editors_of(db, session, Some(std::slice::from_ref(&path))).await? {
+        for (_, name, _) in db::authors_of(db, session, Some(std::slice::from_ref(&path))).await? {
             if !edited_by.contains(&name) {
                 edited_by.push(name);
             }
@@ -245,9 +245,10 @@ async fn restore(
     let seen = seen_commit(request.seen.as_deref())?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    let (author, replacer) = (author(&access.user), access.user.id.clone());
+    let (author, by) = (author(&access.user), Some(access.user.id.clone()));
+    let replacer = access.user.id.clone();
     let (db, branch) = (state.db.clone(), workspace.default_branch.clone());
-    let (user_id, file) = (access.user.id.clone(), path);
+    let file = path;
     let sessions = session_ids(&state, workspace).await?;
 
     let restored = state
@@ -324,9 +325,6 @@ async fn restore(
                 if undo && replaced.iter().any(|(path, _)| *path != file) {
                     return Ok(Restored::InTheWay { path: file });
                 }
-                for (path, _) in replaced.iter().filter(|(path, _)| *path != file) {
-                    db::record_file_edit(&db, session_id, path, &user_id).await?;
-                }
                 let files = [(file.clone(), version)];
                 let (kept, put_back) = repo
                     .run(move |r| {
@@ -340,8 +338,8 @@ async fn restore(
                     .await?;
                 let kept = kept.filter(|_| current.is_some());
                 let renamed = Documents::new();
-                let now =
-                    open_commit::replace(&db, &repo, session_id, open, put_back, renamed).await?;
+                let now = open_commit::replace(&db, &repo, session_id, open, put_back, renamed, by)
+                    .await?;
                 Ok(Restored::Done {
                     path: file,
                     kept,
@@ -363,7 +361,6 @@ async fn restore(
             path, kept, open, ..
         } => {
             db::record_edit(&state.db, session.id).await?;
-            db::record_file_edit(&state.db, session.id, &path, &access.user.id).await?;
             let kept = kept.map(|commit| commit.to_string());
             let notice = json!({
                 "type": if undo { "undone" } else { "restored" },
@@ -418,7 +415,8 @@ async fn discard_file(
     let db = state.db.clone();
     let file = path.clone();
 
-    let (author, replacer) = (author(&access.user), access.user.id.clone());
+    let (author, by) = (author(&access.user), Some(access.user.id.clone()));
+    let replacer = access.user.id.clone();
     // `None` if the session hasn't changed the file.
     let discarded = state
         .collab
@@ -477,9 +475,8 @@ async fn discard_file(
                     })
                     .await?;
                 let renamed = Documents::new();
-                let now =
-                    open_commit::replace(&db, &repo, session_id, open, without, renamed).await?;
-                db::forget_file_changes(&db, session_id, Some(&paths)).await?;
+                let now = open_commit::replace(&db, &repo, session_id, open, without, renamed, by)
+                    .await?;
                 Ok(Some(((kept, renamed_from), now.documents)))
             }
             .await;
@@ -540,7 +537,8 @@ async fn restore_all(
     let seen = seen_commit(request.seen.as_deref())?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    let (author, replacer) = (author(&access.user), access.user.id.clone());
+    let (author, by) = (author(&access.user), Some(access.user.id.clone()));
+    let replacer = access.user.id.clone();
     let db = state.db.clone();
 
     let restored = state
@@ -595,9 +593,10 @@ async fn restore_all(
                         })
                         .await?;
                     files = changed;
-                    renamed = open_commit::replace(&db, &repo, session_id, open, put_back, renamed)
-                        .await?
-                        .documents;
+                    renamed =
+                        open_commit::replace(&db, &repo, session_id, open, put_back, renamed, by)
+                            .await?
+                            .documents;
                 }
                 Ok(RestoredAll::Done(files, renamed))
             }
@@ -612,9 +611,6 @@ async fn restore_all(
 
     match restored {
         RestoredAll::Done(files, _) => {
-            for (path, _) in &files {
-                db::record_file_edit(&state.db, session.id, path, &access.user.id).await?;
-            }
             let files: Vec<serde_json::Value> = files
                 .into_iter()
                 .map(|(path, kept)| {

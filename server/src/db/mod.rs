@@ -1,9 +1,9 @@
 //! Postgres: who people are and their browser logins. Document content lives in git.
 
+mod authors;
 mod convert;
 mod live_docs;
 mod open_commits;
-mod versions;
 mod workspaces;
 
 use anyhow::Result;
@@ -13,9 +13,9 @@ use time::OffsetDateTime;
 
 use crate::git::Repos;
 
+pub use authors::*;
 pub use live_docs::*;
 pub use open_commits::*;
-pub use versions::*;
 pub use workspaces::*;
 
 /// Connects and brings the tables up to date. `repos` is for the sessions whose

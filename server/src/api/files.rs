@@ -82,11 +82,10 @@ async fn write_file(
 ) -> Result<StatusCode, ApiError> {
     let path = clean_path(&path)?;
     let change = Change::Put {
-        path: path.clone(),
+        path,
         content: content.to_vec(),
     };
     autosave(&state, &access, session_id, change, Vec::new()).await?;
-    db::record_file_edit(&state.db, session_id, &path, &access.user.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -116,7 +115,7 @@ async fn rename(
 ) -> Result<StatusCode, ApiError> {
     let (from, to) = (clean_path(&rename.from)?, clean_path(&rename.to)?);
     // The files that move: `from` itself, or everything in it if it is a folder.
-    let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
+    let (_, repo, open) = session(&state, &access.workspace, session_id).await?;
     let moved: Vec<(String, String)> = {
         let (from, to) = (from.clone(), to.clone());
         repo.run(move |r| {
@@ -133,11 +132,7 @@ async fn rename(
         .await?
     };
     let change = Change::Rename { from, to };
-    autosave(&state, &access, session_id, change, moved.clone()).await?;
-    // Moving a file is a change to it, whoever typed in it before.
-    for (_, now) in &moved {
-        db::record_file_edit(&state.db, session.id, now, &access.user.id).await?;
-    }
+    autosave(&state, &access, session_id, change, moved).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -151,7 +146,7 @@ async fn duplicate(
     let path = clean_path(&request.path)?;
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
     let (ctx, db) = (ctx(&session, &repo), state.db.clone());
-    let author = author(&access.user);
+    let (author, by) = (author(&access.user), access.user.id.clone());
     let copy = state
         .collab
         .exclusive(&ctx, move || async move {
@@ -164,8 +159,16 @@ async fn duplicate(
                     return Ok(None);
                 };
                 let renamed = Documents::new();
-                let now =
-                    open_commit::replace(&db, &repo, session_id, open, with_copy, renamed).await?;
+                let now = open_commit::replace(
+                    &db,
+                    &repo,
+                    session_id,
+                    open,
+                    with_copy,
+                    renamed,
+                    Some(by),
+                )
+                .await?;
                 Ok(Some((copy, now.documents)))
             }
             .await;
@@ -178,25 +181,7 @@ async fn duplicate(
         .await??
         .ok_or(ApiError::NotFound)?;
     db::record_edit(&state.db, session.id).await?;
-    db::record_file_edit(&state.db, session.id, &copy, &access.user.id).await?;
     Ok(Json(copy))
-}
-
-/// Records that `user_id` deleted `path`, which was called `before` in the base.
-async fn record_deletion(
-    db: &sqlx::PgPool,
-    session_id: Uuid,
-    path: &str,
-    before: Option<&str>,
-    user_id: &str,
-) -> anyhow::Result<()> {
-    db::record_file_edit(db, session_id, path, user_id).await?;
-    // A file deleted after being renamed in the session shows up as its old
-    // name deleted, so that is where its editors are credited.
-    if let Some(before) = before {
-        db::merge_file_edits(db, session_id, path, before).await?;
-    }
-    Ok(())
 }
 
 /// Makes one file operation in the session's open commit.
@@ -211,13 +196,8 @@ async fn autosave(
 ) -> Result<(), ApiError> {
     let (session, repo, _) = session(state, &access.workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    let deleted = match &change {
-        Change::Delete { path } => Some(path.clone()),
-        _ => None,
-    };
-    let gone = deleted.clone();
     let author = author(&access.user);
-    let (db, user_id) = (state.db.clone(), access.user.id.clone());
+    let (db, by) = (state.db.clone(), access.user.id.clone());
     // Live edits go to git first, so a move carries them along; afterwards the
     // live documents follow what git has: moved with the file, or brought in
     // line with its new content.
@@ -225,23 +205,14 @@ async fn autosave(
     let refused: Option<anyhow::Error> = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Result<(Documents, Option<String>), anyhow::Error>> = async {
+            let done: anyhow::Result<Result<Documents, anyhow::Error>> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let changed = repo
-                    .run(move |r| {
-                        let renames = match gone {
-                            Some(_) => ops::renames(r, open.base, open.id)?,
-                            None => Vec::new(),
-                        };
-                        let mut renames = renames.into_iter();
-                        let before = renames.find(|(_, to)| Some(to) == gone.as_ref());
-                        let changed = ops::change_files(r, open, &[change], &author)?;
-                        Ok((changed, before.map(|(from, _)| from)))
-                    })
+                    .run(move |r| ops::change_files(r, open, &[change], &author))
                     .await;
                 // The only ways this fails are ones the person caused: a
                 // missing source or an existing target.
-                let (changed, before) = match changed {
+                let changed = match changed {
                     Ok(changed) => changed,
                     Err(e) => return Ok(Err(e)),
                 };
@@ -250,20 +221,13 @@ async fn autosave(
                     .map(|(from, to)| (from.clone(), Document::MovedTo(to.clone())))
                     .collect();
                 let now =
-                    open_commit::replace(&db, &repo, session_id, open, changed, renamed).await?;
-                Ok(Ok((now.documents, before)))
+                    open_commit::replace(&db, &repo, session_id, open, changed, renamed, Some(by))
+                        .await?;
+                Ok(Ok(now.documents))
             }
             .await;
-            // Along with the change itself, so that a file moved to a name that
-            // just became free isn't taken for the one deleted there.
-            let recorded = match (&done, deleted) {
-                (Ok(Ok((_, before))), Some(path)) => {
-                    record_deletion(&db, session_id, &path, before.as_deref(), &user_id).await
-                }
-                _ => Ok(()),
-            };
             match done {
-                Ok(Ok((renamed, _))) => (recorded.map(|()| None), Some(renamed)),
+                Ok(Ok(renamed)) => (Ok(None), Some(renamed)),
                 Ok(Err(refused)) => (Ok(Some(refused)), None),
                 Err(e) => (Err(e), None),
             }

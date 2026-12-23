@@ -94,7 +94,8 @@ async fn follow(
                     return Ok(None);
                 }
                 let replaced =
-                    open_commit::replace(&db, &repo, session_id, open, moved, renamed).await?;
+                    open_commit::replace(&db, &repo, session_id, open, moved, renamed, None)
+                        .await?;
                 Ok(Some(replaced.documents))
             }
             .await;

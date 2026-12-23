@@ -835,27 +835,26 @@ impl Session {
             })
             .await?;
         // Everything logged is in git with this; the snapshots alone are enough to resume.
-        let unsaved = self.docs.values().filter(|doc| doc.unsaved.is_some());
-        let snapshots: Vec<(Uuid, Vec<u8>)> =
-            unsaved.map(|doc| (doc.doc_id, doc.snapshot())).collect();
-        let renamed = Documents::new();
+        let typed = self.docs.iter().filter_map(|(path, doc)| {
+            let editors = doc.unsaved.as_ref()?.editors.iter();
+            Some(open_commit::Saved {
+                doc_id: doc.doc_id,
+                path: path.clone(),
+                snapshot: doc.snapshot(),
+                authors: editors.map(|user| user.id.clone()).collect(),
+            })
+        });
+        let typed = typed.collect();
         let (db, repo, session) = (&self.db, &self.ctx.repo, self.ctx.id);
-        let now = open_commit::replace_saving(db, repo, session, open, saved, renamed, &snapshots)
-            .await?;
+        let now = open_commit::replace_typed(db, repo, session, open, saved, typed).await?;
 
         if first.is_some() {
             db::record_edit(&self.db, self.ctx.id).await?;
         }
-        for (path, doc) in &mut self.docs {
-            let Some(unsaved) = &doc.unsaved else {
-                continue;
-            };
-            doc.logged = 0;
-            let editors: Vec<String> = unsaved.editors.iter().map(|u| u.id.clone()).collect();
-            // With the text saved, the file can already have gone where main moved it.
-            let path = ops::name_after(&now.documents, path).unwrap_or_else(|| path.clone());
-            db::record_file_edits(&self.db, self.ctx.id, &path, &editors).await?;
-            doc.unsaved = None;
+        for doc in self.docs.values_mut() {
+            if doc.unsaved.take().is_some() {
+                doc.logged = 0;
+            }
         }
         self.autosave = None;
         // What was typed can end a conflict, and the file follows main again.
