@@ -235,7 +235,7 @@ export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly
     const editor = view.current
     if (!editor || !goTo) return
     const at = offsetOf(editor.state.doc, goTo)
-    editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
+    editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }), userEvent: 'select' })
     takeFocus(editor)
   }, [goTo])
 

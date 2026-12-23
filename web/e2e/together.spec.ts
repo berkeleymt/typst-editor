@@ -206,6 +206,27 @@ test('each vim change is its own undo step', async ({ startSession }) => {
   await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
 })
 
+test('clicking in the preview while typing with vim keys starts a new undo step', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Alpha\n\nBravo' }, 'Alice')
+  await alice.useVim()
+  await alice.open('main.typ')
+  const bravo = alice.preview.getByText('Bravo')
+  await expect(bravo).toBeAttached(LOADING)
+  await alice.goToEndOf(1)
+  await alice.page.keyboard.type('Aone')
+  await expect(alice.preview.getByText('Alphaone')).toBeAttached()
+  const box = (await bravo.boundingBox())!
+  await alice.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await expect(alice.page.locator('.cm-activeLine')).toContainText('Bra')
+  await alice.page.keyboard.type('two')
+  await alice.page.keyboard.press('Escape')
+  await expect.poll(() => alice.text()).toMatch(/^Alphaone\n\n(?=.*two).+$/)
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alphaone\n\nBravo')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alpha\n\nBravo')
+})
+
 for (const command of ['q', 'wq']) {
   test(`:${command} closes the file`, async ({ startSession }) => {
     const [alice] = await startSession(FILES, 'Alice')
