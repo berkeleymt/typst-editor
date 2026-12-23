@@ -685,7 +685,7 @@ function Workspace({ slug }: { slug: string }) {
     <>
       <BarGroup grow>
         <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
-          <PanelLeft size={15} />
+          <PanelLeft open={isTreeShown} size={15} />
         </IconToggle>
         <Where parents={[{ label: owner, link: { to: '/' } }]} here={workspace.name} />
       </BarGroup>
@@ -794,14 +794,14 @@ function Workspace({ slug }: { slug: string }) {
           </span>
           {canEdit && !browsed && (
             <Button variant="primary" isPending={edit.isPending} onPress={() => edit.mutate()}>
-              <Pencil size={15} weight="bold" />
+              <Pencil size={15} />
               Edit
             </Button>
           )}
         </>
       )}
       <IconToggle plain label={isPreviewShown ? 'Hide preview' : 'Show preview'} size="sm" isDisabled={!hasPages} isSelected={isPreviewShown} onChange={(isOn) => setView(isOn ? 'split' : 'write')}>
-        <PanelRight size={15} />
+        <PanelRight open={isPreviewShown} size={15} />
       </IconToggle>
     </>
   )
