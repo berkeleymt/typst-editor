@@ -141,7 +141,9 @@ export const changeGutter: Extension = [
       mousedown(view, _, event) {
         const target = event.target as Element
         if (target.closest('.cm-oldBar')) {
-          closeChange(view)
+          const { clientY } = event as MouseEvent
+          const beside = [...view.contentDOM.querySelectorAll('.cm-oldLines')].find((lines) => clientY < lines.getBoundingClientRect().bottom)
+          if (beside) closeChange(view, beside)
           return true
         }
         const mark = target.closest('.cm-change')
