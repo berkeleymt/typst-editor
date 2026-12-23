@@ -22,7 +22,7 @@ import { LineCounts } from './line-counts'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({
-  root: { display: 'flex', flexDirection: 'column', width: 348, maxHeight: 'min(620px, 80vh)', overflowX: 'hidden', overflowY: 'auto', borderRadius: radius.float, outline: 'none' },
+  root: { display: 'flex', flexDirection: 'column', width: 'min(348px, calc(100vw - 24px))', maxHeight: 'min(620px, 80vh)', overflowX: 'hidden', overflowY: 'auto', borderRadius: radius.float, outline: 'none' },
   body: { display: 'contents' },
   heading: { display: 'flex', gap: 6 },
   count: { fontWeight: 400, color: color.ink3 },

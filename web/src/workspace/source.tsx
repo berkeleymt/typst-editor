@@ -138,10 +138,11 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ..
   return text && awareness && <CodeEditor {...editor} handle={inside} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
-function useLiveFile(socket: SessionSocket, path: string, onMoved: (to: string) => void) {
+/** A file of the session, open for as long as the component is there. */
+export function useLiveFile(socket: SessionSocket, path: string | null, onMoved: (to: string) => void) {
   const file = useResource(
-    () => socket.open(path),
-    (file) => socket.release(file),
+    () => (path === null ? null : socket.open(path)),
+    (file) => file && socket.release(file),
     [socket, path],
   )
   const state = useSyncExternalStore(
