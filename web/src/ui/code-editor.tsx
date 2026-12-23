@@ -4,7 +4,7 @@ import { Compartment, EditorState, type Extension, Text } from '@codemirror/stat
 import { type Command, EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
-import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useRef } from 'react'
+import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import { yCollab } from 'y-codemirror.next'
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
@@ -17,6 +17,8 @@ import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from './read-only'
 import { Jumps } from '../lib/jumps'
+import type { SavedView } from '../lib/tabs'
+import { readView, restoring, type TextId } from '../lib/view'
 import { editorSetup } from '../lib/editor-setup'
 import { cursorSteps, sharedUndo, undoManagerFor } from '../lib/undo'
 import { definitionJumps } from '../lib/vim'
@@ -38,6 +40,8 @@ type Props = {
   /** The shared text; the editor is bound to it both ways. */
   text: Y.Text
   path?: string
+  /** How this was left, and where to save how it is left next. */
+  saved?: { by: SavedView; id: TextId }
   /** Where vim's Ctrl+O goes. Leave out to keep it in this editor. */
   jumps?: Jumps
   /** Carries everyone's cursors. */
@@ -123,7 +127,7 @@ function takeFocus(editor: EditorView) {
   if (!document.activeElement?.matches('input:not([type=checkbox]), textarea')) editor.focus()
 }
 
-export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
+export function CodeEditor({ handle, text, path = '', saved, jumps, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const keys = useRef(new Compartment())
@@ -161,54 +165,65 @@ export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly
   const jumpsAtStart = useEffectEvent(() => ({ jumps: jumps ?? new Jumps(), path }))
   const comparedAtStart = useEffectEvent(() => compareWith(compareTo ?? null))
 
+  const viewAtStart = useEffectEvent((state: EditorState) => saved && restoring(state, { id: saved.id, text }, saved.by.view()))
+  // Before anything is drawn it isn't scrolled to where it starts.
+  const isDrawn = useRef(false)
+  const leave = useEffectEvent(() => {
+    const id = saved?.id
+    return id && saved.by.follow(() => (view.current && isDrawn.current ? readView(view.current, { id, text }) : null))
+  })
+  const by = saved?.by
+  // Its cleanup comes while the editor is still on the page, and the other effects' may not.
+  useLayoutEffect(() => leave(), [text, by])
+
   useEffect(() => {
     // Its length can differ from the string's: a Windows line ending counts as one.
     const doc = Text.of(text.toString().split(/\r\n?|\n/))
     const { jumps, path } = jumpsAtStart()
-    const cursor = jumps.startIn(path, doc.length)
-    const editor = new EditorView({
-      parent: parent.current!,
-      scrollTo: cursor > 0 ? EditorView.scrollIntoView(cursor, { y: 'center' }) : undefined,
-      state: EditorState.create({
-        doc,
-        selection: { anchor: cursor },
-        extensions: [
-          // Before editorSetup, so vim's keys win over the default keymap.
-          readOnly === undefined ? [] : readOnlyText(readOnly),
-          keys.current.of(vimAtStart()),
-          keyRepeat,
-          jumps.extension,
-          definitionJumps,
-          sharedUndo(undoManagerFor(text)),
-          cursorSteps(text),
-          // Before the line numbers, so it is left of them. There with nothing to compare too,
-          // so the text doesn't move when Edit is pressed.
-          changeGutter,
-          comparison.current.of(comparedAtStart()),
-          numbers.current.of(isRelative.current ? fromCursor : []),
-          editorSetup,
-          keymap.of([indentWithTab]),
-          EditorView.lineWrapping,
-          typstSyntax,
-          typstFolding,
-          codeTheme,
-          popupsInside,
-          yCollab(text, awareness, { undoManager: undoManagerFor(text) }),
-          language ?? [],
-          EditorView.updateListener.of((update) => {
-            if (!update.selectionSet && !update.docChanged) return
-            const place = placeOf(update.state)
-            cursorMoved(place)
-            // Line numbers redraw only when their settings change.
-            if (isRelative.current && place.line !== placeOf(update.startState).line) {
-              queueMicrotask(() => {
-                if (view.current === editor) editor.dispatch({ effects: numbers.current.reconfigure([fromCursor]) })
-              })
-            }
-          }),
-        ],
-      }),
+    const state = EditorState.create({
+      doc,
+      extensions: [
+        // Before editorSetup, so vim's keys win over the default keymap.
+        readOnly === undefined ? [] : readOnlyText(readOnly),
+        keys.current.of(vimAtStart()),
+        keyRepeat,
+        jumps.extension,
+        definitionJumps,
+        sharedUndo(undoManagerFor(text)),
+        cursorSteps(text),
+        // Before the line numbers, so it is left of them. There with nothing to compare too,
+        // so the text doesn't move when Edit is pressed.
+        changeGutter,
+        comparison.current.of(comparedAtStart()),
+        numbers.current.of(isRelative.current ? fromCursor : []),
+        editorSetup,
+        keymap.of([indentWithTab]),
+        EditorView.lineWrapping,
+        typstSyntax,
+        typstFolding,
+        codeTheme,
+        popupsInside,
+        yCollab(text, awareness, { undoManager: undoManagerFor(text) }),
+        language ?? [],
+        EditorView.updateListener.of((update) => {
+          if (!update.selectionSet && !update.docChanged) return
+          const place = placeOf(update.state)
+          cursorMoved(place)
+          // Line numbers redraw only when their settings change.
+          if (isRelative.current && place.line !== placeOf(update.startState).line) {
+            queueMicrotask(() => {
+              if (view.current === editor) editor.dispatch({ effects: numbers.current.reconfigure([fromCursor]) })
+            })
+          }
+        }),
+      ],
     })
+    const jumpedTo = jumps.startIn(path, doc.length)
+    const { scrollTo, ...spec } =
+      jumpedTo === undefined ? (viewAtStart(state) ?? {}) : { selection: { anchor: jumpedTo }, scrollTo: EditorView.scrollIntoView(jumpedTo, { y: 'center' }) }
+    const editor = new EditorView({ parent: parent.current!, state: state.update(spec).state, scrollTo })
+    isDrawn.current = false
+    const drawing = requestAnimationFrame(() => requestAnimationFrame(() => (isDrawn.current = view.current === editor)))
     const onText = (event: Y.YTextEvent) => event.transaction.local && edited()
     text.observe(onText)
     view.current = editor
@@ -216,6 +231,7 @@ export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly
     start(editor)
     watchVim(editor, (mode) => modeChanged(mode))
     return () => {
+      cancelAnimationFrame(drawing)
       view.current = null
       text.unobserve(onText)
       editor.destroy()

@@ -38,10 +38,10 @@ export class Jumps {
     this.files = files
   }
 
-  /** Where the cursor starts in a new editor for `path`. */
+  /** Where the cursor starts in a new editor for `path`, if a jump opened it. */
   startIn(path: string, length: number) {
     // The file being left can get an editor once more, when the source was hidden.
-    if (this.next?.path !== path) return 0
+    if (this.next?.path !== path) return undefined
     const { offset } = this.next
     this.next = null
     return Math.min(offset, length)

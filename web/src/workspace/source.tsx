@@ -9,6 +9,7 @@ import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
 import type { LiveFile, SessionSocket } from '../lib/live'
 import { useDataUrl } from '../lib/use-data-url'
+import type { SavedView } from '../lib/tabs'
 import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
 import { relative } from '../lsp/files'
@@ -27,7 +28,7 @@ const styles = stylex.create({
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'path' | 'awareness' | 'language' | 'compareTo'> & { editor: RefObject<EditorHandle | null> }
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'path' | 'awareness' | 'language' | 'compareTo' | 'saved'> & { savedView: SavedView } & { editor: RefObject<EditorHandle | null> }
 
 /** An image as it is at `at`, a `sessionUrl` or a `commitUrl`. */
 export function ImageView({ at, path }: { at: string; path: string }) {
@@ -43,10 +44,10 @@ const NotText = ({ path }: { path: string }) => (
   </EmptyState>
 )
 
-type CommittedProps = EditorOptions & { workspace: string; commit: string; path: string }
+type CommittedProps = EditorOptions & { workspace: string; commit: string; path: string; blob: string }
 
 /** A file as it is at a commit. */
-export function CommittedSource({ workspace, commit, path, editor, ...options }: CommittedProps) {
+export function CommittedSource({ workspace, commit, path, blob, savedView, editor, ...options }: CommittedProps) {
   const { data: text } = useQuery({
     ...fileAtQuery(workspace, commit, path),
     // When the branch moves, the old text stays until the new one is here.
@@ -57,7 +58,7 @@ export function CommittedSource({ workspace, commit, path, editor, ...options }:
       if (typeof text !== 'string') return null
       const doc = new Y.Doc()
       doc.getText('content').insert(0, text)
-      return { doc, awareness: new Awareness(doc) }
+      return { doc, awareness: new Awareness(doc), id: { path, blob } }
     },
     // This stops the awareness's timer too.
     (shared) => shared?.doc.destroy(),
@@ -65,7 +66,7 @@ export function CommittedSource({ workspace, commit, path, editor, ...options }:
   )
 
   if (text === null) return <NotText path={path} />
-  return shared && <CodeEditor {...options} handle={editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
+  return shared && <CodeEditor {...options} saved={{ by: savedView, id: shared.id }} handle={editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
 }
 
 export type LiveSourceHandle = {
@@ -87,7 +88,7 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, editor, ...options }: LiveProps) {
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, savedView, editor, ...options }: LiveProps) {
   useImperativeHandle(
     handle,
     () => ({
@@ -115,6 +116,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ed
   const connection = useSyncExternalStore(socket.subscribe, socket.getConnection)
   const text = state === 'ready' ? file?.text : null
   const awareness = state === 'ready' ? file?.awareness : null
+  const document = state === 'ready' ? file?.document?.id : null
 
   // Your name and color beside your cursor in other people's editors.
   const user = useMemo(() => {
@@ -136,7 +138,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ed
 
   if (state === 'gone') return <NotText path={path} />
   if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
-  return text && awareness && <CodeEditor {...options} handle={editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return text && awareness && document && <CodeEditor {...options} saved={{ by: savedView, id: { document } }} handle={editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
 /** A file of the session, open for as long as the component is there. */

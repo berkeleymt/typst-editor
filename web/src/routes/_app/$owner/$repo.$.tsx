@@ -179,14 +179,14 @@ function Workspace({ slug }: { slug: string }) {
   const { owner, _splat } = Route.useParams()
   const search = Route.useSearch()
   const { committing: isCommitOpen = false, file: askedFile, history: askedHistory, line: askedLine, column: askedColumn = 1 } = search
-  const asked = readAddress(_splat || undefined, search)
+  const asked = useMemo(() => readAddress(_splat || undefined, { changes: search.changes, commit: search.commit }), [_splat, search.changes, search.commit])
   /** The finished commit that the selected tab is about. */
   const openCommit = !asked || asked.commit === 'now' ? undefined : asked.commit
   const { data: entry, error: unknown } = useQuery({ ...logEntryQuery(slug, openCommit ?? ''), enabled: !!openCommit })
   // A text that was replaced is no version of the workspace.
   const isReplaced = entry?.kind === 'saved'
   /** What the selected tab shows. The whole workspace is shown at its commit. */
-  const address = asked && isReplaced ? changesOf(asked.commit) : asked
+  const address = useMemo(() => (asked && isReplaced ? changesOf(asked.commit) : asked), [asked, isReplaced])
   const browsed = isReplaced ? undefined : openCommit
   const commit: CommitId = browsed ?? 'now'
   const file = address?.show.kind === 'file' ? address.show.path : undefined
@@ -229,7 +229,7 @@ function Workspace({ slug }: { slug: string }) {
 
   const [cursor] = useState(() => new Cursor())
   const [jumps] = useState(() => new Jumps())
-  const [goTo, setGoTo] = useState<SourcePlace | null>(() => (file && askedLine ? { path: file, line: askedLine, column: askedColumn } : null))
+  const [goTo, setGoTo] = useState<{ address: Address; place: Omit<SourcePlace, 'path'> } | null>(() => (address && askedLine ? { address, place: { line: askedLine, column: askedColumn } } : null))
   const [reveal, setReveal] = useState<PagePlace | null>(null)
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
 
@@ -274,10 +274,14 @@ function Workspace({ slug }: { slug: string }) {
 
   const [list] = useState(() => new TabList(slug, address))
   const tabs = useSyncExternalStore(list.subscribe, list.get)
-  const opened = useEffectEvent(() => address && list.open(address))
+  const opened = useEffectEvent(() => {
+    if (address) list.open(address)
+    // A jump is for one visit.
+    setGoTo((jump) => (isSameAddress(jump?.address ?? null, address) ? jump : null))
+  })
   const openKey = address && keyOf(address)
   // Before the screen is drawn, so that what is open always has its tab.
-  useLayoutEffect(() => void opened(), [openKey])
+  useLayoutEffect(() => opened(), [openKey])
 
   const hrefTo = useCallback(
     (next: Address | null, visit: Visit = {}) => {
@@ -297,9 +301,6 @@ function Workspace({ slug }: { slug: string }) {
   function open(next: Address | null) {
     const path = next?.show.kind === 'file' ? next.show.path : undefined
     if (!next || (path && next.commit === commit)) jumps.leaveFor(path)
-    // A jump is for one visit; opening another file by hand forgets it.
-    if (path || !next) setGoTo((jump) => (jump?.path === path ? jump : null))
-    else keepPlace()
     showSourceOf(next)
     // The list of changes can be what the address was for.
     go(next, { committing: address ? undefined : isCommitOpen || undefined }, !address || isSameAddress(next, address))
@@ -324,7 +325,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** For when the editor comes back: the cursor is then where it was. */
   function keepPlace() {
-    if (file) setGoTo({ path: file, ...cursor.get() })
+    if (address) setGoTo({ address, place: cursor.get() })
   }
   function showChanges(path: string) {
     setJump({ path })
@@ -355,7 +356,6 @@ function Workspace({ slug }: { slug: string }) {
     return previewed ? fileIn('now', previewed) : null
   }
   function backToNow() {
-    keepPlace()
     go(atNow())
   }
 
@@ -607,7 +607,7 @@ function Workspace({ slug }: { slug: string }) {
     if (view === 'read') setView('split')
     const next = fileIn(at, place.path)
     if (at === commit) jumps.leaveFor(place.path)
-    setGoTo({ ...place })
+    setGoTo({ address: next, place: { line: place.line, column: place.column } })
     if (!isSameAddress(next, address)) go(next)
   }
   const openProblem = ({ place }: Problem) => place && openAt(place)
@@ -697,18 +697,19 @@ function Workspace({ slug }: { slug: string }) {
   const marks = useMemo(() => marksIn(problems, file), [problems, file])
   const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
 
+  const savedView = useMemo(() => address && list.savedView(address), [list, address])
   const editorOptions = {
     marks,
     jumps,
     vimKeys: vim,
     relativeNumbers: relative,
-    goTo: goTo?.path === file ? goTo : null,
+    goTo: isSameAddress(goTo?.address ?? null, address) ? goTo?.place : null,
     onCursor: cursor.set,
     onVimMode: setVimMode,
   }
 
   function source() {
-    if (!file) {
+    if (!file || !savedView) {
       return (
         <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => openPalette('files')}>Search files and text</Button>}>
           Pick one on the left.
@@ -724,12 +725,13 @@ function Workspace({ slug }: { slug: string }) {
       )
     }
     if (isImage(file)) return <ImageView key={file} at={version.url} path={file} />
-    if (version.kind === 'reading') return <CommittedSource key={file} {...editorOptions} editor={editor} workspace={slug} commit={version.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
+    if (version.kind === 'reading') return <CommittedSource key={openKey} {...editorOptions} savedView={savedView} blob={version.files.find((f) => f.path === file)!.blob} editor={editor} workspace={slug} commit={version.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
       socket && (
         <LiveSource
           key={file}
           {...editorOptions}
+          savedView={savedView}
           editor={editor}
           handle={openSource}
           socket={socket}
