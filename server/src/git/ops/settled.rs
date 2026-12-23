@@ -83,16 +83,18 @@ pub fn keep_settled(
 
 /// Our side of a settled conflict, as it is kept.
 #[derive(Debug)]
-struct Kept {
-    commit: Oid,
-    main: Oid,
-    path: String,
-    main_path: Option<String>,
+pub(super) struct Kept {
+    pub commit: Oid,
+    /// The default branch's commit that it was in conflict with.
+    pub main: Oid,
+    pub path: String,
+    /// What main called it there; `None` if it had deleted it.
+    pub main_path: Option<String>,
     edited_by: String,
 }
 
 impl Kept {
-    fn read(repo: &Repository, commit: Oid) -> Result<Self> {
+    pub fn read(repo: &Repository, commit: Oid) -> Result<Self> {
         let commit = repo.find_commit(commit)?;
         let message = commit.message()?;
         let find = |key: &str| message.lines().find_map(|line| line.strip_prefix(key));

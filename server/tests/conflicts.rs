@@ -696,7 +696,7 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(entry["id"], remote.head().to_string());
     let resolved = &entry["resolved"];
     assert_eq!(resolved["ours"]["main.typ"]["commit"], merge[1].to_string());
-    assert_eq!(resolved["theirs"], theirs.to_string());
+    assert_eq!(resolved["theirs"]["main.typ"]["commit"], theirs.to_string());
     assert_eq!(resolved["paths"], json!(["main.typ"]));
     assert_eq!(resolved["ours_by"], json!(["Grace"]));
     assert_eq!(resolved["theirs_by"], json!(["Outsider"]));
@@ -726,7 +726,9 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
         graces
     );
     assert_eq!(
-        ada.get(&file(&resolved["theirs"])).await.text(),
+        ada.get(&file(&resolved["theirs"]["main.typ"]["commit"]))
+            .await
+            .text(),
         "= Rewritten\n"
     );
     // It isn't part of another file's history.
@@ -1434,10 +1436,12 @@ async fn a_settled_side_waits_for_its_file_through_moves() {
     let resolved = &history[0]["resolved"];
     assert_eq!(resolved["paths"], json!(["ours.typ"]));
     assert_eq!(resolved["ours"]["ours.typ"]["path"], "a.typ");
-    assert_eq!(
-        resolved["theirs_paths"],
-        json!({ "ours.typ": "main/a.typ" })
-    );
+    let theirs = &resolved["theirs"]["ours.typ"];
+    // Where the conflict was, before main moved it.
+    assert_eq!(theirs["path"], "a.typ");
+    let commit = theirs["commit"].as_str().unwrap();
+    let text = ada.saved_file("docs", commit, "a.typ").await;
+    assert_eq!(text, page("A", "Theirs."));
     assert_eq!(resolved["ours_by"], json!(["Ada"]));
 
     // It goes there once.
@@ -1595,4 +1599,30 @@ async fn a_file_settled_with_mains_version_keeps_its_side_when_renamed() {
     let commit = side["commit"].as_str().unwrap();
     let kept = ada.saved_file("docs", commit, "intro.typ").await;
     assert_eq!(kept, "Entirely mine\n");
+}
+
+/// Main's side is what the conflict was with, also when an earlier commit
+/// already put a part of our folder in its place.
+#[tokio::test]
+async fn mains_side_is_known_after_a_part_was_committed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("notes", "Notes\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("notes").await.ok();
+    session.write("notes/a.typ", "A\n").await.ok();
+    session.write("notes/b.typ", "B\n").await.ok();
+    let theirs = remote.push("Theirs", &[("notes", "Their notes\n")]);
+    session.conflict("notes").await;
+    session.resolve("notes", "mine").await.ok();
+    session.commit_only("Part", &["notes/a.typ"]).await.ok();
+    session.commit("Rest").await.ok();
+
+    let history = ada.log("docs", "commit", "").await;
+    let settled = history.iter().find(|e| !e["resolved"].is_null()).unwrap();
+    let side = &settled["resolved"]["theirs"]["notes"];
+    assert_eq!(side["commit"], theirs.to_string());
+    let text = ada.saved_file("docs", &theirs.to_string(), "notes").await;
+    assert_eq!(text, "Their notes\n");
+    assert_eq!(settled["resolved"]["theirs_by"], json!(["Someone Else"]));
 }

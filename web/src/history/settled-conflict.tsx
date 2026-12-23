@@ -36,8 +36,8 @@ type Props = {
 export function SettledConflict({ slug, commit, conflict, path, onRestore, isRestoring }: Props) {
   const { commit: oursCommit, path: oursPath } = conflict.ours[path]
   const ours = useQuery(contentQuery(slug, oursCommit, oursPath))
-  const theirsPath = Object.hasOwn(conflict.theirs_paths, path) ? conflict.theirs_paths[path] : path
-  const theirs = useQuery(contentQuery(slug, conflict.theirs, theirsPath))
+  const { commit: theirsCommit, path: theirsPath } = conflict.theirs[path]
+  const theirs = useQuery(contentQuery(slug, theirsCommit, theirsPath))
   const result = useQuery(contentQuery(slug, commit, path))
   const oursImage = useMemo(() => imageOf(ours.data, oursPath), [ours.data, oursPath])
   const theirsImage = useMemo(() => imageOf(theirs.data, theirsPath), [theirs.data, theirsPath])
@@ -71,7 +71,7 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
     <>
       <div {...stylex.props(styles.sides)}>
         {side(conflict.ours_by, 'In the editor', oursCommit, oursPath, ours.data)}
-        {side(conflict.theirs_by, 'On main', conflict.theirs, theirsPath, theirs.data, true)}
+        {side(conflict.theirs_by, 'On main', theirsCommit, theirsPath, theirs.data, true)}
       </div>
       {oursImage || theirsImage ? (
         <ImageDiff path={path} before={oursImage} after={theirsImage} labels={['In the editor', 'On main']} />

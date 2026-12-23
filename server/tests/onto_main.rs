@@ -453,9 +453,9 @@ async fn a_file_both_renamed_gets_the_name_that_is_picked() {
     assert_eq!(sides.remote.read("b3.typ"), None);
     let history = ada.log("docs", "commit", "path=b2.typ").await;
     let settled = &history[0]["resolved"];
-    assert_eq!(settled["theirs_paths"]["b2.typ"], "b3.typ");
-    let theirs = json!({ "path": "b3.typ", "commit": settled["theirs"] });
-    sides.session.post("restore", theirs).await.ok();
+    assert_eq!(settled["theirs"]["b2.typ"]["path"], "b3.typ");
+    let theirs = &settled["theirs"]["b2.typ"];
+    sides.session.post("restore", theirs.clone()).await.ok();
 }
 
 /// A choice between two names is about the names it was made looking at.

@@ -7,21 +7,17 @@ import type { KeptSide } from "./KeptSide";
  */
 export type ResolvedConflict = { 
 /**
- * The session's side of each of these files.
- */
-ours: { [key in string]: KeptSide }, 
-/**
- * The commit holding the default branch's side.
- */
-theirs: string, 
-/**
  * The files it settled.
  */
 paths: Array<string>, 
 /**
- * What the default branch calls those of them that it has under another name.
+ * The session's side of each of these files.
  */
-theirs_paths: { [key in string]: string }, 
+ours: { [key in string]: KeptSide }, 
+/**
+ * The default branch's side of each of them.
+ */
+theirs: { [key in string]: KeptSide }, 
 /**
  * Who edited those files in the session.
  */
