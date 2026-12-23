@@ -638,3 +638,24 @@ test('replacing the open file leaves the cursor in place', async ({ startSession
   await bob.type(' here')
   await expectText([alice, bob], 'main.typ', 'Alpha replaced\nBravo here\nCharlie')
 })
+
+test('a commit refused because its file was just renamed says so, and goes through when tried again', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const { page, session } = alice
+  await alice.replace('draft.typ', 'Draft')
+  await alice.open('main.typ')
+  await page.route('**/commit', async (route) => {
+    await bob.rename('draft.typ', 'notes.typ')
+    await route.continue()
+  }, { times: 1 })
+  const panel = await alice.openChanges()
+  await panel.getByLabel('What changed').fill('Add a draft')
+  const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
+  await commit.click()
+  await expect(panel.getByRole('alert')).toHaveText("Couldn't commit: these files changed while you were committing. Check the list and commit again.")
+  await expect(panel.getByRole('row', { name: 'notes.typ' })).toBeVisible()
+  await expect(panel.getByLabel('What changed')).toHaveValue('Add a draft')
+  await commit.click()
+  await expect(panel).toBeHidden()
+  expect(server.read(session.repo, 'notes.typ')).toBe('Draft')
+})
