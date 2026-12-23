@@ -308,6 +308,11 @@ impl<'a> Step<'a> {
             (None, None) => return Ok(()),
             _ => true,
         };
+        // Main moved it, and we put another file at its name: that isn't to follow.
+        let is_clash = is_clash
+            || (main_at != Some(path)
+                && ours_at == Some(path)
+                && !self.likeness.is_itself(self.base, self.ours, path)?);
         // The base keeps the old name in a clash, so main can't have another file there.
         if is_clash && main_at != Some(path) && !is_free(self.main, path) {
             return Ok(());
