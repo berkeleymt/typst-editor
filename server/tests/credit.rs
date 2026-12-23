@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::json;
-use support::App;
+use support::{App, Person, Remote, Session};
 
 const FILES: &[(&str, &str)] = &[("a.typ", "A.\n"), ("b.typ", "B.\n")];
 
@@ -81,11 +81,12 @@ async fn renaming_and_deleting_earn_credit() {
     assert_eq!(remote.read("renamed.typ").as_deref(), Some("A.\n"));
     assert!(credits_grace(&remote.log()[0].message));
 
-    // A new file under the old name isn't the renamed one: Grace has no part in it.
+    // Under the old name there is something else now, and both had a part in that:
+    // Grace took away what was there.
     graces.rename("renamed.typ", "moved.typ").await.ok();
     session.write("renamed.typ", "Ada's new file.\n").await.ok();
     session.commit_only("New file", &["renamed.typ"]).await.ok();
-    assert_eq!(co_authors(&remote.log()[0].message), [] as [&str; 0]);
+    assert!(credits_grace(&remote.log()[0].message));
     assert_eq!(remote.read("moved.typ"), None);
     graces.rename("moved.typ", "a.typ").await.ok();
 
@@ -160,4 +161,147 @@ async fn settling_a_conflict_credits_whoever_wrote_the_result() {
         read.contains(&"Settled-conflict: a.typ".to_owned()),
         "{read:?}"
     );
+}
+
+/// Ada and Grace in a session of `docs`, where Ada commits.
+struct Two {
+    _app: App,
+    remote: Remote,
+    people: [Person; 2],
+    session: String,
+}
+
+impl Two {
+    async fn start(files: &[(&str, &str)]) -> Self {
+        let app = App::start().await;
+        let remote = app.workspace("docs", files).await;
+        let people = [app.staff("ada").await, app.staff("grace").await];
+        let session = people[0].start_session("docs").await.id;
+        Self {
+            _app: app,
+            remote,
+            people,
+            session,
+        }
+    }
+
+    fn ada(&self) -> Session<'_> {
+        self.people[0].session("docs", &self.session)
+    }
+
+    fn grace(&self) -> Session<'_> {
+        self.people[1].session("docs", &self.session)
+    }
+
+    /// Whether Grace is named in a commit of these files, or all.
+    async fn credits_grace(&self, paths: Option<&[&str]>) -> bool {
+        match paths {
+            Some(paths) => self.ada().commit_only("Work", paths).await.ok(),
+            None => self.ada().commit("Work").await.ok(),
+        };
+        let credited = co_authors(&self.remote.log()[0].message);
+        assert!(credited.iter().all(|name| name.starts_with("Grace <")));
+        !credited.is_empty()
+    }
+}
+
+/// Someone who took their edit back has no part in what others did after.
+#[tokio::test]
+async fn an_edit_that_was_undone_earns_no_credit() {
+    let two = Two::start(FILES).await;
+    two.grace().write("a.typ", "Grace's.\n").await.ok();
+    two.grace().write("a.typ", "A.\n").await.ok();
+    two.ada().write("a.typ", "Ada's.\n").await.ok();
+    assert!(!two.credits_grace(None).await);
+
+    // The same for what was typed, and for a file that was added.
+    let mut live = two.grace().live().await;
+    live.open("b.typ").await;
+    live.append("b.typ", "x").await;
+    two.ada().saved("b.typ", "B.\nx").await;
+    live.remove("b.typ", 3, 1).await;
+    two.ada().saved("b.typ", "B.\n").await;
+    two.grace().write("new.typ", "Grace's.\n").await.ok();
+    two.grace().remove("new.typ").await.ok();
+    two.ada().write("b.typ", "Ada's.\n").await.ok();
+    two.ada().write("new.typ", "Ada's.\n").await.ok();
+    assert!(!two.credits_grace(None).await);
+}
+
+/// Discarding someone's edits takes their credit too.
+#[tokio::test]
+async fn a_discarded_edit_earns_no_credit() {
+    let two = Two::start(FILES).await;
+    two.grace().write("a.typ", "Grace's.\n").await.ok();
+    two.ada()
+        .post("discard", json!({ "path": "a.typ" }))
+        .await
+        .ok();
+    two.ada().write("a.typ", "Ada's.\n").await.ok();
+    assert!(!two.credits_grace(None).await);
+}
+
+/// Taking main's version of a conflict leaves nothing of what others wrote.
+#[tokio::test]
+async fn an_edit_given_up_for_mains_version_earns_no_credit() {
+    let two = Two::start(FILES).await;
+    two.grace().write("a.typ", "Grace's.\n").await.ok();
+    two.remote.push("Theirs", &[("a.typ", "Main's.\n")]);
+    two.ada().conflict("a.typ").await;
+    two.ada().resolve("a.typ", "theirs").await.ok();
+    two.ada().write("b.typ", "Ada's.\n").await.ok();
+    assert!(!two.credits_grace(Some(&["b.typ"])).await);
+    two.ada().write("a.typ", "Ada's.\n").await.ok();
+    assert!(!two.credits_grace(None).await);
+}
+
+/// Whoever deleted a file is credited, also when another takes its name.
+#[tokio::test]
+async fn a_deleted_file_keeps_its_credit_when_another_takes_its_name() {
+    let two = Two::start(FILES).await;
+    two.grace().remove("b.typ").await.ok();
+    two.ada().rename("a.typ", "b.typ").await.ok();
+    assert!(two.credits_grace(None).await);
+}
+
+/// Moved by someone else and then rewritten, a file is a deleted and an added
+/// one. Who edited it before counts for both.
+#[tokio::test]
+async fn credit_goes_along_with_a_file_that_is_moved_and_rewritten() {
+    for chosen in ["a.typ", "moved.typ"] {
+        let two = Two::start(&[("a.typ", "One.\nTwo.\nThree.\nFour.\n")]).await;
+        let edited = "One.\nTwo.\nThree.\nFour.\nGrace's.\n";
+        two.grace().write("a.typ", edited).await.ok();
+        two.ada().rename("a.typ", "moved.typ").await.ok();
+        two.ada()
+            .write("moved.typ", "Nothing like it.\n")
+            .await
+            .ok();
+        assert!(two.credits_grace(Some(&[chosen])).await, "{chosen}");
+    }
+}
+
+/// Text typed in a file that main moves meanwhile is credited where it went.
+#[tokio::test]
+async fn typing_in_a_file_that_main_moves_earns_credit() {
+    let two = Two::start(&[("a.typ", "One.\nTwo.\nThree.\nFour.\n")]).await;
+    let mut live = two.grace().live().await;
+    live.open("a.typ").await;
+    live.append("a.typ", "Grace's.\n").await;
+    let text = two.remote.read("a.typ").unwrap();
+    two.remote.rename("a.typ", "moved.typ", &text);
+    let edited = text + "Grace's.\n";
+    two.ada().saved("moved.typ", &edited).await;
+    assert!(two.credits_grace(None).await);
+}
+
+/// Whoever deleted a file is credited where main has it now.
+#[tokio::test]
+async fn a_deletion_kept_after_main_moved_the_file_earns_credit() {
+    let two = Two::start(FILES).await;
+    two.grace().remove("a.typ").await.ok();
+    two.remote.rename("a.typ", "moved.typ", "A.\n");
+    two.ada().conflict("moved.typ").await;
+    two.ada().resolve("moved.typ", "mine").await.ok();
+    assert!(two.credits_grace(None).await);
 }

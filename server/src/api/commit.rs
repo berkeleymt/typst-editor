@@ -78,9 +78,6 @@ async fn commit(
 
                 // Credit everyone who edited the files being committed, not
                 // only whoever clicked commit.
-                // A renamed file may be chosen by its old name; its editors
-                // are kept under the new one. Only what is a rename right now
-                // counts, as for what the commit takes.
                 let edited = match paths.clone() {
                     Some(paths) => {
                         let both = repo.run(move |r| {
@@ -92,7 +89,7 @@ async fn commit(
                     }
                     None => None,
                 };
-                let co_authors: Vec<String> = db::editors_of(&db, session_id, edited.as_deref())
+                let co_authors: Vec<String> = db::authors_of(&db, session_id, edited.as_deref())
                     .await?
                     .into_iter()
                     .filter(|(id, _, _)| *id != user_id)
@@ -141,12 +138,12 @@ async fn commit(
                             let split = match ops::Split::new(r, now, paths.as_deref())? {
                                 Ok(split) => split,
                                 Err(in_the_way) => {
-                                    return Ok(Some((Err(in_the_way), now, renamed, paths)));
+                                    return Ok(Some((Err(in_the_way), now, renamed)));
                                 }
                             };
                             let commit = split.commit(r, session_id, &author, &message)?;
                             let Some(commit) = commit else {
-                                return Ok(Some((Ok(None), now, renamed, paths)));
+                                return Ok(Some((Ok(None), now, renamed)));
                             };
                             match ops::push(r, &branch, commit, &token) {
                                 Ok(()) => {
@@ -154,7 +151,7 @@ async fn commit(
                                     // still holding what wasn't chosen.
                                     let (after, step) = split.rest(r, commit, &documents)?;
                                     let renamed = ops::then(renamed, step);
-                                    return Ok(Some((Ok(Some(commit)), after, renamed, paths)));
+                                    return Ok(Some((Ok(Some(commit)), after, renamed)));
                                 }
                                 Err(e) if attempt == PUSH_ATTEMPTS => return Err(e),
                                 Err(_) => attempt += 1,
@@ -162,15 +159,13 @@ async fn commit(
                         }
                     })
                     .await?;
-                let Some((outcome, after, renamed, paths)) = done else {
+                let Some((outcome, after, renamed)) = done else {
                     return Ok(None);
                 };
-                let now =
-                    open_commit::replace(&db, &repo, session_id, open, after, renamed).await?;
+                let now = open_commit::replace(&db, &repo, session_id, open, after, renamed, None)
+                    .await?;
                 if matches!(outcome, Ok(Some(_))) {
                     db::record_edit(&db, session_id).await?;
-                    // What was committed is no longer this session's change.
-                    db::forget_file_changes(&db, session_id, paths.as_deref()).await?;
                 }
                 Ok(Some((outcome, (now.open != open).then_some(now.documents))))
             }

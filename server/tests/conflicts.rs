@@ -1647,3 +1647,27 @@ async fn a_folder_kept_over_a_file_is_what_was_settled() {
     let history = ada.log("docs", "commit", "").await;
     assert_eq!(history[0]["resolved"]["paths"], json!(["notes"]));
 }
+
+/// Main moves a link that we replaced with a file: ours stays where it is, and so
+/// do those editing it, when the link is settled as deleted.
+#[tokio::test]
+async fn a_file_put_where_a_link_was_stays_when_main_moves_the_link() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let without = remote.head();
+    let moved = remote.link("Link", "moved.typ", "main.typ");
+    remote.commit_tree_of("Without", without);
+    remote.link("Link", "other.typ", "main.typ");
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("other.typ").await.ok();
+    session.write("other.typ", "Ours.\n").await.ok();
+    let mut live = session.live().await;
+    live.open("other.typ").await;
+
+    remote.commit_tree_of("Move", moved);
+    session.conflict("moved.typ").await;
+    session.resolve("moved.typ", "mine").await.ok();
+    live.append("other.typ", "More.\n").await;
+    session.saved("other.typ", "Ours.\nMore.\n").await;
+}
