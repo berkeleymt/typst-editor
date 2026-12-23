@@ -122,7 +122,7 @@ pub async fn main_fetched(
     state: &AppState,
     workspace: &Workspace,
 ) -> Result<(RepoHandle, Oid), ApiError> {
-    if db::open_sessions(&state.db, workspace.id).await?.is_empty() {
+    if db::sessions(&state.db, workspace.id).await?.is_empty() {
         fetch_to_browse(workspace, &repo(state, workspace).await?).await;
     }
     main_now(state, workspace).await
@@ -206,7 +206,7 @@ impl Version {
         };
         let (session, repo, _) = session(state, workspace, id).await?;
         state.collab.flush(&ctx(&session, &repo)).await?;
-        let commit = repo.run(move |r| ops::ref_head(r, &session.branch)).await?;
+        let commit = db::open_commit(&state.db, session.id).await?;
         Ok((repo, commit))
     }
 }

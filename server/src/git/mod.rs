@@ -201,6 +201,11 @@ impl Repos {
         })
     }
 
+    /// Where the workspace's bare clone is, or will be.
+    pub fn path(&self, workspace_id: Uuid) -> PathBuf {
+        self.dir.join(format!("{workspace_id}.git"))
+    }
+
     /// Whether `repo` can be a workspace with `branch` as its default branch.
     pub async fn check(&self, repo: &str, branch: &str) -> Result<ops::Remote> {
         let token = match &self.github {
@@ -215,7 +220,7 @@ impl Repos {
         if let Some(handle) = self.open.lock().unwrap().get(&workspace_id) {
             return Ok(handle.clone());
         }
-        let path = self.dir.join(format!("{workspace_id}.git"));
+        let path = self.path(workspace_id);
         let url = format!("{}{repo}", self.remote_base);
         std::fs::create_dir_all(&self.dir)?;
         let (local, remote) = tokio::task::spawn_blocking(move || {
