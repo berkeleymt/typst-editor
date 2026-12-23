@@ -8,6 +8,8 @@ export type Section = {
   from: number
   /** The file's text now, which the lines that aren't removed show; not there when a note is shown instead. */
   source?: string
+  /** Something was typed in it, and its lines aren't compared again yet. */
+  isTyped?: boolean
 }
 
 /** One stretch of a text replaced. */
@@ -78,16 +80,23 @@ export function moverBetween(old: string, next: string): (offset: number) => num
   }
 }
 
-export function sectionsOf(files: BufferFile[], readLines = linesOf): Section[] {
+/** The files one after another. Those that are the same in `old` keep the lines they have there, as comparing takes a while. */
+export function sectionsOf(files: BufferFile[], old: Section[] = []): Section[] {
+  const known = new Map(old.map((section) => [section.file.path, section]))
   const sections: Section[] = []
   let from = 0
   for (const file of files) {
-    const section = { file, lines: readLines(file), from, source: 'note' in file ? undefined : file.after }
+    const before = known.get(file.path)
+    const lines = before && !before.isTyped && isSameFile(before.file, file) ? before.lines : linesOf(file)
+    const section = { file, lines, from, source: 'note' in file ? undefined : file.after }
     sections.push(section)
     from = endOf(section) + 1
   }
   return sections
 }
+
+const isSameFile = (a: BufferFile, b: BufferFile) =>
+  'note' in a ? 'note' in b && a.note === b.note : !('note' in b) && a.before === b.before && a.after === b.after && !a.live === !b.live
 
 export const endOf = ({ lines, from }: Section) => from + lines.reduce((sum, { text }) => sum + text.length + 1, 0) - 1
 
@@ -233,7 +242,7 @@ export function editInPlace(sections: Section[], from: number, to: number, inser
   if (!rows.slice(first, last + 1).every((r) => r.isCurrent)) return null
   const isSame = first === last && lines.length === 1 && lines[0] === section.lines[first].text
   const edited = lines.map((text): BufferLine => ({ kind: isSame ? section.lines[first].kind : 'added', text, words: [] }))
-  const next = { ...section, source, lines: [...section.lines.slice(0, first), ...edited, ...section.lines.slice(last + 1)] }
+  const next = { ...section, source, isTyped: true, lines: [...section.lines.slice(0, first), ...edited, ...section.lines.slice(last + 1)] }
   const by = insert.length - (to - from)
   return sections.map((s, i) => (i < index ? s : i === index ? next : { ...s, from: s.from + by }))
 }
