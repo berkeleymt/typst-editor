@@ -9,6 +9,7 @@ import { announceTyping } from '../lib/quiet'
 import { Overlay } from './dialog'
 import { FileIcon } from './file-icon'
 import { Kbd } from './kbd'
+import { RowLink } from './link'
 import { cls, shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
 
@@ -18,7 +19,8 @@ const styles = stylex.create({
   input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink, '::-webkit-search-cancel-button': { display: 'none' } },
   list: { height: 348, minHeight: 0, overflow: 'auto', padding: 6 },
   heading: { paddingInline: 10, paddingBlock: 6, fontSize: text.small, color: color.ink3 },
-  row: { display: 'flex', alignItems: 'center', gap: 10, height: 36, paddingInline: 10, borderRadius: radius.control, cursor: 'default' },
+  row: { height: 36, borderRadius: radius.control, cursor: 'default' },
+  content: { display: 'flex', alignItems: 'center', gap: 10, height: '100%', paddingInline: 10 },
   active: { backgroundColor: color.pressed },
   icon: { display: 'grid', color: color.ink3 },
   folder: { color: color.ink3, marginLeft: 8, fontSize: text.small },
@@ -29,7 +31,7 @@ const styles = stylex.create({
 })
 
 /** `section` is the heading the row is listed under. */
-type Row = { section?: string; id: string; label: string; folder?: string; icon?: ReactNode; keys?: string; ex?: string; run: () => void }
+type Row = { section?: string; id: string; label: string; folder?: string; icon?: ReactNode; keys?: string; ex?: string; href?: string; run: () => void }
 
 type Props = {
   /** Starts listing commands (`>` typed for you) or files; null is closed. */
@@ -37,6 +39,8 @@ type Props = {
   files: string[]
   commands: Command[]
   onOpenFile: (path: string) => void
+  /** The address of a file, or of a place in one. */
+  hrefOf?: (path: string, place?: { line: number; column: number }) => string
   /** Lines in files that have the typed text, listed below the files. */
   lines?: { path: string; line: number; column: number; text: string }[]
   onOpenLine?: (path: string, line: number, column: number) => void
@@ -60,7 +64,7 @@ export function Palette({ mode, onClose, ...props }: Props) {
   )
 }
 
-function Contents({ start, files, commands, lines = [], isSearching = false, onOpenFile, onOpenLine, onType, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string }) {
+function Contents({ start, files, commands, lines = [], isSearching = false, onOpenFile, hrefOf, onOpenLine, onType, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string }) {
   const [input, setInput] = useState(start)
   useEffect(announceTyping, [input])
 
@@ -84,6 +88,7 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
         label: path.split('/').at(-1)!,
         folder: path.split('/').slice(0, -1).join('/'),
         icon: <FileIcon name={path} />,
+        href: hrefOf?.(path),
         run: () => onOpenFile(path),
       }))
     if (typed.length > 1 && onOpenLine) {
@@ -94,6 +99,7 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
           label: text.trim(),
           folder: `${path}:${line}`,
           icon: <Search size={15} />,
+          href: hrefOf?.(path, { line, column }),
           run: () => onOpenLine(path, line, column),
         })),
       )
@@ -167,13 +173,15 @@ function Rows({ rows, isSearching, onChoose }: { rows: Row[]; isSearching: boole
       textValue={row.label}
       className={(s) => cls(styles.row, (s.isFocused || (!focused && row === rows[0])) && styles.active)}
     >
-      {row.icon && <span {...stylex.props(styles.icon)}>{row.icon}</span>}
-      <span {...stylex.props(shared.grow, shared.truncate)}>
-        {row.label}
-        {row.folder && <span {...stylex.props(styles.folder)}>{row.folder}</span>}
-      </span>
-      {row.ex && <span {...stylex.props(styles.ex)}>:{row.ex}</span>}
-      {row.keys && <Kbd keys={row.keys} />}
+      <RowLink href={row.href} styles={[styles.content]}>
+        {row.icon && <span {...stylex.props(styles.icon)}>{row.icon}</span>}
+        <span {...stylex.props(shared.grow, shared.truncate)}>
+          {row.label}
+          {row.folder && <span {...stylex.props(styles.folder)}>{row.folder}</span>}
+        </span>
+        {row.ex && <span {...stylex.props(styles.ex)}>:{row.ex}</span>}
+        {row.keys && <Kbd keys={row.keys} />}
+      </RowLink>
     </MenuItem>
   )
   const sections = [...new Set(rows.map((row) => row.section))]

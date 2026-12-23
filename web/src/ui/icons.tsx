@@ -10,6 +10,7 @@ export {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   TextB as Bold,
   BookOpenText as BookText,
   Check,

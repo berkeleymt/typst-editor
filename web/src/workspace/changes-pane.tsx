@@ -4,7 +4,7 @@ import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, us
 import type { SessionView } from '@/lib/api'
 import type { BufferFile } from '@/lib/diff-buffer'
 import { inTreeOrder } from '@/lib/tree'
-import { Button } from '@/ui/button'
+import { LinkButton } from '@/ui/button'
 import { DiffBuffer } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
 import { ImageDiff } from '@/ui/image-diff'
@@ -25,12 +25,13 @@ type Props = {
   jump: Jump
   vimKeys: boolean
   onEdit: (path: string) => void
+  hrefOf: (path: string) => string
 }
 
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, jump, vimKeys, onEdit }: Props) {
+export function ChangesPane({ slug, session, jump, vimKeys, onEdit, hrefOf }: Props) {
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   const list = inTreeOrder(uncommittedPaths(session)).join('\n')
   const paths = useMemo(() => (list ? list.split('\n') : []), [list])
@@ -55,9 +56,9 @@ export function ChangesPane({ slug, session, jump, vimKeys, onEdit }: Props) {
               {counts && <LineCounts {...counts} />}
             </span>
             {canEdit && (
-              <Button size="sm" variant="ghost" aria-label={`Edit file ${path}`} onPress={() => onEdit(path)}>
+              <LinkButton size="sm" variant="ghost" aria-label={`Edit file ${path}`} href={hrefOf(path)} onFollow={() => onEdit(path)}>
                 Edit file
-              </Button>
+              </LinkButton>
             )}
           </>
         )}

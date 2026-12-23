@@ -15,7 +15,7 @@ test('a template lists what uses it, and its empty preview offers those document
   await alice.open('lib/colors.typ')
 
   await page.getByRole('button', { name: 'Used by 4 files' }).click()
-  const users = page.getByRole('list', { name: 'Used by' }).getByRole('button')
+  const users = page.getByRole('list', { name: 'Used by' }).getByRole('link')
   await expect(users).toHaveText([LONG, 'lib/style.typ', 'poster.typ', 'handbook.typthrough lib/style.typ'])
   await page.keyboard.press('Escape')
 
@@ -61,7 +61,7 @@ test('a commit that breaks another document says so first', async ({ startSessio
 
   const panel = await alice.openChanges()
   const warning = panel.getByRole('button', { name: /won’t compile$/ })
-  const errors = panel.getByRole('list', { name: 'Errors this causes' }).getByRole('button')
+  const errors = panel.getByRole('list', { name: 'Errors this causes' }).getByRole('link')
   await panel.getByLabel('What changed').fill('Rename gold')
   // The poster is fixed in the same commit, and the handbook isn't.
   await expect(warning).toHaveText('2 files won’t compile')

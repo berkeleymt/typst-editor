@@ -1,8 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
-import { Button, Dialog, DialogTrigger } from 'react-aria-components'
+import { Button, Dialog, DialogTrigger, Link } from 'react-aria-components'
 
 import { CircleAlert, CloudOff, FileText, TriangleAlert } from './icons'
+import { follow } from './link'
 import { Floating } from './menu'
 import { type ListedProblem, ProblemList } from './problem-list'
 import { cls, shared } from './styles'
@@ -22,13 +23,13 @@ const styles = stylex.create({
   },
   flush: { height: 32, gap: 10, paddingInline: 8, borderTopWidth: 1, borderColor: color.line },
   bare: { borderTopWidth: 0 },
-  item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap' },
+  item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap', cursor: 'default' },
   hovered: { backgroundColor: color.hover, color: color.ink },
   space: { flexGrow: 1 },
   bad: { color: color.bad },
   warn: { color: color.warn },
   problems: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', padding: 4, outline: 'none' },
-  user: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink },
+  user: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink, cursor: 'default' },
   userHovered: { backgroundColor: color.hover },
   userIcon: { flexShrink: 0, marginTop: 2 },
   words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
@@ -41,12 +42,12 @@ const styles = stylex.create({
 export const StatusBar = ({ flush, bare, children }: { flush?: boolean; bare?: boolean; children: ReactNode }) => <footer {...stylex.props(styles.bar, flush && styles.flush, bare && styles.bare)}>{children}</footer>
 export const StatusSpace = () => <span {...stylex.props(styles.space)} />
 
-export function StatusItem({ onPress, children }: { onPress?: () => void; children: ReactNode }) {
-  if (!onPress) return <span {...stylex.props(styles.item)}>{children}</span>
+export function StatusItem({ href, children }: { href?: string; children: ReactNode }) {
+  if (!href) return <span {...stylex.props(styles.item)}>{children}</span>
   return (
-    <Button onPress={onPress} className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>
+    <Link href={href} className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>
       {children}
-    </Button>
+    </Link>
   )
 }
 
@@ -66,7 +67,7 @@ export const SyncProblem = ({ state }: { state: keyof typeof problemText }) => (
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
 /** How many errors and warnings there are; opens the list of them. `file` is the open one. */
-export function Problems<P extends ListedProblem>({ problems, file, onOpen }: { problems: P[]; file?: string; onOpen: (problem: P) => void }) {
+export function Problems<P extends ListedProblem>({ problems, file, onOpen, hrefOf }: { problems: P[]; file?: string; onOpen: (problem: P) => void; hrefOf?: (problem: P) => string | undefined }) {
   if (problems.length === 0) return null
   const errors = problems.filter((p) => p.severity === 'error')
   const warnings = problems.filter((p) => p.severity === 'warning')
@@ -93,6 +94,7 @@ export function Problems<P extends ListedProblem>({ problems, file, onOpen }: { 
               label="Problems"
               problems={[...errors, ...warnings]}
               file={file}
+              hrefOf={hrefOf}
               onOpen={(problem) => {
                 close()
                 onOpen(problem)
@@ -106,7 +108,7 @@ export function Problems<P extends ListedProblem>({ problems, file, onOpen }: { 
 }
 
 /** How many files use the open one; opens the list of them. */
-export function UsedBy({ users, onOpen }: { users: { path: string; through?: string }[]; onOpen: (path: string) => void }) {
+export function UsedBy({ users, onOpen, hrefOf }: { users: { path: string; through?: string }[]; onOpen: (path: string) => void; hrefOf: (path: string) => string }) {
   if (users.length === 0) return null
   return (
     <DialogTrigger>
@@ -117,11 +119,12 @@ export function UsedBy({ users, onOpen }: { users: { path: string; through?: str
             <ul role="list" aria-label="Used by">
               {users.map(({ path, through }) => (
                 <li key={path}>
-                  <Button
-                    onPress={() => {
+                  <Link
+                    href={hrefOf(path)}
+                    onClick={follow(() => {
                       close()
                       onOpen(path)
-                    }}
+                    })}
                     className={(s) => cls(styles.user, s.isHovered && styles.userHovered, s.isFocusVisible && shared.focusInset)}
                   >
                     <FileText size={15} {...stylex.props(styles.userIcon)} />
@@ -129,7 +132,7 @@ export function UsedBy({ users, onOpen }: { users: { path: string; through?: str
                       <span>{path}</span>
                       {through && <span {...stylex.props(styles.where)}>through {through}</span>}
                     </span>
-                  </Button>
+                  </Link>
                 </li>
               ))}
             </ul>

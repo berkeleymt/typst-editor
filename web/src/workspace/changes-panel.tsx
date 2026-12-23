@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef, useState } from 'react'
-import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel } from 'react-aria-components'
+import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel, Link } from 'react-aria-components'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
@@ -13,6 +13,7 @@ import { Banner, EmptyState } from '@/ui/feedback'
 import { TextField } from '@/ui/field'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { Check, ChevronRight, GitCommitHorizontal, TriangleAlert } from '@/ui/icons'
+import { follow } from '@/ui/link'
 import { Floating } from '@/ui/menu'
 import { PaneHeader } from '@/ui/pane'
 import { cls, shared } from '@/ui/styles'
@@ -37,7 +38,7 @@ const styles = stylex.create({
   chevron: { flexShrink: 0, color: color.ink3, transitionProperty: 'rotate', transitionDuration: motion.quick },
   chevronOpen: { rotate: '90deg' },
   errors: { maxHeight: 240, overflowY: 'auto' },
-  cause: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingBlock: 6, paddingInlineStart: 27, paddingInlineEnd: 6, borderRadius: radius.control, textAlign: 'start', overflowWrap: 'anywhere' },
+  cause: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingBlock: 6, paddingInlineStart: 27, paddingInlineEnd: 6, borderRadius: radius.control, textAlign: 'start', overflowWrap: 'anywhere', cursor: 'default' },
   place: { color: color.accentText, fontSize: text.small },
   stops: { color: color.ink3, fontSize: text.small },
 })
@@ -70,11 +71,14 @@ type Props = {
   /** The file whose changes are open. */
   selected: string | null
   onSelect: (path: string) => void
+  /** The address of a file's changes. */
+  hrefOf: (path: string) => string
   onResolve: () => void
   onCommitted: () => void
   /** Nothing was committed yet, since that would break files not listed so far. The list may have been closed since. */
   onHeld: () => void
   onOpenAt: (path: string, line: number | null) => void
+  hrefAt: (path: string, line: number | null) => string
 }
 
 /** The session's uncommitted files, and which of them the next commit takes. */
@@ -112,7 +116,7 @@ export function ChangesMenu({ count, isOpen, onOpenChange, ...panel }: Props & {
 }
 
 /** The files you tick go to the default branch as one commit. */
-function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, onResolve, onCommitted, onHeld, onOpenAt }: Props) {
+function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, onCommitted, onHeld, onOpenAt, hrefAt }: Props) {
   const queryClient = useQueryClient()
   const { typed, left } = form
   const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
@@ -196,6 +200,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
             </FileCounts>
           )}
           onSelect={onSelect}
+          hrefOf={hrefOf}
         />
       </div>
       {clashing.size > 0 && (
@@ -222,7 +227,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
         )}
         {broken.length > 0 && (
           <div role="alert">
-            <Broken documents={broken} has={(path) => session.files.some((f) => f.path === path)} onOpenAt={onOpenAt} />
+            <Broken documents={broken} has={(path) => session.files.some((f) => f.path === path)} onOpenAt={onOpenAt} hrefAt={hrefAt} />
           </div>
         )}
         {isWaiting && <p {...stylex.props(styles.checking)}>Checking the files this affects…</p>}
@@ -241,7 +246,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
 }
 
 /** One line, which opens to show each error once, with every file it stops. */
-function Broken({ documents, has, onOpenAt }: { documents: BrokenDocument[]; has: (path: string) => boolean; onOpenAt: Props['onOpenAt'] }) {
+function Broken({ documents, has, onOpenAt, hrefAt }: { documents: BrokenDocument[]; has: (path: string) => boolean } & Pick<Props, 'onOpenAt' | 'hrefAt'>) {
   const [isOpen, setIsOpen] = useState(false)
   const errors = new Map<string, { error: BrokenDocument['error']; paths: string[] }>()
   for (const { path, error } of documents) {
@@ -266,10 +271,12 @@ function Broken({ documents, has, onOpenAt }: { documents: BrokenDocument[]; has
             const isElsewhere = !error.path || !has(error.path)
             const place = error.path && (error.line ? `${error.path}:${error.line}` : error.path)
             const others = paths.filter((path) => path !== error.path)
+            const to = isElsewhere ? ([paths.find(has) ?? paths[0], null] as const) : ([error.path!, error.line] as const)
             return (
               <li key={key}>
-                <Pressable
-                  onPress={() => (isElsewhere ? onOpenAt(paths.find(has) ?? paths[0], null) : onOpenAt(error.path!, error.line))}
+                <Link
+                  href={hrefAt(...to)}
+                  onClick={follow(() => onOpenAt(...to))}
                   className={(s) => cls(styles.cause, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)}
                 >
                   <span>{error.message}</span>
@@ -279,7 +286,7 @@ function Broken({ documents, has, onOpenAt }: { documents: BrokenDocument[]; has
                       {others.length < paths.length ? 'Also stops' : 'Stops'} {others.join(', ')}
                     </span>
                   )}
-                </Pressable>
+                </Link>
               </li>
             )
           })}
