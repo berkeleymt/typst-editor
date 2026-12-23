@@ -9,8 +9,8 @@ use git2::{Oid, Repository};
 use serde::Serialize;
 
 use super::{
-    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, SETTLED_TRAILER,
-    content_entry, entry_at, file_entry, list_files,
+    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, Replaced,
+    SETTLED_TRAILER, content_entry, entry_at, file_entry, is_inside, list_files,
 };
 use crate::git::parts;
 
@@ -158,12 +158,34 @@ pub struct LogFilter {
     pub author: Option<String>,
 }
 
-/// The files each commit changed, kept once worked out: comparing thousands of
+impl LogFilter {
+    /// Whether these replaced files are among those asked about. `names` are all
+    /// that the file asked about has had.
+    pub fn keeps_replaced(&self, replaced: &Replaced, names: &[String]) -> bool {
+        let mut paths = replaced.paths.iter();
+        let is_about = match (&self.path, &self.folder) {
+            (Some(_), _) => paths.any(|path| names.contains(path)),
+            (None, Some(folder)) => paths.any(|path| is_inside(path, folder)),
+            (None, None) => true,
+        };
+        is_about && self.is_by(&replaced.name, &replaced.email)
+    }
+
+    fn is_by(&self, name: &str, email: &str) -> bool {
+        let emails = self.emails.as_ref();
+        let by_email = emails.is_some_and(|emails| emails.contains(&email.to_lowercase()));
+        let is_anyones = self.emails.is_none() && self.author.is_none();
+        is_anyones || by_email || self.author.as_deref() == Some(name)
+    }
+}
+
+/// What each commit says or changed, kept once worked out: comparing thousands of
 /// commits takes seconds, and a commit never changes.
 #[derive(Default)]
 pub struct ChangesCache {
     files: Mutex<HashMap<Oid, Arc<[ChangedFile]>>>,
     lines: Mutex<HashMap<Oid, LineCounts>>,
+    replaced: Mutex<HashMap<Oid, Arc<Replaced>>>,
 }
 
 /// How many lines a change adds and removes.
@@ -188,6 +210,20 @@ impl ChangesCache {
             .unwrap()
             .insert(commit.id(), files.clone());
         Ok(files)
+    }
+
+    pub(super) fn replaced(
+        &self,
+        commit: Oid,
+        read: impl FnOnce() -> Result<Replaced>,
+    ) -> Result<Arc<Replaced>> {
+        if let Some(replaced) = self.replaced.lock().unwrap().get(&commit) {
+            return Ok(replaced.clone());
+        }
+        let replaced = Arc::new(read()?);
+        let mut known = self.replaced.lock().unwrap();
+        known.insert(commit, replaced.clone());
+        Ok(replaced)
     }
 
     pub fn lines_of(&self, repo: &Repository, commit: Oid) -> Result<LineCounts> {
@@ -529,14 +565,7 @@ pub fn log(
                 .iter()
                 .any(|f| inside(&f.path) || f.renamed_from().is_some_and(inside));
         }
-        if filter.emails.is_some() || filter.author.is_some() {
-            let by_email = filter
-                .emails
-                .as_ref()
-                .is_some_and(|emails| emails.contains(&entry.email.to_lowercase()));
-            let by_name = filter.author.as_ref() == Some(&entry.author);
-            keep &= by_email || by_name;
-        }
+        keep &= filter.is_by(&entry.author, &entry.email);
         if keep {
             commits.push(entry);
         }

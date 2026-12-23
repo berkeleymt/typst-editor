@@ -481,10 +481,18 @@ impl Person {
         entries.filter(|e| e["kind"] == kind).cloned().collect()
     }
 
-    /// What was kept as the saved version `id`.
+    /// The file that was kept as the saved version `id`.
     pub async fn saved(&self, slug: &str, id: &Value) -> String {
         let id = id.as_str().unwrap();
-        self.get(&format!("/api/w/{slug}/saved/{id}")).await.text()
+        let entry = self.get(&format!("/api/w/{slug}/log/{id}")).await.json();
+        assert_eq!(entry["files"].as_array().unwrap().len(), 1, "{entry}");
+        self.saved_file(slug, id, entry["files"][0]["path"].as_str().unwrap())
+            .await
+    }
+
+    pub async fn saved_file(&self, slug: &str, id: &str, path: &str) -> String {
+        let url = format!("/api/w/{slug}/history/{id}/files/{path}");
+        self.get(&url).await.text()
     }
 
     /// A session someone else started.

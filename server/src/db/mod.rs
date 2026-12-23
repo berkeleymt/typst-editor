@@ -30,6 +30,10 @@ pub async fn connect(url: &str, repos: &Repos) -> Result<PgPool> {
     let mut conn = pool.acquire().await?;
     migrator.run_to(convert::BEFORE, &mut *conn).await?;
     convert::make_open_commits(&mut conn, repos).await?;
+    migrator
+        .run_to(convert::BEFORE_REPLACED, &mut *conn)
+        .await?;
+    convert::keep_saved_versions(&mut conn, repos).await?;
     migrator.run(&mut *conn).await?;
     drop(conn);
     Ok(pool)

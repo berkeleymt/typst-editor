@@ -41,7 +41,11 @@ branches: Array<string>,
 /**
  * Whether it is only on other branches, not on the default one.
  */
-aside: boolean, } | { "kind": "saved", id: string, time: number, 
+aside: boolean, } | { "kind": "saved", 
+/**
+ * The id of the commit that has them.
+ */
+id: string, time: number, 
 /**
  * Whose action replaced the content.
  */

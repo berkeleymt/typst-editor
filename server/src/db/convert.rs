@@ -1,8 +1,10 @@
-//! Gives the sessions from before migration 12 their open commits.
+//! What moved from Postgres to git: sessions from before migration 12 get their
+//! open commits, and the versions saved before migration 15 become commits.
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository};
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::git::{Repos, ops};
@@ -22,13 +24,7 @@ struct Session {
 /// which migration 12 reads on the same connection. The sessions themselves
 /// stay as they are, so if one can't be converted, nothing has changed.
 pub async fn make_open_commits(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
-    let is_done: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version > $1 AND success)",
-    )
-    .bind(BEFORE)
-    .fetch_one(&mut *conn)
-    .await?;
-    if is_done {
+    if is_past(conn, BEFORE).await? {
         return Ok(());
     }
     sqlx::query(
@@ -115,5 +111,66 @@ async fn make(
         .bind(made.await??.to_string())
         .execute(conn)
         .await?;
+    Ok(())
+}
+
+/// The last migration before replaced versions were commits.
+pub const BEFORE_REPLACED: i64 = 14;
+
+/// Whether the tables have had a migration later than this one.
+async fn is_past(conn: &mut PgConnection, migration: i64) -> Result<bool> {
+    let is_past = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version > $1 AND success)",
+    );
+    Ok(is_past.bind(migration).fetch_one(conn).await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct SavedVersion {
+    session_id: Uuid,
+    workspace_id: Uuid,
+    open_commit: String,
+    path: String,
+    content: Vec<u8>,
+    name: String,
+    email: String,
+    created_at: OffsetDateTime,
+}
+
+/// Makes a commit of each saved version, as migration 15 drops their table. The
+/// same version always gives the same commit, so starting over is fine.
+pub async fn keep_saved_versions(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
+    if is_past(conn, BEFORE_REPLACED).await? {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM saved_versions")
+        .fetch_all(&mut *conn)
+        .await?;
+    for id in ids {
+        let saved: SavedVersion = sqlx::query_as(
+            "SELECT v.session_id, s.workspace_id, s.open_commit, v.path, v.content, u.name,
+                    coalesce(u.email, u.id || '@users.noreply.id.berkeley.mt') AS email,
+                    v.created_at
+             FROM saved_versions v
+             JOIN edit_sessions s ON s.id = v.session_id
+             JOIN users u ON u.id = v.replaced_by
+             WHERE v.id = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        let path = repos.path(saved.workspace_id);
+        let made = tokio::task::spawn_blocking(move || {
+            let repo = Repository::open_bare(path)?;
+            let open = ops::Open::read(&repo, Oid::from_str(&saved.open_commit)?)?;
+            let file = ops::content_entry(&repo, open.main, &saved.path, &saved.content)?;
+            let by = ops::Author::new(&saved.name, &saved.email);
+            let at = git2::Time::new(saved.created_at.unix_timestamp(), 0);
+            let files = vec![(saved.path, file)];
+            ops::keep_replaced_at(&repo, saved.session_id, open, files, &by, at)
+        });
+        made.await?
+            .with_context(|| format!("saved version {id} can't be made a commit"))?;
+    }
     Ok(())
 }

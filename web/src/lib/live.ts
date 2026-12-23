@@ -72,14 +72,14 @@ export type SessionNotice =
       /**
        * `restored`: someone replaced a file with an older version.
        * `discarded`: someone dropped the file's uncommitted changes.
-       * Either way what was there before is saved under `saved`.
+       * Either way what was there before is in the commit `saved`.
        */
       type: 'restored' | 'undone' | 'discarded'
       path: string
       /** For `discarded`: the name the file went back to if that undid a rename. */
       from?: string | null
       by: { id: string; name: string }
-      /** The id under `.../saved/{id}` of the content from before; null if there was none. */
+      /** The commit that has the content from before; null if there was none. */
       saved: string | null
       /** When it arrived here, in milliseconds since the epoch. */
       at: number
@@ -89,7 +89,7 @@ export type SessionNotice =
       type: 'restored_all'
       commit: string
       by: { id: string; name: string }
-      /** Each file that changed, with the id its content from before is saved under. */
+      /** Each file that changed, with the commit that has its content from before. */
       files: { path: string; saved: string | null }[]
       at: number
     }

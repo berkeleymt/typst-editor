@@ -161,7 +161,13 @@ pub fn in_history(repo: &Repository, head: Oid, commit: Oid) -> bool {
     commit == head || repo.graph_descendant_of(head, commit).unwrap_or(false)
 }
 
-/// A commit of a branch's history, by its id.
+/// The workspace's sessions, which files are kept from when something replaces them.
+pub async fn session_ids(state: &AppState, workspace: &Workspace) -> Result<Vec<Uuid>, ApiError> {
+    let sessions = db::sessions(&state.db, workspace.id).await?;
+    Ok(sessions.into_iter().map(|session| session.id).collect())
+}
+
+/// A commit of a branch's history or one with replaced files, by its id.
 pub async fn commit_now(
     state: &AppState,
     workspace: &Workspace,
@@ -169,10 +175,13 @@ pub async fn commit_now(
 ) -> Result<(RepoHandle, Oid), ApiError> {
     let commit = Oid::from_str(commit).map_err(|_| ApiError::NotFound)?;
     let (repo, head) = main_now(state, workspace).await?;
+    let sessions = session_ids(state, workspace).await?;
     let known = repo
         .run(move |r| {
             let mut others = ops::other_branches(r)?.into_iter();
-            Ok(in_history(r, head, commit) || others.any(|(_, at)| in_history(r, at, commit)))
+            Ok(in_history(r, head, commit)
+                || ops::is_replaced(r, &sessions, commit)
+                || others.any(|(_, at)| in_history(r, at, commit)))
         })
         .await?;
     if !known {

@@ -5,11 +5,12 @@ use axum::{
     extract::{DefaultBodyLimit, Path, State},
     routing::post,
 };
+use git2::Oid;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, bad, clean_path, ctx, files::MAX_FILE_BYTES, open_now, session};
+use super::{ApiError, author, bad, clean_path, ctx, files::MAX_FILE_BYTES, open_now, session};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -58,24 +59,17 @@ async fn resolve(
     let wrote = matches!(keep, ops::Keep::Merged { .. });
     // Keeping the session's version replaces nothing in it.
     let replaces = !matches!(keep, ops::Keep::Mine);
-    let user_id = access.user.id.clone();
+    let (user_id, author) = (access.user.id.clone(), author(&access.user));
     // Runs after live edits are flushed, so the version check sees what was typed up to now.
     let (resolved, kept) = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<(Resolved, Option<Uuid>, Option<Documents>)> = async {
+            let done: anyhow::Result<(Resolved, Option<Oid>, Option<Documents>)> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let file = path.clone();
-                let (resolved, before, mode, after, folder) = repo
+                let (resolved, before, mode, kept) = repo
                     .run(move |r| {
                         let tip = open.id;
-                        // Where the session has a folder, taking the other side
-                        // replaces every file in it.
-                        let folder = if replaces {
-                            ops::folder_files(r, tip, &file)?
-                        } else {
-                            Vec::new()
-                        };
                         let before = ops::read_file(r, tip, &file)?;
                         let mode = ops::mode_at(r, tip, &file)?;
                         let seen = ops::Seen {
@@ -83,14 +77,33 @@ async fn resolve(
                             theirs: &theirs_version,
                         };
                         let resolved = ops::resolve(r, open, &file, keep, seen)?;
-                        let after = match &resolved {
-                            Resolved::Done { open, .. } => ops::read_file(r, open.id, &file)?,
-                            _ => None,
-                        };
-                        Ok((resolved, before, mode, after, folder))
+                        let mut kept = None;
+                        if let Resolved::Done {
+                            open: settled,
+                            renamed,
+                            ..
+                        } = &resolved
+                            && replaces
+                        {
+                            // What the session had is kept, as a restore does: its file, or
+                            // every file in its folder. Taking main's side can give it main's name.
+                            let mut had = ops::files_at(r, tip, &file)?;
+                            for (path, _) in &mut had {
+                                *path = ops::name_after(renamed, path).unwrap_or(path.clone());
+                            }
+                            let settled = settled.id;
+                            let mut replaced = Vec::new();
+                            for (path, entry) in had {
+                                if ops::file_entry(r, settled, &path)? != Some(entry) {
+                                    replaced.push((path, entry));
+                                }
+                            }
+                            kept = ops::keep_replaced(r, session_id, open, replaced, &author)?;
+                        }
+                        Ok((resolved, before, mode, kept))
                     })
                     .await?;
-                let (mut kept, mut renamed_now) = (None, None);
+                let mut renamed_now = None;
                 if let Resolved::Done {
                     open: settled,
                     renamed,
@@ -117,15 +130,6 @@ async fn resolve(
                     if wrote {
                         db::record_file_edit(&db, session_id, &path, &user_id).await?;
                     }
-                    // What the session had is saved, as a restore does.
-                    if let Some(before) = before.filter(|b| replaces && after.as_ref() != Some(b)) {
-                        kept = Some(
-                            db::save_version(&db, session_id, &path, &before, &user_id).await?,
-                        );
-                    }
-                    for (file, content) in &folder {
-                        db::save_version(&db, session_id, file, content, &user_id).await?;
-                    }
                 }
                 Ok((resolved, kept, renamed_now))
             }
@@ -137,7 +141,9 @@ async fn resolve(
         })
         .await??;
     match resolved {
-        Resolved::Done { .. } => Ok(Json(json!({ "saved": kept }))),
+        Resolved::Done { .. } => Ok(Json(
+            json!({ "saved": kept.map(|commit| commit.to_string()) }),
+        )),
         // The session view has the new versions to merge again.
         Resolved::Stale => Err(ApiError::Conflict(json!({
             "error": "the file changed since this was decided, or no longer conflicts; look again",
