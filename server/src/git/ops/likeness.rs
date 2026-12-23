@@ -230,6 +230,9 @@ struct Closeness {
     alike: f64,
     /// How many names at the end of the two paths are the same.
     same_ending: usize,
+    /// How many characters at the start of the two paths are the same, for
+    /// copies of one file that all were renamed.
+    same_start: usize,
 }
 
 impl Closeness {
@@ -238,6 +241,7 @@ impl Closeness {
         Self {
             alike,
             same_ending: pairs.take_while(|(a, b)| a == b).count(),
+            same_start: a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count(),
         }
     }
 }

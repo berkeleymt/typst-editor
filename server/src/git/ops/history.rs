@@ -9,10 +9,14 @@ use git2::{Oid, Repository};
 use serde::Serialize;
 
 use super::{
-    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, FORK_SEARCH, SETTLED_TRAILER, content_entry,
-    entry_at, file_entry, list_files,
+    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, SETTLED_TRAILER, content_entry, entry_at,
+    file_entry, list_files,
 };
 use crate::git::parts;
+
+/// How far back to look for who changed the default branch since a settled
+/// conflict's other side started.
+const FORK_SEARCH: usize = 2000;
 
 /// A conflict settled by a commit. Either original can be read at its commit
 /// and restored from it.
@@ -65,7 +69,8 @@ fn resolved_conflict(
         return None;
     }
 
-    // The branch's commits to these files since the session's side started.
+    // The branch's commits to these files since the one the session's side is on,
+    // which it was in conflict with: if none, the last one until there.
     let (theirs, ours) = (commit.parent(0).ok()?, commit.parent(1).ok()?);
     let fork = repo.merge_base(theirs.id(), ours.id()).ok()?;
     // The branch still has a file under the name the session renamed it from.
@@ -86,8 +91,10 @@ fn resolved_conflict(
     };
     let mut theirs_by: Vec<String> = Vec::new();
     let mut at = theirs.clone();
+    let mut is_past_fork = false;
     for _ in 0..FORK_SEARCH {
-        if at.id() == fork {
+        is_past_fork |= at.id() == fork;
+        if is_past_fork && !theirs_by.is_empty() {
             break;
         }
         let Ok(parent) = at.parent(0) else { break };
