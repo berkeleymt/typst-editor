@@ -298,8 +298,66 @@ async fn discarding_a_move_saves_what_is_in_a_folder_in_its_way() {
     let body = json!({ "path": "archive.typ" });
     session.post("discard", body).await.ok();
     assert_eq!(session.files().await, ["notes"]);
-    let kept = ada.log("docs", "saved", "path=notes/draft.typ").await;
-    assert_eq!(ada.saved("docs", &kept[0]["id"]).await, "Draft.\n");
+    // All that one action replaced is in one commit.
+    let kept = ada.log("docs", "saved", "").await;
+    assert_eq!(kept.len(), 1);
+    let id = kept[0]["id"].as_str().unwrap();
+    for (path, text) in [("notes/draft.typ", "Draft.\n"), ("archive.typ", "Notes.\n")] {
+        assert_eq!(ada.saved_file("docs", id, path).await, text);
+    }
+}
+
+/// A discard names the version it was decided on, like a restore.
+#[tokio::test]
+async fn a_discard_of_what_nobody_saw_is_refused() {
+    let app = App::start().await;
+    app.workspace("docs", &[("main.typ", "Old.\n")]).await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "Ada's.\n").await.ok();
+    let seen = session.open_commit().await;
+    let graces = grace.session("docs", &session.id);
+    graces.write("main.typ", "Grace's.\n").await.ok();
+
+    let discard = json!({ "path": "main.typ", "seen": seen });
+    let refused = session.post("discard", discard).await;
+    let refused = refused.refused(StatusCode::CONFLICT);
+    assert_eq!(refused["changed"][0]["path"], "main.typ");
+    assert_eq!(refused["changed"][0]["edited_by"], json!(["Ada", "Grace"]));
+    assert_eq!(session.read("main.typ").await.text(), "Grace's.\n");
+    assert!(ada.log("docs", "saved", "").await.is_empty());
+
+    let discard = json!({ "path": "main.typ", "seen": session.open_commit().await });
+    session.post("discard", discard).await.ok();
+    assert_eq!(session.read("main.typ").await.text(), "Old.\n");
+}
+
+/// Someone who has a renamed file open follows it back when that is discarded.
+#[tokio::test]
+async fn a_document_goes_back_with_a_discarded_rename() {
+    let app = App::start().await;
+    app.workspace("docs", &[("a.typ", "One.\nTwo.\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut live = session.live().await;
+    live.open("a.typ").await;
+    let document = live.doc_id("a.typ").unwrap().to_vec();
+    session.rename("a.typ", "b.typ").await.ok();
+    live.open("b.typ").await;
+    assert_eq!(live.doc_id("b.typ").unwrap(), document);
+    live.append("b.typ", "More.\n").await;
+    session.saved("b.typ", "One.\nTwo.\nMore.\n").await;
+
+    let discard = json!({ "path": "b.typ" });
+    session.post("discard", discard).await.ok();
+    let told = live
+        .until(|live| live.moved.get("b.typ").is_some_and(|now| now == "a.typ"))
+        .await;
+    assert!(told);
+    let mut live = session.live().await;
+    assert_eq!(live.open("a.typ").await, "One.\nTwo.\n");
+    assert_eq!(live.doc_id("a.typ").unwrap(), document);
 }
 
 fn summaries(entries: &Value) -> Vec<String> {

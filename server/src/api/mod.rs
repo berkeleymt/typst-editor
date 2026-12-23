@@ -1,5 +1,6 @@
 //! HTTP JSON routes. Thin: each one checks who is asking and calls into the other modules.
 
+mod amend;
 mod browse;
 mod check;
 mod commit;
