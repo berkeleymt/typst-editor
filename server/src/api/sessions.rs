@@ -132,11 +132,9 @@ async fn show_session(
     let mut views = Vec::new();
     for conflict in conflicts {
         // A renamed file's edits are recorded under its new name.
-        let mut edited_by = db::file_editors(&state.db, session.id, &conflict.path)
-            .await?
-            .1;
+        let mut edited_by = db::file_editors(&state.db, session.id, &conflict.path).await?;
         for (_, to) in renames.iter().filter(|(from, _)| *from == conflict.path) {
-            edited_by.extend(db::file_editors(&state.db, session.id, to).await?.1);
+            edited_by.extend(db::file_editors(&state.db, session.id, to).await?);
         }
         views.push(ConflictView {
             conflict,

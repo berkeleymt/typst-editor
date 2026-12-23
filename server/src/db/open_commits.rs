@@ -105,21 +105,6 @@ pub async fn replace_open_commit(
             .execute(&mut *tx)
             .await?;
     }
-    // Someone looking at an old version may still ask by the old name.
-    sqlx::query(
-        "INSERT INTO past_file_edits (session_id, path, user_id, last_edit_at)
-         SELECT e.session_id, moved.now, e.user_id, e.last_edit_at
-         FROM past_file_edits e
-         JOIN unnest($2::text[], $3::text[]) AS moved (before, now) ON e.path = moved.before
-         WHERE e.session_id = $1
-         ON CONFLICT (session_id, path, user_id) DO UPDATE
-         SET last_edit_at = greatest(past_file_edits.last_edit_at, excluded.last_edit_at)",
-    )
-    .bind(session_id)
-    .bind(&before)
-    .bind(&now)
-    .execute(&mut *tx)
-    .await?;
     tx.commit().await?;
     Ok(())
 }

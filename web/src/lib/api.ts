@@ -20,7 +20,6 @@ export type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 import type { Checked } from './generated/Checked'
 import type { DraftedDescription } from './generated/DraftedDescription'
-import type { FileEditor } from './generated/FileEditor'
 import type { MainView } from './generated/MainView'
 import type { PagePlace } from './generated/PagePlace'
 import type { SearchHit } from './generated/SearchHit'
@@ -38,13 +37,12 @@ export class ApiError extends Error {
   body: {
     error?: string
     conflicts?: string[]
-    /** Why a restore was refused: others edited the file, or these files. */
-    edited_by?: FileEditor[]
+    /** Why a restore was refused: these files aren't what the person saw any more. `edited_by` can be why. */
+    changed?: { path: string; edited_by: string[] }[]
     /** The lines to undo a change in were edited since. */
     overlaps?: boolean
-    /** With `edited_by`: what the file is called now. */
+    /** With `changed`: what the file is called now. */
     path?: string
-    edited?: { path: string; edited_by: FileEditor[] }[]
   } | null
 
   constructor(status: number, body: ApiError['body'], fallback: string) {
@@ -130,10 +128,12 @@ export const fileUrlAt = (at: string, path: string) => `${at}/files/${encodePath
 export const pdfUrl = (at: string, main: string) => `${at}/pdf?main=${encodeURIComponent(main)}&utc_offset=${-new Date().getTimezoneOffset()}`
 
 /** The default branch as it is now. */
+export const main = (slug: string) => json<MainView>(`/api/w/${slug}/main`)
+
 export const mainQuery = (slug: string) =>
   queryOptions({
     queryKey: ['main', slug],
-    queryFn: () => json<MainView>(`/api/w/${slug}/main`),
+    queryFn: () => main(slug),
     // Pushes from elsewhere show up while reading.
     refetchInterval: 30_000,
   })
@@ -147,9 +147,12 @@ export const sessionQuery = (slug: string, session: string) =>
     queryFn: () => json<SessionView>(sessionUrl(slug, session)),
   })
 
-/** The file with what was just typed in it: asking who edited it has the server save that first. */
+/** The commit with all files as they are now. Asking for it has the server save what was just typed. */
+export const openCommit = (slug: string, session: string) => json<{ id: string }>(`${sessionUrl(slug, session)}/open-commit`)
+
+/** The file with what was just typed in it. */
 export async function readFileNow(slug: string, session: string, path: string) {
-  await request(`${sessionUrl(slug, session)}/edits?path=${encodeURIComponent(path)}`)
+  await openCommit(slug, session)
   return (await request(fileUrl(slug, session, path))).arrayBuffer()
 }
 

@@ -2,9 +2,8 @@ import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { encodePath } from '@/typst/files'
 import type { ChangedLines } from './diff-rows'
-import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, post, request, sessionUrl } from './api'
+import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, main, openCommit, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
-import type { FileEdits } from './generated/FileEdits'
 import type { LogAuthor } from './generated/LogAuthor'
 import type { LogEntry } from './generated/LogEntry'
 import type { LogPage } from './generated/LogPage'
@@ -85,21 +84,22 @@ export const currentContentQuery = (at: string, path: string) =>
     queryFn: () => readContent(fileUrlAt(at, path)),
   })
 
-/** Read each time a version is opened, and not again while it is: `as_of` is when that was. */
-export const editsQuery = (slug: string, session: string, entry: string, path: string) =>
+/** Read each time a version is opened, and not again while it is: the commit with what the files were then, of the session if there was one. */
+export const seenQuery = (slug: string, session: string | undefined, entry: string) =>
   queryOptions({
-    queryKey: ['edits', slug, session, entry],
-    queryFn: () => json<FileEdits>(`${sessionUrl(slug, session)}/edits?path=${encodeURIComponent(path)}`),
+    // The session isn't in here: one that starts later has edits that weren't there to see.
+    queryKey: ['seen', slug, entry],
+    queryFn: async () => (session ? (await openCommit(slug, session)).id : (await main(slug)).commit),
     staleTime: Infinity,
     gcTime: 0,
   })
 
-/** `as_of` makes it fail if others edited what it would replace since then, unless `force`d. */
-type Check = { as_of: string; force: boolean }
+/** It fails if what it would replace isn't as in the commit `seen` any more. Without one it replaces whatever is there. */
+type Check = { seen?: string }
 
-/** Answers with the file's name now: it may have been renamed since that version. `into` insists on one. */
-export const restoreFile = (slug: string, session: string, version: { path: string; into?: string; commit: string } & Check) =>
-  json<{ path: string; saved: string | null }>(`${sessionUrl(slug, session)}/restore`, post(version))
+/** Answers with the file's name now: it may have been renamed since that version. `into` insists on one, and `of` says which file it is by another commit. `open_commit` has it as restored, unless it already was. */
+export const restoreFile = (slug: string, session: string, version: { path: string; into?: string; of?: { commit: string; path: string }; commit: string } & Check) =>
+  json<{ path: string; saved: string | null; open_commit?: string }>(`${sessionUrl(slug, session)}/restore`, post(version))
 
 /** Takes back what a commit did to a file, or one `change` of it, and keeps later edits. Fails if those are in the same lines. */
 export const undoInFile = (slug: string, session: string, what: { path: string; commit: string; change?: ChangedLines }) =>
