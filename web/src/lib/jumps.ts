@@ -107,8 +107,9 @@ export class Jumps {
 
   private step(by: number): Jump | undefined {
     let to = this.index + by
+    const shown = this.view?.dom.isConnected ? this.path : undefined
     // Files can be deleted.
-    while (this.list[to] && this.list[to].path !== this.path && !this.files.has(this.list[to].path)) to += Math.sign(by)
+    while (this.list[to] && this.list[to].path !== shown && !this.files.has(this.list[to].path)) to += Math.sign(by)
     if (this.list[to]) this.index = to
     return this.list[to]
   }

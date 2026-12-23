@@ -204,6 +204,41 @@ for (const vim of [false, true]) {
   })
 }
 
+test('⌃- does not open a deleted file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one', 'two.typ': 'uno' }, 'Alice')
+  const { page } = alice
+  await onMac(page)
+  await alice.open('one.typ')
+  await alice.fileRow('one.typ').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /^Delete/ }).click()
+  await page.getByRole('button', { name: 'Delete file' }).click()
+  await expect(alice.content).toBeHidden()
+  const url = page.url().replace('/one.typ', '')
+  await expect(page).toHaveURL(url)
+  await page.keyboard.press('Control+-')
+  await page.waitForTimeout(300)
+  expect(page.url()).toBe(url)
+})
+
+test('⌃- from only the preview goes to the last place, not to an older search result in the same file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'a\nb\nneedle\nd\ne\nf\ng\nplace\ni' }, 'Alice')
+  const { page } = alice
+  await onMac(page)
+  await alice.useVim()
+  await alice.open('one.typ')
+  await page.keyboard.press('Meta+Shift+f')
+  await page.keyboard.type('needle')
+  await page.getByRole('dialog').getByRole('menuitem').first().click()
+  await expect(page.locator('.cm-activeLine')).toHaveText('needle')
+  await expect(alice.content).toBeFocused()
+  await page.keyboard.type('8Ggg')
+  await expect(page.locator('.cm-activeLine')).toHaveText('a')
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect(alice.content).toBeHidden()
+  await page.keyboard.press('Control+-')
+  await expect(page.locator('.cm-activeLine')).toHaveText('place')
+})
+
 test('the keys away from macOS', async ({ startSession }) => {
   const [alice] = await startSession(files, 'Alice')
   const { page } = alice

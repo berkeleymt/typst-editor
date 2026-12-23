@@ -404,6 +404,8 @@ function Workspace({ slug }: { slug: string }) {
 
   function jumpTo(path: string) {
     if (view === 'read') setView('split')
+    // An earlier place in the same file would win over the one jumped to.
+    setGoTo(null)
     show(path)
   }
   // Before the editor of a new version takes over, so that the place in the old one is known.
