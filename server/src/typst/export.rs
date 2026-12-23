@@ -1,8 +1,10 @@
-//! The Typst compiler over a session's files at one commit: PDF export, and
-//! jumping between a place in the source and a place on a page.
+//! The Typst compiler over a session's files at one commit: PDF export,
+//! jumping between a place in the source and a place on a page, and the
+//! strings in a file. Any of it can overflow the stack, so it only runs in the
+//! processes that `process` starts.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -15,7 +17,10 @@ use ::typst::{
     introspection::{Location, Tag},
     layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
     model::{FigureCaption, FigureElem, HeadingElem, OutlineEntry},
-    syntax::{FileId, Lines, LinkedNode, Side, Source, Span, SyntaxKind, package::PackageSpec},
+    syntax::{
+        FileId, Lines, LinkedNode, Side, Source, Span, SyntaxKind, SyntaxNode, ast,
+        package::PackageSpec,
+    },
     text::{Font, FontBook, Glyph},
     utils::LazyHash,
 };
@@ -112,6 +117,28 @@ pub fn pdf(Compiled { world, document }: &Compiled) -> Result<Vec<u8>, ExportErr
     typst_pdf::pdf(document, &typst_pdf::PdfOptions::default()).map_err(|errors| {
         ExportError::Document(errors.iter().map(|e| diagnostic(world, e)).collect())
     })
+}
+
+/// The strings in the file the job names. Blocking.
+pub fn strings(job: &Job) -> Result<HashSet<String>, ExportError> {
+    let repo = Repository::open_bare(job.repo)?;
+    let text = ops::read_file(&repo, job.commit, &job.main)?.unwrap_or_default();
+    let mut found = HashSet::new();
+    if let Ok(text) = std::str::from_utf8(&text) {
+        strings_in(&::typst::syntax::parse(text), &mut found);
+    }
+    Ok(found)
+}
+
+fn strings_in(node: &SyntaxNode, found: &mut HashSet<String>) {
+    if node.kind() == SyntaxKind::Str
+        && let Some(string) = node.cast::<ast::Str>()
+    {
+        found.insert(string.get().to_string());
+    }
+    for child in node.children() {
+        strings_in(child, found);
+    }
 }
 
 /// A place in a source file; line and column counted from 1. Columns count

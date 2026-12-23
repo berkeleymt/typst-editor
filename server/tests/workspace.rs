@@ -1152,3 +1152,43 @@ async fn the_files_each_file_uses_are_read_from_its_source() {
     let uses = ada.get(&format!("{}/uses", session.path)).await.json();
     assert_eq!(uses["notes.typ"], json!(["guide.typ"]));
 }
+
+/// Reading what files use only parses them, which can overflow the stack as compiling can.
+#[tokio::test]
+async fn no_text_stops_the_server() {
+    let app = App::start().await;
+    let guide = "#include \"notes.typ\"\n";
+    let deep = |open: &str, close: &str| open.repeat(200_000) + &close.repeat(200_000);
+    let parens = format!("#{}1{}", "(".repeat(200_000), ")".repeat(200_000));
+    let lists: String = (0..3000).map(|n| " ".repeat(n) + "- a\n").collect();
+    let manifest = format!("package = {}", deep("[", "]"));
+    let files = [
+        ("a.typ", parens.as_str()),
+        ("b.typ", &deep("#[", "]")),
+        ("c.typ", &format!("#{}1", "-".repeat(200_000))),
+        ("d.typ", &format!("$ {} $", deep("(", ")"))),
+        ("e.typ", &lists),
+        ("guide.typ", guide),
+        ("notes.typ", "Badger"),
+        ("packages/logo/typst.toml", &manifest),
+        ("poster.typ", "#import \"@local/logo:1.0.0\": *\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let at = format!("/api/w/docs/history/{}", remote.head());
+    let used = json!({
+        "guide.typ": ["notes.typ"],
+        "poster.typ": ["packages/logo/typst.toml"],
+    });
+    assert_eq!(ada.get(&format!("{at}/uses")).await.json(), used);
+
+    let session = ada.start_session("docs").await;
+    session.write("notes.typ", parens.as_str()).await.ok();
+    let uses = ada.get(&format!("{}/uses", session.path)).await.json();
+    assert_eq!(uses, used);
+    let body = json!({ "paths": ["notes.typ"] });
+    let checked = session.post("check", body).await.json();
+    let broken = checked["broken"].as_array().unwrap();
+    let broken: Vec<_> = broken.iter().map(|b| &b["path"]).collect();
+    assert_eq!(broken, ["guide.typ", "notes.typ"]);
+}

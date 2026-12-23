@@ -7,32 +7,30 @@ use std::{
 
 use anyhow::Result;
 use git2::{Oid, Repository};
-use typst::syntax::{SyntaxKind, SyntaxNode, ast, package::PackageSpec};
+use typst::syntax::package::PackageSpec;
 
 use super::{list_files, read_file};
 
 /// Each Typst file that uses other files of the workspace, with those it names itself.
 pub type Uses = BTreeMap<String, BTreeSet<String>>;
 
-/// Reads from the source which files each Typst file uses. Any string that
-/// names a file counts, whether it is imported, included, read or handed to a
-/// function that does; a path put together while compiling is missed. In a
-/// package's file, `/` is the package when it is imported as one and the
-/// workspace when it is opened by path, so what either leads to counts.
-pub fn uses(repo: &Repository, commit: Oid) -> Result<Uses> {
+/// Works out which files each Typst file uses from the `strings` in it. Any
+/// string that names a file counts, whether it is imported, included, read or
+/// handed to a function that does; a path put together while compiling is
+/// missed. In a package's file, `/` is the package when it is imported as one
+/// and the workspace when it is opened by path, so what either leads to counts.
+pub fn uses(
+    repo: &Repository,
+    commit: Oid,
+    strings: &BTreeMap<String, Vec<String>>,
+) -> Result<Uses> {
     let paths: HashSet<String> = list_files(repo, commit)?
         .into_iter()
         .map(|f| f.path)
         .collect();
     let mut packages = HashMap::new();
     let mut uses = Uses::new();
-    for path in paths.iter().filter(|p| p.ends_with(".typ")) {
-        let text = read_file(repo, commit, path)?.unwrap_or_default();
-        let Ok(text) = std::str::from_utf8(&text) else {
-            continue;
-        };
-        let mut strings = HashSet::new();
-        strings_in(&typst::syntax::parse(text), &mut strings);
+    for (path, strings) in strings {
         let roots = BTreeSet::from(["", package_root(path, &paths)]);
         let mut used = BTreeSet::new();
         for string in strings {
@@ -47,7 +45,7 @@ pub fn uses(repo: &Repository, commit: Oid) -> Result<Uses> {
                 },
                 _ => roots
                     .iter()
-                    .filter_map(|root| resolve(root, path, &string))
+                    .filter_map(|root| resolve(root, path, string))
                     .collect(),
             };
             used.extend(found.into_iter().filter(|f| f != path && paths.contains(f)));
@@ -72,17 +70,6 @@ pub fn reached(uses: &[Uses], paths: &[String]) -> BTreeSet<String> {
         if reached.len() == before {
             return reached;
         }
-    }
-}
-
-fn strings_in(node: &SyntaxNode, found: &mut HashSet<String>) {
-    if node.kind() == SyntaxKind::Str
-        && let Some(string) = node.cast::<ast::Str>()
-    {
-        found.insert(string.get().to_string());
-    }
-    for child in node.children() {
-        strings_in(child, found);
     }
 }
 

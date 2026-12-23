@@ -276,7 +276,7 @@ test('Ctrl+O finds a file that was first edited in the changes, and then renamed
   await page.keyboard.type('A!')
   await page.keyboard.press('Escape')
   await expect.poll(() => alice.savedText('one.typ')).toBe('one new!')
-  await page.getByRole('button', { name: 'Edit file one.typ' }).click()
+  await page.getByRole('link', { name: 'Edit file one.typ' }).click()
   await expect(alice.content).toHaveText('one new!')
   await alice.content.click()
   await page.keyboard.type(':e two.typ')

@@ -21,6 +21,7 @@ const zed = (name: string) => drawn(files[`./zed/${name}.svg`].replace(/^<svg[^>
 /** Lucide's icon with the margin and line width of Zed's. */
 const fromLucide = (Icon: lucide.LucideIcon) => (props: IconProps) => <Icon size={16} viewBox="-2 -2 28 28" strokeWidth={2.1} {...props} />
 
+export const ArrowUpRight = zed('arrow_up_right')
 export const BookText = zed('book')
 export const Check = zed('check')
 export const ChevronRight = zed('chevron_right')

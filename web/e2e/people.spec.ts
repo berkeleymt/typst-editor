@@ -88,7 +88,7 @@ test('someone signed out elsewhere is told, and their edits are sent once they s
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await bob.open('main.typ')
   await bob.signOutElsewhere()
-  const signIn = bob.page.getByRole('button', { name: 'Sign in' })
+  const signIn = bob.page.getByRole('link', { name: 'Sign in' })
   await signIn.waitFor()
   await expect(bob.page.getByText('You were signed out')).toBeVisible()
   await bob.typeAtEndOf(1, ' unsent')
