@@ -7,6 +7,7 @@ import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } fr
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
 import { nameOf } from '@/lib/paths'
+import { movedPath } from '@/lib/tree'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
@@ -54,8 +55,10 @@ export type CommitForm = {
   typed: string | null
   /** What was unticked, so that a file that changes later is ticked. */
   left: Set<string>
+  /** Old paths of unticked files that moved. Their deletion is left out, but not a new file with that name. */
+  leftBehind: Set<string>
 }
-export const emptyForm: CommitForm = { typed: null, left: new Set() }
+export const emptyForm: CommitForm = { typed: null, left: new Set(), leftBehind: new Set() }
 
 type Props = {
   slug: string
@@ -82,14 +85,33 @@ type Props = {
 }
 
 /** The session's uncommitted files, and which of them the next commit takes. */
-export function picksOf(session: SessionView, renames: ReadonlyMap<string, string>, left: ReadonlySet<string>) {
+export function picksOf(session: SessionView, renames: ReadonlyMap<string, string>, { left, leftBehind }: CommitForm) {
   const clashing = new Set(session.conflicts.map((c) => c.path))
   const paths = uncommittedPaths(session)
   const allowed = paths.filter((path) => !clashing.has(path))
-  // Someone else can rename a file after it was unticked.
-  const isLeft = (path: string) => left.has(path) || left.has(renames.get(path) ?? path)
+  const deleted = new Set(session.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
+  const isLeft = (path: string) => {
+    // Someone else can rename a file after it was unticked.
+    const old = renames.get(path)
+    return left.has(path) || (deleted.has(path) && leftBehind.has(path)) || (!!old && (left.has(old) || leftBehind.has(old)))
+  }
   const picked = allowed.filter((path) => !isLeft(path))
   return { paths, clashing, allowed, picked }
+}
+
+/** The form once `from`, a file or a folder, is named `to`. The changes can be those from before that or after. */
+export function formAfterMove({ changes }: SessionView, form: CommitForm, from: string, to: string): CommitForm {
+  const kinds = new Map(changes.map((c) => [c.path, c.kind]))
+  const left = new Set<string>()
+  const leftBehind = new Set(form.leftBehind)
+  for (const path of form.left) {
+    const moved = movedPath(path, from, to)
+    // A folder's deleted files stay where they were. One that has a file at its new path isn't deleted but moved.
+    const isDeleted = kinds.get(path) === 'deleted' && (kinds.get(moved) ?? 'deleted') === 'deleted'
+    left.add(isDeleted ? path : moved)
+    if (!isDeleted && moved !== path) leftBehind.add(path)
+  }
+  return { ...form, left, leftBehind }
 }
 
 const labelOf = (count: number) => (count === 0 ? 'Uncommitted changes' : `${count} uncommitted ${count === 1 ? 'change' : 'changes'}`)
@@ -118,11 +140,16 @@ export function ChangesMenu({ count, isOpen, onOpenChange, ...panel }: Props & {
 /** The files you tick go to the default branch as one commit. */
 function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, onCommitted, onHeld, onOpenAt, hrefAt }: Props) {
   const queryClient = useQueryClient()
-  const { typed, left } = form
-  const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
-  const tick = (paths: string[], isTicked: boolean) => setLeft(isTicked ? new Set([...left].filter((path) => !paths.some((p) => p === path || renames.get(p) === path))) : new Set([...left, ...paths]))
+  const { typed } = form
+  const tick = (paths: string[], isTicked: boolean) =>
+    onForm((old) => {
+      const origins = paths.flatMap((path) => renames.get(path) ?? [])
+      if (!isTicked) return { ...old, left: new Set([...old.left, ...paths]), leftBehind: new Set([...old.leftBehind, ...origins]) }
+      const without = (left: Set<string>) => new Set([...left].filter((path) => !paths.includes(path) && !origins.includes(path)))
+      return { ...old, left: without(old.left), leftBehind: without(old.leftBehind) }
+    })
 
-  const { paths, clashing, allowed, picked } = picksOf(session, renames, left)
+  const { paths, clashing, allowed, picked } = picksOf(session, renames, form)
   const notes = new Map<string, string>()
   for (const change of session.changes) if (change.kind === 'renamed') notes.set(change.path, `Was ${change.from}`)
   for (const path of clashing) notes.set(path, 'Resolve its conflict first')

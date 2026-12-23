@@ -186,8 +186,9 @@ export class Story {
         return this.reconnect(writer)
       case 'reload':
         if (!canReach) return
+        // It would lose the texts that couldn't be sent.
+        if (this.pieces.some((piece) => piece.author === writer && piece.unseen && piece.file.deleted)) return
         await this.show(writer)
-        await person.editsReachDisk()
         return this.load(writer)
       case 'rename': {
         // Renaming or deleting a file that others pushed to is a conflict, which someone has to settle.
@@ -262,9 +263,9 @@ export class Story {
         if (text !== undefined) {
           expect(count(text, letter), `"${letter}" in ${file.path}, ${by}`).toBe(SIZE)
         } else if (unseen) {
-          const kept = await author!.person.keptTexts()
+          const kept = await author!.person.leftovers()
           const most = Math.max(0, ...kept.map(({ text }) => count(text, letter)))
-          expect(most, `"${letter}" kept on its author's device after ${file.path} was deleted, ${by}`).toBe(SIZE)
+          expect(most, `"${letter}" shown to its author after ${file.path} was deleted, ${by}`).toBe(SIZE)
         }
       }
     })

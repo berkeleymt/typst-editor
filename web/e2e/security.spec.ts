@@ -33,43 +33,60 @@ test('links in a document never run script for whoever clicks them', async ({ st
 test('signing out leaves no document text in the browser', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Secret problem\n' }, 'Alice')
   const { page } = alice
-  const kept = (of: typeof page) =>
-    of.evaluate(async () => [
+  const kept = () =>
+    page.evaluate(async () => [
       ...Object.keys(localStorage).filter((key) => /:(doc|unsent|kept|main|sending|folders):/.test(key)),
       ...(await indexedDB.databases()).map(({ name }) => name),
+      ...(await (await caches.open('typst-editor-workspaces')).keys()).map(({ url }) => url),
     ])
+  await alice.replace('main.typ', 'New problem\n')
   await alice.open('main.typ')
-  // A second tab with the same file open, which never hears that its edits arrived.
-  const tab = await page.context().newPage()
-  await tab.routeWebSocket(/\/ws$/, (ws) => {
-    const server = ws.connectToServer()
-    server.onMessage((message) => {
-      if (message !== 'received') ws.send(message)
-    })
-  })
-  await tab.goto(page.url())
-  await tab.locator('.cm-content').click()
-  await tab.keyboard.type('More. ')
-  await expect(alice.content).toContainText('More. ')
-  await expect.poll(() => kept(page)).not.toEqual([])
+  const others = [await alice.openTab(), await alice.openTab()]
+  for (const tab of others) await tab.open('main.typ')
+  // One tab has text that reached nobody. The others can't know.
+  const [idle, typing] = others
+  // It has shown an earlier version too.
+  await typing.page.getByRole('button', { name: 'File history' }).click()
+  await typing.page.getByRole('row', { name: /^Change main\.typ/ }).click()
+  await expect(typing.page.getByText('Secret problem').first()).toBeVisible()
+  const earlier = typing.page.url()
+  await typing.page.evaluate((url) => window.history.pushState({}, '', url), alice.session.page('main.typ'))
+  await typing.content.waitFor()
+  await typing.page.evaluate(() => (WebSocket.prototype.send = () => {}))
+  await typing.typeAtEndOf(1, ' More.')
 
-  // Signing out is on the home page; the second tab keeps the file open.
   await page.goto('/')
+  await page.getByRole('button', { name: /Alice/ }).click()
+  await page.getByRole('menuitem', { name: 'Sign out' }).click()
+  await page.waitForURL('**/login*')
+  await idle.page.waitForURL('**/login*')
+  await expect.poll(kept).toEqual([])
+  await expect(typing.page.getByText('You were signed out.')).toBeVisible()
+  await expect(typing.content).toContainText('More.')
+  await typing.page.evaluate((url) => window.history.pushState({}, '', url), earlier)
+  await expect(typing.content).toBeHidden()
+  await typing.page.waitForTimeout(500)
+  await expect(typing.page.getByText('Secret problem')).toHaveCount(0)
+})
+
+test('signing out asks before losing text that was not sent', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.evaluate(() => (WebSocket.prototype.send = () => {}))
+  await alice.typeAtEndOf(1, ' unsent')
+  // Without loading a page, which would send it.
+  await page.evaluate(() => window.history.pushState({}, '', '/'))
   const signOut = async () => {
     await page.getByRole('button', { name: /Alice/ }).click()
     await page.getByRole('menuitem', { name: 'Sign out' }).click()
   }
-  // Text that hasn't reached the server is lost by signing out, so that asks
-  // first, also when it is only on its way.
   page.once('dialog', (dialog) => dialog.dismiss())
   await signOut()
   await expect(page.getByRole('button', { name: /Alice/ })).toBeVisible()
   page.once('dialog', (dialog) => dialog.accept())
   await signOut()
-
   await page.waitForURL('**/login*')
-  await tab.waitForURL('**/login*')
-  await expect.poll(() => kept(page)).toEqual([])
 })
 
 test("a cursor carries its person's name, whatever their browser says", async ({ startSession }) => {
