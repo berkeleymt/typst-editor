@@ -567,6 +567,8 @@ pub struct Settled {
     pub ours_mode: i32,
     /// The default branch's commit that it was in conflict with, if known.
     pub main: Option<Oid>,
+    /// What that has the file as; `None` if it had deleted it.
+    pub main_path: Option<String>,
     /// The names of those who edited it in the session.
     pub edited_by: Vec<String>,
 }
@@ -592,6 +594,8 @@ pub fn with_trailers(message: &str, trailers: &[String]) -> String {
 
 /// Marks a merge commit as settling a conflict in a file: `Settled-conflict: <path>`.
 const SETTLED_TRAILER: &str = "Settled-conflict: ";
+/// Follows it if the default branch calls that file something else.
+const MAIN_PATH_TRAILER: &str = "Default-branch-path: ";
 /// Follows it: who edited that file in the session, separated by `; `.
 const EDITED_BY_TRAILER: &str = "Session-side-by: ";
 
@@ -665,11 +669,21 @@ pub fn squash(
         &[&fork],
     )?;
 
+    let head_tree = head.tree()?;
     let trailers: Vec<String> = settled
         .iter()
         .map(|file| {
             let names = file.edited_by.join("; ");
-            format!("{SETTLED_TRAILER}{}\n{EDITED_BY_TRAILER}{names}", file.path)
+            let main_path = file.main_path.as_ref();
+            // It can have been renamed there again since.
+            let main_path = main_path
+                .filter(|path| **path != file.path && entry_at(&head_tree, path).is_some());
+            let main_path =
+                main_path.map_or(String::new(), |path| format!("{MAIN_PATH_TRAILER}{path}\n"));
+            format!(
+                "{SETTLED_TRAILER}{}\n{main_path}{EDITED_BY_TRAILER}{names}",
+                file.path
+            )
         })
         .collect();
     let commit = repo.commit(
@@ -758,9 +772,7 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
             let theirs = theirs_at.map_or(Ok(Side::Deleted), |path| side(&trees.main, path))?;
             let is_linked = mine_at.is_some_and(|path| is_link(&trees.ours, path))
                 || theirs_at.is_some_and(|path| is_link(&trees.main, path));
-            let theirs_path = theirs_at.filter(|path| {
-                mine_at.is_some_and(|mine| mine != *path) && clash.base.as_deref() != Some(*path)
-            });
+            let theirs_path = theirs_path(&clash);
             let between = match (mine, theirs) {
                 (Side::Text { text: mine }, Side::Text { text: theirs })
                     if !is_linked && !(theirs_path.is_some() && mine == theirs) =>
@@ -788,6 +800,12 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
             })
         })
         .collect()
+}
+
+/// What the default branch renamed the file to, if the session gave it another name.
+fn theirs_path(clash: &Clash) -> Option<&str> {
+    let (ours, main) = (clash.ours()?, clash.main()?);
+    (main != ours && clash.base.as_deref() != Some(main)).then_some(main)
 }
 
 /// The files of an open commit and the two it stands on.
@@ -825,7 +843,12 @@ impl<'r> Trees<'r> {
     }
 
     fn theirs_version(&self, clash: &Clash) -> String {
-        theirs_version(clash.main().and_then(|path| entry_at(&self.main, path)))
+        let version = theirs_version(clash.main().and_then(|path| entry_at(&self.main, path)));
+        // Taking main's side takes its name, so another name is another choice.
+        match theirs_path(clash) {
+            Some(path) => format!("{version} {path}"),
+            None => version,
+        }
     }
 }
 
@@ -909,9 +932,14 @@ pub enum Keep {
 }
 
 pub enum Resolved {
-    /// The session's new open commit, with the settled version, and our file's
-    /// new name if it took main's.
-    Done(Open, Documents),
+    Done {
+        /// The session's new one, with the settled version.
+        open: Open,
+        /// Our file's new name if it took main's.
+        renamed: Documents,
+        /// What main calls the file; `None` if it deleted it.
+        main_path: Option<String>,
+    },
     /// One of the two versions is no longer the one the choice was made looking at.
     Stale,
     /// One side deleted the file, or it is a link or not text, so there is nothing to merge into.
@@ -1008,10 +1036,11 @@ pub fn resolve(
         }
     };
     let main = repo.find_commit(open.main)?;
-    Ok(Resolved::Done(
-        Open::on(repo, &main, &base, &ours)?,
+    Ok(Resolved::Done {
+        open: Open::on(repo, &main, &base, &ours)?,
         renamed,
-    ))
+        main_path: main_at.map(str::to_owned),
+    })
 }
 
 /// The file `path` in `tree`; `None` if that is a folder or a link, or nothing.
@@ -1596,7 +1625,7 @@ mod tests {
                 mine: &found.mine_version,
                 theirs: &found.theirs_version,
             };
-            let Resolved::Done(settled, _) =
+            let Resolved::Done { open: settled, .. } =
                 resolve(&repo, session, "main.typ", keep, seen).unwrap()
             else {
                 panic!("expected the conflict to be settled");
