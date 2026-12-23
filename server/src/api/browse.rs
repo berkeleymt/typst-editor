@@ -269,7 +269,7 @@ async fn search(
     }
     let (repo, commit) = version.files(&state, &access.workspace).await?;
     let hits = repo
-        .run(move |r| ops::search(r, commit, &needle, 200))
+        .read_history(move |r, _| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
 }
@@ -292,7 +292,9 @@ async fn matches(
 ) -> Result<Json<Vec<ops::FileMatches>>, ApiError> {
     let words = ops::Words::new(query.q.trim(), query.case, query.word);
     let (repo, commit) = version.files(&state, &access.workspace).await?;
-    let found = repo.run(move |r| ops::matches(r, commit, &words)).await?;
+    let found = repo
+        .read_history(move |r, _| ops::matches(r, commit, &words))
+        .await?;
     Ok(Json(found))
 }
 
