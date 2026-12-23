@@ -1,7 +1,10 @@
 //! The text inside a Yjs document.
 
 use anyhow::Result;
-use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update, updates::decoder::Decode};
+use yrs::{
+    Doc, GetString, In, ReadTxn, StateVector, Text, Transact, Update, types::Delta,
+    updates::decoder::Decode,
+};
 
 use crate::git::ops::changed_lines;
 
@@ -44,8 +47,11 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<bool> {
     if old != current {
         shared.insert(&mut txn, current.len() as u32, "\n");
     }
-    // Last change first, so the offsets of those before it stay right.
-    for (at, old, new) in parts.into_iter().rev() {
+    // One delta, because finding each part's place from the start again takes
+    // seconds when thousands of lines changed.
+    let mut delta: Vec<Delta<In>> = Vec::new();
+    let mut done = 0;
+    for (at, old, new) in parts {
         // Offsets are in UTF-8 bytes (yrs's default), cut at character boundaries.
         let prefix: usize = old
             .chars()
@@ -60,16 +66,23 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<bool> {
             .take_while(|(a, b)| a == b)
             .map(|(a, _)| a.len_utf8())
             .sum();
-        let start = (at + prefix) as u32;
+        let start = at + prefix;
+        if start > done {
+            delta.push(Delta::retain((start - done) as u32));
+        }
         let removed = old.len() - prefix - suffix;
         if removed > 0 {
-            shared.remove_range(&mut txn, start, removed as u32);
+            delta.push(Delta::Deleted(removed as u32));
         }
+        // After the removal, so that text someone typed offline before the old
+        // text ends up before the new text too.
         let inserted = &new[prefix..new.len() - suffix];
         if !inserted.is_empty() {
-            shared.insert(&mut txn, start, inserted);
+            delta.push(Delta::insert(inserted));
         }
+        done = start + removed;
     }
+    shared.apply_delta(&mut txn, delta);
     if new != text {
         shared.remove_range(&mut txn, text.len() as u32, 1);
     }
@@ -137,6 +150,50 @@ mod tests {
         let deleted = edit(&browser, |text, txn| text.remove_range(txn, 5, 6));
         assert!(apply_update(&server, &deleted).unwrap());
         assert_eq!(content(&server), "hello");
+    }
+
+    #[test]
+    fn rewriting_every_line_of_a_big_text_is_quick() {
+        let rows = |name: &str| {
+            (0..10_000)
+                .map(|i| format!("{name} é {i}\n"))
+                .collect::<String>()
+        };
+        let doc = Doc::new();
+        set_text(&doc, &rows("old")).unwrap();
+        let start = std::time::Instant::now();
+        assert!(set_text(&doc, &rows("new")).unwrap());
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(content(&doc), rows("new"));
+    }
+
+    #[test]
+    fn every_kind_of_change_at_once_reads_right() {
+        let doc = Doc::new();
+        for text in [
+            "",
+            "a\nb\nc\nd",
+            "é a\nb!\nd\ne\n",
+            "b!\nnew\nmore\nd é",
+            "\nd",
+            "",
+        ] {
+            set_text(&doc, text).unwrap();
+            assert_eq!(content(&doc), text);
+        }
+    }
+
+    #[test]
+    fn text_typed_offline_before_a_replaced_line_stays_before_it() {
+        for (server, browser) in [(1, 2), (2, 1)] {
+            let (doc, offline) = (Doc::with_client_id(server), Doc::with_client_id(browser));
+            set_text(&doc, "= Old\n").unwrap();
+            apply_update(&offline, &whole(&doc)).unwrap();
+            let typed = edit(&offline, |text, txn| text.insert(txn, 0, "// note\n"));
+            set_text(&doc, "Paragraph\n").unwrap();
+            apply_update(&doc, &typed).unwrap();
+            assert_eq!(content(&doc), "// note\nParagraph\n");
+        }
     }
 
     #[test]

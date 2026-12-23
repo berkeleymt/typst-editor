@@ -34,12 +34,14 @@ type Props = {
   onOpen: (path: string) => void
   /** Reports the live text of the file that was edited last, for the preview. */
   onLiveText: (live: { path: string; text: Y.Text } | null) => void
+  /** Someone renamed a file that was edited here. */
+  onMoved: (from: string, to: string) => void
 }
 
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onOpen, onLiveText }: Props) {
+export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onOpen, onLiveText, onMoved }: Props) {
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   // The files edited here, the last one at the end. They stay until the next commit even without changes, so that none goes away while someone types in it or can still undo.
   const [edited, setEdited] = useState<{ paths: string[]; base: string }>({ paths: [], base: '' })
@@ -73,7 +75,7 @@ export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, o
   return (
     <>
       {paths.map((path) => (
-        <LoadedFile key={path} slug={slug} session={session} socket={socket} path={path} isKept={kept.includes(path)} onLoaded={setLoaded} />
+        <LoadedFile key={path} slug={slug} session={session} socket={socket} path={path} isKept={kept.includes(path)} onMoved={onMoved} onLoaded={setLoaded} />
       ))}
       <DiffBuffer
         label="Uncommitted changes"
@@ -108,6 +110,7 @@ type FileProps = {
   path: string
   /** It was edited here, so its text stays even without changes. */
   isKept: boolean
+  onMoved: (from: string, to: string) => void
   onLoaded: Dispatch<SetStateAction<Loaded>>
 }
 
@@ -115,10 +118,10 @@ const unixLines = (text: string | undefined) => text?.replace(/\r\n?/g, '\n')
 const ignore = () => {}
 
 /** Reads one file for the text; draws nothing itself. */
-function LoadedFile({ slug, session, socket, path, isKept, onLoaded }: FileProps) {
+function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: FileProps) {
   const { change, before: savedBefore, after: savedAfter, counts, images, isUnchanged, isBinary, error } = useFileChange(slug, session, path, { withImages: true })
   // Undo still works after leaving and coming back.
-  useKeptOpen(socket, isKept ? path : undefined)
+  useKeptOpen(socket, isKept ? path : undefined, onMoved)
   // The editor and the shared text have no carriage returns.
   const [before, after] = [unixLines(savedBefore), unixLines(savedAfter)]
   const isSameButEndings = before === after && savedBefore !== savedAfter
