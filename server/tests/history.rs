@@ -593,6 +593,17 @@ async fn the_workspace_can_be_browsed_at_any_commit() {
     let page = reader.post(&format!("{at}/jump/page"), place).await.json();
     assert_eq!(page["page"], 1);
 
+    // The start of its id is enough, and the whole one comes back.
+    let short = &then.to_string()[..7];
+    let files = format!("/api/w/docs/history/{short}/files");
+    assert_eq!(reader.get(&files).await.json(), view);
+    let entry = reader.get(&format!("/api/w/docs/log/{short}")).await.json();
+    assert_eq!(entry["id"], then.to_string());
+    for not_an_id in ["HEAD", "main", "0"] {
+        let files = format!("/api/w/docs/history/{not_an_id}/files");
+        reader.get(&files).await.expect(StatusCode::NOT_FOUND);
+    }
+
     // Only commits of the branch's history.
     let unknown = "/api/w/docs/history/0123456789012345678901234567890123456789";
     for rest in ["/files", "/search?q=a", "/pdf?main=main.typ"] {

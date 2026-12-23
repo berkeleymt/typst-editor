@@ -161,14 +161,18 @@ pub fn in_history(repo: &Repository, head: Oid, commit: Oid) -> bool {
     commit == head || repo.graph_descendant_of(head, commit).unwrap_or(false)
 }
 
-/// A commit of a branch's history, by its id.
+/// A commit of a branch's history, by its id or the start of it.
 pub async fn commit_now(
     state: &AppState,
     workspace: &Workspace,
     commit: &str,
 ) -> Result<(RepoHandle, Oid), ApiError> {
-    let commit = Oid::from_str(commit).map_err(|_| ApiError::NotFound)?;
+    let id = commit.to_owned();
     let (repo, head) = main_now(state, workspace).await?;
+    let commit = repo
+        .run(move |r| Ok(r.find_commit_by_prefix(&id).ok().map(|commit| commit.id())))
+        .await?
+        .ok_or(ApiError::NotFound)?;
     let known = repo
         .run(move |r| {
             let mut others = ops::other_branches(r)?.into_iter();
