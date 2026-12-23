@@ -1,9 +1,9 @@
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldedRanges, foldEffect, foldKeymap, unfoldEffect } from '@codemirror/language'
-import { gotoLine, highlightSelectionMatches } from '@codemirror/search'
+import { highlightSelectionMatches } from '@codemirror/search'
 import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, type Extension, Prec, RangeSetBuilder, type SelectionRange, StateEffect, StateField, Transaction, type TransactionSpec } from '@codemirror/state'
-import { Decoration, type DecorationSet, drawSelection, EditorView, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, WidgetType } from '@codemirror/view'
+import { type Command, Decoration, type DecorationSet, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
@@ -487,6 +487,41 @@ const folding = codeFolding({
   },
 })
 
+/** By the numbers shown, which are those of the file the cursor is in. */
+const goToLine: Command = (view) => {
+  const open = getDialog(view, 'cm-goto-line')?.dom.querySelector('input')
+  if (open) {
+    open.select()
+    return true
+  }
+  const lineAtCursor = () => {
+    const { doc, selection } = view.state
+    return view.state.field(drawn)?.rows.get(doc.lineAt(selection.main.head).from)?.number ?? 1
+  }
+  const { close, result } = showDialog(view, {
+    class: 'cm-goto-line',
+    label: view.state.phrase('Go to line'),
+    input: { type: 'text', name: 'line', value: String(lineAtCursor()) },
+    focus: true,
+    submitLabel: view.state.phrase('go'),
+  })
+  void result.then((form) => {
+    const asked = /^([+-]?)(\d+)$/.exec(form ? new FormData(form).get('line')!.toString().trim() : '')
+    const sections = view.state.field(drawn)?.sections ?? []
+    const section = sections.findLast(({ from }) => from <= view.state.selection.main.head)
+    let anchor: number | null = null
+    if (asked && section?.source !== undefined) {
+      const lines = section.source.split('\n')
+      const line = Number(asked[2]) * (asked[1] === '-' ? -1 : 1) + (asked[1] ? lineAtCursor() : 0)
+      const offset = lines.slice(0, Math.max(line, 1) - 1).reduce((sum, { length }) => sum + length + 1, 0)
+      anchor = positionOf(sections, { path: section.file.path, offset: line > lines.length ? section.source.length : offset })
+    }
+    view.dispatch(anchor === null ? { effects: close } : { effects: [close, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })
+    view.focus()
+  })
+  return true
+}
+
 const numbers = gutter({
   class: 'cm-diff-numbers',
   lineMarker(view, { from }) {
@@ -668,7 +703,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorState.allowMultipleSelections.of(true),
-    keymap.of([{ key: 'Ctrl-g', run: gotoLine }, ...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, indentWithTab]),
+    keymap.of([{ key: 'Ctrl-g', run: goToLine }, ...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,
