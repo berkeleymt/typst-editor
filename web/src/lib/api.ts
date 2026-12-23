@@ -128,10 +128,12 @@ export const fileUrlAt = (at: string, path: string) => `${at}/files/${encodePath
 export const pdfUrl = (at: string, main: string) => `${at}/pdf?main=${encodeURIComponent(main)}&utc_offset=${-new Date().getTimezoneOffset()}`
 
 /** The default branch as it is now. */
+export const main = (slug: string) => json<MainView>(`/api/w/${slug}/main`)
+
 export const mainQuery = (slug: string) =>
   queryOptions({
     queryKey: ['main', slug],
-    queryFn: () => json<MainView>(`/api/w/${slug}/main`),
+    queryFn: () => main(slug),
     // Pushes from elsewhere show up while reading.
     refetchInterval: 30_000,
   })

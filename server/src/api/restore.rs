@@ -101,6 +101,13 @@ fn seen_commit(seen: Option<&str>) -> Result<Option<Oid>, ApiError> {
     seen.map_err(|_| bad("`seen` isn't a commit"))
 }
 
+/// A file, by the name it had in a commit of the default branch.
+#[derive(Deserialize)]
+struct FileAt {
+    commit: String,
+    path: String,
+}
+
 /// Which version to put back: one from the default branch's history, or one
 /// kept when something replaced it.
 #[derive(Deserialize)]
@@ -109,6 +116,9 @@ struct Restore {
     path: String,
     /// The file to restore it into, if the person was already told which.
     into: Option<String>,
+    /// The file it is a version of, if that is known by another commit than the
+    /// one it comes from. By then another file can have the name in that one.
+    of: Option<FileAt>,
     commit: String,
     /// The commit with the files as the person last saw them. If what would be
     /// replaced is something else by now, nothing is. Without it, whatever is
@@ -222,6 +232,13 @@ async fn restore(
     let path = clean_path(&request.path)?;
     let into = request.into.as_deref().map(clean_path).transpose()?;
     let commit = Oid::from_str(&request.commit).map_err(|_| ApiError::NotFound)?;
+    let of = match request.of {
+        Some(of) => {
+            let at = Oid::from_str(&of.commit).map_err(|_| ApiError::NotFound)?;
+            Some((at, clean_path(&of.path)?))
+        }
+        None => None,
+    };
     let (undo, change) = (request.undo, request.change);
     let seen = seen_commit(request.seen.as_deref())?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
@@ -243,7 +260,11 @@ async fn restore(
                     into
                 } else {
                     let (branch, moves) = (branch.clone(), moves.clone());
-                    repo.run(move |r| name_here(r, &branch, tip, moves, commit, file, undo))
+                    let (at, name, is_old) = match of {
+                        Some((at, name)) => (at, name, true),
+                        None => (commit, file, undo),
+                    };
+                    repo.run(move |r| name_here(r, &branch, tip, moves, at, name, is_old))
                         .await?
                 };
                 let version = if undo {

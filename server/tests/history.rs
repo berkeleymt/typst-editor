@@ -1450,3 +1450,49 @@ async fn a_saved_copy_keeps_its_author_through_a_new_email() {
         1
     );
 }
+}
+
+/// What was pushed since someone opened a version counts as newer too, also
+/// for a restore that starts the session, and whatever its message is.
+#[tokio::test]
+async fn a_push_since_a_version_was_opened_is_not_replaced_unasked() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "Old.\n")]).await;
+    let opened = remote.head().to_string();
+    remote.push("Newer", &[("main.typ", "New.\n")]);
+    remote.garble_message();
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+
+    let body = json!({ "path": "main.typ", "commit": opened, "seen": opened });
+    let refused = session.post("restore", body).await;
+    let refused = refused.refused(StatusCode::CONFLICT);
+    assert_eq!(refused["changed"][0]["edited_by"], json!(["Someone Else"]));
+    assert_eq!(session.read("main.typ").await.text(), "New.\n");
+}
+
+/// Main's side of a conflict goes back into the file it was settled in, also
+/// when another file has the name that main had for it.
+#[tokio::test]
+async fn a_side_is_restored_into_its_own_file() {
+    let app = App::start().await;
+    let text = |end: &str| format!("Alpha\nBravo\nCharlie\n{end}\n");
+    let remote = app.workspace("docs", &[("draft.typ", &text("Delta"))]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("draft.typ", "final.typ").await.ok();
+    session.write("final.typ", text("Mine")).await.ok();
+    let theirs = remote.push("Theirs", &[("draft.typ", &text("Theirs"))]);
+    session.conflict("final.typ").await;
+    session.resolve("final.typ", "mine").await.ok();
+    session.commit("Settle").await.ok();
+    let settled = remote.head().to_string();
+    session.write("draft.typ", "Another draft.\n").await.ok();
+
+    let of = json!({ "commit": settled, "path": "final.typ" });
+    let restore = json!({ "path": "draft.typ", "commit": theirs.to_string(), "of": of });
+    let restored = session.post("restore", restore).await.json();
+    assert_eq!(restored["path"], "final.typ");
+    assert_eq!(session.read("final.typ").await.text(), text("Theirs"));
+    assert_eq!(session.read("draft.typ").await.text(), "Another draft.\n");
+}

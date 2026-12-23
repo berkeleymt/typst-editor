@@ -690,8 +690,9 @@ pub fn changed_since(
 
 /// The names of everyone a commit is by.
 fn people(commit: &git2::Commit) -> Result<Vec<String>> {
-    let author = commit.author().name().unwrap_or("Unknown").to_owned();
-    let others = commit.message()?.lines().filter_map(|line| {
+    let author = String::from_utf8_lossy(commit.author().name_bytes()).into_owned();
+    let message = String::from_utf8_lossy(commit.message_bytes());
+    let others = message.lines().filter_map(|line| {
         let (name, _) = line.strip_prefix("Co-authored-by: ")?.split_once(" <")?;
         Some(name.to_owned())
     });

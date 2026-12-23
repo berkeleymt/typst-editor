@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 
-import { ApiError, openCommit, startSession, workspaceQuery } from '@/lib/api'
+import { ApiError, startSession, workspaceQuery } from '@/lib/api'
 import type { ChangedLines } from '@/lib/diff-rows'
 import { restoreFile, restoreWorkspace, seenQuery, undoInFile } from '@/lib/history'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
 
-/** A version of one file, or of the whole workspace. */
-export type Target = { path?: string; commit: string }
+/** A version of one file, or of the whole workspace. `of` is the file's name in the entry, if `commit` has it under another. */
+export type Target = { path?: string; of?: string; commit: string }
 /** What a commit did to a file, or one `change` of it. A file that it added goes away. */
 export type Undo = { path: string; commit: string; change?: ChangedLines; wasAdded?: boolean }
 
@@ -61,9 +61,8 @@ function question(target: Target, newer?: Newer) {
 export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (target: Target) => void; undo?: (what: Undo) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
   const { data: workspace } = useQuery(workspaceQuery(slug))
-  const open = workspace?.sessions[0]?.id
   // What the files were when this version was opened, which later edits are told by.
-  const opened = useQuery({ ...seenQuery(slug, open ?? '', entry), enabled: !!open })
+  const opened = useQuery({ ...seenQuery(slug, workspace?.sessions[0]?.id, entry), enabled: !!workspace })
   // By file, as edits to the version's other files are still later ones after restoring one.
   const [restored, setRestored] = useState<Record<string, string>>({})
   const [asked, setAsked] = useState<{ target: Target; newer?: Newer } | null>(null)
@@ -104,12 +103,12 @@ export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (
   const run = useMutation({
     mutationFn: async ({ target, isAware, into }: { target: Target; isAware: boolean; into?: string }) => {
       const { id } = await startSession(slug)
-      // If that couldn't be read, all that differs from the version counts as newer, so nothing is
-      // replaced unasked. Where nobody was editing yet, there was nothing else to see than now.
-      const seen = isAware ? undefined : (restored[target.path ?? ''] ?? opened.data?.id ?? (open ? target.commit : (await openCommit(slug, id)).id))
+      const file = target.of ?? target.path ?? ''
+      // If that couldn't be read, all that differs from the version counts as newer, so nothing is replaced unasked.
+      const seen = isAware ? undefined : (restored[file] ?? opened.data ?? target.commit)
       if (target.path) {
-        const { path, open_commit } = await restoreFile(slug, id, { path: target.path, into, commit: target.commit, seen })
-        if (open_commit) setRestored((before) => ({ ...before, [target.path!]: open_commit }))
+        const { path, open_commit } = await restoreFile(slug, id, { path: target.path, into, of: target.of ? { commit: entry, path: target.of } : undefined, commit: target.commit, seen })
+        if (open_commit) setRestored((before) => ({ ...before, [file]: open_commit }))
         return path
       }
       await restoreWorkspace(slug, id, { commit: target.commit, seen })
