@@ -45,34 +45,37 @@ export function moveThrough(offset: number, { at, remove, insert }: Edit) {
   return offset >= at + remove ? offset - remove + insert.length : at
 }
 
-/** Where places in `old` are in `next`, which can differ from it in several places. */
+/** Where places in `old` are in `next`, which can differ from it in several places. A place in an unchanged line stays in that line. */
 export function moverBetween(old: string, next: string): (offset: number) => number {
   const edit = editBetween(old, next)
   const from = edit.at === 0 ? 0 : old.lastIndexOf('\n', edit.at - 1) + 1
   const lineEnd = old.indexOf('\n', edit.at + edit.remove)
   const after = lineEnd < 0 ? 0 : old.length - lineEnd
   const [before, now] = [old, next].map((text) => text.slice(from, text.length - after).split('\n'))
-  const parts = before.length > 1 && now.length > 1 ? compareLines(before, now, 200) : null
+  const parts = before.length > 1 || now.length > 1 ? compareLines(before, now, 200) : null
   if (!parts) return (offset) => moveThrough(offset, edit)
 
   const textOf = (lines: string[]) => lines.map((line) => `${line}\n`).join('')
-  const edits: Edit[] = []
-  let at = from
+  /** Stretches of `old` up to `end`, and how places in each move. */
+  const stretches: { end: number; by: number; edit: Edit }[] = [{ end: from, by: 0, edit: { at: from, remove: 0, insert: '' } }]
+  let [at, by] = [from, 0]
+  const add = (was: string, is: string) => {
+    const change = editBetween(was, is)
+    stretches.push({ end: at + was.length, by, edit: { ...change, at: at + change.at } })
+    at += was.length
+    by += is.length - was.length
+  }
   for (let i = 0; i < parts.length; i++) {
     const { added, removed, value } = parts[i]
-    if (!added && !removed) {
-      at += textOf(value).length
-      continue
-    }
-    const old = removed ? textOf(value) : ''
-    const next = added ? textOf(value) : parts[i + 1]?.added ? textOf(parts[++i].value) : ''
-    const change = editBetween(old, next)
-    edits.push({ ...change, at: at + change.at })
-    at += old.length
+    const text = textOf(value)
+    if (removed) add(text, parts[i + 1]?.added ? textOf(parts[++i].value) : '')
+    else if (added) add('', text)
+    else add(text, text)
   }
-  // From the end on, so that each edit's place still counts for the ones before it.
-  edits.reverse()
-  return (offset) => Math.min(edits.reduce(moveThrough, offset), next.length)
+  return (offset) => {
+    const stretch = stretches.find(({ end }) => offset < end)
+    return Math.min(stretch ? moveThrough(offset, stretch.edit) + stretch.by : offset + by, next.length)
+  }
 }
 
 export function sectionsOf(files: BufferFile[], readLines = linesOf): Section[] {

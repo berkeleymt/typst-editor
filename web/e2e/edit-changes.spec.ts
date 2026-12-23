@@ -181,6 +181,22 @@ test('changes from elsewhere in two places move neither the cursor nor what is f
   await expect.poll(() => alice.savedText('a.typ')).toBe(around('Newer\nline', 'Newer end').replace('Row 1\n', 'Row 1!\n'))
 })
 
+for (const last of ['End', 'New end']) {
+  test(`lines that come right above a selection stay out of it, with ${last === 'End' ? 'no other change' : 'another change'}`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'Old\nKeep\nMore\nEnd' }, 'Alice')
+    const { page, session: { api } } = alice
+    await alice.open('a.typ')
+    await openChanges(alice, { 'a.typ': 'New\nKeep\nMore\nEnd' })
+    await page.locator('.cm-line').getByText('Keep', { exact: true }).click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Shift+End')
+    expect((await page.context().request.put(`${api}/files/a.typ`, { data: `New\nAbove\nKeep\nMore\n${last}` })).ok()).toBe(true)
+    await expect(line(page, 'Above')).toBeVisible()
+    await page.keyboard.type('Mine')
+    await expect.poll(() => alice.savedText('a.typ')).toBe(`New\nAbove\nMine\nMore\n${last}`)
+  })
+}
+
 test('unchanged lines stay folded when a reload shows a saved older text first', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': around('Old', 'Old end'), 'main.typ': 'Main' }, 'Alice')
   const { page, session: { api } } = alice
