@@ -7,13 +7,13 @@ import { Decoration, type DecorationSet, drawSelection, EditorView, gutter, Gutt
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
-import { diffArrays } from 'diff'
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import * as Y from 'yjs'
 
 import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
 import { commandOf, matchKeymap } from '@/lib/cursors'
+import { compareLines } from '@/lib/compare-lines'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
 import { escapes } from '@/lib/editor-setup'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
@@ -78,7 +78,7 @@ function lineChanges(old: Section[], next: Section[]): Change[] {
     }
     drop(match)
     const before = linesIn(old[i])
-    const parts = diffArrays(before, lines, { timeout: 100 }) ?? [
+    const parts = compareLines(before, lines, 100) ?? [
       { removed: true, added: false, value: before },
       { removed: false, added: true, value: lines },
     ]
