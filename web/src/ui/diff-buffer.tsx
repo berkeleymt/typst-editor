@@ -11,7 +11,7 @@ import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'rea
 import { createPortal } from 'react-dom'
 import * as Y from 'yjs'
 
-import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
+import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moverBetween, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
 import { commandOf, matchKeymap } from '@/lib/cursors'
 import { compareLines } from '@/lib/compare-lines'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
@@ -288,12 +288,15 @@ function redraw(state: EditorState, files: BufferFile[], source: Source, move: (
 
 /** Follows a place in a file to where it is in the text that file has now. */
 function follow(sections: Section[], files: BufferFile[]) {
+  const movers = new Map<string, (offset: number) => number>()
   return (pos: number, isEnd: boolean) => {
     const place = isEnd ? null : placeAt(sections, pos)
     const old = place && sections.find((s) => s.file.path === place.path)?.source
     const now = place && files.find((f) => f.path === place.path)
     if (!place || old === undefined || old === null || !now || 'note' in now) return null
-    return { ...place, offset: moveThrough(place.offset, editBetween(old, now.after)) }
+    const mover = movers.get(place.path) ?? moverBetween(old, now.after)
+    movers.set(place.path, mover)
+    return { ...place, offset: mover(place.offset) }
   }
 }
 

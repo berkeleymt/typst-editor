@@ -5,8 +5,11 @@ import * as Y from 'yjs'
 
 import { onceCommandEnds, onceForAllCursors } from './cursors'
 
-type Undo = { undo(): unknown; redo(): unknown; stopCapturing(): void }
+type Undo = { undo(): unknown; redo(): unknown; stopCapturing(): void; captureTimeout: number }
 const undoManager = Facet.define<Undo, Undo | undefined>({ combine: (all) => all[0] })
+
+/** Edits less than this many milliseconds apart are one step. */
+const PAUSE = 500
 
 const managers = new WeakMap<Y.Text, Y.UndoManager>()
 
@@ -32,7 +35,7 @@ function asOneEdit(texts: Y.Text[], change: () => void) {
 export function undoManagerFor(text: Y.Text) {
   let manager = managers.get(text)
   if (!manager) {
-    managers.set(text, (manager = new Y.UndoManager(text)))
+    managers.set(text, (manager = new Y.UndoManager(text, { captureTimeout: PAUSE })))
     const stamp = ({ stackItem }: { stackItem: Y.UndoManager['undoStack'][number] }) => {
       stackItem.meta.set(EDIT, grouped ? edits : ++edits)
       stackItem.meta.set(TEXTS, grouped ?? [text])
@@ -48,6 +51,7 @@ export class UndoAcross {
   private readonly texts: () => Y.Text[]
   /** The texts of the last edit, and the command it was part of. */
   private last: { texts: Y.Text[]; command?: object } = { texts: [] }
+  private timeout = PAUSE
   constructor(texts: () => Y.Text[]) {
     this.texts = texts
   }
@@ -70,13 +74,22 @@ export class UndoAcross {
   stopCapturing() {
     for (const text of this.texts()) undoManagerFor(text).stopCapturing()
   }
+  get captureTimeout() {
+    return this.timeout
+  }
+  set captureTimeout(timeout) {
+    this.timeout = timeout
+    for (const text of this.texts()) undoManagerFor(text).captureTimeout = timeout
+  }
 
   /** Edits these texts as one step, together with the other edits of the same `command`. */
   edit(changed: Y.Text[], change: () => void, command?: object) {
     // A manager only knows of edits made after it was.
-    changed.forEach(undoManagerFor)
+    for (const text of changed) undoManagerFor(text).captureTimeout = this.timeout
     if (!command || command !== this.last.command) {
-      if (changed.length > 1 || this.last.texts.length > 1) this.stopCapturing()
+      const { texts } = this.last
+      const isSameVisit = this.timeout === Infinity && changed.length === texts.length && changed.every((text) => texts.includes(text))
+      if (!isSameVisit && (changed.length > 1 || texts.length > 1)) this.stopCapturing()
       this.last = { texts: [], command }
       edits++
     }
@@ -171,25 +184,54 @@ export function asOwnStep(view: EditorView, edit: () => void) {
   view.state.facet(undoManager)?.stopCapturing()
 }
 
-/** Makes each vim command, and each visit to insert mode, its own undo step. */
-const vimSteps = ViewPlugin.define((view) => {
-  let vim = getCM(view)
-  const endStep = () => {
+/** Makes each vim command, and each visit to insert mode, its own undo step, however long it takes. */
+const vimSteps = ViewPlugin.define(
+  (view) => {
+    const undo = view.state.facet(undoManager)
+    const endStep = () => undo?.stopCapturing()
     // `cw` and what is typed after it belong together.
-    const end = () => view.state.facet(undoManager)?.stopCapturing()
-    if (vim) onceCommandEnds(vim, end)
-    else end()
-  }
-  vim?.on('vim-command-done', endStep)
-  return {
-    update() {
-      if (getCM(view) === vim) return
+    const commandDone = () => vim && onceCommandEnds(vim, endStep)
+    const modeChanged = () => {
+      if (undo) undo.captureTimeout = vim?.state.vim?.insertMode ? Infinity : PAUSE
+    }
+    let vim: CodeMirror | null = null
+    const follow = () => {
       vim = getCM(view)
-      vim?.on('vim-command-done', endStep)
-      endStep()
+      vim?.on('vim-command-done', commandDone)
+      vim?.on('vim-mode-change', modeChanged)
+      modeChanged()
+    }
+    follow()
+    return {
+      update({ transactions, docChanged }) {
+        if (getCM(view) !== vim) {
+          follow()
+          endStep()
+        } else if (vim?.state.vim?.insertMode && !docChanged && transactions.some((tr) => tr.isUserEvent('select'))) {
+          // As in Vim, moving the cursor while typing starts a new step.
+          endStep()
+        }
+      },
+      destroy() {
+        if (undo) undo.captureTimeout = PAUSE
+        endStep()
+      },
+    }
+  },
+  {
+    eventObservers: {
+      // So that a command doesn't join an edit made without vim just before it.
+      keydown(_, view) {
+        const vim = getCM(view)?.state.vim
+        if (vim && !vim.insertMode) view.state.facet(undoManager)?.stopCapturing()
+      },
+      // To the box for a line to go to, say. Nothing has the focus instead when the window loses it.
+      blur({ relatedTarget }, view) {
+        if (relatedTarget && getCM(view)) view.state.facet(undoManager)?.stopCapturing()
+      },
     },
-  }
-})
+  },
+)
 
 /** Use without CodeMirror's own history, which would undo other people's edits too. */
 export const sharedUndo = (undo: Undo): Extension => [
