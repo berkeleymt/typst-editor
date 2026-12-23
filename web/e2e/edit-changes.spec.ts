@@ -45,7 +45,8 @@ for (const keys of ['normal', 'vim']) {
       await page.locator('.cm-line:not(.cm-diff-removed)').getByText(text, { exact: true }).click()
       await page.keyboard.press('End')
       if (keys === 'vim') await page.keyboard.press('a')
-      await page.keyboard.type(more)
+      // All at once, as undo takes typing back in parts if it paused on the way.
+      await page.keyboard.insertText(more)
       if (keys === 'vim') await page.keyboard.press('Escape')
     }
     await typeAtEnd('Three', ' more')
@@ -387,7 +388,7 @@ test('what undo leaves without changes can be redone', async ({ startSession }) 
   const [alice] = await startSession({ 'a.typ': 'One\n', 'b.typ': 'Beta\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await alice.typeAtEndOf(1, ' more')
+  await alice.insertAtEndOf(1, ' more')
   await expect.poll(() => alice.savedText('a.typ')).toBe('One more\n')
   expect((await page.context().request.put(`${alice.session.api}/files/b.typ`, { data: 'Beta new\n' })).ok()).toBe(true)
   // Without loading the page again, which would lose what can be undone.
@@ -573,7 +574,7 @@ test("undoing a commit's change while someone types in the changes keeps their t
   await openChanges(alice, { 'a.typ': notes('No watches.', 'Be early.') })
   await line(alice.page, 'Be early.').click()
   await alice.page.keyboard.press('End')
-  await alice.page.keyboard.type(' Please.')
+  await alice.page.keyboard.insertText(' Please.')
   await expect.poll(() => alice.savedText('a.typ')).toBe(notes('No watches.', 'Be early. Please.'))
 
   await bob.page.goto(bob.session.workspacePage)
