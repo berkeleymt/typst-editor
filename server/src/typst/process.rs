@@ -1,9 +1,10 @@
-//! Runs each compile in a process of its own. A document can nest deeply
+//! Compiles and parses in processes of their own. A document can nest deeply
 //! enough to overflow the stack, ask for more memory than there is, or loop
 //! forever, and Typst can't be stopped from inside; a process can be, and
 //! takes nothing else down with it.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     io::{BufRead, Write},
     path::PathBuf,
@@ -27,7 +28,7 @@ use super::{
     export::{self, Compiled, ExportError, PagePlace, SourcePlace},
 };
 
-/// The server's first argument when it is started to compile one document.
+/// The server's first argument when it is started to read Typst.
 pub const COMMAND: &str = "typst-job";
 
 const MEMORY_LIMIT: u64 = 1 << 30;
@@ -62,6 +63,8 @@ pub enum Task {
     Prepare,
     SourceAt(PagePlace),
     PageOf(SourcePlace),
+    /// Only parses the file, for the strings in it.
+    Strings,
 }
 
 pub struct Request {
@@ -306,6 +309,49 @@ pub async fn check(
     Ok(checked)
 }
 
+/// Not `RUNNING`, so that reading files never waits for a document to compile.
+static READING: Semaphore = Semaphore::const_new(AT_ONCE);
+
+/// The strings in each of the Typst files at `paths`. One nested too deeply to parse has none.
+pub async fn strings(
+    repo: PathBuf,
+    packages: PathBuf,
+    commit: Oid,
+    paths: Vec<String>,
+    timeout: Duration,
+) -> Result<BTreeMap<String, Vec<String>>, Failure> {
+    let _reading = READING.acquire().await?;
+    let replies = within(timeout, async {
+        let mut process = None;
+        let mut replies = BTreeMap::new();
+        for path in paths {
+            let request = Request {
+                repo: repo.clone(),
+                packages: packages.clone(),
+                job: Job {
+                    commit: commit.to_string(),
+                    main: path,
+                    utc_offset: 0,
+                    task: Task::Strings,
+                },
+            };
+            let mut running = match process.take() {
+                Some(running) => running,
+                None => Process::start(&request)?,
+            };
+            if let Some(reply) = running.ask(&request.job).await? {
+                process = Some(running);
+                replies.insert(request.job.main, reply);
+            }
+        }
+        Ok(replies)
+    });
+    let replies = replies.await?.into_iter();
+    replies
+        .map(|(path, reply)| Ok((path, answer(Some(reply))?)))
+        .collect()
+}
+
 /// The process that has a document compiled. Jobs for the same one take turns,
 /// so a click made while it is being prepared waits for that.
 struct Kept {
@@ -450,6 +496,27 @@ fn answer_to<'a>(
     last: &mut Last<'a>,
     pdf: &mut Vec<u8>,
 ) -> Result<Value, ExportError> {
+    Ok(match task {
+        Task::Pdf => {
+            *pdf = export::pdf(compiled(job, last)?)?;
+            Value::Null
+        }
+        Task::Prepare => {
+            compiled(job, last)?;
+            Value::Null
+        }
+        Task::SourceAt(place) => {
+            serde_json::json!(export::source_at(compiled(job, last)?, place))
+        }
+        Task::PageOf(place) => serde_json::json!(export::page_of(compiled(job, last)?, place)),
+        Task::Strings => serde_json::json!(export::strings(job)?),
+    })
+}
+
+fn compiled<'l, 'a>(
+    job: &export::Job<'a>,
+    last: &'l mut Last<'a>,
+) -> Result<&'l Compiled<'a>, ExportError> {
     let of = (job.commit, job.main.clone(), job.utc_offset);
     let compiled = match last.take() {
         Some((from, compiled)) if from == of => compiled,
@@ -458,16 +525,7 @@ fn answer_to<'a>(
             job.compile()?
         }
     };
-    let (_, compiled) = last.insert((of, compiled));
-    Ok(match task {
-        Task::Pdf => {
-            *pdf = export::pdf(compiled)?;
-            Value::Null
-        }
-        Task::Prepare => Value::Null,
-        Task::SourceAt(place) => serde_json::json!(export::source_at(compiled, place)),
-        Task::PageOf(place) => serde_json::json!(export::page_of(compiled, place)),
-    })
+    Ok(&last.insert((of, compiled)).1)
 }
 
 /// Lowers a limit to `value`; one that is lower already stays.
