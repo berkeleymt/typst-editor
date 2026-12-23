@@ -173,6 +173,9 @@ test('text that a restore replaced is in the history', async ({ startSession }) 
   await look(page, 'Saved copy of main.typ')
   await expect(shown(page)).toContainText('Before Alice replaced it')
   await expect(shown(page)).toContainText("Bob's draft.")
+  // It is no version of the workspace, which stays as it is now.
+  await expect(page.getByRole('link', { name: 'Back to now' })).toHaveCount(0)
+  await expect(alice.fileRow('main.typ')).toBeVisible()
 })
 
 test("a deleted file and a file's earlier names can be found", async ({ startSession, server }) => {
