@@ -25,6 +25,9 @@ const router = createRouter({
     const search: Record<string, unknown> = defaultParseSearch(written)
     // The start of a commit's id can look like a number, as `3e03688` does.
     for (const [name, value] of new URLSearchParams(written)) if (/^(commit|at)$/.test(name) && /^[0-9a-f]+$/.test(value)) search[name] = value
+    // Neither can what is searched for be anything but text.
+    const words = new URLSearchParams(written).get('search')
+    if (words !== null && typeof search.search !== 'string') search.search = words
     return search
   },
   // `?changes` instead of `?changes=`.

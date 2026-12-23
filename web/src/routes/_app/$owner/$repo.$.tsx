@@ -32,9 +32,10 @@ import {
 import { Entry, type OpenedFor } from '@/history/entry'
 import { HistoryMenu } from '@/history/history-menu'
 import { Loading } from '@/history/notes'
-import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, writeAddress } from '@/lib/address'
+import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, searchOf, type Words, writeAddress } from '@/lib/address'
 import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
+import { moveFound } from '@/lib/found'
 import { filesAtQuery, filesOf, type HistoryAbout, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
 import { leftovers } from '@/lib/leftovers'
@@ -80,6 +81,7 @@ import { isRefusal, NoAccess } from '@/workspace/no-access'
 import { useNoticeToasts } from '@/workspace/notices'
 import { useOpenTabs } from '@/workspace/open-tabs'
 import { useVersion } from '@/workspace/use-version'
+import { SearchPane } from '@/workspace/search-pane'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
@@ -115,6 +117,9 @@ export const Route = createFileRoute('/_app/$owner/$repo/$')({
   // The changes had their file in `changes` once, and the files at a commit had it in `at`.
   validateSearch: (search: Record<string, unknown>): AddressSearch & Visit => ({
     changes: search.changes === undefined ? undefined : '',
+    search: word(search.search),
+    case: search.case === undefined ? undefined : '',
+    word: search.word === undefined ? undefined : '',
     commit: (word(search.commit) ?? word(search.at)) as FinishedId | undefined,
     file: word(search.file) ?? word(search.changes),
     committing: search.committing === true || undefined,
@@ -179,7 +184,7 @@ function Workspace({ slug }: { slug: string }) {
   const { owner, _splat } = Route.useParams()
   const search = Route.useSearch()
   const { committing: isCommitOpen = false, file: askedFile, history: askedHistory, line: askedLine, column: askedColumn = 1 } = search
-  const asked = useMemo(() => readAddress(_splat || undefined, { changes: search.changes, commit: search.commit }), [_splat, search.changes, search.commit])
+  const asked = useMemo(() => readAddress(_splat || undefined, search), [_splat, search])
   /** The finished commit that the selected tab is about. */
   const openCommit = !asked || asked.commit === 'now' ? undefined : asked.commit
   const { data: entry, error: unknown } = useQuery({ ...logEntryQuery(slug, openCommit ?? ''), enabled: !!openCommit })
@@ -314,6 +319,7 @@ function Workspace({ slug }: { slug: string }) {
   // Its tab shows it, and stays until it is dismissed: nothing else leads there once the file is gone.
   useEffect(() => unsendable.forEach(({ path }) => list.openToStay(fileIn('now', path))), [unsendable, list, tabs])
   const show = (path: string) => open(fileIn(commit, path))
+  const allMatchesOf = (words: string) => searchOf(commit, { words, matchCase: false, wholeWord: false })
   /** For a link inside what is open, which stays. */
   function follow(next: Address) {
     if (address && !isSameAddress(next, address)) list.keep(address)
@@ -429,6 +435,7 @@ function Workspace({ slug }: { slug: string }) {
     const now = (path: string) => movedPath(path, from, to)
     jumps.moved(now)
     list.moved(now)
+    if (sessionId) moveFound(queryClient, slug, sessionId, now)
     setLastNow((old) => old && movedAddress(old, now))
     setJump((old) => (now(old.path) === old.path ? old : { ...old, path: now(old.path) }))
     const { address: shown, isCommitOpen: isCommitting } = latest.current
@@ -673,7 +680,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory({ kind: 'file', path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory({ kind: 'all' }) },
     { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
-    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !isCommitOpen, run: () => void showInPreview() },
+    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !isCommitOpen && palette !== 'files' && palette !== 'text', run: () => void showInPreview() },
     { id: 'preview', title: isPreviewShown ? 'Hide the preview' : 'Show the preview', shortcut: 'mod+alt+b', enabled: hasPages, run: togglePreview },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!pdf, run: () => void window.open(pdf, '_blank', 'noreferrer') },
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
@@ -711,6 +718,7 @@ function Workspace({ slug }: { slug: string }) {
     onVimMode: setVimMode,
   }
 
+  const whyReadOnly = browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'
   function source() {
     if (!file || !savedView) {
       return (
@@ -728,7 +736,7 @@ function Workspace({ slug }: { slug: string }) {
       )
     }
     if (isImage(file)) return <ImageView key={file} at={version.url} path={file} />
-    if (version.kind === 'reading') return <CommittedSource key={openKey} {...editorOptions} savedView={savedView} blob={version.files.find((f) => f.path === file)!.blob} editor={editor} workspace={slug} commit={version.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
+    if (version.kind === 'reading') return <CommittedSource key={openKey} {...editorOptions} savedView={savedView} blob={version.files.find((f) => f.path === file)!.blob} editor={editor} workspace={slug} commit={version.commit} path={file} readOnly={whyReadOnly} />
     return (
       socket && (
         <LiveSource
@@ -754,6 +762,28 @@ function Workspace({ slug }: { slug: string }) {
   const toTabs = openTabs.slice(0, 9).map(({ name, address: next }, i): Command => ({ id: `tab-${i + 1}`, title: `Go to tab ${i + 1}: ${name}`, shortcut: `${isMac ? 'ctrl' : 'alt'}+${i + 1}`, run: () => !isSameAddress(next, address) && open(next) }))
   const commands = [...ownCommands, ...toTabs]
   useCommands(commands)
+
+  function searchPane(words: Words) {
+    if (!version) return null
+    return (
+      <SearchPane
+        slug={slug}
+        words={words}
+        version={version}
+        socket={sessionId ? socket : null}
+        readOnly={whyReadOnly}
+        savedView={savedView!}
+        vimKeys={vim}
+        onVimMode={setVimMode}
+        onSearch={(next) => open(searchOf(commit, next))}
+        onEdit={() => address && list.keep(address)}
+        onOpen={(path) => follow(fileIn(commit, path))}
+        hrefOf={hrefOfFile}
+        onLiveText={setLiveText}
+        onMoved={moved}
+      />
+    )
+  }
 
   function changesPane() {
     if (!openCommit) {
@@ -1047,7 +1077,7 @@ function Workspace({ slug }: { slug: string }) {
               </Banner>
             )}
             <div {...stylex.props(styles.source)}>
-              {areChangesOpen ? changesPane() : source()}
+              {areChangesOpen ? changesPane() : address?.show.kind === 'search' ? searchPane(address.show) : source()}
             </div>
           </Pane>
         )}
@@ -1117,6 +1147,8 @@ function Workspace({ slug }: { slug: string }) {
         hrefOf={hrefOfFile}
         onOpenLine={(path, line, column) => openAt({ path, line, column })}
         onCreateFile={sessionId ? (path) => void createFile(path) : undefined}
+        onShowAll={(typed) => open(allMatchesOf(typed))}
+        hrefOfAll={(typed) => hrefTo(allMatchesOf(typed))}
         onClose={() => setPalette(null)}
       />
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />

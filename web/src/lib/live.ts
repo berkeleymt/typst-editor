@@ -613,6 +613,9 @@ export class SessionSocket extends Emitter {
     })
   }
 
+  /** The same for everything typed here. */
+  allArrived = () => Promise.all(this.unsent().map(({ path }) => this.arrived(path)))
+
   private send(kind: KindValue, write: (encoder: encoding.Encoder) => void) {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(message(kind, write))
   }

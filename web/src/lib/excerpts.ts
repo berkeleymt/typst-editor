@@ -1,7 +1,7 @@
 /** Which parts of a text are shown. */
 import * as Y from 'yjs'
 
-import type { FrozenText, LiveText } from './diff-buffer'
+import type { BufferFile, FrozenText, LiveText } from './diff-buffer'
 
 /** Its ends stay at the same characters whatever is typed around it. */
 export type LiveRange = { from: Y.RelativePosition; to: Y.RelativePosition }
@@ -77,6 +77,12 @@ export function showMore<T extends LiveText | FrozenText>(shown: Shown<T>, gap: 
   if (parts === 'all') return shown
   const source = shown.text.toString()
   return showing<T>(shown, parts.map((part, i) => widened(source, part, i === gap ? lines : 0, i === gap - 1 ? lines : 0)))!
+}
+
+/** The same for one of these files; null if it isn't there any more. */
+export function showMoreIn(files: BufferFile[], path: string, gap: number, lines: number): Shown<LiveText> | Shown<FrozenText> | null {
+  const file = files.find((file) => file.path === path)
+  return file?.kind === 'same' ? showMore(file.now as Shown<LiveText>, gap, lines) : null
 }
 
 /** The parts after an edit in one of them, which stays all there. */

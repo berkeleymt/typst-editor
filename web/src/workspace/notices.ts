@@ -1,9 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { useEffect, useEffectEvent } from 'react'
 
 import { changesOf, type FinishedId, writeAddress } from '@/lib/address'
 import { meQuery, repoParams } from '@/lib/api'
+import { findAgain } from '@/lib/found'
 import type { SessionNotice, SessionSocket } from '@/lib/live'
 import { toast } from '@/ui/toast'
 
@@ -12,6 +13,8 @@ export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
   const { data: me } = useQuery(meQuery)
   const navigate = useNavigate()
   const router = useRouter()
+
+  const client = useQueryClient()
 
   const say = useEffectEvent((notice: SessionNotice) => {
     if (notice.by.id === me?.id) return
@@ -39,11 +42,13 @@ export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
     const read = () => {
       for (const notice of socket.getNotices()) {
         socket.dismissNotice(notice)
+        // What was found in the text before it isn't there any more.
+        void findAgain(client, socket.workspace, socket.sessionId)
         say(notice)
       }
     }
     read()
     const unsubscribe = socket.subscribe(read)
     return () => void unsubscribe()
-  }, [socket])
+  }, [socket, client])
 }
