@@ -154,6 +154,45 @@ test("a colleague's typing moves neither the cursor nor what is folded", async (
   await expect(fold).toHaveCount(0)
 })
 
+test('changes from elsewhere in two places move neither the cursor nor what is folded between them', async ({ startSession }) => {
+  const rows = Array.from({ length: 30 }, (_, i) => `Row ${i}`)
+  const text = (first: string, last: string) => `${first}\n${rows.join('\n')}\n${last}`
+  const [alice] = await startSession({ 'a.typ': text('Old', 'Old end') }, 'Alice')
+  const { page, session: { api } } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': text('New', 'New end') })
+  const fold = page.getByRole('button', { name: 'unchanged lines' })
+  await expect(fold).toHaveText('24 unchanged lines')
+  await page.locator('.cm-line').getByText('Row 1', { exact: true }).click()
+  await page.keyboard.press('End')
+  expect((await page.context().request.put(`${api}/files/a.typ`, { data: text('Newer\nline', 'Newer end') })).ok()).toBe(true)
+  await expect(line(page, 'Newer end')).toBeVisible()
+  await expect(fold).toHaveText('24 unchanged lines')
+  await page.keyboard.type('!')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(text('Newer\nline', 'Newer end').replace('Row 1\n', 'Row 1!\n'))
+})
+
+test('unchanged lines stay folded when a reload shows a saved older text first', async ({ startSession }) => {
+  const rows = Array.from({ length: 30 }, (_, i) => `Row ${i}`)
+  const text = (first: string, last: string) => `${first}\n${rows.join('\n')}\n${last}`
+  const [alice] = await startSession({ 'a.typ': text('Old', 'Old end'), 'main.typ': 'Main' }, 'Alice')
+  const { page, session: { api } } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': text('New', 'New end') })
+  await line(page, 'New end').click()
+  await page.goto('about:blank')
+  expect((await page.context().request.put(`${api}/files/a.typ`, { data: text('Newer', 'Newer end') })).ok()).toBe(true)
+  const seen: string[] = []
+  await page.goBack()
+  await expect(async () => {
+    seen.push((await shown(page)).join('|').slice(0, 60))
+    expect(seen.at(-1)).toContain('+Newer')
+  }).toPass({ intervals: [20] })
+  console.log('SEEN', [...new Set(seen)])
+  await page.waitForTimeout(1000)
+  await expect(page.getByRole('button', { name: 'unchanged lines' })).toHaveText('24 unchanged lines')
+})
+
 test('Windows line endings, pasted lines and a rename keep working', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'One\r\nTwo\r\n', 'b.typ': 'Beta\n' }, 'Alice')
   const { page, session: { api } } = alice
