@@ -14,7 +14,6 @@ use super::{ApiError, browse::uses_at, ctx, session};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
-    db,
     git::ops,
     typst::process,
 };
@@ -39,9 +38,8 @@ async fn check(
     let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
     state.collab.flush(&ctx(&live, &repo)).await?;
     // Read after the flush: it, or a sync, may have replaced the open commit.
-    let (live, repo, open) = session(&state, &access.workspace, session_id).await?;
+    let (_, repo, open) = session(&state, &access.workspace, session_id).await?;
     let branch = access.workspace.default_branch.clone();
-    let renames = db::session_renames(&state.db, live.id).await?;
     let found = repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
@@ -49,6 +47,7 @@ async fn check(
             let before = ops::branch_head(r, &branch)?;
             // Read first: the default branch can already have one side of a rename.
             let changed = ops::changed_files(r, open.base, open.id)?;
+            let renames = ops::renames(r, open.base, open.id)?;
             let paths = ops::with_needed(request.paths, &changed, &renames);
             // As the commit does first.
             let (open, renamed) = open.onto(r, before, &BTreeSet::new())?;
@@ -62,10 +61,7 @@ async fn check(
                 return Ok(None);
             };
             let after = ops::unpublished(r, before, &after)?;
-            let moved: Vec<_> = ops::current_renames(&changed, &renames)
-                .into_iter()
-                .cloned()
-                .collect();
+            let moved = ops::renames(r, open.base, open.id)?;
             // An edit to a file the default branch renamed lands under its new name.
             let mut edited: Vec<String> = ops::changed_files(r, before, after)?
                 .into_iter()

@@ -26,7 +26,7 @@ use git2::{
 use serde::{Deserialize, Serialize};
 
 use super::parts::{Part, parts};
-use likeness::files_in;
+use likeness::{Likeness, files_in};
 use onto::{Clash, clashes, is_inside};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -65,36 +65,45 @@ pub struct ChangedFile {
     pub from: Option<String>,
 }
 
-/// The recorded renames `(from, to)` that are renames right now: `from` is
-/// gone from the session and `to` is new in it.
-pub fn current_renames<'a>(
-    changed: &[ChangedFile],
-    renames: &'a [(String, String)],
-) -> Vec<&'a (String, String)> {
-    let is = |path: &str, kind| changed.iter().any(|f| f.path == path && f.kind == kind);
-    let mut current: Vec<&(String, String)> = Vec::new();
-    for rename in renames {
-        let (from, to) = rename;
-        if is(from, ChangeKind::Deleted)
-            // A link replaced by a file counts as deleted and added.
-            && !is(from, ChangeKind::Added)
-            && is(to, ChangeKind::Added)
-            && !current.iter().any(|(taken, _)| taken == from)
-        {
-            current.push(rename);
+/// The files that went to another name between `base` and `session`, as `(from, to)`,
+/// told by what is in them (see `Likeness::moves`). Another file can have `from` now,
+/// but not the same one edited: then `to` is a copy.
+pub fn moves(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<(String, String)>> {
+    let old = files_in(repo, &tree_of(repo, base)?)?;
+    let new = files_in(repo, &tree_of(repo, session)?)?;
+    let all = old.keys().map(String::as_str).collect();
+    let likeness = Likeness::new(repo);
+    let mut moves = Vec::new();
+    for (from, to) in likeness.moves(&old, &new, &all)? {
+        let is_copy = match new.get(from) {
+            Some(now) => {
+                likeness.of(old[from], *now)? >= 0.5 && likeness.is_itself(&old, &new, from)?
+            }
+            None => false,
+        };
+        if !is_copy {
+            moves.push((from.to_owned(), to.to_owned()));
         }
     }
-    current
+    Ok(moves)
+}
+
+/// Those of them that are one change: no file is at `from` any more, and none was at `to`.
+pub fn renames(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<(String, String)>> {
+    let (old, new) = (tree_of(repo, base)?, tree_of(repo, session)?);
+    let is_free = |tree: &git2::Tree, path: &str| file_at(tree, path).is_none();
+    let mut renames = moves(repo, base, session)?;
+    renames.retain(|(from, to)| is_free(&new, from) && is_free(&old, to));
+    Ok(renames)
 }
 
 /// `changed` with each renamed file as one change instead of a deleted file
 /// and an added one.
 pub fn with_renames(changed: Vec<ChangedFile>, renames: &[(String, String)]) -> Vec<ChangedFile> {
-    let current = current_renames(&changed, renames);
     changed
         .iter()
-        .filter(|f| !current.iter().any(|(from, _)| *from == f.path))
-        .map(|f| match current.iter().find(|(_, to)| *to == f.path) {
+        .filter(|f| !renames.iter().any(|(from, _)| *from == f.path))
+        .map(|f| match renames.iter().find(|(_, to)| *to == f.path) {
             Some((from, _)) => ChangedFile {
                 path: f.path.clone(),
                 kind: ChangeKind::Renamed,
@@ -107,12 +116,8 @@ pub fn with_renames(changed: Vec<ChangedFile>, renames: &[(String, String)]) -> 
 
 /// `paths`, with the other side of every renamed file among them added, so
 /// that half a rename is never committed or discarded.
-pub fn with_both_sides(
-    mut paths: Vec<String>,
-    changed: &[ChangedFile],
-    renames: &[(String, String)],
-) -> Vec<String> {
-    for (from, to) in current_renames(changed, renames) {
+pub fn with_both_sides(mut paths: Vec<String>, renames: &[(String, String)]) -> Vec<String> {
+    for (from, to) in renames {
         match (paths.contains(from), paths.contains(to)) {
             (true, false) => paths.push(to.clone()),
             (false, true) => paths.push(from.clone()),
@@ -137,7 +142,7 @@ pub fn with_needed(
     };
     loop {
         let before = paths.len();
-        paths = with_both_sides(paths, changed, renames);
+        paths = with_both_sides(paths, renames);
         for file in changed {
             let makes_room = matches!(file.kind, ChangeKind::Deleted)
                 && !paths.contains(&file.path)
@@ -1192,22 +1197,6 @@ mod tests {
             assert_eq!(signature.name().unwrap(), kept);
         }
         assert!(signature(&Author::new("Ada", "<>")).is_ok());
-    }
-
-    #[test]
-    fn a_file_that_took_a_renamed_links_place_is_kept() {
-        let change = |path: &str, kind| ChangedFile {
-            path: path.into(),
-            kind,
-            from: None,
-        };
-        let changed = vec![
-            change("moved.typ", ChangeKind::Added),
-            change("style.typ", ChangeKind::Deleted),
-            change("style.typ", ChangeKind::Added),
-        ];
-        let renames = [("style.typ".to_owned(), "moved.typ".to_owned())];
-        assert_eq!(with_renames(changed.clone(), &renames), changed);
     }
 
     pub fn put(path: &str, content: &str) -> Change {
