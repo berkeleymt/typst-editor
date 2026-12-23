@@ -8,8 +8,8 @@ use uuid::Uuid;
 use crate::git::ops::{Document, Documents};
 
 /// Points the session at the open commit `to` instead of `from`, in one step
-/// with what goes along: `renamed` files take their documents, editors and
-/// settled conflicts to their new names, and `saved` documents, given with a
+/// with what goes along: `renamed` files take their documents and editors
+/// to their new names, and `saved` documents, given with a
 /// snapshot, are no newer than git any more. Fails if the session isn't at
 /// `from`, as whatever was done to it since would be lost.
 pub async fn replace_open_commit(
@@ -78,14 +78,6 @@ pub async fn replace_open_commit(
              WHERE t.session_id = $1 AND t.path = moved.before",
             "DELETE FROM file_edits WHERE session_id = $1 AND path = ANY($2)",
             "UPDATE file_edits SET path = substr(path, 2)
-             WHERE session_id = $1 AND starts_with(path, '/')",
-        ],
-        [
-            "UPDATE settled_conflicts t SET path = '/' || moved.now
-             FROM unnest($2::text[], $3::text[]) AS moved (before, now)
-             WHERE t.session_id = $1 AND t.path = moved.before",
-            "DELETE FROM settled_conflicts WHERE session_id = $1 AND path = ANY($2)",
-            "UPDATE settled_conflicts SET path = substr(path, 2)
              WHERE session_id = $1 AND starts_with(path, '/')",
         ],
     ] {

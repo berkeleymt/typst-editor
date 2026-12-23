@@ -279,7 +279,7 @@ mod tests {
         outside(&remote, &[put("other.typ", "x")]);
 
         let session = edit(&repo, session, &[put("main.typ", "= Mine\n")]);
-        let Squash::Committed(commit) = commit_all(&repo, session, "Mine") else {
+        let Ok(Some(commit)) = commit_all(&repo, session, "Mine") else {
             panic!("expected a commit");
         };
         assert!(push(&repo, "main", commit, &None).is_err());

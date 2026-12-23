@@ -93,10 +93,6 @@ struct SessionView {
     /// Files also changed on the default branch that don't merge; they block
     /// committing them.
     conflicts: Vec<ConflictView>,
-    /// Files whose conflict was settled and that haven't been committed since.
-    /// They can be committed even when they are no longer in `changes` (the
-    /// default branch's version was taken): the commit records both sides.
-    settled: Vec<String>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -141,11 +137,6 @@ async fn show_session(
             edited_by,
         });
     }
-    let settled = db::settled_conflicts(&state.db, session.id)
-        .await?
-        .into_iter()
-        .map(|file| file.path)
-        .collect();
     Ok(Json(SessionView {
         session,
         base_commit: open.base.to_string(),
@@ -153,6 +144,5 @@ async fn show_session(
         files,
         changes,
         conflicts: views,
-        settled,
     }))
 }

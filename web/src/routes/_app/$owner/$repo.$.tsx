@@ -604,7 +604,7 @@ function Workspace({ slug }: { slug: string }) {
     [files, changes],
   )
   const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
-  const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
+  const changedCount = changes.size
   /** Nothing can be committed before a conflict is settled. */
   const isStuck = conflicts.length > 0 && changedCount === conflicts.length
 

@@ -107,100 +107,19 @@ pub async fn people(db: &PgPool) -> Result<Vec<(String, String, Option<String>)>
 }
 
 /// These files' changes left the session (committed or discarded): forget who
-/// edited them, and conflicts settled in them. All files, if `paths` is `None`.
+/// edited them. All files, if `paths` is `None`.
 pub async fn forget_file_changes(
     db: &PgPool,
     session_id: Uuid,
     paths: Option<&[String]>,
 ) -> Result<()> {
-    let mut tx = db.begin().await?;
     sqlx::query(
         "DELETE FROM file_edits
          WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))",
     )
     .bind(session_id)
     .bind(paths)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "DELETE FROM settled_conflicts
-         WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))",
-    )
-    .bind(session_id)
-    .bind(paths)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-/// Notes that a conflict on `path` was settled, with the session's side as it
-/// was. Settling the same file again before it is committed keeps the first:
-/// that is the side nobody had touched up yet. It was in conflict with the
-/// default branch's commit, which has the file at the path given with it.
-pub async fn record_settled_conflict(
-    db: &PgPool,
-    session_id: Uuid,
-    path: &str,
-    ours: Option<&[u8]>,
-    ours_mode: i32,
-    (main_commit, main_path): (git2::Oid, Option<&str>),
-    settled_by: &str,
-) -> Result<()> {
-    // Kept from the first settlement, like `ours`: later editors, such as
-    // whoever writes the merged text, didn't write the session's side.
-    sqlx::query(
-        "INSERT INTO settled_conflicts
-             (session_id, path, ours, main_commit, main_path, settled_by, ours_mode, edited_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, ARRAY(
-             SELECT u.name FROM file_edits e JOIN users u ON u.id = e.user_id
-             WHERE e.session_id = $1 AND e.path = $2
-             ORDER BY e.last_edit_at DESC))
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(session_id)
-    .bind(path)
-    .bind(ours)
-    .bind(main_commit.to_string())
-    .bind(main_path)
-    .bind(settled_by)
-    .bind(ours_mode)
     .execute(db)
     .await?;
     Ok(())
-}
-
-/// The session's settled conflicts that haven't been committed, by path.
-pub async fn settled_conflicts(
-    db: &PgPool,
-    session_id: Uuid,
-) -> Result<Vec<crate::git::ops::Settled>> {
-    type Row = (
-        String,
-        Option<Vec<u8>>,
-        i32,
-        Option<String>,
-        Option<String>,
-        Vec<String>,
-    );
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT path, ours, ours_mode, main_commit, main_path, edited_by
-         FROM settled_conflicts
-         WHERE session_id = $1 ORDER BY path",
-    )
-    .bind(session_id)
-    .fetch_all(db)
-    .await?;
-    rows.into_iter()
-        .map(|(path, ours, ours_mode, main, main_path, edited_by)| {
-            Ok(crate::git::ops::Settled {
-                path,
-                ours,
-                ours_mode,
-                main: main.as_deref().map(git2::Oid::from_str).transpose()?,
-                main_path,
-                edited_by,
-            })
-        })
-        .collect()
 }

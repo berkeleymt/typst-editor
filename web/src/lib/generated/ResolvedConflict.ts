@@ -22,6 +22,10 @@ paths: Array<string>,
  */
 theirs_paths: { [key in string]: string }, 
 /**
+ * What the session's side calls those of them that it has under another name.
+ */
+ours_paths: { [key in string]: string }, 
+/**
  * Who edited those files in the session.
  */
 ours_by: Array<string>, 

@@ -1,5 +1,6 @@
 //! What moved from Postgres to git: sessions from before migration 12 get their
-//! open commits, and the versions saved before migration 15 become commits.
+//! open commits, and the versions saved before migration 15 and
+//! conflicts settled before migration 17 become commits.
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository};
@@ -179,6 +180,94 @@ pub async fn keep_saved_versions(conn: &mut PgConnection, repos: &Repos) -> Resu
         });
         made.await
             .with_context(|| format!("saved version {id} can't be made a commit"))?;
+    }
+    Ok(())
+}
+
+/// The last migration before our sides of settled conflicts were commits.
+pub const BEFORE_SETTLED: i64 = 16;
+
+#[derive(sqlx::FromRow)]
+struct SettledConflict {
+    session_id: Uuid,
+    workspace_id: Uuid,
+    repo: String,
+    open_commit: String,
+    path: String,
+    ours: Option<Vec<u8>>,
+    ours_mode: i32,
+    main_commit: Option<String>,
+    main_path: Option<String>,
+    edited_by: Vec<String>,
+    settled_by: String,
+    name: String,
+    email: String,
+    settled_at: OffsetDateTime,
+}
+
+/// Makes a commit of our side of each settled conflict that is still to be
+/// committed, as migration 17 drops their table. Like `keep_saved_versions`,
+/// it can start over.
+pub async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
+    if is_past(conn, BEFORE_SETTLED).await? {
+        return Ok(());
+    }
+    let all: Vec<SettledConflict> = sqlx::query_as(
+        "SELECT c.session_id, s.workspace_id, w.repo, s.open_commit, c.path, c.ours, c.ours_mode,
+                c.main_commit, c.main_path, c.edited_by, c.settled_by, u.name,
+                coalesce(u.email, u.id || '@users.noreply.id.berkeley.mt') AS email,
+                c.settled_at
+         FROM settled_conflicts c
+         JOIN edit_sessions s ON s.id = c.session_id
+         JOIN workspaces w ON w.id = s.workspace_id
+         JOIN users u ON u.id = c.settled_by",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for settled in all {
+        let context = format!("the conflict settled in {}", settled.path);
+        let repo = repos.get(settled.workspace_id, &settled.repo).await?;
+        let made = repo.run(move |repo| {
+            let open = Oid::from_str(&settled.open_commit)?;
+            let main = settled.main_commit.as_deref().map(Oid::from_str);
+            let main = main.transpose()?;
+            // It only counts for a commit on top of this one, and what was
+            // replaced is a saved version as well.
+            let is_lost = |commit: Oid| repo.find_commit(commit).is_err();
+            if is_lost(open) || main.is_some_and(is_lost) {
+                tracing::warn!("the commits of {} are gone", settled.path);
+                return Ok(());
+            }
+            let open = ops::Open::read(repo, open)?;
+            let main = main.unwrap_or(open.main);
+            let files = match settled.ours {
+                Some(content) => {
+                    let file = (repo.blob(&content)?, settled.ours_mode);
+                    vec![(settled.path.clone(), file)]
+                }
+                // No file, but it can be a folder the session kept.
+                None if ops::file_entry(repo, open.id, &settled.path)?.is_none() => {
+                    ops::files_at(repo, open.id, &settled.path)?
+                }
+                None => Vec::new(),
+            };
+            let side = ops::OurSide {
+                main,
+                path: settled.path,
+                main_path: settled.main_path,
+                files,
+                edited_by: settled.edited_by,
+            };
+            let by = ops::By {
+                author: &ops::Author::new(&settled.name, &settled.email),
+                user: &settled.settled_by,
+            };
+            let at = git2::Time::new(settled.settled_at.unix_timestamp(), 0);
+            ops::keep_settled(repo, settled.session_id, side, &[], by, Some(at))?;
+            Ok(())
+        });
+        made.await
+            .with_context(|| format!("{context} can't be made a commit"))?;
     }
     Ok(())
 }

@@ -57,10 +57,10 @@ async fn check(
                 .filter_map(|path| ops::name_after(&renamed, path))
                 .filter(|path| changed.iter().any(|f| f.path == *path))
                 .collect();
-            let Ok(after) = ops::chosen(r, open, Some(&paths))? else {
+            let Ok(split) = ops::Split::new(r, open, Some(&paths))? else {
                 return Ok(None);
             };
-            let after = ops::unpublished(r, before, &after)?;
+            let after = split.unpublished(r)?;
             let moved = ops::renames(r, open.base, open.id)?;
             // An edit to a file the default branch renamed lands under its new name.
             let mut edited: Vec<String> = ops::changed_files(r, before, after)?

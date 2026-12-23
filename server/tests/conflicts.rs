@@ -660,21 +660,21 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
         .ok();
     let view = session.view().await;
     assert_eq!(support::names(&view["changes"]), ["new.typ", "other.typ"]);
-    assert_eq!(view["settled"], json!(["main.typ", "other.typ"]));
 
-    // Committing only main.typ, which is no longer a change, still records the conflict.
-    assert!(
-        session
-            .commit_only("Take the rewrite", &["main.typ"])
-            .await
-            .json()["commit"]
-            .is_string()
-    );
+    // main.typ is no longer a change, so there is nothing to choose there. The
+    // next commit records its conflict, and not that of other.typ, which is one.
+    session
+        .commit_only("Nothing", &["main.typ"])
+        .await
+        .expect(StatusCode::BAD_REQUEST);
+    session
+        .commit_only("Take the rewrite", &["new.typ"])
+        .await
+        .ok();
     assert_eq!(remote.read("main.typ").unwrap(), "= Rewritten\n");
     assert_eq!(remote.read("other.typ").unwrap(), "Main's other.\n");
     let view = session.view().await;
-    assert_eq!(view["settled"], json!(["other.typ"]));
-    assert_eq!(support::names(&view["changes"]), ["new.typ", "other.typ"]);
+    assert_eq!(support::names(&view["changes"]), ["other.typ"]);
 
     // On main it is a merge: main's side, and our side on top of what it was in conflict with.
     let merge = remote.parents(remote.head());
@@ -702,7 +702,7 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(resolved["theirs_by"], json!(["Outsider"]));
     assert_eq!(history[1]["summary"], "Rewrite");
     assert_eq!(history[1]["resolved"], Value::Null);
-    // So does the workspace's history, as one entry; our side's commit isn't listed.
+    // So does the workspace's history, as one entry; our side's commit isn't listed as one.
     let log = ada.get("/api/w/docs/log").await.json();
     let listed = &log["entries"][0];
     assert_eq!(listed["id"], remote.head().to_string());
@@ -710,7 +710,9 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(&listed["resolved"], resolved);
     let ours = merge[1].to_string();
     let entries = log["entries"].as_array().unwrap();
-    assert!(entries.iter().all(|e| e["id"] != ours.as_str()));
+    // Only as the saved copy it also is, since taking main's version replaced it.
+    let listed = entries.iter().filter(|e| e["id"] == ours.as_str());
+    assert!(listed.map(|e| &e["kind"]).eq(["saved"]));
     let file = |commit: &Value| {
         format!(
             "/api/w/docs/history/{}/files/main.typ",
@@ -754,7 +756,6 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
         resolved["ours"].as_str().unwrap()
     );
     assert_eq!(ada.get(&ours).await.text(), "Ada's other.\n");
-    assert_eq!(session.view().await["settled"], json!([]));
     assert_eq!(session.view().await["changes"], json!([]));
     // The whole workspace's history lists each press of Commit once.
     let all = ada.log("docs", "commit", "").await;
@@ -1015,6 +1016,8 @@ async fn a_file_given_up_for_a_folder_stays_executable_in_history() {
     assert!(arrived, "main's folder never showed up as the other side");
 
     session.resolve("build", "theirs").await.ok();
+    // Nothing of the session's is left there, so the next commit takes its side.
+    session.write("other.typ", "Other.\n").await.ok();
     session.commit("Take the folder").await.ok();
     let parents = remote.parents(remote.head());
     assert_eq!(parents.len(), 2);
@@ -1133,8 +1136,8 @@ async fn a_file_without_a_conflict_cannot_be_settled() {
             assert_eq!(refused["stale"], true, "{side} of {file}");
         }
     }
-    assert_eq!(session.view().await["settled"], json!([]));
     session.commit("Both").await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 1);
     assert_eq!(
         remote.read("main.typ").unwrap(),
         "= Ada's title\n\nOne.\n\nMain's two.\n"
@@ -1304,10 +1307,13 @@ async fn one_file_of_a_folder_kept_over_a_file_can_be_committed() {
     assert!(session.commit_only("A", &["notes/a.typ"]).await.json()["commit"].is_string());
     assert_eq!(remote.read("notes/a.typ").unwrap(), "A.\n");
     assert_eq!(remote.read("notes/b.typ"), None);
-    // The merge's other side is what the session had.
+    // The session's side has the file that nobody committed yet, so it waits for that.
+    assert_eq!(remote.parents(remote.head()).len(), 1);
+    session.commit("B").await.ok();
     let sides = remote.parents(remote.head());
     assert_eq!(sides.len(), 2);
     assert_eq!(remote.read_at(sides[1], "notes/a.typ").unwrap(), "A.\n");
+    assert_eq!(remote.read_at(sides[1], "notes/b.typ").unwrap(), "B.\n");
     assert_eq!(session.read("notes/b.typ").await.text(), "B.\n");
 }
 
@@ -1384,4 +1390,151 @@ async fn a_deleted_file_that_was_a_folder_once_is_missing_from_the_sessions_side
     assert_eq!(sides.len(), 2);
     assert_eq!(remote.read_at(sides[1], "main.typ").unwrap(), "= Mine\n");
     assert_eq!(remote.read_at(sides[1], "notes/old.typ"), None);
+}
+
+/// The text of a file that can be told apart from others, with `line` in it.
+fn page(name: &str, line: &str) -> String {
+    let rows = (1..9).map(|n| format!("{name} {n}.\n"));
+    rows.chain([format!("{line}\n")]).collect()
+}
+
+/// Our side goes to main with the first commit that leaves nothing uncommitted
+/// in its file, wherever that was moved meanwhile, by main or here.
+#[tokio::test]
+async fn a_settled_side_waits_for_its_file_through_moves() {
+    let app = App::start().await;
+    let files = [("a.typ", page("A", "Start.")), ("b.typ", page("B", ""))];
+    let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mine = page("A", "Mine.");
+    session.write("a.typ", mine.as_str()).await.ok();
+    remote.push("Theirs", &[("a.typ", &page("A", "Theirs."))]);
+    session.conflict("a.typ").await;
+    session.resolve("a.typ", "mine").await.ok();
+
+    let head = remote.rename("a.typ", "main/a.typ", &page("A", "Theirs."));
+    support::eventually(async || session.view().await["main_commit"] == head.to_string()).await;
+    session.rename("main/a.typ", "ours.typ").await.ok();
+    session.write("b.typ", page("B", "Changed.")).await.ok();
+
+    session.commit_only("Other", &["b.typ"]).await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 1);
+    session.commit("Its file").await.ok();
+    let parents = remote.parents(remote.head());
+    assert_eq!(parents.len(), 2);
+    assert_eq!(remote.read_at(parents[1], "a.typ").unwrap(), mine);
+    let history = ada.log("docs", "commit", "path=ours.typ").await;
+    let resolved = &history[0]["resolved"];
+    assert_eq!(resolved["paths"], json!(["ours.typ"]));
+    assert_eq!(resolved["ours_paths"], json!({ "ours.typ": "a.typ" }));
+    assert_eq!(
+        resolved["theirs_paths"],
+        json!({ "ours.typ": "main/a.typ" })
+    );
+    assert_eq!(resolved["ours_by"], json!(["Ada"]));
+
+    // It goes there once.
+    session.write("ours.typ", page("A", "Later.")).await.ok();
+    session.commit("Later").await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 1);
+}
+
+/// One commit takes the sides of several conflicts, also of two in one file,
+/// without more than two parents anywhere.
+#[tokio::test]
+async fn several_settled_sides_are_joined() {
+    let app = App::start().await;
+    let files = [("a.typ", "A.\n"), ("b.typ", "B.\n"), ("c.typ", "C.\n")];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    for (path, _) in files {
+        session.write(path, format!("My {path}\n")).await.ok();
+        remote.push("Theirs", &[(path, &format!("Their {path}\n"))]);
+        session.conflict(path).await;
+        session.resolve(path, "mine").await.ok();
+    }
+    // Settled again after another push: the first side is from before anyone settled it.
+    session.write("a.typ", "Touched up\n").await.ok();
+    remote.push("Theirs", &[("a.typ", "Their second\n")]);
+    session.conflict("a.typ").await;
+    session.resolve("a.typ", "mine").await.ok();
+
+    session.commit("All").await.ok();
+    let parents = remote.parents(remote.head());
+    assert_eq!(parents.len(), 2);
+    for (path, _) in files {
+        let side = remote.read_at(parents[1], path);
+        assert_eq!(side.unwrap(), format!("My {path}\n"));
+    }
+    assert_eq!(remote.read("a.typ").unwrap(), "Touched up\n");
+    let mut below = vec![parents[1]];
+    while let Some(commit) = below.pop() {
+        let parents = remote.parents(commit);
+        assert!(parents.len() <= 2);
+        below.extend(parents);
+    }
+    let history = ada.log("docs", "commit", "path=b.typ").await;
+    assert_eq!(history[0]["resolved"]["paths"], json!(["b.typ"]));
+}
+
+/// Our side of a settled conflict goes along too if the file is discarded later.
+#[tokio::test]
+async fn a_side_goes_with_the_next_commit_once_its_file_is_discarded() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    remote.push("Theirs", &[("main.typ", "= Theirs\n")]);
+    session.conflict("main.typ").await;
+    let kept = session.resolve("main.typ", "mine").await.json();
+    // Nothing was replaced, so there is no saved copy to list.
+    assert_eq!(kept["saved"], Value::Null);
+    assert!(ada.log("docs", "saved", "").await.is_empty());
+
+    session.write("new.typ", "New.\n").await.ok();
+    session.commit_only("New", &["new.typ"]).await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 1);
+    let main = json!({ "path": "main.typ" });
+    session.post("discard", main).await.ok();
+    // By itself it is nothing to commit.
+    assert_eq!(
+        session.commit("Nothing").await.json()["commit"],
+        Value::Null
+    );
+    session.write("new.typ", "Newer.\n").await.ok();
+    session.commit("Newer").await.ok();
+    let parents = remote.parents(remote.head());
+    assert_eq!(parents.len(), 2);
+    assert_eq!(remote.read_at(parents[1], "main.typ").unwrap(), "= Mine\n");
+    assert_eq!(remote.read("main.typ").unwrap(), "= Theirs\n");
+}
+
+/// A force push takes the commit that a conflict was with off main. Our side
+/// is on top of that commit, and doesn't bring it back.
+#[tokio::test]
+async fn a_settled_side_does_not_undo_a_force_push() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let start = remote.head();
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    remote.push("Theirs", &[("main.typ", "= Theirs\n")]);
+    session.conflict("main.typ").await;
+    session.resolve("main.typ", "mine").await.ok();
+    remote.force(start);
+    let is_back = async || session.view().await["main_commit"] == start.to_string();
+    assert!(support::eventually(is_back).await);
+    // Main took its change back, which is another conflict.
+    session.conflict("main.typ").await;
+    session.resolve("main.typ", "mine").await.ok();
+    session.commit("Mine").await.ok();
+    let parents = remote.parents(remote.head());
+    assert_eq!(parents.len(), 2);
+    assert_eq!(parents[0], start);
+    assert_eq!(remote.parents(parents[1]), [start]);
 }

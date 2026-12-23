@@ -497,3 +497,37 @@ async fn a_saved_version_is_found_by_its_old_id_and_has_no_mode() {
         assert_eq!(old.remote.is_executable_at(head, "main.typ"), is_executable);
     }
 }
+
+/// A conflict settled before our side of it was a commit is still recorded by
+/// the commit that takes its file.
+#[tokio::test]
+async fn conflicts_settled_before_are_still_recorded() {
+    let mut app = old_app().await;
+    let old = Old::new(&app, "old").await;
+    let main = old.remote.head();
+    let mixed = old.commit(main, "Autosave", &[("main.typ", "= Mixed\n")]);
+    let session = old.session(&app, "open", main, mixed).await;
+    sqlx::query(
+        "INSERT INTO settled_conflicts (session_id, path, ours, settled_by)
+         VALUES ($1, 'main.typ', $2, 'ada')",
+    )
+    .bind(session)
+    .bind(&b"= Mine\n"[..])
+    .execute(&mut connect(&app).await)
+    .await
+    .unwrap();
+
+    app.restart().await;
+    let ada = app.staff("ada").await;
+    let session = ada.session("old", &session.to_string());
+    // Nothing of it was replaced, so it isn't a saved copy.
+    assert!(ada.log("old", "saved", "").await.is_empty());
+    session.commit("Mixed").await.ok();
+    let parents = old.remote.parents(old.remote.head());
+    assert_eq!(parents.len(), 2);
+    assert_eq!(old.remote.parents(parents[1]), [main]);
+    assert_eq!(
+        old.remote.read_at(parents[1], "main.typ").unwrap(),
+        "= Mine\n"
+    );
+}

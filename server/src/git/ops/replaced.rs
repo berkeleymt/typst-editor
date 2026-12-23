@@ -10,15 +10,15 @@ use git2::{Commit, FileMode, Oid, Repository, Signature, Time};
 use uuid::Uuid;
 
 use super::{
-    Author, ChangesCache, Entry, Open, file_entry, mode_for_content, set_ref, tree_of,
-    with_entries, with_trailers,
+    Author, ChangesCache, Entry, Open, file_entry, mode_for_content, set_ref, settled::SETTLED,
+    tree_of, with_entries, with_trailers,
 };
 
 /// Names a file that was replaced. One that is the same on the default branch
 /// isn't among the commit's changes, so the commit has to say so.
-const REPLACED_TRAILER: &str = "Replaced: ";
+pub(super) const REPLACED_TRAILER: &str = "Replaced: ";
 /// The id of whoever replaced them.
-const BY_TRAILER: &str = "Replaced-by: ";
+pub(super) const BY_TRAILER: &str = "Replaced-by: ";
 /// The id of the saved version in Postgres that the commit was made from.
 const SAVED_VERSION_TRAILER: &str = "Saved-version: ";
 
@@ -99,13 +99,11 @@ fn keep(
     at: Time,
     saved_version: Option<Uuid>,
 ) -> Result<Oid> {
-    let summary = match files.as_slice() {
-        [(path, _)] => format!("Saved copy of {}", quoted(path)),
-        _ => format!("Saved copies of {} files", files.len()),
-    };
-    let mut trailers: Vec<String> = files
+    let paths: Vec<String> = files.iter().map(|(path, _)| path.clone()).collect();
+    let summary = saved_summary(&paths).context("nothing was replaced")?;
+    let mut trailers: Vec<String> = paths
         .iter()
-        .map(|(path, _)| format!("{REPLACED_TRAILER}{}", quoted(path)))
+        .map(|path| format!("{REPLACED_TRAILER}{}", quoted(path)))
         .collect();
     trailers.push(format!("{BY_TRAILER}{}", quoted(by.user)));
     trailers.extend(saved_version.map(|id| format!("{SAVED_VERSION_TRAILER}{id}")));
@@ -164,26 +162,42 @@ impl Replaced {
     }
 }
 
-/// Whether `commit` has the replaced files of one of these sessions.
+/// What history calls the commit with these replaced files; `None` without any.
+pub(super) fn saved_summary(paths: &[String]) -> Option<String> {
+    match paths {
+        [] => None,
+        [path] => Some(format!("Saved copy of {}", quoted(path))),
+        _ => Some(format!("Saved copies of {} files", paths.len())),
+    }
+}
+
+/// Whether `commit` has the replaced files of one of these sessions, or its
+/// side of a settled conflict.
 fn is_replaced(repo: &Repository, sessions: &[Uuid], commit: Oid) -> bool {
     let mut names = sessions
         .iter()
-        .map(|session| replaced_ref(*session, commit));
+        .flat_map(|session| [REPLACED, SETTLED].map(|kind| format!("{kind}{session}/{commit}")));
     names.any(|name| repo.refname_to_id(&name).is_ok())
 }
 
 /// All that was ever replaced in the workspace, in no order.
 pub fn all_replaced(repo: &Repository, known: &ChangesCache) -> Result<Vec<Arc<Replaced>>> {
-    let mut references = repo.references_glob(&format!("{REPLACED}*"))?;
     let mut all = Vec::new();
-    for name in references.names() {
-        let name = name?;
-        let (session, commit) = name
-            .strip_prefix(REPLACED)
-            .and_then(|name| name.split_once('/'))
-            .with_context(|| format!("{name} isn't the ref of a replaced file"))?;
-        let (session, commit) = (Uuid::parse_str(session)?, Oid::from_str(commit)?);
-        all.push(known.replaced(commit, || read(repo, session, commit))?);
+    for kind in [REPLACED, SETTLED] {
+        let mut references = repo.references_glob(&format!("{kind}*"))?;
+        for name in references.names() {
+            let name = name?;
+            let (session, commit) = name
+                .strip_prefix(kind)
+                .and_then(|name| name.split_once('/'))
+                .with_context(|| format!("{name} isn't the ref of a replaced file"))?;
+            let (session, commit) = (Uuid::parse_str(session)?, Oid::from_str(commit)?);
+            let replaced = known.replaced(commit, || read(repo, session, commit))?;
+            // Settling a conflict by keeping our side replaces nothing.
+            if !replaced.paths.is_empty() {
+                all.push(replaced);
+            }
+        }
     }
     Ok(all)
 }
@@ -219,7 +233,7 @@ fn read(repo: &Repository, session: Uuid, commit: Oid) -> Result<Replaced> {
 }
 
 /// `path` on one line: as JSON if it has line breaks, or could be taken for that.
-fn quoted(path: &str) -> String {
+pub(super) fn quoted(path: &str) -> String {
     if path.starts_with('"') || path.contains(char::is_control) {
         serde_json::Value::from(path).to_string()
     } else {
@@ -227,7 +241,7 @@ fn quoted(path: &str) -> String {
     }
 }
 
-fn unquoted(path: &str) -> String {
+pub(super) fn unquoted(path: &str) -> String {
     serde_json::from_str(path)
         .ok()
         .filter(|_| path.starts_with('"'))

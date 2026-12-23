@@ -34,11 +34,12 @@ type Props = {
 
 /** Both originals of a settled conflict side by side, and what was committed below. */
 export function SettledConflict({ slug, commit, conflict, path, onRestore, isRestoring }: Props) {
-  const ours = useQuery(contentQuery(slug, conflict.ours, path))
+  const oursPath = Object.hasOwn(conflict.ours_paths, path) ? conflict.ours_paths[path] : path
+  const ours = useQuery(contentQuery(slug, conflict.ours, oursPath))
   const theirsPath = Object.hasOwn(conflict.theirs_paths, path) ? conflict.theirs_paths[path] : path
   const theirs = useQuery(contentQuery(slug, conflict.theirs, theirsPath))
   const result = useQuery(contentQuery(slug, commit, path))
-  const oursImage = useMemo(() => imageOf(ours.data, path), [ours.data, path])
+  const oursImage = useMemo(() => imageOf(ours.data, oursPath), [ours.data, oursPath])
   const theirsImage = useMemo(() => imageOf(theirs.data, theirsPath), [theirs.data, theirsPath])
   const resultImage = useMemo(() => imageOf(result.data, path), [result.data, path])
   const error = ours.error ?? theirs.error ?? result.error
@@ -69,7 +70,7 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
   return (
     <>
       <div {...stylex.props(styles.sides)}>
-        {side(conflict.ours_by, 'In the editor', conflict.ours, path, ours.data)}
+        {side(conflict.ours_by, 'In the editor', conflict.ours, oursPath, ours.data)}
         {side(conflict.theirs_by, 'On main', conflict.theirs, theirsPath, theirs.data, true)}
       </div>
       {oursImage || theirsImage ? (

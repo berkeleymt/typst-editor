@@ -9,8 +9,9 @@ use git2::{Oid, Repository};
 use serde::Serialize;
 
 use super::{
-    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, Open, Replaced,
-    SETTLED_TRAILER, content_entry, entry_at, file_at, file_entry, is_inside, list_files, tree_of,
+    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER, Open,
+    Replaced, SETTLED_TRAILER, content_entry, entry_at, file_at, file_entry, is_inside, list_files,
+    tree_of, unquoted,
 };
 use crate::git::parts;
 
@@ -31,6 +32,8 @@ pub struct ResolvedConflict {
     pub paths: Vec<String>,
     /// What the default branch calls those of them that it has under another name.
     pub theirs_paths: BTreeMap<String, String>,
+    /// What the session's side calls those of them that it has under another name.
+    pub ours_paths: BTreeMap<String, String>,
     /// Who edited those files in the session.
     pub ours_by: Vec<String>,
     /// Who committed the default branch's side: the authors of its commits to
@@ -51,18 +54,25 @@ fn resolved_conflict(
     let mut paths: Vec<String> = Vec::new();
     let mut ours_by: Vec<String> = Vec::new();
     let mut theirs_paths: BTreeMap<String, String> = BTreeMap::new();
+    let mut ours_paths: BTreeMap<String, String> = BTreeMap::new();
     let mut wanted = false;
     for line in commit.message().ok()?.lines() {
         if let Some(settled) = line.strip_prefix(SETTLED_TRAILER) {
+            let settled = unquoted(settled);
             wanted = path.is_none_or(|path| path == settled);
             if wanted {
-                paths.push(settled.to_owned());
+                paths.push(settled);
             }
         } else if let Some(theirs) = line.strip_prefix(MAIN_PATH_TRAILER)
             && wanted
             && let Some(path) = paths.last()
         {
-            theirs_paths.insert(path.clone(), theirs.to_owned());
+            theirs_paths.insert(path.clone(), unquoted(theirs));
+        } else if let Some(ours) = line.strip_prefix(OURS_PATH_TRAILER)
+            && wanted
+            && let Some(path) = paths.last()
+        {
+            ours_paths.insert(path.clone(), unquoted(ours));
         } else if let Some(names) = line.strip_prefix(EDITED_BY_TRAILER)
             && wanted
         {
@@ -87,7 +97,8 @@ fn resolved_conflict(
     let before: Vec<&str> = paths
         .iter()
         .map(|path| {
-            let file = renamed.iter().find(|f| f.path == *path);
+            let ours = ours_paths.get(path).unwrap_or(path);
+            let file = renamed.iter().find(|f| f.path == *ours);
             let from = file.and_then(ChangedFile::renamed_from);
             let theirs = theirs_paths.get(path).map(String::as_str);
             theirs.or(from).unwrap_or(path)
@@ -121,6 +132,7 @@ fn resolved_conflict(
         ours: ours.id().to_string(),
         theirs: theirs.id().to_string(),
         theirs_paths,
+        ours_paths,
         paths,
         ours_by,
         theirs_by,

@@ -127,7 +127,6 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
   const [before, after] = [unixLines(savedBefore), unixLines(savedAfter)]
   const isSameButEndings = before === after && savedBefore !== savedAfter
   const from = change?.kind === 'renamed' ? change.from : undefined
-  const isSettled = !change && !isKept
   const canEdit = session.files.some((f) => f.path === path)
   const message = error?.message
 
@@ -137,7 +136,6 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
 
   const read = useCallback((): BufferFile => {
     const file = { path, from, counts, canEdit }
-    if (isSettled) return { ...file, note: 'Nothing changes in this file. The commit records how its conflict was settled.' }
     if (message) return { ...file, note: `Couldn't load this file: ${message}` }
     if (from && isUnchanged && !isKept) return { ...file, note: 'Moved without other changes.' }
     // The empty line is the space below them.
@@ -148,7 +146,7 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
     if (before === '' && after === '' && !live) return { ...file, note: 'This file is empty.' }
     if (!counts && !isKept) return { ...file, note: 'Too much changed in this file to show here.' }
     return { ...file, before, after, live }
-  }, [path, from, counts, canEdit, isSettled, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live])
+  }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live])
 
   useEffect(() => onLoaded((old) => new Map(old).set(path, read())), [onLoaded, path, read])
   return null
