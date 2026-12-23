@@ -4,4 +4,4 @@ export type SessionSummary = {
 /**
  * The files it has changed, so people can tell sessions apart.
  */
-changed: Array<string>, id: string, title: string, base_commit: string, created_by_name: string | null, created_at: string, last_activity_at: string, };
+changed: Array<string>, id: string, title: string, created_by_name: string | null, created_at: string, last_activity_at: string, };

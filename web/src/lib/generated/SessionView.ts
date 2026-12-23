@@ -3,7 +3,15 @@ import type { ChangedFile } from "./ChangedFile";
 import type { ConflictView } from "./ConflictView";
 import type { TreeEntry } from "./TreeEntry";
 
-export type SessionView = { files: Array<TreeEntry>, 
+export type SessionView = { 
+/**
+ * What the changes are counted against; stays the same while people only edit.
+ */
+base_commit: string, 
+/**
+ * The default branch's commit that the changes are on, as last merged in.
+ */
+main_commit: string, files: Array<TreeEntry>, 
 /**
  * What committing would change on the default branch.
  */
@@ -18,4 +26,4 @@ conflicts: Array<ConflictView>,
  * They can be committed even when they are no longer in `changes` (the
  * default branch's version was taken): the commit records both sides.
  */
-settled: Array<string>, id: string, title: string, base_commit: string, created_by_name: string | null, created_at: string, last_activity_at: string, };
+settled: Array<string>, id: string, title: string, created_by_name: string | null, created_at: string, last_activity_at: string, };

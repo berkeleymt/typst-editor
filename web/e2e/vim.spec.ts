@@ -59,10 +59,9 @@ test('an iPad, which says it is a Mac, keeps a place to type for its keyboard', 
   await expect(content).toHaveAttribute('contenteditable', 'true')
 })
 
-test('read only text shows the cursor only with vim keys on', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
+test('read only text shows the cursor only with vim keys on', async ({ openWorkspace }) => {
+  const [alice] = await openWorkspace({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
   const { page } = alice
-  await alice.discardSession()
   await page.goto(alice.session.page('main.typ'))
   await page.locator('.cm-line').nth(1).click()
   const shownCursors = page.locator('.cm-cursor, .cm-fat-cursor').filter({ visible: true })
@@ -217,10 +216,9 @@ test('vim messages are red only for problems', async ({ startSession }) => {
   expect(await color()).not.toBe(plain)
 })
 
-test('replacing in read only text says it is read only', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'cat cat' }, 'Alice')
+test('replacing in read only text says it is read only', async ({ openWorkspace }) => {
+  const [alice] = await openWorkspace({ 'main.typ': 'cat cat' }, 'Alice')
   const { page } = alice
-  await alice.discardSession()
   await alice.useVim()
   await page.goto(alice.session.page('main.typ'))
   await page.locator('.cm-content').click()

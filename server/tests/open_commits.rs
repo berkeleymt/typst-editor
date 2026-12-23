@@ -1,0 +1,401 @@
+//! A session's uncommitted changes are a commit that is still open.
+
+mod support;
+
+use std::{collections::HashMap, path::PathBuf, process::Command};
+
+use git2::{Oid, Repository, Signature, build::RepoBuilder};
+use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
+use support::{App, Remote, STAFF, eventually};
+use uuid::Uuid;
+
+const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n"), ("notes.typ", "Notes.\n")];
+
+async fn connect(app: &App) -> PgConnection {
+    PgConnection::connect(&app.db).await.unwrap()
+}
+
+/// The refs that sessions have or had, with what they point at.
+fn refs(repo: &Repository) -> HashMap<String, Oid> {
+    let all = ["open", "sessions"].map(|kind| format!("refs/editor/{kind}/*"));
+    let all = all
+        .iter()
+        .flat_map(|glob| repo.references_glob(glob).unwrap());
+    let refs = all.map(|r| r.unwrap());
+    refs.map(|r| (r.name().unwrap().to_owned(), r.target().unwrap()))
+        .collect()
+}
+
+/// The repository's clone and the session's open commit, once it has the one
+/// ref that keeps it and the shape it always has.
+async fn open_commit(app: &App, session: Uuid) -> (Repository, Oid) {
+    let (workspace, open): (Uuid, String) =
+        sqlx::query_as("SELECT workspace_id, open_commit FROM edit_sessions WHERE id = $1")
+            .bind(session)
+            .fetch_one(&mut connect(app).await)
+            .await
+            .unwrap();
+    let repo = Repository::open_bare(clone_path(app, workspace)).unwrap();
+    let open = Oid::from_str(&open).unwrap();
+    let kept = format!("refs/editor/open/{session}/{open}");
+    assert_eq!(refs(&repo), HashMap::from([(kept, open)]));
+    {
+        let commit = repo.find_commit(open).unwrap();
+        assert_eq!(commit.parent_count(), 1);
+        let base = commit.parent(0).unwrap();
+        assert_eq!(base.summary().unwrap(), Some("Session base"));
+        assert_eq!(base.parent_count(), 1);
+        assert_ne!(
+            base.parent(0).unwrap().summary().unwrap(),
+            Some("Session base")
+        );
+    }
+    (repo, open)
+}
+
+fn clone_path(app: &App, workspace: Uuid) -> PathBuf {
+    app.path().join(format!("data/repos/{workspace}.git"))
+}
+
+/// A workspace as the server left it before sessions had an open commit.
+struct Old {
+    name: String,
+    id: Uuid,
+    remote: Remote,
+    clone: Repository,
+}
+
+/// A database from before sessions had an open commit, with nobody running yet.
+async fn old_app() -> App {
+    let app = App::stopped(&[]).await;
+    let mut db = connect(&app).await;
+    let migrator = sqlx::migrate!();
+    migrator.run_to(11, &mut db).await.unwrap();
+    sqlx::query("INSERT INTO users (id, name, groups) VALUES ('ada', 'Ada', '[]')")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    app
+}
+
+impl Old {
+    async fn new(app: &App, name: &str) -> Self {
+        let id = Uuid::new_v4();
+        let remote = app.remote(&format!("bmt/{name}"), FILES);
+        let url = app.path().join(format!("remotes/bmt/{name}"));
+        let clone = RepoBuilder::new()
+            .bare(true)
+            .clone(url.to_str().unwrap(), &clone_path(app, id))
+            .unwrap();
+        let mut db = connect(app).await;
+        sqlx::query("INSERT INTO workspaces (id, repo, default_branch) VALUES ($1, $2, 'main')")
+            .bind(id)
+            .bind(format!("bmt/{name}"))
+            .execute(&mut db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_roles (workspace_id, subject_type, subject, role)
+             VALUES ($1, 'group', $2, 'edit')",
+        )
+        .bind(id)
+        .bind(STAFF)
+        .execute(&mut db)
+        .await
+        .unwrap();
+        let name = name.to_owned();
+        Self {
+            name,
+            id,
+            remote,
+            clone,
+        }
+    }
+
+    /// A commit by the editor on `parent`, with these files on top of its own.
+    fn commit(&self, parent: Oid, message: &str, files: &[(&str, &str)]) -> Oid {
+        let parent = self.clone.find_commit(parent).unwrap();
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        for (path, content) in files {
+            let blob = self.clone.blob(content.as_bytes()).unwrap();
+            update.upsert(*path, blob, git2::FileMode::Blob).unwrap();
+        }
+        let tree = update
+            .create_updated(&self.clone, &parent.tree().unwrap())
+            .unwrap();
+        let tree = self.clone.find_tree(tree).unwrap();
+        let sig = Signature::now("Typst editor", "typst-editor@localhost").unwrap();
+        self.clone
+            .commit(None, &sig, &sig, message, &tree, &[&parent])
+            .unwrap()
+    }
+
+    async fn session(&self, app: &App, status: &str, base: Oid, tip: Oid) -> Uuid {
+        let id = Uuid::new_v4();
+        let branch = format!("refs/editor/sessions/{id}");
+        self.clone.reference(&branch, tip, false, "").unwrap();
+        sqlx::query(
+            "INSERT INTO edit_sessions
+                 (id, workspace_id, title, base_commit, branch, status, created_by)
+             VALUES ($1, $2, 'Old', $3, $4, $5, 'ada')",
+        )
+        .bind(id)
+        .bind(self.id)
+        .bind(base.to_string())
+        .bind(branch)
+        .bind(status)
+        .execute(&mut connect(app).await)
+        .await
+        .unwrap();
+        id
+    }
+
+    async fn save(&self, app: &App, session: Uuid, content: &str) -> Value {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO saved_versions (id, session_id, path, content, replaced_by)
+             VALUES (gen_random_uuid(), $1, 'main.typ', $2, 'ada') RETURNING id",
+        )
+        .bind(session)
+        .bind(content.as_bytes())
+        .fetch_one(&mut connect(app).await)
+        .await
+        .unwrap();
+        json!(id)
+    }
+}
+
+/// Uncommitted changes from before are all still there, against what they were
+/// counted against, and can be committed.
+#[tokio::test]
+async fn existing_sessions_keep_their_changes() {
+    let mut app = old_app().await;
+
+    let edited = Old::new(&app, "edited").await;
+    let main = edited.remote.head();
+    let one = edited.commit(main, "Autosave", &[("main.typ", "= On\n")]);
+    let two = edited.commit(
+        one,
+        "Autosave",
+        &[("main.typ", "= Mine\n"), ("new.typ", "New")],
+    );
+    let edited_id = edited.session(&app, "open", main, two).await;
+
+    let unedited = Old::new(&app, "unedited").await;
+    let main = unedited.remote.head();
+    let unedited_id = unedited.session(&app, "open", main, main).await;
+
+    // Main changed a line that the session changed too.
+    let clash = Old::new(&app, "clash").await;
+    clash.remote.push("Theirs", &[("main.typ", "= Theirs\n")]);
+    clash
+        .clone
+        .find_remote("origin")
+        .unwrap()
+        .fetch(&["+refs/heads/main:refs/heads/main"], None, None)
+        .unwrap();
+    let base = clash.commit(
+        clash.remote.head(),
+        "Session base\n",
+        &[("main.typ", "= Title\n")],
+    );
+    // Settling a conflict put another base on that one.
+    let base = clash.commit(base, "Session base\n", &[]);
+    let tip = clash.commit(base, "Autosave", &[("main.typ", "= Mine\n")]);
+    let clash_id = clash.session(&app, "open", base, tip).await;
+
+    // The server died after moving the ref and before writing down the base.
+    let halfway = Old::new(&app, "halfway").await;
+    let was = halfway.remote.head();
+    let base = halfway.commit(was, "Session base\n", &[("notes.typ", "Settled.\n")]);
+    let tip = halfway.commit(base, "Autosave", &[("main.typ", "= Mine\n")]);
+    let halfway_id = halfway.session(&app, "open", was, tip).await;
+
+    app.launch().await;
+    let ada = app.staff("ada").await;
+    for (old, id, changes) in [
+        (&edited, edited_id, vec!["main.typ", "new.typ"]),
+        (&unedited, unedited_id, vec![]),
+        (&clash, clash_id, vec!["main.typ"]),
+        (&halfway, halfway_id, vec!["main.typ"]),
+    ] {
+        let (repo, open) = open_commit(&app, id).await;
+        let session = ada.session(&old.name, &id.to_string());
+        assert_eq!(session.changes().await, changes, "{}", old.name);
+        let view = session.view().await;
+        assert_eq!(view["title"], "Old");
+        assert_eq!(view["main_commit"], old.remote.head().to_string());
+        let base = repo.find_commit(open).unwrap().parent_id(0).unwrap();
+        assert_eq!(view["base_commit"], base.to_string());
+        let again = ada
+            .post(&format!("/api/w/{}/sessions", old.name), json!({}))
+            .await
+            .json();
+        assert_eq!(again, json!({ "id": id, "created": false }));
+    }
+
+    let session = ada.session("clash", &clash_id.to_string());
+    session.conflict("main.typ").await;
+    assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
+    let session = ada.session("edited", &edited_id.to_string());
+    session.commit("Mine").await.ok();
+    assert_eq!(edited.remote.read("main.typ").unwrap(), "= Mine\n");
+    assert_eq!(edited.remote.read("new.typ").unwrap(), "New");
+    assert!(session.changes().await.is_empty());
+    open_commit(&app, edited_id).await;
+
+    // Starting again changes nothing.
+    let (_, before) = open_commit(&app, clash_id).await;
+    app.restart().await;
+    assert_eq!(open_commit(&app, clash_id).await.1, before);
+}
+
+/// A discarded session goes, but not the copies made when it was discarded.
+#[tokio::test]
+async fn saved_versions_outlive_the_closed_sessions_they_were_in() {
+    let mut app = old_app().await;
+    let both = Old::new(&app, "both").await;
+    let main = both.remote.head();
+    let closed = both.session(&app, "closed", main, main).await;
+    let open = both.session(&app, "open", main, main).await;
+    let in_both = both.save(&app, closed, "Kept.\n").await;
+    let only = Old::new(&app, "only").await;
+    let main = only.remote.head();
+    let closed = only.session(&app, "closed", main, main).await;
+    let in_only = only.save(&app, closed, "Kept too.\n").await;
+    let neither = Old::new(&app, "neither").await;
+    let main = neither.remote.head();
+    neither.session(&app, "closed", main, main).await;
+
+    app.launch().await;
+    let ada = app.staff("ada").await;
+    assert_eq!(ada.saved("both", &in_both).await, "Kept.\n");
+    assert_eq!(ada.saved("only", &in_only).await, "Kept too.\n");
+    let sessions = async |name: &str| {
+        let view = ada.get(&format!("/api/w/{name}")).await.json();
+        let sessions = view["sessions"].as_array().unwrap().clone();
+        sessions.iter().map(|s| s["id"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(sessions("both").await, [json!(open)]);
+    assert_eq!(sessions("only").await.len(), 1);
+    assert_eq!(sessions("neither").await, [] as [Value; 0]);
+    let new = ada.start_session("only").await;
+    assert!(new.changes().await.is_empty());
+    open_commit(&app, new.id.parse().unwrap()).await;
+}
+
+/// The server doesn't start over changes it can't find, and leaves everything
+/// as it was, so that they can be put back.
+#[tokio::test]
+async fn a_session_that_cannot_be_converted_is_left_as_it_was() {
+    let mut app = old_app().await;
+    let old = Old::new(&app, "docs").await;
+    let main = old.remote.head();
+    let tip = old.commit(main, "Autosave", &[("main.typ", "= Mine\n")]);
+    let id = old.session(&app, "open", main, tip).await;
+    let name = format!("refs/editor/sessions/{id}");
+    old.clone.find_reference(&name).unwrap().delete().unwrap();
+
+    app.fails_to_start().await;
+    assert!(app.log().contains(&id.to_string()), "{}", app.log());
+    let base: String = sqlx::query_scalar("SELECT base_commit FROM edit_sessions WHERE id = $1")
+        .bind(id)
+        .fetch_one(&mut connect(&app).await)
+        .await
+        .unwrap();
+    assert_eq!(base, main.to_string());
+
+    old.clone.reference(&name, tip, false, "").unwrap();
+    app.launch().await;
+    let ada = app.staff("ada").await;
+    let session = ada.session("docs", &id.to_string());
+    assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
+    open_commit(&app, id).await;
+}
+
+#[tokio::test]
+async fn the_tables_refuse_a_session_without_an_open_commit() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let id: Uuid = session.id.parse().unwrap();
+    let (_, open) = open_commit(&app, id).await;
+    let open = open.to_string();
+
+    let mut db = connect(&app).await;
+    let upper = open.to_uppercase().replace(|c: char| c.is_numeric(), "A");
+    let bad = [None, Some(""), Some("main"), Some(&open[1..]), Some(&upper)];
+    for commit in bad {
+        let update = sqlx::query("UPDATE edit_sessions SET open_commit = $1 WHERE id = $2")
+            .bind(commit)
+            .bind(id)
+            .execute(&mut db)
+            .await;
+        assert!(update.is_err(), "took {commit:?} as an open commit");
+        let insert = sqlx::query(
+            "INSERT INTO edit_sessions (workspace_id, title, open_commit)
+             SELECT id, 'Bad', $1 FROM workspaces",
+        )
+        .bind(commit)
+        .execute(&mut db)
+        .await;
+        assert!(insert.is_err(), "took {commit:?} for a new session");
+    }
+    let insert = |workspace: &'static str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO edit_sessions (workspace_id, title, open_commit)
+             VALUES ({workspace}, 'Bad', $1)"
+        )))
+        .bind(open.clone())
+    };
+    for workspace in ["NULL", "gen_random_uuid()"] {
+        let inserted = insert(workspace).execute(&mut db).await;
+        assert!(inserted.is_err(), "took {workspace} as a workspace");
+    }
+    assert!(session.changes().await.is_empty());
+}
+
+/// Git keeps the open commit through everything that replaces it, and only it.
+#[tokio::test]
+async fn an_open_commit_has_the_one_ref_that_keeps_it() {
+    let mut app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let id: Uuid = session.id.parse().unwrap();
+    open_commit(&app, id).await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    open_commit(&app, id).await;
+    session.rename("notes.typ", "renamed.typ").await.ok();
+    open_commit(&app, id).await;
+    let theirs = remote.push("Theirs", &[("main.typ", "= Theirs\n")]);
+    let followed = async || session.view().await["main_commit"] == theirs.to_string();
+    assert!(eventually(followed).await);
+    open_commit(&app, id).await;
+    session.resolve("main.typ", "mine").await.ok();
+    open_commit(&app, id).await;
+    session.commit_only("Mine", &["main.typ"]).await.ok();
+    let (repo, open) = open_commit(&app, id).await;
+
+    // A server that died in between left these.
+    app.crash();
+    let base = repo.find_commit(open).unwrap().parent_id(0).unwrap();
+    let other = Uuid::new_v4();
+    for unused in [format!("{id}/{base}"), format!("{other}/{open}")] {
+        let name = format!("refs/editor/open/{unused}");
+        repo.reference(&name, base, false, "").unwrap();
+    }
+    app.restart().await;
+    assert_eq!(open_commit(&app, id).await.1, open);
+
+    let gc = Command::new("git")
+        .args(["gc", "--quiet", "--prune=now"])
+        .current_dir(repo.path())
+        .status()
+        .unwrap();
+    assert!(gc.success());
+    app.restart().await;
+    assert_eq!(session.files().await, ["main.typ", "renamed.typ"]);
+    assert_eq!(session.changes().await, ["renamed.typ"]);
+}

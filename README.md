@@ -18,11 +18,12 @@ to the default branch, follow pushes made elsewhere, and see a file's history.
   - `db`: queries and migrations (`server/migrations`, run at startup).
   - `collab`: one task per session owning its Yjs documents (yrs); edits are
     logged to Postgres, relayed over the session websocket and autosaved to
-    the session's git ref.
+    the session's open commit.
   - `typst`: fonts and the Universe package cache shared by the browser
     preview and the server, and PDF export with the Typst compiler.
-  - `git`: git2 behind one worker thread per repository; sessions are hidden
-    refs (`refs/editor/sessions/<id>`) squashed onto the default branch.
+  - `git`: git2 behind one worker thread per repository; a session's
+    uncommitted changes are a commit that is still open, kept by a hidden ref
+    (`refs/editor/open/<session>/<commit>`).
 - `web/`: React with TanStack Router and Query, Tailwind and shadcn/ui, built with Vite.
   CodeMirror bound to Yjs for editing; typst.ts compiles the preview in a worker.
   The preview and the server's PDF export must run the same Typst version

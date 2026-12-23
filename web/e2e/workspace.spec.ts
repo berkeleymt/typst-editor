@@ -883,10 +883,9 @@ test('committing one of two changed files leaves the other uncommitted', async (
   expect(server.read(repo, 'other.typ')).toBe('Other from Bob')
 })
 
-test('a workspace is read only until Edit, and pressing it together starts one session', async ({ startSession, server }) => {
-  const people = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+test('a workspace is read only until Edit, and pressing it together starts one session', async ({ openWorkspace, server }) => {
+  const people = await openWorkspace({ 'main.typ': 'Main' }, 'Alice', 'Bob')
   const [alice, bob] = people
-  await alice.discardSession()
   for (const { page, session } of people) {
     await page.goto(session.page('main.typ'))
     await page.locator('.cm-content').click()

@@ -1,20 +1,19 @@
 //! The sessions people edit a workspace in.
 //!
-//! A session's edits live on a hidden ref (`refs/editor/sessions/<id>`) as
-//! autosave commits. Committing squashes them onto the default branch as one
-//! commit by the person, and pushes it.
+//! A session's edits are in its open commit (`ops::Open`). Committing puts
+//! them on the default branch as one commit by the person, and pushes it. A
+//! session never ends: it goes on from there with no changes.
 
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::StatusCode,
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, ctx, repo, session, session_again};
+use super::{ApiError, repo, session};
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
@@ -25,10 +24,7 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/w/{workspace}/sessions", post(start_session))
-        .route(
-            "/api/w/{workspace}/sessions/{session}",
-            get(show_session).delete(discard_session),
-        )
+        .route("/api/w/{workspace}/sessions/{session}", get(show_session))
 }
 
 #[derive(Deserialize)]
@@ -36,7 +32,7 @@ struct NewSession {
     title: Option<String>,
 }
 
-/// Edit: joins the workspace's open session, or starts one if there is none.
+/// Edit: joins the workspace's session, or starts one if there is none.
 /// Two people pressing Edit at once land in the same session.
 async fn start_session(
     State(state): State<AppState>,
@@ -47,26 +43,22 @@ async fn start_session(
     // One workspace, one session for now. Nothing else assumes it: the lock
     // only makes "is there one already?" and "start one" a single step.
     let mut lock = db::lock_sessions(&state.db, workspace.id).await?;
-    if let Some(open) = db::open_sessions(&mut *lock, workspace.id).await?.first() {
-        return Ok(Json(json!({ "id": open.id, "created": false })));
+    if let Some(session) = db::sessions(&mut *lock, workspace.id).await?.first() {
+        return Ok(Json(json!({ "id": session.id, "created": false })));
     }
 
     let repo = repo(&state, workspace).await?;
     let branch = workspace.default_branch.clone();
     let id = Uuid::new_v4();
-    let refname = ops::session_ref(&id.to_string());
-
-    let base = {
-        let refname = refname.clone();
-        let token = repo.token().await?;
-        repo.run_remote(move |r| {
+    let token = repo.token().await?;
+    let open = repo
+        .run_remote(move |r| {
             ops::fetch(r, &branch, &token)?;
-            let base = ops::branch_head(r, &branch)?;
-            ops::set_ref(r, &refname, base, "start session")?;
-            Ok(base)
+            let open = ops::Open::new(r, ops::branch_head(r, &branch)?)?;
+            ops::keep_open(r, id, open.id)?;
+            Ok(open)
         })
-        .await?
-    };
+        .await?;
 
     let title = new
         .title
@@ -78,8 +70,7 @@ async fn start_session(
         id,
         workspace.id,
         &title,
-        &base.to_string(),
-        &refname,
+        open.id,
         &access.user.id,
     )
     .await?;
@@ -92,6 +83,10 @@ async fn start_session(
 struct SessionView {
     #[serde(flatten)]
     session: EditSession,
+    /// What the changes are counted against; stays the same while people only edit.
+    base_commit: String,
+    /// The default branch's commit that the changes are on, as last merged in.
+    main_commit: String,
     files: Vec<TreeEntry>,
     /// What committing would change on the default branch.
     changes: Vec<ChangedFile>,
@@ -119,17 +114,16 @@ async fn show_session(
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
-    let (mut session, repo, recorded) = session(&state, &access.workspace, session_id).await?;
-    let refname = session.branch.clone();
+    let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
     let branch = access.workspace.default_branch.clone();
     let renames = db::session_renames(&state.db, session.id).await?;
-    let (base, files, changes, conflicts) = {
+    let (open, files, changes, conflicts) = {
         let renames = renames.clone();
         repo.run(move |r| {
-            let tip = ops::ref_head(r, &refname)?;
-            let base = ops::session_base(r, recorded, tip)?;
+            let open = ops::Open::read(r, open)?;
+            let ops::Open { base, id: tip, .. } = open;
             Ok((
-                base,
+                open,
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
                 ops::conflicts(r, &branch, base, tip, &renames)?,
@@ -137,7 +131,6 @@ async fn show_session(
         })
         .await?
     };
-    session.base_commit = base.to_string();
     let mut views = Vec::new();
     for conflict in conflicts {
         // A renamed file's edits are recorded under its new name.
@@ -159,63 +152,11 @@ async fn show_session(
         .collect();
     Ok(Json(SessionView {
         session,
+        base_commit: open.base.to_string(),
+        main_commit: open.main.to_string(),
         files,
         changes,
         conflicts: views,
         settled,
     }))
-}
-
-async fn discard_session(
-    State(state): State<AppState>,
-    access: Access<Write>,
-    Path((_, session_id)): Path<(String, Uuid)>,
-) -> Result<StatusCode, ApiError> {
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    let (ctx, db, session_id) = (ctx(&session, &repo), state.db.clone(), session.id);
-    let (workspace_id, user_id) = (access.workspace.id, access.user.id.clone());
-    // In a task of its own, so that it is seen through even if the request is
-    // dropped: a closed session with people still in it would lose their edits.
-    tokio::spawn(async move {
-        // Not while a commit is under way, which needs the session until it is done.
-        // If the latest edits can't be saved first, the session stays as it is.
-        let closed = state
-            .collab
-            .exclusive(&ctx, move || async move {
-                let closed: anyhow::Result<()> = async {
-                    // As with one file, what is dropped can still be put back.
-                    let (session, base) = session_again(&db, workspace_id, session_id).await?;
-                    let renames = db::session_renames(&db, session_id).await?;
-                    let refname = session.branch.clone();
-                    let dropped = repo
-                        .run(move |r| {
-                            let tip = ops::ref_head(r, &refname)?;
-                            let mut dropped = Vec::new();
-                            let changed = ops::changed_files(r, base, tip)?;
-                            for file in ops::with_renames(changed, &renames) {
-                                if let Some(content) = ops::read_file(r, tip, &file.path)? {
-                                    // A renamed file goes back to its old name.
-                                    dropped.push((file.from.unwrap_or(file.path), content));
-                                }
-                            }
-                            Ok(dropped)
-                        })
-                        .await?;
-                    for (path, content) in &dropped {
-                        db::save_version(&db, session_id, path, content, &user_id).await?;
-                    }
-                    db::close_session(&db, session_id).await?;
-                    repo.run(move |r| ops::delete_ref(r, &session.branch)).await
-                }
-                .await;
-                (closed, None)
-            })
-            .await?;
-        // Cuts off whoever is connected; their browsers find the session gone.
-        state.collab.close(session_id).await;
-        closed
-    })
-    .await
-    .map_err(anyhow::Error::from)??;
-    Ok(StatusCode::NO_CONTENT)
 }
