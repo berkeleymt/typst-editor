@@ -412,6 +412,11 @@ function Workspace({ slug }: { slug: string }) {
     else localStorage.removeItem(pinKey)
     setPinned(next)
   }
+  // Another tab can be open once the server has answered.
+  const latest = useRef({ address, isCommitOpen })
+  useEffect(() => {
+    latest.current = { address, isCommitOpen }
+  })
   /** Tabs and the preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
     const now = (path: string) => movedPath(path, from, to)
@@ -419,8 +424,9 @@ function Workspace({ slug }: { slug: string }) {
     list.moved(now)
     setLastNow((old) => old && movedAddress(old, now))
     setJump((old) => (now(old.path) === old.path ? old : { path: now(old.path) }))
-    const next = address && movedAddress(address, now)
-    if (next !== address) go(next, { committing: isCommitOpen || undefined }, true)
+    const { address: shown, isCommitOpen: isCommitting } = latest.current
+    const next = shown && movedAddress(shown, now)
+    if (next !== shown) go(next, { committing: isCommitting || undefined }, true)
     setLastPreviewed((old) => old && movedPath(old, from, to))
     // A folder's deleted files stay where they were.
     const deleted = new Set(session?.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
@@ -545,16 +551,11 @@ function Workspace({ slug }: { slug: string }) {
   }
 
   const inFolder = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`)
-  // Another tab can be open once the server has answered.
-  const latestMoved = useRef(moved)
-  useEffect(() => {
-    latestMoved.current = moved
-  })
   async function rename(from: string, to: string) {
     const isEmptyFolder = !treeFiles.some((path) => inFolder(path, from))
     if (!isEmptyFolder && !(await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to)))) return false
     setNewFolders((old) => old.map((path) => movedPath(path, from, to)))
-    latestMoved.current(from, to)
+    moved(from, to)
     return true
   }
   function remove(path: string) {
