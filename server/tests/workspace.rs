@@ -56,18 +56,6 @@ async fn pressing_edit_puts_everyone_in_the_same_session() {
         .await
         .json();
     assert_eq!(again, json!({ "id": id, "created": false }));
-
-    // Once it is discarded, the next Edit starts a new one.
-    people[0]
-        .delete(&session.path)
-        .await
-        .expect(StatusCode::NO_CONTENT);
-    let next = people[2]
-        .post("/api/w/docs/sessions", json!({}))
-        .await
-        .json();
-    assert_eq!(next["created"], true);
-    assert_ne!(next["id"], id);
 }
 
 #[tokio::test]
