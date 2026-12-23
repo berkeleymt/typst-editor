@@ -25,7 +25,6 @@ import {
   saveSession,
   searchQuery,
   sessionQuery,
-  sessionUrl,
   type SourcePlace,
   startSession,
   usesQuery,
@@ -82,6 +81,7 @@ import { useNoticeToasts } from '@/workspace/notices'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { useFileTabs } from '@/workspace/use-file-tabs'
+import { useVersion } from '@/workspace/use-version'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
@@ -187,15 +187,11 @@ function Workspace({ slug }: { slug: string }) {
   const joinedId = (canEdit && isEditing && workspace.sessions[0]?.id) || null
   // An older version is only read, but the session stays connected for when this comes back to it.
   const sessionId = browsed ? null : joinedId
-  const { data: session } = useQuery({ ...sessionQuery(slug, sessionId ?? ''), enabled: sessionId !== null })
-  // Still there while an older commit is on screen.
-  const { data: joined } = useQuery({ ...sessionQuery(slug, joinedId ?? ''), enabled: joinedId !== null })
-  const { data: newest } = useQuery({ ...mainQuery(slug), enabled: sessionId === null && !browsed })
-  const { data: older, error: missing } = useQuery({ ...filesAtQuery(slug, browsed ?? ''), enabled: !!browsed })
+  const { version, joined, missing } = useVersion(slug, joinedId, browsed)
   const { data: browsedEntry } = useQuery({ ...logEntryQuery(slug, browsed ?? ''), enabled: !!browsed })
-  const main = browsed ? older : newest
-  const files = (sessionId ? session : main)?.files
-  const at = sessionId ? sessionUrl(slug, sessionId) : main && commitUrl(slug, main.commit)
+  const session = version?.kind === 'editing' ? version.session : undefined
+  const files = version?.files
+  const at = version?.url
 
   /** The file that the changes, in the editor's place, are open at. */
   const compared = sessionId !== null && openChange ? openChange : null
@@ -344,7 +340,7 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
-  const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
+  const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => version?.kind === 'reading' && void queryClient.prefetchQuery(fileAtQuery(slug, version.commit, path)))
   const jumpsMoved = (from: string, to: string) => jumps.moved((path) => movedPath(path, from, to))
   useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, jumpsMoved)
 
@@ -427,7 +423,7 @@ function Workspace({ slug }: { slug: string }) {
   // After every render: the server starts only once a Typst file is on screen,
   // and going to a definition needs the current `show`.
   useEffect(() => {
-    if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: show })
+    if (session) updateLanguage(slug, session.id, { files: session.files, open: show })
   })
 
   function jumpTo(path: string) {
@@ -596,14 +592,14 @@ function Workspace({ slug }: { slug: string }) {
   }
   const pdf = opened.version && opened.main ? pdfUrl(commitUrl(slug, opened.version.commit), opened.main) : at && compiled ? pdfUrl(at, compiled) : undefined
 
-  const conflicts = useMemo(() => (sessionId ? (session?.conflicts ?? []) : []), [sessionId, session])
+  const conflicts = useMemo(() => session?.conflicts ?? [], [session])
   const changes = useMemo(() => {
     const kinds = new Map<string, ChangeKind>()
-    if (!sessionId || !session) return kinds
+    if (!session) return kinds
     for (const { path, kind } of session.changes) kinds.set(path, kind)
     for (const { path } of session.conflicts) kinds.set(path, 'conflict')
     return kinds
-  }, [sessionId, session])
+  }, [session])
   const renames = useMemo(
     () => new Map(session?.changes.flatMap((c) => (c.kind === 'renamed' ? [[c.path, c.from] as const] : []))),
     [session],
@@ -689,18 +685,17 @@ function Workspace({ slug }: { slug: string }) {
         </EmptyState>
       )
     }
-    if (!exists || !at) {
+    if (!exists || !version) {
       return (
         <EmptyState icon={<FileText size={20} />} title={changes.get(file) === 'deleted' ? 'This file was deleted' : 'No such file'}>
           {changes.get(file) === 'deleted' ? `${file} goes from ${branch} when that is committed.` : browsed ? `${file} wasn't in this version.` : `${file} isn't in this workspace.`}
         </EmptyState>
       )
     }
-    if (isImage(file)) return <ImageView key={file} at={at} path={file} />
-    if (!sessionId) return main && <CommittedSource key={file} {...editorOptions} editor={editor} workspace={slug} commit={main.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
+    if (isImage(file)) return <ImageView key={file} at={version.url} path={file} />
+    if (version.kind === 'reading') return <CommittedSource key={file} {...editorOptions} editor={editor} workspace={slug} commit={version.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
-      socket &&
-      session && (
+      socket && (
         <LiveSource
           key={file}
           {...editorOptions}
@@ -708,10 +703,10 @@ function Workspace({ slug }: { slug: string }) {
           handle={openSource}
           socket={socket}
           path={file}
-          base={{ commit: session.base_commit, path: renames.get(file) ?? file }}
+          base={{ commit: version.session.base_commit, path: renames.get(file) ?? file }}
           onLiveText={setLiveText}
           onEdit={() => tabs.keep(file)}
-          onMoved={(to) => followOpenFile(sessionId, file, to)}
+          onMoved={(to) => followOpenFile(version.session.id, file, to)}
         />
       )
     )
@@ -812,7 +807,7 @@ function Workspace({ slug }: { slug: string }) {
         onAbout={setHistoryAbout}
         query={historyQuery}
         onQuery={setHistoryQuery}
-        working={joinedId && joined ? { session: joined, form: commitForm } : null}
+        working={joined ? { session: joined, form: commitForm } : null}
         onOpenWorking={(path) => (path ? showChanges(path) : void navigate({ search: { commit: openCommit, committing: true } }))}
         hrefOfWorking={(path) => (path ? hrefOfChanges(path) : hrefTo(file, { commit: openCommit, committing: true }))}
         selected={openCommit}
@@ -898,7 +893,7 @@ function Workspace({ slug }: { slug: string }) {
       </EmptyState>
     )
   }
-  if (!files || !at) {
+  if (!version) {
     return (
       <Frame bar={bar}>
         <div {...stylex.props(styles.loading)}>
@@ -1019,14 +1014,14 @@ function Workspace({ slug }: { slug: string }) {
                 {...(opened.version && opened.main
                   ? { filesUrl: filesAtUrl(slug, opened.version.commit), version: opened.version.commit, files: opened.version.files, main: opened.main, at: opened.version.commit.slice(0, 7), live: null }
                   : {
-                      filesUrl: `${at}/files`,
+                      filesUrl: `${version.url}/files`,
                       version: sessionId ?? browsed ?? 'committed',
-                      files,
+                      files: version.files,
                       main: compiled ?? '',
                       at: browsed?.slice(0, 7),
-                      live: sessionId ? liveText : null,
+                      live: session ? liveText : null,
                       onClickPage: (place) => void showInSource(place),
-                      onEnterPages: () => void (compiled && prepareJumps(at, compiled)),
+                      onEnterPages: () => void (compiled && prepareJumps(version.url, compiled)),
                     })}
                 reveal={reveal}
                 onProblems={setProblems}
@@ -1075,7 +1070,7 @@ function Workspace({ slug }: { slug: string }) {
       <Finder
         at={at}
         mode={palette}
-        files={files.map((f) => f.path)}
+        files={version.files.map((f) => f.path)}
         commands={commands}
         onOpenFile={show}
         hrefOf={hrefOfFile}
@@ -1084,7 +1079,7 @@ function Workspace({ slug }: { slug: string }) {
         onClose={() => setPalette(null)}
       />
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
-      {sessionId && session && <DraftAhead slug={slug} session={session} />}
+      {session && <DraftAhead slug={slug} session={session} />}
       {sessionId && (
         <ResolveDialog key={sessionId} slug={slug} session={sessionId} branch={branch} conflicts={conflicts} isOpen={isResolving} onClose={() => setIsResolving(false)} />
       )}
