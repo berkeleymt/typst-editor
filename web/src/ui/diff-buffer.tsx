@@ -20,7 +20,7 @@ import { Jumps } from '@/lib/jumps'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
 import type { SavedView } from '@/lib/tabs'
 import { sharedUndo, UndoAcross } from '@/lib/undo'
-import { isSameText, type Left, offsetIn, type Point, pointIn, rowAtTop, selectionOf, selectionsLeft, type ShownText, type View } from '@/lib/view'
+import { foldLeft, isSameText, type Left, offsetIn, type Point, pointIn, rowAtTop, selectionOf, selectionsLeft, type ShownText, type View } from '@/lib/view'
 import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
 import { keyRepeat } from './key-repeat'
@@ -604,13 +604,12 @@ function viewOf(editor: EditorView): View | null {
   if (sections.length === 0) return null
   return {
     kind: 'left',
-    ...selectionsLeft(state, (pos) => pointAt(sections, pos)),
+    ...selectionsLeft(state, (pos, side) => pointAt(sections, pos, side)),
     top: pointAt(sections, editor.scrollDOM.scrollTop === 0 ? 0 : rowAtTop(editor, HEADER)),
     folds: sections.flatMap((section) => {
       const live = liveOf(section)
       if (!live) return []
-      const folds = foldsIn(state, section.from, endOf(section))
-      return { text: live.id, ranges: folds.map(({ from, to }) => ({ from: pointAt(sections, from), to: pointAt(sections, to, -1) })) }
+      return { text: live.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
     }),
   }
 }
@@ -621,8 +620,8 @@ function foldAsLeft(state: EditorState, view: Left, came: Section[]): StateEffec
     const live = liveOf(section)
     const left = live && view.folds.find(({ text }) => isSameText(text, live.id))
     if (!left) return []
-    const parts = left.ranges.flatMap(({ from, to }) => {
-      const [start, end] = [offsetIn(live, from), offsetIn(live, to)]
+    const parts = left.folds.flatMap(({ from, to }) => {
+      const [start, end] = [offsetIn(live, from.inside), offsetIn(live, to.inside)]
       return start !== null && end !== null ? { from: start, to: end } : []
     })
     return [...foldsIn(state, section.from, endOf(section)).map((fold) => unfoldEffect.of(fold)), ...foldsOver(section, parts).map((fold) => foldEffect.of(fold))]

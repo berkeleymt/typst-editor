@@ -38,6 +38,13 @@ function sectionUnder(state: EditorState, heading: Line) {
 
 const sections = foldService.of((state, from) => sectionUnder(state, state.doc.lineAt(from)))
 
+/** The fold of the section under the heading at `at`, up to `to` at most. Null if there is no heading. */
+export function foldOfSection(state: EditorState, at: number, to: number) {
+  const heading = state.doc.lineAt(at)
+  const limit = sectionEnd(state, heading)
+  return limit === null ? null : { from: heading.to, to: Math.min(limit, to) }
+}
+
 /**
  * Keeps a fold on its section when someone else types at its edges: what they add to the section is
  * hidden, and a new section after it is not.
@@ -49,13 +56,10 @@ const following = EditorState.transactionExtender.of((tr) => {
     const from = tr.changes.mapPos(start, 1)
     const to = tr.changes.mapPos(end, -1)
     if (from >= to) return
-    const heading = tr.state.doc.lineAt(tr.changes.mapPos(start, -1))
-    const limit = sectionEnd(tr.state, heading)
-    if (limit === null) return
     // Growing over a cursor right after the fold would hide it.
     const isCursorAtEnd = tr.startState.selection.ranges.some((range) => range.head === end)
-    const next = { from: heading.to, to: Math.min(limit, isCursorAtEnd ? to : tr.changes.mapPos(end, 1)) }
-    if (next.from === from && next.to === to) return
+    const next = foldOfSection(tr.state, tr.changes.mapPos(start, -1), isCursorAtEnd ? to : tr.changes.mapPos(end, 1))
+    if (!next || (next.from === from && next.to === to)) return
     effects.push(unfoldEffect.of({ from, to }))
     if (next.from < next.to) effects.push(foldEffect.of(next))
   })

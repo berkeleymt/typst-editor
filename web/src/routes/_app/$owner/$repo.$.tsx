@@ -228,7 +228,7 @@ function Workspace({ slug }: { slug: string }) {
 
   const [cursor] = useState(() => new Cursor())
   const [jumps] = useState(() => new Jumps())
-  const [goTo, setGoTo] = useState<SourcePlace | null>(() => (file && askedLine ? { path: file, line: askedLine, column: askedColumn } : null))
+  const [goTo, setGoTo] = useState<{ address: Address; place: Omit<SourcePlace, 'path'> } | null>(() => (address && askedLine ? { address, place: { line: askedLine, column: askedColumn } } : null))
   const [reveal, setReveal] = useState<PagePlace | null>(null)
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
 
@@ -273,10 +273,14 @@ function Workspace({ slug }: { slug: string }) {
 
   const [list] = useState(() => new TabList(slug, address))
   const tabs = useSyncExternalStore(list.subscribe, list.get)
-  const opened = useEffectEvent(() => address && list.open(address))
+  const opened = useEffectEvent(() => {
+    if (address) list.open(address)
+    // A jump is for one visit.
+    setGoTo((jump) => (isSameAddress(jump?.address ?? null, address) ? jump : null))
+  })
   const openKey = address && keyOf(address)
   // Before the screen is drawn, so that what is open always has its tab.
-  useLayoutEffect(() => void opened(), [openKey])
+  useLayoutEffect(() => opened(), [openKey])
 
   const hrefTo = useCallback(
     (next: Address | null, visit: Visit = {}) => {
@@ -296,8 +300,6 @@ function Workspace({ slug }: { slug: string }) {
   function open(next: Address | null) {
     const path = next?.show.kind === 'file' ? next.show.path : undefined
     if (!next || (path && next.commit === commit)) jumps.leaveFor(path)
-    // A jump is for one visit; opening another file by hand forgets it.
-    setGoTo((jump) => (jump && jump.path === path ? jump : null))
     setJump(({ path }) => ({ path, isTab: true }))
     showSourceOf(next)
     // The list of changes can be what the address was for.
@@ -320,7 +322,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** For when the editor comes back: the cursor is then where it was. */
   function keepPlace() {
-    if (file) setGoTo({ path: file, ...cursor.get() })
+    if (address) setGoTo({ address, place: cursor.get() })
   }
   function showChanges(path: string) {
     open(changesOf('now'))
@@ -351,7 +353,6 @@ function Workspace({ slug }: { slug: string }) {
     return previewed ? fileIn('now', previewed) : null
   }
   function backToNow() {
-    setGoTo(null)
     go(atNow())
   }
 
@@ -603,7 +604,7 @@ function Workspace({ slug }: { slug: string }) {
     if (view === 'read') setView('split')
     const next = fileIn(at, place.path)
     if (at === commit) jumps.leaveFor(place.path)
-    setGoTo({ ...place })
+    setGoTo({ address: next, place: { line: place.line, column: place.column } })
     if (!isSameAddress(next, address)) go(next)
   }
   const openProblem = ({ place }: Problem) => place && openAt(place)
@@ -699,7 +700,7 @@ function Workspace({ slug }: { slug: string }) {
     jumps,
     vimKeys: vim,
     relativeNumbers: relative,
-    goTo: goTo?.path === file ? goTo : null,
+    goTo: isSameAddress(goTo?.address ?? null, address) ? goTo?.place : null,
     onCursor: cursor.set,
     onVimMode: setVimMode,
   }
