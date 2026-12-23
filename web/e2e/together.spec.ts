@@ -22,6 +22,18 @@ async function loseEdits({ page }: Person) {
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
 }
 
+/** Makes writes of the saved copies fail, as when Chrome leaves a page before they are done. */
+async function loseSavedCopies({ page }: Person) {
+  await page.evaluate(() => {
+    const { add } = IDBObjectStore.prototype
+    IDBObjectStore.prototype.add = function (...args) {
+      const request = add.apply(this, args)
+      this.transaction.abort()
+      return request
+    }
+  })
+}
+
 test('typing at the same time reaches everyone', async ({ startSession }) => {
   const people = await startSession(FILES, 'Alice', 'Bob', 'Carol')
   await Promise.all(people.map((p) => p.open('main.typ')))
@@ -369,6 +381,51 @@ test('offline edits are sent again when the connection drops while they are bein
   await lost
   await bob.open('other.typ')
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
+})
+
+test('text typed right before the page loads another file is not lost', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  // What Chrome does to both when it leaves a page soon after typing, but only now and then.
+  const lost = loseEdits(bob)
+  await loseSavedCopies(bob)
+  await bob.typeAtEndOf(1, ' new')
+  await lost
+  await bob.open('other.typ')
+  await expectText([alice], 'main.typ', 'Alpha new\nBravo\nCharlie')
+})
+
+test('text typed right before leaving a page is not lost when another tab is sending older edits', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  // Only this tab is offline.
+  await bob.page.evaluate(() => {
+    window.WebSocket = class extends WebSocket {
+      constructor() {
+        super('ws://localhost:1')
+      }
+    }
+    window.dispatchEvent(new Event('offline'))
+  })
+  await loseSavedCopies(bob)
+  await bob.typeAtEndOf(1, ' new')
+
+  const tab = await bob.openTab()
+  const held: (() => void)[] = []
+  await tab.page.routeWebSocket(/\/ws$/, (ws) => {
+    ws.connectToServer().onMessage((message) => {
+      if (message === 'received') held.push(() => ws.send(message))
+      else ws.send(message)
+    })
+  })
+  await tab.open('main.typ')
+  // It has sent what it found of the first tab's edits.
+  await expect.poll(() => held.length).toBe(1)
+  await bob.page.goto('about:blank')
+  held[0]()
+  await expect.poll(() => tab.page.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith('typst-editor:sending:')))).toBe(false)
+  await bob.open('other.typ')
+  await expectText([alice], 'main.typ', 'Alpha new\nBravo\nCharlie')
 })
 
 for (const change of ['renamed', 'deleted'] as const) {
