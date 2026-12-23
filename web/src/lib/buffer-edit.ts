@@ -33,6 +33,22 @@ export function afterEdit(edit: Edit, before: Edit | undefined): Edit | null {
 
 export const applyEdit = (text: string, { at, remove, insert }: Edit) => text.slice(0, at) + insert + text.slice(at + remove)
 
+/** The same edit without cutting a character in half, which a shared text can't do: 😀 and 😁 have their first half in common. */
+export function wholeCharacters(text: string, edit: Edit): Edit {
+  const isInside = (at: number) => /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(Math.max(at - 1, 0), at + 1))
+  let { at, remove, insert } = edit
+  if (isInside(at + remove)) {
+    insert += text[at + remove]
+    remove++
+  }
+  if (isInside(at)) {
+    at--
+    insert = text[at] + insert
+    remove++
+  }
+  return { ...edit, at, remove, insert }
+}
+
 /** What was replaced to get from one text to the other. */
 export function editBetween(old: string, next: string): Edit {
   const most = Math.min(old.length, next.length)
@@ -105,7 +121,7 @@ export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow =
   return sections
 }
 
-const isSameSource = (a: Source | undefined, b: Source | undefined) => a?.text === b?.text && areSameParts(a?.parts ?? 'all', b?.parts ?? 'all')
+export const isSameSource = (a: Source | undefined, b: Source | undefined) => a?.text === b?.text && areSameParts(a?.parts ?? 'all', b?.parts ?? 'all')
 
 /** Whether the same source has the same lines in both. */
 function isSameKind(a: BufferFile, b: BufferFile) {
@@ -262,7 +278,6 @@ export function editIn({ section, rows }: Excerpt, from: number, to: number, ins
   let begin = first.at + Math.max(from - first.from, 0)
   let end = last.at + Math.min(to, last.to) - last.from
   let text = insert
-  let lead = 0
   if (from <= first.from && (to > last.to || (to === last.to && isLast && from < first.from && last === rows.at(-1)))) {
     // Whole lines, with the line break after them.
     if (end < source.length) end++
@@ -270,15 +285,13 @@ export function editIn({ section, rows }: Excerpt, from: number, to: number, ins
     if (text && !text.endsWith('\n') && !isAtEnd(section, last)) text += '\n'
     else if (text && isAtEnd(section, last)) {
       const hasBreak = end > last.at + last.to - last.from
+      // The line break above goes only if nothing is there instead.
       // Past the last line, the line break only keeps the next file apart.
       if (hasBreak || to > last.to) text = text.replace(/\n$/, '')
       const isClosed = text.endsWith('\n')
       if (hasBreak) text += '\n'
-      else if (begin < first.at) {
-        text = `\n${text}`
-        lead = 1
-      }
-      if (isClosed && to === last.to) return { at: begin, remove: end - begin, insert: text, lead }
+      else begin = first.at
+      if (isClosed && to === last.to) return { at: begin, remove: end - begin, insert: text }
     }
   }
   // All of the file, with its last line break, which isn't shown.
@@ -286,7 +299,7 @@ export function editIn({ section, rows }: Excerpt, from: number, to: number, ins
     return { at: 0, remove: source.length, insert }
   }
   if (begin === end && !(from >= first.from && from <= first.to)) return null
-  const edit = { at: begin, remove: end - begin, insert: text, lead }
+  const edit = { at: begin, remove: end - begin, insert: text }
   return isReplacing ? edit : closed(section, edit, isAtEnd(section, last))
 }
 

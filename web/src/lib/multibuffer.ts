@@ -4,7 +4,7 @@ import { Annotation, ChangeSet, EditorSelection, EditorState, type SelectionRang
 import type { DecorationSet } from '@codemirror/view'
 import type * as Y from 'yjs'
 
-import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsOf } from './buffer-edit'
+import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, isSameSource, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsOf, wholeCharacters } from './buffer-edit'
 import { compareLines } from './compare-lines'
 import { type BufferFile, liveTextOf, type Source, sourceOf } from './diff-buffer'
 import { partsAfter } from './excerpts'
@@ -88,7 +88,9 @@ const isRedrawn = Annotation.define<boolean>()
 /** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes; `isEnd` is for the end of selected whole lines. */
 function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, sourceNow = sourceOf } = {}): TransactionSpec {
   const old = state.field(sectionsIn)
-  const next = sectionsOf(files, old, sourceNow)
+  // Only the shared text knows where the ends of its excerpts are after typing.
+  const isGuess = ({ source }: Section) => sourceNow !== sourceOf && source !== undefined && source.parts !== 'all'
+  const next = sectionsOf(files, old, sourceNow).map((section) => (isGuess(section) ? { ...section, isTyped: true } : section))
   const changes = ChangeSet.of(lineChanges(old, next), state.doc.length)
 
   const folded = rangesIn(foldedRanges(state).map(changes), 0, changes.newLength)
@@ -360,10 +362,14 @@ export function save(state: EditorState, all: Typed[], undo: UndoAcross, command
   })
   const make = () => {
     for (const { text, edits } of changed) {
+      let source = text.toString()
       text.doc!.transact(() => {
-        for (const { at, remove, insert } of edits) {
-          if (remove > 0) text.delete(at, remove)
+        for (const edit of edits) {
+          const { at, remove, insert } = wholeCharacters(source, edit)
+          source = applyEdit(source, edit)
+          // An excerpt that ends in what is replaced then ends after what is there instead.
           if (insert) text.insert(at, insert)
+          if (remove > 0) text.delete(at + insert.length, remove)
         }
       })
     }
@@ -381,13 +387,17 @@ export function settle(state: EditorState): TransactionSpec | null {
 export function showChanged(state: EditorState, text: Y.Text, isUndo: boolean, isAtStart = false): TransactionSpec | null {
   const sections = state.field(sectionsIn)
   const section = sections.find(({ file }) => liveTextOf(file) === text)
-  const now = text.toString()
-  if (!section || !section.source || section.source.text === now) return null
+  const now = section && sourceOf(section.file)
+  if (!section?.source || !now) return null
+  // What is typed here is there already, and settles once the command that typed it is done.
+  if (section.isTyped ? section.source.text === now.text : isSameSource(section.source, now)) return null
   const files = sections.map((s) => s.file)
-  const { at, insert } = editBetween(section.source.text, now)
+  const { at, insert } = editBetween(section.source.text, now.text)
   const place = { path: section.file.path, offset: isAtStart ? at : at + insert.length }
-  const move = isUndo ? () => place : follow(sections, files)
-  return { ...redraw(state, files, move, isUndo ? { selection: EditorSelection.single(0) } : {}), scrollIntoView: isUndo }
+  // Also when the same text is typed again, which can have other excerpts.
+  const isMoved = isUndo && section.source.text !== now.text
+  const move = isMoved ? () => place : follow(sections, files)
+  return { ...redraw(state, files, move, isMoved ? { selection: EditorSelection.single(0) } : {}), scrollIntoView: isMoved }
 }
 
 export const liveTexts = (state: EditorState) => state.field(sectionsIn).flatMap(({ file }) => liveTextOf(file) ?? [])

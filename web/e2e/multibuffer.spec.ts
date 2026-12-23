@@ -6,13 +6,15 @@
  * Copyright Zed Industries, Inc., licensed under GPL-3.0-or-later. Where ours
  * should do something else, the test says so.
  */
+import assert from 'node:assert/strict'
+
 import { foldEffect, unfoldEffect } from '@codemirror/language'
 import { EditorSelection } from '@codemirror/state'
 import { expect, test } from '@playwright/test'
 import fc from 'fast-check'
 import * as Y from 'yjs'
 
-import { changesIn, excerptsIn, rangesOf, removedAt } from '../src/lib/buffer-edit.ts'
+import { changesIn, editBetween, excerptsIn, gapsOf, rangesOf, removedAt, type Section, shownLines, textOf, wholeCharacters } from '../src/lib/buffer-edit.ts'
 import { type BufferFile, type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
 import { around, partsOf, showAlso, showing, showMore } from '../src/lib/excerpts.ts'
 import { foldsIn, posOf } from '../src/lib/multibuffer.ts'
@@ -648,5 +650,123 @@ test.describe('changed words', () => {
       ['removed', 'world'],
       ['added', 'WORLD'],
     ])
+  })
+})
+
+test.describe('random edits', () => {
+  test('text_for_range_with_diff_transform_boundary_inside_multibyte_character', () => {
+    // Their first halves are the same.
+    const now = live('a😀b')
+    const edit = editBetween('a😀b', 'a😁b')
+    expect(wholeCharacters('a😀b', edit)).toMatchObject({ at: 1, remove: 2, insert: '😁' })
+    const buffer = alone(now)
+    buffer.dispatch({ changes: { from: edit.at, to: edit.at + edit.remove, insert: edit.insert }, userEvent: 'input' })
+    expect(now.text.toString()).toBe('a😁b')
+    const copy = new Y.Doc()
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(now.text.doc!))
+    expect(copy.getText('content').toString()).toBe('a😁b')
+    // So are the second halves of these.
+    expect(wholeCharacters('😀', editBetween('😀', '🨀'))).toMatchObject({ at: 0, remove: 2, insert: '🨀' })
+  })
+
+  test('random_multibuffer', () => {
+    const word = fc.constantFrom('', 'x', '\n', 'yy\nz', '\n\n', '😀')
+    const part = fc.tuple(fc.nat(200), fc.nat(20))
+    const which = fc.nat(2)
+    const step = fc.oneof(
+      { weight: 4, arbitrary: fc.record({ do: fc.constant('type' as const), at: fc.nat(300), length: fc.oneof(fc.constant(0), fc.nat(40)), insert: word }) },
+      fc.record({ do: fc.constant('remote' as const), file: which, at: fc.nat(200), length: fc.nat(10), insert: word }),
+      fc.record({ do: fc.constant('show' as const), file: which, parts: fc.array(part, { minLength: 1, maxLength: 3 }) }),
+      fc.record({ do: fc.constant('more' as const), file: which, gap: fc.nat(3) }),
+      fc.record({ do: fc.constant('before' as const), file: which, isLeft: fc.nat(3) }),
+      fc.record({ do: fc.constant('fold' as const), at: fc.nat(300) }),
+      fc.record({ do: fc.constant('select' as const), anchor: fc.nat(300), head: fc.nat(300) }),
+      fc.record({ do: fc.constantFrom('undo' as const, 'redo' as const) }),
+    )
+    const start = () =>
+      [0, 1, 2].map((i): BufferFile => {
+        const lines = Array.from({ length: 12 }, (_, n) => `${i}-${n}`)
+        const now = live(lines.join('\n') + (i === 1 ? '' : '\n'))
+        return i === 0 ? { path: '0.txt', kind: 'same', now } : { path: `${i}.txt`, kind: 'changed', now, before: frozen(lines.filter((_, n) => n % 5 !== 2).join('\n')) }
+      })
+    const hiddenIn = (section: Section) => {
+      const shown = new Set(shownLines(section, 'now').map(({ at }) => at))
+      let at = 0
+      return section.source!.text.split('\n').flatMap((line) => {
+        const from = at
+        at += line.length + 1
+        return line === '' || shown.has(from) ? [] : [`${section.file.path} ${line}`]
+      })
+    }
+    const isInOrder = (some: string[], all: string[]) => {
+      let i = 0
+      for (const one of all) if (one === some[i]) i++
+      return i === some.length
+    }
+
+    // Not `expect`, which takes longer each time in one test.
+    fc.assert(
+      fc.property(fc.array(step, { minLength: 1, maxLength: 25 }), (steps) => {
+        let files = start()
+        const buffer = new Buffer(files)
+        const change = (i: number, next: (file: Extract<BufferFile, { now: unknown }>) => BufferFile) => {
+          files = files.map((file, n) => (n === i && 'now' in file ? next(file) : file))
+          buffer.show(files)
+        }
+        const within = (at: number) => at % (buffer.state.doc.length + 1)
+        for (const step of steps) {
+          const hidden = buffer.sections.flatMap(hiddenIn)
+          if (step.do === 'type') {
+            const from = within(step.at)
+            buffer.type(step.insert, from, Math.min(from + step.length, buffer.state.doc.length))
+            const all = files.flatMap((file) => ('now' in file ? file.now.text.toString().split('\n').map((line) => `${file.path} ${line}`) : []))
+            // What isn't shown is never typed in.
+            assert.ok(isInOrder(hidden, all))
+          } else if (step.do === 'remote') {
+            const file = files[step.file]
+            const text = 'now' in file && typeof file.now.text !== 'string' ? file.now.text : null
+            if (!text) continue
+            const at = step.at % (text.length + 1)
+            const edit = wholeCharacters(text.toString(), { at, remove: Math.min(step.length, text.length - at), insert: step.insert })
+            text.doc!.transact(() => {
+              if (edit.remove) text.delete(edit.at, edit.remove)
+              if (edit.insert) text.insert(edit.at, edit.insert)
+            }, 'remote')
+          } else if (step.do === 'show') {
+            change(step.file, (file) => {
+              const source = file.now.text.toString()
+              const parts = step.parts.map(([at, length]) => ({ from: Math.min(at, source.length), to: Math.min(at + length, source.length) }))
+              return { ...file, now: showing(file.now, parts)! } as BufferFile
+            })
+          } else if (step.do === 'more') change(step.file, (file) => ({ ...file, now: showMore(file.now, step.gap, 1) }) as BufferFile)
+          else if (step.do === 'before') {
+            change(step.file, (file) => (file.kind === 'changed' ? { ...file, before: frozen(file.before.text.split('\n').filter((_, n) => n % 4 !== step.isLeft).join('\n')) } : file))
+          } else if (step.do === 'fold') {
+            const line = buffer.state.doc.lineAt(within(step.at))
+            const fold = foldsIn(buffer.state, line.from, line.to)[0]
+            if (fold) buffer.dispatch({ effects: unfoldEffect.of(fold) })
+          } else if (step.do === 'select') buffer.dispatch({ selection: { anchor: within(step.anchor), head: within(step.head) } })
+          else buffer.undo[step.do]()
+
+          const built = new Buffer(files)
+          assert.deepEqual(buffer.excerpts, built.excerpts)
+          assert.deepEqual(buffer.numbers, built.numbers)
+          assert.deepEqual(buffer.sections.map(gapsOf), built.sections.map(gapsOf))
+          assert.equal(buffer.state.doc.toString(), textOf(buffer.sections))
+          for (const { from, to } of foldsIn(buffer.state, 0, buffer.state.doc.length)) {
+            const lines = buffer.sections.flatMap((section) => {
+              let pos = section.from
+              return section.lines.flatMap(({ kind, text }) => {
+                const at = pos
+                pos += text.length + 1
+                return at >= from && at <= to ? [kind] : []
+              })
+            })
+            assert.deepEqual(new Set(lines), new Set(['same']))
+          }
+        }
+      }),
+      { numRuns: 300 },
+    )
   })
 })

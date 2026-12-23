@@ -82,8 +82,8 @@ export function showMore<T extends LiveText | FrozenText>(shown: Shown<T>, gap: 
 /** The parts after an edit in one of them, which stays all there. */
 export function partsAfter(source: string, parts: Parts, edits: { at: number; remove: number; insert: string }[]): Parts {
   if (parts === 'all') return 'all'
-  const start = (from: number, { at, remove, insert }: (typeof edits)[number]) => (from <= at ? from : from >= at + remove ? from - remove + insert.length : at)
-  const end = (to: number, { at, remove, insert }: (typeof edits)[number]) => (to >= at + remove ? to - remove + insert.length : to <= at ? to : at + insert.length)
+  const start = (from: number, { at, remove, insert }: (typeof edits)[number]) => (from <= at ? from : Math.max(from - at - remove, 0) + at + insert.length)
+  const end = (to: number, { at, remove, insert }: (typeof edits)[number]) => (to < at ? to : Math.max(to - at - remove, 0) + at + insert.length)
   return joined(source, parts.map(({ from, to }) => ({ from: edits.reduce(start, from), to: edits.reduce(end, to) })))
 }
 
