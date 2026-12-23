@@ -245,10 +245,13 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** What was open last as it is now. */
   const [lastNow, setLastNow] = useState<Address | null>(null)
+  const [jump, setJump] = useState<Jump>({ path: askedFile ?? '', isTab: !askedFile })
   // Going back and a rename change what is open too.
   const [lastShown, setLastShown] = useState<Address | null>(null)
   if (!isSameAddress(address, lastShown)) {
     setLastShown(address)
+    // A jump is for one visit to the changes, however they are left.
+    if (isSameAddress(lastShown, changesOf('now'))) setJump(({ path }) => ({ path, isTab: true }))
     showSourceOf(address)
     if (address?.commit === 'now') setLastNow(address)
   }
@@ -265,7 +268,6 @@ function Workspace({ slug }: { slug: string }) {
   }
   // Kept here, so that closing the list doesn't lose what was typed.
   const [commitForm, setCommitForm] = useState<CommitForm>(emptyForm)
-  const [jump, setJump] = useState<Jump>({ path: askedFile ?? '' })
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -328,8 +330,8 @@ function Workspace({ slug }: { slug: string }) {
     if (address) setGoTo({ address, place: cursor.get() })
   }
   function showChanges(path: string) {
-    setJump({ path })
     open(changesOf('now'))
+    setJump({ path })
   }
   function startCommit() {
     if (isStuck) return setIsResolving(true)
@@ -427,7 +429,7 @@ function Workspace({ slug }: { slug: string }) {
     jumps.moved(now)
     list.moved(now)
     setLastNow((old) => old && movedAddress(old, now))
-    setJump((old) => (now(old.path) === old.path ? old : { path: now(old.path) }))
+    setJump((old) => (now(old.path) === old.path ? old : { ...old, path: now(old.path) }))
     const { address: shown, isCommitOpen: isCommitting } = latest.current
     const next = shown && movedAddress(shown, now)
     if (next !== shown) go(next, { committing: isCommitting || undefined }, true)
@@ -769,6 +771,7 @@ function Workspace({ slug }: { slug: string }) {
             session={session}
             socket={socket}
             jump={jump}
+            savedView={savedView!}
             vimKeys={vim}
             onVimMode={setVimMode}
             onEdit={() => list.keep(changesOf('now'))}

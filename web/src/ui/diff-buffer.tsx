@@ -7,18 +7,20 @@ import { type Command, Decoration, type DecorationSet, drawSelection, EditorView
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
-import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import * as Y from 'yjs'
 
-import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, moverBetween, moveThrough, type Place, placeAt, positionOf, type Section, sectionsOf } from '@/lib/buffer-edit'
+import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, foldsOver, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsOf } from '@/lib/buffer-edit'
 import { commandOf, matchKeymap } from '@/lib/cursors'
 import { compareLines } from '@/lib/compare-lines'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
 import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
+import type { SavedView } from '@/lib/tabs'
 import { sharedUndo, UndoAcross } from '@/lib/undo'
+import { foldLeft, isSameText, type Left, offsetIn, type Point, pointIn, rowAtTop, selectionOf, selectionsLeft, type ShownText, type View } from '@/lib/view'
 import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
 import { keyRepeat } from './key-repeat'
@@ -571,11 +573,68 @@ const showMatches = EditorState.transactionExtender.of((tr) => {
   return { effects: foldsIn(tr.startState, from, to).filter((fold) => fold.from < to && fold.to > from).map((fold) => unfoldEffect.of(fold)) }
 })
 
+/** The text of a section that is still edited. */
+const liveOf = ({ file }: Section): ShownText | null => ('live' in file && file.live && file.document ? { id: { document: file.document }, text: file.live } : null)
+
+/** The place in a file's text that a position shows, or else in its old text. */
+function pointAt(sections: Section[], pos: number, side?: number): Point {
+  const section = sections.findLast(({ from }) => from <= pos)!
+  const live = liveOf(section)
+  const place = live && placeAt(sections, pos)
+  if (place) return pointIn(live, place.offset, side)
+  return { ...(section.file.base ?? { path: section.file.path, commit: '' }), at: removedAt(section, pos) ?? 0 }
+}
+
+/** Null if it isn't there, or not yet. */
+function posOf(sections: Section[], point: Point): number | null {
+  for (const section of sections) {
+    const { base, path, isLoading } = section.file
+    if (isLoading) continue
+    if ('commit' in point && base && isSameText(base, point)) return removedPosition(section, point.at)
+    const live = liveOf(section)
+    const offset = live && offsetIn(live, point)
+    if (offset !== null) return positionOf(sections, { path, offset })
+  }
+  return null
+}
+
+function viewOf(editor: EditorView): View | null {
+  const { state } = editor
+  const sections = state.field(drawn)?.sections ?? []
+  if (sections.length === 0) return null
+  return {
+    kind: 'left',
+    ...selectionsLeft(state, (pos, side) => pointAt(sections, pos, side)),
+    top: pointAt(sections, editor.scrollDOM.scrollTop === 0 ? 0 : rowAtTop(editor, HEADER)),
+    folds: sections.flatMap((section) => {
+      const live = liveOf(section)
+      if (!live) return []
+      return { text: live.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
+    }),
+  }
+}
+
+/** Folds what was folded in files that just came, and opens the rest of them. */
+function foldAsLeft(state: EditorState, view: Left, came: Section[]): StateEffect<Fold>[] {
+  return came.flatMap((section) => {
+    const live = liveOf(section)
+    const left = live && view.folds.find(({ text }) => isSameText(text, live.id))
+    if (!left) return []
+    const parts = left.folds.flatMap(({ from, to }) => {
+      const [start, end] = [offsetIn(live, from.inside), offsetIn(live, to.inside)]
+      return start !== null && end !== null ? { from: start, to: end } : []
+    })
+    return [...foldsIn(state, section.from, endOf(section)).map((fold) => unfoldEffect.of(fold)), ...foldsOver(section, parts).map((fold) => foldEffect.of(fold))]
+  })
+}
+
 type Props = {
   label: string
   files: BufferFile[]
   /** Brings a file into view; a new object each time, even for the same file. */
   jump?: { path: string }
+  /** How this was left, which it goes back to unless there is a `jump`. */
+  savedView?: SavedView
   collapsed?: Set<string>
   vimKeys?: boolean
   /** Someone here changed these files. */
@@ -589,13 +648,16 @@ type Props = {
 const none = new Set<string>()
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = false, onEdit, onVimMode, header, below }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, collapsed = none, vimKeys = false, onEdit, onVimMode, header, below }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
   const [headers] = useState(() => new Map<string, HTMLElement>())
   const [stuck, setStuck] = useState<{ path: string; shift: number } | null>(null)
   const isHeld = useRef(false)
+  /** How it was left, and the documents that have their folds back. */
+  const back = useRef<{ view: Left; came: Set<string>; isPlaced: boolean } | null>(null)
+  const isAllHere = files.every(({ isLoading }) => !isLoading)
 
   function headerOf(path: string) {
     let dom = headers.get(path)
@@ -645,7 +707,40 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
   }
   const scrolled = useEffectEvent(stick)
 
+  /** Scrolls to the row that was at the top. */
+  function goBack(editor: EditorView) {
+    const sections = editor.state.field(drawn)?.sections ?? []
+    const top = back.current && posOf(sections, back.current.view.top)
+    if (top === null) return
+    if (sections.some(({ from }) => from === top)) {
+      editor.scrollDOM.scrollTop = editor.lineBlockAt(top).top
+      return
+    }
+    const now = editor.coordsAtPos(top)?.top
+    if (now !== undefined && Math.abs(now - editor.scrollDOM.getBoundingClientRect().top - HEADER) < 2) return
+    editor.dispatch({ effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 0 }) })
+  }
+
+  /** Puts back what can be, now that more files are there. */
+  function restore(editor: EditorView) {
+    const left = back.current
+    if (!left) return
+    const { sections } = editor.state.field(drawn)!
+    const came = sections.filter((section) => {
+      const document = 'document' in section.file && section.file.document
+      if (!document || left.came.has(document)) return false
+      left.came.add(document)
+      return true
+    })
+    const selection = left.isPlaced || !isHeld.current ? null : selectionOf(left.view, (point) => posOf(sections, point))
+    // Files that are still loading can have more of it.
+    if (selection && isAllHere) left.isPlaced = true
+    const effects = foldAsLeft(editor.state, left.view, came)
+    if (selection || effects.length > 0) editor.dispatch({ selection: selection ?? undefined, effects })
+  }
+
   function reveal(editor: EditorView) {
+    if (isHeld.current && !jump) return goBack(editor)
     const section = isHeld.current && editor.state.field(drawn)?.sections.find((s) => s.file.path === jump?.path)
     // Not the editor's own `scrollIntoView`, which goes to the text, past what is below the header.
     if (section) editor.scrollDOM.scrollTop = editor.lineBlockAt(section.from).top
@@ -770,10 +865,21 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
     watchVim(editor, (mode) => modeChanged(mode))
   }, [vimKeys, vimMode])
 
+  const start = useEffectEvent(() => {
+    const left = savedView?.view()
+    back.current = left?.kind === 'left' ? { view: left, came: new Set(), isPlaced: !!jump } : null
+    isHeld.current = true
+    // Until everything is there it isn't as it was left, unless the person already moved.
+    return savedView?.follow(() => (view.current && (isAllHere || !isHeld.current) ? viewOf(view.current) : null))
+  })
+  // Its cleanup comes while the editor is still on the page, and the other effects' may not.
+  useLayoutEffect(() => start(), [savedView])
+
   const show = useEffectEvent((editor: EditorView) => {
     const old = editor.state.field(drawn)?.sections ?? []
     const shown = files.map((file) => (collapsed.has(file.path) ? { path: file.path, note: '' } : latest(file)))
     editor.dispatch(redraw(editor.state, shown, source, follow(old, shown)))
+    restore(editor)
     reveal(editor)
     stick(editor)
   })
@@ -782,7 +888,9 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
   }, [files, collapsed])
 
   useEffect(() => {
+    if (!jump) return
     isHeld.current = true
+    if (back.current) back.current.isPlaced = true
     if (view.current) jumped(view.current)
   }, [jump])
   // What is below a header can grow at any time, as when an image loads.

@@ -9,12 +9,12 @@ const editor = (page: Page) => page.locator('.cm-content')
 const activeLine = (page: Page) => page.locator('.cm-activeLine')
 const folds = (page: Page) => page.locator('.cm-foldPlaceholder')
 
-/** The line at the top edge of the editor. */
-const topLine = (page: Page) =>
-  page.locator('.cm-scroller').first().evaluate((scroller) => {
-    const { top } = scroller.getBoundingClientRect()
+/** The line at the top edge of the editor, or that far below it. */
+const topLine = (page: Page, below = 0) =>
+  page.locator('.cm-scroller').first().evaluate((scroller, below) => {
+    const top = scroller.getBoundingClientRect().top + below
     return [...scroller.querySelectorAll('.cm-line')].find((line) => line.getBoundingClientRect().bottom > top + 2)?.textContent
-  })
+  }, below)
 
 async function scrollTo(page: Page, text: string) {
   const scroller = page.locator('.cm-scroller').first()
@@ -107,6 +107,44 @@ test('a file has a place of its own at each commit', async ({ startSession }) =>
   await expect.poll(() => topLine(page)).toBe('Line 50')
 })
 
+test('the changes come back as they were left, also after a reload and with what others typed above', async ({ startSession }) => {
+  const long = LINES.join('\n')
+  const [alice, bob] = await startSession({ 'a.typ': long, 'b.typ': long, 'c.typ': 'Other' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('c.typ')
+  for (const path of ['a.typ', 'b.typ']) await alice.replace(path, long.replace('Line 100', 'Line 100!'))
+  await page.goto(`${alice.session.workspacePage}?changes`)
+  await expect(folds(page)).toHaveText(['96 unchanged lines', '97 unchanged lines', '96 unchanged lines', '97 unchanged lines'])
+
+  // Both files open their first half.
+  await folds(page).nth(2).click()
+  await folds(page).nth(0).click()
+  await scrollTo(page, 'Line 98')
+  const removed = page.locator('.cm-line.cm-diff-removed').last()
+  await removed.click()
+  await page.keyboard.press('Home')
+  // A file's header covers the first lines.
+  const top = await topLine(page, 30)
+
+  const isAsLeft = async () => {
+    await expect(page.locator('.cm-line.cm-diff-removed.cm-activeLine')).toHaveText('Line 100')
+    await expect.poll(() => topLine(page, 30)).toBe(top)
+    await expect(folds(page)).toHaveCount(1)
+  }
+  await alice.fileRow('c.typ').click()
+  await expect(editor(page)).toHaveText('Other')
+  await bob.open('a.typ')
+  await bob.typeAtEndOf(4, '\nNew one\nNew two')
+  await page.getByRole('tab', { name: /changes/i }).click()
+  await isAsLeft()
+  await page.reload()
+  await isAsLeft()
+
+  // The file asked for wins from where the tab was.
+  await page.goto(`${alice.session.workspacePage}?changes&file=a.typ`)
+  await expect.poll(() => topLine(page)).toBe('Line 1')
+})
+
 test('what others type at the end of a selection is not in it, and at the end of a folded section it is folded', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'draft\n= Last\nhidden', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice
@@ -156,4 +194,53 @@ test('a jump to a line is for the version it was made in', async ({ startSession
   await page.getByRole('tab').last().click()
   await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
   await expect.poll(() => topLine(page)).toBe('Line 50')
+})
+
+test('the changes come back with every cursor when their files load one after the other', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One', 'b.typ': 'Two' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  for (const path of ['a.typ', 'b.typ']) await alice.replace(path, 'needle')
+  await page.goto(`${alice.session.workspacePage}?changes`)
+  const lines = page.locator('.cm-line:not(.cm-diff-removed)', { hasText: /needle|found/ })
+  await expect(lines).toHaveText(['needle', 'needle'])
+  await lines.first().dblclick()
+  await page.keyboard.press('ControlOrMeta+Shift+L')
+  await page.keyboard.type('found')
+  await expect(lines).toHaveText(['found', 'found'])
+  await expect.poll(() => alice.savedText('b.typ')).toBe('found')
+
+  let load = () => {}
+  const isAsked = new Promise<void>((resolve) => (load = resolve))
+  await page.route('**/base/b.typ*', async (route) => {
+    await isAsked
+    await route.continue()
+  })
+  await page.reload()
+  await expect(lines).toHaveText(['found'])
+  load()
+  await expect(lines).toHaveText(['found', 'found'])
+  await page.locator('.cm-content').focus()
+  await page.keyboard.type('!')
+  await expect(lines).toHaveText(['found!', 'found!'])
+})
+
+test('a file chosen in the list of changes is only shown first on that visit', async ({ startSession }) => {
+  const long = LINES.join('\n')
+  const [alice] = await startSession({ 'a.typ': '', 'c.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('c.typ')
+  await alice.replace('a.typ', long)
+  await alice.fileRow('c.typ').dblclick()
+  await (await alice.openChanges()).getByRole('row', { name: 'a.typ' }).click()
+  await expect.poll(() => topLine(page)).toBe('Line 1')
+  await page.locator('.cm-scroller').first().hover()
+  await page.mouse.wheel(0, 10)
+  await scrollTo(page, 'Line 100')
+  // A file's header covers the first lines.
+  const top = await topLine(page, 30)
+  await page.goBack()
+  await expect(editor(page)).toHaveText('Other')
+  await page.goForward()
+  await expect.poll(() => topLine(page, 30)).toBe(top)
 })

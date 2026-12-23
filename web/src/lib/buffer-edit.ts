@@ -257,14 +257,43 @@ export function foldsAfter(old: Section[], next: Section[], folds: Fold[]): Fold
       const last = rows.at(-1)!
       return { from: move(rows[0].at), to: move(last.at + last.to - last.from) }
     })
-    if (was.length === 0) return []
-    const rows = rowsOf(section)
-    return quietRuns(section.lines).flatMap((run) => {
-      const lines = rows.slice(run.first, run.last + 1)
-      return was.flatMap(({ from, to }) => {
-        const inside = lines.filter((r) => r.at >= from && r.at + r.to - r.from <= to)
-        return inside.length > 3 ? { from: inside[0].from, to: inside.at(-1)!.to } : []
-      })
+    return foldsOver(section, was)
+  })
+}
+
+/** The unchanged runs of a file, as far as they are in `parts` of its text. */
+export function foldsOver(section: Section, parts: Fold[]): Fold[] {
+  if (parts.length === 0) return []
+  const rows = rowsOf(section)
+  return quietRuns(section.lines).flatMap((run) => {
+    const lines = rows.slice(run.first, run.last + 1)
+    return parts.flatMap(({ from, to }) => {
+      const inside = lines.filter((r) => r.at >= from && r.at + r.to - r.from <= to)
+      return inside.length > 3 ? { from: inside[0].from, to: inside.at(-1)!.to } : []
     })
   })
+}
+
+/** A file's removed lines, with where each is in its old text. */
+function removedRows({ lines, from }: Section) {
+  const rows: { from: number; at: number; length: number }[] = []
+  let at = 0
+  for (const { kind, text } of lines) {
+    if (kind === 'removed') rows.push({ from, at, length: text.length })
+    if (kind === 'removed' || kind === 'same') at += text.length + 1
+    from += text.length + 1
+  }
+  return rows
+}
+
+/** Where in a file's old text a position in one of its removed lines is; null in other lines. */
+export function removedAt(section: Section, pos: number): number | null {
+  const row = removedRows(section).find(({ from, length }) => from <= pos && pos <= from + length)
+  return row ? row.at + pos - row.from : null
+}
+
+/** The position that shows a place in a file's old text, or the file's start if that line isn't removed now. */
+export function removedPosition(section: Section, offset: number): number {
+  const row = removedRows(section).find(({ at, length }) => at <= offset && offset <= at + length)
+  return row ? row.from + offset - row.at : section.from
 }
