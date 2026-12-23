@@ -779,13 +779,13 @@ test('a big file with every row rewritten can be read and edited in the changes'
   await alice.open('main.typ')
   await page.goto(`${alice.session.page('main.typ')}?changes=data.csv`)
   await expect(page.locator('.cm-line').getByText('old0,old1,')).toBeVisible()
-  await page.getByRole('textbox', { name: 'Uncommitted changes' }).press('ControlOrMeta+End')
-  // The changes are drawn before they can be typed in.
+  // Typing is refused until the file's live text connects. Put in as one edit, so that it is refused whole.
   await expect(async () => {
-    await page.keyboard.type('!')
-    await expect(page.locator('.cm-line').getByText('new35042!')).toBeVisible({ timeout: 5000 })
-  }).toPass()
-  await expect.poll(async () => (await page.context().request.get(`${api}/files/data.csv`)).text()).toBe(`${rows('new')}!`)
+    await page.getByRole('textbox', { name: 'Uncommitted changes' }).press('ControlOrMeta+End')
+    await page.keyboard.insertText(' typed')
+    await expect(page.locator('.cm-line').getByText(' typed')).toBeVisible({ timeout: 1000 })
+  }).toPass({ timeout: 20_000 })
+  await expect.poll(async () => (await page.context().request.get(`${api}/files/data.csv`)).text()).toBe(`${rows('new')} typed`)
 })
 
 test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {

@@ -5,7 +5,7 @@ import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, In
 
 import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
-import { type LogEntry, logQuery } from '@/lib/history'
+import { type HistoryAbout, type LogEntry, logQuery } from '@/lib/history'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
 import { Button, IconButton, IconLink } from '@/ui/button'
@@ -96,9 +96,6 @@ function WorkingTitle({ slug, working }: { slug: string; working: WorkingCopy })
 
 const WORKING_COPY = 'working-copy'
 
-/** Which commits to list: every one, or a file's or folder's. */
-export type HistoryAbout = { path?: string; folder?: string }
-
 type Props = {
   slug: string
   /** The default branch's name. */
@@ -128,22 +125,22 @@ type Props = {
 /** The commits, opened from what the bottom bar says is on screen. */
 export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
   return (
-    <DialogTrigger isOpen={about !== null} onOpenChange={(isOpen) => onAbout(isOpen ? {} : null)}>
+    <DialogTrigger isOpen={about !== null} onOpenChange={(isOpen) => onAbout(isOpen ? { kind: 'all' } : null)}>
       {trigger}
       <Floating placement="bottom end">
         <Dialog aria-label="History" className={cls(styles.box)}>
-          <Commits {...list} path={about?.path} folder={about?.folder} onAll={() => onAbout({})} onClose={() => onAbout(null)} />
+          {about && <Commits {...list} about={about} onAll={() => onAbout({ kind: 'all' })} onClose={() => onAbout(null)} />}
         </Dialog>
       </Floating>
     </DialogTrigger>
   )
 }
 
-type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & HistoryAbout & { onAll: () => void; onClose: () => void }
+type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & { about: HistoryAbout; onAll: () => void; onClose: () => void }
 
-function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWorking, hrefOfWorking, selected, onAll, onClose, onOpen, hrefOf, onBrowse, hrefOfBrowsing }: CommitsProps) {
+function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, hrefOfWorking, selected, onAll, onClose, onOpen, hrefOf, onBrowse, hrefOfBrowsing }: CommitsProps) {
   const q = useDeferredValue(query.trim())
-  const log = useInfiniteQuery({ ...logQuery(slug, { path, folder, q }), placeholderData: keepPreviousData })
+  const log = useInfiniteQuery({ ...logQuery(slug, about, q), placeholderData: keepPreviousData })
   // Something new shifts the pages after it, which can repeat an entry.
   const entries = useMemo(() => [...new Map(log.data?.pages.flatMap((page) => page.entries).map((entry) => [entry.id, entry])).values()], [log.data])
   const list = useRef<HTMLDivElement>(null)
@@ -153,8 +150,8 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
   }
 
   // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
-  const about = path ?? folder
-  const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
+  const isAll = about.kind === 'all'
+  const isAbout = (changed: string) => isAll || (about.kind === 'folder' ? changed.startsWith(`${about.path}/`) : changed === about.path)
   const names = log.data?.pages[0].names ?? []
   /** What a commit did to what the history is of, summed. */
   const linesOf = ({ files, lines, path: name }: LogCommit) => {
@@ -163,15 +160,15 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
     const counts = shown.flatMap((file) => (file && lines[file.path]) ?? [])
     return { added: sum(counts.map((count) => count.added)), removed: sum(counts.map((count) => count.removed)) }
   }
-  const top = working && !q && (!about || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
+  const top = working && !q && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
-  const graph = !q && !about ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
+  const graph = !q && isAll ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
   const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))
   const width = laneX(lanes - 1) + 6
   const newest = graph && entries.find((entry) => entry.kind === 'commit' && !entry.aside)?.id
   const openWorking = () => {
     onClose()
-    onOpenWorking(path)
+    onOpenWorking(about.kind === 'file' ? about.path : undefined)
   }
 
   function workingRow(working: WorkingCopy) {
@@ -184,13 +181,13 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
         onAction={openWorking}
         className={(s) => cls(styles.row, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusRow)}
       >
-        <RowLink href={hrefOfWorking(path)} styles={[shared.grow, styles.content]}>
+        <RowLink href={hrefOfWorking(about.kind === 'file' ? about.path : undefined)} styles={[shared.grow, styles.content]}>
           <svg aria-hidden width={width} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph, styles.working)}>
             {graph?.hasLine && <path d={`M${laneX(graph.start)} 19V30`} />}
             <circle cx={laneX(graph?.start ?? 0)} cy={15} r={4} />
           </svg>
           {paths.length > 0 ? <WorkingTitle slug={slug} working={working} /> : <span {...stylex.props(shared.grow, shared.truncate, styles.quiet)}>{title}</span>}
-          {paths.length > 0 && !about && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
+          {paths.length > 0 && isAll && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
         </RowLink>
       </GridListItem>
     )
@@ -307,10 +304,10 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
         className={cls(styles.search)}
       >
         <Search size={15} />
-        {about && (
+        {!isAll && (
           <span {...stylex.props(styles.only)}>
-            <span title={about} {...stylex.props(shared.truncate)}>
-              {about.split('/').at(-1)}
+            <span title={about.path} {...stylex.props(shared.truncate)}>
+              {about.path.split('/').at(-1)}
             </span>
             <IconButton slot={null} label="Show every commit" size="sm" onPress={onAll}>
               <X size={11} />
