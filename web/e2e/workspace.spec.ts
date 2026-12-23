@@ -440,6 +440,8 @@ test('links from before addresses had the repository and the file in them still 
 
   await page.goto(`${old}?file=main.typ&changes=all`)
   await expect(page).toHaveURL(`${session.page('main.typ')}?changes=all`)
+  // The address without a file opens the last one shown, so this one has to be.
+  await expect(page.locator('.cm-content')).toContainText('Main')
 
   await page.goto(old)
   await expect(page).toHaveURL(session.page('main.typ'))

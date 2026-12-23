@@ -560,7 +560,7 @@ test('undo in the changes and in the file goes through a revert from the gutter 
   await page.keyboard.press('End')
   await page.keyboard.type('!')
   await saved('One\nTwo\nThree kept!\n', 'Beta new\n')
-  await page.getByRole('button', { name: 'Edit file a.typ' }).click()
+  await page.getByRole('link', { name: 'Edit file a.typ' }).click()
   await expect.poll(() => alice.markedLines()).toEqual(['3 changed'])
   await alice.clickMark(1)
   await page.getByRole('button', { name: 'Revert' }).click()
