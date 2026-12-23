@@ -6,14 +6,8 @@ use anyhow::{Result, ensure};
 use git2::{Oid, Repository};
 
 use super::super::likeness::{Files, files_in};
-use super::cases::{CASES, Case, START, Step};
+use super::cases::{CASES, Case, HELPERS, START, Step};
 use super::{Clash, ClashSides, Document, Moved, at_or_inside, is_inside, move_onto};
-
-const HELPERS: &str = r#"
-txt() { mkdir -p "$(dirname "$1")"; for i in $(seq "${3:-12}"); do echo "$2 line $i"; done > "$1"; }
-line() { sed -i "${2}s/.*/$3/" "$1"; }
-png() { mkdir -p "$(dirname "$1")"; printf 'PNG\0%s %s' "$2" "${3:-6}" > "$1"; }
-"#;
 
 /// A checkout for each side, with one repository behind both.
 struct Sides {
