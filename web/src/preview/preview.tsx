@@ -154,6 +154,7 @@ type Props = {
   open?: string
   /** An error was chosen from those listed when there are no pages. */
   onOpenProblem: (problem: Problem) => void
+  hrefOfProblem?: (problem: Problem) => string | undefined
   /** Whether the files can still change, unlike an old version's. */
   canFix?: boolean
   /** Whether the preview has the window to itself. It has a zoom of its own then. */
@@ -236,18 +237,20 @@ function broken(before: Showing, target: Target, problems: Problem[]): Showing {
 
 const counted = (errors: Problem[]) => `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`
 
-function Errors({ title, errors, file, onOpen }: { title: string; errors: Problem[]; file?: string; onOpen: (problem: Problem) => void }) {
+type ErrorsProps = { errors: Problem[]; file?: string; onOpen: (problem: Problem) => void; hrefOf?: (problem: Problem) => string | undefined }
+
+function Errors({ title, errors, file, onOpen, hrefOf }: ErrorsProps & { title: string }) {
   return (
     <div {...stylex.props(styles.errors)}>
       <p {...stylex.props(styles.errorsTitle)}>{title}</p>
-      <ProblemList label="Errors" problems={errors.slice(0, MOST_LISTED)} file={file} onOpen={onOpen} />
+      <ProblemList label="Errors" problems={errors.slice(0, MOST_LISTED)} file={file} onOpen={onOpen} hrefOf={hrefOf} />
       {errors.length > MOST_LISTED && <p {...stylex.props(styles.more)}>And {errors.length - MOST_LISTED} more.</p>}
     </div>
   )
 }
 
 /** Says that the pages are from before the errors, once that has lasted a moment. Opens the list of them. */
-function OutOfDate({ errors, file, onOpen }: { errors: Problem[]; file?: string; onOpen: (problem: Problem) => void }) {
+function OutOfDate({ errors, file, onOpen, hrefOf }: ErrorsProps) {
   const [isShown, setIsShown] = useState(false)
   useEffect(() => {
     const timer = window.setTimeout(() => setIsShown(true), OUTDATED_AFTER_MS)
@@ -267,6 +270,7 @@ function OutOfDate({ errors, file, onOpen }: { errors: Problem[]; file?: string;
               title={`Fix ${counted(errors)} to update the preview`}
               errors={errors}
               file={file}
+              hrefOf={hrefOf}
               onOpen={(problem) => {
                 close()
                 onOpen(problem)
@@ -279,7 +283,7 @@ function OutOfDate({ errors, file, onOpen }: { errors: Problem[]; file?: string;
   )
 }
 
-export function Preview({ filesUrl, files, version, main, at, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, isAlone = false, whenEmpty, actions }: Props) {
+export function Preview({ filesUrl, files, version, main, at, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, hrefOfProblem, canFix = true, isAlone = false, whenEmpty, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -597,7 +601,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
   return (
     <div {...stylex.props(styles.root)}>
       <PaneHeader flush tinted title={at ? `${showing.target.main} at ${at}` : showing.target.main}>
-        {isStale && <OutOfDate errors={errors} file={open} onOpen={onOpenProblem} />}
+        {isStale && <OutOfDate errors={errors} file={open} onOpen={onOpenProblem} hrefOf={hrefOfProblem} />}
         {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />
@@ -647,7 +651,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
         {instead && <div {...stylex.props(styles.blank)}>{instead}</div>}
         {showing.state === 'broken' && !showing.sheets && (
           <div {...stylex.props(styles.insteadOfPages)}>
-            <Errors title={canFix ? `Fix ${counted(errors)} to see the preview` : `${counted(errors)} in this version`} errors={errors} file={open} onOpen={onOpenProblem} />
+            <Errors title={canFix ? `Fix ${counted(errors)} to see the preview` : `${counted(errors)} in this version`} errors={errors} file={open} onOpen={onOpenProblem} hrefOf={hrefOfProblem} />
           </div>
         )}
       </div>

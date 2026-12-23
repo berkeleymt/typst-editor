@@ -3,12 +3,13 @@ import { type MouseEvent, type ReactNode, useEffect, useEffectEvent, useMemo, us
 import { Button, Collection, type DropTarget, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, useDragAndDrop, Virtualizer } from 'react-aria-components'
 
 import { Avatar } from './avatar'
-import { ChevronRight, CircleAlert, Copy, Download, FileIcon, FilePlus, Folder, FolderIcon, FolderPlus, Grip, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
+import { ArrowUpRight, ChevronRight, CircleAlert, Copy, Download, FileIcon, FilePlus, Folder, FolderIcon, FolderPlus, Grip, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
 import { isMac, matches } from '../lib/commands'
 import { buildTree, folderId, isValidPath, movedPath, type TreeNode } from '../lib/tree'
 import { IMAGE } from '../lsp/files'
 import { IconButton } from './button'
 import { Checkbox } from './choice'
+import { RowLink } from './link'
 import { type MenuEntry, useContextMenu } from './menu'
 import { PaneHeader } from './pane'
 import type { Person } from './person'
@@ -51,7 +52,7 @@ const styles = stylex.create({
   dragButton: { position: 'absolute', left: 0, display: 'grid', color: color.ink3, opacity: { default: 0, ':focus-visible': 1 }, pointerEvents: 'none' },
   /** The row whose menu is open, which may not be the selected one. */
   menuOpen: { outline: `1.5px solid ${color.ink3}`, outlineOffset: -1.5 },
-  content: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: '100%', minWidth: 0, paddingRight: 8 },
+  content: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, height: '100%', minWidth: 0, paddingRight: 8 },
   indent: (level: number, start: number) => ({ paddingLeft: start + (level - 1) * 14 }),
   chevron: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 14, height: 14, color: color.ink3 },
   chevronIcon: { transitionProperty: 'rotate', transitionDuration: motion.quick },
@@ -61,10 +62,10 @@ const styles = stylex.create({
   // Bold is wider, and there is little room for the name here.
   selectedTicked: { fontWeight: 400 },
   // In line with a checkbox in the header.
-  ticked: { paddingRight: 4 },
+  ticked: { paddingRight: 6 },
   // As much room as there is goes to the name.
   tickedMark: { marginLeft: -3 },
-  tick: { display: 'grid', placeItems: 'center', width: 14, height: 14, flexShrink: 0 },
+  tick: { display: 'grid', placeItems: 'center', width: 14, height: 14, marginRight: 4, flexShrink: 0 },
   deleted: { textDecorationLine: 'line-through', color: color.ink3 },
   mark: { fontSize: text.micro, fontWeight: 600, width: 10, textAlign: 'center', flexShrink: 0 },
   inside: { width: 6, height: 6, marginInline: 2, borderRadius: radius.full, backgroundColor: color.diffEdited, flexShrink: 0 },
@@ -180,6 +181,8 @@ type Props = {
   goTo?: string | null
   onWent?: () => void
   onSelect: (path: string) => void
+  /** The address of each file. */
+  hrefOf?: (path: string) => string
   /** The mouse is over this file now, or over none. */
   onPoint?: (path: string | null) => void
   /** A file was double-clicked. */
@@ -205,12 +208,12 @@ const none: string[] = []
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 const idAt = (target: EventTarget) => (target as Element).closest<HTMLElement>('[data-key]')?.dataset.key ?? ''
 
-async function copyPath(path: string) {
+async function copy(what: 'path' | 'link', text: string) {
   try {
-    await navigator.clipboard.writeText(path)
-    toast({ tone: 'ok', title: 'Path copied', detail: path })
+    await navigator.clipboard.writeText(text)
+    toast({ tone: 'ok', title: what === 'path' ? 'Path copied' : 'Link copied', detail: text })
   } catch {
-    toast({ tone: 'bad', title: "Couldn't copy the path", detail: "The browser didn't allow it." })
+    toast({ tone: 'bad', title: `Couldn't copy the ${what}`, detail: "The browser didn't allow it." })
   }
 }
 
@@ -242,7 +245,7 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, tight, bare, goTo, onWent, onSelect, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, tight, bare, goTo, onWent, onSelect, hrefOf, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   // The folders that are not as they start.
   const [toggled, setToggled] = useState(() => storedFolders(storageKey))
@@ -491,7 +494,15 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       edit.push({ label: 'Discard changes', icon: <Undo size={14} />, danger: true, run: () => onDiscard(path) })
     }
     if (path) {
-      take.push({ label: 'Copy path', icon: <Link size={14} />, run: () => void copyPath(path) })
+      // This menu is in place of the browser's, which has these for a link.
+      const href = isFile ? hrefOf?.(path) : undefined
+      if (href) {
+        take.push(
+          { label: 'Open in new tab', icon: <ArrowUpRight size={14} />, run: () => window.open(href, '_blank', 'noreferrer') },
+          { label: 'Copy link', icon: <Link size={14} />, run: () => void copy('link', new URL(href, location.href).href) },
+        )
+      }
+      take.push({ label: 'Copy path', icon: <Copy size={14} />, run: () => void copy('path', path) })
       if (isFile && isLive && onDownload) take.push({ label: 'Download', icon: <Download size={14} />, run: () => onDownload(path) })
       if (onHistory && !isEmpty) take.push({ label: isFile ? 'File history' : 'Folder history', icon: <History size={14} />, run: () => onHistory(path, !isFile) })
     }
@@ -573,41 +584,47 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         <TreeItemContent>
           {({ level, isExpanded }) => {
             return (
-              <div title={ticks && [node.path, notes?.get(node.path)].filter(Boolean).join('\n')} {...stylex.props(styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4))}>
-                {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
+              <>
                 {onRename && canEdit && !isNaming && !isGone(node.id) && (
                   <Button slot="drag" className={cls(styles.dragButton)}>
                     <Grip size={12} />
                   </Button>
                 )}
-                {node.children ? (
-                  <Button slot="chevron" className={cls(styles.chevron)}>
-                    <ChevronRight size={12} {...stylex.props(styles.chevronIcon, isExpanded && styles.open)} />
-                  </Button>
-                ) : (
-                  <span {...stylex.props(styles.spacer)} />
-                )}
-                {node.children ? <FolderIcon open={isExpanded} {...stylex.props(styles.icon)} /> : <FileIcon name={node.name} {...stylex.props(styles.icon)} />}
-                {isNaming ? (
-                  nameField(naming?.kind === 'move' ? node.path : node.name)
-                ) : (
-                  <span {...stylex.props(shared.truncate, shared.grow, change === 'deleted' && styles.deleted)}>{node.name}</span>
-                )}
-                {here.map((p) => (
-                  <span key={p.id} title={`${p.name} has this file open`} {...stylex.props(styles.person)}>
-                    <Avatar person={p} size={17} />
-                  </span>
-                ))}
-                {!node.children && errors?.has(node.path) && (
-                  <span role="img" aria-label="Has errors" title="Has errors" {...stylex.props(styles.error)}>
-                    <CircleAlert size={14} />
-                  </span>
-                )}
-                {!node.children && details ? details(node.path, letter) : letter}
-                {errorInside && !isExpanded && <span role="img" aria-label="Has errors" {...stylex.props(styles.inside, styles.errorInside)} />}
-                {changedInside && !isExpanded && <span role="img" aria-label="Has changes" {...stylex.props(styles.inside)} />}
+                <RowLink
+                  href={node.children || isNaming ? undefined : hrefOf?.(node.path)}
+                  title={ticks && [node.path, notes?.get(node.path)].filter(Boolean).join('\n')}
+                  styles={[styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4)]}
+                >
+                  {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
+                  {node.children ? (
+                    <Button slot="chevron" className={cls(styles.chevron)}>
+                      <ChevronRight size={12} {...stylex.props(styles.chevronIcon, isExpanded && styles.open)} />
+                    </Button>
+                  ) : (
+                    <span {...stylex.props(styles.spacer)} />
+                  )}
+                  {node.children ? <FolderIcon open={isExpanded} {...stylex.props(styles.icon)} /> : <FileIcon name={node.name} {...stylex.props(styles.icon)} />}
+                  {isNaming ? (
+                    nameField(naming?.kind === 'move' ? node.path : node.name)
+                  ) : (
+                    <span {...stylex.props(shared.truncate, shared.grow, change === 'deleted' && styles.deleted)}>{node.name}</span>
+                  )}
+                  {here.map((p) => (
+                    <span key={p.id} title={`${p.name} has this file open`} {...stylex.props(styles.person)}>
+                      <Avatar person={p} size={17} />
+                    </span>
+                  ))}
+                  {!node.children && errors?.has(node.path) && (
+                    <span role="img" aria-label="Has errors" title="Has errors" {...stylex.props(styles.error)}>
+                      <CircleAlert size={14} />
+                    </span>
+                  )}
+                  {!node.children && details ? details(node.path, letter) : letter}
+                  {errorInside && !isExpanded && <span role="img" aria-label="Has errors" {...stylex.props(styles.inside, styles.errorInside)} />}
+                  {changedInside && !isExpanded && <span role="img" aria-label="Has changes" {...stylex.props(styles.inside)} />}
+                </RowLink>
                 {ticks && tickOf(node, ticks)}
-              </div>
+              </>
             )
           }}
         </TreeItemContent>
@@ -689,7 +706,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             className={cls(styles.rows, tight && styles.tightRows, dropDir === '' && styles.dropTop)}
             onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
             items={nodes}
-            dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow, dropDir, canEdit]}
+            dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow, dropDir, canEdit, hrefOf]}
             selectionMode="single"
             selectedKeys={folder !== null ? [folderId(folder)] : selected ? [selected] : []}
             onSelectionChange={(keys) => {

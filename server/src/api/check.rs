@@ -1,5 +1,7 @@
 //! Finding what a commit would break, before it is made.
 
+use std::collections::BTreeSet;
+
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -42,25 +44,24 @@ async fn check(
     let renames = db::session_renames(&state.db, live.id).await?;
     let found = repo
         .run(move |r| {
-            let mut open = ops::Open::read(r, open)?;
+            let open = ops::Open::read(r, open)?;
             // Compared on the default branch, which can have changes the session doesn't.
             let before = ops::branch_head(r, &branch)?;
             // Read first: the default branch can already have one side of a rename.
             let changed = ops::changed_files(r, open.base, open.id)?;
-            let mut paths = ops::with_needed(request.paths, &changed, &renames);
-            if ops::has_settled_changes(r, open.base, open.id, before)? {
-                // As the commit does first.
-                open = ops::follow(r, open, before)?;
-            }
-            let ops::Open { base, id: tip, .. } = open;
-            let changed = ops::changed_files(r, base, tip)?;
-            paths.retain(|p| changed.iter().any(|f| f.path == *p));
-            let Some(chosen) = ops::select(r, base, tip, &paths)? else {
+            let paths = ops::with_needed(request.paths, &changed, &renames);
+            // As the commit does first.
+            let (open, renamed) = open.onto(r, before, &BTreeSet::new())?;
+            let changed = ops::changed_files(r, open.base, open.id)?;
+            let paths: Vec<String> = paths
+                .iter()
+                .filter_map(|path| ops::name_after(&renamed, path))
+                .filter(|path| changed.iter().any(|f| f.path == *path))
+                .collect();
+            let Ok(after) = ops::chosen(r, open, Some(&paths))? else {
                 return Ok(None);
             };
-            let Some(after) = ops::preview_squash(r, before, base, chosen, &renames)? else {
-                return Ok(None);
-            };
+            let after = ops::unpublished(r, before, &after)?;
             let moved = ops::current_renames(&changed, &renames);
             // An edit to a file the default branch renamed lands under its new name.
             let mut edited: Vec<String> = ops::changed_files(r, before, after)?

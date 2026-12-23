@@ -5,12 +5,13 @@ import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, In
 
 import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
-import { type LogEntry, logQuery } from '@/lib/history'
+import { type HistoryAbout, type LogEntry, logQuery } from '@/lib/history'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
-import { Button, IconButton } from '@/ui/button'
+import { Button, IconButton, IconLink } from '@/ui/button'
 import { EmptyState, Spinner } from '@/ui/feedback'
 import { FolderOpen, GitBranch, Search, X } from '@/ui/icons'
+import { RowLink } from '@/ui/link'
 import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
@@ -26,7 +27,8 @@ const styles = stylex.create({
   input: { flexGrow: 1, minWidth: 0, height: '100%', color: color.ink, outline: 'none', '::-webkit-search-cancel-button': { display: 'none' } },
   only: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, maxWidth: 220, height: 24, paddingInlineStart: 8, borderRadius: radius.inner, backgroundColor: color.pressed, color: color.ink2, fontSize: text.small },
   list: { flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 4, outline: 'none' },
-  row: { display: 'flex', alignItems: 'center', gap: 8, height: 30, paddingInlineEnd: 8, borderRadius: radius.control, cursor: 'default', userSelect: 'none', outline: 'none' },
+  row: { display: 'flex', alignItems: 'center', height: 30, borderRadius: radius.control, cursor: 'default', userSelect: 'none', outline: 'none' },
+  content: { display: 'flex', alignItems: 'center', gap: 8, height: '100%', minWidth: 0, paddingInlineEnd: 8 },
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed },
   graph: { flexShrink: 0, color: color.ink3 },
@@ -36,7 +38,7 @@ const styles = stylex.create({
   count: { flexShrink: 0, fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums' },
   branch: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, maxWidth: 140, paddingInline: 5, borderWidth: 1, borderColor: color.line, borderRadius: radius.inner, fontSize: text.small, color: color.ink2 },
   icon: { flexShrink: 0 },
-  browse: { display: 'flex' },
+  browse: { display: 'flex', marginInlineEnd: 8 },
   away: { opacity: 0 },
   center: { display: 'grid', placeItems: 'center', flexGrow: 1, minHeight: 0, color: color.ink3 },
   more: { display: 'grid', placeItems: 'center', height: 30, color: color.ink3 },
@@ -94,9 +96,6 @@ function WorkingTitle({ slug, working }: { slug: string; working: WorkingCopy })
 
 const WORKING_COPY = 'working-copy'
 
-/** Which commits to list: every one, or a file's or folder's. */
-export type HistoryAbout = { path?: string; folder?: string }
-
 type Props = {
   slug: string
   /** The default branch's name. */
@@ -112,33 +111,36 @@ type Props = {
   working: WorkingCopy | null
   /** Of one file, if its history is what is open. */
   onOpenWorking: (path?: string) => void
+  hrefOfWorking: (path?: string) => string
   /** The entry open in a tab. */
   selected?: string
   /** With every name the file has had, if these are a file's. */
   onOpen: (entry: LogEntry, names: string[]) => void
+  hrefOf: (id: string) => string
   /** Shows the whole workspace as it was at a commit. */
   onBrowse: (commit: string) => void
+  hrefOfBrowsing: (commit: string) => string
 }
 
 /** The commits, opened from what the bottom bar says is on screen. */
 export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
   return (
-    <DialogTrigger isOpen={about !== null} onOpenChange={(isOpen) => onAbout(isOpen ? {} : null)}>
+    <DialogTrigger isOpen={about !== null} onOpenChange={(isOpen) => onAbout(isOpen ? { kind: 'all' } : null)}>
       {trigger}
       <Floating placement="bottom end">
         <Dialog aria-label="History" className={cls(styles.box)}>
-          <Commits {...list} path={about?.path} folder={about?.folder} onAll={() => onAbout({})} onClose={() => onAbout(null)} />
+          {about && <Commits {...list} about={about} onAll={() => onAbout({ kind: 'all' })} onClose={() => onAbout(null)} />}
         </Dialog>
       </Floating>
     </DialogTrigger>
   )
 }
 
-type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & HistoryAbout & { onAll: () => void; onClose: () => void }
+type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & { about: HistoryAbout; onAll: () => void; onClose: () => void }
 
-function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWorking, selected, onAll, onClose, onOpen, onBrowse }: CommitsProps) {
+function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, hrefOfWorking, selected, onAll, onClose, onOpen, hrefOf, onBrowse, hrefOfBrowsing }: CommitsProps) {
   const q = useDeferredValue(query.trim())
-  const log = useInfiniteQuery({ ...logQuery(slug, { path, folder, q }), placeholderData: keepPreviousData })
+  const log = useInfiniteQuery({ ...logQuery(slug, about, q), placeholderData: keepPreviousData })
   // Something new shifts the pages after it, which can repeat an entry.
   const entries = useMemo(() => [...new Map(log.data?.pages.flatMap((page) => page.entries).map((entry) => [entry.id, entry])).values()], [log.data])
   const list = useRef<HTMLDivElement>(null)
@@ -148,8 +150,8 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
   }
 
   // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
-  const about = path ?? folder
-  const isAbout = (changed: string) => (folder ? changed.startsWith(`${folder}/`) : !path || changed === path)
+  const isAll = about.kind === 'all'
+  const isAbout = (changed: string) => isAll || (about.kind === 'folder' ? changed.startsWith(`${about.path}/`) : changed === about.path)
   const names = log.data?.pages[0].names ?? []
   /** What a commit did to what the history is of, summed. */
   const linesOf = ({ files, lines, path: name }: LogCommit) => {
@@ -158,15 +160,15 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
     const counts = shown.flatMap((file) => (file && lines[file.path]) ?? [])
     return { added: sum(counts.map((count) => count.added)), removed: sum(counts.map((count) => count.removed)) }
   }
-  const top = working && !q && (!about || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
+  const top = working && !q && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
-  const graph = !q && !about ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
+  const graph = !q && isAll ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
   const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))
   const width = laneX(lanes - 1) + 6
   const newest = graph && entries.find((entry) => entry.kind === 'commit' && !entry.aside)?.id
   const openWorking = () => {
     onClose()
-    onOpenWorking(path)
+    onOpenWorking(about.kind === 'file' ? about.path : undefined)
   }
 
   function workingRow(working: WorkingCopy) {
@@ -179,12 +181,14 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
         onAction={openWorking}
         className={(s) => cls(styles.row, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusRow)}
       >
-        <svg aria-hidden width={width} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph, styles.working)}>
-          {graph?.hasLine && <path d={`M${laneX(graph.start)} 19V30`} />}
-          <circle cx={laneX(graph?.start ?? 0)} cy={15} r={4} />
-        </svg>
-        {paths.length > 0 ? <WorkingTitle slug={slug} working={working} /> : <span {...stylex.props(shared.grow, shared.truncate, styles.quiet)}>{title}</span>}
-        {paths.length > 0 && !about && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
+        <RowLink href={hrefOfWorking(about.kind === 'file' ? about.path : undefined)} styles={[shared.grow, styles.content]}>
+          <svg aria-hidden width={width} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph, styles.working)}>
+            {graph?.hasLine && <path d={`M${laneX(graph.start)} 19V30`} />}
+            <circle cx={laneX(graph?.start ?? 0)} cy={15} r={4} />
+          </svg>
+          {paths.length > 0 ? <WorkingTitle slug={slug} working={working} /> : <span {...stylex.props(shared.grow, shared.truncate, styles.quiet)}>{title}</span>}
+          {paths.length > 0 && isAll && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
+        </RowLink>
       </GridListItem>
     )
   }
@@ -202,33 +206,38 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
       >
         {(s) => (
           <>
-            <Graph entry={entry} row={graph?.rows[i]} width={width} />
-            <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
-            {labels.map((name) => (
-              <span key={name} title={name} {...stylex.props(styles.branch)}>
-                <GitBranch size={11} {...stylex.props(styles.icon)} />
-                <span {...stylex.props(shared.truncate)}>{name}</span>
-              </span>
-            ))}
+            <RowLink href={hrefOf(entry.id)} styles={[shared.grow, styles.content]}>
+              <Graph entry={entry} row={graph?.rows[i]} width={width} />
+              <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
+              {labels.map((name) => (
+                <span key={name} title={name} {...stylex.props(styles.branch)}>
+                  <GitBranch size={11} {...stylex.props(styles.icon)} />
+                  <span {...stylex.props(shared.truncate)}>{name}</span>
+                </span>
+              ))}
+            </RowLink>
             {entry.kind === 'commit' && (
               <span {...stylex.props(styles.browse, !s.isHovered && !s.isFocusVisible && !s.isFocusVisibleWithin && styles.away)}>
-                <IconButton
+                <IconLink
                   label="Browse at this commit"
                   size="sm"
-                  onPress={() => {
+                  href={hrefOfBrowsing(entry.id)}
+                  onFollow={() => {
                     onClose()
                     onBrowse(entry.id)
                   }}
                 >
                   <FolderOpen size={14} />
-                </IconButton>
+                </IconLink>
               </span>
             )}
-            {entry.kind === 'commit' && <LineCounts {...linesOf(entry)} />}
-            <Avatar person={personOf(entry.author)} size={16} />
-            <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
-              {shortTime(at)}
-            </span>
+            <RowLink href={hrefOf(entry.id)} styles={[styles.content]}>
+              {entry.kind === 'commit' && <LineCounts {...linesOf(entry)} />}
+              <Avatar person={personOf(entry.author)} size={16} />
+              <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
+                {shortTime(at)}
+              </span>
+            </RowLink>
           </>
         )}
       </GridListItem>
@@ -295,10 +304,10 @@ function Commits({ slug, branch, path, folder, query, onQuery, working, onOpenWo
         className={cls(styles.search)}
       >
         <Search size={15} />
-        {about && (
+        {!isAll && (
           <span {...stylex.props(styles.only)}>
-            <span title={about} {...stylex.props(shared.truncate)}>
-              {about.split('/').at(-1)}
+            <span title={about.path} {...stylex.props(shared.truncate)}>
+              {about.path.split('/').at(-1)}
             </span>
             <IconButton slot={null} label="Show every commit" size="sm" onPress={onAll}>
               <X size={11} />

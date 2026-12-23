@@ -192,10 +192,11 @@ test("a colleague's edits elsewhere in the file keep the picks made so far, and 
   const dialog = alice.page.getByRole('dialog')
   await dialog.getByRole('region', { name: 'On main' }).getByRole('button', { name: 'Use this' }).click()
 
+  // What main changed elsewhere in the file is here before the conflict is settled.
   // Above the conflict, so that it moves down a line, and below it.
   await bob.typeAtEndOf(1, '\nline from Bob')
   await bob.typeAtEndOf(11, ' from Bob')
-  const typed = lines([1, 'line 1\nline from Bob'], [5, 'line 5 from here'], [10, 'line 10 from Bob'])
+  const typed = lines([1, 'line 1\nline from Bob'], [5, 'line 5 from here'], [10, 'line 10 from Bob'], [20, 'line 20 pushed'])
   await expect.poll(() => bob.savedText('main.typ')).toBe(typed)
   await expect(dialog.getByRole('textbox', { name: 'Same in both' }).first()).toContainText('line from Bob')
   await expect(dialog.getByText('1 of 1 picked')).toBeVisible()

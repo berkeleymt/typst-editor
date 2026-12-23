@@ -10,33 +10,72 @@ use uuid::Uuid;
 
 use crate::{
     db,
-    git::{RepoHandle, Repos, ops},
+    git::{
+        RepoHandle, Repos,
+        ops::{self, Documents},
+    },
 };
 
-/// Replaces the session's open commit `from` with `to`. Everything that changes
-/// a session's files ends here, and holds the session still (see
-/// `Collab::exclusive`), so `from` is what the session has.
+/// What a session's files are after a change.
+pub struct Replaced {
+    pub open: ops::Open,
+    /// Where the documents of files that are called something else now went.
+    pub documents: Documents,
+}
+
+/// Replaces the session's open commit `from` with `to`, less what isn't a change
+/// or a conflict any more. `renamed` are the files `to` has under another name.
+/// Everything that changes a session's files ends here, and holds the session
+/// still (see `Collab::exclusive`), so `from` is what the session has.
 pub async fn replace(
     db: &PgPool,
     repo: &RepoHandle,
     session: Uuid,
     from: ops::Open,
     to: ops::Open,
-) -> Result<()> {
-    if from == to {
-        return Ok(());
+    renamed: Documents,
+) -> Result<Replaced> {
+    replace_saving(db, repo, session, from, to, renamed, &[]).await
+}
+
+/// The same, where `to` has all of the documents `saved`, given with a snapshot.
+pub async fn replace_saving(
+    db: &PgPool,
+    repo: &RepoHandle,
+    session: Uuid,
+    from: ops::Open,
+    to: ops::Open,
+    renamed: Documents,
+    saved: &[(Uuid, Vec<u8>)],
+) -> Result<Replaced> {
+    if to == from && saved.is_empty() {
+        let documents = renamed;
+        return Ok(Replaced {
+            open: from,
+            documents,
+        });
     }
-    repo.run(move |r| {
-        ops::Open::read(r, to.id)?;
-        ops::keep_open(r, session, to.id)
-    })
-    .await?;
-    db::replace_open_commit(db, session, from.id, to.id).await?;
-    let let_go = repo.run(move |r| ops::let_go(r, session, from.id)).await;
-    if let Err(e) = let_go {
-        tracing::warn!(%session, "removing the ref of a replaced open commit: {e:#}");
+    let with_document = db::documents(db, session).await?;
+    let (open, documents) = repo
+        .run(move |r| {
+            let named_now = |path: &String| ops::name_after(&renamed, path);
+            let with_document = with_document.iter().filter_map(named_now).collect();
+            let (open, documents) = to.onto(r, to.main, &with_document)?;
+            ops::Open::read(r, open.id)?;
+            if open != from {
+                ops::keep_open(r, session, open.id)?;
+            }
+            Ok((open, ops::then(renamed, documents)))
+        })
+        .await?;
+    db::replace_open_commit(db, session, from.id, open.id, &documents, saved).await?;
+    if open != from {
+        let let_go = repo.run(move |r| ops::let_go(r, session, from.id)).await;
+        if let Err(e) = let_go {
+            tracing::warn!(%session, "removing the ref of a replaced open commit: {e:#}");
+        }
     }
-    Ok(())
+    Ok(Replaced { open, documents })
 }
 
 /// Removes the refs of open commits that no session has. Only while nothing

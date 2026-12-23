@@ -282,7 +282,8 @@ async fn merged_text_is_executable_when_main_made_it_so() {
     assert_eq!(remote.read("other.typ").unwrap(), "Both.\n");
     assert!(remote.is_executable_at(remote.head(), "other.typ"));
     let ours = remote.parents(remote.head())[1];
-    assert!(!remote.is_executable_at(ours, "other.typ"));
+    // That came in before the texts were settled.
+    assert!(remote.is_executable_at(ours, "other.typ"));
 }
 
 #[tokio::test]
@@ -528,7 +529,8 @@ async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_s
     session.saved("a.typ", &theirs).await;
     // The file is saved just before the session is compared with the new main.
     assert!(support::eventually(async || session.changes().await == ["b.typ"]).await);
-    assert_eq!(session.read("b.typ").await.text(), mine);
+    let merged = text("The first.", "Three, says Ada.", "Five, says main.");
+    assert_eq!(session.read("b.typ").await.text(), merged);
 
     // Main takes the fix back, and Ada commits her own change.
     let reverted = text("Teh first.", "Three.", "Five, says main.");
@@ -674,13 +676,16 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(view["settled"], json!(["other.typ"]));
     assert_eq!(support::names(&view["changes"]), ["new.typ", "other.typ"]);
 
-    // On main it is a merge: main's side, and our side on top of where our edits started.
+    // On main it is a merge: main's side, and our side on top of what it was in conflict with.
     let merge = remote.parents(remote.head());
     assert_eq!(merge.len(), 2);
     assert_eq!(merge[0], theirs);
-    assert_eq!(remote.parents(merge[1]), [fork]);
+    assert_eq!(remote.parents(merge[1]), [theirs]);
     assert_eq!(remote.read_at(merge[1], "main.typ").unwrap(), graces);
-    assert_eq!(remote.read_at(merge[1], "other.typ").unwrap(), "Other.\n");
+    assert_eq!(
+        remote.read_at(merge[1], "other.typ").unwrap(),
+        "Main's other.\n"
+    );
     assert_eq!(remote.read_at(merge[1], "new.typ"), None);
     assert_ne!(started, fork);
 
@@ -1138,7 +1143,7 @@ async fn a_file_without_a_conflict_cannot_be_settled() {
 /// The session renames a file and edits it while main edits the same line
 /// under the old name: one conflict, with both versions, that can be
 /// settled every way there is, and that the history records. A file main deleted
-/// stays under its new name.
+/// is one with nothing on main's side.
 #[tokio::test]
 async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
     let app = App::start().await;
@@ -1173,7 +1178,7 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
 
     session.conflict("c2.typ").await;
     let view = session.view().await;
-    let renamed = ["a2.typ", "b2.typ", "c2.typ"];
+    let renamed = ["a2.typ", "b2.typ", "c2.typ", "gone2.typ"];
     assert_eq!(support::names(&view["conflicts"]), renamed);
     let found = &view["conflicts"][0];
     assert_eq!(text_of(found, "mine"), mine);
@@ -1184,6 +1189,7 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
 
     session.resolve("a2.typ", "theirs").await.ok();
     session.resolve("b2.typ", "mine").await.ok();
+    session.resolve("gone2.typ", "mine").await.ok();
     let both = text("Both.");
     let version = &view["conflicts"][2]["theirs_version"];
     merged(&session, "c2.typ", &both, version).await.ok();
@@ -1221,14 +1227,15 @@ async fn a_conflict_with_a_file_main_renamed_is_listed_once() {
     session.write("a.typ", text("Mine.")).await.ok();
     remote.rename("a.typ", "moved.typ", &text("Theirs."));
 
-    let found = session.conflict("a.typ").await;
-    assert_eq!(found["theirs"], json!({ "kind": "deleted" }));
+    let found = session.conflict("moved.typ").await;
+    assert_eq!(text_of(&found, "mine"), text("Mine."));
+    assert_eq!(text_of(&found, "theirs"), text("Theirs."));
     let view = session.view().await;
-    assert_eq!(support::names(&view["conflicts"]), ["a.typ"]);
-    session.resolve("a.typ", "mine").await.ok();
-    session.commit("Keep mine too").await.ok();
-    assert_eq!(remote.read("a.typ").unwrap(), text("Mine."));
-    assert_eq!(remote.read("moved.typ").unwrap(), text("Theirs."));
+    assert_eq!(support::names(&view["conflicts"]), ["moved.typ"]);
+    session.resolve("moved.typ", "mine").await.ok();
+    session.commit("Keep mine").await.ok();
+    assert_eq!(remote.read("a.typ"), None);
+    assert_eq!(remote.read("moved.typ").unwrap(), text("Mine."));
 }
 
 /// Loading the session while it is half way through following main shows it as
@@ -1256,8 +1263,7 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
     let during = session.view().await;
     assert_ne!(during["main_commit"], head.to_string());
     assert_eq!(support::names(&during["files"]), ["a.typ"]);
-    // Told against main as fetched, so what really conflicts already does.
-    assert_eq!(support::names(&during["conflicts"]), ["a.typ"]);
+    assert_eq!(during["conflicts"], json!([]));
     assert_eq!(support::names(&during["changes"]), ["a.typ"]);
     let list = async || ada.get("/api/w/docs").await.json()["sessions"][0]["changed"].clone();
     assert_eq!(list().await, json!(["a.typ"]));
@@ -1269,12 +1275,12 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
         after["main_commit"] == head.to_string()
     });
     assert!(followed.await, "the session never followed main");
-    assert_eq!(support::names(&after["files"]), ["a.typ", "moved.typ"]);
-    assert_eq!(support::names(&after["conflicts"]), ["a.typ"]);
-    assert_eq!(support::names(&after["changes"]), ["a.typ"]);
-    assert_eq!(list().await, json!(["a.typ"]));
+    assert_eq!(support::names(&after["files"]), ["moved.typ"]);
+    assert_eq!(support::names(&after["conflicts"]), ["moved.typ"]);
+    assert_eq!(support::names(&after["changes"]), ["moved.typ"]);
+    assert_eq!(list().await, json!(["moved.typ"]));
     let before = session.get("base/moved.typ").await;
-    assert_eq!(before.ok().text(), text("Theirs."));
+    assert_eq!(before.ok().text(), text("Start."));
 }
 
 /// The session's folder is kept over a file main has by that name. Committing

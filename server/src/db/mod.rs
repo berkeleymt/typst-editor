@@ -2,6 +2,7 @@
 
 mod convert;
 mod live_docs;
+mod open_commits;
 mod versions;
 mod workspaces;
 
@@ -13,6 +14,7 @@ use time::OffsetDateTime;
 use crate::git::Repos;
 
 pub use live_docs::*;
+pub use open_commits::*;
 pub use versions::*;
 pub use workspaces::*;
 

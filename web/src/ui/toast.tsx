@@ -7,11 +7,11 @@ import {
 } from 'react-aria-components'
 
 import { CircleAlert, CircleCheck, X } from './icons'
-import { Button, IconButton } from './button'
+import { Button, IconButton, LinkButton } from './button'
 import { cls, shared } from './styles'
 import { color, motion, radius } from './tokens.stylex'
 
-type Toast = { tone: 'ok' | 'bad'; title: string; detail?: string; action?: { label: string; run: () => void }; stays?: boolean }
+type Toast = { tone: 'ok' | 'bad'; title: string; detail?: string; action?: { label: string; run: () => void; /** Where it goes, if it goes somewhere. */ href?: string }; stays?: boolean }
 
 const queue = new ToastQueue<Toast>({ maxVisibleToasts: 3 })
 
@@ -48,6 +48,10 @@ export function Toaster() {
     <ToastRegion queue={queue} className={cls(styles.region)}>
       {({ toast: item }) => {
         const { tone, title, detail, action } = item.content
+        const act = () => {
+          action?.run()
+          queue.close(item.key)
+        }
         const Icon = tone === 'ok' ? CircleCheck : CircleAlert
         return (
           <AriaToast toast={item} className={({ isFocusVisible }) => cls(styles.toast, isFocusVisible && shared.focus)}>
@@ -57,15 +61,15 @@ export function Toaster() {
               {detail && <p {...stylex.props(styles.detail)}>{detail}</p>}
               {action && (
                 <div {...stylex.props(styles.action)}>
-                  <Button
-                    size="sm"
-                    onPress={() => {
-                      action.run()
-                      queue.close(item.key)
-                    }}
-                  >
-                    {action.label}
-                  </Button>
+                  {action.href ? (
+                    <LinkButton size="sm" href={action.href} onFollow={act}>
+                      {action.label}
+                    </LinkButton>
+                  ) : (
+                    <Button size="sm" onPress={act}>
+                      {action.label}
+                    </Button>
+                  )}
                 </div>
               )}
             </ToastContent>
