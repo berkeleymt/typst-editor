@@ -32,12 +32,12 @@ import {
   writeFile,
 } from '@/lib/api'
 import { Entry } from '@/history/entry'
-import { type HistoryAbout, HistoryMenu } from '@/history/history-menu'
+import { HistoryMenu } from '@/history/history-menu'
 import { Loading } from '@/history/notes'
 import { useCommit } from '@/history/use-commit'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { filesAtQuery, logEntryQuery } from '@/lib/history'
+import { filesAtQuery, type HistoryAbout, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
 import { foldersKey, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
@@ -137,7 +137,10 @@ const never = () => () => {}
 /** The same workspace, with another file open. */
 const fileAt = (path: string | undefined) => (old: { owner: string; repo: string }) => ({ ...old, _splat: path })
 const nobody: Present[] = []
-const aboutOf = (history: string): HistoryAbout => (history === '/' ? {} : history.endsWith('/') ? { folder: history.slice(0, -1) } : { path: history })
+function aboutOf(history: string): HistoryAbout {
+  if (history === '/') return { kind: 'all' }
+  return history.endsWith('/') ? { kind: 'folder', path: history.slice(0, -1) } : { kind: 'file', path: history }
+}
 
 function RefusedPage({ error }: { error: unknown }) {
   const { repo: slug } = Route.useParams()
@@ -284,7 +287,7 @@ function Workspace({ slug }: { slug: string }) {
   const [historyQuery, setHistoryQuery] = useState('')
   /** The commit last opened from one file's history, which shows that file first. */
   const [openedFor, setOpenedFor] = useState<{ commit: string; names: string[] } | null>(null)
-  function showHistory(about: HistoryAbout = {}) {
+  function showHistory(about: HistoryAbout) {
     setHistoryQuery('')
     setHistoryAbout(about)
   }
@@ -592,8 +595,8 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: canCommit, run: startCommit },
     { id: 'changes', title: 'Show what changed', enabled: canCommit, run: () => setIsCommitOpen(true) },
     { id: 'resolve', title: 'Resolve conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
-    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory({ path: file }) },
-    { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
+    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory({ kind: 'file', path: file }) },
+    { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory({ kind: 'all' }) },
     { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !openCommit && !isCommitOpen, run: () => void showInPreview() },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: hasPages, run: exportPdf },
@@ -684,7 +687,7 @@ function Workspace({ slug }: { slug: string }) {
         slug={slug}
         entry={opened.entry}
         isAbout={about ? (changed) => about.includes(changed.path) || (!!changed.from && about.includes(changed.from)) : undefined}
-        onShowFile={(path) => showHistory({ path })}
+        onShowFile={(path) => showHistory({ kind: 'file', path })}
         onOpenChanges={openUncommitted}
         onBrowse={(commit) => void browseAt(commit)}
       />
@@ -865,7 +868,7 @@ function Workspace({ slug }: { slug: string }) {
                   onRename={rename}
                   onDuplicate={(path) => void duplicate(path)}
                   onDownload={(path) => void downloadFile(path)}
-                  onHistory={(path, isFolder) => showHistory(isFolder ? { folder: path } : { path })}
+                  onHistory={(path, isFolder) => showHistory({ kind: isFolder ? 'folder' : 'file', path })}
                   onDelete={remove}
                   onUpload={(dir, uploads) => void upload(dir, uploads)}
                   insertImage={typing ? { name: nameOf(typing), run: (path) => insertImages([path], typing) } : undefined}
@@ -902,7 +905,7 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.tabRow)}>
               <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} onClose={closeFile} extras={extraTabs} extra={openCommit ?? (compared ? 'changes' : undefined)} />
               <div {...stylex.props(styles.tabActions)}>
-                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => showHistory({ path: file })}>
+                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => file && showHistory({ kind: 'file', path: file })}>
                   <History size={15} />
                 </IconButton>
               </div>
