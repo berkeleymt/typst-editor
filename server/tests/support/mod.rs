@@ -267,12 +267,12 @@ impl App {
 
     /// Makes Postgres refuse to log edits, until `accept_edits`.
     pub async fn refuse_edits(&self) {
-        self.run_sql("ALTER TABLE live_doc_updates RENAME TO away")
+        self.run_sql("ALTER TABLE document_updates RENAME TO away")
             .await;
     }
 
     pub async fn accept_edits(&self) {
-        self.run_sql("ALTER TABLE away RENAME TO live_doc_updates")
+        self.run_sql("ALTER TABLE away RENAME TO document_updates")
             .await;
     }
 

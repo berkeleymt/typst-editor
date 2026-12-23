@@ -7,8 +7,9 @@ use std::{collections::HashMap, path::PathBuf, process::Command};
 use git2::{Oid, Repository, Signature, build::RepoBuilder};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use support::{App, Remote, STAFF, eventually};
+use support::{App, Remote, STAFF, eventually, live};
 use uuid::Uuid;
+use yrs::{Doc, ReadTxn, StateVector, Text, Transact};
 
 const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n"), ("notes.typ", "Notes.\n")];
 
@@ -565,4 +566,70 @@ async fn a_conflict_with_a_commit_that_is_gone_does_not_stop_the_server() {
     let session = ada.session("old", &session.to_string());
     session.commit("Mixed").await.ok();
     assert_eq!(old.remote.parents(old.remote.head()).len(), 1);
+}
+
+/// Documents from before migration 19: one behind git, one with an edit that
+/// isn't in git yet, and one whose file is gone.
+#[tokio::test]
+async fn documents_from_before_are_brought_in_line_with_git() {
+    let mut app = old_app().await;
+    let old = Old::new(&app, "old").await;
+    let main = old.remote.head();
+    let session = old.session(&app, "open", main, main).await;
+    let base = old.commit(main, "Session base", &[]);
+    let open = old.commit(base, "Uncommitted changes", &[("main.typ", "= Newer\n")]);
+    let mut db = connect(&app).await;
+    old.converted(&mut db, session, open, 18).await;
+    let [behind, unsaved, gone] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let text = |text: &str| {
+        let doc = Doc::new();
+        doc.get_or_insert_text("content")
+            .push(&mut doc.transact_mut(), text);
+        doc
+    };
+    let whole = |doc: &Doc| {
+        doc.transact()
+            .encode_state_as_update_v1(&StateVector::default())
+    };
+    let mut notes = text("Notes.\n");
+    for (id, path, snapshot) in [
+        (behind, "main.typ", whole(&text("= Title\n"))),
+        (unsaved, "notes.typ", whole(&notes)),
+        (gone, "gone.typ", whole(&text("Gone.\n"))),
+    ] {
+        sqlx::query(
+            "INSERT INTO live_docs (session_id, path, doc_id, snapshot) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(session)
+        .bind(path)
+        .bind(id)
+        .bind(snapshot)
+        .execute(&mut db)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO live_doc_updates (doc_id, update) VALUES ($1, $2)")
+        .bind(unsaved)
+        .bind(live::edit(&mut notes, |t, txn| t.push(txn, "Typed.\n")))
+        .execute(&mut db)
+        .await
+        .unwrap();
+
+    app.restart().await;
+    let mut left: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM documents")
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+    left.sort();
+    let mut expected = vec![behind, unsaved];
+    expected.sort();
+    assert_eq!(left, expected);
+    let ada = app.staff("ada").await;
+    let session = ada.session("old", &session.to_string());
+    session.saved("notes.typ", "Notes.\nTyped.\n").await;
+    let mut a = session.live().await;
+    assert_eq!(a.open("main.typ").await, "= Newer\n");
+    assert_eq!(a.doc_id("main.typ").unwrap(), behind.as_bytes());
+    assert_eq!(a.open("notes.typ").await, "Notes.\nTyped.\n");
+    assert_eq!(a.doc_id("notes.typ").unwrap(), unsaved.as_bytes());
 }

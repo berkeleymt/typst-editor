@@ -8,11 +8,8 @@ use crate::{
     AppState,
     collab::SessionCtx,
     db::{self, WorkspaceRepo},
-    git::{
-        RepoHandle,
-        ops::{self, Documents},
-    },
-    open_commit,
+    git::{RepoHandle, ops},
+    open_commit::{self, Replaced},
 };
 
 /// Fetches the workspace's repository and brings each session up to date.
@@ -77,7 +74,7 @@ async fn follow(
     let followed = state
         .collab
         .exclusive(&ctx, move || async move {
-            let followed: Result<Option<Documents>> = async {
+            let followed: Result<Option<Replaced>> = async {
                 // Read again: a commit may have moved the session and the branch meanwhile.
                 let open = db::open_commit(&db, session_id).await?;
                 let documents = db::documents(&db, session_id).await?;
@@ -85,7 +82,7 @@ async fn follow(
                     .run(move |r| {
                         let open = ops::Open::read(r, open)?;
                         let head = ops::branch_head(r, &branch)?;
-                        let documents = documents.into_iter().collect();
+                        let documents = documents.into_iter().map(|(_, path)| path).collect();
                         let (moved, renamed) = open.onto(r, head, &documents)?;
                         Ok((open, moved, renamed))
                     })
@@ -96,7 +93,7 @@ async fn follow(
                 let replaced =
                     open_commit::replace(&db, &repo, session_id, open, moved, renamed, None)
                         .await?;
-                Ok(Some(replaced.documents))
+                Ok(Some(replaced))
             }
             .await;
             match followed {

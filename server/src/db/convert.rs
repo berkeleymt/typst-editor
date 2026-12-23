@@ -1,6 +1,7 @@
 //! What moved from Postgres to git: sessions from before migration 12 get their
 //! open commits, and the versions saved before migration 15 and
-//! conflicts settled before migration 17 become commits.
+//! conflicts settled before migration 17 become commits. Before migration 19, live
+//! documents are brought in line with git.
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository};
@@ -8,7 +9,11 @@ use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::git::{Repos, ops};
+use crate::{
+    collab::text,
+    git::{Repos, ops},
+    open_commit,
+};
 
 /// The last migration before sessions had an open commit.
 pub const BEFORE: i64 = 11;
@@ -268,6 +273,57 @@ pub async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> R
         });
         made.await
             .with_context(|| format!("{context} can't be made a commit"))?;
+    }
+    Ok(())
+}
+
+/// The last migration before a document without updates always read the same as its file.
+pub const BEFORE_DOCUMENTS: i64 = 18;
+
+/// Makes each live document without updates read like its file in the open
+/// commit, and deletes those of files that aren't there or aren't text.
+pub async fn bring_documents_in_line(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
+    if is_past(conn, BEFORE_DOCUMENTS).await? {
+        return Ok(());
+    }
+    let all: Vec<(Uuid, String, Uuid, String)> = sqlx::query_as(
+        "SELECT d.doc_id, d.path, s.workspace_id, s.open_commit
+         FROM live_docs d JOIN edit_sessions s ON s.id = d.session_id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for (id, path, workspace, open) in all {
+        let (repo, name) = (repos.path(workspace), path.clone());
+        let text = tokio::task::spawn_blocking(move || {
+            open_commit::text_file(&Repository::open_bare(repo)?, Oid::from_str(&open)?, &name)
+        });
+        let text = text
+            .await?
+            .with_context(|| format!("{path} of workspace {workspace} can't be read"))?;
+        let Some(text) = text else {
+            sqlx::query("DELETE FROM live_docs WHERE doc_id = $1")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            continue;
+        };
+        // One with updates has edits that git lacks, which are saved next.
+        let snapshot: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT snapshot FROM live_docs d WHERE doc_id = $1
+             AND NOT EXISTS (SELECT FROM live_doc_updates u WHERE u.doc_id = d.doc_id)",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(snapshot) = snapshot else { continue };
+        let doc = text::read(&snapshot, &[])?;
+        if text::set_text(&doc, &text)?.is_some() {
+            sqlx::query("UPDATE live_docs SET snapshot = $2 WHERE doc_id = $1")
+                .bind(id)
+                .bind(text::whole(&doc))
+                .execute(&mut *conn)
+                .await?;
+        }
     }
     Ok(())
 }

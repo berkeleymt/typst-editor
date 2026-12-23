@@ -130,10 +130,10 @@ async fn a_file_with_windows_line_endings_keeps_them_and_edits_land_in_place() {
     session.saved("main.typ", "one\r\ntwo!\r\nthree\r\n").await;
 }
 
-/// Postgres refuses to log one edit. Everyone still gets it, and with the next
-/// edit it is logged after all: a crash before the autosave loses neither.
+/// Postgres refuses to store one edit. Nobody gets it, and Ada is cut off:
+/// connecting again sends it, and then a crash doesn't lose it.
 #[tokio::test]
-async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_crash() {
+async fn an_edit_that_could_not_be_stored_is_sent_again_and_survives_a_crash() {
     let mut app = App::start().await;
     app.workspace("docs", FILES).await;
     let ada = app.staff("ada").await;
@@ -142,16 +142,21 @@ async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_
     let graces = grace.session("docs", &session.id);
     let mut a = session.live().await;
     let mut g = graces.live().await;
-    a.open("main.typ").await;
+    let start = a.open("main.typ").await;
     g.open("main.typ").await;
 
     app.refuse_edits().await;
     a.append("main.typ", "During. ").await;
-    let during = "= Title\n\nFirst line.\nDuring. ";
-    g.shows("main.typ", during).await;
+    assert!(a.ended().await, "Ada's browser thinks it was stored");
+    g.listen(Duration::from_millis(500)).await;
+    assert_eq!(g.text("main.typ"), start);
     app.accept_edits().await;
+
+    let held = a.take("main.typ");
+    let mut a = session.live().await;
+    a.open_with("main.typ", held).await;
     a.append("main.typ", "After.").await;
-    let full = format!("{during}After.");
+    let full = format!("{start}During. After.");
     g.shows("main.typ", &full).await;
 
     a.vanish();
@@ -160,6 +165,109 @@ async fn an_edit_that_could_not_be_logged_still_reaches_everyone_and_survives_a_
     let mut g = graces.live().await;
     assert_eq!(g.open("main.typ").await, full);
     graces.saved("main.typ", &full).await;
+}
+
+/// An edit that builds on one the server never got isn't kept in part: the
+/// browser is cut off, and sends both as it connects again.
+#[tokio::test]
+async fn an_edit_that_builds_on_a_lost_one_is_sent_again_with_it() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    let start = a.open("main.typ").await;
+    let end = start.len() as u32;
+    a.edit_unsent("main.typ", |t, txn| t.insert(txn, end, "Lost. "));
+    a.append("main.typ", "Next.").await;
+    a.ask_received().await;
+    assert!(a.ended().await);
+    assert_eq!(a.received, 0);
+
+    let held = a.take("main.typ");
+    let mut a = session.live().await;
+    let full = format!("{start}Lost. Next.");
+    assert_eq!(a.open_with("main.typ", held).await, full);
+    session.saved("main.typ", &full).await;
+}
+
+/// A document keeps its history when its file is changed or moved while nobody
+/// has it open, and a file made again gets a new one.
+#[tokio::test]
+async fn a_document_is_the_same_until_its_file_is_deleted() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    let ids = async |db: &mut PgConnection| -> Vec<(String, String)> {
+        let documents = "SELECT path, id::text FROM documents ORDER BY path";
+        sqlx::query_as(documents).fetch_all(db).await.unwrap()
+    };
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    a.open("notes/a.typ").await;
+    a.vanish();
+    let before = ids(&mut db).await;
+    let [(_, main), (_, note)] = &before[..] else {
+        panic!("{before:?}")
+    };
+
+    // The two swap names.
+    session.write("main.typ", "Other text.\n").await.ok();
+    session.rename("main.typ", "tmp.typ").await.ok();
+    session.rename("notes/a.typ", "main.typ").await.ok();
+    session.rename("tmp.typ", "notes/a.typ").await.ok();
+    let swapped = [
+        ("main.typ".to_owned(), note.clone()),
+        ("notes/a.typ".to_owned(), main.clone()),
+    ];
+    assert_eq!(ids(&mut db).await, swapped);
+    let mut a = session.live().await;
+    assert_eq!(a.open("notes/a.typ").await, "Other text.\n");
+    assert_eq!(a.open("main.typ").await, "A\n");
+
+    session.remove("main.typ").await.ok();
+    assert!(a.until(|a| a.closed.contains("main.typ")).await);
+    assert_eq!(ids(&mut db).await, swapped[1..]);
+    session.write("main.typ", "A\n").await.ok();
+    let mut a = session.live().await;
+    a.open("main.typ").await;
+    let after = ids(&mut db).await;
+    assert!(after[0].1 != *note && after[0].1 != *main, "{after:?}");
+}
+
+/// Nobody has opened a file for a month: its document goes, and the next one to
+/// open it gets another with the same text.
+#[tokio::test]
+async fn a_document_nobody_opens_for_a_month_is_deleted() {
+    let app = App::start().await;
+    app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut a = session.live().await;
+    let text = a.open("main.typ").await;
+    a.open("notes/a.typ").await;
+    let old = a.doc_id("main.typ").unwrap().to_vec();
+    a.vanish();
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    sqlx::raw_sql(
+        "UPDATE documents SET opened_at = now() - interval '31 days' WHERE path = 'main.typ'",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+
+    let mut a = session.live().await;
+    a.listen(Duration::from_millis(500)).await;
+    let left: Vec<String> = sqlx::query_scalar("SELECT path FROM documents")
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(left, ["notes/a.typ"]);
+    assert_eq!(a.open("main.typ").await, text);
+    assert_ne!(a.doc_id("main.typ").unwrap(), old);
 }
 
 /// Postgres is still refusing when the autosave comes, and then the server
@@ -213,10 +321,8 @@ async fn an_edit_is_confirmed_only_once_it_is_stored() {
     app.refuse_edits().await;
     a.append("main.typ", "Refused. ").await;
     a.ask_received().await;
-    a.listen(Duration::from_secs(1)).await;
+    assert!(a.ended().await);
     assert_eq!(a.received, 1);
-    app.accept_edits().await;
-    assert!(a.until(|a| a.received == 2).await);
 }
 
 /// Grace types while disconnected, the server restarts, and Ada commits a
@@ -278,7 +384,7 @@ async fn text_typed_offline_follows_a_rename_confirmed_just_before_a_crash() {
 
     // Postgres is slow to move the document, so that a crash can come first.
     let mut db = PgConnection::connect(&app.db).await.unwrap();
-    sqlx::raw_sql("BEGIN; LOCK TABLE live_docs IN SHARE MODE")
+    sqlx::raw_sql("BEGIN; LOCK TABLE documents IN SHARE MODE")
         .execute(&mut db)
         .await
         .unwrap();
