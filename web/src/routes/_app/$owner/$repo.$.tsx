@@ -422,8 +422,14 @@ function Workspace({ slug }: { slug: string }) {
     if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: show })
   })
 
+  function jumpTo(path: string) {
+    if (view === 'read') setView('split')
+    // An earlier place in the same file would win over the one jumped to.
+    setGoTo(null)
+    show(path)
+  }
   // Before the editor of a new version takes over, so that the place in the old one is known.
-  useLayoutEffect(() => jumps.update({ version: browsed, shown: file, has, open: show }))
+  useLayoutEffect(() => jumps.update({ version: browsed, shown: file, has, open: jumpTo }))
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)
@@ -634,6 +640,9 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
     { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
     { id: 'in-tree', title: 'Go to the open file in the file tree', shortcut: 'mod+shift+e', enabled: !!file && treeFiles.includes(file), run: goToInTree },
+    // Away from macOS, Ctrl+- makes the page smaller.
+    { id: 'back', title: 'Go back to where you were', shortcut: isMac ? 'ctrl+-' : 'mod+alt+-', run: () => jumps.go(-1) },
+    { id: 'forward', title: 'Go forward again', shortcut: isMac ? 'ctrl+shift+-' : 'mod+alt+shift+-', run: () => jumps.go(1) },
     { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(gotoLine) },
     { id: 'change', title: 'Show or hide the change at the cursor', shortcut: "mod+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleChangeAtCursor) },
     { id: 'every-change', title: 'Show or hide every change in this file', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },

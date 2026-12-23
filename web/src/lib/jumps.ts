@@ -40,9 +40,11 @@ export class Jumps {
 
   /** Where the cursor starts in a new editor for `path`. */
   startIn(path: string, length: number) {
-    const offset = this.next?.path === path ? Math.min(this.next.offset, length) : 0
+    // The file being left can get an editor once more, when the source was hidden.
+    if (this.next?.path !== path) return 0
+    const { offset } = this.next
     this.next = null
-    return offset
+    return Math.min(offset, length)
   }
 
   /** `view` is where jumps are made from now on. */
@@ -71,7 +73,7 @@ export class Jumps {
 
   /** `path` is about to be shown instead of the open file. */
   leaveFor(path: string | undefined) {
-    if (this.next?.path === path) return
+    if (this.next && this.next.path === path) return
     this.next = null
     if (this.view && path !== this.path) this.add(this.view.state, this.view.state.selection.main.head)
   }
@@ -84,13 +86,35 @@ export class Jumps {
       this.put(head, (old) => old === head)
       this.index--
     }
+    const jump = this.step(by)
+    if (jump?.path === this.path) return Math.min(jump.offset, state.doc.length)
+    if (jump) this.open(jump)
+  }
+
+  /** The same for keys that also work without vim's, or with something else in the editor's place, like an image. */
+  go(by: number) {
+    const { view } = this
+    if (!view?.dom.isConnected) {
+      const jump = this.step(by)
+      if (jump) this.open(jump)
+      return
+    }
+    const anchor = this.walk(view.state, by)
+    if (anchor === undefined) return
+    view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }), userEvent: 'select' })
+    view.focus()
+  }
+
+  private step(by: number): Jump | undefined {
     let to = this.index + by
+    const shown = this.view?.dom.isConnected ? this.path : undefined
     // Files can be deleted.
-    while (this.list[to] && this.list[to].path !== this.path && !this.files.has(this.list[to].path)) to += Math.sign(by)
-    const jump = this.list[to]
-    if (!jump) return
-    this.index = to
-    if (jump.path === this.path) return Math.min(jump.offset, state.doc.length)
+    while (this.list[to] && this.list[to].path !== shown && !this.files.has(this.list[to].path)) to += Math.sign(by)
+    if (this.list[to]) this.index = to
+    return this.list[to]
+  }
+
+  private open(jump: Jump) {
     this.next = jump
     this.files.open(jump.path)
   }
