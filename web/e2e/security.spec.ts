@@ -48,7 +48,7 @@ test('signing out leaves no document text in the browser', async ({ startSession
   // It has shown an earlier version too.
   await typing.page.getByRole('button', { name: 'File history' }).click()
   await typing.page.getByRole('row', { name: /^Change main\.typ/ }).click()
-  await expect(typing.page.getByText('Secret problem')).toBeVisible()
+  await expect(typing.page.getByText('Secret problem').first()).toBeVisible()
   const earlier = typing.page.url()
   await typing.page.evaluate((url) => window.history.pushState({}, '', url), alice.session.page('main.typ'))
   await typing.content.waitFor()

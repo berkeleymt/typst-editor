@@ -30,6 +30,8 @@ type Props = {
   jump: Jump
   vimKeys: boolean
   onVimMode: (mode: string) => void
+  /** This person changed something here. */
+  onEdit: () => void
   /** Opens a file by itself. */
   onOpen: (path: string) => void
   hrefOf: (path: string) => string
@@ -42,7 +44,7 @@ type Props = {
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onOpen, hrefOf, onLiveText, onMoved }: Props) {
+export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   // The files edited here, the last one at the end. They stay until the next commit even without changes, so that none goes away while someone types in it or can still undo.
   const [edited, setEdited] = useState<{ paths: string[]; base: string }>({ paths: [], base: '' })
@@ -62,7 +64,7 @@ export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, o
   }, [onLiveText, last, text])
 
   const base = session.base_commit
-  const onEdit = useCallback(
+  const edit = useCallback(
     (paths: string[]) =>
       setEdited((old) => {
         const before = old.base === base ? old.paths : []
@@ -83,7 +85,10 @@ export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, o
         files={files}
         jump={jump}
         vimKeys={vimKeys}
-        onEdit={onEdit}
+        onEdit={(paths) => {
+          onEdit()
+          edit(paths)
+        }}
         onVimMode={onVimMode}
         header={({ path, from, counts, canEdit }) => (
           <>

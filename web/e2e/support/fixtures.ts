@@ -21,6 +21,14 @@ async function ok(answer: Promise<APIResponse>): Promise<APIResponse> {
   return response
 }
 
+/** The lines of the changes show a moment before their files have connected, and until then typing in them is refused. */
+export const canType = (page: Page) =>
+  page.locator('.cm-content').evaluate((dom) => {
+    const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+    const lines = [...dom.querySelectorAll('.cm-line:not(.cm-diff-removed, .cm-diff-note)')]
+    return lines.every((line) => view.state.update({ changes: { from: view.posAtDOM(line), insert: 'x' } }).docChanged)
+  })
+
 export class Person {
   readonly name: string
   readonly page: Page
@@ -321,7 +329,10 @@ export class Person {
   async leftovers(): Promise<{ path: string; text: string }[]> {
     const { page, session } = this
     const before = page.url()
-    const paths = await page.evaluate((key): string[] => JSON.parse(sessionStorage.getItem(key) ?? '{"paths":[]}').paths, `typst-editor:tabs:${session.workspace}`)
+    const paths = await page.evaluate((key): string[] => {
+      const { kept } = JSON.parse(sessionStorage.getItem(key) ?? '{"kept":[]}') as { kept: { address: { show: { path?: string } } }[] }
+      return [...new Set(kept.flatMap(({ address }) => address.show.path ?? []))]
+    }, `typst-editor:open-tabs:${session.workspace}`)
     const found: { path: string; text: string }[] = []
     const goTo = async (url: string) => {
       await page.evaluate((url) => window.history.pushState({}, '', url), url)

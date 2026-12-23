@@ -1,7 +1,7 @@
 /** Typing right in the "Uncommitted changes" tab. */
 import type { Page } from '@playwright/test'
 
-import { expect, type Person, test } from './support/fixtures.ts'
+import { canType, expect, type Person, test } from './support/fixtures.ts'
 
 const shown = (page: Page) =>
   page.locator('.cm-line').evaluateAll((lines) =>
@@ -21,14 +21,6 @@ async function openChanges({ page, session }: Person, files: Record<string, stri
   if (!isOffline) await expect.poll(() => canType(page)).toBe(true)
   return buffer
 }
-
-/** The lines show a moment before their files have connected, and until then typing in them is refused. */
-const canType = (page: Page) =>
-  page.locator('.cm-content').evaluate((dom) => {
-    const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
-    const lines = [...dom.querySelectorAll('.cm-line:not(.cm-diff-removed, .cm-diff-note)')]
-    return lines.every((line) => view.state.update({ changes: { from: view.posAtDOM(line), insert: 'x' } }).docChanged)
-  })
 
 const line = (page: Page, text: string, kind = 'added') => page.locator(`.cm-line.cm-diff-${kind}`).getByText(text, { exact: true })
 
