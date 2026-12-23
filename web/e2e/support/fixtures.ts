@@ -332,7 +332,7 @@ export class Person {
     const paths = await page.evaluate((key): string[] => {
       const { kept } = JSON.parse(sessionStorage.getItem(key) ?? '{"kept":[]}') as { kept: { address: { show: { path?: string } } }[] }
       return [...new Set(kept.flatMap(({ address }) => address.show.path ?? []))]
-    }, `typst-editor:open-tabs:${session.workspace}`)
+    }, `typst-editor:tabs:${session.workspace}`)
     const found: { path: string; text: string }[] = []
     const goTo = async (url: string) => {
       await page.evaluate((url) => window.history.pushState({}, '', url), url)

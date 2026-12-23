@@ -116,7 +116,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, sa
   const connection = useSyncExternalStore(socket.subscribe, socket.getConnection)
   const text = state === 'ready' ? file?.text : null
   const awareness = state === 'ready' ? file?.awareness : null
-  const document = state === 'ready' ? file?.docId : null
+  const document = state === 'ready' ? file?.document?.id : null
 
   // Your name and color beside your cursor in other people's editors.
   const user = useMemo(() => {
