@@ -5,6 +5,7 @@
  * Typing never waits on the network: edits go into the local Yjs document
  * (kept in IndexedDB too) and are sent when the socket is up.
  */
+import { fromBase64, toBase64 } from 'lib0/buffer'
 import * as decoding from 'lib0/decoding'
 import * as encoding from 'lib0/encoding'
 import { clearDocument, IndexeddbPersistence } from 'y-indexeddb'
@@ -128,9 +129,10 @@ function writeList(key: string, list: unknown[]) {
  * The document counts, not `path`: two files can swap names. Tabs share
  * the list and the saved copies, so any of them can send what a closed one
  * left. Each edit renews its tab's mark: removing a mark that was read before
- * the saved copy never drops an edit made after it.
+ * the saved copy never drops an edit made after it. `doc` is the whole document
+ * if the page was left with these edits: the saved copy can lack the last ones.
  */
-type Unsent = { workspace: string; docId: string; path: string; tab: string; edit: number }
+type Unsent = { workspace: string; docId: string; path: string; tab: string; edit: number; doc?: string }
 
 /** Marks from before they had a `docId` get the one last known at their path. */
 const unsentMarks = (sessionId: string): Unsent[] =>
@@ -138,6 +140,15 @@ const unsentMarks = (sessionId: string): Unsent[] =>
     const docId = mark.docId ?? localStorage.getItem(docKey(sessionId, mark.path))
     return docId ? [{ ...mark, docId }] : []
   })
+
+/** Reads what this device has of a document: the saved copy, and what `marks` hold of it. */
+async function readSaved(sessionId: string, docId: string, marks: Unsent[]): Promise<Y.Doc> {
+  const doc = new Y.Doc()
+  await new IndexeddbPersistence(storeName(sessionId, docId), doc).whenSynced
+  for (const mark of marks) if (mark.docId === docId && mark.doc) Y.applyUpdate(doc, fromBase64(mark.doc))
+  return doc
+}
+
 const sameMark = (a: Unsent, b: Unsent) => a.docId === b.docId && a.path === b.path && a.tab === b.tab && a.edit === b.edit
 
 /** The texts kept for a session, also once the session itself is gone. */
@@ -221,10 +232,9 @@ export function keepUnsentTexts(
   reason: KeptText['reason'] = 'discarded',
 ): Promise<KeptText[]> {
   return withOpenLock(sessionId, 'exclusive', async () => {
-    for (const [docId, path] of new Map(unsentMarks(sessionId).map((mark) => [mark.docId, mark.path]))) {
-      const doc = new Y.Doc()
-      const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
-      await stored.whenSynced
+    const marks = unsentMarks(sessionId)
+    for (const [docId, path] of new Map(marks.map((mark) => [mark.docId, mark.path]))) {
+      const doc = await readSaved(sessionId, docId, marks)
       try {
         // A copy with nothing in it, not even deleted text, was already set aside by another tab.
         if (doc.store.clients.size)
@@ -259,9 +269,7 @@ export async function unsentInWorkspace(workspace: string): Promise<UnsentText[]
     const marks = unsentMarks(sessionId)
     if (!marks.some((mark) => isSameWorkspace(mark.workspace, workspace))) continue
     for (const [docId, path] of new Map(marks.map((mark) => [mark.docId, mark.path]))) {
-      const doc = new Y.Doc()
-      const stored = new IndexeddbPersistence(storeName(sessionId, docId), doc)
-      await stored.whenSynced
+      const doc = await readSaved(sessionId, docId, marks)
       if (doc.store.clients.size)
         found.push({ workspace, sessionId, docId, path, text: doc.getText(TEXT).toString(), reason: 'no-access', at: Date.now() })
       doc.destroy()
@@ -570,11 +578,8 @@ export class LiveFile extends Emitter {
     if (!copy) return []
     const marks = socket.unsentIn(copy.docId)
     if (marks.every((mark) => mark.tab === socket.tab)) return marks
-    const saved = new Y.Doc()
-    const stored = new IndexeddbPersistence(storeName(socket.sessionId, copy.docId), saved)
-    await stored.whenSynced
+    const saved = await readSaved(socket.sessionId, copy.docId, marks)
     if (this.copy === copy) Y.applyUpdate(copy.doc, Y.encodeStateAsUpdate(saved), copy.stored)
-    await stored.destroy()
     saved.destroy()
     return marks
   }
@@ -587,6 +592,11 @@ export class LiveFile extends Emitter {
     await this.copy?.stored.whenSynced
     await this.readOtherTabs()
     if (this.copy) this.socket.noteUnsendable(this.copy.docId, this.path, textOf(this.copy).toString(), reason)
+  }
+
+  /** The whole document, as text to put in localStorage. */
+  encoded(): string | undefined {
+    return this.copy ? toBase64(Y.encodeStateAsUpdate(this.copy.doc)) : undefined
   }
 
   /** Stops following the file. */
@@ -662,6 +672,7 @@ export class SessionSocket extends Emitter {
     this.connect()
     window.addEventListener('online', this.reconnectNow)
     window.addEventListener('offline', this.wentOffline)
+    window.addEventListener('pagehide', this.pageLeft)
   }
 
   getConnection = () => this.connection
@@ -763,6 +774,24 @@ export class SessionSocket extends Emitter {
 
   /** The browser says the network is gone; a socket can take minutes to notice by itself. */
   private wentOffline = () => this.drop(10_000)
+
+  /**
+   * The browser throws away what the socket hasn't sent yet, and saved copies
+   * still being written, so the next page has to send it, from the marks. This
+   * page only goes on if the person comes back to it.
+   */
+  private pageLeft = () => {
+    this.drop(0)
+    const files = [...this.files.values()].map(({ file }) => file)
+    const marks = unsentMarks(this.sessionId).map((mark) =>
+      mark.tab === this.tab ? { ...mark, doc: files.find((file) => file.docId === mark.docId)?.encoded() } : mark,
+    )
+    try {
+      writeList(unsentKey(this.sessionId), marks)
+    } catch {
+      // No room for them: the marks stay as they were, and the saved copies have all but the last edits.
+    }
+  }
 
   /** Gives up on the current socket and tries a new one after `retryIn` ms. */
   private drop(retryIn: number) {
@@ -1028,6 +1057,7 @@ export class SessionSocket extends Emitter {
     window.clearTimeout(this.timer)
     window.removeEventListener('online', this.reconnectNow)
     window.removeEventListener('offline', this.wentOffline)
+    window.removeEventListener('pagehide', this.pageLeft)
     this.files.forEach(({ file }) => file.close())
     this.files.clear()
     const ws = this.ws

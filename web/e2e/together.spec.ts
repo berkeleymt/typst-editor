@@ -372,6 +372,25 @@ test('offline edits are sent again when the connection drops while they are bein
   await expectText([alice], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })
 
+test('text typed right before the page loads another file is not lost', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
+  // What Chrome does to both when it leaves a page soon after typing, but only now and then.
+  const lost = loseEdits(bob)
+  await bob.page.evaluate(() => {
+    const { add } = IDBObjectStore.prototype
+    IDBObjectStore.prototype.add = function (...args) {
+      const request = add.apply(this, args)
+      this.transaction.abort()
+      return request
+    }
+  })
+  await bob.typeAtEndOf(1, ' new')
+  await lost
+  await bob.open('other.typ')
+  await expectText([alice], 'main.typ', 'Alpha new\nBravo\nCharlie')
+})
+
 for (const change of ['renamed', 'deleted'] as const) {
   test(`text on its way when a colleague ${change} the file is not lost`, async ({ startSession }) => {
     const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
