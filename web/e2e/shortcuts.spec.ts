@@ -275,7 +275,7 @@ test('⌃- from only the preview goes to the last place, not to an older search 
   await alice.open('one.typ')
   await page.keyboard.press('Meta+Shift+f')
   await page.keyboard.type('needle')
-  await page.getByRole('dialog').getByRole('menuitem').first().click()
+  await page.getByRole('dialog').getByRole('menuitem', { name: 'needle' }).click()
   await expect(page.locator('.cm-activeLine')).toHaveText('needle')
   await expect(alice.content).toBeFocused()
   await page.keyboard.type('8Ggg')
