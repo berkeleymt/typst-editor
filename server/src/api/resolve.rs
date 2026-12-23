@@ -13,9 +13,8 @@ use super::{ApiError, bad, clean_path, ctx, files::MAX_FILE_BYTES, open_now, ses
 use crate::{
     AppState,
     auth::perms::{Access, Write},
-    collab::Reset,
     db,
-    git::ops::{self, Resolved},
+    git::ops::{self, Documents, Resolved},
     open_commit,
 };
 
@@ -48,7 +47,7 @@ async fn resolve(
     let path = clean_path(&request.path)?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    let (db, branch) = (state.db.clone(), workspace.default_branch.clone());
+    let db = state.db.clone();
     let Resolve {
         keep,
         mine_version,
@@ -64,13 +63,12 @@ async fn resolve(
     let (resolved, kept) = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<(Resolved, Option<Uuid>)> = async {
+            let done: anyhow::Result<(Resolved, Option<Uuid>, Option<Documents>)> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let file = path.clone();
-                let renames = db::session_renames(&db, session_id).await?;
-                let (resolved, before, mode, after, started_from, folder) = repo
+                let (resolved, before, mode, after, folder) = repo
                     .run(move |r| {
-                        let ops::Open { base, id: tip, .. } = open;
+                        let tip = open.id;
                         // Where the session has a folder, taking the other side
                         // replaces every file in it.
                         let folder = if replaces {
@@ -78,31 +76,33 @@ async fn resolve(
                         } else {
                             Vec::new()
                         };
-                        // Nothing to settle: taking a side would drop the other's
-                        // changes that merge cleanly.
-                        if !ops::is_conflicting(r, &branch, base, tip, &renames, &file)? {
-                            return Ok((Resolved::Stale, None, 0, None, None, folder));
-                        }
-                        let name_before = ops::name_before(r, base, tip, &renames, &file)?;
-                        let started_from = ops::started_from(r, base, &name_before)?;
                         let before = ops::read_file(r, tip, &file)?;
                         let mode = ops::mode_at(r, tip, &file)?;
                         let seen = ops::Seen {
                             mine: &mine_version,
                             theirs: &theirs_version,
                         };
-                        let resolved =
-                            ops::resolve(r, &branch, open, &file, &name_before, keep, Some(seen))?;
+                        let resolved = ops::resolve(r, open, &file, keep, seen)?;
                         let after = match &resolved {
-                            Resolved::Done(settled) => ops::read_file(r, settled.id, &file)?,
+                            Resolved::Done { open, .. } => ops::read_file(r, open.id, &file)?,
                             _ => None,
                         };
-                        Ok((resolved, before, mode, after, started_from, folder))
+                        Ok((resolved, before, mode, after, folder))
                     })
                     .await?;
-                let mut kept = None;
-                if let Resolved::Done(settled) = resolved {
-                    open_commit::replace(&db, &repo, session_id, open, settled).await?;
+                let (mut kept, mut renamed_now) = (None, None);
+                if let Resolved::Done {
+                    open: settled,
+                    renamed,
+                    main_path,
+                } = &resolved
+                {
+                    let renamed = renamed.clone();
+                    let now = open_commit::replace(&db, &repo, session_id, open, *settled, renamed)
+                        .await?;
+                    // Taking main's side can give the file main's name.
+                    let path = ops::name_after(&now.documents, &path).unwrap_or(path);
+                    renamed_now = Some(now.documents);
                     // The commit that takes this file records the session's side.
                     db::record_settled_conflict(
                         &db,
@@ -110,7 +110,7 @@ async fn resolve(
                         &path,
                         before.as_deref(),
                         mode,
-                        started_from.as_deref(),
+                        (open.main, main_path.as_deref()),
                         &user_id,
                     )
                     .await?;
@@ -127,15 +127,17 @@ async fn resolve(
                         db::save_version(&db, session_id, file, content, &user_id).await?;
                     }
                 }
-                Ok((resolved, kept))
+                Ok((resolved, kept, renamed_now))
             }
             .await;
-            let reset = matches!(done, Ok((Resolved::Done(..), _))).then_some(Reset::Reconcile);
-            (done, reset)
+            match done {
+                Ok((resolved, kept, renamed)) => (Ok((resolved, kept)), renamed),
+                Err(e) => (Err(e), None),
+            }
         })
         .await??;
     match resolved {
-        Resolved::Done(..) => Ok(Json(json!({ "saved": kept }))),
+        Resolved::Done { .. } => Ok(Json(json!({ "saved": kept }))),
         // The session view has the new versions to merge again.
         Resolved::Stale => Err(ApiError::Conflict(json!({
             "error": "the file changed since this was decided, or no longer conflicts; look again",

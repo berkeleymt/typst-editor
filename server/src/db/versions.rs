@@ -373,67 +373,25 @@ pub async fn forget_file_changes(
     Ok(())
 }
 
-/// Who edited a file goes with it when it, or the folder it is in, is renamed.
-/// `moved` is the `(from, to)` of each file that moved.
-pub async fn move_file_edits(
-    db: &PgPool,
-    session_id: Uuid,
-    moved: &[(String, String)],
-) -> Result<()> {
-    let (from, to): (Vec<&str>, Vec<&str>) =
-        moved.iter().map(|(from, to)| (&**from, &**to)).unzip();
-    let mut tx = db.begin().await?;
-    sqlx::query("DELETE FROM file_edits WHERE session_id = $1 AND path = ANY($2)")
-        .bind(session_id)
-        .bind(&to)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "UPDATE file_edits e SET path = moved.now
-         FROM unnest($2::text[], $3::text[]) AS moved (before, now)
-         WHERE e.session_id = $1 AND e.path = moved.before",
-    )
-    .bind(session_id)
-    .bind(&from)
-    .bind(&to)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO past_file_edits (session_id, path, user_id, last_edit_at)
-         SELECT e.session_id, moved.now, e.user_id, e.last_edit_at
-         FROM past_file_edits e
-         JOIN unnest($2::text[], $3::text[]) AS moved (before, now) ON e.path = moved.before
-         WHERE e.session_id = $1
-         ON CONFLICT (session_id, path, user_id) DO UPDATE
-         SET last_edit_at = greatest(past_file_edits.last_edit_at, excluded.last_edit_at)",
-    )
-    .bind(session_id)
-    .bind(&from)
-    .bind(&to)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
 /// Notes that a conflict on `path` was settled, with the session's side as it
 /// was. Settling the same file again before it is committed keeps the first:
-/// that is the side nobody had touched up yet.
+/// that is the side nobody had touched up yet. It was in conflict with the
+/// default branch's commit, which has the file at the path given with it.
 pub async fn record_settled_conflict(
     db: &PgPool,
     session_id: Uuid,
     path: &str,
     ours: Option<&[u8]>,
     ours_mode: i32,
-    base_version: Option<&str>,
+    (main_commit, main_path): (git2::Oid, Option<&str>),
     settled_by: &str,
 ) -> Result<()> {
     // Kept from the first settlement, like `ours`: later editors, such as
     // whoever writes the merged text, didn't write the session's side.
     sqlx::query(
         "INSERT INTO settled_conflicts
-             (session_id, path, ours, base_version, settled_by, ours_mode, edited_by)
-         VALUES ($1, $2, $3, $4, $5, $6, ARRAY(
+             (session_id, path, ours, main_commit, main_path, settled_by, ours_mode, edited_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, ARRAY(
              SELECT u.name FROM file_edits e JOIN users u ON u.id = e.user_id
              WHERE e.session_id = $1 AND e.path = $2
              ORDER BY e.last_edit_at DESC))
@@ -442,7 +400,8 @@ pub async fn record_settled_conflict(
     .bind(session_id)
     .bind(path)
     .bind(ours)
-    .bind(base_version)
+    .bind(main_commit.to_string())
+    .bind(main_path)
     .bind(settled_by)
     .bind(ours_mode)
     .execute(db)
@@ -455,25 +414,32 @@ pub async fn settled_conflicts(
     db: &PgPool,
     session_id: Uuid,
 ) -> Result<Vec<crate::git::ops::Settled>> {
-    type Row = (String, Option<Vec<u8>>, i32, Option<String>, Vec<String>);
+    type Row = (
+        String,
+        Option<Vec<u8>>,
+        i32,
+        Option<String>,
+        Option<String>,
+        Vec<String>,
+    );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT path, ours, ours_mode, base_version, edited_by FROM settled_conflicts
+        "SELECT path, ours, ours_mode, main_commit, main_path, edited_by
+         FROM settled_conflicts
          WHERE session_id = $1 ORDER BY path",
     )
     .bind(session_id)
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(path, ours, ours_mode, base_version, edited_by)| crate::git::ops::Settled {
-                path_before: path.clone(),
+    rows.into_iter()
+        .map(|(path, ours, ours_mode, main, main_path, edited_by)| {
+            Ok(crate::git::ops::Settled {
                 path,
                 ours,
                 ours_mode,
-                base_version,
+                main: main.as_deref().map(git2::Oid::from_str).transpose()?,
+                main_path,
                 edited_by,
-            },
-        )
-        .collect())
+            })
+        })
+        .collect()
 }

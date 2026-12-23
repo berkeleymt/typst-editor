@@ -6,14 +6,8 @@ use anyhow::{Result, ensure};
 use git2::{Oid, Repository};
 
 use super::super::likeness::{Files, files_in};
-use super::cases::{CASES, Case, START, Step};
+use super::cases::{CASES, Case, HELPERS, START, Step};
 use super::{Clash, ClashSides, Document, Moved, at_or_inside, is_inside, move_onto};
-
-const HELPERS: &str = r#"
-txt() { mkdir -p "$(dirname "$1")"; for i in $(seq "${3:-12}"); do echo "$2 line $i"; done > "$1"; }
-line() { sed -i "${2}s/.*/$3/" "$1"; }
-png() { mkdir -p "$(dirname "$1")"; printf 'PNG\0%s %s' "$2" "${3:-6}" > "$1"; }
-"#;
 
 /// A checkout for each side, with one repository behind both.
 struct Sides {
@@ -246,5 +240,26 @@ fn open_files_that_main_swaps_get_new_documents() -> Result<()> {
     )?;
     let dropped = |path: &str| (path.to_owned(), Document::Dropped);
     assert_eq!(documents, [dropped("a.typ"), dropped("b.typ")]);
+    Ok(())
+}
+
+#[test]
+fn a_file_put_where_main_moved_one_away_does_not_follow() -> Result<()> {
+    for on_ours in ["mv a.typ t; mv b.typ a.typ; mv t b.typ", "mv b.typ a.typ"] {
+        let sides = Sides::new()?;
+        let start = sides.change("main", &Files::new(), START)?;
+        let main = sides.change("main", &start, "mv a.typ c.typ")?;
+        let ours = sides.change("ours", &start, on_ours)?;
+        let mut moved = sides.move_onto(&start, &main, &ours)?;
+        for _ in 0..2 {
+            let clashes: Vec<String> = moved.clashes.iter().map(show).collect();
+            assert_eq!(clashes, ["a.typ|c.typ|a.typ"]);
+            assert_eq!(moved.ours, ours);
+            moved = sides.move_onto(&moved.base, &main, &moved.ours)?;
+        }
+        let (base, kept) = settled(&moved, &main, &moved.clashes[0], false);
+        let after = sides.move_onto(&base, &main, &kept)?;
+        ensure!(after.clashes.is_empty() && after.ours == ours);
+    }
     Ok(())
 }

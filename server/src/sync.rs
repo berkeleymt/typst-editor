@@ -6,9 +6,12 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    collab::{Reset, SessionCtx},
+    collab::SessionCtx,
     db::{self, WorkspaceRepo},
-    git::{RepoHandle, ops},
+    git::{
+        RepoHandle,
+        ops::{self, Documents},
+    },
     open_commit,
 };
 
@@ -74,28 +77,31 @@ async fn follow(
     let followed = state
         .collab
         .exclusive(&ctx, move || async move {
-            let followed: Result<bool> = async {
+            let followed: Result<Option<Documents>> = async {
                 // Read again: a commit may have moved the session and the branch meanwhile.
                 let open = db::open_commit(&db, session_id).await?;
-                let (open, moved) = repo
+                let documents = db::documents(&db, session_id).await?;
+                let (open, moved, renamed) = repo
                     .run(move |r| {
                         let open = ops::Open::read(r, open)?;
                         let head = ops::branch_head(r, &branch)?;
-                        if open.main == head {
-                            return Ok((open, open));
-                        }
-                        Ok((open, ops::follow(r, open, head)?))
+                        let documents = documents.into_iter().collect();
+                        let (moved, renamed) = open.onto(r, head, &documents)?;
+                        Ok((open, moved, renamed))
                     })
                     .await?;
                 if open == moved {
-                    return Ok(false);
+                    return Ok(None);
                 }
-                open_commit::replace(&db, &repo, session_id, open, moved).await?;
-                Ok(true)
+                let replaced =
+                    open_commit::replace(&db, &repo, session_id, open, moved, renamed).await?;
+                Ok(Some(replaced.documents))
             }
             .await;
-            let reset = matches!(followed, Ok(true)).then_some(Reset::Reconcile);
-            (followed, reset)
+            match followed {
+                Ok(renamed) => (Ok(renamed.is_some()), renamed),
+                Err(e) => (Err(e), None),
+            }
         })
         .await??;
     if followed {

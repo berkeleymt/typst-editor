@@ -21,9 +21,8 @@ use super::{
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
-    collab::Reset,
     db,
-    git::ops::{self, Resolved},
+    git::ops::{self, Documents},
     open_commit,
 };
 
@@ -102,8 +101,8 @@ enum Restored {
         path: String,
         /// The id the replaced content was saved under; `None` if there was no file.
         kept: Option<Uuid>,
-        /// The other files that went, to make room for this one.
-        removed: Vec<String>,
+        /// Files that are called something else now.
+        renamed: Documents,
     },
     /// The file already is that version: nobody edited anything.
     Unchanged {
@@ -297,33 +296,31 @@ async fn restore(
                 if undo && replaced.iter().any(|(path, _)| *path != file) {
                     return Ok(Restored::InTheWay { path: file });
                 }
-                let (mut kept, mut removed) = (None, Vec::new());
+                let mut kept = None;
                 for (path, content) in &replaced {
                     let saved = db::save_version(&db, session_id, path, content, &user_id).await?;
                     if *path == file {
                         kept = Some(saved);
                     } else {
                         db::record_file_edit(&db, session_id, path, &user_id).await?;
-                        removed.push(path.clone());
                     }
                 }
                 let files = [(file.clone(), version)];
                 let put_back = repo
                     .run(move |r| ops::put_back(r, open, &files, &author))
                     .await?;
-                open_commit::replace(&db, &repo, session_id, open, put_back).await?;
+                let renamed = Documents::new();
+                let now =
+                    open_commit::replace(&db, &repo, session_id, open, put_back, renamed).await?;
                 Ok(Restored::Done {
                     path: file,
                     kept,
-                    removed,
+                    renamed: now.documents,
                 })
             }
             .await;
             let reset = match &done {
-                Ok(Restored::Done { path, removed, .. }) => {
-                    let changed = removed.iter().chain([path]).cloned();
-                    Some(Reset::Paths(changed.collect()))
-                }
+                Ok(Restored::Done { renamed, .. }) => Some(renamed.clone()),
                 _ => None,
             };
             (done, reset)
@@ -366,6 +363,10 @@ async fn restore(
     }
 }
 
+/// The id a discarded file's content was saved under, and the name the file
+/// went back to if a rename was undone.
+type Discarded = (Option<Uuid>, Option<String>);
+
 /// Drops the session's uncommitted changes to one file, putting it back to
 /// the default branch's version: an added file goes away, a deleted one comes
 /// back. What is dropped is saved first, like a restore, and everyone in the
@@ -380,15 +381,15 @@ async fn discard_file(
     let path = clean_path(&request.path)?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    let (db, branch) = (state.db.clone(), workspace.default_branch.clone());
+    let db = state.db.clone();
     let (user_id, file) = (access.user.id.clone(), path.clone());
 
-    // `None` if the session hasn't changed the file. Else the id its content
-    // was saved under, and the name it went back to if a rename was undone.
+    let author = author(&access.user);
+    // `None` if the session hasn't changed the file.
     let discarded = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Option<(Option<Uuid>, Option<String>)>> = async {
+            let done: anyhow::Result<Option<(Discarded, Documents)>> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let renames = db::session_renames(&db, session_id).await?;
                 let path = file.clone();
@@ -425,29 +426,22 @@ async fn discard_file(
                     // The session had deleted the file: there is nothing to keep.
                     None => None,
                 };
-                // The same as settling a conflict in the default branch's favour.
                 let put_back = paths.clone();
                 let without = repo
-                    .run(move |r| {
-                        let mut without = open;
-                        for path in &put_back {
-                            let keep = ops::Keep::Theirs;
-                            let resolved =
-                                ops::resolve(r, &branch, without, path, path, keep, None)?;
-                            if let Resolved::Done(settled) = resolved {
-                                without = settled;
-                            }
-                        }
-                        Ok(without)
-                    })
+                    .run(move |r| ops::discard(r, open, &put_back, &author))
                     .await?;
-                open_commit::replace(&db, &repo, session_id, open, without).await?;
+                let renamed = Documents::new();
+                let now =
+                    open_commit::replace(&db, &repo, session_id, open, without, renamed).await?;
                 db::forget_file_changes(&db, session_id, Some(&paths)).await?;
-                Ok(Some((kept, renamed_from)))
+                Ok(Some(((kept, renamed_from), now.documents)))
             }
             .await;
-            let reset = matches!(done, Ok(Some(_))).then_some(Reset::Reconcile);
-            (done, reset)
+            match done {
+                Ok(Some((discarded, renamed))) => (Ok(Some(discarded)), Some(renamed)),
+                Ok(None) => (Ok(None), None),
+                Err(e) => (Err(e), None),
+            }
         })
         .await??;
 
@@ -489,7 +483,7 @@ struct EditedFile {
 enum RestoredAll {
     /// Each file that changed, with the id its content was saved under
     /// (`None` for a file that wasn't there).
-    Done(Vec<(String, Option<Uuid>)>),
+    Done(Vec<(String, Option<Uuid>)>, Documents),
     Edited(Vec<EditedFile>),
 }
 
@@ -563,22 +557,28 @@ async fn restore_all(
                     versions.push((path.clone(), then));
                     files.push((path, kept));
                 }
+                let mut renamed = Documents::new();
                 if !versions.is_empty() {
                     let put_back = repo
                         .run(move |r| ops::put_back(r, open, &versions, &author))
                         .await?;
-                    open_commit::replace(&db, &repo, session_id, open, put_back).await?;
+                    renamed = open_commit::replace(&db, &repo, session_id, open, put_back, renamed)
+                        .await?
+                        .documents;
                 }
-                Ok(RestoredAll::Done(files))
+                Ok(RestoredAll::Done(files, renamed))
             }
             .await;
-            let changed = matches!(&done, Ok(RestoredAll::Done(files)) if !files.is_empty());
-            (done, changed.then_some(Reset::Reconcile))
+            let changed = match &done {
+                Ok(RestoredAll::Done(files, renamed)) if !files.is_empty() => Some(renamed.clone()),
+                _ => None,
+            };
+            (done, changed)
         })
         .await??;
 
     match restored {
-        RestoredAll::Done(files) => {
+        RestoredAll::Done(files, _) => {
             for (path, _) in &files {
                 db::record_file_edit(&state.db, session.id, path, &access.user.id).await?;
             }

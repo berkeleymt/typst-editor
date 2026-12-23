@@ -234,7 +234,7 @@ pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Resu
 #[cfg(test)]
 mod tests {
     use super::super::{
-        tests::{author, edit, fixture, outside, put, start_session},
+        tests::{commit_all, edit, fixture, outside, put, start_session},
         *,
     };
     use super::*;
@@ -279,10 +279,7 @@ mod tests {
         outside(&remote, &[put("other.typ", "x")]);
 
         let session = edit(&repo, session, &[put("main.typ", "= Mine\n")]);
-        let tip = session.id;
-        let Squash::Committed(commit) =
-            squash(&repo, "main", base, tip, &author(), "Mine", &[], &[]).unwrap()
-        else {
+        let Squash::Committed(commit) = commit_all(&repo, session, "Mine") else {
             panic!("expected a commit");
         };
         assert!(push(&repo, "main", commit, &None).is_err());

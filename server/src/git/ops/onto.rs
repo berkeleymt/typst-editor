@@ -14,7 +14,7 @@ use anyhow::{Result, bail};
 use git2::Repository;
 
 use super::likeness::{Files, Likeness, Moves, is_same_kind, stays};
-use super::{Entry, folders_of, line_hunks, lines};
+use super::{Entry, changed_lines, folders_of, line_hunks, lines};
 
 /// The open commit after moving onto main.
 #[derive(Debug)]
@@ -24,7 +24,7 @@ pub struct Moved {
     pub ours: Files,
     pub clashes: Vec<Clash>,
     /// What became of open files that don't have the same name any more.
-    pub documents: BTreeMap<String, Document>,
+    pub documents: Documents,
 }
 
 /// One conflict: where the file, or folder, is in the base and on each side.
@@ -42,6 +42,34 @@ pub enum ClashSides {
 }
 
 impl Clash {
+    pub fn main(&self) -> Option<&str> {
+        match &self.sides {
+            ClashSides::Both { main, .. } | ClashSides::WeDeleted { main } => Some(main),
+            ClashSides::MainDeleted { .. } => None,
+        }
+    }
+
+    pub fn ours(&self) -> Option<&str> {
+        match &self.sides {
+            ClashSides::Both { ours, .. } | ClashSides::MainDeleted { ours } => Some(ours),
+            ClashSides::WeDeleted { .. } => None,
+        }
+    }
+
+    /// Where it is listed: at our file, or main's if we have none.
+    pub fn path(&self) -> &str {
+        match &self.sides {
+            ClashSides::Both { ours, .. } | ClashSides::MainDeleted { ours } => ours,
+            ClashSides::WeDeleted { main } => main,
+        }
+    }
+
+    /// Every name it has on a side.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        let names = [self.base.as_deref(), self.main(), self.ours()];
+        names.into_iter().flatten()
+    }
+
     fn new(base: Option<&str>, main: Option<&str>, ours: Option<&str>) -> Result<Self> {
         let sides = match (main.map(str::to_owned), ours.map(str::to_owned)) {
             (Some(main), Some(ours)) => ClashSides::Both { main, ours },
@@ -64,6 +92,37 @@ pub enum Document {
     Dropped,
 }
 
+/// By the names files had before; those not in it still have theirs.
+pub type Documents = BTreeMap<String, Document>;
+
+/// What became of the documents after `first` and then `next` happened.
+pub fn then(mut first: Documents, mut next: Documents) -> Documents {
+    for document in first.values_mut() {
+        if let Document::MovedTo(to) = document
+            && let Some(then) = next.remove(to)
+        {
+            *document = then;
+        }
+    }
+    first.append(&mut next);
+    first
+}
+
+/// What the file `path` is called now; `None` if its document was dropped.
+pub fn name_after(documents: &Documents, path: &str) -> Option<String> {
+    match documents.get(path) {
+        None => Some(path.to_owned()),
+        Some(Document::MovedTo(to)) => Some(to.clone()),
+        Some(Document::Dropped) => None,
+    }
+}
+
+/// The conflicts of an open commit that is on `main` already.
+pub fn clashes(repo: &Repository, base: &Files, main: &Files, ours: &Files) -> Result<Vec<Clash>> {
+    let likeness = Likeness::new(repo);
+    Ok(Step::take(&likeness, base, main, ours, &BTreeSet::new())?.clashes)
+}
+
 /// Moves the open commit onto `main`. `open` are the files that have a shared
 /// document, changed here or not. With the main commit it is already on, this
 /// only drops what is no longer a change or a conflict.
@@ -80,24 +139,11 @@ pub fn move_onto(
     for _ in 0..8 {
         let open = open
             .iter()
-            .filter_map(|path| match moved.documents.get(path) {
-                None => Some(path.clone()),
-                Some(Document::MovedTo(to)) => Some(to.clone()),
-                Some(Document::Dropped) => None,
-            })
+            .filter_map(|path| name_after(&moved.documents, path))
             .collect();
         let mut next = Step::take(&likeness, &moved.base, main, &moved.ours, &open)?;
         let is_done = next.base == moved.base && next.ours == moved.ours;
-        let mut documents = moved.documents;
-        for document in documents.values_mut() {
-            if let Document::MovedTo(to) = document
-                && let Some(then) = next.documents.remove(to)
-            {
-                *document = then;
-            }
-        }
-        documents.append(&mut next.documents);
-        next.documents = documents;
+        next.documents = then(moved.documents, next.documents);
         moved = next;
         if is_done {
             return Ok(moved);
@@ -262,6 +308,11 @@ impl<'a> Step<'a> {
             (None, None) => return Ok(()),
             _ => true,
         };
+        // Main moved it, and we put another file at its name: that isn't to follow.
+        let is_clash = is_clash
+            || (main_at != Some(path)
+                && ours_at == Some(path)
+                && !self.likeness.is_itself(self.base, self.ours, path)?);
         // The base keeps the old name in a clash, so main can't have another file there.
         if is_clash && main_at != Some(path) && !is_free(self.main, path) {
             return Ok(());
@@ -383,6 +434,17 @@ impl<'a> Step<'a> {
         {
             return Ok((Some(main), Some(main)));
         }
+        // What the file holds and whether it can run are changes of their own.
+        if is_same_file
+            && let (Some(base), Some(main), Some(ours)) = (base, main, ours)
+            && is_same_kind(base, main)
+            && is_same_kind(base, ours)
+            && (ours.0 == main.0 || ours.0 == base.0 || main.0 == base.0)
+        {
+            let content = if ours.0 == base.0 { main.0 } else { ours.0 };
+            let mode = if ours.1 == base.1 { main.1 } else { ours.1 };
+            return Ok((Some(main), Some((content, mode))));
+        }
         if is_same_file
             && let (Some(base), Some(main), Some(ours)) = (base, main, ours)
             && let Some(base_text) = self.likeness.text(base)?
@@ -415,6 +477,10 @@ impl<'a> Step<'a> {
             .collect();
         let moves = self.likeness.moves(self.base, self.main, &unchanged)?;
         for path in unchanged {
+            // Kept with others in a folder that main has a file for.
+            if self.result.ours.get(path) == self.ours.get(path) {
+                continue;
+            }
             let document = if let Some(to) = moves.get(path) {
                 let is_mains = self.result.ours.get(*to) == self.main.get(*to);
                 let had_room = is_free(self.ours, to) || self.ours.get(*to) == self.base.get(*to);
@@ -436,9 +502,27 @@ impl<'a> Step<'a> {
     }
 }
 
+/// `base` with the changes that `main` and `ours` both made, also where they are
+/// right next to one that only one of them made.
+fn with_shared_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<Vec<u8>> {
+    let (main_lines, our_lines) = (lines(main), lines(ours));
+    let by_main = changed_lines(base, main)?;
+    let mut lines = lines(base);
+    for (old, new) in changed_lines(base, ours)?.into_iter().rev() {
+        let is_mains = |(at, with): &(_, std::ops::Range<usize>)| {
+            *at == old && main_lines[with.clone()] == our_lines[new.clone()]
+        };
+        if by_main.iter().any(is_mains) {
+            lines.splice(old.clone(), our_lines[new.clone()].iter().copied());
+        }
+    }
+    Ok(lines.concat())
+}
+
 /// Merges three versions of a text line by line into `(base, ours)`. Lines that
 /// clash stay as they are in each; all other lines of `main` are in both.
 fn merge_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let base = &with_shared_lines(base, main, ours)?;
     #[derive(Clone, Copy, PartialEq)]
     enum By {
         Main,
@@ -506,7 +590,7 @@ fn put(files: &mut Files, path: &str, entry: Entry) -> Result<()> {
     Ok(())
 }
 
-fn is_inside(path: &str, folder: &str) -> bool {
+pub fn is_inside(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.starts_with('/'))
 }
@@ -517,7 +601,7 @@ fn has_folder(files: &Files, path: &str) -> bool {
     next.is_some_and(|(path, _)| path.starts_with(&inside))
 }
 
-fn at_or_inside(files: &Files, path: &str) -> Files {
+pub fn at_or_inside(files: &Files, path: &str) -> Files {
     let inside = format!("{path}/");
     let within = files
         .range(inside.clone()..)

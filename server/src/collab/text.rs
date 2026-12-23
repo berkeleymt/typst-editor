@@ -70,17 +70,22 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<bool> {
         if start > done {
             delta.push(Delta::retain((start - done) as u32));
         }
-        let removed = old.len() - prefix - suffix;
-        if removed > 0 {
-            delta.push(Delta::Deleted(removed as u32));
-        }
-        // After the removal, so that text someone typed offline before the old
-        // text ends up before the new text too.
+        // The new text goes in after the first removed character, so that text
+        // someone typed offline right before or after the old text ends up on
+        // the same side of the new text.
+        let removed = &old[prefix..old.len() - suffix];
+        let first = removed.chars().next().map_or(0, char::len_utf8);
         let inserted = &new[prefix..new.len() - suffix];
+        if first > 0 {
+            delta.push(Delta::Deleted(first as u32));
+        }
         if !inserted.is_empty() {
             delta.push(Delta::insert(inserted));
         }
-        done = start + removed;
+        if removed.len() > first {
+            delta.push(Delta::Deleted((removed.len() - first) as u32));
+        }
+        done = start + removed.len();
     }
     shared.apply_delta(&mut txn, delta);
     if new != text {
@@ -184,15 +189,21 @@ mod tests {
     }
 
     #[test]
-    fn text_typed_offline_before_a_replaced_line_stays_before_it() {
+    fn text_typed_offline_beside_a_replaced_line_stays_on_its_side() {
         for (server, browser) in [(1, 2), (2, 1)] {
-            let (doc, offline) = (Doc::with_client_id(server), Doc::with_client_id(browser));
-            set_text(&doc, "= Old\n").unwrap();
-            apply_update(&offline, &whole(&doc)).unwrap();
-            let typed = edit(&offline, |text, txn| text.insert(txn, 0, "// note\n"));
-            set_text(&doc, "Paragraph\n").unwrap();
-            apply_update(&doc, &typed).unwrap();
-            assert_eq!(content(&doc), "// note\nParagraph\n");
+            for (at, typed, expected) in [
+                (2, "// note\n", "a\n// note\nParagraph\nb\n"),
+                (8, " // note", "a\nParagraph // note\nb\n"),
+            ] {
+                let doc = Doc::with_client_id(server);
+                let offline = Doc::with_client_id(browser);
+                set_text(&doc, "a\né Old\nb\n").unwrap();
+                apply_update(&offline, &whole(&doc)).unwrap();
+                let typed = edit(&offline, |text, txn| text.insert(txn, at, typed));
+                set_text(&doc, "a\nParagraph\nb\n").unwrap();
+                apply_update(&doc, &typed).unwrap();
+                assert_eq!(content(&doc), expected);
+            }
         }
     }
 
