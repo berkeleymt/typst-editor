@@ -7,6 +7,7 @@ import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } fr
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
 import { nameOf } from '@/lib/paths'
+import { movedPath } from '@/lib/tree'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
@@ -52,7 +53,7 @@ const MAX_COUNTED_BYTES = 1024 * 1024
 export type CommitForm = {
   /** Null until something is typed; a draft never replaces what was. */
   typed: string | null
-  /** What was unticked, so that a file that changes later is ticked. */
+  /** What was unticked, so that a file that changes later is ticked. A moved file is in it by its old path too, as it can become a deleted and an added one. */
   left: Set<string>
 }
 export const emptyForm: CommitForm = { typed: null, left: new Set() }
@@ -92,6 +93,21 @@ export function picksOf(session: SessionView, renames: ReadonlyMap<string, strin
   return { paths, clashing, allowed, picked }
 }
 
+/** What is left out once `from`, a file or a folder, is named `to`. The changes can be those from before that or after. */
+export function leftAfterMove({ changes }: SessionView, left: ReadonlySet<string>, from: string, to: string) {
+  const kinds = new Map(changes.map((c) => [c.path, c.kind]))
+  return new Set(
+    [...left].flatMap((path) => {
+      const moved = movedPath(path, from, to)
+      const kind = kinds.get(path)
+      if (kind === 'added' || kind === 'renamed') return [moved]
+      // A folder's deleted files stay where they were.
+      const isThere = kind === 'modified' || kinds.has(moved)
+      return isThere ? [path, moved] : [path]
+    }),
+  )
+}
+
 const labelOf = (count: number) => (count === 0 ? 'Uncommitted changes' : `${count} uncommitted ${count === 1 ? 'change' : 'changes'}`)
 
 /** How much isn't on the default branch yet; opens the list of it. Not there while nothing is, unless the list is open. */
@@ -120,7 +136,10 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   const queryClient = useQueryClient()
   const { typed, left } = form
   const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
-  const tick = (paths: string[], isTicked: boolean) => setLeft(isTicked ? new Set([...left].filter((path) => !paths.some((p) => p === path || renames.get(p) === path))) : new Set([...left, ...paths]))
+  const tick = (paths: string[], isTicked: boolean) => {
+    const sides = new Set(paths.flatMap((path) => [path, renames.get(path) ?? path]))
+    setLeft(isTicked ? new Set([...left].filter((path) => !sides.has(path))) : new Set([...left, ...sides]))
+  }
 
   const { paths, clashing, allowed, picked } = picksOf(session, renames, left)
   const notes = new Map<string, string>()
