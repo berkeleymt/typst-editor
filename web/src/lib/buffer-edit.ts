@@ -33,6 +33,28 @@ export function afterEdit(edit: Edit, before: Edit | undefined): Edit | null {
 
 export const applyEdit = (text: string, { at, remove, insert }: Edit) => text.slice(0, at) + insert + text.slice(at + remove)
 
+/** Makes edits that go from the end of the text to its start and don't overlap, in time that doesn't grow with each of them. */
+export function applyEdits(text: string, edits: Edit[]): string {
+  const pieces: string[] = []
+  let end = text.length
+  for (const { at, remove, insert } of edits) {
+    pieces.push(text.slice(at + remove, end), insert)
+    end = at
+  }
+  return [...pieces, text.slice(0, end)].reverse().join('')
+}
+
+/** The same edits for a shared text, which can't cut a character in half. Ones that touch become one, so that each can look at the text as it was. */
+export function wholeEdits(text: string, edits: Edit[]): Edit[] {
+  const apart: Edit[] = []
+  for (const { at, remove, insert } of edits) {
+    const last = apart.at(-1)
+    if (last && at + remove === last.at) apart[apart.length - 1] = { at, remove: remove + last.remove, insert: insert + last.insert }
+    else apart.push({ at, remove, insert })
+  }
+  return apart.map((edit) => wholeCharacters(text, edit))
+}
+
 /** The same edit without cutting a character in half, which a shared text can't do: 😀 and 😁 have their first half in common. */
 export function wholeCharacters(text: string, edit: Edit): Edit {
   const isInside = (at: number) => /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(Math.max(at - 1, 0), at + 1))
@@ -240,14 +262,30 @@ export function rangesOf(sections: Section[], path: string, from: number, to: nu
   return ranges
 }
 
+/** The rows at a stretch, and those on both sides of it up to one of the file's text: thousands of edits at once can't each go through all rows. */
+function rowsAround(rows: Row[], from: number, to: number): Row[] {
+  let [start, end] = [0, rows.length]
+  while (start < end) {
+    const middle = (start + end) >> 1
+    if (rows[middle].to < from) start = middle + 1
+    else end = middle
+  }
+  while (end < rows.length && rows[end].from <= to) end++
+  do start--
+  while (start > 0 && !rows[start].isCurrent)
+  while (end < rows.length && !rows[end].isCurrent) end++
+  return rows.slice(Math.max(start, 0), end + 1)
+}
+
 /**
  * What replacing a stretch of the buffer means for the text of a file, in one
  * excerpt of it: removed lines in the stretch aren't part of it. Null if
  * nothing in the stretch can change.
  */
-export function editIn({ section, rows }: Excerpt, from: number, to: number, insert: string, isLast: boolean, isReplacing = false): Edit | null {
+export function editIn({ section, rows: all }: Excerpt, from: number, to: number, insert: string, isLast: boolean, isReplacing = false): Edit | null {
   if (section.source === undefined) return null
   const { text: source } = section.source
+  const rows = rowsAround(all, from, to)
   const current = rows.filter(({ isCurrent }) => isCurrent)
 
   if (from === to) {
@@ -278,7 +316,7 @@ export function editIn({ section, rows }: Excerpt, from: number, to: number, ins
   let begin = first.at + Math.max(from - first.from, 0)
   let end = last.at + Math.min(to, last.to) - last.from
   let text = insert
-  if (from <= first.from && (to > last.to || (to === last.to && isLast && from < first.from && last === rows.at(-1)))) {
+  if (from <= first.from && (to > last.to || (to === last.to && isLast && from < first.from && last === all.at(-1)))) {
     // Whole lines, with the line break after them.
     if (end < source.length) end++
     else if (begin > 0) begin--
@@ -295,7 +333,7 @@ export function editIn({ section, rows }: Excerpt, from: number, to: number, ins
     }
   }
   // All of the file, with its last line break, which isn't shown.
-  if (!isReplacing && !hasAllLines(section) && from === first.from && first === rows[0] && first.at === 0 && to === last.to && last === rows.at(-1) && isAtEnd(section, last) && /[^\n]\n$/.test(insert)) {
+  if (!isReplacing && !hasAllLines(section) && from === first.from && first === all[0] && first.at === 0 && to === last.to && last === all.at(-1) && isAtEnd(section, last) && /[^\n]\n$/.test(insert)) {
     return { at: 0, remove: source.length, insert }
   }
   if (begin === end && !(from >= first.from && from <= first.to)) return null

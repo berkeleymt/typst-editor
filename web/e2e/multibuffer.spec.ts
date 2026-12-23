@@ -14,7 +14,7 @@ import { expect, test } from '@playwright/test'
 import fc from 'fast-check'
 import * as Y from 'yjs'
 
-import { changesIn, editBetween, excerptsIn, gapsOf, rangesOf, removedAt, type Section, shownLines, textOf, wholeCharacters } from '../src/lib/buffer-edit.ts'
+import { applyEdits, changesIn, editBetween, excerptsIn, gapsOf, rangesOf, removedAt, type Section, shownLines, textOf, wholeCharacters, wholeEdits } from '../src/lib/buffer-edit.ts'
 import { type BufferFile, type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
 import { around, partsOf, showAlso, showing, showMore } from '../src/lib/excerpts.ts'
 import { foldsIn, posOf } from '../src/lib/multibuffer.ts'
@@ -667,6 +667,38 @@ test.describe('random edits', () => {
     expect(copy.getText('content').toString()).toBe('a😁b')
     // So are the second halves of these.
     expect(wholeCharacters('😀', editBetween('😀', '🨀'))).toMatchObject({ at: 0, remove: 2, insert: '🨀' })
+  })
+
+  test('thousands of edits at once are the same as one after another', () => {
+    const piece = fc.record({ keep: fc.constantFrom('', '', 'x', '😀', '\n'), old: fc.constantFrom('', 'a', '😀', '😀b'), insert: fc.constantFrom('', '😁', 'yy') })
+    fc.assert(
+      fc.property(fc.array(piece, { maxLength: 8 }), (pieces) => {
+        let text = ''
+        const edits = pieces.map(({ keep, old, insert }) => {
+          const at = text.length + keep.length
+          text += keep + old
+          return { at, remove: old.length, insert }
+        })
+        const [now, next] = [live(text), pieces.map(({ keep, insert }) => keep + insert).join('')]
+        expect(applyEdits(text, edits.toReversed())).toBe(next)
+        for (const { at, remove, insert } of wholeEdits(text, edits.toReversed())) {
+          now.text.delete(at, remove)
+          now.text.insert(at, insert)
+        }
+        expect(now.text.toString()).toBe(next)
+      }),
+    )
+    // Two characters side by side whose halves are cut, and what is there instead.
+    expect(wholeEdits('😀😀', [{ at: 3, remove: 1, insert: '\ude01' }, { at: 1, remove: 1, insert: '\ude01' }])).toEqual([{ at: 2, remove: 2, insert: '😁' }, { at: 0, remove: 2, insert: '😁' }])
+
+    const now = live('title of a line\n'.repeat(20_000))
+    const buffer = alone(now)
+    const changes = Array.from({ length: 20_000 }, (_, i) => ({ from: i * 16, to: i * 16 + 5, insert: 'heading' }))
+    const start = performance.now()
+    buffer.dispatch({ changes, userEvent: 'input.replace.all' })
+    // Around 1.5 s; it was over 10 s when each edit copied the text or went through every line.
+    expect(performance.now() - start).toBeLessThan(6000)
+    expect(now.text.toString()).toBe('heading of a line\n'.repeat(20_000))
   })
 
   test('random_multibuffer', () => {

@@ -4,7 +4,7 @@ import { Annotation, ChangeSet, EditorSelection, EditorState, type SelectionRang
 import type { DecorationSet } from '@codemirror/view'
 import type * as Y from 'yjs'
 
-import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, isSameSource, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsOf, wholeCharacters } from './buffer-edit'
+import { afterEdit, applyEdits, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, isSameSource, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsOf, wholeEdits } from './buffer-edit'
 import { compareLines } from './compare-lines'
 import { type BufferFile, liveTextOf, type Source, sourceOf } from './diff-buffer'
 import { partsAfter } from './excerpts'
@@ -139,7 +139,7 @@ function follow(sections: Section[], files: BufferFile[]) {
   }
 }
 
-/** What was typed, as edits to each file's text, to make one after another. */
+/** What was typed, as edits to each file's text, from its end to its start. */
 export type Typed = { path: string; edits: Edit[] }
 export const typed = StateEffect.define<Typed[]>()
 
@@ -253,7 +253,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   }
   const sourceNow = ({ file, source }: Section): Source => {
     const edits = byFile.get(file.path) ?? []
-    const text = edits.reduce(applyEdit, source?.text ?? '')
+    const text = applyEdits(source?.text ?? '', edits)
     return { text, parts: partsAfter(text, source?.parts ?? 'all', edits) }
   }
   const effect = typed.of([...byFile].map(([path, edits]) => ({ path, edits })))
@@ -362,11 +362,9 @@ export function save(state: EditorState, all: Typed[], undo: UndoAcross, command
   })
   const make = () => {
     for (const { text, edits } of changed) {
-      let source = text.toString()
+      const whole = wholeEdits(text.toString(), edits)
       text.doc!.transact(() => {
-        for (const edit of edits) {
-          const { at, remove, insert } = wholeCharacters(source, edit)
-          source = applyEdit(source, edit)
+        for (const { at, remove, insert } of whole) {
           // An excerpt that ends in what is replaced then ends after what is there instead.
           if (insert) text.insert(at, insert)
           if (remove > 0) text.delete(at + insert.length, remove)
