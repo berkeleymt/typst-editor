@@ -244,3 +244,38 @@ test('a file chosen in the list of changes is only shown first on that visit', a
   await page.goForward()
   await expect.poll(() => topLine(page, 30)).toBe(top)
 })
+
+test("a commit's changes come back as they were left, also after a reload", async ({ startSession }) => {
+  const long = LINES.join('\n')
+  const [alice] = await startSession({ 'a.typ': long, 'b.typ': long, 'c.typ': 'Other' }, 'Alice')
+  const { page, session } = alice
+  for (const path of ['a.typ', 'b.typ']) await alice.replace(path, long.replace('Line 100', 'Line 100!'))
+  await alice.commit('Change two files')
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await alice.open('c.typ')
+  await alice.fileRow('c.typ').dblclick()
+  await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
+  await expect(folds(page)).toHaveCount(4)
+
+  const toggle = (name: string) => page.getByRole('article').getByRole('button', { name, expanded: name === 'a.typ' })
+  await toggle('a.typ').first().click()
+  await expect(folds(page)).toHaveCount(2)
+  await folds(page).first().click()
+  await scrollTo(page, 'Line 90')
+  const top = await topLine(page, 30)
+  await page.locator('.cm-line.cm-diff-removed').click()
+
+  const isAsLeft = async () => {
+    await expect(page.locator('.cm-line.cm-diff-removed.cm-activeLine')).toHaveText('Line 100')
+    await expect.poll(() => topLine(page, 30)).toBe(top)
+    await expect(folds(page)).toHaveCount(1)
+  }
+  await page.getByRole('tab', { name: 'c.typ' }).click()
+  await expect(editor(page)).toHaveText('Other')
+  await page.getByRole('tab', { name: /Change two files/ }).click()
+  await isAsLeft()
+  await page.reload()
+  await isAsLeft()
+  await page.locator('.cm-scroller').first().evaluate((scroller) => scroller.scrollTo(0, 0))
+  await expect(page.getByRole('article').getByRole('heading', { name: 'a.typ' }).getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+})

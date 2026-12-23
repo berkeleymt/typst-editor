@@ -110,6 +110,31 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await expect(shown(page)).toHaveAccessibleName('Open the doors earlier')
 })
 
+test("a commit's files are one text that can only be read", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  await alice.commit('Change both')
+  const { page } = alice
+  await openHistory(alice)
+  await look(page, 'Change both')
+
+  const text = shown(page).getByRole('textbox', { name: 'Change both' })
+  await expect(text).toContainText('Doors open at 7.')
+  await expect(text).toContainText('Sixteen rooms.')
+  const before = await text.locator('.cm-line').allTextContents()
+  await text.getByText('Doors open at 7.').click()
+  await page.keyboard.type('x')
+  await expect(page.getByText('This is an older version, so it can only be read')).toBeVisible()
+  for (const key of ['Enter', 'Backspace', 'Delete', 'Alt+ArrowUp', 'ControlOrMeta+z']) await page.keyboard.press(key)
+  expect(await text.locator('.cm-line').allTextContents()).toEqual(before)
+
+  // One selection goes through both files.
+  await page.keyboard.press('ControlOrMeta+a')
+  expect(await page.evaluate(() => getSelection()!.toString())).toMatch(/Sixteen rooms[^]*Doors open at 7/)
+  expect(await alice.savedText('main.typ')).toBe('= Handbook\n\nDoors open at 7.\n')
+})
+
 test('commits are found by their words, person, files and id', async ({ startSession, server }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await alice.replace('main.typ', '= Handbook\n')
