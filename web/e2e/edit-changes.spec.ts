@@ -573,9 +573,10 @@ test('undo in the changes and in the file goes through a revert from the gutter 
 
 test('going to a line in the changes counts the lines of the file the cursor is in', async ({ startSession }) => {
   const rows = Array.from({ length: 30 }, (_, i) => `Row ${i + 2}`)
-  const [alice] = await startSession({ 'a.typ': `One\n${rows.join('\n')}\nEnd\n`, 'b.typ': 'Beta\nGamma\nDelta\n', 'c.typ': 'A\nB\nC\nD\nE\nF\nG\nH\n', 'd.typ': 'First\nSecond\nThird\n' }, 'Alice')
+  const [alice] = await startSession({ 'a.typ': `One\n${rows.join('\n')}\nEnd\n`, 'b.typ': 'Beta\nGamma\nDelta\n', 'c.typ': 'A\nB\nC\nD\nE\nF\nG\nH\n', 'd.typ': 'First\nSecond\nThird\n', 'e.typ': 'Same\n' }, 'Alice')
   const { page } = alice
-  await alice.open('a.typ')
+  // Not a.typ: its older text, saved in the browser, would show first, and the lines folded away would come back.
+  await alice.open('e.typ')
   expect((await page.context().request.delete(`${alice.session.api}/files/d.typ`)).ok()).toBe(true)
   await openChanges(alice, { 'a.typ': `One new\n${rows.join('\n')}\nEnd new\n`, 'b.typ': 'Beta new\nGamma\nDelta\n', 'c.typ': 'E\nF\nG new\nH\n' })
   const field = page.getByRole('textbox', { name: 'Go to line' })
