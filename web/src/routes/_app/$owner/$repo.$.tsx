@@ -62,6 +62,7 @@ import { BarGroup, Frame, Where } from '@/ui/frame'
 import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, TriangleAlert } from '@/ui/icons'
 import { Menu, type MenuEntry } from '@/ui/menu'
 import { Palette, type PaletteMode } from '@/ui/palette'
+import { nextChange, previousChange, toggleAllChanges, toggleChangeAtCursor } from '@/ui/open-change'
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
@@ -357,6 +358,7 @@ function Workspace({ slug }: { slug: string }) {
   const isSourceShown = view !== 'read' || !hasPages
   // The new file list can come before word of where the file went, so a file missing from it is still followed.
   const isFileInEditor = isSourceShown && exists && !compared && !openCommit
+  const areChangesMarked = isFileInEditor && !!sessionId && !!file && !isImage(file)
   const shownHere = compared ? (has(compared) ? compared : null) : isSourceShown ? (exists ? file : null) : compiled
   const shown = browsed || openCommit ? null : shownHere
   // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
@@ -633,6 +635,10 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
     { id: 'in-tree', title: 'Go to the open file in the file tree', shortcut: 'mod+shift+e', enabled: !!file && treeFiles.includes(file), run: goToInTree },
     { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(gotoLine) },
+    { id: 'change', title: 'Show or hide the change at the cursor', shortcut: "mod+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleChangeAtCursor) },
+    { id: 'every-change', title: 'Show or hide every change in this file', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },
+    { id: 'next-change', title: 'Go to the next change', shortcut: 'mod+f8', enabled: areChangesMarked, run: () => editor.current?.run(nextChange) },
+    { id: 'previous-change', title: 'Go to the previous change', shortcut: 'mod+shift+f8', enabled: areChangesMarked, run: () => editor.current?.run(previousChange) },
     { id: 'close', title: 'Close this file', ex: ['q', 'quit', 'wq', 'x'], enabled: !!compared || !!openCommit || !!file, run: () => (openCommit ? commitTabs.close(openCommit) : compared ? closeChanges() : file && tabs.close(file)) },
     { id: 'vim', title: vim ? 'Turn vim keys off' : 'Turn vim keys on', run: () => setVim(!vim) },
     { id: 'stop', title: 'Stop editing', enabled: !!sessionId, run: () => switchTo(false) },
