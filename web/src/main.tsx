@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createRouter, defaultParseSearch, RouterProvider } from '@tanstack/react-router'
+import { createRouter, defaultParseSearch, defaultStringifySearch, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -27,6 +27,8 @@ const router = createRouter({
     for (const [name, value] of new URLSearchParams(written)) if (/^(commit|at)$/.test(name) && /^[0-9a-f]+$/.test(value)) search[name] = value
     return search
   },
+  // `?changes` instead of `?changes=`.
+  stringifySearch: (search) => defaultStringifySearch(search).replace(/=(?=&|$)/g, ''),
 })
 
 declare module '@tanstack/react-router' {

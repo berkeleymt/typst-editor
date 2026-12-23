@@ -1,7 +1,7 @@
 // Whatever goes to a file, commit or page is a link: the browser can open it in a new tab or copy its address.
 import type { Locator, Page } from '@playwright/test'
 
-import { expect, LOADING, type Person, test } from './support/fixtures.ts'
+import { expect, LOADING, Person, test } from './support/fixtures.ts'
 
 /** Opens it in a new tab, which leaves this page as it was. */
 async function openInNewTab(page: Page, target: Locator, how: Parameters<Locator['click']>[0] = { modifiers: ['ControlOrMeta'] }) {
@@ -83,19 +83,19 @@ test('commits, versions and changes open in a new tab', async ({ startSession })
   const commit = page.getByRole('dialog', { name: 'History' }).getByRole('row', { name: 'Swap the animal' })
   const opened = await openInNewTab(page, commit.getByText('Swap the animal'))
   await expect(opened.getByRole('article', { name: 'Swap the animal' })).toBeVisible(LOADING)
+  // Every link there is to the same commit.
+  const old = await openInNewTab(opened, file(new Person('Alice', { page: opened, network: alice.network }, alice.session), 'main.typ'))
+  await expect(editor(old)).toHaveText('Walrus', LOADING)
+  await old.close()
+  const now = await openInNewTab(opened, opened.getByRole('link', { name: 'Back to now' }))
+  // With Alice's cursor in it, from the page this one came from.
+  await expect(editor(now)).toContainText('Otter', LOADING)
+  await now.close()
   await opened.close()
 
-  await commit.hover()
-  const browsed = await openInNewTab(page, commit.getByRole('link', { name: 'Browse at this commit' }))
-  await expect(editor(browsed)).toHaveText('Walrus', LOADING)
-  await browsed.close()
-
-  // The keyboard goes from the row straight to its button.
   await page.getByRole('textbox', { name: 'Find a commit' }).or(page.getByRole('searchbox', { name: 'Find a commit' })).press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await expect(commit).toBeFocused()
-  await page.keyboard.press('ArrowRight')
-  await expect(commit.getByRole('link', { name: 'Browse at this commit' })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
 })

@@ -21,6 +21,14 @@ async function ok(answer: Promise<APIResponse>): Promise<APIResponse> {
   return response
 }
 
+/** The lines of the changes show a moment before their files have connected, and until then typing in them is refused. */
+export const canType = (page: Page) =>
+  page.locator('.cm-content').evaluate((dom) => {
+    const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+    const lines = [...dom.querySelectorAll('.cm-line:not(.cm-diff-removed, .cm-diff-note)')]
+    return lines.every((line) => view.state.update({ changes: { from: view.posAtDOM(line), insert: 'x' } }).docChanged)
+  })
+
 export class Person {
   readonly name: string
   readonly page: Page
