@@ -1,6 +1,7 @@
 import { compareLines } from './compare-lines'
-import { type BufferFile, type BufferLine, linesOf, liveTextOf, quietRuns, sourceOf } from './diff-buffer'
+import { type BufferFile, type BufferLine, type Gap, linesOf, liveTextOf, quietRuns, type Source, sourceOf } from './diff-buffer'
 import type { ChangedLines } from './diff-rows'
+import { areSameParts } from './excerpts'
 
 /** A file's lines in the buffer, from a position in it on. */
 export type Section = {
@@ -8,7 +9,7 @@ export type Section = {
   lines: BufferLine[]
   from: number
   /** The file's text now, which the lines that aren't removed show; not there when a note is shown instead. */
-  source?: string
+  source?: Source
   /** Something was typed in it, and its lines aren't compared again yet. */
   isTyped?: boolean
 }
@@ -31,6 +32,46 @@ export function afterEdit(edit: Edit, before: Edit | undefined): Edit | null {
 }
 
 export const applyEdit = (text: string, { at, remove, insert }: Edit) => text.slice(0, at) + insert + text.slice(at + remove)
+
+/** Makes edits that go from the end of the text to its start and don't overlap, in time that doesn't grow with each of them. */
+export function applyEdits(text: string, edits: Edit[]): string {
+  const pieces: string[] = []
+  let end = text.length
+  for (const { at, remove, insert } of edits) {
+    pieces.push(text.slice(at + remove, end), insert)
+    end = at
+  }
+  return [...pieces, text.slice(0, end)].reverse().join('')
+}
+
+/** Whether this is between the two halves of a character. */
+const isInside = (text: string, at: number) => /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(Math.max(at - 1, 0), at + 1))
+
+/** The same edits for a shared text, which can't cut a character in half. Two that touch inside one become one; others stay apart, for what someone else types between them. */
+export function wholeEdits(text: string, edits: Edit[]): Edit[] {
+  const apart: Edit[] = []
+  for (const { at, remove, insert } of edits) {
+    const last = apart.at(-1)
+    if (last && at + remove === last.at && isInside(text, last.at)) apart[apart.length - 1] = { at, remove: remove + last.remove, insert: insert + last.insert }
+    else apart.push({ at, remove, insert })
+  }
+  return apart.map((edit) => wholeCharacters(text, edit))
+}
+
+/** The same edit without cutting a character in half, which a shared text can't do: 😀 and 😁 have their first half in common. */
+export function wholeCharacters(text: string, edit: Edit): Edit {
+  let { at, remove, insert } = edit
+  if (isInside(text, at + remove)) {
+    insert += text[at + remove]
+    remove++
+  }
+  if (isInside(text, at)) {
+    at--
+    insert = text[at] + insert
+    remove++
+  }
+  return { ...edit, at, remove, insert }
+}
 
 /** What was replaced to get from one text to the other. */
 export function editBetween(old: string, next: string): Edit {
@@ -81,21 +122,30 @@ export function moverBetween(old: string, next: string): (offset: number) => num
   }
 }
 
-/** The files one after another, with the text that `textOf` says each has. Those that are the same in `old` keep the lines they have there, as comparing takes a while. */
-export function sectionsOf(files: BufferFile[], old: Section[] = [], textOf = sourceOf): Section[] {
+/** A file that is made where another was isn't the same one. */
+export function isSameFile(a: BufferFile, b: BufferFile) {
+  const documentOf = (file: BufferFile) => ('now' in file && 'document' in file.now.id ? file.now.id.document : null)
+  const [one, other] = [documentOf(a), documentOf(b)]
+  return a.path === b.path && (!one || !other || one === other)
+}
+
+/** The files one after another, with what `sourceNow` says each has. Those that are the same in `old` keep the lines they have there, as comparing takes a while. */
+export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow = sourceOf): Section[] {
   const known = new Map(old.map((section) => [section.file.path, section]))
   const sections: Section[] = []
   let from = 0
   for (const file of files) {
     const before = known.get(file.path)
-    const source = textOf(file)
-    const isSame = before && !before.isTyped && before.source === source && isSameKind(before.file, file)
+    const source = sourceNow(file)
+    const isSame = before && !before.isTyped && isSameFile(before.file, file) && isSameSource(before.source, source) && isSameKind(before.file, file)
     const section = { file, lines: isSame ? before.lines : linesOf(file, source), from, source }
     sections.push(section)
     from = endOf(section) + 1
   }
   return sections
 }
+
+export const isSameSource = (a: Source | undefined, b: Source | undefined) => a?.text === b?.text && areSameParts(a?.parts ?? 'all', b?.parts ?? 'all')
 
 /** Whether the same source has the same lines in both. */
 function isSameKind(a: BufferFile, b: BufferFile) {
@@ -116,7 +166,8 @@ function rowsOf(section: Section): Row[] {
   if (rows) return rows
   let from = section.from
   let at = 0
-  rows = section.lines.map(({ kind, text }, index) => {
+  rows = section.lines.map(({ kind, text, gap }, index) => {
+    at += gap?.length ?? 0
     const isCurrent = kind === 'same' || kind === 'added'
     const row = { index, from, to: from + text.length, isCurrent, at }
     from = row.to + 1
@@ -133,7 +184,56 @@ function currentRows(section: Section): Row[] {
   return rows
 }
 
+/** Lines of one file with nothing left out between them. */
+type Excerpt = { section: Section; rows: Row[]; from: number; to: number }
+const foundExcerpts = new WeakMap<Section, Excerpt[]>()
+function excerptsOf(section: Section): Excerpt[] {
+  let excerpts = foundExcerpts.get(section)
+  if (excerpts) return excerpts
+  const rows = rowsOf(section)
+  const starts = rows.filter(({ index }) => index === 0 || section.lines[index].gap).map(({ index }) => index)
+  excerpts = starts.map((start, i) => {
+    const own = rows.slice(start, starts[i + 1])
+    return { section, rows: own, from: own[0].from, to: own.at(-1)!.to }
+  })
+  foundExcerpts.set(section, excerpts)
+  return excerpts
+}
+
+/** The excerpts with any of a stretch of the buffer. One that starts where a selection ends has none of it. */
+export const excerptsIn = (sections: Section[], from: number, to: number): Excerpt[] =>
+  sections
+    .filter((section) => section.from <= to && endOf(section) >= from)
+    .flatMap(excerptsOf)
+    .filter((excerpt) => excerpt.to >= from && (excerpt.from < to || excerpt.from === from || (excerpt.from === to && isLastEmpty(sections, excerpt))))
+
+/** At the end of the buffer, all that there is to select of an empty file. */
+const isLastEmpty = (sections: Section[], { section, from, to }: Excerpt) => from === to && section === sections.at(-1) && to === endOf(section)
+
+/** Whether an excerpt starts here. */
+export const isEdge = (sections: Section[], pos: number) => excerptsIn(sections, pos, pos).some(({ from }) => from === pos)
+
+/** Where in the buffer lines of a file are left out: above the first line, between two excerpts, or below the last line. */
+export function gapsOf(section: Section): { index: number; pos: number; isBelow: boolean }[] {
+  const excerpts = excerptsOf(section)
+  const gaps = excerpts.flatMap(({ from, rows }, index) => (section.lines[rows[0].index].gap ? { index, pos: from, isBelow: false } : []))
+  const last = currentRows(section).at(-1)
+  if (last && section.source && !isAtEnd(section, last)) gaps.push({ index: excerpts.length, pos: endOf(section), isBelow: true })
+  return gaps
+}
+
+/** Whether nothing of the file comes after a line of it. */
+function isAtEnd(section: Section, { at, from, to }: Row) {
+  const rest = section.source!.text.slice(at + to - from, at + to - from + 2)
+  return rest === '' || (rest === '\n' && !hasAllLines(section))
+}
+
 export type Place = { path: string; offset: number }
+
+/** The lines of a section that show the file's text or its old one, with where each is in that text. */
+export function shownLines(section: Section, side: 'now' | 'before'): { from: number; at: number; length: number }[] {
+  return side === 'before' ? removedRows(section) : currentRows(section).map(({ from, to, at }) => ({ from, at, length: to - from }))
+}
 
 /** The place in a file that a position in the buffer shows; null in a removed line or a note. */
 export function placeAt(sections: Section[], pos: number): Place | null {
@@ -148,32 +248,62 @@ export function positionOf(sections: Section[], { path, offset }: Place): number
   return row ? Math.min(row.from + offset - row.at, row.to) : null
 }
 
+/** The stretches of the buffer that show a stretch of a file: none if it is left out, and several with removed lines or a gap in the middle. */
+export function rangesOf(sections: Section[], path: string, from: number, to: number): { from: number; to: number }[] {
+  const section = sections.find(({ file }) => file.path === path)
+  const ranges: { from: number; to: number }[] = []
+  let last: Row | undefined
+  for (const row of section ? currentRows(section) : []) {
+    if (row.at > to || row.at + row.to - row.from < from) continue
+    const range = { from: row.from + Math.max(from - row.at, 0), to: Math.min(row.from + to - row.at, row.to) }
+    const isNext = last && last.index + 1 === row.index && !section!.lines[row.index].gap
+    if (isNext) ranges.at(-1)!.to = range.to
+    else ranges.push(range)
+    last = row
+  }
+  return ranges
+}
+
+/** The rows at a stretch, and those on both sides of it up to one of the file's text: thousands of edits at once can't each go through all rows. */
+function rowsAround(rows: Row[], from: number, to: number): Row[] {
+  let [start, end] = [0, rows.length]
+  while (start < end) {
+    const middle = (start + end) >> 1
+    if (rows[middle].to < from) start = middle + 1
+    else end = middle
+  }
+  while (end < rows.length && rows[end].from <= to) end++
+  do start--
+  while (start > 0 && !rows[start].isCurrent)
+  while (end < rows.length && !rows[end].isCurrent) end++
+  return rows.slice(Math.max(start, 0), end + 1)
+}
+
 /**
- * What replacing a stretch of the buffer means for the text of one of its
- * files: removed lines in the stretch aren't part of it. Null if nothing in
- * the stretch can change.
+ * What replacing a stretch of the buffer means for the text of a file, in one
+ * excerpt of it: removed lines in the stretch aren't part of it. Null if
+ * nothing in the stretch can change.
  */
-export function editIn(section: Section, from: number, to: number, insert: string, isLast: boolean, isReplacing = false): Edit | null {
-  const { source } = section
-  if (source === undefined) return null
-  const rows = rowsOf(section)
-  const current = currentRows(section)
-  const isAtEnd = (row: Row) => row === current.at(-1)
+export function editIn({ section, rows: all }: Excerpt, from: number, to: number, insert: string, isLast: boolean, isReplacing = false): Edit | null {
+  if (section.source === undefined) return null
+  const { text: source } = section.source
+  const rows = rowsAround(all, from, to)
+  const current = rows.filter(({ isCurrent }) => isCurrent)
 
   if (from === to) {
     const row = rows.find((r) => r.from <= from && from <= r.to)
     if (!row || insert === '') return null
-    if (row.isCurrent) return closed(section, { at: row.at + from - row.from, remove: 0, insert }, isAtEnd(row))
+    if (row.isCurrent) return closed(section, { at: row.at + from - row.from, remove: 0, insert }, isAtEnd(section, row))
     // A new line after a removed one goes above the line that comes next.
     if (from !== row.to || !insert.startsWith('\n')) return null
     const next = current.find((r) => r.from > from)
     if (next) return { at: next.at, remove: 0, insert: `${insert.slice(1)}\n`, lead: -1 }
     const last = current.at(-1)
-    return last ? closed(section, { at: last.at + last.to - last.from, remove: 0, insert }, true) : null
+    return last ? closed(section, { at: last.at + last.to - last.from, remove: 0, insert }, isAtEnd(section, last)) : null
   }
 
   const start = rows.find((r) => r.to === from)
-  const after = start && rows[start.index + 1]
+  const after = start && rows[rows.indexOf(start) + 1]
   if (start && after && to === after.from && (!start.isCurrent || !after.isCurrent)) {
     // Only the line break beside a removed line: join the current lines on both sides of it.
     if (!start.isCurrent && !after.isCurrent) return null
@@ -188,32 +318,29 @@ export function editIn(section: Section, from: number, to: number, insert: strin
   let begin = first.at + Math.max(from - first.from, 0)
   let end = last.at + Math.min(to, last.to) - last.from
   let text = insert
-  let lead = 0
-  if (from <= first.from && (to > last.to || (to === last.to && isLast && from < first.from && last.index === rows.length - 1))) {
+  if (from <= first.from && (to > last.to || (to === last.to && isLast && from < first.from && last === all.at(-1)))) {
     // Whole lines, with the line break after them.
     if (end < source.length) end++
     else if (begin > 0) begin--
-    if (text && !text.endsWith('\n') && !isAtEnd(last)) text += '\n'
-    else if (text && isAtEnd(last)) {
+    if (text && !text.endsWith('\n') && !isAtEnd(section, last)) text += '\n'
+    else if (text && isAtEnd(section, last)) {
       const hasBreak = end > last.at + last.to - last.from
+      // The line break above goes only if nothing is there instead.
       // Past the last line, the line break only keeps the next file apart.
       if (hasBreak || to > last.to) text = text.replace(/\n$/, '')
       const isClosed = text.endsWith('\n')
       if (hasBreak) text += '\n'
-      else if (begin < first.at) {
-        text = `\n${text}`
-        lead = 1
-      }
-      if (isClosed && to === last.to) return { at: begin, remove: end - begin, insert: text, lead }
+      else begin = first.at
+      if (isClosed && to === last.to) return { at: begin, remove: end - begin, insert: text }
     }
   }
   // All of the file, with its last line break, which isn't shown.
-  if (!isReplacing && !hasAllLines(section) && from === first.from && first.index === 0 && to === last.to && last.index === rows.length - 1 && /[^\n]\n$/.test(insert)) {
+  if (!isReplacing && !hasAllLines(section) && from === first.from && first === all[0] && first.at === 0 && to === last.to && last === all.at(-1) && isAtEnd(section, last) && /[^\n]\n$/.test(insert)) {
     return { at: 0, remove: source.length, insert }
   }
   if (begin === end && !(from >= first.from && from <= first.to)) return null
-  const edit = { at: begin, remove: end - begin, insert: text, lead }
-  return isReplacing ? edit : closed(section, edit, isAtEnd(last))
+  const edit = { at: begin, remove: end - begin, insert: text }
+  return isReplacing ? edit : closed(section, edit, isAtEnd(section, last))
 }
 
 /** Whether an empty last line is shown too, which it isn't among changes. */
@@ -221,7 +348,7 @@ const hasAllLines = ({ file }: Section) => file.kind === 'same'
 
 /** Where the last line break of a file isn't shown as a line, an empty last line needs one more. */
 function closed(section: Section, edit: Edit, isAtEnd: boolean): Edit {
-  const source = section.source ?? ''
+  const source = section.source?.text ?? ''
   if (!isAtEnd || source.endsWith('\n') || hasAllLines(section)) return edit
   const next = applyEdit(source, edit)
   return next.endsWith('\n') && edit.at + edit.remove === source.length ? { ...edit, insert: `${edit.insert}\n` } : edit
@@ -232,7 +359,7 @@ function closed(section: Section, edit: Edit, isAtEnd: boolean): Edit {
  * current lines of one file, or of whole ones. Its lines aren't compared
  * again yet. Null if removed lines are in the way.
  */
-export function editInPlace(sections: Section[], from: number, to: number, insert: string, source: string): Section[] | null {
+export function editInPlace(sections: Section[], from: number, to: number, insert: string, source: Source): Section[] | null {
   const index = sections.findLastIndex((s) => s.from <= from)
   const section = sections[index]
   const rows = rowsOf(section)
@@ -252,15 +379,23 @@ export function editInPlace(sections: Section[], from: number, to: number, inser
   if (!rows.slice(first, last + 1).every((r) => r.isCurrent)) return null
   const isSame = first === last && lines.length === 1 && lines[0] === section.lines[first].text
   const edited = lines.map((text): BufferLine => ({ kind: isSame ? section.lines[first].kind : 'added', text, words: [] }))
-  const next = { ...section, source, isTyped: true, lines: [...section.lines.slice(0, first), ...edited, ...section.lines.slice(last + 1)] }
+  const [below, ...rest] = [...edited, ...section.lines.slice(last + 1)]
+  // What is left out above lines that are gone is now above the next ones.
+  const { gap } = section.lines[first]
+  const next = { ...section, source, isTyped: true, lines: [...section.lines.slice(0, first), ...(below ? [{ ...below, gap: together(gap, below.gap) }] : []), ...rest] }
   const by = insert.length - (to - from)
   return sections.map((s, i) => (i < index ? s : i === index ? next : { ...s, from: s.from + by }))
 }
 
+const together = (a: Gap | undefined, b: Gap | undefined) => (a && b ? { length: a.length + b.length, lines: a.lines + b.lines, before: a.before + b.before } : (a ?? b))
+
 export type Fold = { from: number; to: number }
 
+/** Whole texts have nothing to fold, and excerpts already leave out what isn't asked for. */
+const canFold = ({ file, source }: Section) => file.kind !== 'same' && source?.parts === 'all'
+
 function runsOf(section: Section): Fold[] {
-  if (section.file.kind === 'same') return []
+  if (!canFold(section)) return []
   const rows = rowsOf(section)
   return quietRuns(section.lines).map(({ first, last }) => ({ from: rows[first].from, to: rows[last].to }))
 }
@@ -268,9 +403,9 @@ function runsOf(section: Section): Fold[] {
 /** What to fold: in a file that just came, every unchanged run; in others only what was folded. */
 export function foldsAfter(old: Section[], next: Section[], folds: Fold[]): Fold[] {
   return next.flatMap((section) => {
-    const before = old.find((s) => s.file.path === section.file.path)
+    const before = old.find((s) => isSameFile(s.file, section.file))
     if (before?.source === undefined || section.source === undefined) return runsOf(section)
-    const move = moverBetween(before.source, section.source)
+    const move = moverBetween(before.source.text, section.source.text)
     const was = folds.flatMap((fold) => {
       const rows = currentRows(before).filter((r) => r.from >= fold.from && r.to <= fold.to)
       if (rows.length === 0) return []
@@ -283,7 +418,7 @@ export function foldsAfter(old: Section[], next: Section[], folds: Fold[]): Fold
 
 /** The unchanged runs of a file, as far as they are in `parts` of its text. */
 export function foldsOver(section: Section, parts: Fold[]): Fold[] {
-  if (parts.length === 0) return []
+  if (parts.length === 0 || !canFold(section)) return []
   const rows = rowsOf(section)
   return quietRuns(section.lines).flatMap((run) => {
     const lines = rows.slice(run.first, run.last + 1)
@@ -295,15 +430,15 @@ export function foldsOver(section: Section, parts: Fold[]): Fold[] {
 }
 
 /** A file's removed lines, with where each is in its old text. */
-function removedRows({ lines, from }: Section) {
-  const rows: { from: number; at: number; length: number }[] = []
-  let at = 0
-  for (const { kind, text } of lines) {
-    if (kind === 'removed') rows.push({ from, at, length: text.length })
-    if (kind === 'removed' || kind === 'same') at += text.length + 1
-    from += text.length + 1
-  }
-  return rows
+function removedRows(section: Section) {
+  const { file, lines } = section
+  if (!('before' in file)) return []
+  const starts = [0]
+  for (const text of file.before.text.split('\n')) starts.push(starts.at(-1)! + text.length + 1)
+  return rowsOf(section).flatMap(({ index, from }) => {
+    const { kind, number, text } = lines[index]
+    return kind === 'removed' ? { from, at: starts[number! - 1], length: text.length } : []
+  })
 }
 
 /** Where in a file's old text a position in one of its removed lines is; null in other lines. */
@@ -326,9 +461,11 @@ function changesOf(section: Section): ShownChange[] {
   let [now, old] = [0, 0]
   let open: ShownChange | null = null
   for (const { index, from, to } of rowsOf(section)) {
-    const { kind } = section.lines[index]
-    if (kind === 'same') open = null
-    else if (!open) changes.push((open = { path: section.file.path, from, to, lines: { from: now, to: now, old_from: old, old_to: old } }))
+    const { kind, gap } = section.lines[index]
+    if (kind === 'same' || gap) open = null
+    now += gap?.lines ?? 0
+    old += gap?.before ?? 0
+    if (kind !== 'same' && !open) changes.push((open = { path: section.file.path, from, to, lines: { from: now, to: now, old_from: old, old_to: old } }))
     if (kind !== 'removed') now++
     if (kind !== 'added') old++
     if (open) Object.assign(open, { to, lines: { ...open.lines, to: now, old_to: old } })

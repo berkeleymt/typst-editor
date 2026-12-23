@@ -492,7 +492,8 @@ test("replacing thousands of matches doesn't hold up the page", async ({ startSe
   await page.getByRole('textbox', { name: 'Find' }).fill('title')
   await page.getByRole('textbox', { name: 'Replace' }).fill('heading')
   await page.getByRole('button', { name: 'replace all' }).click()
-  await expect.poll(() => alice.savedText('a.typ')).toBe(`New\n${rows('heading')}\n`)
+  // The page is done at once, but the server isn't optimized in tests and takes long for this many.
+  await expect.poll(() => alice.savedText('a.typ'), { timeout: 60_000 }).toBe(`New\n${rows('heading')}\n`)
 })
 
 for (const cursor of ['new', 'was']) {
