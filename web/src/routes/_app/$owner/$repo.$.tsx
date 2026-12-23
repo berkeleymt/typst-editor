@@ -911,13 +911,15 @@ function Workspace({ slug }: { slug: string }) {
   return (
     <>
       <Frame
+        islands
         bar={bar}
         side={
           isTreeShown && (
             <>
-              <Pane width={treeWidth}>
+              <Pane raised width={treeWidth}>
                 <FileTree
                   title="Files"
+                  flush
                   bare
                   files={treeFiles}
                   selected={file}
@@ -972,7 +974,7 @@ function Workspace({ slug }: { slug: string }) {
           <FollowRename key={`previewed ${lastPreviewed} ${has(lastPreviewed)}`} socket={socket} path={lastPreviewed} onMoved={(to) => moved(lastPreviewed, to)} />
         )}
         {isSourceShown && (
-          <Pane>
+          <Pane raised>
             <div {...stylex.props(styles.tabRow)}>
               <FileTabs paths={tabs.paths} selected={file} passing={tabs.passing} changed={new Set(changes.keys())} onKeep={tabs.keep} onSelect={show} hrefOf={hrefOfFile} onClose={closeFile} extras={extraTabs} extra={openCommit ?? (compared ? 'changes' : undefined)} />
               <div {...stylex.props(styles.tabActions)}>
@@ -1011,8 +1013,8 @@ function Workspace({ slug }: { slug: string }) {
         )}
         {hasPages && (
           <>
-            {isPreviewShown && isSourceShown && <ResizeHandle divider label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
-            <Pane width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
+            {isPreviewShown && isSourceShown && <ResizeHandle label="Resize preview" side="right" width={previewWidth} min={260} max={1100} onResize={setPreviewWidth} />}
+            <Pane raised width={isSourceShown ? previewWidth : undefined} hidden={!isPreviewShown}>
               <Preview
                 {...(opened.version && opened.main
                   ? { filesUrl: filesAtUrl(slug, opened.version.commit), version: opened.version.commit, files: opened.version.files, main: opened.main, at: opened.version.commit.slice(0, 7), live: null }

@@ -7,18 +7,17 @@ import { color, motion, radius, text } from './tokens.stylex'
 const styles = stylex.create({
   pane: { display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, overflow: 'hidden' },
   raised: {
-    borderRadius: radius.panel,
+    borderRadius: radius.float,
     borderWidth: 1,
     borderColor: color.line,
     backgroundColor: color.panel,
   },
   grow: { flexGrow: 1, flexBasis: 0 },
   hidden: { display: 'none' },
-  fixed: (width: number) => ({ width, flexShrink: 0 }),
+  // Gives way when the window is too narrow, instead of pushing the rest out.
+  fixed: (width: number) => ({ width }),
   header: { display: 'flex', alignItems: 'center', gap: 4, height: 38, paddingInlineStart: 12, paddingInlineEnd: 6, flexShrink: 0 },
-  lined: { height: 41, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.window },
-  flush: { height: 38, borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.window },
-  tinted: { backgroundColor: color.strip },
+  flush: { borderBottomWidth: 1, borderColor: color.line, backgroundColor: color.strip },
   // A shadow takes no room, so the title stays put.
   scrolled: { boxShadow: `inset 0 -1px 0 ${color.line}` },
   title: { flexGrow: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: text.small, fontWeight: 550, color: color.ink2 },
@@ -40,8 +39,6 @@ const styles = stylex.create({
       transitionDuration: motion.move,
     },
   },
-  // One line wide, with room around it to grab.
-  divider: { width: 1, zIndex: 1, backgroundColor: color.line, '::after': { insetBlock: 0, left: -1, width: 3, borderRadius: 0 }, '::before': { content: '""', position: 'absolute', insetBlock: 0, insetInline: -4 } },
   handleLit: { '::after': { backgroundColor: color.accentText } },
   handleHover: { '::after': { backgroundColor: { default: 'transparent', ':hover': color.lineStrong } } },
 })
@@ -63,12 +60,12 @@ export function Pane({ raised, width, hidden, children }: PaneProps) {
 }
 
 /**
- * `flush` is the height of the open files, so headers side by side make one row.
+ * `flush` looks like the row of open files, so headers side by side make one row.
  * `scrolled` draws a line where what is below goes under a header that has none.
  */
-export function PaneHeader({ title, lined, flush, tinted, scrolled, children }: { title: ReactNode; lined?: boolean; flush?: boolean; tinted?: boolean; scrolled?: boolean; children?: ReactNode }) {
+export function PaneHeader({ title, flush, scrolled, children }: { title: ReactNode; flush?: boolean; scrolled?: boolean; children?: ReactNode }) {
   return (
-    <div {...stylex.props(styles.header, lined && styles.lined, flush && styles.flush, tinted && styles.tinted, scrolled && !lined && !flush && styles.scrolled)}>
+    <div {...stylex.props(styles.header, flush && styles.flush, scrolled && !flush && styles.scrolled)}>
       <div {...stylex.props(styles.title)}>{title}</div>
       {children}
     </div>
@@ -83,12 +80,10 @@ type HandleProps = {
   onResize: (width: number) => void
   /** Which neighbor `width` measures. */
   side: 'left' | 'right'
-  /** A line between two flush panes, instead of a gap between two cards. */
-  divider?: boolean
 }
 
 /** Drag, or arrow keys, to share the space between two panes. */
-export function ResizeHandle({ label, width, min, max, onResize, side, divider }: HandleProps) {
+export function ResizeHandle({ label, width, min, max, onResize, side }: HandleProps) {
   const [moving, setMoving] = useState(false)
   const [focused, setFocused] = useState(false)
   // Past an end the pointer keeps going, and the edge waits for it to come back.
@@ -119,7 +114,7 @@ export function ResizeHandle({ label, width, min, max, onResize, side, divider }
       tabIndex={0}
       onFocus={(e) => setFocused(e.target.matches(':focus-visible'))}
       onBlur={() => setFocused(false)}
-      {...stylex.props(styles.handle, styles.handleHover, divider && styles.divider, (moving || focused) && styles.handleLit)}
+      {...stylex.props(styles.handle, styles.handleHover, (moving || focused) && styles.handleLit)}
     />
   )
 }

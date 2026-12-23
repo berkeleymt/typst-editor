@@ -21,7 +21,8 @@ const styles = stylex.create({
     color: color.ink3,
     fontVariantNumeric: 'tabular-nums',
   },
-  roomy: { height: 32, gap: 10, paddingInline: 8 },
+  // The room below matches what the eye sees between the text and the panels above.
+  roomy: { height: 36, gap: 10, paddingInline: 8, paddingBottom: 4 },
   item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap', cursor: 'default' },
   hovered: { backgroundColor: color.hover, color: color.ink },
   space: { flexGrow: 1 },
@@ -32,9 +33,6 @@ const styles = stylex.create({
   userHovered: { backgroundColor: color.hover },
   words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
   where: { color: color.ink3, fontSize: text.small },
-  mode: { fontSize: text.micro, fontWeight: 600, letterSpacing: '0.03em', backgroundColor: color.pressed, color: color.ink2 },
-  insert: { backgroundColor: color.okSoft, color: color.ok },
-  visual: { backgroundColor: color.accentSoft, color: color.accentText },
 })
 
 /** `roomy` for the one along the bottom of the window. */
@@ -145,10 +143,4 @@ export function UsedBy({ users, onOpen, hrefOf }: { users: { path: string; throu
 }
 
 /** Vim's mode, as `CodeEditor` reports it. */
-export function VimMode({ mode }: { mode: string }) {
-  return (
-    <span {...stylex.props(styles.item, styles.mode, mode === 'insert' && styles.insert, mode.startsWith('visual') && styles.visual)}>
-      {mode.toUpperCase()}
-    </span>
-  )
-}
+export const VimMode = ({ mode }: { mode: string }) => <StatusItem>{mode.toUpperCase()}</StatusItem>
