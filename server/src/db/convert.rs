@@ -55,8 +55,8 @@ pub async fn make_open_commits(conn: &mut PgConnection, repos: &Repos) -> Result
         .with_context(|| format!("session {id} of workspace {workspace} has no open commit"))?;
     }
 
-    let only_closed: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT w.id, w.default_branch FROM workspaces w
+    let only_closed: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT w.id, w.repo, w.default_branch FROM workspaces w
          WHERE NOT EXISTS (
                  SELECT 1 FROM edit_sessions s WHERE s.workspace_id = w.id AND s.status = 'open')
            AND EXISTS (
@@ -65,14 +65,34 @@ pub async fn make_open_commits(conn: &mut PgConnection, repos: &Repos) -> Result
     )
     .fetch_all(&mut *conn)
     .await?;
-    for (workspace, branch) in only_closed {
-        make(conn, repos, Uuid::new_v4(), workspace, move |r| {
-            ops::Open::new(r, ops::branch_head(r, &branch)?)
-        })
-        .await
-        .with_context(|| format!("workspace {workspace} has no session for its saved versions"))?;
+    for (workspace, repo, branch) in only_closed {
+        let made = async {
+            fetch_if_gone(repos, workspace, &repo, &branch).await?;
+            make(conn, repos, Uuid::new_v4(), workspace, move |r| {
+                ops::Open::new(r, ops::branch_head(r, &branch)?)
+            })
+            .await
+        };
+        made.await.with_context(|| {
+            format!("workspace {workspace} has no session for its saved versions")
+        })?;
     }
     Ok(())
+}
+
+/// Gets the default branch from the remote if the clone was lost: with nothing
+/// uncommitted, all of it is there.
+async fn fetch_if_gone(repos: &Repos, workspace: Uuid, repo: &str, branch: &str) -> Result<()> {
+    let repo = repos.get(workspace, repo).await?;
+    let name = branch.to_owned();
+    if repo
+        .run(move |r| Ok(ops::branch_head(r, &name).is_ok()))
+        .await?
+    {
+        return Ok(());
+    }
+    let (name, token) = (branch.to_owned(), repo.token().await?);
+    repo.run_remote(move |r| ops::fetch(r, &name, &token)).await
 }
 
 async fn make(
