@@ -19,7 +19,7 @@ export type Tabs = {
   passing: Tab | null
 }
 
-const storageKey = (workspace: string) => `typst-editor:tabs:${workspace}`
+const storageKey = (workspace: string) => `typst-editor:tab-list:${workspace}`
 
 export const allTabs = ({ kept, passing }: Tabs) => (passing ? [...kept, passing] : kept)
 

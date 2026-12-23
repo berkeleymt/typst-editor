@@ -141,7 +141,7 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
   const canType = canEdit && !images && !isBinary && before !== undefined && after !== undefined
   const { file, state } = useLiveFile(socket, canType ? path : null, ignore)
   const live = state === 'ready' ? (file?.text ?? undefined) : undefined
-  const document = live && (file?.docId ?? undefined)
+  const document = live && (file?.document?.id)
   const { base_commit } = session
 
   const read = useCallback((): BufferFile => {
