@@ -15,6 +15,7 @@ export function diffRows(before: string, after: string): DiffRow[] {
   const rows: DiffRow[] = []
   let oldNumber = 1
   let newNumber = 1
+  let compared = 0
   const [old, next] = [linesOf(before), linesOf(after)]
   // Texts with too little in common to compare in time are shown as replaced.
   const parts = compareLines(old, next, 1000) ?? [
@@ -35,7 +36,13 @@ export function diffRows(before: string, after: string): DiffRow[] {
       const row: DiffRow = { same: false }
       if (j < removed.length) row.before = plain(oldNumber++, removed[j])
       if (j < added.length) row.after = plain(newNumber++, added[j])
-      if (row.before && row.after) markWords(row.before, row.after, removed[j], added[j])
+      if (row.before && row.after) {
+        const length = removed[j].length + added[j].length
+        if (length <= MAX_WORDS_LENGTH && compared + length <= MAX_COMPARED) {
+          compared += length
+          markWords(row.before, row.after, removed[j], added[j])
+        }
+      }
       rows.push(row)
     }
   }
@@ -63,9 +70,10 @@ export function countLines(before: string, after: string): { added: number; remo
 
 /** Longer lines take too long to compare word by word. */
 const MAX_WORDS_LENGTH = 5000
+/** The changed lines after this many characters of them are shown without their changed words, so that a big rewritten file doesn't freeze the page. */
+const MAX_COMPARED = 200_000
 
 function markWords(before: Line, after: Line, oldText: string, newText: string) {
-  if (oldText.length + newText.length > MAX_WORDS_LENGTH) return
   const words = diffWordsWithSpace(oldText, newText)
   const kept = words.filter((w) => !w.added && !w.removed).reduce((n, w) => n + w.value.trim().length, 0)
   // Lines with little in common are a replacement; marking scraps of them only adds noise.
