@@ -45,7 +45,7 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
   if (error) return <Note>Couldn't load this conflict: {error.message}</Note>
   if (!ours.data || !theirs.data || !result.data) return <Loading />
 
-  const side = (names: string[], where: string, source: string, path: string, content: Content, divided = false) => {
+  const side = (names: string[], where: string, source: string, named: string, content: Content, divided = false) => {
     const who = new Intl.ListFormat('en').format(names) || where
     return (
       <div role="group" aria-label={who} {...stylex.props(styles.side, divided && styles.divided)}>
@@ -57,7 +57,7 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
           </span>
         </span>
         {onRestore && content.kind !== 'missing' && (
-          <Button size="sm" isDisabled={isRestoring} onPress={() => onRestore({ path, commit: source })}>
+          <Button size="sm" isDisabled={isRestoring} onPress={() => onRestore({ path: named, of: path, commit: source })}>
             Restore this
           </Button>
         )}

@@ -9,8 +9,8 @@ use git2::{Oid, Repository};
 use serde::Serialize;
 
 use super::{
-    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, Replaced,
-    SETTLED_TRAILER, content_entry, entry_at, file_entry, is_inside, list_files,
+    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, Open, Replaced,
+    SETTLED_TRAILER, content_entry, entry_at, file_at, file_entry, is_inside, list_files, tree_of,
 };
 use crate::git::parts;
 
@@ -647,6 +647,56 @@ pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String
         next = commit.parent(0).ok();
     }
     Ok(authors)
+}
+
+/// Which of `paths` are something else in the open commit than at `seen`, with
+/// the names of who changed them on the default branch since. `seen` can be an
+/// earlier open commit or one of the branch's own.
+pub fn changed_since(
+    repo: &Repository,
+    changes: &ChangesCache,
+    seen: Oid,
+    open: Open,
+    paths: Vec<String>,
+) -> Result<Vec<(String, Vec<String>)>> {
+    let Ok(then) = repo.find_commit(seen).and_then(|commit| commit.tree()) else {
+        return Ok(paths.into_iter().map(|path| (path, Vec::new())).collect());
+    };
+    let now = tree_of(repo, open.id)?;
+    let is_changed = |path: &String| file_at(&then, path) != file_at(&now, path);
+    let mut changed: Vec<(String, Vec<String>)> = paths
+        .into_iter()
+        .filter(is_changed)
+        .map(|path| (path, Vec::new()))
+        .collect();
+    let mut walk = repo.revwalk()?;
+    walk.simplify_first_parent()?;
+    walk.push(open.main)?;
+    walk.hide(Open::read(repo, seen).map_or(seen, |seen| seen.main))?;
+    for commit in walk {
+        let commit = repo.find_commit(commit?)?;
+        let files = changes.of(repo, &commit)?;
+        for (path, by) in &mut changed {
+            let is_about =
+                |file: &ChangedFile| file.path == *path || file.renamed_from() == Some(path);
+            if files.iter().any(is_about) {
+                let names = people(&commit)?.into_iter();
+                by.extend(names.filter(|name| !by.contains(name)).collect::<Vec<_>>());
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// The names of everyone a commit is by.
+fn people(commit: &git2::Commit) -> Result<Vec<String>> {
+    let author = String::from_utf8_lossy(commit.author().name_bytes()).into_owned();
+    let message = String::from_utf8_lossy(commit.message_bytes());
+    let others = message.lines().filter_map(|line| {
+        let (name, _) = line.strip_prefix("Co-authored-by: ")?.split_once(" <")?;
+        Some(name.to_owned())
+    });
+    Ok([author].into_iter().chain(others).collect())
 }
 
 /// Every path a file has had in the branch's last `limit` commits leading up

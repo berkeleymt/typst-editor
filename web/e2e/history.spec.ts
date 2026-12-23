@@ -324,7 +324,7 @@ test('a file is restored from the history, and what it replaced is kept', async 
   await bob.replace('main.typ', "Bob's draft.\n")
   await restoreFile(page, 'main.typ')
   const warning = page.getByRole('alertdialog', { name: 'Replace newer edits?' })
-  await expect(warning).toContainText('Bob edited main.typ')
+  await expect(warning).toContainText('main.typ changed since you opened this version, with edits by Bob')
   await warning.getByRole('button', { name: 'Cancel' }).click()
   expect(await alice.savedText('main.typ')).toBe("Bob's draft.\n")
 
@@ -513,17 +513,17 @@ test('the whole workspace is restored without committing it', async ({ startSess
   await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('extra.typ')
 })
 
-test("others' edits are not replaced unasked when their times can't be read", async ({ startSession }) => {
+test("others' edits are not replaced unasked when what was there can't be read", async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await bob.replace('main.typ', "Bob's draft.\n")
 
   const { page } = alice
-  await page.route('**/edits?*', (route) => route.fulfill({ status: 500, json: { error: 'Broken' } }))
+  await page.route('**/open-commit', (route) => route.fulfill({ status: 500, json: { error: 'Broken' } }))
   await openHistory(alice)
   await look(page, 'Change main.typ, chapters/rooms.typ')
   await expect(shown(page).getByRole('button', { name: 'Undo change main.typ' })).toBeEnabled()
   await restoreFile(page, 'main.typ')
-  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('Bob edited main.typ')
+  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('main.typ changed since you opened this version, with edits by Bob')
   expect(await alice.savedText('main.typ')).toBe("Bob's draft.\n")
 })
 
@@ -544,8 +544,50 @@ test('restoring one file still warns about newer edits to the others', async ({ 
   await expect(version(page, 'Saved copy of main.typ')).toBeVisible()
   await page.keyboard.press('Escape')
   await restoreFile(page, 'chapters/rooms.typ')
-  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('Bob edited chapters/rooms.typ')
+  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('chapters/rooms.typ changed since you opened this version, with edits by Bob')
   expect(await alice.savedText('chapters/rooms.typ')).toBe("Bob's rooms.\n")
+})
+
+test('edits of a session that starts while a version is open are not replaced unasked', async ({ openWorkspace }) => {
+  const [reader, writer] = await openWorkspace(FILES, 'Alice', 'Bob')
+  const { page } = reader
+  await openHistory(reader)
+  await look(page, 'Change main.typ, chapters/rooms.typ')
+  const more = shown(page).getByRole('button', { name: 'More actions for main.typ' })
+  await more.click()
+  await expect(page.getByRole('menuitem', { name: 'Restore this version' })).toBeEnabled()
+  await page.keyboard.press('Escape')
+  const [bob] = await writer.startEditing([writer])
+  await bob.replace('main.typ', "Bob's draft.\n")
+
+  await restoreFile(page, 'main.typ')
+  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('with edits by Bob')
+  expect(await bob.savedText('main.typ')).toBe("Bob's draft.\n")
+})
+
+test('both sides of a conflict in a renamed file can be restored in turn', async ({ startSession, server }) => {
+  const text = (end: string) => `Alpha\nBravo\nCharlie\n${end}\n`
+  const [alice] = await startSession({ 'draft.typ': text('Delta') }, 'Alice')
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.replace('final.typ', text('Mine'))
+  server.push(alice.session.repo, { 'draft.typ': text('Theirs') })
+  await alice.settle('final.typ', 'mine')
+  await alice.commit('Settle')
+  // Another file gets the name that main had for it.
+  await alice.replace('draft.typ', 'Another draft.\n')
+
+  const { page } = alice
+  await openHistory(alice)
+  await look(page, 'Settle')
+  for (const [who, end] of [
+    ['Outsider', 'Theirs'],
+    ['Alice', 'Mine'],
+  ]) {
+    await shown(page).getByRole('group', { name: who }).getByRole('button', { name: 'Restore this' }).click()
+    await confirmRestore(page)
+    await expect.poll(() => alice.savedText('final.typ')).toBe(text(end))
+  }
+  expect(await alice.savedText('draft.typ')).toBe('Another draft.\n')
 })
 
 test('a settled conflict keeps both originals, and either can be restored', async ({ startSession, server }) => {
