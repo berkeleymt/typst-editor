@@ -1,3 +1,4 @@
+import { compareLines } from './compare-lines'
 import { type BufferFile, type BufferLine, linesOf, quietRuns } from './diff-buffer'
 
 /** A file's lines in the buffer, from a position in it on. */
@@ -42,6 +43,39 @@ export function editBetween(old: string, next: string): Edit {
 export function moveThrough(offset: number, { at, remove, insert }: Edit) {
   if (offset <= at) return offset
   return offset >= at + remove ? offset - remove + insert.length : at
+}
+
+/** Where places in `old` are in `next`, which can differ from it in several places. A place in an unchanged line stays in that line. */
+export function moverBetween(old: string, next: string): (offset: number) => number {
+  const edit = editBetween(old, next)
+  const from = edit.at === 0 ? 0 : old.lastIndexOf('\n', edit.at - 1) + 1
+  const lineEnd = old.indexOf('\n', edit.at + edit.remove)
+  const after = lineEnd < 0 ? 0 : old.length - lineEnd
+  const [before, now] = [old, next].map((text) => text.slice(from, text.length - after).split('\n'))
+  const parts = old && (before.length > 1 || now.length > 1) ? compareLines(before, now, 200) : null
+  if (!parts) return (offset) => moveThrough(offset, edit)
+
+  const textOf = (lines: string[]) => lines.map((line) => `${line}\n`).join('')
+  /** Stretches of `old` up to `end`, and how places in each move. */
+  const stretches: { end: number; by: number; edit: Edit }[] = [{ end: from, by: 0, edit: { at: from, remove: 0, insert: '' } }]
+  let [at, by] = [from, 0]
+  const add = (was: string, is: string) => {
+    const change = editBetween(was, is)
+    stretches.push({ end: at + was.length, by, edit: { ...change, at: at + change.at } })
+    at += was.length
+    by += is.length - was.length
+  }
+  for (let i = 0; i < parts.length; i++) {
+    const { added, removed, value } = parts[i]
+    const text = textOf(value)
+    if (removed) add(text, parts[i + 1]?.added ? textOf(parts[++i].value) : '')
+    else if (added) add('', text)
+    else add(text, text)
+  }
+  return (offset) => {
+    const stretch = stretches.find(({ end }) => offset < end)
+    return Math.min(stretch ? moveThrough(offset, stretch.edit) + stretch.by : offset + by, next.length)
+  }
 }
 
 export function sectionsOf(files: BufferFile[], readLines = linesOf): Section[] {
@@ -216,12 +250,12 @@ export function foldsAfter(old: Section[], next: Section[], folds: Fold[]): Fold
   return next.flatMap((section) => {
     const before = old.find((s) => s.file.path === section.file.path)
     if (before?.source === undefined || section.source === undefined) return runsOf(section)
-    const edit = editBetween(before.source, section.source)
+    const move = moverBetween(before.source, section.source)
     const was = folds.flatMap((fold) => {
       const rows = currentRows(before).filter((r) => r.from >= fold.from && r.to <= fold.to)
       if (rows.length === 0) return []
       const last = rows.at(-1)!
-      return { from: moveThrough(rows[0].at, edit), to: moveThrough(last.at + last.to - last.from, edit) }
+      return { from: move(rows[0].at), to: move(last.at + last.to - last.from) }
     })
     if (was.length === 0) return []
     const rows = rowsOf(section)

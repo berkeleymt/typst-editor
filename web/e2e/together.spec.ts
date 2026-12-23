@@ -179,18 +179,65 @@ test('switching vim keys on or off keeps one undo history', async ({ startSessio
 test('each vim change is its own undo step', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.useVim()
-  // Letters half a second apart are separate steps too. With the clock stopped, only vim's commands make steps.
-  await alice.page.clock.setFixedTime(new Date())
   await alice.open('main.typ')
   await alice.goToEndOf(1)
   for (const key of ['x', 'x', '0', 'c', 'w']) await alice.page.keyboard.press(key)
-  await alice.page.keyboard.type('Beta')
+  // However long the pauses are.
+  await alice.page.waitForTimeout(700)
+  await alice.page.keyboard.type('Be')
+  await alice.page.waitForTimeout(700)
+  await alice.page.keyboard.type('ta')
   await alice.page.keyboard.press('Escape')
   await expectText([alice], 'main.typ', 'Beta\nBravo\nCharlie')
   await alice.undo()
   await expectText([alice], 'main.typ', 'Alp\nBravo\nCharlie')
   await alice.undo()
   await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
+
+  // Moving the cursor while typing starts a new one.
+  await alice.page.keyboard.type('Aone')
+  await alice.page.keyboard.press('ArrowLeft')
+  await alice.page.keyboard.type('two')
+  await alice.page.keyboard.press('Escape')
+  await expectText([alice], 'main.typ', 'Alphontwoe\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alphone\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
+
+  // So does going to a line.
+  await alice.page.keyboard.type('Aone')
+  await alice.page.keyboard.press('ControlOrMeta+Alt+g')
+  await alice.page.getByLabel('Go to line').fill('3')
+  await alice.page.keyboard.press('Enter')
+  await alice.page.keyboard.type('two')
+  await alice.page.keyboard.press('Escape')
+  await expectText([alice], 'main.typ', 'Alphone\nBravo\ntwoCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alphone\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
+})
+
+test('clicking in the preview while typing with vim keys starts a new undo step', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Alpha\n\nBravo' }, 'Alice')
+  await alice.useVim()
+  await alice.open('main.typ')
+  const bravo = alice.preview.getByText('Bravo')
+  await expect(bravo).toBeAttached(LOADING)
+  await alice.goToEndOf(1)
+  await alice.page.keyboard.type('Aone')
+  await expect(alice.preview.getByText('Alphaone')).toBeAttached()
+  const box = (await bravo.boundingBox())!
+  await alice.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await expect(alice.page.locator('.cm-activeLine')).toContainText('Bra')
+  await alice.page.keyboard.type('two')
+  await alice.page.keyboard.press('Escape')
+  await expect.poll(() => alice.text()).toMatch(/^Alphaone\n\n(?=.*two).+$/)
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alphaone\n\nBravo')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alpha\n\nBravo')
 })
 
 for (const command of ['q', 'wq']) {

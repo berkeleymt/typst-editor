@@ -163,6 +163,70 @@ test("a colleague's typing moves neither the cursor nor what is folded", async (
   await expect(fold).toHaveCount(0)
 })
 
+const around = (first: string, last: string) => `${first}\n${Array.from({ length: 30 }, (_, i) => `Row ${i}`).join('\n')}\n${last}`
+
+test('changes from elsewhere in two places move neither the cursor nor what is folded between them', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': around('Old', 'Old end') }, 'Alice')
+  const { page, session: { api } } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': around('New', 'New end') })
+  const fold = page.getByRole('button', { name: 'unchanged lines' })
+  await expect(fold).toHaveText('24 unchanged lines')
+  await page.locator('.cm-line').getByText('Row 1', { exact: true }).click()
+  await page.keyboard.press('End')
+  expect((await page.context().request.put(`${api}/files/a.typ`, { data: around('Newer\nline', 'Newer end') })).ok()).toBe(true)
+  await expect(line(page, 'Newer end')).toBeVisible()
+  await expect(fold).toHaveText('24 unchanged lines')
+  await page.keyboard.type('!')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(around('Newer\nline', 'Newer end').replace('Row 1\n', 'Row 1!\n'))
+})
+
+for (const last of ['End', 'New end']) {
+  test(`lines that come right above a selection stay out of it, with ${last === 'End' ? 'no other change' : 'another change'}`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'Old\nKeep\nMore\nEnd' }, 'Alice')
+    const { page, session: { api } } = alice
+    await alice.open('a.typ')
+    await openChanges(alice, { 'a.typ': 'New\nKeep\nMore\nEnd' })
+    await page.locator('.cm-line').getByText('Keep', { exact: true }).click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Shift+End')
+    expect((await page.context().request.put(`${api}/files/a.typ`, { data: `New\nAbove\nKeep\nMore\n${last}` })).ok()).toBe(true)
+    await expect(line(page, 'Above')).toBeVisible()
+    await page.keyboard.type('Mine')
+    await expect.poll(() => alice.savedText('a.typ')).toBe(`New\nAbove\nMine\nMore\n${last}`)
+  })
+}
+
+test('the cursor in an empty file stays at its start when text comes in', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'Old' }, 'Alice')
+  const { page, session: { api } } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': '' })
+  await line(page, 'Old', 'removed').click()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.type('x')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('x')
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('')
+  expect((await page.context().request.put(`${api}/files/a.typ`, { data: 'One\nTwo\n' })).ok()).toBe(true)
+  await expect(line(page, 'Two')).toBeVisible()
+  await page.keyboard.type('Mine ')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('Mine One\nTwo\n')
+})
+
+test('unchanged lines stay folded when a reload shows a saved older text first', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': around('Old', 'Old end'), 'main.typ': 'Main' }, 'Alice')
+  const { page, session: { api } } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': around('New', 'New end') })
+  await line(page, 'New end').click()
+  await page.goto('about:blank')
+  expect((await page.context().request.put(`${api}/files/a.typ`, { data: around('Newer', 'Newer end') })).ok()).toBe(true)
+  await page.goBack()
+  await expect(line(page, 'Newer')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'unchanged lines' })).toHaveText('24 unchanged lines')
+})
+
 test('Windows line endings, pasted lines and a rename keep working', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'One\r\nTwo\r\n', 'b.typ': 'Beta\n' }, 'Alice')
   const { page, session: { api } } = alice
@@ -472,6 +536,19 @@ for (const files of [{ 'a.typ': 'one\ntwo\n' }, { 'a.typ': 'one\n', 'b.typ': 'tw
     await page.keyboard.press('u')
     await expect.poll(saved).toBe('one\ntwo\n')
     await page.keyboard.press('Control+r')
+    await expect.poll(saved).toBe('ne\nwo\n')
+
+    // Undo leaves one cursor in a file.
+    await page.keyboard.press('Escape')
+    await line(page, 'ne').click()
+    for (const key of ['0', 'Control+Alt+ArrowDown', 'c', 'w']) await page.keyboard.press(key)
+    for (const typed of ['Hi', '!']) {
+      await page.waitForTimeout(700)
+      await page.keyboard.type(typed)
+    }
+    await page.keyboard.press('Escape')
+    await expect.poll(saved).toBe('Hi!\nHi!\n')
+    await page.keyboard.press('u')
     await expect.poll(saved).toBe('ne\nwo\n')
   })
 }
