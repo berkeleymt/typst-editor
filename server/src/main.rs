@@ -5,6 +5,7 @@ mod config;
 mod db;
 mod drafts;
 mod git;
+mod open_commit;
 mod sync;
 mod typst;
 
@@ -50,7 +51,6 @@ async fn serve() -> Result<()> {
 
     let config = Arc::new(Config::from_env()?);
     git::set_remote_timeout(config.git_timeout)?;
-    let db = db::connect(&config.database_url).await?;
     let oidc = Arc::new(auth::Oidc::discover(&config).await?);
     let github = match &config.github_app {
         Some((id, key)) => Some(Arc::new(git::github::GithubApp::new(id.clone(), key)?)),
@@ -61,6 +61,8 @@ async fn serve() -> Result<()> {
         config.git_remote_base.clone(),
         github,
     );
+    let db = db::connect(&config.database_url, &repos).await?;
+    open_commit::remove_unused(&db, &repos).await?;
     let state = AppState {
         config: config.clone(),
         db: db.clone(),

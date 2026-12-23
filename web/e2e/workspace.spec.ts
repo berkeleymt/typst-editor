@@ -265,6 +265,22 @@ test('Escape while composing text leaves the list of changes open', async ({ sta
   await expect(panel).toBeHidden()
 })
 
+test('Ctrl+Enter while composing text does not commit', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page, session } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' more')
+  const panel = await alice.openChanges()
+  const description = panel.getByLabel('What changed')
+  await description.fill('Half')
+  await description.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, metaKey: true, isComposing: true })
+  await description.fill('Whole')
+  await description.press('ControlOrMeta+Enter')
+  await expect(page.getByText('Committed to main')).toBeVisible()
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  expect(entries[0].summary).toBe('Whole')
+})
+
 test('a button shrinks while it is clicked, not while what it opened is open', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
@@ -900,10 +916,9 @@ test('committing one of two changed files leaves the other uncommitted', async (
   expect(server.read(repo, 'other.typ')).toBe('Other from Bob')
 })
 
-test('a workspace is read only until Edit, and pressing it together starts one session', async ({ startSession, server }) => {
-  const people = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+test('a workspace is read only until Edit, and pressing it together starts one session', async ({ openWorkspace, server }) => {
+  const people = await openWorkspace({ 'main.typ': 'Main' }, 'Alice', 'Bob')
   const [alice, bob] = people
-  await alice.discardSession()
   for (const { page, session } of people) {
     await page.goto(session.page('main.typ'))
     await page.locator('.cm-content').click()

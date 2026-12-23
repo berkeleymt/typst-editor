@@ -2,7 +2,6 @@ import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { Button as AriaButton, type ButtonProps as AriaButtonProps, Link, type LinkProps, ToggleButton } from 'react-aria-components'
 
-import { Icons } from './icons'
 import { Spinner } from './feedback'
 import { cls, shared } from './styles'
 import { color, motion, radius, text } from './tokens.stylex'
@@ -138,7 +137,7 @@ export function IconToggle({ label, keys, size = 'md', side, children, isSelecte
         isDisabled={isDisabled}
         className={(s) => cls(...look('ghost', size, s), styles.square, s.isSelected && !plain && styles.ghostOn)}
       >
-        <Icons on={isSelected}>{children}</Icons>
+        {children}
       </ToggleButton>
     </Tooltip>
   )

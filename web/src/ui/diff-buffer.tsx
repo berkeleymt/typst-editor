@@ -488,6 +488,17 @@ const folding = codeFolding({
   },
 })
 
+/** Where the lines of a file as it is now start in the buffer, or the removed ones when it is deleted. */
+function numberedRows({ lines, from }: Section) {
+  const rows = lines.map(({ kind, number, text }) => {
+    const row = { kind, number, from }
+    from += text.length + 1
+    return row
+  }).filter(({ number }) => number !== undefined)
+  const current = rows.filter(({ kind }) => kind !== 'removed')
+  return (current.length > 0 ? current : rows).map(({ from }) => from)
+}
+
 /** By the numbers shown, which are those of the file the cursor is in. */
 const goToLine: Command = (view) => {
   const open = getDialog(view, 'cm-goto-line')?.dom.querySelector('input')
@@ -508,16 +519,20 @@ const goToLine: Command = (view) => {
   })
   void result.then((form) => {
     const asked = /^([+-]?)(\d+)$/.exec(form ? new FormData(form).get('line')!.toString().trim() : '')
-    const sections = view.state.field(drawn)?.sections ?? []
-    const section = sections.findLast(({ from }) => from <= view.state.selection.main.head)
-    let anchor: number | null = null
-    if (asked && section?.source !== undefined) {
-      const lines = section.source.split('\n')
-      const line = Number(asked[2]) * (asked[1] === '-' ? -1 : 1) + (asked[1] ? lineAtCursor() : 0)
-      const offset = lines.slice(0, Math.max(line, 1) - 1).reduce((sum, { length }) => sum + length + 1, 0)
-      anchor = positionOf(sections, { path: section.file.path, offset: line > lines.length ? section.source.length : offset })
+    const { doc, selection } = view.state
+    const here = doc.lineAt(selection.main.head).from
+    const section = view.state.field(drawn)?.sections.findLast(({ from }) => from <= here)
+    const rows = section ? numberedRows(section) : []
+    if (!asked || rows.length === 0) view.dispatch({ effects: close })
+    else {
+      const [, sign, count] = asked
+      // From a removed line, the lines around it count.
+      const first = sign === '-' ? rows.filter((from) => from < here).length : sign ? rows.filter((from) => from <= here).length - 1 : -1
+      const index = first + Number(count) * (sign === '-' ? -1 : 1)
+      const anchor = rows[Math.max(0, Math.min(index, rows.length - 1))]
+      const unfold = foldsIn(view.state, anchor, anchor).map((fold) => unfoldEffect.of(fold))
+      view.dispatch({ effects: [close, ...unfold, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })
     }
-    view.dispatch(anchor === null ? { effects: close } : { effects: [close, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })
     view.focus()
   })
   return true

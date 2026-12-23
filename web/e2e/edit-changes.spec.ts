@@ -573,10 +573,11 @@ test('undo in the changes and in the file goes through a revert from the gutter 
 
 test('going to a line in the changes counts the lines of the file the cursor is in', async ({ startSession }) => {
   const rows = Array.from({ length: 30 }, (_, i) => `Row ${i + 2}`)
-  const [alice] = await startSession({ 'a.typ': `One\n${rows.join('\n')}\nEnd\n`, 'b.typ': 'Beta\nGamma\nDelta\n' }, 'Alice')
+  const [alice] = await startSession({ 'a.typ': `One\n${rows.join('\n')}\nEnd\n`, 'b.typ': 'Beta\nGamma\nDelta\n', 'c.typ': 'A\nB\nC\nD\nE\nF\nG\nH\n', 'd.typ': 'First\nSecond\nThird\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': `One new\n${rows.join('\n')}\nEnd new\n`, 'b.typ': 'Beta new\nGamma\nDelta\n' })
+  expect((await page.context().request.delete(`${alice.session.api}/files/d.typ`)).ok()).toBe(true)
+  await openChanges(alice, { 'a.typ': `One new\n${rows.join('\n')}\nEnd new\n`, 'b.typ': 'Beta new\nGamma\nDelta\n', 'c.typ': 'E\nF\nG new\nH\n' })
   const field = page.getByRole('textbox', { name: 'Go to line' })
   const goTo = async (typed: string, text: string) => {
     await page.keyboard.press('Control+g')
@@ -589,8 +590,9 @@ test('going to a line in the changes counts the lines of the file the cursor is 
   await line(page, 'One', 'removed').click()
   await goTo('2', 'Row 2')
   await goTo('+1', 'Row 3')
-  // One that was folded away.
-  await expect(page.locator('.cm-line').getByText('Row 16', { exact: true })).toHaveCount(0)
+  // Those folded away, the first of them too.
+  await expect(page.locator('.cm-line').getByText('Row 5', { exact: true })).toHaveCount(0)
+  await goTo('5', 'Row 5')
   await goTo('16', 'Row 16')
   await goTo('1', 'One new')
 
@@ -600,4 +602,15 @@ test('going to a line in the changes counts the lines of the file the cursor is 
   await expect(field).toHaveValue('2')
   await page.keyboard.press('Escape')
   await goTo('-9', 'Beta new')
+
+  // From a removed line it is the lines around it that count, not its old number.
+  await line(page, 'G', 'removed').click()
+  await goTo('-1', 'F')
+  await line(page, 'G', 'removed').click()
+  await goTo('+1', 'G new')
+
+  // A deleted file has only its old lines.
+  await line(page, 'First', 'removed').click()
+  await goTo('3', 'Third')
+  await goTo('-1', 'Second')
 })

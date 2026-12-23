@@ -612,7 +612,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => showHistory({ path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory() },
     { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
-    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !openCommit, run: () => void showInPreview() },
+    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !openCommit && !isCommitOpen, run: () => void showInPreview() },
     { id: 'preview', title: isPreviewShown ? 'Hide the preview' : 'Show the preview', shortcut: 'mod+alt+b', enabled: hasPages, run: togglePreview },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: hasPages, run: exportPdf },
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
@@ -728,7 +728,7 @@ function Workspace({ slug }: { slug: string }) {
     <>
       <BarGroup grow>
         <IconToggle plain label={isTreeShown ? 'Hide files' : 'Show files'} keys="mod+b" size="sm" isSelected={isTreeShown} onChange={setIsTreeShown}>
-          <PanelLeft size={15} />
+          <PanelLeft open={isTreeShown} size={15} />
         </IconToggle>
         <Where parents={[{ label: owner, link: { to: '/' } }]} here={workspace.name} />
       </BarGroup>
@@ -837,14 +837,14 @@ function Workspace({ slug }: { slug: string }) {
           </span>
           {canEdit && !browsed && (
             <Button variant="primary" isPending={edit.isPending} onPress={() => edit.mutate()}>
-              <Pencil size={15} weight="bold" />
+              <Pencil size={15} />
               Edit
             </Button>
           )}
         </>
       )}
       <IconToggle plain label={isPreviewShown ? 'Hide preview' : 'Show preview'} keys="mod+alt+b" size="sm" isDisabled={!hasPages} isSelected={isPreviewShown} onChange={togglePreview}>
-        <PanelRight size={15} />
+        <PanelRight open={isPreviewShown} size={15} />
       </IconToggle>
     </>
   )

@@ -1231,8 +1231,8 @@ async fn a_conflict_with_a_file_main_renamed_is_listed_once() {
     assert_eq!(remote.read("moved.typ").unwrap(), text("Theirs."));
 }
 
-/// Loading the session while it is half way through following main shows the
-/// same as right after: only its own changes, and only what really conflicts.
+/// Loading the session while it is half way through following main shows it as
+/// it was, then as it is after: only its own changes, and only what conflicts.
 #[tokio::test]
 async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
     let app = App::start().await;
@@ -1243,31 +1243,38 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
     let session = ada.start_session("docs").await;
     session.write("a.typ", text("Mine.")).await.ok();
 
-    // The session's files move first, and what they are compared with after that.
     let held = app.hold_sessions().await;
-    remote.rename("a.typ", "moved.typ", &text("Theirs."));
-    let mut during = Value::Null;
-    let moved = support::eventually(async || {
-        during = session.view().await;
-        support::names(&during["files"]).contains(&"moved.typ".to_owned())
-    })
-    .await;
-    assert!(moved, "the session never got main's file");
+    let head = remote.rename("a.typ", "moved.typ", &text("Theirs."));
+    let open_commits = || {
+        let refs = app.path().join("data/repos");
+        let repo = std::fs::read_dir(refs).unwrap().next().unwrap().unwrap();
+        let repo = git2::Repository::open_bare(repo.path()).unwrap();
+        repo.references_glob("refs/editor/open/*").unwrap().count()
+    };
+    // The new open commit is made, but isn't the session's yet.
+    assert!(support::eventually(async || open_commits() == 2).await);
+    let during = session.view().await;
+    assert_ne!(during["main_commit"], head.to_string());
+    assert_eq!(support::names(&during["files"]), ["a.typ"]);
+    // Told against main as fetched, so what really conflicts already does.
     assert_eq!(support::names(&during["conflicts"]), ["a.typ"]);
     assert_eq!(support::names(&during["changes"]), ["a.typ"]);
-
     let list = async || ada.get("/api/w/docs").await.json()["sessions"][0]["changed"].clone();
+    assert_eq!(list().await, json!(["a.typ"]));
+
+    drop(held);
+    let mut after = Value::Null;
+    let followed = support::eventually(async || {
+        after = session.view().await;
+        after["main_commit"] == head.to_string()
+    });
+    assert!(followed.await, "the session never followed main");
+    assert_eq!(support::names(&after["files"]), ["a.typ", "moved.typ"]);
+    assert_eq!(support::names(&after["conflicts"]), ["a.typ"]);
+    assert_eq!(support::names(&after["changes"]), ["a.typ"]);
     assert_eq!(list().await, json!(["a.typ"]));
     let before = session.get("base/moved.typ").await;
     assert_eq!(before.ok().text(), text("Theirs."));
-
-    drop(held);
-    let done = support::eventually(async || app.log().contains("session followed"));
-    assert!(done.await, "the session never finished following main");
-    let after = session.view().await;
-    for part in ["base_commit", "files", "conflicts", "changes"] {
-        assert_eq!(after[part], during[part], "{part}");
-    }
 }
 
 /// The session's folder is kept over a file main has by that name. Committing

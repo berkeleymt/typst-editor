@@ -276,12 +276,15 @@ export class Person {
     await ok(this.context.request.put(`${this.session.api}/files/${path}`, { data: content }))
   }
 
-  /** Discards the session through the API, so that nobody is editing the workspace. */
-  async discardSession() {
-    await ok(this.context.request.delete(this.session.api))
+  /** Starts a session through the API, for these people to be in. */
+  async startEditing(people: Person[]) {
+    const { workspace, workspaceApi, repo } = this.session
+    const started = await ok(this.context.request.post(`${workspaceApi}/sessions`, { data: {} }))
+    const session = new Session(workspace, repo, (await started.json()).id)
+    return people.map(({ name, page, network }) => new Person(name, { page, network }, session))
   }
 
-  /** The workspace's open sessions. */
+  /** The workspace's sessions. */
   async sessionIds(): Promise<string[]> {
     const response = await ok(this.context.request.get(this.session.workspaceApi))
     return (await response.json()).sessions.map(({ id }: { id: string }) => id)
@@ -311,7 +314,7 @@ export class Person {
     await ok(this.context.request.delete(`${this.session.api}/files/${path}`))
   }
 
-  /** The file as the server has saved it to the session's git ref, or null while it has no such file. */
+  /** The file as the server has saved it to the session, or null while it has no such file. */
   async savedText(path: string): Promise<string | null> {
     // Not an error: one would end `expect.poll` instead of having it look again.
     const response = await this.context.request.get(`${this.session.api}/files/${path}`)
@@ -333,12 +336,13 @@ export class Session {
   readonly api: string
   readonly workspaceApi: string
   readonly repo: string
-  private readonly id: string
+  private readonly id: string | null
   readonly workspace: string
   /** The workspace's own page. */
   readonly workspacePage: string
 
-  constructor(workspace: string, repo: string, id: string) {
+  /** `id` is null while nobody has pressed Edit. */
+  constructor(workspace: string, repo: string, id: string | null) {
     this.repo = repo
     this.workspace = workspace
     this.workspaceApi = `/api/w/${workspace}`
@@ -371,6 +375,8 @@ type Browser = { page: Page; network: Network }
 type Fixtures = {
   /** Signs someone new in, in a browser of their own. */
   signIn: (name: string) => Promise<Browser>
+  /** Signs these people in to a new workspace that nobody is editing yet. */
+  openWorkspace: (files: Record<string, string | Buffer>, ...names: string[]) => Promise<Person[]>
   /** Signs these people in to one new session on a new repository with these files. */
   startSession: (files: Record<string, string | Buffer>, ...names: string[]) => Promise<Person[]>
 }
@@ -416,7 +422,7 @@ export const test = base.extend<Fixtures, { server: Server }>({
     if (testInfo.status !== testInfo.expectedStatus) await testInfo.attach('server.log', { path: server.log, contentType: 'text/plain' })
   },
 
-  startSession: async ({ server, signIn }, provide) => {
+  openWorkspace: async ({ server, signIn }, provide) => {
     await provide(async (files, ...names) => {
       const workspace = `test-${crypto.randomUUID().slice(0, 8)}`
       const repo = `bmt/${workspace}`
@@ -426,10 +432,15 @@ export const test = base.extend<Fixtures, { server: Server }>({
       for (const name of names) browsers.push(await signIn(name))
       const { request } = browsers[0].page.context()
       await ok(request.post('/api/workspaces', { data: { repo } }))
-      const started = await ok(request.post(`/api/w/${workspace}/sessions`, { data: {} }))
-
-      const session = new Session(workspace, repo, (await started.json()).id)
+      const session = new Session(workspace, repo, null)
       return browsers.map((browser, i) => new Person(names[i], browser, session))
+    })
+  },
+
+  startSession: async ({ openWorkspace }, provide) => {
+    await provide(async (files, ...names) => {
+      const people = await openWorkspace(files, ...names)
+      return people[0].startEditing(people)
     })
   },
 })
