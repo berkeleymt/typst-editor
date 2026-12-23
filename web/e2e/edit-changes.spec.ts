@@ -9,7 +9,7 @@ const shown = (page: Page) =>
   )
 
 /** Opens the changes with these texts saved over the committed ones. */
-async function openChanges({ page, session }: Person, files: Record<string, string>) {
+async function openChanges({ page, session }: Person, files: Record<string, string>, { isOffline = false } = {}) {
   for (const [path, data] of Object.entries(files)) {
     expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
   }
@@ -18,7 +18,7 @@ async function openChanges({ page, session }: Person, files: Record<string, stri
   const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
   for (const path of Object.keys(files)) await expect(page.getByRole('button', { name: `Edit file ${path}` })).toBeVisible()
   await expect(page.getByText('Loading…')).toHaveCount(0)
-  await expect.poll(() => canType(page)).toBe(true)
+  if (!isOffline) await expect.poll(() => canType(page)).toBe(true)
   return buffer
 }
 
@@ -273,7 +273,7 @@ test('typing before the file has connected says so', async ({ startSession }) =>
       ws.send(message)
     })
   })
-  await openChanges(alice, { 'a.typ': 'New\n' })
+  await openChanges(alice, { 'a.typ': 'New\n' }, { isOffline: true })
   await line(page, 'New').click()
   await page.keyboard.press('x')
   await expect(page.getByText('Still connecting. Try again in a moment')).toBeVisible()
