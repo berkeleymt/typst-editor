@@ -8,9 +8,9 @@ import { dayName, timeOfDay } from '@/lib/dates'
 import { type HistoryAbout, type LogEntry, logQuery } from '@/lib/history'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
-import { Button, IconButton, IconLink } from '@/ui/button'
+import { Button, IconButton } from '@/ui/button'
 import { EmptyState, Spinner } from '@/ui/feedback'
-import { FolderOpen, GitBranch, Search, X } from '@/ui/icons'
+import { GitBranch, Search, X } from '@/ui/icons'
 import { RowLink } from '@/ui/link'
 import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
@@ -38,8 +38,6 @@ const styles = stylex.create({
   count: { flexShrink: 0, fontSize: text.small, color: color.ink3, fontVariantNumeric: 'tabular-nums' },
   branch: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, maxWidth: 140, paddingInline: 5, borderWidth: 1, borderColor: color.line, borderRadius: radius.inner, fontSize: text.small, color: color.ink2 },
   icon: { flexShrink: 0 },
-  browse: { display: 'flex', marginInlineEnd: 8 },
-  away: { opacity: 0 },
   center: { display: 'grid', placeItems: 'center', flexGrow: 1, minHeight: 0, color: color.ink3 },
   more: { display: 'grid', placeItems: 'center', height: 30, color: color.ink3 },
 })
@@ -117,9 +115,6 @@ type Props = {
   /** With every name the file has had, if these are a file's. */
   onOpen: (entry: LogEntry, names: string[]) => void
   hrefOf: (id: string) => string
-  /** Shows the whole workspace as it was at a commit. */
-  onBrowse: (commit: string) => void
-  hrefOfBrowsing: (commit: string) => string
 }
 
 /** The commits, opened from what the bottom bar says is on screen. */
@@ -138,7 +133,7 @@ export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
 
 type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & { about: HistoryAbout; onAll: () => void; onClose: () => void }
 
-function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, hrefOfWorking, selected, onAll, onClose, onOpen, hrefOf, onBrowse, hrefOfBrowsing }: CommitsProps) {
+function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, hrefOfWorking, selected, onAll, onClose, onOpen, hrefOf }: CommitsProps) {
   const q = useDeferredValue(query.trim())
   const log = useInfiniteQuery({ ...logQuery(slug, about, q), placeholderData: keepPreviousData })
   // Something new shifts the pages after it, which can repeat an entry.
@@ -204,42 +199,21 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
         onAction={() => open(entry)}
         className={(s) => cls(styles.row, s.isHovered && styles.hovered, entry.id === selected && styles.selected, s.isFocusVisible && shared.focusRow)}
       >
-        {(s) => (
-          <>
-            <RowLink href={hrefOf(entry.id)} styles={[shared.grow, styles.content]}>
-              <Graph entry={entry} row={graph?.rows[i]} width={width} />
-              <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
-              {labels.map((name) => (
-                <span key={name} title={name} {...stylex.props(styles.branch)}>
-                  <GitBranch size={11} {...stylex.props(styles.icon)} />
-                  <span {...stylex.props(shared.truncate)}>{name}</span>
-                </span>
-              ))}
-            </RowLink>
-            {entry.kind === 'commit' && (
-              <span {...stylex.props(styles.browse, !s.isHovered && !s.isFocusVisible && !s.isFocusVisibleWithin && styles.away)}>
-                <IconLink
-                  label="Browse at this commit"
-                  size="sm"
-                  href={hrefOfBrowsing(entry.id)}
-                  onFollow={() => {
-                    onClose()
-                    onBrowse(entry.id)
-                  }}
-                >
-                  <FolderOpen size={14} />
-                </IconLink>
-              </span>
-            )}
-            <RowLink href={hrefOf(entry.id)} styles={[styles.content]}>
-              {entry.kind === 'commit' && <LineCounts {...linesOf(entry)} />}
-              <Avatar person={personOf(entry.author)} size={16} />
-              <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
-                {shortTime(at)}
-              </span>
-            </RowLink>
-          </>
-        )}
+        <RowLink href={hrefOf(entry.id)} styles={[shared.grow, styles.content]}>
+          <Graph entry={entry} row={graph?.rows[i]} width={width} />
+          <span {...stylex.props(shared.grow, shared.truncate)}>{entry.summary}</span>
+          {labels.map((name) => (
+            <span key={name} title={name} {...stylex.props(styles.branch)}>
+              <GitBranch size={11} {...stylex.props(styles.icon)} />
+              <span {...stylex.props(shared.truncate)}>{name}</span>
+            </span>
+          ))}
+          {entry.kind === 'commit' && <LineCounts {...linesOf(entry)} />}
+          <Avatar person={personOf(entry.author)} size={16} />
+          <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
+            {shortTime(at)}
+          </span>
+        </RowLink>
       </GridListItem>
     )
   }

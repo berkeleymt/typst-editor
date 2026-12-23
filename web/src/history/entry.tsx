@@ -5,7 +5,7 @@ import { dayName, timeOfDay } from '@/lib/dates'
 import { aboutFirst, filesOf, type LogEntry } from '@/lib/history'
 import { Avatar } from '@/ui/avatar'
 import { IconButton } from '@/ui/button'
-import { FolderOpen, MoreHorizontal, Undo } from '@/ui/icons'
+import { MoreHorizontal, Undo } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, text } from '@/ui/tokens.stylex'
@@ -35,12 +35,10 @@ type Props = {
   onShowFile: (path: string) => void
   /** Opens the list of uncommitted changes, with a file behind it if there is one. */
   onOpenChanges: (path?: string) => void
-  onBrowse: (commit: string) => void
-  hrefOfBrowsing: (commit: string) => string
 }
 
 /** What one commit changed, or one saved text, file by file. */
-export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrowse, hrefOfBrowsing }: Props) {
+export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges }: Props) {
   const { restore: put, undo, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
@@ -61,14 +59,11 @@ export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrows
         </span>
         {entry.kind === 'commit' && <span {...stylex.props(styles.id)}>{entry.id.slice(0, 7)}</span>}
         <span {...stylex.props(styles.space)} />
-        {entry.kind === 'commit' && (
+        {entry.kind === 'commit' && restore && (
           <Menu
             label="More actions"
             align="end"
-            entries={[
-              { label: 'Browse at this commit', icon: <FolderOpen size={14} />, href: hrefOfBrowsing(entry.id), run: () => onBrowse(entry.id) },
-              ...(restore ? [{ label: 'Restore whole workspace…', icon: <Undo size={14} />, disabled: isRestoring, run: () => restore({ commit: entry.id }) }] : []),
-            ]}
+            entries={[{ label: 'Restore whole workspace…', icon: <Undo size={14} />, disabled: isRestoring, run: () => restore({ commit: entry.id }) }]}
           >
             <IconButton label="More actions" size="sm">
               <MoreHorizontal size={15} />

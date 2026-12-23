@@ -11,17 +11,18 @@ export type Version =
 
 /**
  * The version on screen, once it has loaded: `browsed` if there is one, or else
- * the session, or else the newest commit. The session is `joined` also while an
- * older commit is on screen.
+ * the one that is there `now`, which is the session or else the newest commit.
  */
 export function useVersion(slug: string, sessionId: string | null, browsed: string | undefined) {
-  const { data: joined } = useQuery({ ...sessionQuery(slug, sessionId ?? ''), enabled: sessionId !== null })
-  const { data: newest } = useQuery({ ...mainQuery(slug), enabled: sessionId === null && !browsed })
+  const { data: session } = useQuery({ ...sessionQuery(slug, sessionId ?? ''), enabled: sessionId !== null })
+  const { data: newest } = useQuery({ ...mainQuery(slug), enabled: sessionId === null })
   const { data: older, error: missing } = useQuery({ ...filesAtQuery(slug, browsed ?? ''), enabled: !!browsed })
-  const version = useMemo((): Version | undefined => {
-    if (sessionId && !browsed) return joined && { kind: 'editing', session: joined, files: joined.files, url: sessionUrl(slug, sessionId) }
-    const main = browsed ? older : newest
-    return main && { kind: 'reading', commit: main.commit, files: main.files, url: commitUrl(slug, main.commit) }
-  }, [slug, sessionId, browsed, joined, older, newest])
-  return { version, joined, missing }
+  const now = useMemo((): Version | undefined => {
+    if (sessionId) return session && { kind: 'editing', session, files: session.files, url: sessionUrl(slug, sessionId) }
+    return newest && reading(slug, newest)
+  }, [slug, sessionId, session, newest])
+  const then = useMemo(() => older && reading(slug, older), [slug, older])
+  return { version: browsed ? then : now, now, missing }
 }
+
+const reading = (slug: string, { commit, files }: MainView): Version => ({ kind: 'reading', commit, files, url: commitUrl(slug, commit) })
