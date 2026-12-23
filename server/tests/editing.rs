@@ -112,6 +112,14 @@ async fn search_finds_what_was_just_typed() {
     };
     assert_eq!(search("badger").await[0]["line"], 1);
     assert_eq!(search("title").await[0]["line"], 3);
+    let found = ada
+        .get(&format!("{}/matches?q=badger", session.path))
+        .await
+        .json();
+    assert_eq!(
+        found,
+        serde_json::json!([{ "path": "main.typ", "matches": 1 }])
+    );
 }
 
 /// A file with Windows line endings is edited as `\n` lines, as the editor

@@ -379,6 +379,50 @@ async fn a_search_hit_shows_the_match_and_where_it_is() {
 }
 
 #[tokio::test]
+async fn every_file_with_a_match_is_listed_with_how_many_it_has() {
+    let app = App::start().await;
+    let many = "badger ".repeat(300);
+    app.workspace(
+        "docs",
+        &[
+            ("a.typ", "Badger, badgers and BADGER.\nA badger_sett.\n"),
+            ("b.typ", &many),
+            ("c.typ", "Nothing.\n"),
+            ("d.typ", "aaaa élan İx ΑΣ\n"),
+        ],
+    )
+    .await;
+    let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
+    let find = async |query: &str| -> Vec<(String, u64)> {
+        let found = ada.get(&format!("{at}/matches?q={query}")).await.json();
+        let files = found.as_array().unwrap().iter();
+        files
+            .map(|file| {
+                let path = file["path"].as_str().unwrap().to_owned();
+                (path, file["matches"].as_u64().unwrap())
+            })
+            .collect()
+    };
+    let one = |path: &str, matches| vec![(path.to_owned(), matches)];
+
+    let (a, b) = (|n| ("a.typ".to_owned(), n), ("b.typ".to_owned(), 300));
+    assert_eq!(find("badger").await, [a(4), b.clone()]);
+    assert_eq!(find("badger&word=true").await, [a(2), b.clone()]);
+    assert_eq!(find("badger&case=true").await, [a(2), b.clone()]);
+    assert_eq!(find("Badger&case=true&word=true").await, one("a.typ", 1));
+    // Marks around words don't have to stand alone.
+    assert_eq!(find("%2C%20badgers&word=true").await, one("a.typ", 1));
+    // Matches don't overlap.
+    assert_eq!(find("aa").await, one("d.typ", 2));
+    assert_eq!(find("lan&word=true").await, []);
+    for letters in ["%C4%B0X", "%CE%B1%CF%83"] {
+        assert_eq!(find(letters).await, one("d.typ", 1), "{letters}");
+    }
+    assert_eq!(find("%20").await, []);
+}
+
+#[tokio::test]
 async fn search_reads_the_encodings_excel_saves() {
     let app = App::start().await;
     let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;

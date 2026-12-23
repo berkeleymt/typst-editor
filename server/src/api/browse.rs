@@ -32,12 +32,17 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/main", get(main_files))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
         .route("/api/w/{workspace}/history/{commit}/search", get(search))
+        .route("/api/w/{workspace}/history/{commit}/matches", get(matches))
         .route("/api/w/{workspace}/history/{commit}/uses", get(uses))
         .route(
             "/api/w/{workspace}/history/{commit}/files/{*path}",
             get(read_file_at),
         )
         .route("/api/w/{workspace}/sessions/{session}/search", get(search))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/matches",
+            get(matches),
+        )
         .route("/api/w/{workspace}/sessions/{session}/uses", get(uses))
 }
 
@@ -267,6 +272,28 @@ async fn search(
         .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
+}
+
+#[derive(Deserialize)]
+struct MatchesQuery {
+    q: String,
+    #[serde(default)]
+    case: bool,
+    #[serde(default)]
+    word: bool,
+}
+
+/// Which text files have some words, and how often.
+async fn matches(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path(version): Path<Version>,
+    Query(query): Query<MatchesQuery>,
+) -> Result<Json<Vec<ops::FileMatches>>, ApiError> {
+    let words = ops::Words::new(query.q.trim(), query.case, query.word);
+    let (repo, commit) = version.files(&state, &access.workspace).await?;
+    let found = repo.run(move |r| ops::matches(r, commit, &words)).await?;
+    Ok(Json(found))
 }
 
 /// Which files each Typst file uses.
