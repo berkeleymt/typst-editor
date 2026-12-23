@@ -234,6 +234,48 @@ async fn undoing_never_touches_another_file() {
     session.saved("notes/new.typ", "New.\n").await;
 }
 
+/// A copy is closer to what the file was than the file itself, once that is
+/// edited, but it isn't where the file went.
+#[tokio::test]
+async fn undoing_goes_to_the_edited_file_and_not_its_copy() {
+    let app = App::start().await;
+    let old = "One.\nTwo.\nThree.\n";
+    let remote = app.workspace("docs", &[("draft.typ", old)]).await;
+    let ada = app.staff("ada").await;
+    let edited = "One.\nTwo.\nThree, edited.\n";
+    let commit = remote.push("Edit", &[("draft.typ", edited)]).to_string();
+    let session = ada.start_session("docs").await;
+    session.write("copy.typ", edited).await.ok();
+    let more = format!("Before.\n\n{edited}");
+    session.write("draft.typ", more).await.ok();
+
+    let body = json!({ "path": "draft.typ", "commit": commit, "undo": true });
+    let undone = session.post("restore", body).await.json();
+    assert_eq!(undone["path"], "draft.typ");
+    session
+        .saved("draft.typ", &format!("Before.\n\n{old}"))
+        .await;
+    session.saved("copy.typ", edited).await;
+}
+
+/// Discarding a rename brings the file back where a folder is now: what was in
+/// that is kept as saved versions.
+#[tokio::test]
+async fn discarding_a_move_saves_what_is_in_a_folder_in_its_way() {
+    let app = App::start().await;
+    app.workspace("docs", &[("notes", "Notes.\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("notes", "archive.typ").await.ok();
+    session.write("notes/draft.typ", "Draft.\n").await.ok();
+
+    let body = json!({ "path": "archive.typ" });
+    session.post("discard", body).await.ok();
+    assert_eq!(session.files().await, ["notes"]);
+    let kept = ada.log("docs", "saved", "path=notes/draft.typ").await;
+    assert_eq!(ada.saved("docs", &kept[0]["id"]).await, "Draft.\n");
+}
+
 fn summaries(entries: &Value) -> Vec<String> {
     let commits = entries.as_array().unwrap().iter();
     commits

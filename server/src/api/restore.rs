@@ -420,9 +420,25 @@ async fn discard_file(
                     None => None,
                 };
                 let put_back = paths.clone();
-                let without = repo
-                    .run(move |r| ops::discard(r, open, &put_back, &author))
+                let (without, displaced) = repo
+                    .run(move |r| {
+                        let without = ops::discard(r, open, &put_back, &author)?;
+                        // Files that had to go for one that came back.
+                        let mut displaced = Vec::new();
+                        for change in ops::changed_files(r, open.id, without.id)? {
+                            if change.kind == ops::ChangeKind::Deleted
+                                && !put_back.contains(&change.path)
+                                && let Some(content) = ops::read_file(r, open.id, &change.path)?
+                            {
+                                displaced.push((change.path, content));
+                            }
+                        }
+                        Ok((without, displaced))
+                    })
                     .await?;
+                for (path, content) in &displaced {
+                    db::save_version(&db, session_id, path, content, &user_id).await?;
+                }
                 let renamed = Documents::new();
                 let now =
                     open_commit::replace(&db, &repo, session_id, open, without, renamed).await?;

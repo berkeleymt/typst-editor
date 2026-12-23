@@ -66,16 +66,24 @@ pub struct ChangedFile {
 }
 
 /// The files that went to another name between `base` and `session`, as `(from, to)`,
-/// told by what is in them (see `Likeness::moves`). Another file can have `from` now.
+/// told by what is in them (see `Likeness::moves`). Another file can have `from` now,
+/// but not the same one edited: then `to` is a copy.
 pub fn moves(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<(String, String)>> {
     let old = files_in(repo, &tree_of(repo, base)?)?;
     let new = files_in(repo, &tree_of(repo, session)?)?;
     let all = old.keys().map(String::as_str).collect();
-    let moves = Likeness::new(repo).moves(&old, &new, &all)?;
-    Ok(moves
-        .into_iter()
-        .map(|(from, to)| (from.to_owned(), to.to_owned()))
-        .collect())
+    let likeness = Likeness::new(repo);
+    let mut moves = Vec::new();
+    for (from, to) in likeness.moves(&old, &new, &all)? {
+        let is_copy = match new.get(from) {
+            Some(now) => likeness.of(old[from], *now)? >= 0.5,
+            None => false,
+        };
+        if !is_copy {
+            moves.push((from.to_owned(), to.to_owned()));
+        }
+    }
+    Ok(moves)
 }
 
 /// Those of them that are one change: no file is at `from` any more, and none was at `to`.
