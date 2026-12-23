@@ -1,6 +1,6 @@
 //! Live editing. Each collaboration session has one task that owns its Yjs
 //! documents: it applies and relays edits, logs them to Postgres so a restart
-//! loses nothing, and autosaves changed files to the session's git ref.
+//! loses nothing, and autosaves changed files to the session's open commit.
 
 mod text;
 mod wire;
@@ -34,6 +34,7 @@ use crate::{
         RepoHandle,
         ops::{self, Author, Change},
     },
+    open_commit,
 };
 
 /// Autosave this long after the last edit…
@@ -50,7 +51,6 @@ pub type ConnId = u64;
 pub struct SessionCtx {
     pub id: Uuid,
     pub repo: RepoHandle,
-    pub refname: String,
 }
 
 /// A message for one browser.
@@ -70,7 +70,7 @@ pub enum Reset {
     Paths(Vec<String>),
     /// A file or folder was renamed in git.
     Moved { from: String, to: String },
-    /// The session ref moved (a commit merged in outside changes).
+    /// Any file may have changed (a commit merged in outside changes).
     Reconcile,
 }
 
@@ -107,8 +107,6 @@ enum Cmd {
     Notify {
         text: String,
     },
-    /// The session was discarded: drop everyone and stop.
-    Close,
 }
 
 /// Runs once the session's live edits are in git (or with why they aren't),
@@ -216,7 +214,7 @@ impl Collab {
         Ok(Connection { conn, session, out })
     }
 
-    /// Writes every live edit to the session's git ref now.
+    /// Writes every live edit to the session's open commit now.
     pub async fn flush(&self, ctx: &SessionCtx) -> Result<()> {
         let (done, result) = oneshot::channel();
         let sent = self.session(ctx).send(Cmd::Flush { done }).await;
@@ -224,7 +222,7 @@ impl Collab {
         result.await.context("the session task stopped")?
     }
 
-    /// Runs `f` on the session's git ref with nothing else touching it: live
+    /// Runs `f` on the session's open commit with nothing else touching it: live
     /// edits are written to git first, and no edit is applied until `f` is
     /// done and the live documents match what it left in git.
     pub async fn exclusive<T, Fut>(
@@ -262,14 +260,6 @@ impl Collab {
         let session = self.sessions.lock().unwrap().get(&session_id).cloned();
         if let Some(session) = session {
             let _ = session.send(Cmd::Notify { text }).await;
-        }
-    }
-
-    /// The session is closed: stop its task. Anyone still connected is cut off.
-    pub async fn close(&self, session_id: Uuid) {
-        let session = self.sessions.lock().unwrap().remove(&session_id);
-        if let Some(session) = session {
-            let _ = session.send(Cmd::Close).await;
         }
     }
 }
@@ -414,7 +404,7 @@ impl Session {
             tokio::select! {
                 cmd = inbox.recv() => match cmd {
                     // Dropping `self` drops every browser's channel, which ends its socket.
-                    Some(Cmd::Close) | None => break,
+                    None => break,
                     Some(cmd) => self.handle(cmd).await,
                 },
                 _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() => {
@@ -501,7 +491,6 @@ impl Session {
                 let _ = done.send(self.flush().await);
             }
             Cmd::Notify { text } => self.broadcast_all(text),
-            Cmd::Close => unreachable!("handled by `run`"),
             Cmd::Exclusive { job } => {
                 let flushed = self.flush().await;
                 let (reset, answer) = job(flushed).await;
@@ -781,23 +770,23 @@ impl Session {
         Ok(true)
     }
 
-    /// The file at the session's tip, if it exists and is text, with `\n` line
+    /// The file in the open commit, if it exists and is text, with `\n` line
     /// endings: the editor drops each `\r`, so its offsets would not match a
     /// text that kept them. `flush` puts `\r\n` back.
     async fn read_from_git(&self, path: &str) -> Result<Option<String>> {
-        let refname = self.ctx.refname.clone();
+        let open = db::open_commit(&self.db, self.ctx.id).await?;
         let path = path.to_owned();
         let bytes = self
             .ctx
             .repo
-            .run(move |r| ops::read_file(r, ops::ref_head(r, &refname)?, &path))
+            .run(move |r| ops::read_file(r, open, &path))
             .await?;
         Ok(bytes
             .and_then(|b| String::from_utf8(b).ok())
             .map(|text| unix_lines(&text)))
     }
 
-    /// Autosaves every edited document to the session's git ref.
+    /// Autosaves every edited document to the session's open commit.
     async fn flush(&mut self) -> Result<()> {
         if self.recovering {
             self.recover().await?;
@@ -822,7 +811,7 @@ impl Session {
             return Ok(());
         }
 
-        // Autosaves are squashed away at commit; who wrote one only matters for `git log` on the ref.
+        // Who git says made an open commit is only for people looking into it there.
         let unsaved = self.docs.values().filter_map(|d| d.unsaved.as_ref());
         let edited = unsaved.filter(|u| !u.editors.is_empty());
         let first = edited.min_by_key(|u| u.since).map(|u| &u.editors[0]);
@@ -833,14 +822,15 @@ impl Session {
                 Author::new(&u.name, &u.email.clone().unwrap_or_else(placeholder))
             },
         );
-        let refname = self.ctx.refname.clone();
-        self.ctx
+        let open = db::open_commit(&self.db, self.ctx.id).await?;
+        let (open, saved) = self
+            .ctx
             .repo
             .run(move |r| {
-                let tip = ops::ref_head(r, &refname)?;
+                let open = ops::Open::read(r, open)?;
                 let mut changes = Vec::new();
                 for (path, text) in texts {
-                    let crlf = ops::read_file(r, tip, &path)?
+                    let crlf = ops::read_file(r, open.id, &path)?
                         .is_some_and(|old| old.windows(2).any(|w| w == b"\r\n"));
                     let text = if crlf {
                         unix_lines(&text).replace('\n', "\r\n")
@@ -852,9 +842,10 @@ impl Session {
                         content: text.into_bytes(),
                     });
                 }
-                ops::commit_changes(r, &refname, &changes, &author, ops::AUTOSAVE)
+                Ok((open, ops::change_files(r, open, &changes, &author)?))
             })
             .await?;
+        open_commit::replace(&self.db, &self.ctx.repo, self.ctx.id, open, saved).await?;
 
         if first.is_some() {
             db::record_edit(&self.db, self.ctx.id).await?;

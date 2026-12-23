@@ -1,5 +1,6 @@
 //! Postgres: who people are and their browser logins. Document content lives in git.
 
+mod convert;
 mod live_docs;
 mod versions;
 mod workspaces;
@@ -9,16 +10,26 @@ use serde::Serialize;
 use sqlx::{PgPool, postgres::PgPoolOptions, types::Json};
 use time::OffsetDateTime;
 
+use crate::git::Repos;
+
 pub use live_docs::*;
 pub use versions::*;
 pub use workspaces::*;
 
-pub async fn connect(url: &str) -> Result<PgPool> {
+/// Connects and brings the tables up to date. `repos` is for the sessions whose
+/// changes were in git alone (see `convert`).
+pub async fn connect(url: &str, repos: &Repos) -> Result<PgPool> {
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(url)
         .await?;
-    sqlx::migrate!().run(&pool).await?;
+    let migrator = sqlx::migrate!();
+    // One connection, as migration 12 reads a temporary table made on it.
+    let mut conn = pool.acquire().await?;
+    migrator.run_to(convert::BEFORE, &mut *conn).await?;
+    convert::make_open_commits(&mut conn, repos).await?;
+    migrator.run(&mut *conn).await?;
+    drop(conn);
     Ok(pool)
 }
 

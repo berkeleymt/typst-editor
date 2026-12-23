@@ -462,12 +462,8 @@ async fn the_workspace_has_one_history() {
     let unknown = "/api/w/docs/log/01234567-89ab-4def-8123-456789abcdef";
     reader.get(unknown).await.expect(StatusCode::NOT_FOUND);
 
-    // Saved text can be read by someone who can only view, and outlives its session.
+    // Saved text can be read by someone who can only view.
     let saved_text = format!("/api/w/docs/saved/{}", dropped["saved"].as_str().unwrap());
-    assert_eq!(reader.get(&saved_text).await.text(), "Grace's draft.\n");
-    ada.delete(&session.path)
-        .await
-        .expect(StatusCode::NO_CONTENT);
     assert_eq!(reader.get(&saved_text).await.text(), "Grace's draft.\n");
     assert_eq!(
         log("?folder=chapters").await["entries"]
@@ -476,7 +472,7 @@ async fn the_workspace_has_one_history() {
             .len(),
         2
     );
-    // And it can be put back in a later session.
+    // And it can be put back.
     let later = grace.start_session("docs").await;
     later
         .post(
@@ -541,35 +537,6 @@ async fn the_workspace_can_be_browsed_at_any_commit() {
             .await
             .expect(StatusCode::NOT_FOUND);
     }
-}
-
-/// Discarding everything keeps a copy of each file that had uncommitted edits,
-/// a renamed one under the name it goes back to.
-#[tokio::test]
-async fn discarding_a_session_keeps_copies_of_its_edits() {
-    let app = App::start().await;
-    app.workspace("docs", FILES).await;
-    let ada = app.staff("ada").await;
-    let session = ada.start_session("docs").await;
-    session.rename("main.typ", "renamed.typ").await.ok();
-    session.write("renamed.typ", "= Mine\n").await.ok();
-    session.write("new.typ", "New.\n").await.ok();
-    ada.delete(&session.path)
-        .await
-        .expect(StatusCode::NO_CONTENT);
-
-    let log = ada.get("/api/w/docs/log").await.json();
-    let saved = log["entries"].as_array().unwrap().iter();
-    let saved = saved.filter(|e| e["kind"] == "saved");
-    let mut copies = Vec::new();
-    for entry in saved {
-        let url = format!("/api/w/docs/saved/{}", entry["id"].as_str().unwrap());
-        let path = entry["files"][0]["path"].as_str().unwrap().to_owned();
-        copies.push((path, ada.get(&url).await.text()));
-    }
-    copies.sort();
-    let expected = [("main.typ", "= Mine\n"), ("new.typ", "New.\n")];
-    assert_eq!(copies, expected.map(|(p, c)| (p.to_owned(), c.to_owned())));
 }
 
 /// The whole workspace goes back to an earlier commit, as uncommitted edits:
