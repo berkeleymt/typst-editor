@@ -23,6 +23,8 @@ export type Found = {
   files: FoundFile[]
   /** How many matches are shown. */
   limit: number
+  /** What to put in place of every match, once all of them are shown. A new list doesn't have it. */
+  replacing?: string
 }
 
 /** How many more matches are shown at a time. */

@@ -265,6 +265,9 @@ test('text in other encodings can be read in the results, and a name can have a 
   await clickLine(page, 'badger,café')
   await page.keyboard.type('x')
   await expect(page.getByText("This can't be changed")).toBeVisible()
+  await page.getByRole('textbox', { name: 'Replace with' }).fill('otter')
+  await page.getByRole('button', { name: 'Replace all' }).click()
+  await expect(page.getByText('Replaced 1 match', { exact: true })).toBeVisible()
 })
 
 test('without editing, and at an older commit, results can only be read', async ({ startSession }) => {
@@ -308,4 +311,59 @@ test('many matches are shown a part at a time', async ({ startSession }) => {
   await expect(page.getByText('Showing the first')).toHaveCount(0)
   await results(page).press('ControlOrMeta+End')
   await expect(page.locator('.cm-line').last()).toHaveText('badger')
+})
+
+test('replacing changes every match in every file, also those not shown, as one step', async ({ startSession }) => {
+  const many = 'badger\n'.repeat(250)
+  const hidden = numbered(20, { 3: 'A Badger and a badger' })
+  const [alice, bob] = await startSession({ 'a.typ': many, 'b.typ': hidden, 'c.typ': 'Nothing' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('c.typ')
+  await bob.open('b.typ')
+  await search(alice, 'badger')
+  await expect(page.getByText('Showing the first 200 matches')).toBeVisible()
+  await expect(page.getByText('b.typ', { exact: true })).toHaveCount(1)
+  await page.getByRole('textbox', { name: 'Replace with' }).fill('otter')
+  await page.getByRole('button', { name: 'Replace all' }).click()
+  await expect(page.getByText('Replaced 252 matches')).toBeVisible()
+  await expect.poll(() => bob.savedText('a.typ')).toBe('otter\n'.repeat(250))
+  await expect.poll(() => bob.savedText('b.typ')).toBe(hidden.replace('A Badger and a badger', 'A otter and a otter'))
+
+  await results(page).click()
+  await alice.undo()
+  await expect.poll(() => bob.savedText('a.typ')).toBe(many)
+  await expect.poll(() => bob.savedText('b.typ')).toBe(hidden)
+})
+
+test('replacing in one file includes hidden matches, and is undone without what was typed before', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'a.typ': 'badger\n'.repeat(250), 'b.typ': 'Nothing' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('b.typ')
+  await bob.open('a.typ')
+  await search(alice, 'badger')
+  await page.getByRole('textbox', { name: 'Replace with' }).fill('otter')
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('Home')
+  await page.keyboard.insertText('My ')
+  await page.getByRole('button', { name: 'Replace all' }).click()
+  await expect(page.getByText('Replaced 250 matches')).toBeVisible()
+  await expect.poll(() => bob.savedText('a.typ')).toBe(`My ${'otter\n'.repeat(250)}`)
+  await results(page).click()
+  await alice.undo()
+  await expect.poll(() => bob.savedText('a.typ')).toBe(`My ${'badger\n'.repeat(250)}`)
+})
+
+test('replacing leaves files that can only be read, and says so', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'a.typ': 'badger', 'b.csv': Buffer.from('badger,caf\xe9\n', 'latin1') }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('a.typ')
+  await search(alice, 'badger')
+  await expect(count(page)).toHaveText('2 matches in 2 files')
+  await expect.poll(async () => (await lines(page)).toSorted()).toEqual(['', 'badger', 'badger,café'])
+  await page.getByRole('textbox', { name: 'Replace with' }).fill('otter')
+  await page.getByRole('button', { name: 'Replace all' }).click()
+  await expect(page.getByText('Replaced 1 match', { exact: true })).toBeVisible()
+  await expect(page.getByText("Not in b.csv, which can't be changed here.")).toBeVisible()
+  await expect.poll(() => bob.savedText('a.typ')).toBe('otter')
+  await expect.poll(async () => (await lines(page)).toSorted()).toEqual(['', 'badger,café', 'otter'])
 })
