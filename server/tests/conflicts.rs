@@ -695,7 +695,7 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(entry["summary"], "Take the rewrite");
     assert_eq!(entry["id"], remote.head().to_string());
     let resolved = &entry["resolved"];
-    assert_eq!(resolved["ours"], merge[1].to_string());
+    assert_eq!(resolved["ours"]["main.typ"]["commit"], merge[1].to_string());
     assert_eq!(resolved["theirs"], theirs.to_string());
     assert_eq!(resolved["paths"], json!(["main.typ"]));
     assert_eq!(resolved["ours_by"], json!(["Grace"]));
@@ -719,7 +719,12 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
             commit.as_str().unwrap()
         )
     };
-    assert_eq!(ada.get(&file(&resolved["ours"])).await.text(), graces);
+    assert_eq!(
+        ada.get(&file(&resolved["ours"]["main.typ"]["commit"]))
+            .await
+            .text(),
+        graces
+    );
     assert_eq!(
         ada.get(&file(&resolved["theirs"])).await.text(),
         "= Rewritten\n"
@@ -732,7 +737,7 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     session
         .post(
             "restore",
-            json!({ "path": "main.typ", "commit": resolved["ours"] }),
+            json!({ "path": "main.typ", "commit": resolved["ours"]["main.typ"]["commit"] }),
         )
         .await
         .ok();
@@ -753,7 +758,7 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(resolved["ours_by"], json!(["Ada"]));
     let ours = format!(
         "/api/w/docs/history/{}/files/other.typ",
-        resolved["ours"].as_str().unwrap()
+        resolved["ours"]["other.typ"]["commit"].as_str().unwrap()
     );
     assert_eq!(ada.get(&ours).await.text(), "Ada's other.\n");
     assert_eq!(session.view().await["changes"], json!([]));
@@ -1428,7 +1433,7 @@ async fn a_settled_side_waits_for_its_file_through_moves() {
     let history = ada.log("docs", "commit", "path=ours.typ").await;
     let resolved = &history[0]["resolved"];
     assert_eq!(resolved["paths"], json!(["ours.typ"]));
-    assert_eq!(resolved["ours_paths"], json!({ "ours.typ": "a.typ" }));
+    assert_eq!(resolved["ours"]["ours.typ"]["path"], "a.typ");
     assert_eq!(
         resolved["theirs_paths"],
         json!({ "ours.typ": "main/a.typ" })
@@ -1470,6 +1475,10 @@ async fn several_settled_sides_are_joined() {
         assert_eq!(side.unwrap(), format!("My {path}\n"));
     }
     assert_eq!(remote.read("a.typ").unwrap(), "Touched up\n");
+    let settled = ada.log("docs", "commit", "path=a.typ").await;
+    let side = &settled[0]["resolved"]["ours"]["a.typ"];
+    let side = side["commit"].as_str().unwrap();
+    assert_eq!(ada.saved_file("docs", side, "a.typ").await, "My a.typ\n");
     let mut below = vec![parents[1]];
     while let Some(commit) = below.pop() {
         let parents = remote.parents(commit);
@@ -1537,4 +1546,53 @@ async fn a_settled_side_does_not_undo_a_force_push() {
     assert_eq!(parents.len(), 2);
     assert_eq!(parents[0], start);
     assert_eq!(remote.parents(parents[1]), [start]);
+}
+
+/// A folder settled over our file and then a conflict in it: both originals
+/// can still be read, though no commit can have a file and a folder at one name.
+#[tokio::test]
+async fn sides_that_cannot_be_together_can_both_be_read() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("notes", "My file\n").await.ok();
+    remote.push("Folder", &[("notes/a.typ", "A.\n")]);
+    session.conflict("notes").await;
+    session.resolve("notes", "theirs").await.ok();
+    session.write("notes/a.typ", "My a\n").await.ok();
+    remote.push("Theirs", &[("notes/a.typ", "Their a\n")]);
+    session.conflict("notes/a.typ").await;
+    session.resolve("notes/a.typ", "mine").await.ok();
+    session.commit("Both").await.ok();
+
+    let history = ada.log("docs", "commit", "").await;
+    let ours = &history[0]["resolved"]["ours"];
+    for (path, text) in [("notes", "My file\n"), ("notes/a.typ", "My a\n")] {
+        let side = ours[path]["commit"].as_str().unwrap();
+        assert_eq!(ada.saved_file("docs", side, path).await, text);
+    }
+}
+
+/// Settled with main's version, a file can still be followed to its new name
+/// when nothing of ours is in it any more.
+#[tokio::test]
+async fn a_file_settled_with_mains_version_keeps_its_side_when_renamed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("intro.typ", "Start\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("intro.typ", "Entirely mine\n").await.ok();
+    remote.push("Theirs", &[("intro.typ", "Another text of theirs\n")]);
+    session.conflict("intro.typ").await;
+    session.resolve("intro.typ", "theirs").await.ok();
+    session.rename("intro.typ", "preface.typ").await.ok();
+    session.commit("Rename").await.ok();
+
+    let history = ada.log("docs", "commit", "path=preface.typ").await;
+    let side = &history[0]["resolved"]["ours"]["preface.typ"];
+    assert_eq!(side["path"], "intro.typ");
+    let commit = side["commit"].as_str().unwrap();
+    let kept = ada.saved_file("docs", commit, "intro.typ").await;
+    assert_eq!(kept, "Entirely mine\n");
 }

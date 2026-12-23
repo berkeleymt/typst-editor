@@ -14,8 +14,8 @@ use git2::{Oid, Repository, Signature, Time, Tree};
 use uuid::Uuid;
 
 use super::{
-    EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER, Open, SETTLED_TRAILER,
-    at_or_inside, changed_files, editor_signature, entry_at, file_at, is_inside,
+    EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER, OURS_TRAILER, Open,
+    SETTLED_TRAILER, at_or_inside, changed_files, editor_signature, entry_at, file_at, is_inside,
     likeness::files_in,
     moves_between, name_since,
     replaced::{BY_TRAILER, By, REPLACED_TRAILER, quoted, saved_summary, unquoted},
@@ -209,6 +209,17 @@ pub(super) fn settled_with(
                 names.insert(to);
             }
         }
+        // Settled with what main has, it is like that and not like our side.
+        if path == ours
+            && !now.contains_key(&ours)
+            && let Some(main_path) = &main_path
+        {
+            let moved = moves_between(repo, &main, &now)?.into_iter();
+            for (_, to) in moved.filter(|(from, _)| from == main_path) {
+                path = to.clone();
+                names.insert(to);
+            }
+        }
         let is_about = |name: &String, path: &String| {
             name == path || is_inside(name, path) || is_inside(path, name)
         };
@@ -264,6 +275,7 @@ impl Settled {
         if self.kept.path != self.path {
             trailers.push(format!("{OURS_PATH_TRAILER}{}", quoted(&self.kept.path)));
         }
+        trailers.push(format!("{OURS_TRAILER}{}", self.kept.commit));
         trailers.push(format!("{EDITED_BY_TRAILER}{}", self.kept.edited_by));
         trailers
     }

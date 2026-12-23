@@ -577,6 +577,9 @@ const MAIN_PATH_TRAILER: &str = "Default-branch-path: ";
 const EDITED_BY_TRAILER: &str = "Session-side-by: ";
 /// Follows it if the session's side has the file under another name.
 const OURS_PATH_TRAILER: &str = "Session-side-path: ";
+/// Follows it: the commit that has the session's side, if other sides were
+/// joined with it. Of two for one file, the later line counts.
+const OURS_TRAILER: &str = "Session-side: ";
 
 /// A file that can't be merged at commit.
 #[derive(Debug, Serialize, ts_rs::TS)]
