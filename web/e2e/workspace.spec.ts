@@ -923,6 +923,72 @@ test('renaming a folder leaves its unticked deleted file unticked', async ({ sta
   await expect(gone).not.toBeChecked()
 })
 
+test('an unticked file that is moved and rewritten stays off main, also as a deletion and a new file', async ({ startSession, server }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'guides/a.typ': 'The first guide', 'guides/b.typ': 'The second guide' }, 'Alice')
+  const { page, session: { api, repo } } = alice
+  const write = async (path: string, data: string) => expect((await page.context().request.put(`${api}/files/${path}`, { data })).ok()).toBe(true)
+  await write('main.typ', 'New main')
+  await write('guides/a.typ', 'Nothing like it was')
+  await alice.open('main.typ')
+  const panel = await alice.openChanges()
+  const box = (name: string) => panel.getByRole('checkbox', { name, exact: true })
+  await tick(panel, 'guides/a.typ')
+
+  await page.keyboard.press('Escape')
+  await page.getByRole('row', { name: 'guides', exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('docs')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('row', { name: 'docs', exact: true })).toBeVisible()
+  await alice.openChanges()
+  await expect(box('docs/a.typ')).not.toBeChecked()
+  await expect(box('guides/a.typ')).not.toBeChecked()
+
+  // This one is still one change when it is unticked, and becomes two after that.
+  await expect(box('guides/b.typ')).toBeHidden()
+  await tick(panel, 'docs/b.typ')
+  await write('docs/b.typ', 'Also rewritten')
+  await expect(box('guides/b.typ')).not.toBeChecked()
+  await expect(box('docs/b.typ')).not.toBeChecked()
+
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(page.getByText('Committed to main').last()).toBeVisible()
+  expect(server.read(repo, 'main.typ')).toBe('New main')
+  expect(server.read(repo, 'guides/a.typ')).toBe('The first guide')
+  expect(server.read(repo, 'guides/b.typ')).toBe('The second guide')
+})
+
+test('renaming a folder unticks neither a new file at an old path nor what was deleted at the new one', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'guides/a.typ': 'The first guide', 'guides/gone.typ': 'Gone', 'docs/gone.typ': 'Also gone' }, 'Alice')
+  const { page, session: { api } } = alice
+  const write = async (path: string, data: string) => expect((await page.context().request.put(`${api}/files/${path}`, { data })).ok()).toBe(true)
+  await write('guides/a.typ', 'Nothing like it was')
+  await alice.remove('guides/gone.typ')
+  await alice.remove('docs/gone.typ')
+  await alice.open('main.typ')
+  const panel = await alice.openChanges()
+  const box = (name: string) => panel.getByRole('checkbox', { name, exact: true })
+  await tick(panel, 'guides/a.typ')
+  await tick(panel, 'guides/gone.typ')
+
+  await page.keyboard.press('Escape')
+  await page.getByRole('row', { name: 'guides', exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('docs')
+  await page.keyboard.press('Enter')
+  await alice.openChanges()
+  await expect(box('docs/a.typ')).not.toBeChecked()
+  await expect(box('guides/a.typ')).not.toBeChecked()
+  await expect(box('guides/gone.typ')).not.toBeChecked()
+  await expect(box('docs/gone.typ')).toBeChecked()
+
+  await write('guides/a.typ', 'A new guide')
+  await expect(box('guides/a.typ')).toBeChecked()
+  await expect(box('docs/a.typ')).not.toBeChecked()
+})
+
 test('committing one of two changed files leaves the other uncommitted', async ({ startSession, server }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { repo } = alice.session
