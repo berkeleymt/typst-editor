@@ -521,3 +521,83 @@ test("undoing a commit's change while someone types in the changes keeps their t
   await alice.page.keyboard.press('ControlOrMeta+Shift+Z')
   await expect.poll(() => alice.savedText('a.typ')).toBe(notes('No phones.', 'Be early. Please.'))
 })
+
+test('undo in the changes and in the file goes through a revert from the gutter in order', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One\nTwo\nThree\n', 'b.typ': 'Beta\n' }, 'Alice')
+  const { page } = alice
+  const saved = (a: string, b: string) => expect.poll(async () => [await alice.savedText('a.typ'), await alice.savedText('b.typ')]).toEqual([a, b])
+  const undo = () => page.keyboard.press('ControlOrMeta+z')
+  await alice.open('b.typ')
+  await alice.typeAtEndOf(1, ' new')
+  await alice.open('a.typ')
+  await alice.typeAtEndOf(1, ' more')
+  await alice.typeAtEndOf(3, ' kept')
+  await alice.clickMark(1)
+  await page.getByRole('button', { name: 'Revert' }).click()
+  await saved('One\nTwo\nThree kept\n', 'Beta new\n')
+
+  // Right after the revert, in both files.
+  await (await alice.openChanges()).getByRole('row', { name: 'a.typ' }).click()
+  await line(page, 'Three kept').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('!')
+  await line(page, 'Beta new').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('?')
+  await saved('One\nTwo\nThree kept!\n', 'Beta new?\n')
+
+  await undo()
+  await saved('One\nTwo\nThree kept!\n', 'Beta new\n')
+  await undo()
+  await saved('One\nTwo\nThree kept\n', 'Beta new\n')
+  await undo()
+  await saved('One more\nTwo\nThree kept\n', 'Beta new\n')
+  await page.keyboard.press('ControlOrMeta+Shift+Z')
+  await saved('One\nTwo\nThree kept\n', 'Beta new\n')
+
+  // What was typed in the changes stays when a change is reverted in the file, and is undone after it.
+  await line(page, 'Three kept').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('!')
+  await saved('One\nTwo\nThree kept!\n', 'Beta new\n')
+  await page.getByRole('button', { name: 'Edit file a.typ' }).click()
+  await expect.poll(() => alice.markedLines()).toEqual(['3 changed'])
+  await alice.clickMark(1)
+  await page.getByRole('button', { name: 'Revert' }).click()
+  await saved('One\nTwo\nThree\n', 'Beta new\n')
+  await alice.undo()
+  await saved('One\nTwo\nThree kept!\n', 'Beta new\n')
+  await alice.undo()
+  await saved('One\nTwo\nThree kept\n', 'Beta new\n')
+})
+
+test('going to a line in the changes counts the lines of the file the cursor is in', async ({ startSession }) => {
+  const rows = Array.from({ length: 30 }, (_, i) => `Row ${i + 2}`)
+  const [alice] = await startSession({ 'a.typ': `One\n${rows.join('\n')}\nEnd\n`, 'b.typ': 'Beta\nGamma\nDelta\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': `One new\n${rows.join('\n')}\nEnd new\n`, 'b.typ': 'Beta new\nGamma\nDelta\n' })
+  const field = page.getByRole('textbox', { name: 'Go to line' })
+  const goTo = async (typed: string, text: string) => {
+    await page.keyboard.press('Control+g')
+    await expect(field).toBeFocused()
+    await field.fill(typed)
+    await page.keyboard.press('Enter')
+    await expect(field).toHaveCount(0)
+    await expect(page.locator('.cm-activeLine')).toHaveText(text)
+  }
+  await line(page, 'One', 'removed').click()
+  await goTo('2', 'Row 2')
+  await goTo('+1', 'Row 3')
+  // One that was folded away.
+  await expect(page.locator('.cm-line').getByText('Row 16', { exact: true })).toHaveCount(0)
+  await goTo('16', 'Row 16')
+  await goTo('1', 'One new')
+
+  await line(page, 'Beta new').click()
+  await goTo('2', 'Gamma')
+  await page.keyboard.press('Control+g')
+  await expect(field).toHaveValue('2')
+  await page.keyboard.press('Escape')
+  await goTo('-9', 'Beta new')
+})

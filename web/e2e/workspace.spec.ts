@@ -753,6 +753,19 @@ test('replacing every row of a big new file does not freeze the changes', async 
   expect(await page.evaluate(() => (window as unknown as { longest: number }).longest)).toBeLessThan(3000)
 })
 
+test('a big file with every row rewritten can be read and edited in the changes', async ({ startSession }) => {
+  const rows = (name: string) => Array.from({ length: 5000 }, (_, i) => Array.from({ length: 50 }, (_, j) => `${name}${i * 7 + j}`).join(',')).join('\n')
+  const [alice] = await startSession({ 'main.typ': 'Main', 'data.csv': rows('old') }, 'Alice')
+  const { page, session: { api } } = alice
+  expect((await page.context().request.put(`${api}/files/data.csv`, { data: rows('new') })).ok()).toBe(true)
+  await alice.open('main.typ')
+  await page.goto(`${alice.session.page('main.typ')}?changes=data.csv`)
+  await expect(page.locator('.cm-line').getByText('old0,old1,')).toBeVisible()
+  await page.getByRole('textbox', { name: 'Uncommitted changes' }).press('ControlOrMeta+End')
+  await page.keyboard.type(' typed')
+  await expect.poll(async () => (await page.context().request.get(`${api}/files/data.csv`)).text()).toBe(`${rows('new')} typed`)
+})
+
 test('a rename while the changes are open keeps the file open and unticked', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
   const { page } = alice

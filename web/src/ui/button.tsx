@@ -42,6 +42,8 @@ const styles = stylex.create({
   danger: { backgroundColor: color.badFill, color: color.onAccent },
   dangerHover: { filter: 'brightness(0.92)' },
 
+  /** Fits in a line of code. */
+  xs: { height: 20, paddingInline: 6, fontSize: text.small, borderRadius: radius.inner },
   sm: { height: 26, paddingInline: 8, fontSize: text.small },
   md: { height: 30, paddingInline: 10, fontSize: text.body },
   lg: { height: 38, paddingInline: 16, fontSize: text.body },
@@ -53,7 +55,7 @@ const styles = stylex.create({
 })
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
-type Size = 'sm' | 'md' | 'lg'
+type Size = 'xs' | 'sm' | 'md' | 'lg'
 type State = { isHovered: boolean; isPressed: boolean; isFocusVisible: boolean; isDisabled: boolean }
 
 const hover = { primary: styles.primaryHover, secondary: styles.secondaryHover, ghost: styles.ghostHover, danger: styles.dangerHover }
@@ -108,7 +110,7 @@ type IconButtonProps = Omit<AriaButtonProps, 'className' | 'style' | 'children' 
   /** What it does: the accessible name and the tooltip. */
   label: string
   keys?: string
-  size?: 'sm' | 'md'
+  size?: 'xs' | 'sm' | 'md'
   side?: 'top' | 'right' | 'bottom' | 'left'
   children: ReactNode
 }
