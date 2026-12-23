@@ -4,6 +4,7 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
 use support::App;
 
 const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n\nFirst line.\n")];
@@ -77,7 +78,7 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
 
     // Grace puts her text back; that in turn keeps what it replaces.
     let back = graces
-        .post("restore", json!({ "path": "main.typ", "saved": saved }))
+        .post("restore", json!({ "path": "main.typ", "commit": saved }))
         .await
         .json();
     assert!(back["saved"].is_string());
@@ -118,15 +119,12 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
     // Restoring what is already there changes and saves nothing.
     assert_eq!(ada.post(&restore, body).await.json()["saved"], Value::Null);
 
-    // Not a version of this repository, not both sources, and not for someone who can only view.
+    // Not a version of this repository, and not for someone who can only view.
     let unknown =
         json!({ "path": "main.typ", "commit": "0123456789012345678901234567890123456789" });
     ada.post(&restore, unknown)
         .await
         .expect(StatusCode::NOT_FOUND);
-    ada.post(&restore, json!({ "path": "main.typ" }))
-        .await
-        .expect(StatusCode::BAD_REQUEST);
     let theirs = json!({ "path": "main.typ", "commit": original });
     viewer
         .post(&restore, theirs)
@@ -523,12 +521,10 @@ async fn the_workspace_has_one_history() {
     // A saved version, the same way.
     let entry = format!("/api/w/docs/log/{}", dropped["saved"].as_str().unwrap());
     assert_eq!(&reader.get(&entry).await.json(), saved[0]);
-    let unknown = "/api/w/docs/log/01234567-89ab-4def-8123-456789abcdef";
-    reader.get(unknown).await.expect(StatusCode::NOT_FOUND);
 
     // Saved text can be read by someone who can only view.
-    let saved_text = format!("/api/w/docs/saved/{}", dropped["saved"].as_str().unwrap());
-    assert_eq!(reader.get(&saved_text).await.text(), "Grace's draft.\n");
+    let saved_text = reader.saved("docs", &dropped["saved"]).await;
+    assert_eq!(saved_text, "Grace's draft.\n");
     assert_eq!(
         log("?folder=chapters").await["entries"]
             .as_array()
@@ -541,7 +537,7 @@ async fn the_workspace_has_one_history() {
     later
         .post(
             "restore",
-            json!({ "path": "chapters/one.typ", "saved": dropped["saved"] }),
+            json!({ "path": "chapters/one.typ", "commit": dropped["saved"] }),
         )
         .await
         .ok();
@@ -635,11 +631,6 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
     let session = ada.start_session("docs").await;
     let then = remote.head().to_string();
     let restore = format!("{}/restore-all", session.path);
-    let saved = async |id: &Value| {
-        ada.get(&format!("/api/w/docs/saved/{}", id.as_str().unwrap()))
-            .await
-            .text()
-    };
 
     // Committed since: an edit, a new file and a deleted one.
     session.write("main.typ", "= Changed title\n").await.ok();
@@ -686,9 +677,19 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
     assert_eq!(session.read("other.typ").await.text(), "Other.\n");
     g.shows("main.typ", "= Title\n").await;
     // What it replaced is kept: Grace's typing, and the files that went.
-    assert_eq!(saved(&restored("main.typ")).await, graces);
-    assert_eq!(saved(&restored("new.typ")).await, "New.\n");
-    assert_eq!(saved(&restored("extra.typ")).await, "Extra.\n");
+    let kept = restored("main.typ");
+    let saved = async |path: &str| ada.saved_file("docs", kept.as_str().unwrap(), path).await;
+    assert_eq!(saved("main.typ").await, graces);
+    assert_eq!(saved("new.typ").await, "New.\n");
+    assert_eq!(saved("extra.typ").await, "Extra.\n");
+    // One restore is one entry.
+    let entries = ada.log("docs", "saved", "").await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["id"], kept);
+    assert_eq!(
+        support::names(&entries[0]["files"]),
+        ["extra.typ", "main.typ", "new.typ"]
+    );
     assert_eq!(restored("other.typ"), Value::Null);
     // Grace is told who did it.
     assert!(
@@ -1154,7 +1155,7 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     assert_eq!(session.read("paper.typ").await.text(), first_text);
     assert_eq!(session.read("draft.typ").await.text(), "New.\n");
     session.remove("draft.typ").await.ok();
-    let body = json!({ "path": "essay.typ", "saved": saved });
+    let body = json!({ "path": "essay.typ", "commit": saved });
     assert_eq!(
         session.post("restore", body).await.json()["path"],
         "paper.typ"
@@ -1334,4 +1335,99 @@ async fn a_folder_clash_is_listed_with_one_over_the_executable_bit() {
     assert_eq!(clash["conflicts"], json!(["chapters", "run.sh"]), "{clash}");
     session.resolve("run.sh", "theirs").await.ok();
     session.resolve("chapters", "theirs").await.ok();
+}
+
+/// Whatever a file is called, the copy of it is listed under that name.
+#[tokio::test]
+async fn a_replaced_file_is_found_by_any_name() {
+    let app = App::start().await;
+    app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    for (path, url) in [
+        ("two\nReplaced: lines", "two%0AReplaced%3A%20lines"),
+        ("\"quoted\"", "%22quoted%22"),
+        ("\"half", "%22half"),
+    ] {
+        session.write(url, "Text.\n").await.ok();
+        let discarded = session.post("discard", json!({ "path": path })).await;
+        let id = discarded.json()["saved"].as_str().unwrap().to_owned();
+        let kept = ada.log("docs", "saved", &format!("path={url}")).await;
+        assert_eq!(kept.len(), 1, "{path:?}");
+        assert_eq!(kept[0]["id"], id);
+        assert_eq!(support::names(&kept[0]["files"]), [path]);
+        assert_eq!(ada.saved_file("docs", &id, url).await, "Text.\n");
+    }
+}
+
+/// Only the files that were replaced can be read from the commit that has them:
+/// the others are main's, which a force push can have taken off it for good.
+#[tokio::test]
+async fn a_saved_copy_does_not_show_the_files_around_it() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    app.idp.person("reader", &[]);
+    app.set_role("docs", "user", "reader", "view").await;
+    let reader = app.sign_in("reader").await;
+    let ada = app.staff("ada").await;
+    let before = remote.head();
+    let removed = remote.push("Oops", &[("secret.typ", "Password.\n")]);
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    let discard = json!({ "path": "main.typ" });
+    let kept = session.post("discard", discard).await.json();
+    let id = kept["saved"].as_str().unwrap().to_owned();
+    remote.force(before);
+
+    let secret = |commit: &str| format!("/api/w/docs/history/{commit}/files/secret.typ");
+    let is_gone = async || {
+        reader.get("/api/w/docs/main").await.ok();
+        reader.get(&secret(&removed.to_string())).await.status == StatusCode::NOT_FOUND
+    };
+    assert!(support::eventually(is_gone).await);
+    assert_eq!(reader.saved_file("docs", &id, "main.typ").await, "= Mine\n");
+    for what in ["files", "files/secret.typ", "search?q=Password", "uses"] {
+        let path = format!("/api/w/docs/history/{id}/{what}");
+        reader.get(&path).await.refused(StatusCode::NOT_FOUND);
+    }
+    for (what, body) in [
+        ("restore", json!({ "path": "secret.typ", "commit": id })),
+        ("restore-all", json!({ "commit": id })),
+    ] {
+        session
+            .post(what, body)
+            .await
+            .refused(StatusCode::NOT_FOUND);
+    }
+}
+
+/// A saved copy stays that person's when they get another email address.
+#[tokio::test]
+async fn a_saved_copy_keeps_its_author_through_a_new_email() {
+    let app = App::start().await;
+    app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    let discard = json!({ "path": "main.typ" });
+    session.post("discard", discard).await.ok();
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::query("UPDATE users SET email = 'new@example.org' WHERE id = 'ada'")
+        .execute(&mut db)
+        .await
+        .unwrap();
+
+    let kept = ada.log("docs", "saved", "person=ada").await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["author"]["id"], "ada");
+    let people = ada.get("/api/w/docs/log/people").await.json();
+    assert_eq!(
+        people
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["id"] == "ada")
+            .count(),
+        1
+    );
 }

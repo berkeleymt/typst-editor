@@ -34,10 +34,10 @@ type Props = {
 
 /** Both originals of a settled conflict side by side, and what was committed below. */
 export function SettledConflict({ slug, commit, conflict, path, onRestore, isRestoring }: Props) {
-  const ours = useQuery(contentQuery(slug, { commit: conflict.ours }, path))
+  const ours = useQuery(contentQuery(slug, conflict.ours, path))
   const theirsPath = Object.hasOwn(conflict.theirs_paths, path) ? conflict.theirs_paths[path] : path
-  const theirs = useQuery(contentQuery(slug, { commit: conflict.theirs }, theirsPath))
-  const result = useQuery(contentQuery(slug, { commit }, path))
+  const theirs = useQuery(contentQuery(slug, conflict.theirs, theirsPath))
+  const result = useQuery(contentQuery(slug, commit, path))
   const oursImage = useMemo(() => imageOf(ours.data, path), [ours.data, path])
   const theirsImage = useMemo(() => imageOf(theirs.data, theirsPath), [theirs.data, theirsPath])
   const resultImage = useMemo(() => imageOf(result.data, path), [result.data, path])
@@ -57,7 +57,7 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
           </span>
         </span>
         {onRestore && content.kind !== 'missing' && (
-          <Button size="sm" isDisabled={isRestoring} onPress={() => onRestore({ path, source: { commit: source } })}>
+          <Button size="sm" isDisabled={isRestoring} onPress={() => onRestore({ path, commit: source })}>
             Restore this
           </Button>
         )}

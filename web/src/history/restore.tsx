@@ -3,11 +3,12 @@ import { type ReactNode, useState } from 'react'
 
 import { ApiError, startSession, workspaceQuery } from '@/lib/api'
 import type { ChangedLines } from '@/lib/diff-rows'
-import { editsQuery, restoreFile, restoreWorkspace, type Source, undoInFile } from '@/lib/history'
+import { editsQuery, restoreFile, restoreWorkspace, undoInFile } from '@/lib/history'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
 
-export type Target = { path: string; source: Source } | { commit: string }
+/** A version of one file, or of the whole workspace. */
+export type Target = { path?: string; commit: string }
 /** What a commit did to a file, or one `change` of it. A file that it added goes away. */
 export type Undo = { path: string; commit: string; change?: ChangedLines; wasAdded?: boolean }
 
@@ -20,7 +21,7 @@ function editedSince(error: unknown, target: Target): Edited[] | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null
   const { edited, edited_by, path } = error.body ?? {}
   if (edited) return edited.map((file) => ({ path: file.path, by: file.edited_by.map((p) => p.name) }))
-  if (edited_by && 'path' in target) return [{ path: path ?? target.path, by: edited_by.map((p) => p.name) }]
+  if (edited_by && target.path) return [{ path: path ?? target.path, by: edited_by.map((p) => p.name) }]
   return null
 }
 
@@ -40,9 +41,9 @@ type Props = {
 }
 
 function question(target: Target, edited?: Edited[]) {
-  const confirm = 'path' in target ? 'Restore file' : 'Restore workspace'
+  const confirm = target.path ? 'Restore file' : 'Restore workspace'
   if (edited) return { title: 'Replace newer edits?', description: describe(edited), confirm }
-  if ('path' in target)
+  if (target.path)
     return {
       title: `Restore this version of ${target.path}?`,
       description: 'The whole file goes back to this version for everyone editing, without any later edits. What it replaces stays in the history as a saved copy.',
@@ -106,8 +107,8 @@ export function useRestore({ slug, entry, path, onOpenChanges }: Props): { resto
       const { id } = await startSession(slug)
       // Without that time, any edit by someone else counts as later, so nothing is replaced unasked.
       const check = { as_of: opened.data?.as_of ?? new Date(0).toISOString(), force }
-      if ('path' in target) {
-        const { path } = await restoreFile(slug, id, { path: target.path, into, ...target.source, ...check })
+      if (target.path) {
+        const { path } = await restoreFile(slug, id, { path: target.path, into, commit: target.commit, ...check })
         return path
       }
       await restoreWorkspace(slug, id, { commit: target.commit, ...check })
@@ -121,7 +122,7 @@ export function useRestore({ slug, entry, path, onOpenChanges }: Props): { resto
     },
   })
 
-  const isFile = !!asked && 'path' in asked.target
+  const isFile = !!asked?.target.path
   const dialog = asked && (
     <ConfirmDialog
       isOpen={isAsking}
