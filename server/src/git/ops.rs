@@ -76,7 +76,9 @@ pub fn moves(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<(String, 
     let mut moves = Vec::new();
     for (from, to) in likeness.moves(&old, &new, &all)? {
         let is_copy = match new.get(from) {
-            Some(now) => likeness.of(old[from], *now)? >= 0.5,
+            Some(now) => {
+                likeness.of(old[from], *now)? >= 0.5 && likeness.is_itself(&old, &new, from)?
+            }
             None => false,
         };
         if !is_copy {

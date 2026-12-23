@@ -258,6 +258,28 @@ async fn undoing_goes_to_the_edited_file_and_not_its_copy() {
     session.saved("copy.typ", edited).await;
 }
 
+/// Even when a file much like it has its old name now.
+#[tokio::test]
+async fn undoing_goes_to_the_renamed_file_and_not_the_one_in_its_place() {
+    let app = App::start().await;
+    let old = "Title\nBody\nOld\nEnd\n";
+    let edited = "Title\nBody\nNew\nEnd\n";
+    let next = format!("{edited}Appendix\n");
+    let files = [("draft.typ", old), ("next.typ", next.as_str())];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let commit = remote.push("Edit", &[("draft.typ", edited)]).to_string();
+    let session = ada.start_session("docs").await;
+    session.rename("draft.typ", "archive.typ").await.ok();
+    session.rename("next.typ", "draft.typ").await.ok();
+
+    let body = json!({ "path": "draft.typ", "commit": commit, "undo": true });
+    let undone = session.post("restore", body).await.json();
+    assert_eq!(undone["path"], "archive.typ");
+    session.saved("archive.typ", old).await;
+    session.saved("draft.typ", &next).await;
+}
+
 /// Discarding a rename brings the file back where a folder is now: what was in
 /// that is kept as saved versions.
 #[tokio::test]
