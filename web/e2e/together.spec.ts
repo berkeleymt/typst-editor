@@ -207,7 +207,7 @@ test('each vim change is its own undo step', async ({ startSession }) => {
 
   // So does going to a line.
   await alice.page.keyboard.type('Aone')
-  await alice.page.keyboard.press('ControlOrMeta+Alt+g')
+  await alice.page.keyboard.press('Control+g')
   await alice.page.getByLabel('Go to line').fill('3')
   await alice.page.keyboard.press('Enter')
   await alice.page.keyboard.type('two')
