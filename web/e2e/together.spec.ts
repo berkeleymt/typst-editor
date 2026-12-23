@@ -179,11 +179,12 @@ test('switching vim keys on or off keeps one undo history', async ({ startSessio
 test('each vim change is its own undo step', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.useVim()
+  // Letters half a second apart are separate steps too. With the clock stopped, only vim's commands make steps.
+  await alice.page.clock.setFixedTime(new Date())
   await alice.open('main.typ')
   await alice.goToEndOf(1)
   for (const key of ['x', 'x', '0', 'c', 'w']) await alice.page.keyboard.press(key)
-  // At once: half a second between letters would make two steps of them.
-  await alice.page.keyboard.insertText('Beta')
+  await alice.page.keyboard.type('Beta')
   await alice.page.keyboard.press('Escape')
   await expectText([alice], 'main.typ', 'Beta\nBravo\nCharlie')
   await alice.undo()

@@ -36,27 +36,23 @@ async fn check(
 ) -> Result<Json<process::Checked>, ApiError> {
     let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
     state.collab.flush(&ctx(&live, &repo)).await?;
-    // Read after the flush: a sync may have moved the base.
-    let (live, repo, recorded) = session(&state, &access.workspace, session_id).await?;
+    // Read after the flush: it, or a sync, may have replaced the open commit.
+    let (live, repo, open) = session(&state, &access.workspace, session_id).await?;
     let branch = access.workspace.default_branch.clone();
     let renames = db::session_renames(&state.db, live.id).await?;
     let found = repo
         .run(move |r| {
-            let mut tip = ops::ref_head(r, &live.branch)?;
-            let mut base = ops::session_base(r, recorded, tip)?;
+            let mut open = ops::Open::read(r, open)?;
             // Compared on the default branch, which can have changes the session doesn't.
             let before = ops::branch_head(r, &branch)?;
             // Read first: the default branch can already have one side of a rename.
-            let changed = ops::changed_files(r, base, tip)?;
+            let changed = ops::changed_files(r, open.base, open.id)?;
             let mut paths = ops::with_needed(request.paths, &changed, &renames);
-            if ops::has_settled_changes(r, base, tip, before)? {
-                // As the commit does first, but on a copy of the session.
-                let copy = format!("refs/checks/{}", Uuid::new_v4());
-                r.reference(&copy, tip, false, "check")?;
-                let followed = ops::follow(r, base, &copy, before);
-                r.find_reference(&copy)?.delete()?;
-                (base, tip) = followed?;
+            if ops::has_settled_changes(r, open.base, open.id, before)? {
+                // As the commit does first.
+                open = ops::follow(r, open, before)?;
             }
+            let ops::Open { base, id: tip, .. } = open;
             let changed = ops::changed_files(r, base, tip)?;
             paths.retain(|p| changed.iter().any(|f| f.path == *p));
             let Some(chosen) = ops::select(r, base, tip, &paths)? else {

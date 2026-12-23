@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use git2::Oid;
 use serde::Serialize;
 use sqlx::{PgExecutor, PgPool};
 use time::OffsetDateTime;
@@ -104,14 +105,26 @@ pub async fn set_draft_descriptions(db: &PgPool, workspace_id: Uuid, on: bool) -
     Ok(())
 }
 
+/// The id of a git commit, as the database's `git_id` holds it.
+#[derive(Debug, Clone, Copy)]
+pub struct GitId(pub Oid);
+
+impl TryFrom<String> for GitId {
+    type Error = git2::Error;
+
+    fn try_from(id: String) -> Result<Self, git2::Error> {
+        Ok(Self(Oid::from_str(&id)?))
+    }
+}
+
 #[derive(Debug, Serialize, sqlx::FromRow, ts_rs::TS)]
 #[ts(export)]
 pub struct EditSession {
     pub id: Uuid,
     pub title: String,
-    pub base_commit: String,
     #[serde(skip)]
-    pub branch: String,
+    #[sqlx(try_from = "String")]
+    pub open_commit: GitId,
     pub created_by_name: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     #[ts(type = "string")]
@@ -125,7 +138,7 @@ pub struct EditSession {
 macro_rules! select_session {
     ($rest:literal) => {
         concat!(
-            "SELECT s.id, s.title, s.base_commit, s.branch, u.name AS created_by_name,
+            "SELECT s.id, s.title, s.open_commit, u.name AS created_by_name,
                     s.created_at, s.last_activity_at
              FROM edit_sessions s LEFT JOIN users u ON u.id = s.created_by ",
             $rest
@@ -133,31 +146,25 @@ macro_rules! select_session {
     };
 }
 
-pub async fn open_sessions(
-    db: impl PgExecutor<'_>,
-    workspace_id: Uuid,
-) -> Result<Vec<EditSession>> {
+/// The workspace's sessions, the one used last first.
+pub async fn sessions(db: impl PgExecutor<'_>, workspace_id: Uuid) -> Result<Vec<EditSession>> {
     Ok(sqlx::query_as(select_session!(
-        "WHERE s.workspace_id = $1 AND s.status = 'open' ORDER BY s.last_activity_at DESC"
+        "WHERE s.workspace_id = $1 ORDER BY s.last_activity_at DESC"
     ))
     .bind(workspace_id)
     .fetch_all(db)
     .await?)
 }
 
-/// An open session, only if it belongs to the workspace.
-pub async fn open_session(
-    db: &PgPool,
-    workspace_id: Uuid,
-    id: Uuid,
-) -> Result<Option<EditSession>> {
-    Ok(sqlx::query_as(select_session!(
-        "WHERE s.workspace_id = $1 AND s.id = $2 AND s.status = 'open'"
-    ))
-    .bind(workspace_id)
-    .bind(id)
-    .fetch_optional(db)
-    .await?)
+/// A session, only if it belongs to the workspace.
+pub async fn session(db: &PgPool, workspace_id: Uuid, id: Uuid) -> Result<Option<EditSession>> {
+    Ok(
+        sqlx::query_as(select_session!("WHERE s.workspace_id = $1 AND s.id = $2"))
+            .bind(workspace_id)
+            .bind(id)
+            .fetch_optional(db)
+            .await?,
+    )
 }
 
 /// Held until the returned transaction ends: one caller at a time decides
@@ -188,19 +195,17 @@ pub async fn create_edit_session(
     id: Uuid,
     workspace_id: Uuid,
     title: &str,
-    base_commit: &str,
-    branch: &str,
+    open_commit: Oid,
     created_by: &str,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO edit_sessions (id, workspace_id, title, base_commit, branch, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO edit_sessions (id, workspace_id, title, open_commit, created_by)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id)
     .bind(workspace_id)
     .bind(title)
-    .bind(base_commit)
-    .bind(branch)
+    .bind(open_commit.to_string())
     .bind(created_by)
     .execute(db)
     .await?;
@@ -216,34 +221,48 @@ pub async fn record_edit(db: &PgPool, session_id: Uuid) -> Result<()> {
     Ok(())
 }
 
-/// After a commit: the session now starts from `base_commit`.
-pub async fn rebase_session(db: &PgPool, session_id: Uuid, base_commit: &str) -> Result<()> {
-    sqlx::query(
-        "UPDATE edit_sessions SET base_commit = $2, last_activity_at = now() WHERE id = $1",
-    )
-    .bind(session_id)
-    .bind(base_commit)
-    .execute(db)
-    .await?;
+/// The session's open commit goes from `from` to `to`. Fails if it isn't at
+/// `from`, as whatever was done to it since would be lost.
+pub async fn replace_open_commit(db: &PgPool, session_id: Uuid, from: Oid, to: Oid) -> Result<()> {
+    let done =
+        sqlx::query("UPDATE edit_sessions SET open_commit = $3 WHERE id = $1 AND open_commit = $2")
+            .bind(session_id)
+            .bind(from.to_string())
+            .bind(to.to_string())
+            .execute(db)
+            .await?;
+    ensure!(
+        done.rows_affected() == 1,
+        "session {session_id} isn't at {from} any more"
+    );
     Ok(())
 }
 
-pub async fn close_session(db: &PgPool, session_id: Uuid) -> Result<()> {
-    sqlx::query("UPDATE edit_sessions SET status = 'closed' WHERE id = $1")
+pub async fn open_commit(db: &PgPool, session_id: Uuid) -> Result<Oid> {
+    let id: String = sqlx::query_scalar("SELECT open_commit FROM edit_sessions WHERE id = $1")
         .bind(session_id)
-        .execute(db)
+        .fetch_one(db)
         .await?;
-    Ok(())
+    Ok(Oid::from_str(&id)?)
 }
 
-/// The session is now compared against `base_commit`, without a commit having been made.
-pub async fn set_session_base(db: &PgPool, session_id: Uuid, base_commit: &str) -> Result<()> {
-    sqlx::query("UPDATE edit_sessions SET base_commit = $2 WHERE id = $1")
-        .bind(session_id)
-        .bind(base_commit)
-        .execute(db)
-        .await?;
-    Ok(())
+#[derive(Debug, sqlx::FromRow)]
+pub struct OpenCommit {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    #[sqlx(try_from = "String")]
+    pub open_commit: GitId,
+}
+
+/// Every session's open commit.
+pub async fn open_commits(db: &PgPool) -> Result<Vec<OpenCommit>> {
+    let all = sqlx::query_as("SELECT id, workspace_id, open_commit FROM edit_sessions");
+    Ok(all.fetch_all(db).await?)
+}
+
+pub async fn workspace_ids(db: &PgPool) -> Result<Vec<Uuid>> {
+    let all = sqlx::query_scalar("SELECT id FROM workspaces");
+    Ok(all.fetch_all(db).await?)
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -253,11 +272,11 @@ pub struct WorkspaceRepo {
     pub default_branch: String,
 }
 
-/// Workspaces with at least one open session.
+/// Workspaces with at least one session.
 pub async fn workspaces_being_edited(db: &PgPool) -> Result<Vec<WorkspaceRepo>> {
     Ok(sqlx::query_as(
         "SELECT w.id, w.repo, w.default_branch FROM workspaces w
-         WHERE EXISTS (SELECT 1 FROM edit_sessions s WHERE s.workspace_id = w.id AND s.status = 'open')",
+         WHERE EXISTS (SELECT 1 FROM edit_sessions s WHERE s.workspace_id = w.id)",
     )
     .fetch_all(db)
     .await?)
