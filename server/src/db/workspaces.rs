@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use git2::Oid;
 use serde::Serialize;
 use sqlx::{PgExecutor, PgPool};
@@ -218,23 +218,6 @@ pub async fn record_edit(db: &PgPool, session_id: Uuid) -> Result<()> {
         .bind(session_id)
         .execute(db)
         .await?;
-    Ok(())
-}
-
-/// The session's open commit goes from `from` to `to`. Fails if it isn't at
-/// `from`, as whatever was done to it since would be lost.
-pub async fn replace_open_commit(db: &PgPool, session_id: Uuid, from: Oid, to: Oid) -> Result<()> {
-    let done =
-        sqlx::query("UPDATE edit_sessions SET open_commit = $3 WHERE id = $1 AND open_commit = $2")
-            .bind(session_id)
-            .bind(from.to_string())
-            .bind(to.to_string())
-            .execute(db)
-            .await?;
-    ensure!(
-        done.rows_affected() == 1,
-        "session {session_id} isn't at {from} any more"
-    );
     Ok(())
 }
 

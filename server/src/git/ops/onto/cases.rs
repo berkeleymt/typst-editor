@@ -36,6 +36,13 @@ const CASE: Case = Case {
     as_on_main: &[],
 };
 
+/// The commands that scripts have; see `Case`.
+pub const HELPERS: &str = r#"
+txt() { mkdir -p "$(dirname "$1")"; for i in $(seq "${3:-12}"); do echo "$2 line $i"; done > "$1"; }
+line() { sed -i "${2}s/.*/$3/" "$1"; }
+png() { mkdir -p "$(dirname "$1")"; printf 'PNG\0%s %s' "$2" "${3:-6}" > "$1"; }
+"#;
+
 /// What both sides start from.
 pub const START: &str = "txt a.typ alpha; txt b.typ beta
 txt forms/waiver.typ waiver; txt forms/cover.typ cover

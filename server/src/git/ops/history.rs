@@ -9,10 +9,14 @@ use git2::{Oid, Repository};
 use serde::Serialize;
 
 use super::{
-    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, FORK_SEARCH, SETTLED_TRAILER, content_entry,
-    entry_at, file_entry, list_files,
+    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, SETTLED_TRAILER,
+    content_entry, entry_at, file_entry, list_files,
 };
 use crate::git::parts;
+
+/// How far back to look for who changed the default branch since a settled
+/// conflict's other side started.
+const FORK_SEARCH: usize = 2000;
 
 /// A conflict settled by a commit. Either original can be read at its commit
 /// and restored from it.
@@ -25,6 +29,8 @@ pub struct ResolvedConflict {
     pub theirs: String,
     /// The files it settled.
     pub paths: Vec<String>,
+    /// What the default branch calls those of them that it has under another name.
+    pub theirs_paths: BTreeMap<String, String>,
     /// Who edited those files in the session.
     pub ours_by: Vec<String>,
     /// Who committed the default branch's side: the authors of its commits to
@@ -44,6 +50,7 @@ fn resolved_conflict(
     }
     let mut paths: Vec<String> = Vec::new();
     let mut ours_by: Vec<String> = Vec::new();
+    let mut theirs_paths: BTreeMap<String, String> = BTreeMap::new();
     let mut wanted = false;
     for line in commit.message().ok()?.lines() {
         if let Some(settled) = line.strip_prefix(SETTLED_TRAILER) {
@@ -51,6 +58,11 @@ fn resolved_conflict(
             if wanted {
                 paths.push(settled.to_owned());
             }
+        } else if let Some(theirs) = line.strip_prefix(MAIN_PATH_TRAILER)
+            && wanted
+            && let Some(path) = paths.last()
+        {
+            theirs_paths.insert(path.clone(), theirs.to_owned());
         } else if let Some(names) = line.strip_prefix(EDITED_BY_TRAILER)
             && wanted
         {
@@ -65,16 +77,19 @@ fn resolved_conflict(
         return None;
     }
 
-    // The branch's commits to these files since the session's side started.
+    // The branch's commits to these files since the one the session's side is on,
+    // which it was in conflict with: if none, the last one until there.
     let (theirs, ours) = (commit.parent(0).ok()?, commit.parent(1).ok()?);
     let fork = repo.merge_base(theirs.id(), ours.id()).ok()?;
-    // The branch still has a file under the name the session renamed it from.
+    // The branch still has a file under the name the session renamed it from,
+    // which older commits don't say.
     let renamed = commit_changes_of(repo, &ours).unwrap_or_default();
     let before: Vec<&String> = paths
         .iter()
         .map(|path| {
             let file = renamed.iter().find(|f| f.path == *path);
-            file.and_then(|f| f.from.as_ref()).unwrap_or(path)
+            let from = file.and_then(|f| f.from.as_ref());
+            theirs_paths.get(path).or(from).unwrap_or(path)
         })
         .collect();
     let versions = |commit: &git2::Commit| -> Vec<Option<Oid>> {
@@ -86,8 +101,10 @@ fn resolved_conflict(
     };
     let mut theirs_by: Vec<String> = Vec::new();
     let mut at = theirs.clone();
+    let mut is_past_fork = false;
     for _ in 0..FORK_SEARCH {
-        if at.id() == fork {
+        is_past_fork |= at.id() == fork;
+        if is_past_fork && !theirs_by.is_empty() {
             break;
         }
         let Ok(parent) = at.parent(0) else { break };
@@ -102,6 +119,7 @@ fn resolved_conflict(
     Some(ResolvedConflict {
         ours: ours.id().to_string(),
         theirs: theirs.id().to_string(),
+        theirs_paths,
         paths,
         ours_by,
         theirs_by,
