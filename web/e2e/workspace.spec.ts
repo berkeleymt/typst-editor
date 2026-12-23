@@ -33,6 +33,30 @@ test('files and whole folders can be moved', async ({ startSession }) => {
   await expect(alice.preview.getByText('Intro')).toBeAttached(LOADING)
 })
 
+test('the pinned preview follows a renamed folder whose files show their new names first', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'drafts/intro.typ': 'Intro' }, 'Alice')
+  const { page } = alice
+  await alice.open('drafts/intro.typ')
+  const keep = page.getByRole('button', { name: 'Keep previewing this file' })
+  await keep.click()
+  await alice.fileRow('main.typ').click()
+  await expect(alice.content).toHaveText('Main')
+  // Files that were open on this page are followed anyway.
+  await page.reload()
+  await expect(alice.preview.getByText('Intro')).toBeAttached(LOADING)
+  await page.route('**/rename', async (route) => {
+    const response = await route.fetch()
+    await expect(alice.fileRow('chapters')).toBeVisible()
+    await route.fulfill({ response })
+  })
+  await alice.chooseForFile('drafts', 'Rename')
+  await page.getByLabel('New name').fill('chapters')
+  await page.keyboard.press('Enter')
+  await expect(alice.fileRow('chapters')).toBeVisible()
+  await expect(keep).toHaveAttribute('aria-pressed', 'true')
+  await expect(alice.preview.getByText('Intro')).toBeAttached(LOADING)
+})
+
 test('folders start closed, except those of the open file, and stay as they were left', async ({ startSession }) => {
   const [alice] = await startSession(
     { 'main.typ': 'Main', 'drafts/intro.typ': 'Intro', 'rooms/north/desk.typ': 'Desk', 'rooms/plan.typ': 'Plan', 'teams/list.typ': 'List' },

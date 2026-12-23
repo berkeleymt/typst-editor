@@ -134,6 +134,32 @@ test('pressing the open tab renames the file whose name is being typed', async (
   await expect(alice.fileRow('b.typ')).toHaveCount(0)
 })
 
+test('a tab closed while its file is being renamed stays closed', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B' }, 'Alice')
+  const { page } = alice
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  await page.route('**/rename', async (route) => {
+    await released
+    await route.continue()
+  })
+  await alice.open('a.typ')
+  await alice.fileRow('a.typ').dblclick()
+  await alice.fileRow('b.typ').click()
+  await alice.chooseForFile('b.typ', 'Rename')
+  await page.keyboard.type('c')
+  await page.getByRole('button', { name: 'Close b.typ' }).click()
+  await expect(tabs(page)).toHaveText([/a\.typ/])
+  await expect(page).toHaveURL(/a\.typ/)
+  const renamed = page.waitForResponse('**/rename')
+  release()
+  await renamed
+  await expect(alice.fileRow('c.typ')).toBeVisible()
+  await page.waitForTimeout(500)
+  await expect(tabs(page)).toHaveText([/a\.typ/])
+  await expect(page).toHaveURL(/a\.typ/)
+})
+
 test('Back to now goes to the same file, or to what was open last if that is gone', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other', 'old.typ': 'Walrus' }, 'Alice')
   const { page } = alice

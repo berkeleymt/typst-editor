@@ -1,59 +1,107 @@
-//! The session websocket's binary frames: `[kind u8][path: varstring][payload]`.
-//! Integers and strings use lib0's encoding, like the Yjs payloads they carry.
+//! The session websocket's binary messages, `[kind u8][fields]`. They name a
+//! document by its id (16 bytes). Integers, strings and byte arrays use lib0's
+//! encoding, like the Yjs payloads they carry.
+//!
+//! Lists of files are JSON text: see `Session::files`. Tabs from before
+//! documents had ids of their own use `old_tabs` instead.
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Kind {
-    /// Client: start following a document, optionally naming the `doc_id` its
-    /// saved copy belongs to. Server: the document's `doc_id` (16 bytes),
-    /// followed by an `Update` with all of it if the client named none.
-    Open = 0,
-    /// A state vector: "send me what I'm missing".
-    StateVector = 1,
-    /// A Yjs update.
-    Update = 2,
-    /// A y-protocols awareness update (cursors, names).
-    Awareness = 3,
-    /// Client: stop following. Server: the document is gone (deleted, renamed, not text).
-    Close = 4,
-    /// Server: the document was renamed; the payload is its new path.
-    Moved = 5,
+/// Browser: the version of each document it has open, as `[id][state vector]`s.
+/// Server: the list of files, then for each of those that are still there
+/// `[id][its own version][what the browser lacks]`.
+const CONNECT: u8 = 0;
+/// Browser: a path. Server: the path, then the document's id and all of it, or
+/// nothing if that is no text file.
+const OPEN: u8 = 1;
+/// `[id][update]`; from a browser `[id][how many edits it holds][update]`.
+const EDIT: u8 = 2;
+/// `[id][awareness update]`.
+const CURSOR: u8 = 3;
+/// Browser: the id of a document it stops following.
+const LEAVE: u8 = 4;
+/// Server: `[id][how many edits]` of this browser that are stored now.
+const STORED: u8 = 5;
+
+/// What a browser says.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FromBrowser<'a> {
+    Connect(Vec<(Uuid, &'a [u8])>),
+    Open(&'a str),
+    Edit {
+        id: Uuid,
+        count: u64,
+        update: &'a [u8],
+    },
+    Cursor {
+        id: Uuid,
+        update: &'a [u8],
+    },
+    Leave(Uuid),
 }
 
-pub struct Frame<'a> {
-    pub kind: Kind,
-    pub path: &'a str,
-    pub payload: &'a [u8],
-}
-
-pub fn decode(bytes: &[u8]) -> Result<Frame<'_>> {
-    let (&kind, rest) = bytes.split_first().ok_or_else(|| anyhow!("empty frame"))?;
-    let kind = match kind {
-        0 => Kind::Open,
-        1 => Kind::StateVector,
-        2 => Kind::Update,
-        3 => Kind::Awareness,
-        4 => Kind::Close,
-        5 => Kind::Moved,
-        other => bail!("unknown frame kind {other}"),
-    };
+pub fn decode(bytes: &[u8]) -> Result<FromBrowser<'_>> {
+    let (&kind, rest) = bytes
+        .split_first()
+        .ok_or_else(|| anyhow!("empty message"))?;
     let mut reader = Reader(rest);
-    let path = reader.string()?;
-    Ok(Frame {
-        kind,
-        path,
-        payload: reader.0,
+    Ok(match kind {
+        CONNECT => FromBrowser::Connect(reader.by_document()?),
+        OPEN => FromBrowser::Open(reader.string()?),
+        EDIT => FromBrowser::Edit {
+            id: reader.id()?,
+            count: reader.varuint()?,
+            update: reader.0,
+        },
+        CURSOR => FromBrowser::Cursor {
+            id: reader.id()?,
+            update: reader.0,
+        },
+        LEAVE => FromBrowser::Leave(reader.id()?),
+        other => bail!("unknown message kind {other}"),
     })
 }
 
-pub fn encode(kind: Kind, path: &str, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1 + 5 + path.len() + payload.len());
-    out.push(kind as u8);
+/// Unsent edits in a request of their own, `[id][update]` for each document.
+pub fn decode_edits(bytes: &[u8]) -> Result<Vec<(Uuid, &[u8])>> {
+    Reader(bytes).by_document()
+}
+
+/// The answer to `Connect`. `documents` are `(id, version, what is missing)`.
+pub fn connected(files: &str, documents: &[(Uuid, Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let mut out = vec![CONNECT];
+    write_string(&mut out, files);
+    for (id, version, missing) in documents {
+        out.extend_from_slice(id.as_bytes());
+        write_bytes(&mut out, version);
+        write_bytes(&mut out, missing);
+    }
+    out
+}
+
+pub fn opened(path: &str, document: Option<(Uuid, &[u8])>) -> Vec<u8> {
+    let mut out = vec![OPEN];
     write_string(&mut out, path);
-    out.extend_from_slice(payload);
+    if let Some((id, text)) = document {
+        out.extend_from_slice(id.as_bytes());
+        out.extend_from_slice(text);
+    }
+    out
+}
+
+pub fn edit(id: Uuid, update: &[u8]) -> Vec<u8> {
+    [&[EDIT], &id.as_bytes()[..], update].concat()
+}
+
+pub fn cursor(id: Uuid, update: &[u8]) -> Vec<u8> {
+    [&[CURSOR], &id.as_bytes()[..], update].concat()
+}
+
+pub fn stored(id: Uuid, count: u64) -> Vec<u8> {
+    let mut out = [&[STORED], &id.as_bytes()[..]].concat();
+    write_varuint(&mut out, count);
     out
 }
 
@@ -76,15 +124,41 @@ impl<'a> Reader<'a> {
         bail!("integer too long")
     }
 
-    pub fn string(&mut self) -> Result<&'a str> {
-        let len = usize::try_from(self.varuint()?)?;
-        if len > self.0.len() {
-            bail!("truncated string");
-        }
-        let (s, rest) = self.0.split_at(len);
+    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
+        let (taken, rest) = self
+            .0
+            .split_at_checked(len)
+            .ok_or_else(|| anyhow!("truncated message"))?;
         self.0 = rest;
-        Ok(std::str::from_utf8(s)?)
+        Ok(taken)
     }
+
+    pub fn bytes(&mut self) -> Result<&'a [u8]> {
+        let len = usize::try_from(self.varuint()?)?;
+        self.take(len)
+    }
+
+    pub fn string(&mut self) -> Result<&'a str> {
+        Ok(std::str::from_utf8(self.bytes()?)?)
+    }
+
+    fn id(&mut self) -> Result<Uuid> {
+        Ok(Uuid::from_slice(self.take(16)?)?)
+    }
+
+    /// The rest, as `[id][bytes]` for each document.
+    fn by_document(&mut self) -> Result<Vec<(Uuid, &'a [u8])>> {
+        let mut all = Vec::new();
+        while !self.0.is_empty() {
+            all.push((self.id()?, self.bytes()?));
+        }
+        Ok(all)
+    }
+}
+
+fn write_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    write_varuint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
 }
 
 pub fn write_varuint(out: &mut Vec<u8>, mut value: u64) {
@@ -173,15 +247,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frames_round_trip() {
-        let bytes = encode(Kind::Update, "notes/ünïcode.typ", &[1, 2, 3]);
-        let frame = decode(&bytes).unwrap();
-        assert_eq!(frame.kind, Kind::Update);
-        assert_eq!(frame.path, "notes/ünïcode.typ");
-        assert_eq!(frame.payload, [1, 2, 3]);
+    fn a_cut_off_message_is_refused() {
+        let id = Uuid::from_u128(7);
+        let mut bytes = [&[EDIT], &id.as_bytes()[..]].concat();
+        assert!(decode(&bytes).is_err());
+        write_varuint(&mut bytes, 3);
+        bytes.extend([1, 2]);
+        let update = &[1, 2][..];
+        let count = 3;
+        assert_eq!(
+            decode(&bytes).unwrap(),
+            FromBrowser::Edit { id, count, update }
+        );
         assert!(decode(&[]).is_err());
         assert!(decode(&[9, 0]).is_err());
-        assert!(decode(&[2, 5, b'a']).is_err());
+        assert!(decode(&[OPEN, 5, b'a']).is_err());
+        assert!(decode_edits(&[&id.as_bytes()[..], &[4, 1]].concat()).is_err());
     }
 
     #[test]
