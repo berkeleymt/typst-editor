@@ -16,6 +16,7 @@ const styles = stylex.create({
     justifyContent: 'center',
     flexShrink: 0,
     gap: 6,
+    maxWidth: '100%',
     borderRadius: radius.control,
     fontWeight: 500,
     whiteSpace: 'nowrap',
@@ -48,7 +49,7 @@ const styles = stylex.create({
   lg: { height: 38, paddingInline: 16, fontSize: text.body },
   square: { aspectRatio: '1', paddingInline: 0 },
 
-  content: { display: 'inline-flex', alignItems: 'center', gap: 6 },
+  content: { display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 },
   hidden: { opacity: 0 },
   spinner: { position: 'absolute' },
 })

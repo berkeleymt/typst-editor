@@ -1,9 +1,9 @@
 import * as stylex from '@stylexjs/stylex'
-import { type MouseEvent, type ReactNode, useMemo, useRef, useState } from 'react'
-import { Button, Collection, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, Virtualizer } from 'react-aria-components'
+import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Button, Collection, type DropTarget, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, useDragAndDrop, Virtualizer } from 'react-aria-components'
 
 import { Avatar } from './avatar'
-import { ChevronRight, CircleAlert, Copy, Download, FilePlus, Folder, FolderPlus, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
+import { ChevronRight, CircleAlert, Copy, Download, FilePlus, Folder, FolderPlus, Grip, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
 import { isMac, matches } from '../lib/commands'
 import { buildTree, folderId, isValidPath, movedPath, type TreeNode } from '../lib/tree'
 import { IMAGE } from '../lsp/files'
@@ -43,6 +43,13 @@ const styles = stylex.create({
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
+  /** Where the dragged row would go: a folder with all that is in it, or everything. */
+  dropRow: { borderRadius: 0, backgroundColor: color.hover, color: color.ink },
+  dropTop: { backgroundColor: color.hover },
+  dragged: { opacity: 0.5 },
+  preview: { display: 'flex', alignItems: 'center', gap: 6, height: 26, maxWidth: 240, paddingInline: 8, borderRadius: radius.control, borderWidth: 1, borderStyle: 'solid', borderColor: color.line, backgroundColor: color.card, color: color.ink },
+  // For the keyboard and screen readers. The mouse drags the row itself.
+  dragButton: { position: 'absolute', left: 0, display: 'grid', color: color.ink3, opacity: { default: 0, ':focus-visible': 1 }, pointerEvents: 'none' },
   /** The row whose menu is open, which may not be the selected one. */
   menuOpen: { outline: `1.5px solid ${color.ink3}`, outlineOffset: -1.5 },
   content: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, width: '100%', height: '100%', minWidth: 0, paddingRight: 8 },
@@ -100,6 +107,11 @@ class RowLayout<T> extends ListLayout<T, RowOptions> {
     super.update(context)
   }
 
+  // Places every row, not only those in sight: End can't reach a row whose place is from before a folder above it opened.
+  protected layoutIfNeeded() {
+    super.layoutIfNeeded(new Rect(0, 0, Infinity, Infinity))
+  }
+
   getVisibleLayoutInfos(rect: Rect) {
     const named = this.naming !== null && this.virtualizer?.collection.getItem(this.naming) ? this.getLayoutInfo(this.naming) : null
     // The list doesn't know of the space above its first row.
@@ -128,6 +140,9 @@ const RENAME_KEYS = 'f2'
 const DELETE_KEYS = isMac ? 'mod+backspace' : 'delete'
 
 const NEW = '\0new'
+const DRAG_TYPE = 'application/x-typst-editor-path'
+/** How near the edge of the list React Aria scrolls it. */
+const SCROLL_EDGE = 20
 type Naming = { kind: 'new' | 'new-folder'; dir: string } | { kind: 'rename' | 'move'; path: string }
 
 type Props = {
@@ -151,6 +166,13 @@ type Props = {
   /** Shown when the pointer rests on a file. */
   notes?: Map<string, string>
   canEdit?: boolean
+  /** Where this browser remembers the open folders. */
+  storageKey?: string
+  /** The file whose folders were last opened for it, so that they aren't again when the tree comes back. */
+  lastRevealed?: string
+  onReveal?: (path?: string) => void
+  /** Folders are open until closed, instead of the other way around. */
+  startOpen?: boolean
   /** Low rows with a line down each open folder. */
   tight?: boolean
   /** Straight on the window, with no line under the title until the list is scrolled. */
@@ -192,6 +214,11 @@ async function copyPath(path: string) {
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name)
 
+/** The folders a path is in, outermost first. */
+const foldersTo = (path: string) => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
+
+const storedFolders = (key?: string) => new Set((key && localStorage.getItem(key)?.split('\n')) || [])
+
 const pathOf = (id: string) => id.replace(/\/$/, '')
 
 function foldersIn(nodes: TreeNode[]): string[] {
@@ -209,11 +236,36 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, onSelect, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, tight, bare, onSelect, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
-  const [closed, setClosed] = useState<Set<string>>(new Set())
+  // The folders that are not as they start.
+  const [toggled, setToggled] = useState(() => storedFolders(storageKey))
+  const saved = useRef(toggled)
+  const open = (paths: string[]) =>
+    setToggled((old) => new Set(startOpen ? [...old].filter((path) => !paths.includes(path)) : [...old, ...paths]))
+  // The folders of the open file open with it, and can be closed again.
+  const [revealed, setRevealed] = useState(lastRevealed)
+  if (selected !== revealed) {
+    setRevealed(selected)
+    if (selected) open(foldersTo(selected))
+  }
+  useEffect(() => onReveal?.(revealed), [onReveal, revealed])
+  useEffect(() => {
+    if (!storageKey) return
+    // Only what changed here is written, as another tab may have changed other folders.
+    const stored = storedFolders(storageKey)
+    for (const path of saved.current) if (!toggled.has(path)) stored.delete(path)
+    for (const path of toggled) if (!saved.current.has(path)) stored.add(path)
+    saved.current = toggled
+    try {
+      localStorage.setItem(storageKey, [...stored].join('\n'))
+    } catch {
+      // The browser's storage is full: the folders are only remembered until the page closes.
+    }
+  }, [storageKey, toggled])
   const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
+  const rows = useRef<HTMLDivElement>(null)
   const uploadDir = useRef('')
   const pointed = useRef<string | null>(null)
   const context = useContextMenu('File actions')
@@ -231,7 +283,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   // The open file's folder is gone once its last file is.
   const beside = selected ? parentOf(selected) : ''
   const target = folder ?? (folders.includes(beside) ? beside : '')
-  const expanded = folders.filter((path) => !closed.has(path))
+  const expanded = folders.filter((path) => toggled.has(path) !== startOpen)
 
   function point(path: string | null) {
     if (path === pointed.current) return
@@ -240,7 +292,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   }
 
   function toggle(path: string) {
-    setClosed((old) => {
+    setToggled((old) => {
       const next = new Set(old)
       if (!next.delete(path)) next.add(path)
       return next
@@ -248,7 +300,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   }
 
   function startNew(dir: string, kind: 'new' | 'new-folder' = 'new') {
-    setClosed((old) => new Set([...old].filter((path) => path !== dir && !dir.startsWith(`${path}/`))))
+    if (dir) open([...foldersTo(dir), dir])
     setNaming({ kind, dir })
   }
 
@@ -265,6 +317,10 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
 
   /** Renames, and the folder that new files go in stays the same one. */
   async function follow(from: string, to: string) {
+    // What was moved stays in sight, and a folder stays as open as it was.
+    const inside = [...toggled].filter((path) => path === from || path.startsWith(`${from}/`))
+    open(foldersTo(to))
+    setToggled((old) => new Set([...old, ...inside.map((path) => to + path.slice(from.length))]))
     if (!(await onRename?.(from, to))) return
     setClicked((old) => old && { folder: movedPath(old.folder, from, to), file: old.file && movedPath(old.file, from, to) })
   }
@@ -276,6 +332,97 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const beingNamed = naming && ('dir' in naming ? (naming.kind === 'new-folder' ? folderId(NEW) : NEW) : isGone(naming.path) ? folderId(naming.path) : naming.path)
   const layoutOptions = useMemo(() => ({ rowSize: ROW_HEIGHT, naming: beingNamed }), [beingNamed])
 
+  const [dropDir, setDropDir] = useState<string | null>(null)
+  const dragged = useRef<string | null>(null)
+  /** The folder under the pointer. Null while the keyboard is dragging. */
+  const pointedDir = useRef<string | null>(null)
+  const isAtEdge = useRef(false)
+  const isDropping = useRef(false)
+
+  const canDropIn = (dir: string) => {
+    const id = dragged.current
+    if (id === null) return false
+    const from = pathOf(id)
+    return dir !== parentOf(from) && !(id !== from && (dir === from || dir.startsWith(`${from}/`)))
+  }
+
+  /** The folder at this height in the window. Over a file is over the folder it is in. */
+  function dirAt(y: number) {
+    // Not elementFromPoint: rows ignore the pointer while the list scrolls.
+    const under = [...rows.current!.querySelectorAll<HTMLElement>('[data-key]')].find((row) => {
+      const box = row.getBoundingClientRect()
+      return box.top <= y && y < box.bottom
+    })
+    const id = under?.dataset.key ?? ''
+    return id.endsWith('/') ? pathOf(id) : parentOf(id)
+  }
+
+  /** React Aria tries the top when a folder refuses, but the pointer is still over the folder. */
+  const dirOf = (target: DropTarget) => (target.type === 'root' ? (pointedDir.current ?? '') : pathOf(String(target.key)))
+
+  async function dropIn(dir: string) {
+    const from = dragged.current && pathOf(dragged.current)
+    if (!from || !canDropIn(dir)) return
+    const to = join(dir, from.slice(from.lastIndexOf('/') + 1))
+    if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Rename one of them first.' })
+    // React Aria selects rows that appear right after a drop, which here would open them.
+    isDropping.current = true
+    setTimeout(() => (isDropping.current = false), 100)
+    await follow(from, to)
+  }
+
+  const { dragAndDropHooks } = useDragAndDrop({
+    isDisabled: !canEdit,
+    // No plain text, which the editor would insert.
+    getItems: (keys) => [...keys].map((key) => ({ [DRAG_TYPE]: String(key) })),
+    acceptedDragTypes: [DRAG_TYPE],
+    getDropOperation: (target) => {
+      // In Safari, React Aria scrolls the list, and only over what takes the drop. dropIn still refuses it.
+      if (isAtEdge.current) return 'move'
+      if (target.type === 'root') return canDropIn(dirOf(target)) ? 'move' : 'cancel'
+      const id = String(target.key)
+      return target.dropPosition === 'on' && id.endsWith('/') && canDropIn(pathOf(id)) ? 'move' : 'cancel'
+    },
+    dropTargetDelegate: {
+      getDropTargetFromPoint: (_x, y) => {
+        const list = rows.current!.getBoundingClientRect()
+        const dir = dirAt(list.y + y)
+        isAtEdge.current = y < SCROLL_EDGE || y > list.height - SCROLL_EDGE
+        pointedDir.current = dir
+        return dir ? { type: 'item', key: folderId(dir), dropPosition: 'on' } : { type: 'root' }
+      },
+    },
+    onDragStart: ({ keys }) => {
+      const id = String([...keys][0])
+      dragged.current = id
+      // The focused row stays when it scrolls out of sight. Any other goes away, which ends the drag.
+      rows.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
+      pointedDir.current = null
+      isAtEdge.current = false
+    },
+    onDragEnd: () => {
+      dragged.current = null
+      setDropDir(null)
+    },
+    onDropEnter: ({ target }) => {
+      const dir = dirOf(target)
+      setDropDir(canDropIn(dir) ? dir : null)
+    },
+    onDropExit: () => setDropDir(null),
+    // Not onRootDrop, which React Aria ignores for a tree's own rows.
+    onDrop: ({ target }) => void dropIn(dirOf(target)),
+    renderDragPreview: ([item]) => {
+      const id = item[DRAG_TYPE]
+      const name = pathOf(id).split('/').at(-1)!
+      return (
+        <div {...stylex.props(styles.preview)}>
+          {id.endsWith('/') ? <FolderIcon open={false} {...stylex.props(styles.icon)} /> : <FileIcon name={name} {...stylex.props(styles.icon)} />}
+          <span {...stylex.props(shared.truncate)}>{name}</span>
+        </div>
+      )
+    },
+  })
+
   function finish(value: string) {
     const name = value.trim().replace(/^\/+|\/+$/g, '')
     setNaming(null)
@@ -286,6 +433,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     if (!isValidPath(to)) return void toast({ tone: 'bad', title: `${to} can't be used as a name` })
     if (from !== null && to.startsWith(`${from}/`)) return void toast({ tone: 'bad', title: `${from} can't go inside itself` })
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
+    if (from === null) open(foldersTo(to))
     if (naming.kind === 'new-folder') {
       onCreateFolder?.(to)
       // The next new file or upload goes in it.
@@ -392,7 +540,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         id={node.id}
         textValue={node.name || (node.children ? 'New folder' : 'New file')}
         className={(s) =>
-          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow, node.id === menuRow && styles.menuOpen)
+          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && dropDir === null && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow, !!dropDir && node.id.startsWith(folderId(dropDir)) && styles.dropRow, s.isDragging && styles.dragged, node.id === menuRow && styles.menuOpen)
         }
       >
         <TreeItemContent>
@@ -400,6 +548,11 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             return (
               <div title={ticks && [node.path, notes?.get(node.path)].filter(Boolean).join('\n')} {...stylex.props(styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4))}>
                 {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
+                {onRename && canEdit && !isNaming && !isGone(node.id) && (
+                  <Button slot="drag" className={cls(styles.dragButton)}>
+                    <Grip size={12} />
+                  </Button>
+                )}
                 {node.children ? (
                   <Button slot="chevron" className={cls(styles.chevron)}>
                     <ChevronRight size={12} {...stylex.props(styles.chevronIcon, isExpanded && styles.open)} />
@@ -459,6 +612,16 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       <div
         {...stylex.props(styles.tree, tight && styles.tightTree, bare && styles.bareTree)}
         onContextMenu={openMenu}
+        onDragStartCapture={(e) => {
+          const id = idAt(e.target)
+          if (naming || !id || isGone(id)) e.preventDefault()
+        }}
+        onDragOverCapture={(e) => {
+          // React Aria looks again only when the pointer moves, but scrolling puts another row under it.
+          if (!e.nativeEvent.isTrusted || dragged.current === null || dirAt(e.clientY) === pointedDir.current) return
+          const { clientX, clientY, dataTransfer } = e
+          e.target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: clientX + 1, clientY, dataTransfer }))
+        }}
         onPointerOver={(e) => point(idAt(e.target) || null)}
         onPointerLeave={() => point(null)}
         onDoubleClick={(e) => {
@@ -492,14 +655,18 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         {/* Only the rows in sight exist: drawing all of a big workspace takes seconds, and every click does it. */}
         <Virtualizer layout={RowLayout} layoutOptions={layoutOptions}>
           <Tree
+            ref={rows}
             aria-label={title}
-            className={cls(styles.rows, tight && styles.tightRows)}
+            // Without a way to rename, nothing can move.
+            dragAndDropHooks={onRename && dragAndDropHooks}
+            className={cls(styles.rows, tight && styles.tightRows, dropDir === '' && styles.dropTop)}
             onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
             items={nodes}
-            dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow]}
+            dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow, dropDir, canEdit]}
             selectionMode="single"
             selectedKeys={folder !== null ? [folderId(folder)] : selected ? [selected] : []}
             onSelectionChange={(keys) => {
+              if (isDropping.current) return
               // Pressing the selected row again reports nothing selected.
               const id = ([...keys] as string[])[0] ?? (folder === null ? selected : folderId(folder))
               if (!id || pathOf(id) === NEW) return
@@ -513,7 +680,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
               }
             }}
             expandedKeys={expanded.map(folderId)}
-            onExpandedChange={(keys) => setClosed(new Set(folders.filter((path) => !keys.has(folderId(path)))))}
+            onExpandedChange={(keys) =>
+              setToggled((old) => new Set([...[...old].filter((path) => !folders.includes(path)), ...folders.filter((path) => keys.has(folderId(path)) !== startOpen)]))
+            }
           >
             {item}
           </Tree>
@@ -526,8 +695,10 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         multiple
         hidden
         onChange={(e) => {
+          const dir = uploadDir.current
           const picked = [...(e.target.files ?? [])]
-          if (picked.length > 0) onUpload?.(uploadDir.current, picked)
+          if (dir && picked.length > 0) open([...foldersTo(dir), dir])
+          if (picked.length > 0) onUpload?.(dir, picked)
           e.target.value = ''
         }}
       />

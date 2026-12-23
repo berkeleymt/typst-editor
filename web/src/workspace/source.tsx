@@ -5,7 +5,10 @@ import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
+import { currentContentQuery } from '../lib/history'
+import { imageOf } from '../lib/images'
 import type { LiveFile, SessionSocket } from '../lib/live'
+import { useDataUrl } from '../lib/use-data-url'
 import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
 import { relative } from '../lsp/files'
@@ -13,12 +16,12 @@ import { CodeEditor, type EditorHandle } from '../ui/code-editor'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
 import { personColor } from '../ui/person'
+import { shared } from '../ui/styles'
 import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
   imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.window },
-  // White in both themes, like the page: dark drawings on a transparent background stay readable.
-  image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', backgroundColor: 'white', outline: `1px solid ${color.lineStrong}` },
+  image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', outline: `1px solid ${color.lineStrong}` },
 })
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
@@ -26,11 +29,13 @@ export const isImage = (path: string) => IMAGE.test(path)
 
 type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'awareness' | 'language' | 'compareTo'>
 
-export const ImageView = ({ src, path }: { src: string; path: string }) => (
-  <div {...stylex.props(styles.imagePane)}>
-    <img src={src} alt={path} {...stylex.props(styles.image)} />
-  </div>
-)
+/** An image as it is at `at`, a `sessionUrl` or a `commitUrl`. */
+export function ImageView({ at, path }: { at: string; path: string }) {
+  // Until the new one is here, so the image doesn't blink when a session starts.
+  const { data: content } = useQuery({ ...currentContentQuery(at, path), placeholderData: (old) => old })
+  const src = useDataUrl(useMemo(() => imageOf(content, path), [content, path]))
+  return <div {...stylex.props(styles.imagePane)}>{src && <img src={src} alt={path} {...stylex.props(shared.checkered, styles.image)} />}</div>
+}
 
 const NotText = ({ path }: { path: string }) => (
   <EmptyState icon={<FileText size={20} />} title="Not a text file">
@@ -133,10 +138,11 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ..
   return text && awareness && <CodeEditor {...editor} handle={inside} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
-function useLiveFile(socket: SessionSocket, path: string, onMoved: (to: string) => void) {
+/** A file of the session, open for as long as the component is there. */
+export function useLiveFile(socket: SessionSocket, path: string | null, onMoved: (to: string) => void) {
   const file = useResource(
-    () => socket.open(path),
-    (file) => socket.release(file),
+    () => (path === null ? null : socket.open(path)),
+    (file) => file && socket.release(file),
     [socket, path],
   )
   const state = useSyncExternalStore(

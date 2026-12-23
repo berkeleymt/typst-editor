@@ -17,6 +17,8 @@ import {
   rectangularSelection,
 } from '@codemirror/view'
 
+import { matchKeymap } from './cursors'
+
 /** Whether a character at `pos` is escaped, by an odd number of backslashes before it. */
 const isEscaped = (state: EditorState, pos: number) =>
   /\\*$/.exec(state.sliceDoc(state.doc.lineAt(pos).from, pos))![0].length % 2 === 1
@@ -35,6 +37,9 @@ const deleteEscaped = (view: EditorView) => {
   return ranges.length === 1 && main.empty && main.head > 0 && isEscaped(view.state, main.head - 1) && deleteCharBackward(view)
 }
 
+/** Goes before `closeBrackets` and its keys. */
+export const escapes: Extension = [plainEscapes, keymap.of([{ key: 'Backspace', run: deleteEscaped }])]
+
 /** CodeMirror's basicSetup without its undo history, which counts other people's edits as yours. See `sharedUndo`. */
 export const editorSetup: Extension = [
   lineNumbers(),
@@ -47,12 +52,12 @@ export const editorSetup: Extension = [
   indentOnInput(),
   syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
   bracketMatching(),
-  plainEscapes,
+  escapes,
   closeBrackets(),
   autocompletion(),
   rectangularSelection(),
   crosshairCursor(),
   highlightActiveLine(),
   highlightSelectionMatches(),
-  keymap.of([{ key: 'Backspace', run: deleteEscaped }, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
+  keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...matchKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
 ]

@@ -3,6 +3,7 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
+    http::StatusCode,
     routing::post,
 };
 use serde::{Deserialize, Serialize};
@@ -20,10 +21,12 @@ use crate::{
 const MAX_DRAFT_BYTES: usize = 24 * 1024;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/w/{workspace}/sessions/{session}/draft",
-        post(draft_description),
-    )
+    Router::new()
+        .route(
+            "/api/w/{workspace}/sessions/{session}/draft",
+            post(draft_description),
+        )
+        .route("/api/w/{workspace}/sessions/{session}/save", post(save))
 }
 
 #[derive(Deserialize)]
@@ -40,34 +43,69 @@ struct DraftedDescription {
     text: Option<String>,
 }
 
-/// Drafts the description of a commit of the chosen files. Commits nothing.
+/// Writes everyone's live edits to the session's git ref now, instead of at
+/// the next autosave, and lets them be described at once.
+async fn save(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    state.collab.flush(&ctx(&session, &repo)).await?;
+    if let Some(drafter) = &state.drafter {
+        drafter.hurry(session.id);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Drafts the description of a commit of the chosen files as last saved.
+/// Browsers ask after every autosave, so this doesn't save anything itself,
+/// and waits while the same files were described too recently.
 async fn draft_description(
     State(state): State<AppState>,
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
-    Json(request): Json<DraftRequest>,
+    Json(mut request): Json<DraftRequest>,
 ) -> Result<Json<DraftedDescription>, ApiError> {
     let none = Json(DraftedDescription { text: None });
-    let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
-    let Some(drafter) = state
-        .drafter
-        .as_ref()
-        .filter(|_| access.workspace.draft_descriptions)
-    else {
+    let Some(drafter) = &state.drafter else {
         return Ok(none);
     };
+    request.paths.sort();
+    let mut hurried = drafter.hurried();
+    loop {
+        hurried.mark_unchanged();
+        let changes = changes_to_describe(&state, &access, session_id, &request.paths).await?;
+        // Asked right before sending: an admin may have turned drafts off meanwhile.
+        if changes.is_empty() || !db::draft_descriptions(&state.db, access.workspace.id).await? {
+            return Ok(none);
+        }
+        match drafter.describe(session_id, &request.paths, changes) {
+            Ok(draft) => return Ok(Json(DraftedDescription { text: draft.await })),
+            // By then there may be newer changes, so they are read again.
+            Err(turn) => {
+                let _ = tokio::time::timeout_at(turn, hurried.changed()).await;
+            }
+        }
+    }
+}
 
-    state.collab.flush(&ctx(&live, &repo)).await?;
-    // Read after the flush: a sync may have moved the base.
-    let (live, repo, recorded) = session(&state, &access.workspace, session_id).await?;
+async fn changes_to_describe(
+    state: &AppState,
+    access: &Access<Write>,
+    session_id: Uuid,
+    paths: &[String],
+) -> Result<String, ApiError> {
+    let paths = paths.to_vec();
+    let (live, repo, recorded) = session(state, &access.workspace, session_id).await?;
     let renames = db::session_renames(&state.db, live.id).await?;
     let settled = db::settled_conflicts(&state.db, live.id).await?;
-    let changes = repo
+    Ok(repo
         .run(move |r| {
             let tip = ops::ref_head(r, &live.branch)?;
             let base = ops::session_base(r, recorded, tip)?;
             let changed = ops::changed_files(r, base, tip)?;
-            let paths = ops::with_both_sides(request.paths, &changed, &renames);
+            let paths = ops::with_both_sides(paths, &changed, &renames);
             // Settled by taking the default branch's version, so there is no change to show.
             let taken: Vec<String> = settled
                 .into_iter()
@@ -84,12 +122,5 @@ async fn draft_description(
             }
             Ok(text)
         })
-        .await?;
-    // Asked again right before sending: an admin may have turned drafts off meanwhile.
-    if changes.is_empty() || !db::draft_descriptions(&state.db, access.workspace.id).await? {
-        return Ok(none);
-    }
-    Ok(Json(DraftedDescription {
-        text: drafter.describe(&changes).await,
-    }))
+        .await?)
 }
