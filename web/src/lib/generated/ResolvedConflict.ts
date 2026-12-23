@@ -18,6 +18,10 @@ theirs: string,
  */
 paths: Array<string>, 
 /**
+ * What the default branch calls those of them that the session renamed.
+ */
+theirs_paths: { [key in string]: string }, 
+/**
  * Who edited those files in the session.
  */
 ours_by: Array<string>, 

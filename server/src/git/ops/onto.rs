@@ -472,6 +472,10 @@ impl<'a> Step<'a> {
             .collect();
         let moves = self.likeness.moves(self.base, self.main, &unchanged)?;
         for path in unchanged {
+            // Kept with others in a folder that main has a file for.
+            if self.result.ours.get(path) == self.ours.get(path) {
+                continue;
+            }
             let document = if let Some(to) = moves.get(path) {
                 let is_mains = self.result.ours.get(*to) == self.main.get(*to);
                 let had_room = is_free(self.ours, to) || self.ours.get(*to) == self.base.get(*to);
