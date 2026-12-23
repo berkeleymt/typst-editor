@@ -6,6 +6,7 @@ import { Autocomplete, AutocompleteStateContext, Collection, Dialog, Header, Inp
 import { FileIcon, FilePlus, Search } from './icons'
 import type { Command } from '../lib/commands'
 import { fuzzyFilter } from '../lib/fuzzy'
+import { nameOf, parentOf } from '../lib/paths'
 import { announceTyping } from '../lib/quiet'
 import { Overlay } from './dialog'
 import { Kbd } from './kbd'
@@ -16,7 +17,7 @@ import { color, font, radius, text } from './tokens.stylex'
 const styles = stylex.create({
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
   search: { display: 'flex', alignItems: 'center', gap: 10, height: 50, flexShrink: 0, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
-  input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink, '::-webkit-search-cancel-button': { display: 'none' } },
+  input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink },
   list: { height: 348, minHeight: 0, overflow: 'auto', padding: 6 },
   heading: { paddingInline: 10, paddingBlock: 6, fontSize: text.small, color: color.ink3 },
   row: { height: 36, borderRadius: radius.control, cursor: 'default' },
@@ -91,8 +92,8 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
       .map((path) => ({
         id: path,
         section: 'Files',
-        label: path.split('/').at(-1)!,
-        folder: path.split('/').slice(0, -1).join('/'),
+        label: nameOf(path),
+        folder: parentOf(path),
         icon: <FileIcon name={path} />,
         href: hrefOf?.(path),
         run: () => onOpenFile(path),

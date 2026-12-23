@@ -2,9 +2,8 @@ import * as stylex from '@stylexjs/stylex'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { meQuery } from '@/lib/api'
-
-import { LinkButton } from '../ui/button'
-import { color, radius, text } from '../ui/tokens.stylex'
+import { LinkButton } from '@/ui/button'
+import { color, radius, text } from '@/ui/tokens.stylex'
 
 const styles = stylex.create({
   screen: { display: 'grid', placeItems: 'center', minHeight: '100svh', padding: 24, backgroundColor: color.window },

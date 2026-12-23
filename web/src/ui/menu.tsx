@@ -10,14 +10,8 @@ import { RowLink } from './link'
 import { cls, shared } from './styles'
 import { color, radius, text } from './tokens.stylex'
 
+/** The rows in a floating box. */
 export const floating = stylex.create({
-  box: {
-    minWidth: 180,
-    borderRadius: radius.float,
-    backgroundColor: color.float,
-    boxShadow: `0 0 0 1px ${color.lineStrong}`,
-    fontSize: text.body,
-  },
   list: { padding: 4, maxHeight: 'inherit', overflow: 'auto' },
   item: {
     display: 'flex',
@@ -33,6 +27,13 @@ export const floating = stylex.create({
 })
 
 const styles = stylex.create({
+  box: {
+    minWidth: 180,
+    borderRadius: radius.float,
+    backgroundColor: color.float,
+    boxShadow: `0 0 0 1px ${color.lineStrong}`,
+    fontSize: text.body,
+  },
   icon: { display: 'grid', color: color.ink3 },
   danger: { color: color.bad },
   separator: { height: 1, marginBlock: 4, marginInline: -4, backgroundColor: color.line },
@@ -48,7 +49,7 @@ export function Floating(props: Omit<PopoverProps, 'className'>) {
     <AriaPopover
       offset={4}
       {...props}
-      className={cls(floating.box)}
+      className={cls(styles.box)}
     />
   )
 }

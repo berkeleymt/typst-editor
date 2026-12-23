@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
 import { dayName, timeOfDay } from '@/lib/dates'
 import { deleteUnsent, dismissKeptText, keptInWorkspace, type KeptText, onKeptChange, type UnsentText, unsentInWorkspace } from '@/lib/live'
+import { nameOf } from '@/lib/paths'
 import { Button } from '@/ui/button'
 import { ConfirmDialog, Dialog } from '@/ui/dialog'
 import { PlainText } from '@/ui/diff'
@@ -138,7 +139,7 @@ function Kept({ kept, onDelete }: { kept: LocalText; onDelete: () => void }) {
     const url = URL.createObjectURL(new Blob([kept.text], { type: 'text/plain' }))
     const link = document.createElement('a')
     link.href = url
-    link.download = kept.path.split('/').at(-1)!
+    link.download = nameOf(kept.path)
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
