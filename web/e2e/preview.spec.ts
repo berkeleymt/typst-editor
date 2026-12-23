@@ -318,7 +318,7 @@ test('the PDF is exported from the button above the preview', async ({ startSess
   await expect(alice.preview).toContainText('Handbook', { timeout: 90_000 })
 
   const exported = page.context().waitForEvent('response', (response) => response.url().includes('/pdf?main=main.typ'))
-  await page.getByRole('button', { name: 'Export PDF' }).click()
+  await page.getByRole('link', { name: 'Export PDF' }).click()
   const response = await exported
   expect(response.status()).toBe(200)
   expect(response.headers()['content-type']).toBe('application/pdf')

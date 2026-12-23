@@ -115,7 +115,6 @@ async fn show_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
     let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
-    let branch = access.workspace.default_branch.clone();
     let renames = db::session_renames(&state.db, session.id).await?;
     let (open, files, changes, conflicts) = {
         let renames = renames.clone();
@@ -126,7 +125,7 @@ async fn show_session(
                 open,
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
-                ops::conflicts(r, &branch, base, tip, &renames)?,
+                ops::conflicts(r, open)?,
             ))
         })
         .await?

@@ -10,6 +10,10 @@ export type ConflictView = {
  */
 edited_by: Array<FileEditor>, path: string, 
 /**
+ * What the default branch renamed the file to, if the session gave it another name.
+ */
+theirs_path: string | null, 
+/**
  * Identifies what the session has there, a deletion included, to send
  * back when settling so that text typed since isn't overwritten.
  */

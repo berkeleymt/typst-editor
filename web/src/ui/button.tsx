@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { Button as AriaButton, type ButtonProps as AriaButtonProps, Link, type LinkProps, ToggleButton } from 'react-aria-components'
 
 import { Spinner } from './feedback'
+import { follow } from './link'
 import { cls, shared } from './styles'
 import { color, motion, radius, text } from './tokens.stylex'
 import { Tooltip } from './tooltip'
@@ -94,12 +95,18 @@ export function Button({ variant = 'secondary', size = 'md', children, ...props 
   )
 }
 
-type LinkButtonProps = Omit<LinkProps, 'className' | 'style' | 'children'> & { variant?: Variant; size?: Size; children: ReactNode }
+type LinkButtonProps = Omit<LinkProps, 'className' | 'style' | 'children' | 'onClick' | 'onPress'> & {
+  variant?: Variant
+  size?: Size
+  /** What a plain click does, instead of loading the address. */
+  onFollow?: () => void
+  children: ReactNode
+}
 
 /** A link that looks like a button. */
-export function LinkButton({ variant = 'secondary', size = 'md', children, ...props }: LinkButtonProps) {
+export function LinkButton({ variant = 'secondary', size = 'md', onFollow, children, ...props }: LinkButtonProps) {
   return (
-    <Link {...props} className={(s) => cls(...look(variant, size, s))}>
+    <Link {...props} onClickCapture={onFollow && follow(onFollow)} className={(s) => cls(...look(variant, size, s))}>
       {children}
     </Link>
   )
@@ -120,6 +127,19 @@ export function IconButton({ label, keys, size = 'md', side, children, ...props 
       <AriaButton {...props} aria-label={label} className={(s) => cls(...look('ghost', size, s), styles.square)}>
         {children}
       </AriaButton>
+    </Tooltip>
+  )
+}
+
+type IconLinkProps = Omit<LinkButtonProps, 'variant' | 'aria-label'> & Pick<IconButtonProps, 'label' | 'side'>
+
+/** A link that looks like an icon button. */
+export function IconLink({ label, size = 'md', side, onFollow, children, ...props }: IconLinkProps) {
+  return (
+    <Tooltip label={label} side={side}>
+      <Link {...props} aria-label={label} onClickCapture={onFollow && follow(onFollow)} className={(s) => cls(...look('ghost', size, s), styles.square)}>
+        {children}
+      </Link>
     </Tooltip>
   )
 }
