@@ -34,7 +34,7 @@ pub struct RepoHandle {
 }
 
 impl RepoHandle {
-    fn spawn(
+    pub(crate) fn spawn(
         local: Repository,
         remote: Repository,
         github: Option<(Arc<github::GithubApp>, Arc<str>)>,

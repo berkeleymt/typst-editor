@@ -2,14 +2,29 @@
 
 use anyhow::Result;
 use yrs::{
-    Doc, GetString, In, ReadTxn, StateVector, Text, Transact, Update, types::Delta,
-    updates::decoder::Decode,
+    Doc, GetString, IdSet, In, ReadTxn, StateVector, Text, Transact, Update, WriteTxn,
+    types::Delta, updates::decoder::Decode,
 };
 
 use crate::git::ops::changed_lines;
 
 /// The shared text inside each document; the web app uses the same name.
 pub const TEXT: &str = "content";
+
+/// The document that `snapshot` and the `updates` since are of.
+pub fn read(snapshot: &[u8], updates: &[Vec<u8>]) -> Result<Doc> {
+    let doc = Doc::new();
+    {
+        let mut txn = doc.transact_mut();
+        txn.apply_update(Update::decode_v1(snapshot)?)?;
+        for update in updates {
+            txn.apply_update(Update::decode_v1(update)?)?;
+        }
+        // What came with an edit that couldn't be used whole (see `apply`).
+        txn.prune_pending();
+    }
+    Ok(doc)
+}
 
 pub fn content(doc: &Doc) -> String {
     doc.get_or_insert_text(TEXT).get_string(&doc.transact())
@@ -27,14 +42,15 @@ pub fn unix_lines(text: &str) -> String {
 
 /// Makes the document read `text` by replacing only the parts that differ, so
 /// that edits made elsewhere to the rest of it still land where they were
-/// typed. Says whether anything changed.
-pub fn set_text(doc: &Doc, text: &str) -> Result<bool> {
+/// typed. Answers with the edit, if that takes one.
+pub fn set_text(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>> {
     let shared = doc.get_or_insert_text(TEXT);
     let mut txn = doc.transact_mut();
     let current = shared.get_string(&txn);
     if current == text {
-        return Ok(false);
+        return Ok(None);
     }
+    let before = txn.state_vector();
     // Without a newline at its end, a last line that text is added after would
     // count as changed, and could be matched with a later copy of itself. So
     // both get one for now.
@@ -91,7 +107,7 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<bool> {
     if new != text {
         shared.remove_range(&mut txn, text.len() as u32, 1);
     }
-    Ok(true)
+    Ok(Some(txn.encode_diff_v1(&before)))
 }
 
 /// The lines that differ, as (offset in `old`, old text, new text), in order.
@@ -122,19 +138,64 @@ fn line_offsets(text: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Applies a browser's update and says whether it changed the document.
-/// Deleting text adds nothing to the state vector, only to the delete set,
-/// so both are compared.
-pub fn apply_update(doc: &Doc, update: &[u8]) -> Result<bool> {
-    let before = doc.transact().snapshot();
-    doc.transact_mut()
-        .apply_update(Update::decode_v1(update)?)?;
-    Ok(doc.transact().snapshot() != before)
+/// How a browser's edit compares to the document.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Edit {
+    New,
+    /// The document has all of it.
+    Known,
+    /// It builds on something that the document lacks.
+    Ahead,
+}
+
+pub fn compare(edit: &[u8], doc: &Doc) -> Result<Edit> {
+    let edit = Update::decode_v1(edit)?;
+    let has = doc.transact().snapshot();
+    let starts = edit.state_vector_lower();
+    let mut is_ahead = starts
+        .iter()
+        .any(|(client, clock)| *clock > has.state_map.get(client));
+    let is_past = |ids: &IdSet| {
+        ids.iter().any(|(client, ranges)| {
+            let end = ranges.iter().map(|range| range.end).max();
+            end > Some(has.state_map.get(client))
+        })
+    };
+    // Deleting text adds nothing to the state vector.
+    let added = edit.insertions(true);
+    let deleted = edit.delete_set().diff(&has.delete_set);
+    is_ahead |= is_past(&deleted.diff(&added));
+    Ok(if is_ahead {
+        Edit::Ahead
+    } else if is_past(&added) || !deleted.is_empty() {
+        Edit::New
+    } else {
+        Edit::Known
+    })
+}
+
+/// Applies an edit, and says whether that was possible for all of it.
+pub fn apply(doc: &Doc, edit: &[u8]) -> Result<bool> {
+    let mut txn = doc.transact_mut();
+    txn.apply_update(Update::decode_v1(edit)?)?;
+    let is_whole = !txn.has_missing_updates();
+    if !is_whole {
+        // Kept, it would make every later edit look like this one.
+        txn.prune_pending();
+    }
+    Ok(is_whole)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the edit was to the document, which has it after this.
+    fn receive(doc: &Doc, edit: &[u8]) -> Edit {
+        let found = compare(edit, doc).unwrap();
+        assert!(apply(doc, edit).unwrap());
+        found
+    }
 
     /// The update a browser would send for `edit`, and the browser's document after it.
     fn edit(browser: &Doc, edit: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut)) -> Vec<u8> {
@@ -150,10 +211,10 @@ mod tests {
         let browser = Doc::new();
         let server = Doc::new();
         let typed = edit(&browser, |text, txn| text.insert(txn, 0, "hello world"));
-        assert!(apply_update(&server, &typed).unwrap());
+        assert_eq!(receive(&server, &typed), Edit::New);
 
         let deleted = edit(&browser, |text, txn| text.remove_range(txn, 5, 6));
-        assert!(apply_update(&server, &deleted).unwrap());
+        assert_eq!(receive(&server, &deleted), Edit::New);
         assert_eq!(content(&server), "hello");
     }
 
@@ -167,7 +228,7 @@ mod tests {
         let doc = Doc::new();
         set_text(&doc, &rows("old")).unwrap();
         let start = std::time::Instant::now();
-        assert!(set_text(&doc, &rows("new")).unwrap());
+        assert!(set_text(&doc, &rows("new")).unwrap().is_some());
         assert!(start.elapsed() < std::time::Duration::from_secs(3));
         assert_eq!(content(&doc), rows("new"));
     }
@@ -198,10 +259,10 @@ mod tests {
                 let doc = Doc::with_client_id(server);
                 let offline = Doc::with_client_id(browser);
                 set_text(&doc, "a\né Old\nb\n").unwrap();
-                apply_update(&offline, &whole(&doc)).unwrap();
+                receive(&offline, &whole(&doc));
                 let typed = edit(&offline, |text, txn| text.insert(txn, at, typed));
                 set_text(&doc, "a\nParagraph\nb\n").unwrap();
-                apply_update(&doc, &typed).unwrap();
+                receive(&doc, &typed);
                 assert_eq!(content(&doc), expected);
             }
         }
@@ -213,10 +274,10 @@ mod tests {
         let server = Doc::new();
         let typed = edit(&browser, |text, txn| text.insert(txn, 0, "hello world"));
         let deleted = edit(&browser, |text, txn| text.remove_range(txn, 0, 6));
-        assert!(apply_update(&server, &typed).unwrap());
-        assert!(apply_update(&server, &deleted).unwrap());
-        assert!(!apply_update(&server, &typed).unwrap());
-        assert!(!apply_update(&server, &deleted).unwrap());
+        assert_eq!(receive(&server, &typed), Edit::New);
+        assert_eq!(receive(&server, &deleted), Edit::New);
+        assert_eq!(receive(&server, &typed), Edit::Known);
+        assert_eq!(receive(&server, &deleted), Edit::Known);
         assert_eq!(content(&server), "world");
     }
 }

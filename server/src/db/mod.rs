@@ -2,7 +2,7 @@
 
 mod authors;
 mod convert;
-mod live_docs;
+mod documents;
 mod open_commits;
 mod workspaces;
 
@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use crate::git::Repos;
 
 pub use authors::*;
-pub use live_docs::*;
+pub use documents::*;
 pub use open_commits::*;
 pub use workspaces::*;
 
@@ -36,6 +36,10 @@ pub async fn connect(url: &str, repos: &Repos) -> Result<PgPool> {
     convert::keep_saved_versions(&mut conn, repos).await?;
     migrator.run_to(convert::BEFORE_SETTLED, &mut *conn).await?;
     convert::keep_settled_conflicts(&mut conn, repos).await?;
+    migrator
+        .run_to(convert::BEFORE_DOCUMENTS, &mut *conn)
+        .await?;
+    convert::bring_documents_in_line(&mut conn, repos).await?;
     migrator.run(&mut *conn).await?;
     drop(conn);
     Ok(pool)
