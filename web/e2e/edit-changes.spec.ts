@@ -9,7 +9,7 @@ const shown = (page: Page) =>
   )
 
 /** Opens the changes with these texts saved over the committed ones. */
-async function openChanges({ page, session }: Person, files: Record<string, string>) {
+async function openChanges({ page, session }: Person, files: Record<string, string>, { isOffline = false } = {}) {
   for (const [path, data] of Object.entries(files)) {
     expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
   }
@@ -18,8 +18,17 @@ async function openChanges({ page, session }: Person, files: Record<string, stri
   const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
   for (const path of Object.keys(files)) await expect(page.getByRole('link', { name: `Edit file ${path}` })).toBeVisible()
   await expect(page.getByText('Loading…')).toHaveCount(0)
+  if (!isOffline) await expect.poll(() => canType(page)).toBe(true)
   return buffer
 }
+
+/** The lines show a moment before their files have connected, and until then typing in them is refused. */
+const canType = (page: Page) =>
+  page.locator('.cm-content').evaluate((dom) => {
+    const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+    const lines = [...dom.querySelectorAll('.cm-line:not(.cm-diff-removed, .cm-diff-note)')]
+    return lines.every((line) => view.state.update({ changes: { from: view.posAtDOM(line), insert: 'x' } }).docChanged)
+  })
 
 const line = (page: Page, text: string, kind = 'added') => page.locator(`.cm-line.cm-diff-${kind}`).getByText(text, { exact: true })
 
@@ -264,7 +273,7 @@ test('typing before the file has connected says so', async ({ startSession }) =>
       ws.send(message)
     })
   })
-  await openChanges(alice, { 'a.typ': 'New\n' })
+  await openChanges(alice, { 'a.typ': 'New\n' }, { isOffline: true })
   await line(page, 'New').click()
   await page.keyboard.press('x')
   await expect(page.getByText('Still connecting. Try again in a moment')).toBeVisible()
@@ -466,6 +475,24 @@ for (const files of [{ 'a.typ': 'one\ntwo\n' }, { 'a.typ': 'one\n', 'b.typ': 'tw
     await expect.poll(saved).toBe('ne\nwo\n')
   })
 }
+
+test('with vim keys, a command on a removed line says why it does nothing', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'was\nLast\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'now\nLast\n' })
+  const why = page.getByText("Removed lines can't be changed")
+  await line(page, 'was', 'removed').click()
+  await page.keyboard.press('0')
+  for (const keys of ['x', 'dd']) {
+    await page.keyboard.type(keys)
+    await expect(why).toBeVisible()
+    await page.keyboard.press('l')
+    await expect(why).toHaveCount(0)
+  }
+  expect(await shown(page)).toEqual(['-was', '+now', ' Last'])
+})
 
 test('typing at several cursors leaves out those on removed lines', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'foo was\nLast\n' }, 'Alice')

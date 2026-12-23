@@ -15,10 +15,14 @@ const hint = StateField.define<Tooltip | null>({
       const words = effect.value
       return words === null ? null : { pos: tr.state.selection.main.head, above: true, create: () => ({ dom: bubble(words) }) }
     }
-    return tr.selection ? null : shown
+    return shown && tr.docChanged ? { ...shown, pos: tr.changes.mapPos(shown.pos) } : shown
   },
   provide: (field) => showTooltip.from(field),
 })
+
+function hide(view: EditorView) {
+  if (view.state.field(hint)) view.dispatch({ effects: show.of(null) })
+}
 
 function bubble(words: string) {
   const dom = document.createElement('div')
@@ -38,6 +42,8 @@ const look = EditorView.theme({
 /** Needed for `sayAtCursor`. */
 export const hints: Extension = [
   hint,
+  // Not when the cursor moves: vim sets it after every command, also one that was refused.
+  EditorView.domEventObservers({ keydown: (_, view) => hide(view), mousedown: (_, view) => hide(view) }),
   ViewPlugin.define(() => {
     let timer = 0
     return {
