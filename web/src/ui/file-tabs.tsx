@@ -129,8 +129,11 @@ export function FileTabs({ tabs, selected, onKeep, onSelect, onClose }: Props) {
         e.preventDefault()
         onClose(id)
       }}
-      // The focus goes to what the tab shows, and a press would take it back from there.
-      onMouseDownCapture={(e) => e.preventDefault()}
+      // The focus goes to what the tab shows, and a press would take it back from there. It still ends a name being typed.
+      onMouseDownCapture={(e) => {
+        e.preventDefault()
+        if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+      }}
       {...stylex.props(styles.keys)}
     >
       {/* A new one after the last tab is closed, or it still counts as focused and takes the focus from the next file. */}

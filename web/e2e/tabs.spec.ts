@@ -124,6 +124,16 @@ test('pressing a tab puts the cursor in what it shows', async ({ startSession })
   }
 })
 
+test('pressing the open tab renames the file whose name is being typed', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B' }, 'Alice')
+  await alice.open('a.typ')
+  await alice.chooseForFile('b.typ', 'Rename')
+  await alice.page.keyboard.type('c')
+  await tabs(alice.page).click()
+  await expect(alice.fileRow('c.typ')).toBeVisible()
+  await expect(alice.fileRow('b.typ')).toHaveCount(0)
+})
+
 test('Back to now goes to the same file, or to what was open last if that is gone', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other', 'old.typ': 'Walrus' }, 'Alice')
   const { page } = alice
