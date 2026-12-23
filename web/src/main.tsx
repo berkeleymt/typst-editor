@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createRouter, RouterProvider } from '@tanstack/react-router'
+import { createRouter, defaultParseSearch, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -22,6 +22,12 @@ const router = createRouter({
   routeTree,
   context: { queryClient },
   defaultPreload: 'intent',
+  parseSearch: (written) => {
+    const search: Record<string, unknown> = defaultParseSearch(written)
+    // The start of a commit's id can look like a number, as `3e03688` does.
+    for (const [name, value] of new URLSearchParams(written)) if (/^(commit|at)$/.test(name) && /^[0-9a-f]+$/.test(value)) search[name] = value
+    return search
+  },
 })
 
 declare module '@tanstack/react-router' {

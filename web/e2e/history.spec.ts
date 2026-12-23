@@ -836,3 +836,19 @@ for (const editing of [true, false]) {
     await expect(alice.content).toHaveText('three')
   })
 }
+
+test('a commit opens by the start of its id, also one that looks like a number', async ({ startSession }) => {
+  const [{ page, session }] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  const { id, summary } = entries[0]
+  // No commit can be made to have an id like the last two.
+  for (const start of ['3e03688', '12345678']) await page.route(`**/log/${start}`, (route) => route.fulfill({ json: entries[0] }))
+  for (const start of [id.slice(0, 7), '3e03688', '12345678']) {
+    await page.goto(`${session.page('main.typ')}?commit=${start}`)
+    await expect(page.getByRole('article', { name: summary })).toBeVisible()
+    expect(new URL(page.url()).searchParams.get('commit')).toBe(id)
+    await page.goto(`${session.page('main.typ')}?at=${start}`)
+    await expect(page.locator('.cm-content')).toHaveText('Main')
+    expect(new URL(page.url()).searchParams.get('at')).toBe(id)
+  }
+})
