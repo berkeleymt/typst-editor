@@ -213,7 +213,7 @@ pub(super) fn settled_with(
         }
         // Settled with what main has, it is like that and not like our side.
         if path == ours
-            && !now.contains_key(&ours)
+            && at_or_inside(&now, &ours).is_empty()
             && let Some(main_path) = &main_path
         {
             let moved = moves_between(repo, &main, &now)?.into_iter();

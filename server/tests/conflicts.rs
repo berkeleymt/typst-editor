@@ -1626,3 +1626,24 @@ async fn mains_side_is_known_after_a_part_was_committed() {
     assert_eq!(text, "Their notes\n");
     assert_eq!(settled["resolved"]["theirs_by"], json!(["Someone Else"]));
 }
+
+/// Our folder is what was settled, also when a file in it is like main's file.
+#[tokio::test]
+async fn a_folder_kept_over_a_file_is_what_was_settled() {
+    let app = App::start().await;
+    let start = page("Notes", "Start.");
+    let remote = app.workspace("docs", &[("notes", start.as_str())]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("notes").await.ok();
+    session.write("notes/a.typ", "Something else\n").await.ok();
+    let theirs = page("Notes", "Theirs.");
+    session.write("notes/b.typ", theirs.as_str()).await.ok();
+    remote.push("Theirs", &[("notes", &theirs)]);
+    session.conflict("notes").await;
+    session.resolve("notes", "mine").await.ok();
+    session.commit("Mine").await.ok();
+
+    let history = ada.log("docs", "commit", "").await;
+    assert_eq!(history[0]["resolved"]["paths"], json!(["notes"]));
+}
