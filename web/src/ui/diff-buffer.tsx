@@ -3,7 +3,7 @@ import { indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldKeymap, unfoldEffect } from '@codemirror/language'
 import { highlightSelectionMatches } from '@codemirror/search'
 import { Compartment, EditorState, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
-import { type Command, Decoration, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, ViewPlugin, WidgetType } from '@codemirror/view'
+import { type Command, Decoration, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
 
-import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, type ShownChange, shownLines } from '@/lib/buffer-edit'
+import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
 import { commandOf, matchKeymap } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@/lib/diff-buffer'
 import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
@@ -145,7 +145,7 @@ const word = Decoration.mark({ class: 'cm-diff-word' })
 type Found = { from: number; to: number; value: Decoration }
 const looks = new WeakMap<BufferLine[], Found[]>()
 
-/** How a file's lines look, with positions from its start. */
+/** The changed words and colors of a file's text, with positions from its start. */
 function looksOf(section: Section): Found[] {
   const { file, lines, source } = section
   let found = looks.get(lines)
@@ -154,7 +154,6 @@ function looksOf(section: Section): Found[] {
   const add = (from: number, to: number, value: Decoration) => found!.push({ from, to, value })
   let pos = 0
   for (const line of lines) {
-    if (line.kind !== 'same') add(pos, pos, lineLooks[line.kind])
     for (const { from, to } of line.words) if (from < to) add(pos + from, pos + to, word)
     pos += line.text.length + 1
   }
@@ -165,6 +164,30 @@ function looksOf(section: Section): Found[] {
   }
   looks.set(lines, found)
   return found
+}
+
+/** Reading a whole file for its colors takes a while, so only those on screen are. */
+const coloring = ViewPlugin.define(
+  (view) => ({
+    looks: looksOnScreen(view),
+    update({ view, startState, state, viewportChanged }: ViewUpdate) {
+      if (viewportChanged || startState.field(sectionsIn) !== state.field(sectionsIn)) this.looks = looksOnScreen(view)
+    },
+  }),
+  { decorations: ({ looks }) => looks },
+)
+
+function looksOnScreen({ state, visibleRanges }: EditorView) {
+  const all: Range<Decoration>[] = []
+  for (const visible of visibleRanges) {
+    for (const section of sectionsBetween(state.field(sectionsIn), visible.from, visible.to)) {
+      for (const { from, to, value } of looksOf(section)) {
+        const [a, b] = [Math.max(section.from + from, visible.from), Math.min(section.from + to, visible.to)]
+        if (a < b) all.push(value.range(a, b))
+      }
+    }
+  }
+  return Decoration.set(all, true)
 }
 
 /** Stands where lines aren't shown. */
@@ -203,7 +226,11 @@ const drawing = (headerOf: (path: string) => HTMLElement, showMore: (path: strin
     for (const section of state.field(sectionsIn)) {
       all.push(Decoration.widget({ widget: new HeaderWidget(headerOf(section.file.path)), block: true, side: -2 }).range(section.from))
       for (const { index, pos, isBelow } of gapsOf(section)) all.push(Decoration.widget({ widget: new GapWidget(section.file.path, index, showMore), block: true, side: isBelow ? 1 : -1 }).range(pos))
-      for (const { from, to, value } of looksOf(section)) all.push(value.range(section.from + from, section.from + to))
+      let pos = section.from
+      for (const { kind, text } of section.lines) {
+        if (kind !== 'same') all.push(lineLooks[kind].range(pos))
+        pos += text.length + 1
+      }
     }
     return Decoration.set(all, true)
   })
@@ -585,6 +612,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     sectionsIn,
     rows,
     drawing(headerOf, (path, gap) => showMore(path, gap)),
+    coloring,
     editing,
     hints,
     typstData,

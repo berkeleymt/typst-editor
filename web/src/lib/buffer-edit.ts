@@ -158,6 +158,13 @@ export const endOf = ({ lines, from }: Section) => from + lines.reduce((sum, { t
 
 export const textOf = (sections: Section[]) => sections.flatMap(({ lines }) => lines.map(({ text }) => text)).join('\n')
 
+/** The files with any of a stretch of the buffer. */
+export function sectionsBetween(sections: Section[], from: number, to: number): Section[] {
+  const first = Math.max(sections.findLastIndex((section) => section.from <= from), 0)
+  const after = sections.findIndex((section) => section.from > to)
+  return sections.slice(first, after < 0 ? undefined : after)
+}
+
 type Row = { index: number; from: number; to: number; isCurrent: boolean; /** Where a current line is in the source. */ at: number }
 const found = new WeakMap<Section, Row[]>()
 
@@ -202,8 +209,7 @@ function excerptsOf(section: Section): Excerpt[] {
 
 /** The excerpts with any of a stretch of the buffer. One that starts where a selection ends has none of it. */
 export const excerptsIn = (sections: Section[], from: number, to: number): Excerpt[] =>
-  sections
-    .filter((section) => section.from <= to && endOf(section) >= from)
+  sectionsBetween(sections, from, to)
     .flatMap(excerptsOf)
     .filter((excerpt) => excerpt.to >= from && (excerpt.from < to || excerpt.from === from || (excerpt.from === to && isLastEmpty(sections, excerpt))))
 
@@ -475,4 +481,4 @@ function changesOf(section: Section): ShownChange[] {
 
 /** The changes with any line in a part of the buffer. */
 export const changesIn = (sections: Section[], from: number, to: number) =>
-  sections.filter((section) => 'now' in section.file && section.from <= to && endOf(section) >= from).flatMap((section) => changesOf(section).filter((change) => change.from <= to && change.to >= from))
+  sectionsBetween(sections, from, to).filter(({ file }) => 'now' in file).flatMap((section) => changesOf(section).filter((change) => change.from <= to && change.to >= from))
