@@ -372,7 +372,7 @@ pub fn write_varuint(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-fn read_varuint(bytes: &[u8]) -> (u64, &[u8]) {
+pub fn read_varuint(bytes: &[u8]) -> (u64, &[u8]) {
     let mut value = 0;
     for (i, byte) in bytes.iter().enumerate() {
         value |= u64::from(byte & 0x7f) << (7 * i);
