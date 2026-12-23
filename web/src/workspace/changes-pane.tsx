@@ -163,7 +163,7 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
     if (kind === 'deleted') return { ...file, kind, before: old }
     const isLoading = !live || !document
     // Until it is connected, the text saved last is there to read.
-    const now = isLoading ? { id: { path, blob: blob ?? '' }, text: after } : { id: { document }, text: live }
+    const now = isLoading ? { id: { path, blob: blob ?? '' }, text: after, excerpts: 'all' as const } : { id: { document }, text: live, excerpts: 'all' as const }
     return kind === 'added' ? { ...file, kind, now, isLoading } : { ...file, kind: 'changed', before: old, now, isLoading }
   }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live, document, kind, blob, base_commit])
 

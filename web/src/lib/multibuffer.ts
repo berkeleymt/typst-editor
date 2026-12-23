@@ -4,9 +4,10 @@ import { Annotation, ChangeSet, EditorSelection, EditorState, type SelectionRang
 import type { DecorationSet } from '@codemirror/view'
 import type * as Y from 'yjs'
 
-import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, type Fold, foldsAfter, foldsOver, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsOf } from './buffer-edit'
+import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsOf } from './buffer-edit'
 import { compareLines } from './compare-lines'
-import { type BufferFile, liveTextOf, sourceOf } from './diff-buffer'
+import { type BufferFile, liveTextOf, type Source, sourceOf } from './diff-buffer'
+import { partsAfter } from './excerpts'
 import { sayAtCursor } from './read-only'
 import { typstTokens } from './typst-syntax'
 import type { UndoAcross } from './undo'
@@ -47,7 +48,7 @@ function lineChanges(old: Section[], next: Section[]): Change[] {
     }
   }
   for (const section of next) {
-    const match = old.findIndex((s, n) => n >= i && s.file.path === section.file.path)
+    const match = old.findIndex((s, n) => n >= i && isSameFile(s.file, section.file))
     const lines = linesIn(section)
     if (match < 0) {
       replace(at, at, textIn(lines))
@@ -85,9 +86,9 @@ function lineChanges(old: Section[], next: Section[]): Change[] {
 const isRedrawn = Annotation.define<boolean>()
 
 /** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes; `isEnd` is for the end of selected whole lines. */
-function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, textOf = sourceOf } = {}): TransactionSpec {
+function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, sourceNow = sourceOf } = {}): TransactionSpec {
   const old = state.field(sectionsIn)
-  const next = sectionsOf(files, old, textOf)
+  const next = sectionsOf(files, old, sourceNow)
   const changes = ChangeSet.of(lineChanges(old, next), state.doc.length)
 
   const folded = rangesIn(foldedRanges(state).map(changes), 0, changes.newLength)
@@ -125,11 +126,12 @@ function follow(sections: Section[], files: BufferFile[]) {
   const movers = new Map<string, (offset: number) => number>()
   return (pos: number, isEnd: boolean) => {
     const place = isEnd ? null : placeAt(sections, pos)
-    const old = place && sections.find((s) => s.file.path === place.path)?.source
-    const file = place && files.find((f) => f.path === place.path)
+    const section = place && sections.find((s) => s.file.path === place.path)
+    const old = section?.source
+    const file = section && files.find((f) => isSameFile(section.file, f))
     const now = file && sourceOf(file)
-    if (!place || typeof old !== 'string' || typeof now !== 'string') return null
-    const mover = movers.get(place.path) ?? moverBetween(old, now)
+    if (!place || !old || !now) return null
+    const mover = movers.get(place.path) ?? moverBetween(old.text, now.text)
     movers.set(place.path, mover)
     return { ...place, offset: mover(place.offset) }
   }
@@ -159,35 +161,39 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   const { head } = tr.startState.selection.main
 
   const changes: { from: number; to: number; insert: string; start: number; end: number; edits: { path: string; edit: Edit }[] }[] = []
-  const ends = sections.map(endOf)
   const lastEdits = new Map<string, Edit>()
   const isReplacingAll = tr.isUserEvent('input.replace.all')
-  let isBetweenFiles = false
+  let isBetweenExcerpts = false
   let isClipped = false
   tr.changes.iterChanges((from, to, start, end, inserted) => {
-    // The line break before a file's first line isn't in either file.
-    const isBetween = to === from + 1 && sections.some((s) => s.from === to)
-    if (isBetween && head === to && !isReplacingAll) isBetweenFiles = true
+    // The line break before the first line of an excerpt only keeps it apart from the one above.
+    const isBetween = to === from + 1 && isEdge(sections, to)
+    if (isBetween && head === to && !isReplacingAll) isBetweenExcerpts = true
     const insert = inserted.toString()
     let left = insert
     const edits: { path: string; edit: Edit }[] = []
-    sections.forEach((section, i) => {
-      if ((isBetween && isReplacingAll) || section.from > to || ends[i] < from || !liveTextOf(section.file)) return
-      const { path } = section.file
-      const whole = editIn(section, from, to, left, i === sections.length - 1, tr.isUserEvent('input.replace'))
+    for (const excerpt of isBetween && isReplacingAll ? [] : excerptsIn(sections, from, to)) {
+      const { file } = excerpt.section
+      if (!liveTextOf(file)) continue
+      const { path } = file
+      const whole = editIn(excerpt, from, to, left, excerpt.to === tr.startState.doc.length, tr.isUserEvent('input.replace'))
       // On both sides of a removed line is the same line break.
       const edit = whole && afterEdit(whole, lastEdits.get(path))
       if (edit !== whole) isClipped = true
-      if (!edit) return
+      if (!edit) continue
       edits.push({ path, edit })
       lastEdits.set(path, edit)
       left = ''
-    })
+    }
     changes.push({ from, to, insert, start, end, edits: left ? [] : edits })
   }, true)
-  if (isBetweenFiles) return []
-  // It would trade places with a line of the file beside it.
-  if (tr.isUserEvent('move.line') && changes.some(({ from, to }) => sections.some((s) => from < s.from && s.from <= to))) return { effects: sayAtCursor("Lines can't be moved to another file") }
+  if (isBetweenExcerpts) return []
+  if (tr.isUserEvent('move.line')) {
+    // It would trade places with a line of the excerpt beside it.
+    const isAcross = (starts: number[]) => changes.some(({ from, to }) => starts.some((start) => from < start && start <= to))
+    if (isAcross(sections.map(({ from }) => from))) return { effects: sayAtCursor("Lines can't be moved to another file") }
+    if (isAcross(excerptsIn(sections, 0, tr.startState.doc.length).map(({ from }) => from))) return { effects: sayAtCursor("Lines can't be moved past lines that aren't shown") }
+  }
   const possible = changes.filter((c) => c.edits.length > 0)
   if (isReplacingAll && possible.length > 0 && possible.length < changes.length) {
     const spec = { changes: possible.map(({ from, to, insert }) => ({ from, to, insert })), userEvent: 'input.replace.all' }
@@ -238,25 +244,29 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   // From the end on, so that each edit's place still counts for the ones after it.
   const byFile = new Map<string, Edit[]>()
   for (const { edits } of changes.toReversed()) {
-    for (const { path, edit } of edits) {
+    for (const { path, edit } of edits.toReversed()) {
       if (!byFile.has(path)) byFile.set(path, [])
       byFile.get(path)!.push(edit)
     }
   }
-  const textNow = (section: Section) => (byFile.get(section.file.path) ?? []).reduce(applyEdit, section.source ?? '')
+  const sourceNow = ({ file, source }: Section): Source => {
+    const edits = byFile.get(file.path) ?? []
+    const text = edits.reduce(applyEdit, source?.text ?? '')
+    return { text, parts: partsAfter(text, source?.parts ?? 'all', edits) }
+  }
   const effect = typed.of([...byFile].map(([path, edits]) => ({ path, edits })))
 
   let inPlace: Section[] | null = isClipped || changes.length > MOST_IN_PLACE ? null : sections
   for (const { from, to, insert, edits } of inPlace ? changes.toReversed() : []) {
     const section = edits.length === 1 && sections.find((s) => s.file.path === edits[0].path)
-    inPlace = section && inPlace ? editInPlace(inPlace, from, to, insert, textNow(section)) : null
+    inPlace = section && inPlace ? editInPlace(inPlace, from, to, insert, sourceNow(section)) : null
   }
   if (inPlace) return [tr, { effects: [setSections.of(inPlace), effect] }]
   // It would move the removed line instead, into the text.
-  const isInTheWay = () => isClipped || !changes.every(({ from, to, insert, edits }) => edits.length === 1 && editInPlace(sections, from, to, insert, ''))
+  const isInTheWay = () => isClipped || !changes.every(({ from, to, insert, edits }) => edits.length === 1 && editInPlace(sections, from, to, insert, { text: '', parts: 'all' }))
   if (tr.isUserEvent('move.line') && isInTheWay()) return { effects: sayAtCursor(NOT_HERE) }
 
-  const texts = new Map(sections.map((section) => [section.file, section.source === undefined ? undefined : textNow(section)]))
+  const sources = new Map(sections.map((section) => [section.file, section.source && sourceNow(section)]))
   const moved = ({ path, offset }: Place) => ({ path, offset: (byFile.get(path) ?? []).reduce(moveThrough, offset) })
   const back = tr.changes.invertedDesc
   const move = (pos: number): Place | null => {
@@ -269,7 +279,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     const before = (byFile.get(path) ?? []).filter((e) => e.at < edit.at).reduce((sum, e) => sum + e.insert.length - e.remove, 0)
     return { path, offset: edit.at + before + Math.min(Math.max(pos - change.start + (edit.lead ?? 0), 0), edit.insert.length) }
   }
-  const { effects, ...rest } = redraw(tr.startState, sections.map((s) => s.file), move, { selection: tr.newSelection, textOf: (file) => texts.get(file) })
+  const { effects, ...rest } = redraw(tr.startState, sections.map((s) => s.file), move, { selection: tr.newSelection, sourceNow: (file) => sources.get(file) })
   const event = tr.annotation(Transaction.userEvent)
   return { ...rest, effects: [...(effects as StateEffect<unknown>[]), effect], scrollIntoView: tr.scrollIntoView, userEvent: event }
 }
@@ -372,9 +382,9 @@ export function showChanged(state: EditorState, text: Y.Text, isUndo: boolean, i
   const sections = state.field(sectionsIn)
   const section = sections.find(({ file }) => liveTextOf(file) === text)
   const now = text.toString()
-  if (!section || section.source === undefined || section.source === now) return null
+  if (!section || !section.source || section.source.text === now) return null
   const files = sections.map((s) => s.file)
-  const { at, insert } = editBetween(section.source, now)
+  const { at, insert } = editBetween(section.source.text, now)
   const place = { path: section.file.path, offset: isAtStart ? at : at + insert.length }
   const move = isUndo ? () => place : follow(sections, files)
   return { ...redraw(state, files, move, isUndo ? { selection: EditorSelection.single(0) } : {}), scrollIntoView: isUndo }

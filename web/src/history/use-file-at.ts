@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 
 import type { ChangedFile } from '@/lib/api'
 import type { BufferFile, FrozenText } from '@/lib/diff-buffer'
+import type { Shown } from '@/lib/excerpts'
 import { type Content, contentQuery, type LogEntry } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
 
@@ -22,7 +23,7 @@ export function sidesOf(entry: LogEntry, file: ChangedFile) {
 type Id = FrozenText['id'] & { commit: string }
 
 /** The editor has no carriage returns. One in the middle of a line stays, as the lines are counted with the server's. */
-const textAt = (id: Id, content: Content | undefined): FrozenText => ({ id, text: content?.kind === 'text' ? content.text.replace(/\r+\n/g, '\n') : '' })
+const textAt = (id: Id, content: Content | undefined): Shown<FrozenText> => ({ id, excerpts: 'all', text: content?.kind === 'text' ? content.text.replace(/\r+\n/g, '\n') : '' })
 
 /** What to show of a file of an entry, which is only read here. */
 export function useFileAt(slug: string, entry: LogEntry, file: ChangedFile): FinishedFile {

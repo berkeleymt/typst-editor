@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
 
-import { changesIn, endOf, placeAt, type Section, type ShownChange } from '@/lib/buffer-edit'
+import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, type ShownChange, shownLines } from '@/lib/buffer-edit'
 import { commandOf, matchKeymap } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@/lib/diff-buffer'
 import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
@@ -31,6 +31,9 @@ import { keyRepeat } from './key-repeat'
 import { color, font, radius, text } from './tokens.stylex'
 
 const HEADER = 30
+const GAP = 22
+/** How many more lines a gap shows on each side at a time. */
+const MORE = 10
 
 const styles = stylex.create({
   root: { position: 'relative', height: '100%', minHeight: 0, overflow: 'hidden' },
@@ -117,25 +120,16 @@ function gutterRows(rows: Map<number, BufferLine>) {
   return builder.finish()
 }
 
-/** Colors one side of a file on its own, so that a removed line never changes how the ones after it look. */
-function colorSide({ lines, from }: Section, side: 'added' | 'removed', add: (from: number, to: number, value: Decoration) => void) {
-  const shown: { at: number; pos: number; length: number; isOurs: boolean }[] = []
-  let source = ''
-  let pos = from
-  for (const { kind, text } of lines) {
-    if (kind === 'same' || kind === side) {
-      shown.push({ at: source.length, pos, length: text.length, isOurs: kind === side || side === 'added' })
-      source += `${text}\n`
-    }
-    pos += text.length + 1
-  }
+/** Colors one side of a file by all of its text, so that neither a removed line nor one that isn't shown changes how the ones after it look. */
+function colorSide(source: string, shown: ReturnType<typeof shownLines>, add: (from: number, to: number, value: Decoration) => void) {
+  if (shown.length === 0) return
   let i = 0
   highlightTree(typstSyntax.parser.parse(source), codeColors, (start, end, cls) => {
     while (i + 1 < shown.length && shown[i + 1].at <= start) i++
     for (let j = i; j < shown.length && shown[j].at < end; j++) {
-      const { at, pos, length, isOurs } = shown[j]
+      const { at, from, length } = shown[j]
       const [a, b] = [Math.max(start, at), Math.min(end, at + length)]
-      if (isOurs && a < b) add(pos + a - at, pos + b - at, Decoration.mark({ class: cls }))
+      if (a < b) add(from + a - at, from + b - at, Decoration.mark({ class: cls }))
     }
   })
 }
@@ -152,7 +146,8 @@ type Found = { from: number; to: number; value: Decoration }
 const looks = new WeakMap<BufferLine[], Found[]>()
 
 /** How a file's lines look, with positions from its start. */
-function looksOf({ file, lines }: Section): Found[] {
+function looksOf(section: Section): Found[] {
+  const { file, lines, source } = section
   let found = looks.get(lines)
   if (found) return found
   found = []
@@ -164,19 +159,50 @@ function looksOf({ file, lines }: Section): Found[] {
     pos += line.text.length + 1
   }
   if (file.path.endsWith('.typ')) {
-    colorSide({ file, lines, from: 0 }, 'added', add)
-    colorSide({ file, lines, from: 0 }, 'removed', add)
+    const atStart = { ...section, from: 0 }
+    if (source) colorSide(source.text, shownLines(atStart, 'now'), add)
+    if ('before' in file) colorSide(file.before.text, shownLines(atStart, 'before'), add)
   }
   looks.set(lines, found)
   return found
 }
 
+/** Stands where lines aren't shown. */
+class GapWidget extends WidgetType {
+  readonly path: string
+  readonly index: number
+  readonly showMore: (path: string, index: number) => void
+  constructor(path: string, index: number, showMore: (path: string, index: number) => void) {
+    super()
+    this.path = path
+    this.index = index
+    this.showMore = showMore
+  }
+  eq({ path, index }: GapWidget) {
+    return path === this.path && index === this.index
+  }
+  toDOM() {
+    const button = document.createElement('button')
+    button.className = 'cm-diff-gap'
+    button.textContent = 'Show more lines'
+    button.onclick = () => this.showMore(this.path, this.index)
+    return button
+  }
+  get estimatedHeight() {
+    return GAP
+  }
+  ignoreEvent() {
+    return true
+  }
+}
+
 /** Draws the files with their headers. */
-const drawing = (headerOf: (path: string) => HTMLElement) =>
+const drawing = (headerOf: (path: string) => HTMLElement, showMore: (path: string, gap: number) => void) =>
   EditorView.decorations.compute([sectionsIn], (state) => {
     const all: Range<Decoration>[] = []
     for (const section of state.field(sectionsIn)) {
-      all.push(Decoration.widget({ widget: new HeaderWidget(headerOf(section.file.path)), block: true, side: -1 }).range(section.from))
+      all.push(Decoration.widget({ widget: new HeaderWidget(headerOf(section.file.path)), block: true, side: -2 }).range(section.from))
+      for (const { index, pos, isBelow } of gapsOf(section)) all.push(Decoration.widget({ widget: new GapWidget(section.file.path, index, showMore), block: true, side: isBelow ? 1 : -1 }).range(pos))
       for (const { from, to, value } of looksOf(section)) all.push(value.range(section.from + from, section.from + to))
     }
     return Decoration.set(all, true)
@@ -247,7 +273,7 @@ const undoButtons = (undo: (change: ShownChange) => void): Extension => [
   }),
 ]
 
-/** Vim opens a line above by going to the end of the one before, which at the top of a file is in another file. */
+/** Vim opens a line above by going to the end of the one before, which at the top of an excerpt is in another one. */
 const openAtTop = Prec.highest(
   EditorView.domEventHandlers({
     keydown(event, view) {
@@ -257,7 +283,7 @@ const openAtTop = Prec.highest(
       if (state.inputState.operator || state.inputState.keyBuffer.length > 0) return false
       const { from } = view.state.doc.lineAt(view.state.selection.main.head)
       const sections = view.state.field(sectionsIn)
-      if (view.state.readOnly || from === 0 || !sections.some((s) => s.from === from) || !placeAt(sections, from)) return false
+      if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
       view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
       Vim.handleKey(cm, 'i', 'user')
       return true
@@ -272,6 +298,23 @@ const look = EditorView.theme({
   '.cm-content, .cm-gutters': { lineHeight: 'round(1.65em, 2px)' },
   '.cm-gutters': { zIndex: '1' },
   '.cm-diff-header': { position: 'relative', zIndex: '2', marginLeft: 'calc(-1 * var(--numbers))' },
+  '.cm-diff-gap': {
+    position: 'relative',
+    zIndex: '2',
+    display: 'block',
+    width: 'calc(100% + var(--numbers))',
+    height: `${GAP}px`,
+    marginLeft: 'calc(-1 * var(--numbers))',
+    paddingLeft: 'calc(var(--numbers) + 6px)',
+    textAlign: 'left',
+    backgroundColor: color.strip,
+    color: color.ink3,
+    fontFamily: font.ui,
+    fontSize: text.small,
+    lineHeight: '1',
+    cursor: 'pointer',
+  },
+  '.cm-diff-gap:hover': { color: color.ink },
   '.cm-diff-numbers .cm-gutterElement': { minWidth: '40px', paddingInline: '8px 10px', textAlign: 'right' },
   '.cm-gutterElement.cm-diff-added': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
   '.cm-gutterElement.cm-diff-removed': { backgroundColor: color.diffDeletedNumber, color: color.diffDeleted },
@@ -304,15 +347,15 @@ const folding = codeFolding({
   },
 })
 
-/** Where the lines of a file as it is now start in the buffer, or the removed ones when it is deleted. */
+/** The lines of a file as it is now, or the removed ones when it is deleted, with where each starts in the buffer. */
 function numberedRows({ lines, from }: Section) {
   const rows = lines.map(({ kind, number, text }) => {
     const row = { kind, number, from }
     from += text.length + 1
     return row
-  }).filter(({ number }) => number !== undefined)
+  }).flatMap(({ number, ...row }) => (number === undefined ? [] : { number, ...row }))
   const current = rows.filter(({ kind }) => kind !== 'removed')
-  return (current.length > 0 ? current : rows).map(({ from }) => from)
+  return current.length > 0 ? current : rows
 }
 
 /** By the numbers shown, which are those of the file the cursor is in. */
@@ -343,9 +386,10 @@ const goToLine: Command = (view) => {
     else {
       const [, sign, count] = asked
       // From a removed line, the lines around it count.
-      const first = sign === '-' ? lines.filter((from) => from < here).length : sign ? lines.filter((from) => from <= here).length - 1 : -1
-      const index = first + Number(count) * (sign === '-' ? -1 : 1)
-      const anchor = lines[Math.max(0, Math.min(index, lines.length - 1))]
+      const first = sign === '-' ? (lines.find(({ from }) => from >= here)?.number ?? lines.at(-1)!.number + 1) : sign ? (lines.findLast(({ from }) => from <= here)?.number ?? 0) : 0
+      const number = first + Number(count) * (sign === '-' ? -1 : 1)
+      // The closest one above, if it isn't shown.
+      const { from: anchor } = lines.findLast((line) => line.number <= number) ?? lines[0]
       const unfold = foldsIn(view.state, anchor, anchor).map((fold) => unfoldEffect.of(fold))
       view.dispatch({ effects: [close, ...unfold, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })
     }
@@ -398,6 +442,8 @@ type Props = {
   header: (file: BufferFile) => ReactNode
   /** Shown between a file's header and its text. */
   below?: (file: BufferFile) => ReactNode
+  /** Asks for this many more lines on both sides of a gap in a file, counted from 0 for the one above its first excerpt. */
+  onShowMore?: (path: string, gap: number, lines: number) => void
 } & (
   | {
       files: BufferFile[]
@@ -417,7 +463,7 @@ type Props = {
 )
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, onEdit, onVimMode, header, below }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, onEdit, onVimMode, header, below, onShowMore }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
@@ -527,6 +573,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     }
   }, [files])
 
+  const showMore = useEffectEvent((path: string, gap: number) => onShowMore?.(path, gap, MORE))
   const extensions = useEffectEvent((): Extension => [
     openAtTop,
     readOnly === undefined ? [] : readOnlyText(readOnly),
@@ -537,7 +584,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     sharedUndo(undo),
     sectionsIn,
     rows,
-    drawing(headerOf),
+    drawing(headerOf, (path, gap) => showMore(path, gap)),
     editing,
     hints,
     typstData,

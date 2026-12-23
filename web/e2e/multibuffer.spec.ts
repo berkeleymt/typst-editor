@@ -7,14 +7,17 @@
  * should do something else, the test says so.
  */
 import { foldEffect, unfoldEffect } from '@codemirror/language'
+import { EditorSelection } from '@codemirror/state'
 import { expect, test } from '@playwright/test'
+import fc from 'fast-check'
 import * as Y from 'yjs'
 
-import { changesIn, removedAt } from '../src/lib/buffer-edit.ts'
-import { type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
+import { changesIn, excerptsIn, rangesOf, removedAt } from '../src/lib/buffer-edit.ts'
+import { type BufferFile, type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
+import { around, partsOf, showAlso, showing, showMore } from '../src/lib/excerpts.ts'
 import { foldsIn, posOf } from '../src/lib/multibuffer.ts'
 import { offsetIn, pointIn } from '../src/lib/view.ts'
-import { Buffer, frozen, live } from './support/buffer.ts'
+import { Buffer, frozen, live, part } from './support/buffer.ts'
 
 const path = 'a.txt'
 const text = (...lines: string[]) => lines.map((line) => `${line}\n`).join('')
@@ -84,6 +87,392 @@ test.describe('a file on its own', () => {
     const buffer = new Buffer([])
     buffer.type('a', 0)
     expect(buffer.state.doc.toString()).toBe('')
+  })
+})
+
+/** `count` lines, each with its number. */
+const numbered = (count: number, word = 'line') => Array.from({ length: count }, (_, i) => `${word} ${i + 1}`)
+const same = (now: ReturnType<typeof live>, name = path): BufferFile => ({ path: name, kind: 'same', now })
+
+test.describe('which lines are shown', () => {
+  test('excerpt_boundaries_and_clipping', () => {
+    const [a, b] = [live(numbered(8, 'a').join('\n')), live(numbered(6, 'b').join('\n'))]
+    const files = [same(part(a, [2, 3], [6, 7])), same(part(b, [4, 4]), 'b.txt')]
+    const buffer = new Buffer(files)
+    expect(buffer.excerpts).toEqual(['…', ' a 2', ' a 3', '…', ' a 6', ' a 7', '…', '…', ' b 4', '…'])
+    expect(buffer.numbers).toEqual([2, 3, 6, 7, 4])
+
+    a.text.insert(0, 'new\n')
+    expect(buffer.lines).toEqual([' a 2', ' a 3', ' a 6', ' a 7', ' b 4'])
+    expect(buffer.numbers).toEqual([3, 4, 7, 8, 4])
+    expect(buffer.positionOf(path, 'new\na 1\na 2\na 3\na 4'.length)).toBe(buffer.endOfLine('a 3'))
+    buffer.show(files.slice(0, 1))
+    expect(buffer.state.doc.toString()).toBe('a 2\na 3\na 6\na 7')
+  })
+
+  test('excerpt_boundaries_in_subranges_with_diff_hunks', () => {
+    const now = live(text(...numbered(12).filter((_, i) => i !== 5)))
+    const other = live(text(...numbered(9)))
+    const buffer = new Buffer([{ path, kind: 'changed', before: frozen(text(...numbered(12))), now: part(now, [1, 2], [6, 7]) }, same(part(other, [2, 3], [7, 8]), 'b.txt')])
+    expect(buffer.excerpts).toEqual([' line 1', ' line 2', '…', '-line 6', ' line 7', ' line 8', '…', '…', ' line 2', ' line 3', '…', ' line 7', ' line 8', '…'])
+    const { length } = buffer.state.doc
+    const all = excerptsIn(buffer.sections, 0, length)
+    expect(all).toHaveLength(4)
+    for (let from = 0; from <= length; from++) {
+      for (let to = from + 1; to <= length; to++) expect(excerptsIn(buffer.sections, from, to)).toEqual(all.filter((excerpt) => excerpt.from < to && excerpt.to >= from))
+    }
+  })
+
+  /** What is shown of a text for matches in these lines, counted from 1. */
+  function shownFor(source: string, ...lines: number[]) {
+    const now = live(source)
+    const starts = source.split('\n').map((_, i, all) => all.slice(0, i).join('\n').length + (i > 0 ? 1 : 0))
+    return showing(now, around(source, lines.map((line) => ({ from: starts[line - 1], to: starts[line - 1] }))))
+  }
+
+  test('set_excerpts_for_buffer', () => {
+    const source = numbered(8).join('\n')
+    const other = same(live('other'), 'b.txt')
+    const buffer = new Buffer([same(shownFor(source, 1, 8)!), other])
+    expect(buffer.numbers).toEqual([1, 2, 3, 6, 7, 8, 1])
+    buffer.show([same(shownFor(source, 1, 6)!), other])
+    expect(buffer.numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 1])
+    expect(buffer.excerpts).not.toContain('…')
+    const { lines } = buffer.sections[1]
+    expect(shownFor(source)).toBeNull()
+    buffer.show([other])
+    expect(buffer.lines).toEqual([' other'])
+    expect(buffer.sections[0].lines).toBe(lines)
+  })
+
+  test('set_excerpts_for_buffer_ordering', () => {
+    const now = part(live(numbered(20).join('\n')), [15, 16], [2, 4], [5, 6], [3, 5], [9, 10])
+    const buffer = new Buffer([same(now)])
+    expect(buffer.numbers).toEqual([2, 3, 4, 5, 6, 9, 10, 15, 16])
+    now.text.delete(0, 'line 1\nline 2\nline 3\n'.length)
+    expect(buffer.lines).toEqual([4, 5, 6, 9, 10, 15, 16].map((n) => ` line ${n}`))
+    now.text.delete(now.text.toString().indexOf('line 7'), 'line 7\nline 8\n'.length)
+    expect(buffer.excerpts).toEqual([...[4, 5, 6, 9, 10].map((n) => ` line ${n}`), '…', ' line 15', ' line 16', '…'])
+  })
+
+  test('random_set_ranges', () => {
+    const texts = fc.array(fc.constantFrom('', 'a', 'bcd'), { minLength: 1, maxLength: 30 }).map((lines) => lines.join('\n'))
+    fc.assert(
+      fc.property(texts, fc.array(fc.tuple(fc.nat(60), fc.nat(5)), { minLength: 1, maxLength: 8 }), (source, picks) => {
+        const matches = picks.map(([at, length]) => ({ from: Math.min(at, source.length), to: Math.min(at + length, source.length) }))
+        const parts = around(source, matches)
+        parts.forEach(({ from, to }, i) => {
+          expect(from === 0 || source[from - 1] === '\n').toBe(true)
+          expect(to === source.length || source[to] === '\n').toBe(true)
+          // At least one whole line is left out in between.
+          if (i > 0) expect(from).toBeGreaterThan(parts[i - 1].to + 1)
+        })
+        for (const { from, to } of matches) expect(parts.some((part) => part.from <= from && to <= part.to)).toBe(true)
+        const now = live(source)
+        expect(partsOf(showing(now, parts)!)).toEqual(parts)
+      }),
+    )
+  })
+
+  // Zed drops the excerpts that the new list doesn't touch.
+  test('update_excerpt_ranges_for_path', () => {
+    const now = live(numbered(20).join('\n'))
+    const linesAt = (first: number, last: number) => partsOf(part(now, [first, last])) as { from: number; to: number }[]
+    const shown = showAlso(part(now, [3, 5], [12, 13]), linesAt(4, 6))
+    expect(new Buffer([same(shown)]).numbers).toEqual([3, 4, 5, 6, 12, 13])
+  })
+
+  test('expand_excerpts', () => {
+    const now = live(numbered(12).join('\n'))
+    const byOne = (shown: typeof now) => (partsOf(shown) as unknown[]).reduceRight<typeof now>((all, _, i) => showMore(all, i + 1, 1), showMore(shown, 0, 1))
+    let shown = part(now, [2, 3], [7, 8])
+    const buffer = new Buffer([same(shown)])
+    buffer.show([same((shown = byOne(shown)))])
+    expect(buffer.numbers).toEqual([1, 2, 3, 4, 6, 7, 8, 9])
+    buffer.show([same((shown = byOne(shown)))])
+    expect(buffer.numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    buffer.show([same((shown = byOne(byOne(byOne(shown)))))])
+    expect(buffer.excerpts).toEqual(numbered(12).map((line) => ` ${line}`))
+  })
+
+  test('ranges_grouped_by_excerpt_path_skips_stale_ranges', () => {
+    const texts = ['a', 'b', 'c'].map((name) => live(text(name)))
+    const files = texts.map((now, i) => same(now, `${i}.txt`))
+    const buffer = new Buffer(files)
+    buffer.show([files[0], files[2]])
+    expect(['0.txt', '1.txt', '2.txt'].map((name) => rangesOf(buffer.sections, name, 0, 1))).toEqual([[{ from: 0, to: 1 }], [], [{ from: 3, to: 4 }]])
+  })
+
+  test('set_excerpts_for_path_reuses_excerpts_when_only_primary_changes', () => {
+    const now = live(numbered(20).join('\n'))
+    const buffer = new Buffer([same(shownFor(now.text.toString(), 10)!)])
+    const shown = () => showing(now, around(now.text.toString(), [{ from: 63, to: 65 }]))!
+    buffer.show([same(shown())])
+    const { doc, sections } = { doc: buffer.state.doc, sections: buffer.sections }
+    buffer.show([same(shown())])
+    expect(buffer.state.doc).toBe(doc)
+    expect(buffer.sections[0].lines).toBe(sections[0].lines)
+
+    // set_excerpts_for_path_reuses_excerpts_after_edits_shift_anchors
+    now.text.insert(0, 'above\n')
+    const { lines } = buffer.sections[0]
+    buffer.show([same(showing(now, around(now.text.toString(), [{ from: 69, to: 71 }]))!)])
+    expect(buffer.state.doc.eq(doc)).toBe(true)
+    expect(buffer.sections[0].lines).toBe(lines)
+  })
+
+  test('remove_excerpts_for_paths', () => {
+    const files = ['a', 'b', 'c', 'd'].map((name) => same(part(live(text(...numbered(9, name))), [2, 3], [7, 7]), name))
+    const [together, oneByOne] = [new Buffer(files), new Buffer(files)]
+    together.show([files[1]])
+    for (const left of [files.slice(1), files.slice(1, 3), files.slice(1, 2)]) oneByOne.show(left)
+    expect(together.excerpts).toEqual(oneByOne.excerpts)
+    expect(together.state.doc.eq(oneByOne.state.doc)).toBe(true)
+    const { doc } = together.state
+    together.show([files[1]])
+    expect(together.state.doc).toBe(doc)
+  })
+
+  test('set_excerpts_for_buffer_rename', () => {
+    const [old, next] = [live(text('one', 'old', 'three')), live(text('one', 'new', 'three'))]
+    const buffer = new Buffer([same(old)])
+    buffer.dispatch({ selection: { anchor: buffer.startOf('old') + 1 } })
+    buffer.show([same(next)])
+    expect(buffer.lines).toEqual([' one', ' new', ' three', ' '])
+    buffer.type('X', buffer.startOf('new'))
+    expect([old, next].map(({ text }) => text.toString())).toEqual([text('one', 'old', 'three'), text('one', 'Xnew', 'three')])
+  })
+
+  test('set_excerpts_for_path_replaces_previous_buffer', () => {
+    const [old, next] = [live(text(...numbered(9))), live(text(...numbered(9, 'other')))]
+    const buffer = new Buffer([same(part(old, [4, 6]))])
+    const [was, is] = [pointIn(old, 30), pointIn(next, 30)]
+    buffer.show([same(part(next, [2, 3]))])
+    expect(buffer.lines).toEqual([' other 2', ' other 3'])
+    expect(posOf(buffer.sections, was)).toBeNull()
+    expect(posOf(buffer.sections, is)).not.toBeNull()
+  })
+})
+
+test.describe('places and selections', () => {
+  const both = () => {
+    const [a, b] = [live('abcd'), live('efghi')]
+    return { a, b, buffer: new Buffer([same(a), same(b, 'b.txt')]) }
+  }
+
+  test('multibuffer_anchors', () => {
+    const { a, b, buffer } = both()
+    const ends = [a, b].flatMap((now) => [0, now.text.length].flatMap((at) => [-1, 0].map((side) => pointIn(now, at, side))))
+    buffer.type('W', 0)
+    buffer.type('X', buffer.end(path))
+    buffer.type('Y', buffer.end(path) + 1)
+    buffer.type('Z', buffer.end('b.txt'))
+    expect([a, b].map(({ text }) => text.toString())).toEqual(['WabcdX', 'YefghiZ'])
+    expect(ends.map((point) => posOf(buffer.sections, point))).toEqual([0, 1, 5, 6, 7, 8, 13, 14])
+  })
+
+  test('excerpts_containment_functions', () => {
+    const now = live(numbered(9).join('\n'))
+    const buffer = new Buffer([same(part(now, [2, 2], [5, 6])), same(live('next'), 'b.txt')])
+    const { sections } = buffer
+    const all = excerptsIn(sections, 0, buffer.state.doc.length)
+    expect(all.map(({ from, to }) => [from, to])).toEqual([[0, 6], [7, 20], [21, 25]])
+    for (let pos = 0; pos <= buffer.state.doc.length; pos++) expect(excerptsIn(sections, pos, pos)).toEqual([all.findLast(({ from }) => from <= pos)])
+    expect(excerptsIn(sections, 1, 7)).toEqual([all[0]])
+    expect(excerptsIn(sections, 1, 21)).toEqual(all.slice(0, 2))
+    expect(excerptsIn(sections, 1, 22)).toEqual(all)
+  })
+
+  test('range_to_buffer_ranges', () => {
+    const [a, b] = [live('abcd'), live('')]
+    const buffer = new Buffer([same(a), same(b, 'b.txt')])
+    expect(excerptsIn(buffer.sections, 1, buffer.state.doc.length).map(({ section }) => section.file.path)).toEqual([path, 'b.txt'])
+    const second = both()
+    second.buffer.type('', 2, 7)
+    expect([second.a, second.b].map(({ text }) => text.toString())).toEqual(['ab', 'ghi'])
+  })
+
+  test('range_to_buffer_ranges_zero_length_at_excerpt_boundary', () => {
+    const { buffer } = both()
+    expect(buffer.placeAt(4)).toEqual({ path, offset: 4 })
+    expect(buffer.placeAt(5)).toEqual({ path: 'b.txt', offset: 0 })
+  })
+
+  test('buffer_range_to_excerpt_ranges', () => {
+    const now = live(text('one', 'three', 'four', 'five', 'six'))
+    const buffer = new Buffer([{ path, kind: 'changed', before: frozen(text('one', 'two', 'three', 'four', 'five', 'six')), now: part(now, [1, 3], [5, 5]) }])
+    expect(buffer.excerpts).toEqual([' one', '-two', ' three', ' four', '…', ' six'])
+    const shown = (from: string, to: string) => {
+      const source = now.text.toString()
+      return rangesOf(buffer.sections, path, source.indexOf(from), source.indexOf(to) + to.length).map(({ from, to }) => buffer.state.sliceDoc(from, to))
+    }
+    expect(shown('hree', 'fo')).toEqual(['hree\nfo'])
+    expect(shown('ne', 'th')).toEqual(['ne', 'th'])
+    expect(shown('ur', 'si')).toEqual(['ur', 'si'])
+    expect(shown('five', 'five')).toEqual([])
+  })
+
+  test('map_excerpt_ranges', () => {
+    const now = live(numbered(9).join('\n'))
+    const buffer = new Buffer([same(part(now, [2, 3], [7, 8]))])
+    const whole = (from: number, to: number) => {
+      const ranges = rangesOf(buffer.sections, path, from, to)
+      return ranges.length === 1 ? ranges[0] : null
+    }
+    expect(whole(8, 12)).toEqual({ from: 1, to: 5 })
+    expect(buffer.placeAt(1)).toEqual({ path, offset: 8 })
+    expect(whole(8, 45)).toBeNull()
+  })
+
+  test('diff_boundary_anchors', () => {
+    const now = live(text('one', 'three'))
+    const buffer = new Buffer([{ path, kind: 'changed', before: frozen(text('one', 'two', 'three')), now }])
+    const [above, below] = [pointIn(now, 3, -1), pointIn(now, 4)]
+    expect([above, below].map((point) => posOf(buffer.sections, point))).toEqual([buffer.endOfLine('one'), buffer.startOf('three')])
+  })
+
+  test('summaries_for_anchors', () => {
+    const [a, b] = [live(text('one')), live(text('NEW', 'LINES'))]
+    const buffer = new Buffer([same(a), { path: 'b.txt', kind: 'changed', before: frozen(text('old', 'lines'), 'b.txt'), now: b }])
+    expect(buffer.sections[1].from).toBe(buffer.startOf('old'))
+    expect(buffer.sections[1].from).toBeLessThan(posOf(buffer.sections, pointIn(b, 0))!)
+  })
+
+  // Zed puts it at the start of the next file.
+  test('resolving_max_anchor_for_buffer', () => {
+    const now = live(numbered(9).join('\n'))
+    const buffer = new Buffer([same(part(now, [2, 3])), same(live('next'), 'b.txt')])
+    expect(posOf(buffer.sections, pointIn(now, now.text.length))).toBe(buffer.endOfLine('line 3'))
+  })
+
+  test('is_valid_anchor_past_last_excerpt_for_buffer', () => {
+    const now = live(numbered(9).join('\n'))
+    const buffer = new Buffer([same(part(now, [2, 3]))])
+    expect(rangesOf(buffer.sections, path, 20, 20)).toHaveLength(1)
+    expect(rangesOf(buffer.sections, path, 21, 21)).toEqual([])
+  })
+
+  test('stale_anchor_after_buffer_removal_and_path_reuse', () => {
+    const [a, b, again] = [live(text('first')), live(text('one', 'two')), live(text('one', 'two'))]
+    const buffer = new Buffer([same(a), same(b, 'b.txt')])
+    const cursor = buffer.startOf('two') + 2
+    buffer.dispatch({ selection: { anchor: cursor } })
+    buffer.show([same(a)])
+    expect(buffer.state.selection.main.head).toBe(buffer.state.doc.length)
+    buffer.show([same(a), same(again, 'b.txt')])
+    expect(buffer.placeAt(buffer.state.selection.main.head)?.path).toBe(path)
+  })
+
+  test('cannot_seek_backward_after_excerpt_replacement', () => {
+    const now = live(numbered(20).join('\n'))
+    const buffer = new Buffer([same(part(now, [2, 4], [9, 11], [16, 18]))])
+    buffer.state = buffer.state.update({ selection: EditorSelection.create(['line 17', 'line 3', 'line 10'].map((line) => EditorSelection.cursor(buffer.startOf(line)))) }).state
+    buffer.show([same(part(now, [3, 3], [8, 10]))])
+    expect(buffer.state.selection.ranges.map(({ head }) => head)).toEqual([buffer.startOf('line 3'), buffer.startOf('line 10'), buffer.endOfLine('line 10')])
+  })
+
+  /** Two places are in the same order in the tab as in their text. */
+  const isInOrder = ({ sections }: Buffer, points: Parameters<typeof posOf>[1][]) => {
+    const at = points.map((point) => posOf(sections, point)).filter((pos) => pos !== null)
+    expect(at).toEqual(at.toSorted((a, b) => a - b))
+  }
+
+  test('stale_path_anchor_comparison_tracks_resolution', () => {
+    const [a, old, next] = ['a', 'old', 'next'].map((word) => live(text(...numbered(6, word))))
+    const buffer = new Buffer([same(a), same(old, 'b.txt')])
+    const points = [pointIn(a, 3), pointIn(old, 3), pointIn(next, 3), pointIn(next, 9)]
+    isInOrder(buffer, points)
+    buffer.show([same(a), same(next, 'b.txt')])
+    isInOrder(buffer, points)
+    expect(points.map((point) => posOf(buffer.sections, point) !== null)).toEqual([true, false, true, true])
+  })
+
+  test('collapsed_plain_anchor_resolves_past_deleted_hunk_rows', () => {
+    const now = live(text('one', 'gone', 'three'))
+    const buffer = new Buffer([{ path, kind: 'changed', before: frozen(text('one', 'two', 'three')), now }])
+    const place = pointIn(now, 'one\ngone\n'.length)
+    now.text.delete('one\n'.length, 'gone\n'.length)
+    expect(buffer.lines).toEqual([' one', '-two', ' three'])
+    expect(posOf(buffer.sections, place)).toBe(buffer.startOf('three'))
+  })
+
+  test('anchor_comparison_tracks_resolution', () => {
+    const edits = fc.array(fc.record({ file: fc.nat(1), at: fc.nat(40), remove: fc.nat(8), insert: fc.constantFrom('', 'x', '\n', 'y\nz\n') }), { maxLength: 8 })
+    fc.assert(
+      fc.property(edits, fc.boolean(), (edits, isReplaced) => {
+        const texts = [live(text(...numbered(6, 'a'))), live(text(...numbered(6, 'b')))]
+        const before = [frozen(text(...numbered(6, 'a').filter((_, i) => i % 2 === 0))), frozen(text(...numbered(7, 'b')), 'b.txt')]
+        const files = (now: typeof texts): BufferFile[] => now.map((now, i) => ({ path: before[i].id.path, kind: 'changed', before: before[i], now }))
+        const buffer = new Buffer(files(texts))
+        const points = texts.flatMap((now) => Array.from({ length: 8 }, (_, i) => pointIn(now, i * 3)))
+        for (const { file, at, remove, insert } of edits) {
+          const { text: shared } = texts[file]
+          const from = Math.min(at, shared.length)
+          shared.doc!.transact(() => {
+            shared.delete(from, Math.min(remove, shared.length - from))
+            shared.insert(from, insert)
+          })
+          isInOrder(buffer, points)
+        }
+        if (isReplaced) buffer.show(files([texts[0], live('new')]))
+        else buffer.show(files(texts).slice(1))
+        isInOrder(buffer, points)
+      }),
+    )
+  })
+})
+
+test.describe('typing in excerpts', () => {
+  const setUp = (...parts: [number, number][]) => {
+    const now = live(text(...numbered(12)))
+    return { now, buffer: new Buffer([same(part(now, ...parts))]) }
+  }
+  const without = (...gone: number[]) => text(...numbered(12).filter((_, i) => !gone.includes(i + 1)))
+
+  test('what is typed at either end of an excerpt is shown, and nothing hidden changes', () => {
+    const { now, buffer } = setUp([3, 4], [8, 9])
+    buffer.type('new\n', buffer.startOf('line 8'))
+    buffer.type('\nlast', buffer.endOfLine('line 4'))
+    expect(buffer.excerpts).toEqual(['…', ' line 3', ' line 4', ' last', '…', ' new', ' line 8', ' line 9', '…'])
+    expect(buffer.numbers).toEqual([3, 4, 5, 9, 10, 11])
+    expect(now.text.toString()).toBe(text(...numbered(4), 'last', ...numbered(12).slice(4, 7), 'new', ...numbered(12).slice(7)))
+  })
+
+  test('deleting between excerpts leaves the lines between them', () => {
+    const { now, buffer } = setUp([3, 4], [8, 9])
+    const start = buffer.excerpts
+    const edge = buffer.startOf('line 8')
+    buffer.dispatch({ selection: { anchor: edge } })
+    buffer.type('', edge - 1, edge)
+    expect(buffer.excerpts).toEqual(start)
+
+    buffer.type('X', buffer.startOf('line 4') + 2, edge + 2)
+    expect(buffer.lines).toEqual([' line 3', ' liX', ' ne 8', ' line 9'])
+    expect(now.text.toString()).toContain('liX\nline 5\nline 6\nline 7\nne 8\n')
+    buffer.undo.undo()
+    expect(buffer.excerpts).toEqual(start)
+    expect(now.text.toString()).toBe(without())
+  })
+
+  test('a whole line goes with its line break, also the last one of an excerpt', () => {
+    const { now, buffer } = setUp([3, 4], [8, 9])
+    buffer.type('', buffer.startOf('line 4'), buffer.startOf('line 8'))
+    expect(now.text.toString()).toBe(without(4))
+    // There is always a line to type in.
+    buffer.type('', buffer.startOf('line 3'), buffer.startOf('line 3') + 'line 3\n'.length)
+    expect(buffer.sections[0].lines.length).toBeGreaterThan(0)
+    expect(now.text.toString().split('\n')).toEqual(expect.arrayContaining(['line 8', 'line 9', 'line 12']))
+  })
+
+  test('deleting everything that is shown deletes only that', () => {
+    const { now, buffer } = setUp([3, 4], [8, 9])
+    buffer.type('', 0, buffer.state.doc.length)
+    const left = now.text.toString()
+    for (const n of [1, 2, 5, 6, 7, 10, 11, 12]) expect(left).toContain(`line ${n}\n`)
+    for (const n of [3, 4, 8, 9]) expect(left).not.toContain(`line ${n}\n`)
+    buffer.undo.undo()
+    expect(now.text.toString()).toBe(without())
+    expect(buffer.numbers).toEqual([3, 4, 8, 9])
   })
 })
 
