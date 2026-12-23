@@ -52,7 +52,7 @@ export function moverBetween(old: string, next: string): (offset: number) => num
   const lineEnd = old.indexOf('\n', edit.at + edit.remove)
   const after = lineEnd < 0 ? 0 : old.length - lineEnd
   const [before, now] = [old, next].map((text) => text.slice(from, text.length - after).split('\n'))
-  const parts = before.length > 1 || now.length > 1 ? compareLines(before, now, 200) : null
+  const parts = old && (before.length > 1 || now.length > 1) ? compareLines(before, now, 200) : null
   if (!parts) return (offset) => moveThrough(offset, edit)
 
   const textOf = (lines: string[]) => lines.map((line) => `${line}\n`).join('')

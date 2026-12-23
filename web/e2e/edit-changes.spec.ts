@@ -197,6 +197,23 @@ for (const last of ['End', 'New end']) {
   })
 }
 
+test('the cursor in an empty file stays at its start when text comes in', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'Old' }, 'Alice')
+  const { page, session: { api } } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': '' })
+  await line(page, 'Old', 'removed').click()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.type('x')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('x')
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('')
+  expect((await page.context().request.put(`${api}/files/a.typ`, { data: 'One\nTwo\n' })).ok()).toBe(true)
+  await expect(line(page, 'Two')).toBeVisible()
+  await page.keyboard.type('Mine ')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('Mine One\nTwo\n')
+})
+
 test('unchanged lines stay folded when a reload shows a saved older text first', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': around('Old', 'Old end'), 'main.typ': 'Main' }, 'Alice')
   const { page, session: { api } } = alice
