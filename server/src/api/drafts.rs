@@ -98,19 +98,20 @@ async fn changes_to_describe(
 ) -> Result<String, ApiError> {
     let paths = paths.to_vec();
     let (live, repo, open) = session(state, &access.workspace, session_id).await?;
-    let settled = db::settled_conflicts(&state.db, live.id).await?;
     Ok(repo
         .run(move |r| {
-            let ops::Open { base, id: tip, .. } = ops::Open::read(r, open)?;
+            let open = ops::Open::read(r, open)?;
+            let ops::Open { base, id: tip, .. } = open;
             let changed = ops::changed_files(r, base, tip)?;
             let renames = ops::renames(r, base, tip)?;
             let paths = ops::with_both_sides(paths, &renames);
             // Settled by taking the default branch's version, so there is no change to show.
-            let taken: Vec<String> = settled
-                .into_iter()
-                .map(|f| f.path)
-                .filter(|p| paths.contains(p) && !changed.iter().any(|f| f.path == *p))
-                .collect();
+            let taken = match ops::Split::new(r, open, Some(&paths))? {
+                Ok(split) => split.settled(r, live.id)?,
+                Err(_) => Vec::new(),
+            };
+            let mut taken: Vec<String> = taken.into_iter().map(|side| side.path).collect();
+            taken.retain(|path| !changed.iter().any(|f| f.path == *path));
             let mut chosen = ops::with_renames(changed, &renames);
             chosen.retain(|f| paths.contains(&f.path));
             let mut text = ops::describe_changes(r, base, tip, &chosen, MAX_DRAFT_BYTES)?;

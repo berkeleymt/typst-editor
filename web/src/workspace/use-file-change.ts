@@ -7,8 +7,8 @@ import { type Content, sessionContentQuery } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
 import { isImage } from './source'
 
-/** The changed files, then those whose conflict was settled without changing them. */
-export const uncommittedPaths = ({ changes, settled }: SessionView) => [...new Set([...changes.map((c) => c.path), ...settled])]
+/** The changed files. */
+export const uncommittedPaths = ({ changes }: SessionView) => changes.map((c) => c.path)
 
 /**
  * A changed file's text before the session and now; undefined until read, and for a file that isn't text.

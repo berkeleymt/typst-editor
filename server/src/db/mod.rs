@@ -34,6 +34,8 @@ pub async fn connect(url: &str, repos: &Repos) -> Result<PgPool> {
         .run_to(convert::BEFORE_REPLACED, &mut *conn)
         .await?;
     convert::keep_saved_versions(&mut conn, repos).await?;
+    migrator.run_to(convert::BEFORE_SETTLED, &mut *conn).await?;
+    convert::keep_settled_conflicts(&mut conn, repos).await?;
     migrator.run(&mut *conn).await?;
     drop(conn);
     Ok(pool)

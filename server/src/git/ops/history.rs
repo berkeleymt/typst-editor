@@ -8,9 +8,11 @@ use anyhow::Result;
 use git2::{Oid, Repository};
 use serde::Serialize;
 
+use super::settled::Kept;
 use super::{
-    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, Open, Replaced,
-    SETTLED_TRAILER, content_entry, entry_at, file_at, file_entry, is_inside, list_files, tree_of,
+    ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER,
+    OURS_TRAILER, Open, Replaced, SETTLED_TRAILER, content_entry, entry_at, file_at, file_entry,
+    is_inside, list_files, tree_of, unquoted,
 };
 use crate::git::parts;
 
@@ -18,19 +20,25 @@ use crate::git::parts;
 /// conflict's other side started.
 const FORK_SEARCH: usize = 2000;
 
+/// Where a file is as one side had it, before settling.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct KeptSide {
+    pub commit: String,
+    pub path: String,
+}
+
 /// A conflict settled by a commit. Either original can be read at its commit
 /// and restored from it.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct ResolvedConflict {
-    /// The commit holding the session's side, as it was before settling.
-    pub ours: String,
-    /// The commit holding the default branch's side.
-    pub theirs: String,
     /// The files it settled.
     pub paths: Vec<String>,
-    /// What the default branch calls those of them that it has under another name.
-    pub theirs_paths: BTreeMap<String, String>,
+    /// The session's side of each of these files.
+    pub ours: BTreeMap<String, KeptSide>,
+    /// The default branch's side of each of them.
+    pub theirs: BTreeMap<String, KeptSide>,
     /// Who edited those files in the session.
     pub ours_by: Vec<String>,
     /// Who committed the default branch's side: the authors of its commits to
@@ -48,21 +56,53 @@ fn resolved_conflict(
     if commit.parent_count() != 2 {
         return None;
     }
+    let (parent, joined) = (commit.parent(0).ok()?, commit.parent(1).ok()?);
     let mut paths: Vec<String> = Vec::new();
     let mut ours_by: Vec<String> = Vec::new();
-    let mut theirs_paths: BTreeMap<String, String> = BTreeMap::new();
+    let mut main_paths: BTreeMap<String, String> = BTreeMap::new();
+    let mut ours: BTreeMap<String, KeptSide> = BTreeMap::new();
+    let mut theirs: BTreeMap<String, KeptSide> = BTreeMap::new();
     let mut wanted = false;
     for line in commit.message().ok()?.lines() {
         if let Some(settled) = line.strip_prefix(SETTLED_TRAILER) {
+            let settled = unquoted(settled);
             wanted = path.is_none_or(|path| path == settled);
             if wanted {
-                paths.push(settled.to_owned());
+                let side = KeptSide {
+                    commit: joined.id().to_string(),
+                    path: settled.clone(),
+                };
+                ours.insert(settled.clone(), side);
+                theirs.remove(&settled);
+                paths.retain(|path| *path != settled);
+                paths.push(settled);
             }
-        } else if let Some(theirs) = line.strip_prefix(MAIN_PATH_TRAILER)
+        } else if let Some(main_path) = line.strip_prefix(MAIN_PATH_TRAILER)
             && wanted
             && let Some(path) = paths.last()
         {
-            theirs_paths.insert(path.clone(), theirs.to_owned());
+            main_paths.insert(path.clone(), unquoted(main_path));
+        } else if let Some(named) = line.strip_prefix(OURS_PATH_TRAILER)
+            && wanted
+            && let Some(side) = paths.last().and_then(|path| ours.get_mut(path))
+        {
+            side.path = unquoted(named);
+        } else if let Some(kept) = line.strip_prefix(OURS_TRAILER)
+            && wanted
+            && let Some(path) = paths.last()
+            && let Some(side) = ours.get_mut(path)
+            && let Ok(kept) = Oid::from_str(kept)
+            && (kept == joined.id() || repo.graph_descendant_of(joined.id(), kept).unwrap_or(false))
+            && let Ok(kept) = Kept::read(repo, kept)
+        {
+            side.commit = kept.commit.to_string();
+            // Not as it is before this commit: earlier ones can have taken
+            // part of what it was settled with.
+            let main = KeptSide {
+                commit: kept.main.to_string(),
+                path: kept.main_path.unwrap_or(kept.path),
+            };
+            theirs.insert(path.clone(), main);
         } else if let Some(names) = line.strip_prefix(EDITED_BY_TRAILER)
             && wanted
         {
@@ -77,54 +117,63 @@ fn resolved_conflict(
         return None;
     }
 
-    // The branch's commits to these files since the one the session's side is on,
-    // which it was in conflict with: if none, the last one until there.
-    let (theirs, ours) = (commit.parent(0).ok()?, commit.parent(1).ok()?);
-    let fork = repo.merge_base(theirs.id(), ours.id()).ok()?;
-    // The branch still has a file under the name the session renamed it from,
-    // which older commits don't say.
-    let renamed = commit_changes_of(repo, &ours).unwrap_or_default();
-    let before: Vec<&str> = paths
-        .iter()
-        .map(|path| {
-            let file = renamed.iter().find(|f| f.path == *path);
-            let from = file.and_then(ChangedFile::renamed_from);
-            let theirs = theirs_paths.get(path).map(String::as_str);
-            theirs.or(from).unwrap_or(path)
-        })
-        .collect();
-    let versions = |commit: &git2::Commit| -> Vec<Option<Oid>> {
-        let tree = commit.tree().ok();
-        before
-            .iter()
-            .map(|path| Some(tree.as_ref()?.get_path(Path::new(path)).ok()?.id()))
-            .collect()
-    };
+    // Older commits only say what the branch calls it, or not even that: it
+    // still has it under the name the session renamed it from.
+    let renamed = commit_changes_of(repo, &joined).unwrap_or_default();
     let mut theirs_by: Vec<String> = Vec::new();
-    let mut at = theirs.clone();
-    let mut is_past_fork = false;
-    for _ in 0..FORK_SEARCH {
-        is_past_fork |= at.id() == fork;
-        if is_past_fork && !theirs_by.is_empty() {
-            break;
-        }
-        let Ok(parent) = at.parent(0) else { break };
-        if versions(&at) != versions(&parent) {
-            let name = at.author().name().unwrap_or("Unknown").to_owned();
+    for path in &paths {
+        let ours = &ours[path];
+        let theirs = theirs.entry(path.clone()).or_insert_with(|| {
+            let file = renamed.iter().find(|file| file.path == ours.path);
+            let from = file.and_then(ChangedFile::renamed_from);
+            let main_path = main_paths.get(path).map(String::as_str).or(from);
+            KeptSide {
+                commit: parent.id().to_string(),
+                path: main_path.unwrap_or(path).to_owned(),
+            }
+        });
+        for name in authors_since(repo, theirs, ours).ok()? {
             if !theirs_by.contains(&name) {
                 theirs_by.push(name);
             }
         }
-        at = parent;
     }
     Some(ResolvedConflict {
-        ours: ours.id().to_string(),
-        theirs: theirs.id().to_string(),
-        theirs_paths,
         paths,
+        ours,
+        theirs,
         ours_by,
         theirs_by,
     })
+}
+
+/// The authors of the branch's commits to this file since the one the session's
+/// side is on, which it was in conflict with: if none, that of the last one
+/// until there.
+fn authors_since(repo: &Repository, theirs: &KeptSide, ours: &KeptSide) -> Result<Vec<String>> {
+    let mut at = repo.find_commit(Oid::from_str(&theirs.commit)?)?;
+    let fork = repo.merge_base(at.id(), Oid::from_str(&ours.commit)?)?;
+    let version = |commit: &git2::Commit| -> Option<Oid> {
+        let tree = commit.tree().ok()?;
+        Some(tree.get_path(Path::new(&theirs.path)).ok()?.id())
+    };
+    let mut authors: Vec<String> = Vec::new();
+    let mut is_past_fork = false;
+    for _ in 0..FORK_SEARCH {
+        is_past_fork |= at.id() == fork;
+        if is_past_fork && !authors.is_empty() {
+            break;
+        }
+        let Ok(parent) = at.parent(0) else { break };
+        if version(&at) != version(&parent) {
+            let name = at.author().name().unwrap_or("Unknown").to_owned();
+            if !authors.contains(&name) {
+                authors.push(name);
+            }
+        }
+        at = parent;
+    }
+    Ok(authors)
 }
 
 /// One commit on the default branch and what it changed.
