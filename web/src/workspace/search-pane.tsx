@@ -4,10 +4,10 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react
 import type * as Y from 'yjs'
 
 import type { Words } from '@/lib/address'
-import { fileAtQuery } from '@/lib/api'
+import { commitUrl, type SessionView, sessionUrl } from '@/lib/api'
 import { type BufferFile, type FrozenText, type LiveText, liveTextOf } from '@/lib/diff-buffer'
 import { around, type Shown, showAlso, showing, showMoreIn } from '@/lib/excerpts'
-import { type Found, type FoundFile, foundQuery, MORE_MATCHES } from '@/lib/found'
+import { type Found, type FoundFile, foundQuery, foundTextQuery, MORE_MATCHES } from '@/lib/found'
 import type { SessionSocket } from '@/lib/live'
 import { matchesIn } from '@/lib/matches'
 import type { SavedView } from '@/lib/tabs'
@@ -84,7 +84,7 @@ export function SearchPane(props: Props) {
     if (!found) return <div {...stylex.props(styles.loading)}><Spinner size={20} /></div>
     if (found.files.length === 0) return <EmptyState icon={<Search size={20} />} title="No matches">Nothing here has “{words.words}”.</EmptyState>
     if (version.kind === 'reading') return <ReadResults key={key} {...props} words={words} files={files} commit={version.commit} change={change} />
-    return socket && <LiveResults key={key} {...props} words={words} files={files} socket={socket} change={change} />
+    return socket && <LiveResults key={key} {...props} words={words} files={files} session={version.session} socket={socket} change={change} />
   }
   return (
     <>
@@ -135,15 +135,25 @@ type ResultsProps = Omit<Props, 'version' | 'onSearch' | 'socket'> & { files: Li
 
 function useLoaded<Now extends LiveText | FrozenText>(files: Listed[]) {
   const [loaded, setLoaded] = useState(new Map<string, BufferFile<Now>>())
-  const paths = files.map(({ path }) => path).join('\n')
-  const shown = useMemo(() => paths.split('\n').map((path) => loaded.get(path) ?? loading(path)), [paths, loaded])
+  const paths = JSON.stringify(files.map(({ path }) => path))
+  const shown = useMemo(() => (JSON.parse(paths) as string[]).map((path) => loaded.get(path) ?? loading(path)), [paths, loaded])
   const onLoaded = useCallback((file: BufferFile<Now>) => setLoaded((old) => new Map(old).set(file.path, file)), [])
   return { shown, onLoaded }
 }
-const loading = (path: string) => ({ path, kind: 'note', note: 'Loading…', isLoading: true }) as const
+const loading = (path: string): BufferFile<never> => ({ path, kind: 'note', note: 'Loading…', isLoading: true })
 
-/** What to show of a file: null if its text can't be shown, and undefined while it isn't here. */
-function useExcerpts<Now extends LiveText | FrozenText>({ path, shown, wanted }: Listed, words: Words, now: Now | null | undefined, canEdit: boolean, change: Change, onLoaded: (file: BufferFile<Now>) => void) {
+type ExcerptedProps<Now extends LiveText | FrozenText> = {
+  file: Listed
+  words: Words
+  /** Null if its text can't be shown, and undefined while it isn't here. */
+  now: Now | null | undefined
+  canEdit: boolean
+  change: Change
+  onLoaded: (file: BufferFile<Now>) => void
+}
+
+/** Finds what to show of a file; draws nothing itself. */
+function Excerpted<Now extends LiveText | FrozenText>({ file: { path, shown, wanted }, words, now, canEdit, change, onLoaded }: ExcerptedProps<Now>) {
   const part = now && shown && isSameText(shown.part.id, now.id) ? (shown.part as Pick<Shown<Now>, 'id' | 'excerpts'>) : null
   const count = part ? shown!.count : 0
   useEffect(() => {
@@ -159,6 +169,7 @@ function useExcerpts<Now extends LiveText | FrozenText>({ path, shown, wanted }:
     if (now === null) onLoaded({ path, kind: 'note', note: "This file can't be shown here." })
     else onLoaded(now && part ? ({ path, kind: 'same', canEdit, now: { ...now, ...part } } as BufferFile<Now>) : loading(path))
   }, [now, part, path, canEdit, onLoaded])
+  return null
 }
 
 /** Shows more lines around a gap. */
@@ -178,8 +189,8 @@ const headerWith = (hrefOf: Props['hrefOf'], onOpen: Props['onOpen']) => ({ path
   </>
 )
 
-function LiveResults({ files, words, socket, change, savedView, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: ResultsProps & { socket: SessionSocket }) {
-  const { shown, onLoaded } = useLoaded<LiveText>(files)
+function LiveResults({ slug, session, files, words, socket, change, savedView, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: ResultsProps & { session: SessionView; socket: SessionSocket }) {
+  const { shown, onLoaded } = useLoaded<LiveText | FrozenText>(files)
   /** The files edited here, the last one at the end. */
   const [edited, setEdited] = useState<string[]>([])
   const last = shown.find(({ path }) => path === edited.at(-1))
@@ -194,7 +205,7 @@ function LiveResults({ files, words, socket, change, savedView, vimKeys, onVimMo
   return (
     <>
       {files.map((file) => (
-        <LiveMatches key={file.path} file={file} words={words} socket={socket} isEdited={edited.includes(file.path)} change={change} onMoved={onMoved} onLoaded={onLoaded} />
+        <LiveMatches key={file.path} slug={slug} session={session} file={file} words={words} socket={socket} isEdited={edited.includes(file.path)} change={change} onMoved={onMoved} onLoaded={onLoaded} />
       ))}
       <DiffBuffer
         label="Search results"
@@ -214,19 +225,21 @@ function LiveResults({ files, words, socket, change, savedView, vimKeys, onVimMo
   )
 }
 
-type LiveMatchesProps = { file: Listed; words: Words; socket: SessionSocket; isEdited: boolean; change: Change; onMoved: Props['onMoved']; onLoaded: (file: BufferFile<LiveText>) => void }
+type LiveMatchesProps = { slug: string; session: SessionView; file: Listed; words: Words; socket: SessionSocket; isEdited: boolean; change: Change; onMoved: Props['onMoved']; onLoaded: (file: BufferFile) => void }
 
 /** Reads one file for the results; draws nothing itself. */
-function LiveMatches({ file, words, socket, isEdited, change, onMoved, onLoaded }: LiveMatchesProps) {
+function LiveMatches({ slug, session, file, words, socket, isEdited, change, onMoved, onLoaded }: LiveMatchesProps) {
   const { path } = file
   // Undo still works after leaving and coming back.
   useKeptOpen(socket, isEdited ? path : undefined, onMoved)
   const { file: live, state } = useLiveFile(socket, path, (to) => onMoved(path, to))
   const text = state === 'ready' ? live?.text : null
   const document = state === 'ready' ? live?.document?.id : null
-  const now = useMemo(() => (state === 'gone' ? null : text && document ? { id: { document }, text } : undefined), [state, text, document])
-  useExcerpts<LiveText>(file, words, now, true, change, onLoaded)
-  return null
+  const now = useMemo(() => (text && document ? { id: { document }, text } : undefined), [text, document])
+  const common = { file, words, change, onLoaded }
+  if (state !== 'gone') return <Excerpted<LiveText> {...common} now={now} canEdit />
+  // Editing would save it as UTF-8.
+  return <ReadMatches {...common} at={sessionUrl(slug, session.id)} id={{ path, blob: session.files.find((f) => f.path === path)?.blob ?? '' }} />
 }
 
 function ReadResults({ slug, files, words, commit, change, savedView, vimKeys, onVimMode, onOpen, hrefOf, readOnly }: ResultsProps & { commit: string }) {
@@ -235,21 +248,17 @@ function ReadResults({ slug, files, words, commit, change, savedView, vimKeys, o
   return (
     <>
       {files.map((file) => (
-        <ReadMatches key={file.path} slug={slug} commit={commit} file={file} words={words} change={change} onLoaded={onLoaded} />
+        <ReadMatches key={file.path} at={commitUrl(slug, commit)} id={{ path: file.path, commit }} file={file} words={words} change={change} onLoaded={onLoaded} />
       ))}
       <DiffBuffer label="Search results" files={shown} savedView={savedView} vimKeys={vimKeys} find={find} readOnly={readOnly} onVimMode={onVimMode} onShowMore={widen(change, shown)} header={headerWith(hrefOf, onOpen)} />
     </>
   )
 }
 
-type ReadMatchesProps = { slug: string; commit: string; file: Listed; words: Words; change: Change; onLoaded: (file: BufferFile<FrozenText>) => void }
+type ReadMatchesProps = { at: string; id: FrozenText['id']; file: Listed; words: Words; change: Change; onLoaded: (file: BufferFile<FrozenText>) => void }
 
 /** Reads one file for the results; draws nothing itself. */
-function ReadMatches({ slug, commit, file, words, change, onLoaded }: ReadMatchesProps) {
-  const { path } = file
-  const { data: text } = useQuery(fileAtQuery(slug, commit, path))
-  // The editor has no carriage returns.
-  const now = useMemo(() => (typeof text === 'string' ? { id: { path, commit }, text: text.replace(/\r\n?/g, '\n') } : text), [text, path, commit])
-  useExcerpts<FrozenText>(file, words, now, false, change, onLoaded)
-  return null
+function ReadMatches({ at, id, ...props }: ReadMatchesProps) {
+  const { data: now, isError } = useQuery(foundTextQuery(at, id))
+  return <Excerpted<FrozenText> {...props} now={isError ? null : now} canEdit={false} />
 }

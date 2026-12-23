@@ -193,6 +193,9 @@ export class SessionSocket extends Emitter {
   private readonly person: string
   /** Called when the file tree may have changed. */
   private onTreeChange = () => {}
+  /** Where every document of the session was when the server last said, also those that aren't open here. */
+  private paths = new Map<string, string>()
+  private onRenamed: (now: (path: string) => string) => void = () => {}
   /** Whether the editor shows the session, rather than this only sending what is left. */
   private isShown = false
   private documents = new Map<string, Document>()
@@ -231,16 +234,18 @@ export class SessionSocket extends Emitter {
     return live
   }
 
-  /** The editor shows the session. Each `enter` needs one `leave`. */
-  enter(onTreeChange: () => void) {
+  /** The editor shows the session. Each `enter` needs one `leave`. `onRenamed` hears of every file, also those that aren't open here. */
+  enter(onTreeChange: () => void, onRenamed: (now: (path: string) => string) => void) {
     this.isShown = true
     this.onTreeChange = onTreeChange
+    this.onRenamed = onRenamed
   }
 
   /** The editor is gone. Stays connected until nothing is unsent. */
   leave() {
     this.isShown = false
     this.onTreeChange = () => {}
+    this.onRenamed = () => {}
     this.lookAt(null)
     this.files.clear()
     this.letGoOfUnused()
@@ -394,11 +399,15 @@ export class SessionSocket extends Emitter {
    * isn't known here.
    */
   private follow({ documents, moved }: { documents: Record<string, string>; moved: Record<string, string> }) {
+    const renamed = new Map(Object.entries(moved))
+    // Also what was renamed while this page was offline.
+    for (const [id, path] of this.paths) if (documents[id] !== undefined && documents[id] !== path) renamed.set(path, documents[id])
+    this.paths = new Map(Object.entries(documents))
     for (const document of [...this.documents.values()]) {
       if (documents[document.id] === undefined) this.giveUp(document, 'deleted')
       else document.path = documents[document.id]
     }
-    const renamed = new Map(Object.entries(moved))
+    if (renamed.size > 0) this.onRenamed((path) => renamed.get(path) ?? path)
     const changed = new Set<LiveFile>()
     const become = (file: LiveFile, status: FileStatus) => {
       file.become(status)
@@ -437,6 +446,7 @@ export class SessionSocket extends Emitter {
     const awareness = new Awareness(doc)
     // Until someone types here.
     awareness.setLocalState(null)
+    this.paths.set(id, path)
     const document: Document = { id, path, doc, awareness, unsent: 0, sent: new Uint8Array() }
     doc.on('update', (update: Uint8Array, origin: unknown, _: Y.Doc, transaction: Y.Transaction) => {
       if (origin === this) return

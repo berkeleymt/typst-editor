@@ -13,7 +13,11 @@ const more = (page: Page) => page.getByRole('button', { name: 'Show more lines' 
 const fileLinks = (page: Page) => page.getByRole('link', { name: /^Open file / }).evaluateAll((all) => [...new Set(all.map((link) => link.getAttribute('aria-label')!.replace('Open file ', '')))])
 
 async function search({ page }: Person, text: string) {
-  await page.keyboard.press('ControlOrMeta+Shift+f')
+  // The page may only just be there.
+  await expect(async () => {
+    await page.keyboard.press('ControlOrMeta+Shift+f')
+    await expect(page.getByRole('dialog')).toBeVisible({ timeout: 2000 })
+  }).toPass()
   await page.keyboard.type(text)
   await page.keyboard.press('ControlOrMeta+Enter')
   await expect(count(page)).toHaveText(/match/)
@@ -45,6 +49,7 @@ test('results show every match with the lines around it, and more on request', a
   await expect(more(page)).toHaveCount(2)
   await expect.poll(async () => (await lines(page)).slice(4, 16)).toEqual(Array.from({ length: 12 }, (_, i) => `Line ${i + 12}`))
   await more(page).first().click()
+  await expect(more(page)).toHaveCount(1)
   await more(page).click()
   await expect(more(page)).toHaveCount(0)
   await expect.poll(async () => (await lines(page)).length).toBe(41)
@@ -203,6 +208,63 @@ test('results follow a renamed file, and are made again after a commit', async (
   await bob.commit('Rename it')
   await expect(count(page)).toHaveText('1 match in 1 file')
   await expect.poll(() => fileLinks(page)).toEqual(['b.typ'])
+})
+
+test('the same search from the palette leaves the one with other options as it was', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': numbered(20, { 10: 'A badger here' }) }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await search(alice, 'badger')
+  await page.getByRole('button', { name: 'Match case' }).click()
+  await expect(page).toHaveURL(/&case$/)
+  await expect.poll(async () => (await lines(page)).length).toBe(5)
+  await more(page).first().click()
+  await expect.poll(async () => (await lines(page)).length).toBe(12)
+  await search(alice, 'badger')
+  await expect(page).toHaveURL(/\?search=badger$/)
+  await expect.poll(async () => (await lines(page)).length).toBe(5)
+  await page.getByRole('button', { name: 'Match case' }).click()
+  await expect.poll(async () => (await lines(page)).length).toBe(12)
+})
+
+test('results that are not on screen follow a renamed file too', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'a.typ': 'badger\n'.repeat(200), 'b.typ': 'badger\n', 'c.typ': 'Nothing\n' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('c.typ')
+  await search(alice, 'badger')
+  await expect(count(page)).toHaveText('201 matches in 2 files')
+  await expect.poll(() => fileLinks(page)).toEqual(['a.typ'])
+  // Past the first matches.
+  await bob.rename('b.typ', 'y.typ')
+  await expect(alice.fileRow('y.typ')).toBeVisible()
+  // In a tab behind another.
+  await alice.switchTo('c.typ')
+  await alice.goOffline()
+  await alice.seesOffline()
+  await bob.rename('a.typ', 'z.typ')
+  await alice.goOnline()
+  await expect(alice.fileRow('z.typ')).toBeVisible()
+  await page.getByRole('tab', { name: 'badger' }).click()
+  await expect.poll(() => fileLinks(page)).toEqual(['z.typ'])
+  await expect.poll(async () => (await lines(page))[0]).toBe('badger')
+  await page.getByRole('button', { name: 'Show more', exact: true }).click()
+  await expect(async () => {
+    await page.locator('.cm-scroller').evaluate((scroller) => scroller.scrollTo(0, scroller.scrollHeight))
+    expect(await fileLinks(page)).toContain('y.typ')
+  }).toPass()
+})
+
+test('text in other encodings can be read in the results, and a name can have a line break', async ({ startSession }) => {
+  const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('A badger in 中文\r\nNext', 'utf16le')])
+  const [alice] = await startSession({ 'a.csv': Buffer.from('badger,caf\xe9\n', 'latin1'), 'b.txt': utf16, 'c\nd.typ': 'badger too', 'e.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.open('e.typ')
+  await search(alice, 'badger')
+  await expect(count(page)).toHaveText('3 matches in 3 files')
+  await expect.poll(async () => (await lines(page)).toSorted()).toEqual(['', 'A badger in 中文', 'Next', 'badger too', 'badger,café'])
+  await clickLine(page, 'badger,café')
+  await page.keyboard.type('x')
+  await expect(page.getByText("This can't be changed")).toBeVisible()
 })
 
 test('without editing, and at an older commit, results can only be read', async ({ startSession }) => {

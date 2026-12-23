@@ -35,7 +35,7 @@ import { Loading } from '@/history/notes'
 import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, searchOf, type Words, writeAddress } from '@/lib/address'
 import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { moveFound, searchAgain } from '@/lib/found'
+import { searchAgain } from '@/lib/found'
 import { filesAtQuery, filesOf, type HistoryAbout, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
 import { leftovers } from '@/lib/leftovers'
@@ -184,7 +184,12 @@ function Workspace({ slug }: { slug: string }) {
   const { owner, _splat } = Route.useParams()
   const search = Route.useSearch()
   const { committing: isCommitOpen = false, file: askedFile, history: askedHistory, line: askedLine, column: askedColumn = 1 } = search
-  const asked = useMemo(() => readAddress(_splat || undefined, search), [_splat, search])
+  const { changes: askedChanges, search: askedWords, case: askedCase, word: askedWord, commit: askedCommit } = search
+  // The same one while only something else in the address changes, like whether the list of what to commit is open.
+  const asked = useMemo(
+    () => readAddress(_splat || undefined, { changes: askedChanges, search: askedWords, case: askedCase, word: askedWord, commit: askedCommit }),
+    [_splat, askedChanges, askedWords, askedCase, askedWord, askedCommit],
+  )
   /** The finished commit that the selected tab is about. */
   const openCommit = !asked || asked.commit === 'now' ? undefined : asked.commit
   const { data: entry, error: unknown } = useQuery({ ...logEntryQuery(slug, openCommit ?? ''), enabled: !!openCommit })
@@ -319,7 +324,8 @@ function Workspace({ slug }: { slug: string }) {
   // Its tab shows it, and stays until it is dismissed: nothing else leads there once the file is gone.
   useEffect(() => unsendable.forEach(({ path }) => list.openToStay(fileIn('now', path))), [unsendable, list, tabs])
   const show = (path: string) => open(fileIn(commit, path))
-  const allMatchesOf = (words: string) => searchOf(commit, { words, matchCase: false, wholeWord: false })
+  const anyCase = (words: string) => ({ words, matchCase: false, wholeWord: false })
+  const allMatchesOf = (words: string) => searchOf(commit, anyCase(words))
   /** For a link inside what is open, which stays. */
   function follow(next: Address) {
     if (address && !isSameAddress(next, address)) list.keep(address)
@@ -435,7 +441,6 @@ function Workspace({ slug }: { slug: string }) {
     const now = (path: string) => movedPath(path, from, to)
     jumps.moved(now)
     list.moved(now)
-    if (sessionId) moveFound(queryClient, slug, sessionId, now)
     setLastNow((old) => old && movedAddress(old, now))
     setJump((old) => (now(old.path) === old.path ? old : { ...old, path: now(old.path) }))
     const { address: shown, isCommitOpen: isCommitting } = latest.current
@@ -1148,7 +1153,7 @@ function Workspace({ slug }: { slug: string }) {
         onOpenLine={(path, line, column) => openAt({ path, line, column })}
         onCreateFile={sessionId ? (path) => void createFile(path) : undefined}
         onShowAll={(typed) => {
-          if (sessionId && commit === 'now') void searchAgain(queryClient, slug, sessionId, typed)
+          if (sessionId && commit === 'now') void searchAgain(queryClient, slug, sessionId, anyCase(typed))
           open(allMatchesOf(typed))
         }}
         hrefOfAll={(typed) => hrefTo(allMatchesOf(typed))}
