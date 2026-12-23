@@ -18,7 +18,7 @@ theirs: string,
  */
 paths: Array<string>, 
 /**
- * What the default branch calls those of them that the session renamed.
+ * What the default branch calls those of them that it has under another name.
  */
 theirs_paths: { [key in string]: string }, 
 /**

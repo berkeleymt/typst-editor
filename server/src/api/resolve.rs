@@ -84,14 +84,19 @@ async fn resolve(
                         };
                         let resolved = ops::resolve(r, open, &file, keep, seen)?;
                         let after = match &resolved {
-                            Resolved::Done(settled, _) => ops::read_file(r, settled.id, &file)?,
+                            Resolved::Done { open, .. } => ops::read_file(r, open.id, &file)?,
                             _ => None,
                         };
                         Ok((resolved, before, mode, after, folder))
                     })
                     .await?;
                 let (mut kept, mut renamed_now) = (None, None);
-                if let Resolved::Done(settled, renamed) = &resolved {
+                if let Resolved::Done {
+                    open: settled,
+                    renamed,
+                    main_path,
+                } = &resolved
+                {
                     let renamed = renamed.clone();
                     let now = open_commit::replace(&db, &repo, session_id, open, *settled, renamed)
                         .await?;
@@ -105,7 +110,7 @@ async fn resolve(
                         &path,
                         before.as_deref(),
                         mode,
-                        open.main,
+                        (open.main, main_path.as_deref()),
                         &user_id,
                     )
                     .await?;
@@ -132,7 +137,7 @@ async fn resolve(
         })
         .await??;
     match resolved {
-        Resolved::Done(..) => Ok(Json(json!({ "saved": kept }))),
+        Resolved::Done { .. } => Ok(Json(json!({ "saved": kept }))),
         // The session view has the new versions to merge again.
         Resolved::Stale => Err(ApiError::Conflict(json!({
             "error": "the file changed since this was decided, or no longer conflicts; look again",
