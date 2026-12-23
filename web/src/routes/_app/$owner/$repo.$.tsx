@@ -2,7 +2,7 @@ import { gotoLine } from '@codemirror/search'
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueries, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import {
@@ -318,7 +318,8 @@ function Workspace({ slug }: { slug: string }) {
     return byPath
   }, [others])
   const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
-  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, (from, to) => jumps.moved((path) => movedPath(path, from, to)))
+  const jumpsMoved = (from: string, to: string) => jumps.moved((path) => movedPath(path, from, to))
+  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, jumpsMoved)
 
   // The preview follows the open file unless it is kept on one. Beside an image or anything else without pages, it stays on the last document.
   const pinKey = `typst-editor:main:${slug}`
@@ -361,7 +362,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** Tabs and the preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
-    jumps.moved((path) => movedPath(path, from, to))
+    jumpsMoved(from, to)
     tabs.moved(from, to)
     setLastPreviewed((old) => old && movedPath(old, from, to))
     // A folder's deleted files stay where they were.
@@ -405,7 +406,8 @@ function Workspace({ slug }: { slug: string }) {
     if (view === 'read') setView('split')
     show(path)
   }
-  useEffect(() => jumps.update({ has, open: jumpTo }))
+  // Before the editor of a new version takes over, so that the place in the old one is known.
+  useLayoutEffect(() => jumps.update({ version: browsed, shown: file, has, open: jumpTo }))
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)
@@ -959,7 +961,7 @@ function Workspace({ slug }: { slug: string }) {
               {openCommit ? (
                 commitPane()
               ) : compared && session && socket ? (
-                <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} onLiveText={setLiveText} />
+                <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} onLiveText={setLiveText} onMoved={jumpsMoved} />
               ) : (
                 source()
               )}

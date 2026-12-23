@@ -2,6 +2,8 @@ import { type EditorState, Facet, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
 type Jump = { path: string; offset: number }
+/** `version` is the commit whose files these are, if they aren't the current ones. `shown` is the one on screen. */
+type Files = { version?: string; shown?: string; has: (path: string) => boolean; open: (path: string) => void }
 
 const MOST = 100
 
@@ -16,10 +18,23 @@ export class Jumps {
   private view: EditorView | undefined
   /** The place in another file that is being opened. */
   private next: Jump | null = null
-  private files = { has: (_path: string) => false, open: (_path: string) => {} }
+  private files: Files = { has: () => false, open: () => {} }
+  /** The lists of the versions not shown now, and where the cursor was in each. */
+  private others = new Map<string | undefined, { list: Jump[]; index: number; left?: Jump }>()
 
-  /** Which files there are, and how to open one. */
-  update(files: { has: (path: string) => boolean; open: (path: string) => void }) {
+  /** Which files there are, and how to open one. Each version has jumps of its own. Comes before `follow` when both change. */
+  update(files: Files) {
+    if (files.version !== this.files.version) {
+      const left = this.view && { path: this.path, offset: this.view.state.selection.main.head }
+      this.others.set(this.files.version, { list: this.list, index: this.index, left })
+      const back = this.others.get(files.version)
+      this.others.delete(files.version)
+      this.list = back?.list ?? []
+      this.index = back?.index ?? 0
+      this.next = null
+      // Coming back to another file than the one left is a jump too.
+      if (back?.left && back.left.path !== files.shown) this.push(back.left, (old) => old === back.left?.offset)
+    }
     this.files = files
   }
 
@@ -46,8 +61,12 @@ export class Jumps {
   }
 
   private put(offset: number, replaces: (old: number) => boolean) {
-    this.list = this.list.filter((jump) => jump.path !== this.path || !replaces(jump.offset))
-    this.list.push({ path: this.path, offset })
+    this.push({ path: this.path, offset }, replaces)
+  }
+
+  private push(place: Jump, replaces: (old: number) => boolean) {
+    this.list = this.list.filter((jump) => jump.path !== place.path || !replaces(jump.offset))
+    this.list.push(place)
     this.list = this.list.slice(-MOST)
     this.index = this.list.length
   }
@@ -105,10 +124,17 @@ export class Jumps {
     return jump && Math.min(jump.offset, state.doc.length)
   }
 
-  /** Files have new names. */
+  /** Files have new names, except in old versions. */
   moved(now: (path: string) => string) {
+    const renamed = (list: Jump[]) => list.map((jump) => ({ ...jump, path: now(jump.path) }))
+    const current = this.others.get(undefined)
+    if (current) {
+      current.list = renamed(current.list)
+      if (current.left) current.left = { ...current.left, path: now(current.left.path) }
+    }
+    if (this.files.version !== undefined) return
     this.path = now(this.path)
-    this.list = this.list.map((jump) => ({ ...jump, path: now(jump.path) }))
+    this.list = renamed(this.list)
   }
 
   readonly extension: Extension = [
