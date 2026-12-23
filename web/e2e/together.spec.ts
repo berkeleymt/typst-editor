@@ -449,10 +449,11 @@ for (const place of ['a commit is open', 'only the preview is shown']) {
     if (place === 'a commit is open') {
       await page.getByRole('button', { name: 'File history' }).click()
       await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+      await expect(page.getByRole('article')).toBeVisible()
     } else {
       await page.getByRole('button', { name: 'Show only the preview' }).click()
+      await expect(page.locator('.cm-content')).toBeHidden()
     }
-    await expect(page.locator('.cm-content')).toBeHidden()
     await alice.rename('main.typ', 'moved.typ')
     if (place === 'a commit is open') await page.getByRole('tab', { name: /moved\.typ/ }).click()
     await expect(page).toHaveURL(/moved\.typ/)
