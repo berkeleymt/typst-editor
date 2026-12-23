@@ -60,6 +60,7 @@ async fn resolve(
     // Keeping the session's version replaces nothing in it.
     let replaces = !matches!(keep, ops::Keep::Mine);
     let (user_id, author) = (access.user.id.clone(), author(&access.user));
+    let replacer = user_id.clone();
     // Runs after live edits are flushed, so the version check sees what was typed up to now.
     let (resolved, kept) = state
         .collab
@@ -98,7 +99,11 @@ async fn resolve(
                                     replaced.push((path, entry));
                                 }
                             }
-                            kept = ops::keep_replaced(r, session_id, open, replaced, &author)?;
+                            let by = ops::By {
+                                author: &author,
+                                user: &replacer,
+                            };
+                            kept = ops::keep_replaced(r, session_id, open, replaced, by)?;
                         }
                         Ok((resolved, before, mode, kept))
                     })

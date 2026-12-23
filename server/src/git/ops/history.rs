@@ -155,6 +155,8 @@ pub struct LogFilter {
     pub folder: Option<String>,
     /// Only commits by an author with one of these (lowercase) email addresses or this name.
     pub emails: Option<Vec<String>>,
+    /// The id of that author's account, which replaced files are known by.
+    pub person: Option<String>,
     pub author: Option<String>,
 }
 
@@ -168,7 +170,13 @@ impl LogFilter {
             (None, Some(folder)) => paths.any(|path| is_inside(path, folder)),
             (None, None) => true,
         };
-        is_about && self.is_by(&replaced.name, &replaced.email)
+        let is_by = match (&self.person, &self.author) {
+            (None, None) => true,
+            (person, author) => {
+                person.as_ref() == Some(&replaced.user) || author.as_ref() == Some(&replaced.name)
+            }
+        };
+        is_about && is_by
     }
 
     fn is_by(&self, name: &str, email: &str) -> bool {

@@ -4,6 +4,7 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
 use support::App;
 
 const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n\nFirst line.\n")];
@@ -1343,4 +1344,76 @@ async fn a_replaced_file_is_found_by_any_name() {
         assert_eq!(support::names(&kept[0]["files"]), [path]);
         assert_eq!(ada.saved_file("docs", &id, url).await, "Text.\n");
     }
+}
+
+/// Only the files that were replaced can be read from the commit that has them:
+/// the others are main's, which a force push can have taken off it for good.
+#[tokio::test]
+async fn a_saved_copy_does_not_show_the_files_around_it() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    app.idp.person("reader", &[]);
+    app.set_role("docs", "user", "reader", "view").await;
+    let reader = app.sign_in("reader").await;
+    let ada = app.staff("ada").await;
+    let before = remote.head();
+    let removed = remote.push("Oops", &[("secret.typ", "Password.\n")]);
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    let discard = json!({ "path": "main.typ" });
+    let kept = session.post("discard", discard).await.json();
+    let id = kept["saved"].as_str().unwrap().to_owned();
+    remote.force(before);
+
+    let secret = |commit: &str| format!("/api/w/docs/history/{commit}/files/secret.typ");
+    let is_gone = async || {
+        reader.get("/api/w/docs/main").await.ok();
+        reader.get(&secret(&removed.to_string())).await.status == StatusCode::NOT_FOUND
+    };
+    assert!(support::eventually(is_gone).await);
+    assert_eq!(reader.saved_file("docs", &id, "main.typ").await, "= Mine\n");
+    for what in ["files", "files/secret.typ", "search?q=Password", "uses"] {
+        let path = format!("/api/w/docs/history/{id}/{what}");
+        reader.get(&path).await.refused(StatusCode::NOT_FOUND);
+    }
+    for (what, body) in [
+        ("restore", json!({ "path": "secret.typ", "commit": id })),
+        ("restore-all", json!({ "commit": id })),
+    ] {
+        session
+            .post(what, body)
+            .await
+            .refused(StatusCode::NOT_FOUND);
+    }
+}
+
+/// A saved copy stays that person's when they get another email address.
+#[tokio::test]
+async fn a_saved_copy_keeps_its_author_through_a_new_email() {
+    let app = App::start().await;
+    app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    let discard = json!({ "path": "main.typ" });
+    session.post("discard", discard).await.ok();
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::query("UPDATE users SET email = 'new@example.org' WHERE id = 'ada'")
+        .execute(&mut db)
+        .await
+        .unwrap();
+
+    let kept = ada.log("docs", "saved", "person=ada").await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["author"]["id"], "ada");
+    let people = ada.get("/api/w/docs/log/people").await.json();
+    assert_eq!(
+        people
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["id"] == "ada")
+            .count(),
+        1
+    );
 }

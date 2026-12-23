@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     ApiError,
-    browse::{commit_now, main_fetched, main_now, session_ids},
+    browse::{commit_now, main_fetched, main_now, replaced_now},
     clean_path, email_or_placeholder,
 };
 use crate::{
@@ -181,7 +181,7 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
     }
 }
 
-fn saved_entry(replaced: &ops::Replaced, ids: &HashMap<String, String>) -> LogEntry {
+fn saved_entry(replaced: &ops::Replaced) -> LogEntry {
     let files = replaced.paths.iter().map(|path| ChangedFile {
         path: path.clone(),
         kind: ops::ChangeKind::Modified,
@@ -192,7 +192,7 @@ fn saved_entry(replaced: &ops::Replaced, ids: &HashMap<String, String>) -> LogEn
         summary: replaced.summary.clone(),
         files: files.collect(),
         author: LogAuthor {
-            id: ids.get(&replaced.email.to_lowercase()).cloned(),
+            id: Some(replaced.user.clone()),
             name: replaced.name.clone(),
         },
         session: replaced.session,
@@ -233,6 +233,7 @@ async fn log(
         path: path.clone(),
         folder: folder.clone(),
         emails,
+        person: query.person.clone(),
         author: query.author.clone(),
     };
     // A filter is for the files and people of the default branch.
@@ -314,7 +315,7 @@ async fn log(
         }
     }
     entries.extend(saved.iter().map(|replaced| {
-        let entry = saved_entry(replaced, &ids);
+        let entry = saved_entry(replaced);
         (entry.time(), entry)
     }));
     // Stable, so commits made in the same second stay in the branch's order.
@@ -363,19 +364,23 @@ async fn log_people(
     let (repo, head) = main_now(&state, &access.workspace).await?;
     let authors = repo
         .read_history(move |r, changes| {
-            let mut authors = ops::authors(r, head, LOG_DEPTH)?;
+            let authors = ops::authors(r, head, LOG_DEPTH)?.into_iter();
+            let authors = authors.map(|(name, email)| LogAuthor {
+                id: ids.get(&email.to_lowercase()).cloned(),
+                name,
+            });
             let replaced = ops::all_replaced(r, changes)?;
-            authors.extend(replaced.iter().map(|r| (r.name.clone(), r.email.clone())));
-            Ok(authors)
+            let replacers = replaced.iter().map(|replaced| LogAuthor {
+                id: Some(replaced.user.clone()),
+                name: replaced.name.clone(),
+            });
+            Ok(authors.chain(replacers).collect::<Vec<_>>())
         })
         .await?;
 
-    let authors = authors.into_iter().map(|(name, email)| LogAuthor {
-        id: ids.get(&email.to_lowercase()).cloned(),
-        name,
-    });
     let mut seen = HashSet::new();
     let mut people: Vec<LogAuthor> = authors
+        .into_iter()
         .filter(|person| seen.insert(person.id.clone().ok_or_else(|| person.name.clone())))
         .collect();
     people.sort_by_key(|person| person.name.to_lowercase());
@@ -406,15 +411,11 @@ async fn log_entry(
     access: Access<Read>,
     Path((_, entry)): Path<(String, String)>,
 ) -> Result<Json<LogEntry>, ApiError> {
+    if let Some((_, replaced)) = replaced_now(&state, &access.workspace, &entry).await? {
+        return Ok(Json(saved_entry(&replaced)));
+    }
     let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
     let ids = author_ids(&state).await?;
-    let sessions = session_ids(&state, &access.workspace).await?;
-    let replaced = repo
-        .run(move |r| ops::replaced(r, &sessions, commit))
-        .await?;
-    if let Some(replaced) = replaced {
-        return Ok(Json(saved_entry(&replaced, &ids)));
-    }
     let (_, head) = main_now(&state, &access.workspace).await?;
     let (details, is_aside, names, counts) = repo
         .read_history(move |r, changes| {

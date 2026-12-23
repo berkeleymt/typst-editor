@@ -129,16 +129,19 @@ async fn is_past(conn: &mut PgConnection, migration: i64) -> Result<bool> {
 struct SavedVersion {
     session_id: Uuid,
     workspace_id: Uuid,
-    open_commit: String,
+    repo: String,
     path: String,
     content: Vec<u8>,
+    replaced_by: String,
     name: String,
     email: String,
     created_at: OffsetDateTime,
 }
 
 /// Makes a commit of each saved version, as migration 15 drops their table. The
-/// same version always gives the same commit, so starting over is fine.
+/// same version always gives the same commit, so starting over is fine. It
+/// needs nothing that is in the clone already, so one that was lost, with the
+/// session's changes in it, doesn't take these along.
 pub async fn keep_saved_versions(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
     if is_past(conn, BEFORE_REPLACED).await? {
         return Ok(());
@@ -148,28 +151,33 @@ pub async fn keep_saved_versions(conn: &mut PgConnection, repos: &Repos) -> Resu
         .await?;
     for id in ids {
         let saved: SavedVersion = sqlx::query_as(
-            "SELECT v.session_id, s.workspace_id, s.open_commit, v.path, v.content, u.name,
+            "SELECT v.session_id, s.workspace_id, w.repo, v.path, v.content, v.replaced_by, u.name,
                     coalesce(u.email, u.id || '@users.noreply.id.berkeley.mt') AS email,
                     v.created_at
              FROM saved_versions v
              JOIN edit_sessions s ON s.id = v.session_id
+             JOIN workspaces w ON w.id = s.workspace_id
              JOIN users u ON u.id = v.replaced_by
              WHERE v.id = $1",
         )
         .bind(id)
         .fetch_one(&mut *conn)
         .await?;
-        let path = repos.path(saved.workspace_id);
-        let made = tokio::task::spawn_blocking(move || {
-            let repo = Repository::open_bare(path)?;
-            let open = ops::Open::read(&repo, Oid::from_str(&saved.open_commit)?)?;
-            let file = ops::content_entry(&repo, open.main, &saved.path, &saved.content)?;
-            let by = ops::Author::new(&saved.name, &saved.email);
+        let repo = repos.get(saved.workspace_id, &saved.repo).await?;
+        let made = repo.run(move |r| {
+            let version = ops::SavedVersion {
+                id,
+                path: saved.path,
+                content: saved.content,
+            };
+            let by = ops::By {
+                author: &ops::Author::new(&saved.name, &saved.email),
+                user: &saved.replaced_by,
+            };
             let at = git2::Time::new(saved.created_at.unix_timestamp(), 0);
-            let files = vec![(saved.path, file)];
-            ops::keep_replaced_at(&repo, saved.session_id, open, files, &by, at)
+            ops::keep_saved_version(r, saved.session_id, version, by, at)
         });
-        made.await?
+        made.await
             .with_context(|| format!("saved version {id} can't be made a commit"))?;
     }
     Ok(())

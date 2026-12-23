@@ -419,3 +419,81 @@ async fn an_open_commit_has_the_one_ref_that_keeps_it() {
     // What was replaced is kept as well.
     assert_eq!(ada.saved("docs", &draft).await, "Draft.\n");
 }
+
+/// What was saved is all in Postgres, so a session whose clone was lost doesn't
+/// keep the server, and the other workspaces, from starting.
+#[tokio::test]
+async fn saved_versions_are_kept_without_the_clone() {
+    let mut app = old_app().await;
+    let lost = Old::new(&app, "lost").await;
+    let main = lost.remote.head();
+    let id = lost.session(&app, "open", main, main).await;
+    lost.save(&app, id, "Not lost.\n").await;
+    // As the server that made the open commits left it, before the clone went.
+    let open = lost.commit(lost.commit(main, "Base", &[]), "Open", &[]);
+    let mut db = connect(&app).await;
+    sqlx::query(
+        "CREATE TEMPORARY TABLE converted_sessions
+             (session_id uuid, workspace_id uuid, open_commit text)",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO converted_sessions VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(lost.id)
+        .bind(open.to_string())
+        .execute(&mut db)
+        .await
+        .unwrap();
+    sqlx::migrate!().run_to(14, &mut db).await.unwrap();
+    std::fs::remove_dir_all(lost.clone.path()).unwrap();
+
+    app.launch().await;
+    let ada = app.staff("ada").await;
+    let kept = ada.log("lost", "saved", "").await;
+    assert_eq!(kept.len(), 1, "{}", app.log());
+    let content = ada.saved("lost", &kept[0]["id"]).await;
+    assert_eq!(content, "Not lost.\n");
+}
+
+/// A saved version keeps its old link. Nobody knows whether it could be run,
+/// so restoring it leaves that as it is.
+#[tokio::test]
+async fn a_saved_version_is_found_by_its_old_id_and_has_no_mode() {
+    let mut app = old_app().await;
+    let old = Old::new(&app, "docs").await;
+    let main = old.remote.head();
+    let id = old.session(&app, "open", main, main).await;
+    old.save(&app, id, "Saved.\n").await;
+    let saved: Uuid = sqlx::query_scalar("SELECT id FROM saved_versions")
+        .fetch_one(&mut connect(&app).await)
+        .await
+        .unwrap();
+    app.launch().await;
+    let ada = app.staff("ada").await;
+    let listed = ada.log("docs", "saved", "").await;
+    let entry = ada.get(&format!("/api/w/docs/log/{saved}")).await.json();
+    assert_eq!(entry["id"], listed[0]["id"]);
+    let content = ada.saved_file("docs", &saved.to_string(), "main.typ").await;
+    assert_eq!(content, "Saved.\n");
+
+    let session = ada.session("docs", &id.to_string());
+    let restore = json!({ "path": "main.typ", "commit": entry["id"], "force": true });
+    for is_executable in [true, false] {
+        if is_executable {
+            old.remote.make_executable("Runs", "main.typ");
+        } else {
+            old.remote
+                .push("Runs no more", &[("main.typ", "= Other\n")]);
+        }
+        let head = old.remote.head();
+        assert_eq!(old.remote.is_executable_at(head, "main.typ"), is_executable);
+        session.commit("Follow").await.ok();
+        session.post("restore", restore.clone()).await.ok();
+        session.commit("Restored").await.ok();
+        let head = old.remote.head();
+        assert_eq!(old.remote.read("main.typ").unwrap(), "Saved.\n");
+        assert_eq!(old.remote.is_executable_at(head, "main.typ"), is_executable);
+    }
+}
