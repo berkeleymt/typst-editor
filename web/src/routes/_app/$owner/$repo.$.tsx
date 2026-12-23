@@ -347,7 +347,6 @@ function Workspace({ slug }: { slug: string }) {
   }
   const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(() => (askedHistory ? aboutOf(askedHistory) : null))
   const [historyQuery, setHistoryQuery] = useState('')
-  /** The commit last opened from one file's history, which shows that file first. */
   function showHistory(about: HistoryAbout) {
     setHistoryQuery('')
     setHistoryAbout(about)
