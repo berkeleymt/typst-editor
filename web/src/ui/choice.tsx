@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import type { ReactNode } from 'react'
+import { type ReactNode, useId } from 'react'
 import {
   Checkbox as AriaCheckbox,
   type CheckboxProps,
@@ -17,6 +17,9 @@ import { color, motion, radius, text } from './tokens.stylex'
 const styles = stylex.create({
   row: { display: 'flex', alignItems: 'center', gap: 8, width: 'fit-content' },
   spread: { width: '100%', justifyContent: 'space-between', gap: 16 },
+  hinted: { display: 'flex', flexDirection: 'column', gap: 4 },
+  // Clear of the switch.
+  hint: { paddingInlineEnd: 44, fontSize: text.small, color: color.ink2, textWrap: 'pretty' },
   box: {
     display: 'grid',
     placeItems: 'center',
@@ -114,10 +117,11 @@ export function Checkbox({ children, quiet, ...props }: Partial<Labelled<Checkbo
   )
 }
 
-/** A setting that takes effect at once; its label sits left and the switch right. */
-export function Switch({ children, ...props }: Labelled<SwitchProps>) {
-  return (
-    <AriaSwitch {...props} className={(s) => cls(styles.row, styles.spread, s.isDisabled && shared.disabled)}>
+/** A setting that takes effect at once; its label sits left and the switch right, with the hint below. */
+export function Switch({ hint, children, ...props }: Labelled<SwitchProps> & { hint?: ReactNode }) {
+  const about = useId()
+  const control = (
+    <AriaSwitch {...props} aria-describedby={hint ? about : props['aria-describedby']} className={(s) => cls(styles.row, styles.spread, s.isDisabled && shared.disabled)}>
       {(s) => (
         <>
           <span>{children}</span>
@@ -127,6 +131,15 @@ export function Switch({ children, ...props }: Labelled<SwitchProps>) {
         </>
       )}
     </AriaSwitch>
+  )
+  if (!hint) return control
+  return (
+    <div {...stylex.props(styles.hinted)}>
+      {control}
+      <p id={about} {...stylex.props(styles.hint)}>
+        {hint}
+      </p>
+    </div>
   )
 }
 

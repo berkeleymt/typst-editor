@@ -30,7 +30,6 @@ const styles = stylex.create({
   problems: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', padding: 4, outline: 'none' },
   user: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink, cursor: 'default' },
   userHovered: { backgroundColor: color.hover },
-  userIcon: { flexShrink: 0, marginTop: 2 },
   words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
   where: { color: color.ink3, fontSize: text.small },
   mode: { fontSize: text.micro, fontWeight: 600, letterSpacing: '0.03em', backgroundColor: color.pressed, color: color.ink2 },
@@ -127,7 +126,9 @@ export function UsedBy({ users, onOpen, hrefOf }: { users: { path: string; throu
                     })}
                     className={(s) => cls(styles.user, s.isHovered && styles.userHovered, s.isFocusVisible && shared.focusInset)}
                   >
-                    <FileText size={15} {...stylex.props(styles.userIcon)} />
+                    <span {...stylex.props(shared.firstLine)}>
+                      <FileText size={15} />
+                    </span>
                     <span {...stylex.props(shared.grow, styles.words)}>
                       <span>{path}</span>
                       {through && <span {...stylex.props(styles.where)}>through {through}</span>}

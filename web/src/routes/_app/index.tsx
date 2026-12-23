@@ -5,23 +5,20 @@ import { type FormEvent, useState } from 'react'
 
 import { AccountMenu } from '@/components/account-menu'
 import { createWorkspace, repoParams, workspacesQuery } from '@/lib/api'
-
-import { Button } from '../../ui/button'
-import { Dialog } from '../../ui/dialog'
-import { EmptyState } from '../../ui/feedback'
-import { TextField } from '../../ui/field'
-import { Frame, Where } from '../../ui/frame'
-import { BookText, Plus } from '../../ui/icons'
-import { List } from '../../ui/list'
-import { color, text } from '../../ui/tokens.stylex'
+import { Button } from '@/ui/button'
+import { Dialog } from '@/ui/dialog'
+import { EmptyState, ErrorText } from '@/ui/feedback'
+import { TextField } from '@/ui/field'
+import { Frame, Where } from '@/ui/frame'
+import { BookText, Plus } from '@/ui/icons'
+import { List } from '@/ui/list'
+import { PageTitle } from '@/ui/page-title'
 
 const styles = stylex.create({
   scroll: { flexGrow: 1, minWidth: 0, overflow: 'auto' },
-  column: { maxWidth: 780, marginInline: 'auto', paddingBlock: 48, paddingInline: 24 },
-  head: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, marginBottom: 20 },
-  title: { fontSize: text.display, lineHeight: '28px', fontWeight: 600, letterSpacing: '-0.02em' },
+  column: { display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 780, marginInline: 'auto', paddingBlock: 48, paddingInline: 24 },
+  head: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 },
   form: { display: 'flex', flexDirection: 'column', gap: 14 },
-  error: { color: color.bad },
 })
 
 export const Route = createFileRoute('/_app/')({
@@ -45,7 +42,7 @@ function Home() {
       <div {...stylex.props(styles.scroll)}>
         <div {...stylex.props(styles.column)}>
           <div {...stylex.props(styles.head)}>
-            <h1 {...stylex.props(styles.title)}>Workspaces</h1>
+            <PageTitle title="Workspaces" />
             {data.can_create && (
               <Button onPress={() => setAdding(true)}>
                 <Plus size={14} />
@@ -99,11 +96,7 @@ function NewWorkspace({ onClose }: { onClose: () => void }) {
   return (
     <form onSubmit={submit} {...stylex.props(styles.form)}>
       <TextField label="Repository" code placeholder="berkeleymt/handbook" autoFocus value={repo} onChange={setRepo} />
-      {create.error && (
-        <p role="alert" {...stylex.props(styles.error)}>
-          {create.error.message}
-        </p>
-      )}
+      {create.error && <ErrorText>{create.error.message}</ErrorText>}
       <Button type="submit" variant="primary" isDisabled={!isComplete} isPending={create.isPending}>
         Add workspace
       </Button>

@@ -39,17 +39,20 @@ const styles = stylex.create({
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
-    gap: 4,
+    gap: 12,
     maxWidth: 300,
     margin: 'auto',
     padding: 24,
     textAlign: 'center',
     textWrap: 'pretty',
   },
-  emptyIcon: { color: color.ink3, marginBottom: 6 },
+  emptyIcon: { color: color.ink3 },
+  emptyWords: { display: 'flex', flexDirection: 'column', gap: 4 },
   emptyTitle: { fontWeight: 550 },
   emptyText: { color: color.ink3 },
-  emptyActions: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, maxWidth: '100%', marginTop: 12 },
+  emptyActions: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, maxWidth: '100%' },
+
+  error: { color: color.bad },
 })
 
 const soft = stylex.create({
@@ -95,14 +98,23 @@ export function Banner({ tone = 'neutral', action, children }: { tone?: Tone; ac
   )
 }
 
+/** Why something didn't work, beside what was tried. */
+export const ErrorText = ({ children }: { children: ReactNode }) => (
+  <p role="alert" {...stylex.props(styles.error)}>
+    {children}
+  </p>
+)
+
 type EmptyProps = { icon?: ReactNode; title: string; children?: ReactNode; action?: ReactNode }
 
 export function EmptyState({ icon, title, children, action }: EmptyProps) {
   return (
     <div {...stylex.props(styles.empty)}>
       {icon && <span {...stylex.props(styles.emptyIcon)}>{icon}</span>}
-      <p {...stylex.props(styles.emptyTitle)}>{title}</p>
-      {children && <p {...stylex.props(styles.emptyText)}>{children}</p>}
+      <div {...stylex.props(styles.emptyWords)}>
+        <p {...stylex.props(styles.emptyTitle)}>{title}</p>
+        {children && <p {...stylex.props(styles.emptyText)}>{children}</p>}
+      </div>
       {action && <div {...stylex.props(styles.emptyActions)}>{action}</div>}
     </div>
   )

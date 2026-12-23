@@ -1,4 +1,3 @@
-import * as stylex from '@stylexjs/stylex'
 import { useSuspenseQuery } from '@tanstack/react-query'
 
 import { logout, meQuery } from '../lib/api'
@@ -7,8 +6,6 @@ import { Avatar } from '../ui/avatar'
 import { Button } from '../ui/button'
 import { Menu } from '../ui/menu'
 import { toastError } from '../ui/toast'
-
-const styles = stylex.create({ name: { marginInlineStart: 2 } })
 
 /** Who is signed in, and the way out. */
 export function AccountMenu() {
@@ -32,7 +29,7 @@ export function AccountMenu() {
     <Menu label="Account" align="end" entries={[{ label: 'Sign out', run: () => void signOut() }]}>
       <Button variant="ghost">
         <Avatar person={{ id: me.id, name: me.name, avatarUrl: me.avatar_url }} />
-        <span {...stylex.props(styles.name)}>{me.name}</span>
+        {me.name}
       </Button>
     </Menu>
   )

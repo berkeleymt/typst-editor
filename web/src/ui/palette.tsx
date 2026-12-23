@@ -24,7 +24,8 @@ const styles = stylex.create({
   content: { display: 'flex', alignItems: 'center', gap: 10, height: '100%', paddingInline: 10 },
   active: { backgroundColor: color.pressed },
   icon: { display: 'grid', color: color.ink3 },
-  folder: { color: color.ink3, marginLeft: 8, fontSize: text.small },
+  name: { display: 'flex', alignItems: 'baseline', gap: 8 },
+  folder: { color: color.ink3, fontSize: text.small },
   ex: { fontFamily: font.inline, fontSize: text.micro, color: color.ink3 },
   none: { padding: 32, textAlign: 'center', color: color.ink3 },
   footer: { display: 'flex', flexShrink: 0, gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
@@ -185,9 +186,9 @@ function Rows({ rows, none, onChoose }: { rows: Row[]; none: string; onChoose: (
     >
       <RowLink href={row.href} styles={[styles.content]}>
         {row.icon && <span {...stylex.props(styles.icon)}>{row.icon}</span>}
-        <span {...stylex.props(shared.grow, shared.truncate)}>
-          {row.label}
-          {row.folder && <span {...stylex.props(styles.folder)}>{row.folder}</span>}
+        <span {...stylex.props(shared.grow, styles.name)}>
+          <span {...stylex.props(shared.truncate)}>{row.label}</span>
+          {row.folder && <span {...stylex.props(shared.truncate, styles.folder)}>{row.folder}</span>}
         </span>
         {row.ex && <span {...stylex.props(styles.ex)}>:{row.ex}</span>}
         {row.keys && <Kbd keys={row.keys} />}
