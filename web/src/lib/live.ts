@@ -783,8 +783,11 @@ export class SessionSocket extends Emitter {
   private pageLeft = () => {
     this.drop(0)
     const files = [...this.files.values()].map(({ file }) => file)
+    // As new marks: another tab may have read the ones before and be sending a saved copy without the last edits.
     const marks = unsentMarks(this.sessionId).map((mark) =>
-      mark.tab === this.tab ? { ...mark, doc: files.find((file) => file.docId === mark.docId)?.encoded() } : mark,
+      mark.tab === this.tab
+        ? { ...mark, edit: ++this.edits, doc: files.find((file) => file.docId === mark.docId)?.encoded() }
+        : mark,
     )
     try {
       writeList(unsentKey(this.sessionId), marks)
