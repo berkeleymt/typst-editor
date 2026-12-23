@@ -82,8 +82,11 @@ CodeMirror.prototype.onChange = function (update: ViewUpdate) {
 
 /** Set by a command that is run for every cursor but has already placed them all. */
 const placed = new WeakMap<CodeMirror, EditorSelection>()
-const running = new WeakMap<CodeMirror, number>()
+const running = new WeakMap<CodeMirror, { index: number }>()
 const ended = new WeakMap<CodeMirror, () => void>()
+
+/** The command that vim is running for every cursor, the same object for all of them. */
+export const commandOf = (cm: CodeMirror): object | undefined => running.get(cm)
 
 /** Calls `end` when a vim command is over for every cursor, unless it leads to typing. */
 export function onceCommandEnds(cm: CodeMirror, end: () => void) {
@@ -96,7 +99,7 @@ export function onceCommandEnds(cm: CodeMirror, end: () => void) {
  * It returns where all of them go, or nothing to leave them where they are.
  */
 export function onceForAllCursors(cm: CodeMirror, command: () => EditorSelection | undefined) {
-  const index = running.get(cm)
+  const index = running.get(cm)?.index
   if (index === undefined) return void command()
   if (index > 0) return
   const selection = command()
@@ -107,10 +110,11 @@ export function onceForAllCursors(cm: CodeMirror, command: () => EditorSelection
 CodeMirror.prototype.forEachSelection = function (command) {
   // The rest of the cursors use copies of this.
   const { vim } = this.state
-  let index = 0
+  const run = { index: -1 }
   try {
     forEachSelection.call(this, () => {
-      running.set(this, index++)
+      run.index++
+      running.set(this, run)
       command()
     })
   } finally {

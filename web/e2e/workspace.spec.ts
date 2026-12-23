@@ -356,6 +356,19 @@ test('a narrow title bar with many people in it keeps the file tree button click
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
+test('the list of changes fits in a narrow window', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 600 })
+  const panel = await alice.openChanges()
+  await expect(panel).toBeInViewport({ ratio: 1 })
+  await tick(panel, 'main.typ')
+  await expect(panel.getByRole('checkbox', { name: 'main.typ', exact: true })).not.toBeChecked()
+})
+
 test('open files stay in their tabs while a commit is looked at', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
@@ -600,7 +613,7 @@ for (const keys of ['normal', 'vim']) {
       await page.keyboard.type('gg/Beta old')
       await page.keyboard.press('Enter')
       await expect(line).toHaveText('Beta old')
-      await page.keyboard.type('i')
+      await page.keyboard.type('ix')
     } else {
       await page.keyboard.press('ControlOrMeta+a')
       const selected = () => page.evaluate(() => getSelection()?.toString().split('\n'))
@@ -612,7 +625,8 @@ for (const keys of ['normal', 'vim']) {
       await page.keyboard.press('Escape')
       await page.keyboard.type('x')
     }
-    await expect(page.getByText('Press Edit file to change this')).toBeVisible()
+    await expect(page.getByText("Removed lines can't be changed")).toBeVisible()
+    await expect(buffer).toContainText('Beta old')
     expect(await alice.savedText('b.typ')).toBe('Beta new')
   })
 }

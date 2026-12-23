@@ -230,6 +230,8 @@ export class Person {
     const committed = this.page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/commit'))
     await panel.getByRole('button', { name: /^Commit \d+ files? to main$/ }).click()
     await committed
+    // It stays open, over the rest of the page, when the commit is refused.
+    await expect(panel).toBeHidden()
     await expect(this.page.getByText('Committed to main').last()).toBeVisible()
   }
 

@@ -896,7 +896,7 @@ function Workspace({ slug }: { slug: string }) {
             {sessionId && connection === 'signed-out' && (
               <StatusItem href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
             )}
-            {vim && !compared && !openCommit && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
+            {vim && !openCommit && (compared || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} hrefOf={hrefOfProblem} />
             <StatusSpace />
             {!compared && !openCommit && <UsedBy users={users} onOpen={openUser} hrefOf={hrefOfFile} />}
@@ -940,8 +940,8 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.source)}>
               {openCommit ? (
                 commitPane()
-              ) : compared && session ? (
-                <ChangesPane slug={slug} session={session} jump={openJump} vimKeys={vim} onEdit={show} hrefOf={hrefOfFile} />
+              ) : compared && session && socket ? (
+                <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} hrefOf={hrefOfFile} onLiveText={setLiveText} />
               ) : (
                 source()
               )}
