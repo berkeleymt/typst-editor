@@ -1,0 +1,195 @@
+import type { Page } from '@playwright/test'
+
+import { expect, type Person, test } from './support/fixtures.ts'
+
+const files = {
+  'main.typ': '= Demo\n\nWelcome\n\nBye',
+  'parking.typ': 'Lots',
+  'guides/deep/venue.typ': 'Intro\n\nFree parking after 5',
+}
+
+/** The page and CodeMirror ask for this to tell which keys to use. */
+const onMac = (page: Page) => page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+
+const tab = ({ page }: Person, name: string) => page.getByRole('tab', { name })
+const command = async ({ page }: Person, title: string) => {
+  await page.keyboard.press('ControlOrMeta+Shift+p')
+  await page.keyboard.type(title)
+  return page.getByRole('menuitem', { name: title })
+}
+
+for (const vim of [false, true]) {
+  test.describe(`on macOS, vim keys ${vim ? 'on' : 'off'}`, () => {
+    test('⌘⇧F searches only the text of every file', async ({ startSession }) => {
+      const [alice] = await startSession(files, 'Alice')
+      const { page } = alice
+      await onMac(page)
+      if (vim) await alice.useVim()
+      await alice.open('main.typ')
+      await page.keyboard.press('Meta+Shift+f')
+      await page.keyboard.type('parking')
+      const rows = page.getByRole('dialog').getByRole('menuitem')
+      await expect(rows).toHaveText([/Free parking after 5/])
+      await page.keyboard.press('Enter')
+      await expect(page).toHaveURL(alice.session.page('guides/deep/venue.typ'))
+      await expect(page.getByText('Ln 3,')).toBeVisible()
+      // The other two lists are there again after it.
+      await page.keyboard.press('Meta+p')
+      await page.keyboard.type('parking')
+      await expect(page.getByRole('group', { name: 'Files', exact: true }).getByRole('menuitem')).toHaveText(['parking.typ'])
+      await page.keyboard.press('Meta+Shift+p')
+      await expect(page.getByRole('menuitem', { name: 'Go to line' })).toBeVisible()
+    })
+
+    test('⌃⇧G opens the uncommitted changes and closes them', async ({ startSession }) => {
+      const [alice] = await startSession(files, 'Alice')
+      const { page } = alice
+      await onMac(page)
+      if (vim) await alice.useVim()
+      await alice.open('main.typ')
+      const changes = page.getByRole('dialog', { name: 'Changes', exact: true })
+      // Also with nothing to commit: just after an edit, the list does not have it yet.
+      for (const key of ['Control+Shift+g', 'Meta+s']) {
+        await page.keyboard.press(key)
+        await expect(changes).toBeVisible()
+        await page.keyboard.press('Control+Shift+g')
+        await expect(changes).toBeHidden()
+      }
+
+      await alice.typeAtEndOf(1, ' day')
+      await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+      await page.keyboard.press('Control+Shift+g')
+      await expect(changes).toBeVisible()
+      await page.keyboard.press('Control+Shift+g')
+      await expect(changes).toBeHidden()
+
+      // With nothing to commit it can still be open, from the history.
+      if (vim) await alice.undo()
+      else await alice.deleteLastCharacters(1, ' day'.length)
+      await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeHidden()
+      await page.getByRole('button', { name: /, history$/ }).click()
+      await page.getByRole('row', { name: 'No changes' }).click()
+      await expect(changes).toBeVisible()
+      await page.keyboard.press('Control+Shift+g')
+      await expect(changes).toBeHidden()
+    })
+
+    test('⌘⌥B hides and shows the preview', async ({ startSession }) => {
+      const [alice] = await startSession(files, 'Alice')
+      const { page } = alice
+      await onMac(page)
+      if (vim) await alice.useVim()
+      await alice.open('main.typ')
+      // Option makes another character of the key.
+      const press = () => page.evaluate(() => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: '∫', keyCode: 66, metaKey: true, altKey: true, bubbles: true, cancelable: true })))
+      await expect(page.getByRole('button', { name: 'Hide preview' })).toBeEnabled()
+      await press()
+      await expect(page.getByRole('button', { name: 'Show preview' })).toBeVisible()
+      await press()
+      await expect(page.getByRole('button', { name: 'Hide preview' })).toBeVisible()
+    })
+
+    test('⌃1 to ⌃9 go to a tab', async ({ startSession }) => {
+      const [alice] = await startSession(files, 'Alice')
+      const { page } = alice
+      await onMac(page)
+      if (vim) await alice.useVim()
+      await alice.open('main.typ')
+      await alice.fileRow('parking.typ').dblclick()
+      await expect(tab(alice, 'parking.typ')).toHaveAttribute('aria-selected', 'true')
+      await page.keyboard.press('Control+1')
+      await expect(tab(alice, 'main.typ')).toHaveAttribute('aria-selected', 'true')
+      await expect(alice.content).toBeFocused()
+      await page.keyboard.press('Control+9')
+      await page.keyboard.press('Control+2')
+      await expect(page).toHaveURL(alice.session.page('parking.typ'))
+      await expect(alice.content).toHaveText('Lots')
+    })
+
+    test('⌘⇧E goes to the open file in the tree, also when that is hidden or the folder closed', async ({ startSession }) => {
+      const [alice] = await startSession(files, 'Alice')
+      const { page } = alice
+      await onMac(page)
+      if (vim) await alice.useVim()
+      await alice.open('guides/deep/venue.typ')
+      await alice.fileRow('guides').click()
+      await expect(alice.fileRow('venue.typ')).toHaveCount(0)
+      await alice.content.click()
+      await page.keyboard.press('Meta+b')
+      await expect(page.getByRole('treegrid', { name: 'Files' })).toBeHidden()
+      await page.keyboard.press('Meta+Shift+e')
+      await expect(alice.fileRow('venue.typ')).toBeFocused()
+      // Showing the tree again later leaves the cursor in the editor.
+      await alice.content.click()
+      await page.keyboard.press('Meta+b')
+      await expect(page.getByRole('treegrid', { name: 'Files' })).toBeHidden()
+      await page.keyboard.press('Meta+b')
+      await expect(alice.fileRow('venue.typ')).toBeVisible()
+      await expect(alice.content).toBeFocused()
+    })
+
+    test('⌃G goes to a line and ⌘L selects one', async ({ startSession }) => {
+      const [alice] = await startSession(files, 'Alice')
+      const { page } = alice
+      await onMac(page)
+      if (vim) await alice.useVim()
+      await alice.open('main.typ')
+      await page.keyboard.press('Control+g')
+      await expect(page.getByRole('textbox', { name: 'Go to line' })).toBeFocused()
+      await page.keyboard.type('3')
+      await page.keyboard.press('Enter')
+      await expect(page.getByText('Ln 3,')).toBeVisible()
+      await page.keyboard.press('Meta+l')
+      await expect.poll(() => page.evaluate(() => getSelection()?.toString().trim())).toBe('Welcome')
+
+      // It works in the list of changes too.
+      await alice.typeAtEndOf(1, ' day')
+      await (await alice.openChanges()).getByRole('row', { name: /^main\.typ/ }).click()
+      const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+      await buffer.click()
+      await page.keyboard.press('Control+g')
+      await expect(page.getByRole('textbox', { name: 'Go to line' })).toBeFocused()
+    })
+  })
+}
+
+test('the keys away from macOS', async ({ startSession }) => {
+  const [alice] = await startSession(files, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.fileRow('parking.typ').dblclick()
+  await expect(tab(alice, 'parking.typ')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Alt+1')
+  await expect(tab(alice, 'main.typ')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Control+Alt+b')
+  await expect(page.getByRole('button', { name: 'Show preview' })).toBeVisible()
+  await page.keyboard.press('Control+Shift+e')
+  await expect(alice.fileRow('main.typ')).toBeFocused()
+  await page.keyboard.press('Control+Shift+f')
+  await expect(page.getByRole('searchbox', { name: 'Search text in every file' })).toBeFocused()
+})
+
+test('the new commands work from the command palette', async ({ startSession }) => {
+  const [alice] = await startSession(files, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await (await command(alice, 'Go to the open file in the file tree')).click()
+  await expect(alice.fileRow('main.typ')).toBeFocused()
+  await (await command(alice, 'Go to line')).click()
+  await expect(page.getByRole('textbox', { name: 'Go to line' })).toBeFocused()
+  await (await command(alice, 'Search text in every file')).click()
+  await expect(page.getByRole('searchbox', { name: 'Search text in every file' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await (await command(alice, 'Hide the preview')).click()
+  await expect(page.getByRole('button', { name: 'Show preview' })).toBeVisible()
+})
+
+test('going to the open file scrolls a long tree to it', async ({ startSession }) => {
+  const many = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`file-${String(i).padStart(3, '0')}.typ`, `Text ${i}`]))
+  const [alice] = await startSession(many, 'Alice')
+  await alice.open('file-100.typ')
+  await alice.page.keyboard.press('Control+Shift+e')
+  await expect(alice.fileRow('file-100.typ')).toBeFocused()
+  await expect(alice.fileRow('file-100.typ')).toBeInViewport()
+})

@@ -1,9 +1,9 @@
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
-import { defaultKeymap, indentWithTab } from '@codemirror/commands'
+import { indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldedRanges, foldEffect, foldKeymap, unfoldEffect } from '@codemirror/language'
-import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
+import { highlightSelectionMatches } from '@codemirror/search'
 import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, type Extension, Prec, RangeSetBuilder, type SelectionRange, StateEffect, StateField, Transaction, type TransactionSpec } from '@codemirror/state'
-import { Decoration, type DecorationSet, drawSelection, EditorView, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, WidgetType } from '@codemirror/view'
+import { type Command, Decoration, type DecorationSet, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
@@ -15,7 +15,7 @@ import { afterEdit, applyEdit, type Edit, editBetween, editIn, editInPlace, endO
 import { commandOf, matchKeymap } from '@/lib/cursors'
 import { compareLines } from '@/lib/compare-lines'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
-import { escapes } from '@/lib/editor-setup'
+import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
 import { sharedUndo, UndoAcross } from '@/lib/undo'
@@ -497,6 +497,56 @@ const folding = codeFolding({
   },
 })
 
+/** Where the lines of a file as it is now start in the buffer, or the removed ones when it is deleted. */
+function numberedRows({ lines, from }: Section) {
+  const rows = lines.map(({ kind, number, text }) => {
+    const row = { kind, number, from }
+    from += text.length + 1
+    return row
+  }).filter(({ number }) => number !== undefined)
+  const current = rows.filter(({ kind }) => kind !== 'removed')
+  return (current.length > 0 ? current : rows).map(({ from }) => from)
+}
+
+/** By the numbers shown, which are those of the file the cursor is in. */
+const goToLine: Command = (view) => {
+  const open = getDialog(view, 'cm-goto-line')?.dom.querySelector('input')
+  if (open) {
+    open.select()
+    return true
+  }
+  const lineAtCursor = () => {
+    const { doc, selection } = view.state
+    return view.state.field(drawn)?.rows.get(doc.lineAt(selection.main.head).from)?.number ?? 1
+  }
+  const { close, result } = showDialog(view, {
+    class: 'cm-goto-line',
+    label: view.state.phrase('Go to line'),
+    input: { type: 'text', name: 'line', value: String(lineAtCursor()) },
+    focus: true,
+    submitLabel: view.state.phrase('go'),
+  })
+  void result.then((form) => {
+    const asked = /^([+-]?)(\d+)$/.exec(form ? new FormData(form).get('line')!.toString().trim() : '')
+    const { doc, selection } = view.state
+    const here = doc.lineAt(selection.main.head).from
+    const section = view.state.field(drawn)?.sections.findLast(({ from }) => from <= here)
+    const rows = section ? numberedRows(section) : []
+    if (!asked || rows.length === 0) view.dispatch({ effects: close })
+    else {
+      const [, sign, count] = asked
+      // From a removed line, the lines around it count.
+      const first = sign === '-' ? rows.filter((from) => from < here).length : sign ? rows.filter((from) => from <= here).length - 1 : -1
+      const index = first + Number(count) * (sign === '-' ? -1 : 1)
+      const anchor = rows[Math.max(0, Math.min(index, rows.length - 1))]
+      const unfold = foldsIn(view.state, anchor, anchor).map((fold) => unfoldEffect.of(fold))
+      view.dispatch({ effects: [close, ...unfold, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })
+    }
+    view.focus()
+  })
+  return true
+}
+
 const numbers = gutter({
   class: 'cm-diff-numbers',
   lineMarker(view, { from }) {
@@ -678,7 +728,7 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorState.allowMultipleSelections.of(true),
-    keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...matchKeymap, ...searchKeymap, ...foldKeymap, indentWithTab]),
+    keymap.of([{ key: 'Ctrl-g', run: goToLine }, ...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,

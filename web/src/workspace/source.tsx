@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { type ComponentProps, type Ref, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
+import { type ComponentProps, type Ref, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
@@ -27,7 +27,7 @@ const styles = stylex.create({
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'path' | 'awareness' | 'language' | 'compareTo'>
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'path' | 'awareness' | 'language' | 'compareTo'> & { editor: RefObject<EditorHandle | null> }
 
 /** An image as it is at `at`, a `sessionUrl` or a `commitUrl`. */
 export function ImageView({ at, path }: { at: string; path: string }) {
@@ -46,7 +46,7 @@ const NotText = ({ path }: { path: string }) => (
 type CommittedProps = EditorOptions & { workspace: string; commit: string; path: string }
 
 /** A file as it is at a commit. */
-export function CommittedSource({ workspace, commit, path, ...editor }: CommittedProps) {
+export function CommittedSource({ workspace, commit, path, editor, ...options }: CommittedProps) {
   const { data: text } = useQuery({
     ...fileAtQuery(workspace, commit, path),
     // When the branch moves, the old text stays until the new one is here.
@@ -65,7 +65,7 @@ export function CommittedSource({ workspace, commit, path, ...editor }: Committe
   )
 
   if (text === null) return <NotText path={path} />
-  return shared && <CodeEditor {...editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
+  return shared && <CodeEditor {...options} handle={editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
 }
 
 export type LiveSourceHandle = {
@@ -87,8 +87,7 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ...editor }: LiveProps) {
-  const inside = useRef<EditorHandle>(null)
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, editor, ...options }: LiveProps) {
   useImperativeHandle(
     handle,
     () => ({
@@ -96,10 +95,10 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ..
       insertImages: (images) => {
         const folder = path.split('/').slice(0, -1)
         const calls = images.map((image) => `#image("${relative(folder, image).replace(/[\\"]/g, '\\$&')}")`)
-        inside.current?.insertLine(calls.join('\n'))
+        editor.current?.insertLine(calls.join('\n'))
       },
     }),
-    [path],
+    [path, editor],
   )
   const { data: me } = useSuspenseQuery(meQuery)
   const { data: original } = useQuery({
@@ -135,7 +134,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ..
   }, [onLiveText, path, text])
 
   if (state === 'gone') return <NotText path={path} />
-  return text && awareness && <CodeEditor {...editor} handle={inside} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return text && awareness && <CodeEditor {...options} handle={editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
 /** A file of the session, open for as long as the component is there. */

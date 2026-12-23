@@ -1,7 +1,7 @@
 import { indentWithTab } from '@codemirror/commands'
 import { type Diagnostic, setDiagnostics } from '@codemirror/lint'
 import { Compartment, EditorState, type Extension, Text } from '@codemirror/state'
-import { EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
+import { type Command, EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
 import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useRef } from 'react'
@@ -28,6 +28,7 @@ export type Place = { line: number; column: number }
 export type Mark = Place & { endLine: number; endColumn: number; severity: 'error' | 'warning'; message: string }
 
 export type EditorHandle = {
+  run: (command: Command) => void
   /** Puts Typst markup on a line of its own: the cursor's if that is blank, else a new one below it and any code around it. */
   insertLine: (line: string) => void
 }
@@ -131,6 +132,13 @@ export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly
   const isRelative = useRef(relativeNumbers)
 
   useImperativeHandle(handle, () => ({
+    run: (command) => {
+      const editor = view.current
+      if (!editor) return
+      // First, as a command can put the focus somewhere else.
+      editor.focus()
+      command(editor)
+    },
     insertLine: (added) => {
       const editor = view.current
       if (!editor) return
