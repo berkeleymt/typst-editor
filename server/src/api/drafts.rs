@@ -98,13 +98,13 @@ async fn changes_to_describe(
 ) -> Result<String, ApiError> {
     let paths = paths.to_vec();
     let (live, repo, open) = session(state, &access.workspace, session_id).await?;
-    let renames = db::session_renames(&state.db, live.id).await?;
     let settled = db::settled_conflicts(&state.db, live.id).await?;
     Ok(repo
         .run(move |r| {
             let ops::Open { base, id: tip, .. } = ops::Open::read(r, open)?;
             let changed = ops::changed_files(r, base, tip)?;
-            let paths = ops::with_both_sides(paths, &changed, &renames);
+            let renames = ops::renames(r, base, tip)?;
+            let paths = ops::with_both_sides(paths, &renames);
             // Settled by taking the default branch's version, so there is no change to show.
             let taken: Vec<String> = settled
                 .into_iter()

@@ -15,10 +15,7 @@ use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
     db,
-    git::{
-        RepoHandle,
-        ops::{self, Change, Document, Documents, Open},
-    },
+    git::ops::{self, Change, Document, Documents, Open},
     open_commit,
 };
 
@@ -185,30 +182,21 @@ async fn duplicate(
     Ok(Json(copy))
 }
 
-/// Records that `user_id` deleted `path`, which ends any rename to it.
+/// Records that `user_id` deleted `path`, which was called `before` in the base.
 async fn record_deletion(
     db: &sqlx::PgPool,
-    repo: &RepoHandle,
     session_id: Uuid,
     path: &str,
+    before: Option<&str>,
     user_id: &str,
 ) -> anyhow::Result<()> {
     db::record_file_edit(db, session_id, path, user_id).await?;
     // A file deleted after being renamed in the session shows up as its old
-    // name deleted, so that is where its editors are credited. Not if the old
-    // name is a file again: that one is someone else's.
-    let renames = db::session_renames(db, session_id).await?;
-    if let Some((from, _)) = renames.into_iter().find(|(_, to)| to == path) {
-        let old_name = from.clone();
-        let open = db::open_commit(db, session_id).await?;
-        let old_name_free = repo
-            .run(move |r| Ok(ops::read_file(r, open, &old_name)?.is_none()))
-            .await?;
-        if old_name_free {
-            db::merge_file_edits(db, session_id, path, &from).await?;
-        }
+    // name deleted, so that is where its editors are credited.
+    if let Some(before) = before {
+        db::merge_file_edits(db, session_id, path, before).await?;
     }
-    db::forget_renames_to(db, session_id, path).await
+    Ok(())
 }
 
 /// Makes one file operation in the session's open commit.
@@ -227,6 +215,7 @@ async fn autosave(
         Change::Delete { path } => Some(path.clone()),
         _ => None,
     };
+    let gone = deleted.clone();
     let author = author(&access.user);
     let (db, user_id) = (state.db.clone(), access.user.id.clone());
     // Live edits go to git first, so a move carries them along; afterwards the
@@ -236,14 +225,23 @@ async fn autosave(
     let refused: Option<anyhow::Error> = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Result<Documents, anyhow::Error>> = async {
+            let done: anyhow::Result<Result<(Documents, Option<String>), anyhow::Error>> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let changed = repo
-                    .run(move |r| ops::change_files(r, open, &[change], &author))
+                    .run(move |r| {
+                        let renames = match gone {
+                            Some(_) => ops::renames(r, open.base, open.id)?,
+                            None => Vec::new(),
+                        };
+                        let mut renames = renames.into_iter();
+                        let before = renames.find(|(_, to)| Some(to) == gone.as_ref());
+                        let changed = ops::change_files(r, open, &[change], &author)?;
+                        Ok((changed, before.map(|(from, _)| from)))
+                    })
                     .await;
                 // The only ways this fails are ones the person caused: a
                 // missing source or an existing target.
-                let changed = match changed {
+                let (changed, before) = match changed {
                     Ok(changed) => changed,
                     Err(e) => return Ok(Err(e)),
                 };
@@ -253,20 +251,19 @@ async fn autosave(
                     .collect();
                 let now =
                     open_commit::replace(&db, &repo, session_id, open, changed, renamed).await?;
-                Ok(Ok(now.documents))
+                Ok(Ok((now.documents, before)))
             }
             .await;
             // Along with the change itself, so that a file moved to a name that
             // just became free isn't taken for the one deleted there.
             let recorded = match (&done, deleted) {
-                (Ok(Ok(_)), Some(path)) => {
-                    record_deletion(&db, &repo, session_id, &path, &user_id).await
+                (Ok(Ok((_, before))), Some(path)) => {
+                    record_deletion(&db, session_id, &path, before.as_deref(), &user_id).await
                 }
-                (Ok(Ok(_)), None) => db::record_renames(&db, session_id, &moved).await,
                 _ => Ok(()),
             };
             match done {
-                Ok(Ok(renamed)) => (recorded.map(|()| None), Some(renamed)),
+                Ok(Ok((renamed, _))) => (recorded.map(|()| None), Some(renamed)),
                 Ok(Err(refused)) => (Ok(Some(refused)), None),
                 Err(e) => (Err(e), None),
             }

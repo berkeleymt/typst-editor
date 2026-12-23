@@ -671,7 +671,7 @@ async fn a_rename_is_one_change() {
     // Renamed, then edited under the new name: still a rename.
     session.rename("notes.typ", "journal.typ").await.ok();
     session
-        .write("journal.typ", "Notes, now a journal.\n")
+        .write("journal.typ", "Notes.\nNow a journal.\n")
         .await
         .ok();
     assert_eq!(
@@ -736,7 +736,7 @@ async fn a_rename_is_one_change() {
     let kept = ada.log("docs", "saved", "path=notes.typ").await;
     assert_eq!(kept[0]["id"], undone["saved"]);
     let text = ada.saved("docs", &undone["saved"]).await;
-    assert_eq!(text, "Notes, now a journal.\n");
+    assert_eq!(text, "Notes.\nNow a journal.\n");
 }
 
 /// A conflict names the people in the session whose edits are on our side,

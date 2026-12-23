@@ -76,12 +76,11 @@ async fn commit(
                 // A renamed file may be chosen by its old name; its editors
                 // are kept under the new one. Only what is a rename right now
                 // counts, as for what the commit takes.
-                let renames = db::session_renames(&db, session_id).await?;
                 let edited = match paths.clone() {
                     Some(paths) => {
-                        let renames = renames.clone();
                         let both = repo.run(move |r| {
                             let changed = ops::changed_files(r, open.base, open.id)?;
+                            let renames = ops::renames(r, open.base, open.id)?;
                             Ok(ops::with_needed(paths, &changed, &renames))
                         });
                         Some(both.await?)
@@ -116,6 +115,7 @@ async fn commit(
                                 if !paths.iter().all(known) {
                                     return Ok(None);
                                 }
+                                let renames = ops::renames(r, open.base, open.id)?;
                                 let paths = ops::with_needed(paths, &changed, &renames);
                                 // Only the chosen files' settled conflicts are recorded.
                                 settled.retain(|f| paths.contains(&f.path));

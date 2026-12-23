@@ -131,7 +131,7 @@ fn name_here(
     r: &Repository,
     branch: &str,
     tip: Oid,
-    renames: Vec<(String, String)>,
+    moves: Vec<(String, String)>,
     source: Option<Oid>,
     file: String,
     is_old: bool,
@@ -143,13 +143,8 @@ fn name_here(
     let Some(name) = ops::name_since(r, head, source, &file)? else {
         return Ok(file);
     };
-    let mut moved = renames.into_iter().filter(|(from, _)| *from == name);
-    let name = match (moved.next(), moved.next()) {
-        (None, _) => name,
-        (Some((_, to)), None) => to,
-        // Another file got the name and moved too: no telling which is it.
-        _ => return Ok(file),
-    };
+    let renamed = moves.into_iter().find(|(from, _)| *from == name);
+    let name = renamed.map_or(name, |(_, to)| to);
     let is_here = ops::file_entry(r, tip, &name)?.is_some();
     Ok(if is_here { name } else { file })
 }
@@ -162,7 +157,7 @@ fn entry_at(
     commit: Oid,
     asked: &str,
     file: &str,
-    renames: &[(String, String)],
+    moves: &[(String, String)],
 ) -> anyhow::Result<Option<ops::Entry>> {
     let head = ops::branch_head(r, branch)?;
     if !in_history(r, head, commit) {
@@ -171,7 +166,7 @@ fn entry_at(
     if let Some(entry) = ops::file_entry(r, commit, asked)? {
         return Ok(Some(entry));
     }
-    let renamed = renames.iter().find(|(_, to)| to == file);
+    let renamed = moves.iter().find(|(_, to)| to == file);
     let name = renamed.map_or(file, |(from, _)| from);
     match ops::name_at(r, head, commit, name)? {
         Some(name) => ops::file_entry(r, commit, &name),
@@ -212,13 +207,13 @@ async fn restore(
             let done: anyhow::Result<Restored> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let tip = open.id;
-                let renames = db::session_renames(&db, session_id).await?;
+                let moves = repo.run(move |r| ops::moves(r, open.base, open.id)).await?;
                 let asked = file.clone();
                 let file = if let Some(into) = into {
                     into
                 } else {
-                    let (branch, renames) = (branch.clone(), renames.clone());
-                    repo.run(move |r| name_here(r, &branch, tip, renames, source.ok(), file, undo))
+                    let (branch, moves) = (branch.clone(), moves.clone());
+                    repo.run(move |r| name_here(r, &branch, tip, moves, source.ok(), file, undo))
                         .await?
                 };
                 let version = match source {
@@ -240,7 +235,7 @@ async fn restore(
                     }
                     Ok(commit) => {
                         let file = file.clone();
-                        repo.run(move |r| entry_at(r, &branch, commit, &asked, &file, &renames))
+                        repo.run(move |r| entry_at(r, &branch, commit, &asked, &file, &moves))
                             .await?
                             .map(Some)
                     }
@@ -391,9 +386,7 @@ async fn discard_file(
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<Option<(Discarded, Documents)>> = async {
                 let open = open_now(&db, &repo, session_id).await?;
-                let renames = db::session_renames(&db, session_id).await?;
                 let path = file.clone();
-                let recorded = renames.clone();
                 // The paths to put back (both sides of a rename) and the content to keep.
                 let found = repo
                     .run(move |r| {
@@ -402,22 +395,22 @@ async fn discard_file(
                         if !changed.iter().any(|f| f.path == path) {
                             return Ok(None);
                         }
-                        let paths = ops::with_both_sides(vec![path], &changed, &recorded);
+                        let renames = ops::renames(r, base, tip)?;
+                        let paths = ops::with_both_sides(vec![path], &renames);
                         let mut content = None;
                         for path in &paths {
                             content = content.or(ops::read_file(r, tip, path)?);
                         }
-                        Ok(Some((paths, content)))
+                        // A renamed file goes back to its old name.
+                        let mut renames = renames.into_iter();
+                        let renamed = renames.find(|(_, to)| paths.contains(to));
+                        Ok(Some((paths, content, renamed.map(|(from, _)| from))))
                     })
                     .await?;
-                let Some((paths, content)) = found else {
+                let Some((paths, content, renamed_from)) = found else {
                     return Ok(None);
                 };
-                // A renamed file goes back to its old name; keep its content under that.
-                let renamed_from = renames
-                    .iter()
-                    .find(|(from, to)| paths.contains(from) && paths.contains(to))
-                    .map(|(from, _)| from.clone());
+                // Its content is kept under that name.
                 let keep_as = renamed_from.as_ref().unwrap_or(&file);
                 let kept = match content {
                     Some(content) => {
@@ -427,9 +420,25 @@ async fn discard_file(
                     None => None,
                 };
                 let put_back = paths.clone();
-                let without = repo
-                    .run(move |r| ops::discard(r, open, &put_back, &author))
+                let (without, displaced) = repo
+                    .run(move |r| {
+                        let without = ops::discard(r, open, &put_back, &author)?;
+                        // Files that had to go for one that came back.
+                        let mut displaced = Vec::new();
+                        for change in ops::changed_files(r, open.id, without.id)? {
+                            if change.kind == ops::ChangeKind::Deleted
+                                && !put_back.contains(&change.path)
+                                && let Some(content) = ops::read_file(r, open.id, &change.path)?
+                            {
+                                displaced.push((change.path, content));
+                            }
+                        }
+                        Ok((without, displaced))
+                    })
                     .await?;
+                for (path, content) in &displaced {
+                    db::save_version(&db, session_id, path, content, &user_id).await?;
+                }
                 let renamed = Documents::new();
                 let now =
                     open_commit::replace(&db, &repo, session_id, open, without, renamed).await?;
@@ -545,9 +554,6 @@ async fn restore_all(
                 let mut files = Vec::new();
                 let mut versions = Vec::new();
                 for (path, now, then) in differing {
-                    if then.is_none() {
-                        db::forget_renames_to(&db, session_id, &path).await?;
-                    }
                     let kept = match now {
                         Some(now) => {
                             Some(db::save_version(&db, session_id, &path, &now, &user_id).await?)
