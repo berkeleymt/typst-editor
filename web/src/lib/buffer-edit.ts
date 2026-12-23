@@ -44,12 +44,15 @@ export function applyEdits(text: string, edits: Edit[]): string {
   return [...pieces, text.slice(0, end)].reverse().join('')
 }
 
-/** The same edits for a shared text, which can't cut a character in half. Ones that touch become one, so that each can look at the text as it was. */
+/** Whether this is between the two halves of a character. */
+const isInside = (text: string, at: number) => /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(Math.max(at - 1, 0), at + 1))
+
+/** The same edits for a shared text, which can't cut a character in half. Two that touch inside one become one; others stay apart, for what someone else types between them. */
 export function wholeEdits(text: string, edits: Edit[]): Edit[] {
   const apart: Edit[] = []
   for (const { at, remove, insert } of edits) {
     const last = apart.at(-1)
-    if (last && at + remove === last.at) apart[apart.length - 1] = { at, remove: remove + last.remove, insert: insert + last.insert }
+    if (last && at + remove === last.at && isInside(text, last.at)) apart[apart.length - 1] = { at, remove: remove + last.remove, insert: insert + last.insert }
     else apart.push({ at, remove, insert })
   }
   return apart.map((edit) => wholeCharacters(text, edit))
@@ -57,13 +60,12 @@ export function wholeEdits(text: string, edits: Edit[]): Edit[] {
 
 /** The same edit without cutting a character in half, which a shared text can't do: 😀 and 😁 have their first half in common. */
 export function wholeCharacters(text: string, edit: Edit): Edit {
-  const isInside = (at: number) => /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(Math.max(at - 1, 0), at + 1))
   let { at, remove, insert } = edit
-  if (isInside(at + remove)) {
+  if (isInside(text, at + remove)) {
     insert += text[at + remove]
     remove++
   }
-  if (isInside(at)) {
+  if (isInside(text, at)) {
     at--
     insert = text[at] + insert
     remove++

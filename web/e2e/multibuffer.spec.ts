@@ -691,6 +691,15 @@ test.describe('random edits', () => {
     // Two characters side by side whose halves are cut, and what is there instead.
     expect(wholeEdits('😀😀', [{ at: 3, remove: 1, insert: '\ude01' }, { at: 1, remove: 1, insert: '\ude01' }])).toEqual([{ at: 2, remove: 2, insert: '😁' }, { at: 0, remove: 2, insert: '😁' }])
 
+    // What someone else is typing between two matches that touch stays between them.
+    const mine = live('aabb')
+    const theirs = new Y.Doc()
+    Y.applyUpdate(theirs, Y.encodeStateAsUpdate(mine.text.doc!))
+    theirs.getText('content').insert(1, '!')
+    alone(mine).dispatch({ changes: [{ from: 0, to: 2, insert: 'x' }, { from: 2, to: 4, insert: 'y' }], userEvent: 'input.replace.all' })
+    Y.applyUpdate(mine.text.doc!, Y.encodeStateAsUpdate(theirs))
+    expect(mine.text.toString()).toBe('x!y')
+
     const now = live('title of a line\n'.repeat(20_000))
     const buffer = alone(now)
     const changes = Array.from({ length: 20_000 }, (_, i) => ({ from: i * 16, to: i * 16 + 5, insert: 'heading' }))
