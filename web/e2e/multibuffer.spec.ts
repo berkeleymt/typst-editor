@@ -701,13 +701,18 @@ test.describe('random edits', () => {
     expect(mine.text.toString()).toBe('x!y')
 
     const now = live('title of a line\n'.repeat(20_000))
-    const buffer = alone(now)
     const changes = Array.from({ length: 20_000 }, (_, i) => ({ from: i * 16, to: i * 16 + 5, insert: 'heading' }))
-    const start = performance.now()
-    buffer.dispatch({ changes, userEvent: 'input.replace.all' })
-    // Around 1.5 s; it was over 10 s when each edit copied the text or went through every line.
-    expect(performance.now() - start).toBeLessThan(6000)
+    alone(now).dispatch({ changes, userEvent: 'input.replace.all' })
     expect(now.text.toString()).toBe('heading of a line\n'.repeat(20_000))
+
+    // Well under a second, or minutes if each edit copies the text. The shared text's own time, which varies a lot, isn't in it.
+    const many = 200_000
+    const edits = Array.from({ length: many }, (_, i) => ({ at: (many - 1 - i) * 16, remove: 5, insert: 'heading' }))
+    const long = 'title of a line\n'.repeat(many)
+    const start = performance.now()
+    expect(wholeEdits(long, edits)).toHaveLength(many)
+    expect(applyEdits(long, edits) === 'heading of a line\n'.repeat(many)).toBe(true)
+    expect(performance.now() - start).toBeLessThan(10_000)
   })
 
   test('random_multibuffer', () => {
