@@ -41,7 +41,7 @@ const styles = stylex.create({
   deleted: { color: color.bad },
 })
 
-const kinds = { added: 'Added', modified: 'Changed', deleted: 'Deleted', renamed: 'Renamed' }
+const kinds = { added: 'Added', modified: 'Changed', deleted: 'Deleted' }
 
 type Props = {
   slug: string
@@ -70,8 +70,8 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
   const version = settled && result.data?.kind !== 'text' && result.data?.kind !== 'binary' ? null : versionIn(entry, file)
   const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
   const isPlain = entry.kind === 'saved' || (file.kind === 'modified' && !!lines)
-  const kind = settled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : isPlain ? '' : kinds[file.kind]
-  const isOnlyMoved = !!file.from && lines?.added === 0 && lines.removed === 0
+  const kind = settled ? 'Resolved a conflict' : file.kind === 'renamed' ? `Renamed from ${file.from}` : isPlain ? '' : kinds[file.kind]
+  const isOnlyMoved = file.kind === 'renamed' && lines?.added === 0 && lines.removed === 0
   const undo = onUndo && entry.kind === 'commit' && !settled && !isOnlyMoved ? (change?: ChangedLines) => onUndo({ path: file.path, commit: entry.id, change, wasAdded: file.kind === 'added' }) : undefined
   const undoLabel = file.kind === 'deleted' ? 'Restore file' : 'Undo change'
   const restore = onRestore && version ? () => onRestore({ path: file.path, source: version }) : undefined
@@ -132,16 +132,16 @@ function Saved({ slug, id, path }: { slug: string; id: string; path: string }) {
 function Change({ slug, commit, parent, file, onUndo }: { slug: string; commit: string; parent: string | null; file: ChangedFile; onUndo?: (change: ChangedLines) => void }) {
   const hasBefore = file.kind !== 'added' && parent !== null
   const hasAfter = file.kind !== 'deleted'
-  const before = useQuery({ ...contentQuery(slug, { commit: parent ?? '' }, file.from ?? file.path), enabled: hasBefore })
+  const oldPath = file.kind === 'renamed' ? file.from : file.path
+  const before = useQuery({ ...contentQuery(slug, { commit: parent ?? '' }, oldPath), enabled: hasBefore })
   const after = useQuery({ ...contentQuery(slug, { commit }, file.path), enabled: hasAfter })
-  const oldPath = file.from ?? file.path
   const oldImage = useMemo(() => imageOf(before.data, oldPath), [before.data, oldPath])
   const newImage = useMemo(() => imageOf(after.data, file.path), [after.data, file.path])
   const error = before.error ?? after.error
   if (error) return <Note>Couldn't load this file: {error.message}</Note>
   if ((hasBefore && !before.data) || (hasAfter && !after.data)) return <Loading />
 
-  if (file.from && isSame(before.data, after.data)) return <Note>Moved without other changes.</Note>
+  if (file.kind === 'renamed' && isSame(before.data, after.data)) return <Note>Moved without other changes.</Note>
   if ((oldImage || !hasBefore) && (newImage || !hasAfter)) return <ImageDiff path={file.path} before={oldImage} after={newImage} />
   if (before.data?.kind === 'binary' || after.data?.kind === 'binary') return <Note>This isn't a text file, so its changes can't be shown here.</Note>
   const old = before.data?.kind === 'text' ? before.data.text : ''

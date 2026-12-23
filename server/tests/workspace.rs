@@ -687,7 +687,7 @@ async fn a_rename_is_one_change() {
     session.rename("diary.typ", "notes.typ").await.ok();
     assert_eq!(
         changes().await,
-        json!([{ "path": "notes.typ", "kind": "modified", "from": null }])
+        json!([{ "path": "notes.typ", "kind": "modified" }])
     );
     // A new file that is renamed is just a new file.
     session.write("draft.typ", "Draft.\n").await.ok();
@@ -697,8 +697,8 @@ async fn a_rename_is_one_change() {
     assert_eq!(
         changes().await,
         json!([
-            { "path": "essay.typ", "kind": "added", "from": null },
-            { "path": "notes.typ", "kind": "modified", "from": null },
+            { "path": "essay.typ", "kind": "added" },
+            { "path": "notes.typ", "kind": "modified" },
             { "path": "shared/style.typ", "kind": "renamed", "from": "lib/style.typ" },
         ])
     );
@@ -952,8 +952,8 @@ async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
     let session = ada.start_session("docs").await;
     let start = remote.head().to_string();
     let added_and_deleted = json!([
-        { "path": "journal.typ", "kind": "added", "from": null },
-        { "path": "notes.typ", "kind": "deleted", "from": null },
+        { "path": "journal.typ", "kind": "added" },
+        { "path": "notes.typ", "kind": "deleted" },
     ]);
 
     // Deleted on its own, then by going back to before it was there.
