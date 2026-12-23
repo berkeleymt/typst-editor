@@ -496,6 +496,10 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
         };
         let path = id.vpath().as_rootless_path().to_string_lossy().into_owned();
         let path = match id.package() {
+            // These are files of the workspace too.
+            Some(package) if package.namespace == "local" => {
+                format!("{}/{path}", world.local_package_dir(package).ok()?.0)
+            }
             Some(package) => format!("{package}: {path}"),
             None => path,
         };
@@ -583,18 +587,11 @@ impl SessionWorld<'_> {
         let path = id.vpath().as_rootless_path();
         match id.package() {
             None => self.read_from_repo(path),
-            // `@local` packages are folders in the workspace: `packages/<name>/<version>/`,
-            // or `packages/<name>/` for one that isn't versioned by folder.
             Some(spec) if spec.namespace == "local" => {
-                let versioned = Path::new("packages")
-                    .join(spec.name.as_str())
-                    .join(spec.version.to_string());
-                let dir = if self.read_from_repo(&versioned.join("typst.toml")).is_ok() {
-                    versioned
-                } else {
-                    Path::new("packages").join(spec.name.as_str())
-                };
-                self.read_from_repo(&dir.join(path))
+                let (dir, _) = self
+                    .local_package_dir(spec)
+                    .map_err(|e| FileError::Other(Some(e.to_string().into())))?;
+                self.read_from_repo(&Path::new(&dir).join(path))
             }
             Some(spec) if spec.namespace == "preview" => {
                 let archive = self.archive(spec).map_err(FileError::Package)?;
@@ -605,6 +602,10 @@ impl SessionWorld<'_> {
             }
             Some(spec) => Err(FileError::Package(PackageError::NotFound(spec.clone()))),
         }
+    }
+
+    fn local_package_dir(&self, spec: &PackageSpec) -> anyhow::Result<(String, Option<Vec<u8>>)> {
+        ops::local_package_dir(&self.repo.lock().unwrap(), self.commit, spec)
     }
 
     fn read_from_repo(&self, path: &Path) -> FileResult<Bytes> {

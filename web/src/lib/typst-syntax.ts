@@ -28,6 +28,13 @@ const STATEMENT = /^(?:let|set|show|if|for|while|import|include|return|context)\
 
 const mode = (state: State): Mode => (state.inline ? 'code' : (state.stack.at(-1)?.mode ?? 'markup'))
 
+/** What the editor's commands for comments and brackets go by. */
+export const typstTokens = {
+  commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
+  closeBrackets: { brackets: ['(', '[', '{', '"', '$'] },
+  indentOnInput: /^\s*[)\]}]$/,
+}
+
 function startLine(state: State) {
   state.older = state.stack.length
   state.closed = null
@@ -37,11 +44,7 @@ const parser: StreamParser<State> = {
   name: 'typst',
   startState: () => ({ stack: [], older: 0, closed: null, inline: false, comment: 0, raw: null }),
   copyState: (s) => ({ ...s, stack: s.stack.slice() }),
-  languageData: {
-    commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
-    closeBrackets: { brackets: ['(', '[', '{', '"', '$'] },
-    indentOnInput: /^\s*[)\]}]$/,
-  },
+  languageData: typstTokens,
   blankLine: startLine,
   indent(state, after, { simulatedBreak, unit }: IndentContext) {
     const top = state.stack.at(-1)

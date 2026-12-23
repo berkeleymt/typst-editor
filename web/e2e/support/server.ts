@@ -178,6 +178,17 @@ export class Server {
     git(this.remote(repo), 'branch', name, 'main')
   }
 
+  /** Pushes a commit with these files to a new branch that starts at the head of `main`. */
+  pushBranch(repo: string, name: string, files: Record<string, string>) {
+    const start = git(this.remote(repo), 'rev-parse', 'main').toString().trim()
+    this.push(repo, files)
+    git(this.remote(repo), 'branch', name, 'main')
+    git(this.remote(repo), 'update-ref', 'refs/heads/main', start)
+    const work = this.workTree(repo)
+    git(work, 'fetch', '-q', 'origin')
+    git(work, 'reset', '-q', '--hard', start)
+  }
+
   deleteBranch(repo: string, name: string) {
     git(this.remote(repo), 'branch', '-D', name)
   }

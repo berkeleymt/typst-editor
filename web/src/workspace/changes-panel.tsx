@@ -1,32 +1,45 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef } from 'react'
-import { Dialog, DialogTrigger } from 'react-aria-components'
+import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef, useState } from 'react'
+import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel } from 'react-aria-components'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
+import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
+import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
 import { Checkbox } from '@/ui/choice'
 import { Banner, EmptyState } from '@/ui/feedback'
 import { TextField } from '@/ui/field'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
-import { Check, GitCommitHorizontal } from '@/ui/icons'
+import { Check, ChevronRight, GitCommitHorizontal, TriangleAlert } from '@/ui/icons'
 import { Floating } from '@/ui/menu'
 import { PaneHeader } from '@/ui/pane'
-import { cls } from '@/ui/styles'
+import { cls, shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
-import { color, radius } from '@/ui/tokens.stylex'
+import { color, motion, radius, text } from '@/ui/tokens.stylex'
 import { LineCounts } from './line-counts'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({
-  root: { display: 'flex', flexDirection: 'column', width: 348, maxHeight: 'min(620px, 80vh)', overflowX: 'hidden', overflowY: 'auto', borderRadius: radius.float, outline: 'none' },
+  root: { display: 'flex', flexDirection: 'column', width: 'min(348px, calc(100vw - 24px))', maxHeight: 'min(620px, 80vh)', overflowX: 'hidden', overflowY: 'auto', borderRadius: radius.float, outline: 'none' },
   body: { display: 'contents' },
   heading: { display: 'flex', gap: 6 },
   count: { fontWeight: 400, color: color.ink3 },
   files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 96 },
   form: { display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0, padding: 12, borderTopWidth: 1, borderColor: color.line },
   error: { color: color.bad },
+  checking: { color: color.ink3, fontSize: text.small },
+  broken: { flexShrink: 0, marginInline: -6 },
+  brokenTitle: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', paddingBlock: 4, paddingInline: 6, borderRadius: radius.control, textAlign: 'start' },
+  hovered: { backgroundColor: color.hover },
+  warn: { flexShrink: 0, color: color.warn },
+  chevron: { flexShrink: 0, color: color.ink3, transitionProperty: 'rotate', transitionDuration: motion.quick },
+  chevronOpen: { rotate: '90deg' },
+  errors: { maxHeight: 240, overflowY: 'auto' },
+  cause: { display: 'flex', flexDirection: 'column', gap: 2, width: '100%', paddingBlock: 6, paddingInlineStart: 27, paddingInlineEnd: 6, borderRadius: radius.control, textAlign: 'start', overflowWrap: 'anywhere' },
+  place: { color: color.accentText, fontSize: text.small },
+  stops: { color: color.ink3, fontSize: text.small },
 })
 
 const nameOf = (path: string) => path.split('/').at(-1)!
@@ -59,6 +72,9 @@ type Props = {
   onSelect: (path: string) => void
   onResolve: () => void
   onCommitted: () => void
+  /** Nothing was committed yet, since that would break files not listed so far. The list may have been closed since. */
+  onHeld: () => void
+  onOpenAt: (path: string, line: number | null) => void
 }
 
 /** The session's uncommitted files, and which of them the next commit takes. */
@@ -69,8 +85,7 @@ export function picksOf(session: SessionView, renames: ReadonlyMap<string, strin
   // Someone else can rename a file after it was unticked.
   const isLeft = (path: string) => left.has(path) || left.has(renames.get(path) ?? path)
   const picked = allowed.filter((path) => !isLeft(path))
-  const version = [session.base_commit, ...session.files.filter((f) => picked.includes(f.path)).map((f) => f.blob)].join()
-  return { paths, clashing, allowed, picked, version }
+  return { paths, clashing, allowed, picked }
 }
 
 const labelOf = (count: number) => (count === 0 ? 'Uncommitted changes' : `${count} uncommitted ${count === 1 ? 'change' : 'changes'}`)
@@ -97,13 +112,13 @@ export function ChangesMenu({ count, isOpen, onOpenChange, ...panel }: Props & {
 }
 
 /** The files you tick go to the default branch as one commit. */
-function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, onResolve, onCommitted }: Props) {
+function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, onResolve, onCommitted, onHeld, onOpenAt }: Props) {
   const queryClient = useQueryClient()
   const { typed, left } = form
   const setLeft = (left: Set<string>) => onForm((old) => ({ ...old, left }))
   const tick = (paths: string[], isTicked: boolean) => setLeft(isTicked ? new Set([...left].filter((path) => !paths.some((p) => p === path || renames.get(p) === path))) : new Set([...left, ...paths]))
 
-  const { paths, clashing, allowed, picked, version } = picksOf(session, renames, left)
+  const { paths, clashing, allowed, picked } = picksOf(session, renames, left)
   const notes = new Map<string, string>()
   for (const { path, from } of session.changes) if (from) notes.set(path, `Was ${from}`)
   // Settled by taking the branch's version: nothing changes, but the commit records it.
@@ -111,12 +126,15 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   for (const path of clashing) notes.set(path, 'Resolve its conflict first')
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 
-  const { text: draft } = useDraftedDescription({ slug, session: session.id, paths: typed === null ? picked : [], version })
+  const { text: draft } = useDraftedDescription({ slug, session, paths: typed === null ? picked : [] })
   const message = typed ?? draft ?? ''
+  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session, paths: picked, isSaving })
 
   const commit = useMutation({
-    mutationFn: ({ picked }: { picked: string[]; rest: number }) => commitSession(slug, session.id, message.trim() || suggested, picked),
-    onSuccess: ({ commit }, { picked, rest }) => {
+    mutationFn: async ({ picked }: { picked: string[]; rest: number }) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
+    onSuccess: (committed, { picked, rest }) => {
+      if (!committed) return onHeld()
+      const { commit } = committed
       onForm(emptyForm)
       onCommitted()
       if (commit) toast({ tone: 'ok', title: `Committed to ${branch}`, detail: rest === 0 ? `You're done: everything here is on ${branch}.` : `${countOf(picked.length)}. ${rest} more still to commit.` })
@@ -152,6 +170,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
       <div role="group" aria-label="Files to commit" {...stylex.props(styles.files)}>
         <FileTree
           title="Changed files"
+          startOpen
           heading={heading}
           actions={
             <Checkbox
@@ -201,9 +220,15 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
               : `Couldn't commit: ${commit.error.message}`}
           </p>
         )}
+        {broken.length > 0 && (
+          <div role="alert">
+            <Broken documents={broken} has={(path) => session.files.some((f) => f.path === path)} onOpenAt={onOpenAt} />
+          </div>
+        )}
+        {isWaiting && <p {...stylex.props(styles.checking)}>Checking the files this affects…</p>}
         {allowed.length > 0 ? (
-          <Button variant="primary" isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate({ picked, rest: paths.length - picked.length })}>
-            Commit {countOf(picked.length)} to {branch}
+          <Button variant={broken.length > 0 ? 'secondary' : 'primary'} isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate({ picked, rest: paths.length - picked.length })}>
+            {broken.length > 0 ? 'Commit anyway' : `Commit ${countOf(picked.length)} to ${branch}`}
           </Button>
         ) : (
           <Button variant="primary" onPress={onResolve}>
@@ -212,6 +237,55 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
         )}
       </div>
     </>
+  )
+}
+
+/** One line, which opens to show each error once, with every file it stops. */
+function Broken({ documents, has, onOpenAt }: { documents: BrokenDocument[]; has: (path: string) => boolean; onOpenAt: Props['onOpenAt'] }) {
+  const [isOpen, setIsOpen] = useState(false)
+  const errors = new Map<string, { error: BrokenDocument['error']; paths: string[] }>()
+  for (const { path, error } of documents) {
+    const key = JSON.stringify([error.path ?? path, error.line, error.message])
+    const known = errors.get(key)
+    if (known) known.paths.push(path)
+    else errors.set(key, { error, paths: [path] })
+  }
+  return (
+    <Disclosure isExpanded={isOpen} onExpandedChange={setIsOpen} className={cls(styles.broken)}>
+      <Pressable slot="trigger" className={(s) => cls(styles.brokenTitle, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)}>
+        <TriangleAlert size={15} {...stylex.props(styles.warn)} />
+        <span {...stylex.props(shared.grow)}>
+          {countOf(documents.length)} won’t compile
+        </span>
+        <ChevronRight size={14} {...stylex.props(styles.chevron, isOpen && styles.chevronOpen)} />
+      </Pressable>
+      <DisclosurePanel>
+        <ul aria-label="Errors this causes" {...stylex.props(styles.errors)}>
+          {[...errors].map(([key, { error, paths }]) => {
+            // Not a file here, like one of a package from Typst Universe.
+            const isElsewhere = !error.path || !has(error.path)
+            const place = error.path && (error.line ? `${error.path}:${error.line}` : error.path)
+            const others = paths.filter((path) => path !== error.path)
+            return (
+              <li key={key}>
+                <Pressable
+                  onPress={() => (isElsewhere ? onOpenAt(paths.find(has) ?? paths[0], null) : onOpenAt(error.path!, error.line))}
+                  className={(s) => cls(styles.cause, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)}
+                >
+                  <span>{error.message}</span>
+                  {place && <span {...stylex.props(styles.place)}>{place}</span>}
+                  {others.length > 0 && (
+                    <span {...stylex.props(styles.stops)}>
+                      {others.length < paths.length ? 'Also stops' : 'Stops'} {others.join(', ')}
+                    </span>
+                  )}
+                </Pressable>
+              </li>
+            )
+          })}
+        </ul>
+      </DisclosurePanel>
+    </Disclosure>
   )
 }
 
