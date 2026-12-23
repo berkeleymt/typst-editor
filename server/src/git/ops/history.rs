@@ -84,12 +84,13 @@ fn resolved_conflict(
     // The branch still has a file under the name the session renamed it from,
     // which older commits don't say.
     let renamed = commit_changes_of(repo, &ours).unwrap_or_default();
-    let before: Vec<&String> = paths
+    let before: Vec<&str> = paths
         .iter()
         .map(|path| {
             let file = renamed.iter().find(|f| f.path == *path);
-            let from = file.and_then(|f| f.from.as_ref());
-            theirs_paths.get(path).or(from).unwrap_or(path)
+            let from = file.and_then(ChangedFile::renamed_from);
+            let theirs = theirs_paths.get(path).map(String::as_str);
+            theirs.or(from).unwrap_or(path)
         })
         .collect();
     let versions = |commit: &git2::Commit| -> Vec<Option<Oid>> {
@@ -203,7 +204,7 @@ impl ChangesCache {
         };
         let mut lines = LineCounts::new();
         for file in self.of(repo, &commit)?.iter() {
-            let from = file.from.as_ref().unwrap_or(&file.path);
+            let from = file.renamed_from().unwrap_or(&file.path);
             let before = old.as_ref().and_then(|tree| read(tree, from));
             let after = read(&new, &file.path);
             if before.is_none() && after.is_none() {
@@ -260,13 +261,13 @@ pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<
         if has(&at, &name)? && !has(&parent, &name)? {
             let changes = commit_changes_of(repo, &at)?;
             let Some(from) = changes
-                .into_iter()
+                .iter()
                 .find(|file| file.path == name)
-                .and_then(|file| file.from)
+                .and_then(ChangedFile::renamed_from)
             else {
                 return Ok(None);
             };
-            name = from;
+            name = from.to_owned();
         }
         at = parent;
     }
@@ -312,7 +313,7 @@ pub fn name_since(
         let changes = commit_changes_of(repo, commit)?;
         let Some(renamed) = changes
             .into_iter()
-            .find(|file| file.from.as_deref() == Some(&*name))
+            .find(|file| file.renamed_from() == Some(&*name))
         else {
             return Ok(None);
         };
@@ -333,18 +334,19 @@ pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec
     let mut files = Vec::new();
     for delta in diff.deltas() {
         let name = |file: git2::DiffFile| file.path().and_then(Path::to_str).map(str::to_owned);
-        let (path, kind, from) = match delta.status() {
-            git2::Delta::Added => (name(delta.new_file()), ChangeKind::Added, None),
-            git2::Delta::Deleted => (name(delta.old_file()), ChangeKind::Deleted, None),
+        let (path, kind) = match delta.status() {
+            git2::Delta::Added => (name(delta.new_file()), ChangeKind::Added),
+            git2::Delta::Deleted => (name(delta.old_file()), ChangeKind::Deleted),
             git2::Delta::Renamed => (
                 name(delta.new_file()),
-                ChangeKind::Renamed,
-                name(delta.old_file()),
+                // An old name that isn't text can't be told.
+                name(delta.old_file())
+                    .map_or(ChangeKind::Added, |from| ChangeKind::Renamed { from }),
             ),
-            _ => (name(delta.new_file()), ChangeKind::Modified, None),
+            _ => (name(delta.new_file()), ChangeKind::Modified),
         };
         if let Some(path) = path {
-            files.push(ChangedFile { path, kind, from });
+            files.push(ChangedFile { path, kind });
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -386,10 +388,10 @@ pub fn undo(
         return Ok(None);
     };
     let after = file_entry(repo, commit.id(), asked)?;
-    let before = match (file.kind, commit.parent(0)) {
+    let before = match (&file.kind, commit.parent(0)) {
         (ChangeKind::Added, _) | (_, Err(_)) => None,
         (_, Ok(parent)) => {
-            let name = file.from.as_deref().unwrap_or(asked);
+            let name = file.renamed_from().unwrap_or(asked);
             file_entry(repo, parent.id(), name)?
         }
     };
@@ -512,12 +514,12 @@ pub fn log(
         let mut keep = true;
         if let Some(path) = &following {
             let touched = entry.files.iter().find(|f| f.path == *path);
-            let renamed_away = entry.files.iter().any(|f| f.from.as_ref() == Some(path));
+            let renamed_away = entry.files.iter().any(|f| f.renamed_from() == Some(path));
             keep = touched.is_some() || renamed_away || entry.resolved.is_some();
             // Before this commit the file had another name.
-            if let Some(from) = touched.and_then(|f| f.from.clone()) {
-                names.push(from.clone());
-                following = Some(from);
+            if let Some(from) = touched.and_then(ChangedFile::renamed_from) {
+                names.push(from.to_owned());
+                following = Some(from.to_owned());
             }
         }
         if let Some(folder) = &folder {
@@ -525,7 +527,7 @@ pub fn log(
             keep &= entry
                 .files
                 .iter()
-                .any(|f| inside(&f.path) || f.from.as_deref().is_some_and(inside));
+                .any(|f| inside(&f.path) || f.renamed_from().is_some_and(inside));
         }
         if filter.emails.is_some() || filter.author.is_some() {
             let by_email = filter
@@ -628,7 +630,7 @@ pub fn paths(
         next = commit.parent(0).ok();
         for file in changes.of(repo, &commit)?.iter() {
             paths.insert(file.path.clone());
-            paths.extend(file.from.clone());
+            paths.extend(file.renamed_from().map(str::to_owned));
         }
     }
     Ok(paths)

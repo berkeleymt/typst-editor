@@ -591,7 +591,7 @@ function Workspace({ slug }: { slug: string }) {
     return kinds
   }, [sessionId, session])
   const renames = useMemo(
-    () => new Map(session?.changes.flatMap(({ path, from }) => (from ? [[path, from] as const] : []))),
+    () => new Map(session?.changes.flatMap((c) => (c.kind === 'renamed' ? [[c.path, c.from] as const] : []))),
     [session],
   )
   // A deleted file stays in the tree, crossed out, until that is committed.
@@ -734,7 +734,7 @@ function Workspace({ slug }: { slug: string }) {
         key={openCommit}
         slug={slug}
         entry={opened.entry}
-        isAbout={about ? (changed) => about.includes(changed.path) || (!!changed.from && about.includes(changed.from)) : undefined}
+        isAbout={about ? (changed) => about.includes(changed.path) || (changed.kind === 'renamed' && about.includes(changed.from)) : undefined}
         onShowFile={(path) => showHistory({ kind: 'file', path })}
         onOpenChanges={openUncommitted}
         onBrowse={(commit) => void browseAt(commit)}

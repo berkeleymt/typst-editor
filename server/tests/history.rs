@@ -374,7 +374,7 @@ async fn the_workspace_has_one_history() {
     assert_eq!(title["author"], json!({ "id": ada_id, "name": "Ada" }));
     assert_eq!(
         title["files"],
-        json!([{ "path": "main.typ", "kind": "modified", "from": null }])
+        json!([{ "path": "main.typ", "kind": "modified" }])
     );
     assert_eq!(title["resolved"], Value::Null);
     let find = |summary: &str| {
@@ -514,8 +514,8 @@ async fn the_workspace_has_one_history() {
     assert_eq!(
         one["files"],
         json!([
-            { "path": "chapters/one.typ", "kind": "added", "from": null },
-            { "path": "notes.typ", "kind": "added", "from": null },
+            { "path": "chapters/one.typ", "kind": "added" },
+            { "path": "notes.typ", "kind": "added" },
         ])
     );
     let unknown = "/api/w/docs/log/0123456789012345678901234567890123456789";
@@ -690,9 +690,9 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
     assert_eq!(
         session.view().await["changes"],
         json!([
-            { "path": "main.typ", "kind": "modified", "from": null },
-            { "path": "new.typ", "kind": "deleted", "from": null },
-            { "path": "other.typ", "kind": "added", "from": null },
+            { "path": "main.typ", "kind": "modified" },
+            { "path": "new.typ", "kind": "deleted" },
+            { "path": "other.typ", "kind": "added" },
         ])
     );
     assert_eq!(remote.read("main.typ").unwrap(), "= Changed title\n");

@@ -72,7 +72,7 @@ export type WorkingCopy = {
 
 /** What the next commit would be called: what was typed, or a draft of it. */
 function useDescription(slug: string, { session, form }: WorkingCopy) {
-  const renames = new Map(session.changes.flatMap(({ path, from }) => (from ? [[path, from] as const] : [])))
+  const renames = new Map(session.changes.flatMap((c) => (c.kind === 'renamed' ? [[c.path, c.from] as const] : [])))
   const { picked } = picksOf(session, renames, form.left)
   const typed = firstLine(form.typed)
   const { text } = useDraftedDescription({ slug, session, paths: typed ? [] : picked })
@@ -156,11 +156,11 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
   /** What a commit did to what the history is of, summed. */
   const linesOf = ({ files, lines, path: name }: LogCommit) => {
     // A commit that moves the file away can put another one in its place.
-    const shown = name ? [files.find((file) => file.path === name) ?? files.find((file) => file.from === name)] : files.filter(({ path, from }) => isAbout(path) || (from !== null && isAbout(from)))
+    const shown = name ? [files.find((file) => file.path === name) ?? files.find((file) => file.kind === 'renamed' && file.from === name)] : files.filter((file) => isAbout(file.path) || (file.kind === 'renamed' && isAbout(file.from)))
     const counts = shown.flatMap((file) => (file && lines[file.path]) ?? [])
     return { added: sum(counts.map((count) => count.added)), removed: sum(counts.map((count) => count.removed)) }
   }
-  const top = working && !q && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
+  const top = working && !q && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap((c) => (c.kind === 'renamed' ? c.from : []))].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
   const graph = !q && isAll ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
   const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))

@@ -126,7 +126,7 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
   // The editor and the shared text have no carriage returns.
   const [before, after] = [unixLines(savedBefore), unixLines(savedAfter)]
   const isSameButEndings = before === after && savedBefore !== savedAfter
-  const from = change?.from
+  const from = change?.kind === 'renamed' ? change.from : undefined
   const isSettled = !change && !isKept
   const canEdit = session.files.some((f) => f.path === path)
   const message = error?.message

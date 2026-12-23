@@ -118,7 +118,7 @@ export function filesOf(entry: LogEntry): ChangedFile[] {
   if (entry.kind === 'saved' || !entry.resolved) return entry.files
   const changed = new Set(entry.files.map((file) => file.path))
   const unchanged = entry.resolved.paths.filter((path) => !changed.has(path))
-  return [...unchanged.map((path): ChangedFile => ({ path, kind: 'modified', from: null })), ...entry.files]
+  return [...unchanged.map((path): ChangedFile => ({ path, kind: 'modified' })), ...entry.files]
 }
 
 /** Puts the files that `isAbout` picks first, keeping the order otherwise. */

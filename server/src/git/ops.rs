@@ -45,24 +45,35 @@ pub enum Change {
     Rename { from: String, to: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export)]
-#[serde(rename_all = "lowercase")]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ChangeKind {
     Added,
     Modified,
     Deleted,
     /// Moved from `from`; it may have been edited as well.
-    Renamed,
+    Renamed {
+        from: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct ChangedFile {
     pub path: String,
+    #[serde(flatten)]
     pub kind: ChangeKind,
+}
+
+impl ChangedFile {
     /// Where a renamed file used to be.
-    pub from: Option<String>,
+    pub fn renamed_from(&self) -> Option<&str> {
+        match &self.kind {
+            ChangeKind::Renamed { from } => Some(from),
+            ChangeKind::Added | ChangeKind::Modified | ChangeKind::Deleted => None,
+        }
+    }
 }
 
 /// The files that went to another name between `base` and `session`, as `(from, to)`,
@@ -106,8 +117,7 @@ pub fn with_renames(changed: Vec<ChangedFile>, renames: &[(String, String)]) -> 
         .map(|f| match renames.iter().find(|(_, to)| *to == f.path) {
             Some((from, _)) => ChangedFile {
                 path: f.path.clone(),
-                kind: ChangeKind::Renamed,
-                from: Some(from.clone()),
+                kind: ChangeKind::Renamed { from: from.clone() },
             },
             None => f.clone(),
         })
@@ -500,7 +510,6 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
             files.push(ChangedFile {
                 path: path.to_owned(),
                 kind,
-                from: None,
             });
         }
     }
@@ -520,10 +529,10 @@ pub fn describe_changes(
     let mut text = String::new();
     for change in changes {
         let path = &change.path;
-        let from = change.from.as_ref().unwrap_or(path);
+        let from = change.renamed_from().unwrap_or(path);
         let (old_name, new_name) = (format!("a/{from}"), format!("b/{path}"));
         let mut file = format!("diff --git {old_name} {new_name}\n");
-        let (old_name, new_name) = match change.kind {
+        let (old_name, new_name) = match &change.kind {
             ChangeKind::Added => {
                 file.push_str("new file mode 100644\n");
                 ("/dev/null", new_name.as_str())
@@ -532,7 +541,7 @@ pub fn describe_changes(
                 file.push_str("deleted file mode 100644\n");
                 (old_name.as_str(), "/dev/null")
             }
-            ChangeKind::Renamed => {
+            ChangeKind::Renamed { from } => {
                 file.push_str(&format!("rename from {from}\nrename to {path}\n"));
                 (old_name.as_str(), new_name.as_str())
             }
@@ -1315,12 +1324,10 @@ mod tests {
                 ChangedFile {
                     path: "a/b/new.typ".into(),
                     kind: ChangeKind::Added,
-                    from: None,
                 },
                 ChangedFile {
                     path: "main.typ".into(),
                     kind: ChangeKind::Modified,
-                    from: None,
                 },
             ]
         );
@@ -1540,7 +1547,6 @@ mod tests {
             [ChangedFile {
                 path: "main.typ".into(),
                 kind: ChangeKind::Modified,
-                from: None,
             }]
         );
         assert!(matches!(

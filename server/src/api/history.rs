@@ -120,7 +120,7 @@ impl LogEntry {
         texts.extend(branches.iter().map(|name| name.to_lowercase()));
         for file in files {
             texts.push(file.path.to_lowercase());
-            texts.extend(file.from.as_ref().map(|from| from.to_lowercase()));
+            texts.extend(file.renamed_from().map(str::to_lowercase));
         }
         words
             .iter()
@@ -189,7 +189,6 @@ fn saved_entry(saved: db::SavedEntry) -> LogEntry {
         files: vec![ChangedFile {
             path: saved.path,
             kind: ops::ChangeKind::Modified,
-            from: None,
         }],
         author: LogAuthor {
             id: Some(saved.user_id),

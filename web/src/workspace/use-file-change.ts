@@ -17,7 +17,7 @@ export const uncommittedPaths = ({ changes, settled }: SessionView) => [...new S
 export function useFileChange(slug: string, session: SessionView, path: string, { enabled = true, withImages = false } = {}) {
   const change = session.changes.find((c) => c.path === path)
   const blob = session.files.find((f) => f.path === path)?.blob ?? ''
-  const oldPath = change?.from ?? path
+  const oldPath = change?.kind === 'renamed' ? change.from : path
   const isRead = enabled && !!change && (withImages || !isImage(path))
   const base = useQuery({
     ...sessionContentQuery(slug, session.id, 'base', oldPath, session.base_commit),
