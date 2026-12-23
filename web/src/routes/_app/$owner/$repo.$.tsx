@@ -37,7 +37,8 @@ import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, filesOf, type HistoryAbout, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
-import { foldersKey, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
+import { leftovers } from '@/lib/leftovers'
+import { endEditing, foldersKey, type Present } from '@/lib/live'
 import { nameOf } from '@/lib/paths'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
@@ -74,7 +75,7 @@ import { ChangesPane, type Jump } from '@/workspace/changes-pane'
 import { ChangesMenu, type CommitForm, emptyForm, formAfterMove } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
-import { KeptTextsBanner } from '@/workspace/kept-texts'
+import { LeftoverTexts, useLeftovers } from '@/workspace/leftover-texts'
 import { isRefusal, NoAccess } from '@/workspace/no-access'
 import { useNoticeToasts } from '@/workspace/notices'
 import { useOpenTabs } from '@/workspace/open-tabs'
@@ -303,6 +304,9 @@ function Workspace({ slug }: { slug: string }) {
     // The list of changes can be what the address was for.
     go(next, { committing: address ? undefined : isCommitOpen || undefined }, !address || isSameAddress(next, address))
   }
+  const unsendable = useLeftovers(slug)
+  // Its tab shows it, and stays until it is dismissed: nothing else leads there once the file is gone.
+  useEffect(() => unsendable.forEach(({ path }) => list.openToStay(fileIn('now', path))), [unsendable, list, tabs])
   const show = (path: string) => open(fileIn(commit, path))
   /** For a link inside what is open, which stays. */
   function follow(next: Address) {
@@ -494,12 +498,14 @@ function Workspace({ slug }: { slug: string }) {
 
   const ended = useEffectEvent(async () => {
     switchTo(false)
+    // Someone else may see something else everywhere.
+    if (socket?.ended === 'someone-else') return queryClient.invalidateQueries()
     try {
       await queryClient.fetchQuery({ ...workspaceQuery(slug), retry: false })
     } catch {
       return
     }
-    toast({ tone: 'bad', title: 'Editing was closed', detail: `Someone discarded everything that was not committed. This is ${branch}.` })
+    if (socket?.ended === 'discarded') toast({ tone: 'bad', title: 'Editing was closed', detail: `Someone discarded everything that was not committed. This is ${branch}.` })
   })
   useEffect(() => {
     if (connection === 'ended') void ended()
@@ -507,14 +513,14 @@ function Workspace({ slug }: { slug: string }) {
 
   const liveId = workspace.sessions[0]?.id
   const lowered = useEffectEvent((id: string) => {
-    const hasUnsent = hasUnsentEdits(id)
-    void keepUnsentTexts(slug, id, 'read-only')
+    endEditing(id, 'read-only')
+    const hasUnsent = leftovers.of(slug).length > 0
     if (!isEditing && !hasUnsent) return
     if (isEditing) switchTo(false)
     toast({
       tone: 'bad',
       title: 'You can only view this workspace now',
-      detail: hasUnsent ? "Your last edits couldn't be sent. They are kept in this browser." : undefined,
+      detail: hasUnsent ? "Your last edits couldn't be sent. Copy them before you close this tab." : undefined,
     })
   })
   useEffect(() => {
@@ -977,7 +983,7 @@ function Workspace({ slug }: { slug: string }) {
           <StatusBar roomy>
             {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
             {sessionId && connection === 'signed-out' && (
-              <StatusItem href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
+              <StatusItem isNewWindow href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
             )}
             {vim && (isUncommittedOpen || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} hrefOf={hrefOfProblem} />
@@ -987,7 +993,7 @@ function Workspace({ slug }: { slug: string }) {
           </StatusBar>
         }
       >
-        {socket && session && file && !isImage(file) && !isFileInEditor && (
+        {socket && session && file && (isImage(file) || !isFileInEditor) && (
           <FollowRename key={`${file} ${exists}`} socket={socket} path={file} onMoved={(to) => followOpenFile(session.id, file, to)} />
         )}
         {socket && session && !chosen && lastPreviewed && lastPreviewed !== file && (
@@ -1003,7 +1009,7 @@ function Workspace({ slug }: { slug: string }) {
                 </IconButton>
               </div>
             </div>
-            <KeptTextsBanner slug={slug} />
+            {file && !browsed && <LeftoverTexts leftovers={unsendable.filter(({ path }) => path === file)} />}
             {browsed && (
               <Banner
                 action={

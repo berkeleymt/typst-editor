@@ -1,7 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 
 import { logout, meQuery } from '../lib/api'
-import { hasUnsentText, SIGNED_OUT } from '../lib/live'
+import { hasUnsentText, loseUnsentText, SIGNED_OUT } from '../lib/live'
 import { Avatar } from '../ui/avatar'
 import { Button } from '../ui/button'
 import { Menu } from '../ui/menu'
@@ -13,13 +13,14 @@ export function AccountMenu() {
   if (!me) return null
 
   async function signOut() {
-    if (hasUnsentText() && !window.confirm('Some of your edits haven’t reached the server yet. Sign out and lose them?')) return
+    if (hasUnsentText() && !window.confirm('Some of your edits haven’t reached the server. Sign out and lose them?')) return
     try {
       await logout()
     } catch (e) {
       toastError("Couldn't sign you out", e)
       return
     }
+    loseUnsentText()
     const tabs = new BroadcastChannel(SIGNED_OUT)
     tabs.postMessage(null)
     tabs.close()

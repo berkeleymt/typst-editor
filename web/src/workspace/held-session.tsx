@@ -1,7 +1,7 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createContext, type ReactNode, use, useEffect, useMemo, useState } from 'react'
 
-import { sessionQuery } from '@/lib/api'
+import { meQuery, sessionQuery } from '@/lib/api'
 import { SessionSocket } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 
@@ -15,11 +15,20 @@ const HeldSession = createContext<Held>({ socket: null, join: () => {} })
  */
 export function HoldSession({ slug, children }: { slug: string; children: ReactNode }) {
   const queryClient = useQueryClient()
+  const { data: me } = useSuspenseQuery(meQuery)
+  // Signed out, the last one stays: their edits are sent once they sign in again.
+  const [person, setPerson] = useState(me?.id)
+  if (me && me.id !== person) setPerson(me.id)
   const [session, join] = useState<string | null>(null)
   const socket = useResource(
-    () => (session ? new SessionSocket(slug, session, () => void queryClient.invalidateQueries(sessionQuery(slug, session))) : null),
-    (socket) => socket?.close(),
-    [slug, session, queryClient],
+    () => {
+      if (!session || !person) return null
+      const socket = SessionSocket.of(slug, session, person)
+      socket.enter(() => void queryClient.invalidateQueries(sessionQuery(slug, session)))
+      return socket
+    },
+    (socket) => socket?.leave(),
+    [slug, session, person, queryClient],
   )
   const held = useMemo(() => ({ socket, join }), [socket])
   return <HeldSession value={held}>{children}</HeldSession>
