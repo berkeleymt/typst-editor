@@ -572,8 +572,10 @@ test('a file that was not open yet opens once connected again', async ({ startSe
   await expect.poll(() => bob.text()).toBe('Other')
 })
 
+const LONG = '\nMore'.repeat(60)
+
 test('text from a file deleted twice is kept both times', async ({ startSession }) => {
-  const [alice, bob] = await startSession({ ...FILES, 'main.typ': 'First' }, 'Alice', 'Bob')
+  const [alice, bob] = await startSession({ ...FILES, 'main.typ': `First${LONG}` }, 'Alice', 'Bob')
   await bob.open('main.typ')
   const deleteWhileTyping = async () => {
     bob.network.goSilent()
@@ -582,16 +584,24 @@ test('text from a file deleted twice is kept both times', async ({ startSession 
     bob.network.recover()
   }
   await deleteWhileTyping()
-  await expect.poll(() => bob.leftovers()).toEqual([{ path: 'main.typ', text: 'First late' }])
-  await alice.replace('main.typ', 'Second')
-  await expect(bob.content).toHaveText('Second')
+  await expect.poll(() => bob.leftovers()).toEqual([{ path: 'main.typ', text: `First late${LONG}` }])
+  await alice.replace('main.typ', `Second${LONG}`)
+  await expect(bob.content).toContainText('Second')
   await deleteWhileTyping()
   await expect
     .poll(() => bob.leftovers())
     .toEqual([
-      { path: 'main.typ', text: 'First late' },
-      { path: 'main.typ', text: 'Second late' },
+      { path: 'main.typ', text: `First late${LONG}` },
+      { path: 'main.typ', text: `Second late${LONG}` },
     ])
+
+  // Two long ones still leave room for the file.
+  await bob.page.setViewportSize({ width: 1400, height: 600 })
+  await expect(bob.content).toHaveCount(0)
+  await alice.replace('main.typ', 'Third')
+  await expect(bob.content).toHaveText('Third')
+  const height = await bob.page.locator('.cm-editor').evaluate((editor) => editor.getBoundingClientRect().height)
+  expect(height).toBeGreaterThan(200)
 })
 
 test('"Saved" waits for offline edits in files that are no longer open', async ({ startSession, server }) => {

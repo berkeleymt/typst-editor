@@ -10,7 +10,9 @@ import { toast } from '@/ui/toast'
 import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
-  text: { flexShrink: 0, maxHeight: '40%', overflow: 'auto', backgroundColor: color.panel, borderBottomWidth: 1, borderColor: color.line },
+  // Together, so that the file below always has room.
+  all: { flexShrink: 0, maxHeight: '50%', overflow: 'auto' },
+  text: { maxHeight: 240, overflow: 'auto', backgroundColor: color.panel, borderBottomWidth: 1, borderColor: color.line },
 })
 
 const why: Record<LeftoverReason, string> = {
@@ -28,7 +30,14 @@ export function useLeftovers(slug: string): Leftover[] {
 }
 
 /** Each with the whole file as this tab last had it, until it is dismissed. */
-export const LeftoverTexts = ({ leftovers }: { leftovers: Leftover[] }) => leftovers.map((leftover) => <LeftoverText key={leftover.id} leftover={leftover} />)
+export const LeftoverTexts = ({ leftovers }: { leftovers: Leftover[] }) =>
+  leftovers.length > 0 && (
+    <div {...stylex.props(styles.all)}>
+      {leftovers.map((leftover) => (
+        <LeftoverText key={leftover.id} leftover={leftover} />
+      ))}
+    </div>
+  )
 
 function LeftoverText({ leftover }: { leftover: Leftover }) {
   const { path, text, reason } = leftover
