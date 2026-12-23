@@ -29,6 +29,8 @@ pub struct ResolvedConflict {
     pub theirs: String,
     /// The files it settled.
     pub paths: Vec<String>,
+    /// What the default branch calls those of them that the session renamed.
+    pub theirs_paths: BTreeMap<String, String>,
     /// Who edited those files in the session.
     pub ours_by: Vec<String>,
     /// Who committed the default branch's side: the authors of its commits to
@@ -89,6 +91,11 @@ fn resolved_conflict(
             .map(|path| Some(tree.as_ref()?.get_path(Path::new(path)).ok()?.id()))
             .collect()
     };
+    let named = paths.iter().zip(&before);
+    let theirs_paths = named
+        .filter(|(path, before)| path != *before)
+        .map(|(path, before)| (path.clone(), (*before).clone()))
+        .collect();
     let mut theirs_by: Vec<String> = Vec::new();
     let mut at = theirs.clone();
     let mut is_past_fork = false;
@@ -109,6 +116,7 @@ fn resolved_conflict(
     Some(ResolvedConflict {
         ours: ours.id().to_string(),
         theirs: theirs.id().to_string(),
+        theirs_paths,
         paths,
         ours_by,
         theirs_by,

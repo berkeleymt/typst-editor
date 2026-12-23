@@ -390,3 +390,54 @@ async fn a_session_that_cannot_move_onto_main_stays_as_it_was() {
         ["a.typ", "papers/cover.typ", "papers/waiver.typ"]
     );
 }
+
+/// Both renamed a file: the conflict says so, and either name can be taken.
+/// History finds main's version under main's name.
+#[tokio::test]
+async fn a_file_both_renamed_gets_the_name_that_is_picked() {
+    let app = App::start().await;
+    let ada = app.staff("ada").await;
+    let sides = Sides::new(&app, &ada, "docs", START).await;
+    for (from, ours, mains) in [("a.typ", "a2.typ", "a3.typ"), ("b.typ", "b2.typ", "b3.typ")] {
+        sides.session.rename(from, ours).await.ok();
+        sides.change_main(&format!("git mv {from} {mains}")).await;
+        let conflict = sides.session.conflict(ours).await;
+        assert_eq!(conflict["kind"], "sides");
+        assert_eq!(conflict["theirs_path"], mains);
+    }
+    sides.session.resolve("a2.typ", "theirs").await.ok();
+    sides.session.resolve("b2.typ", "mine").await.ok();
+    let files = sides.session.files().await;
+    let has = |path: &str| files.iter().any(|file| file == path);
+    assert!(has("a3.typ") && !has("a2.typ"), "{files:?}");
+    assert!(has("b2.typ") && !has("b3.typ"), "{files:?}");
+
+    sides.session.commit("Ours").await.ok();
+    assert_eq!(sides.remote.read("b3.typ"), None);
+    let history = ada.log("docs", "commit", "path=b2.typ").await;
+    let settled = &history[0]["resolved"];
+    assert_eq!(settled["theirs_paths"]["b2.typ"], "b3.typ");
+}
+
+/// Main puts a file where the session has a folder with a changed file: the
+/// folder stays, and so do the documents of the other files in it.
+#[tokio::test]
+async fn an_open_file_in_a_folder_that_is_kept_stays_open() {
+    let app = App::start().await;
+    let ada = app.staff("ada").await;
+    let sides = Sides::new(&app, &ada, "docs", START).await;
+    let mut live = sides.session.live().await;
+    let text = live.open("forms/cover.typ").await;
+    sides
+        .session
+        .write("forms/waiver.typ", "Ours.\n")
+        .await
+        .ok();
+
+    sides.change_main("rm -r forms; txt forms flat").await;
+    sides.session.conflict("forms").await;
+    live.append("forms/cover.typ", "Ours.\n").await;
+    let after = format!("{text}Ours.\n");
+    sides.session.saved("forms/cover.typ", &after).await;
+    assert!(!live.closed.contains("forms/cover.typ"));
+}

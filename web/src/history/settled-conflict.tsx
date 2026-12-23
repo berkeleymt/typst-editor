@@ -35,10 +35,11 @@ type Props = {
 /** Both originals of a settled conflict side by side, and what was committed below. */
 export function SettledConflict({ slug, commit, conflict, path, onRestore, isRestoring }: Props) {
   const ours = useQuery(contentQuery(slug, { commit: conflict.ours }, path))
-  const theirs = useQuery(contentQuery(slug, { commit: conflict.theirs }, path))
+  const theirsPath = conflict.theirs_paths[path] ?? path
+  const theirs = useQuery(contentQuery(slug, { commit: conflict.theirs }, theirsPath))
   const result = useQuery(contentQuery(slug, { commit }, path))
   const oursImage = useMemo(() => imageOf(ours.data, path), [ours.data, path])
-  const theirsImage = useMemo(() => imageOf(theirs.data, path), [theirs.data, path])
+  const theirsImage = useMemo(() => imageOf(theirs.data, theirsPath), [theirs.data, theirsPath])
   const resultImage = useMemo(() => imageOf(result.data, path), [result.data, path])
   const error = ours.error ?? theirs.error ?? result.error
   if (error) return <Note>Couldn't load this conflict: {error.message}</Note>

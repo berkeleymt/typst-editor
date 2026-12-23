@@ -688,6 +688,8 @@ pub fn squash(
 #[ts(export)]
 pub struct Conflict {
     pub path: String,
+    /// What the default branch renamed the file to, if the session gave it another name.
+    pub theirs_path: Option<String>,
     /// Identifies what the session has there, a deletion included, to send
     /// back when settling so that text typed since isn't overwritten.
     pub mine_version: String,
@@ -756,8 +758,13 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
             let theirs = theirs_at.map_or(Ok(Side::Deleted), |path| side(&trees.main, path))?;
             let is_linked = mine_at.is_some_and(|path| is_link(&trees.ours, path))
                 || theirs_at.is_some_and(|path| is_link(&trees.main, path));
+            let theirs_path = theirs_at.filter(|path| {
+                mine_at.is_some_and(|mine| mine != *path) && clash.base.as_deref() != Some(*path)
+            });
             let between = match (mine, theirs) {
-                (Side::Text { text: mine }, Side::Text { text: theirs }) if !is_linked => {
+                (Side::Text { text: mine }, Side::Text { text: theirs })
+                    if !is_linked && !(theirs_path.is_some() && mine == theirs) =>
+                {
                     let base = match &clash.base {
                         Some(path) => side(&trees.base, path)?,
                         None => Side::Deleted,
@@ -777,6 +784,7 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
                 mine_version: trees.mine_version(&clash),
                 theirs_version: trees.theirs_version(&clash),
                 path: clash.path().to_owned(),
+                theirs_path: theirs_path.map(str::to_owned),
             })
         })
         .collect()
