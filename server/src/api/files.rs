@@ -16,7 +16,7 @@ use crate::{
     auth::perms::{Access, Read, Write},
     db,
     git::ops::{self, Change, Document, Documents, Open},
-    open_commit,
+    open_commit::{self, Replaced},
 };
 
 /// Uploads (images, fonts) go through the same route as text.
@@ -150,7 +150,7 @@ async fn duplicate(
     let copy = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Option<(String, Documents)>> = async {
+            let done: anyhow::Result<Option<(String, Replaced)>> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let copied = repo
                     .run(move |r| ops::duplicate_file(r, open, &path, &author))
@@ -169,11 +169,11 @@ async fn duplicate(
                     Some(by),
                 )
                 .await?;
-                Ok(Some((copy, now.documents)))
+                Ok(Some((copy, now)))
             }
             .await;
             match done {
-                Ok(Some((copy, renamed))) => (Ok(Some(copy)), Some(renamed)),
+                Ok(Some((copy, now))) => (Ok(Some(copy)), Some(now)),
                 Ok(None) => (Ok(None), None),
                 Err(e) => (Err(e), None),
             }
@@ -205,7 +205,7 @@ async fn autosave(
     let refused: Option<anyhow::Error> = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Result<Documents, anyhow::Error>> = async {
+            let done: anyhow::Result<Result<Replaced, anyhow::Error>> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let changed = repo
                     .run(move |r| ops::change_files(r, open, &[change], &author))
@@ -223,11 +223,11 @@ async fn autosave(
                 let now =
                     open_commit::replace(&db, &repo, session_id, open, changed, renamed, Some(by))
                         .await?;
-                Ok(Ok(now.documents))
+                Ok(Ok(now))
             }
             .await;
             match done {
-                Ok(Ok(renamed)) => (Ok(None), Some(renamed)),
+                Ok(Ok(now)) => (Ok(None), Some(now)),
                 Ok(Err(refused)) => (Ok(Some(refused)), None),
                 Err(e) => (Err(e), None),
             }

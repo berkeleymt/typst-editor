@@ -355,7 +355,7 @@ async fn a_session_that_cannot_move_onto_main_stays_as_it_was() {
     let mut db = PgConnection::connect(&app.db).await.unwrap();
     let kept = async |db: &mut PgConnection| -> Vec<String> {
         let paths = "SELECT open_commit FROM edit_sessions
-             UNION ALL (SELECT path FROM live_docs ORDER BY path)
+             UNION ALL (SELECT path FROM documents ORDER BY path)
              UNION ALL (SELECT path FROM open_commit_authors ORDER BY path)";
         sqlx::query_scalar(paths).fetch_all(db).await.unwrap()
     };

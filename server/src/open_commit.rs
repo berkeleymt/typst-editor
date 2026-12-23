@@ -3,15 +3,16 @@
 //! to stay before a session points at it, and goes after. A server that dies in
 //! between leaves a commit nobody uses, never a session without one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use git2::Oid;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    db::{self, Authors},
+    collab::text::{self, set_text, unix_lines},
+    db::{self, Authors, DocumentNow},
     git::{
         RepoHandle, Repos,
         ops::{self, Documents},
@@ -21,13 +22,24 @@ use crate::{
 /// What a session's files are after a change.
 pub struct Replaced {
     pub open: ops::Open,
-    /// Where the documents of files that are called something else now went.
-    pub documents: Documents,
+    /// The files that are called something else now, or whose document is gone.
+    pub renamed: Documents,
+    /// The documents that are different now.
+    pub documents: Vec<Followed>,
+}
+
+/// A document that a change to the session's files changed.
+pub struct Followed {
+    pub id: Uuid,
+    /// The file it is of now; none if that is gone or no longer text.
+    pub path: Option<String>,
+    /// The edit that makes it read like its file.
+    pub edit: Option<Vec<u8>>,
 }
 
 /// A document whose text is in the open commit now.
 pub struct Saved {
-    pub doc_id: Uuid,
+    pub id: Uuid,
     pub path: String,
     pub snapshot: Vec<u8>,
     /// The ids of who typed in it.
@@ -49,10 +61,10 @@ pub async fn replace(
     by: Option<String>,
 ) -> Result<Replaced> {
     if to == from {
-        let documents = renamed;
         return Ok(Replaced {
             open: from,
-            documents,
+            renamed,
+            documents: Vec::new(),
         });
     }
     let edits = repo.run(move |r| {
@@ -63,7 +75,7 @@ pub async fn replace(
         Ok(changed.map(|file| (file.path, by.clone())).collect())
     });
     let edits = edits.await?;
-    replace_with(db, repo, session, from, to, renamed, edits, &[]).await
+    replace_with(db, repo, session, from, to, renamed, edits, HashMap::new()).await
 }
 
 /// The same, where `to` has what was typed in the documents `saved`.
@@ -75,17 +87,18 @@ pub async fn replace_typed(
     to: ops::Open,
     saved: Vec<Saved>,
 ) -> Result<Replaced> {
-    let (mut edits, mut snapshots) = (Authors::new(), Vec::new());
+    let (mut edits, mut snapshots) = (Authors::new(), HashMap::new());
     for doc in saved {
         let authors = doc.authors.into_iter();
         edits.extend(authors.map(|user| (doc.path.clone(), user)));
-        snapshots.push((doc.doc_id, doc.snapshot));
+        snapshots.insert(doc.id, doc.snapshot);
     }
     let renamed = Documents::new();
-    replace_with(db, repo, session, from, to, renamed, edits, &snapshots).await
+    replace_with(db, repo, session, from, to, renamed, edits, snapshots).await
 }
 
-/// `edits` are by the paths in `to`.
+/// `edits` are by the paths in `to`, and `typed` the snapshots of the documents
+/// with text that is new in it.
 #[allow(clippy::too_many_arguments)]
 async fn replace_with(
     db: &PgPool,
@@ -95,14 +108,15 @@ async fn replace_with(
     to: ops::Open,
     renamed: Documents,
     edits: Authors,
-    saved: &[(Uuid, Vec<u8>)],
+    mut typed: HashMap<Uuid, Vec<u8>>,
 ) -> Result<Replaced> {
-    let with_document = db::documents(db, session).await?;
+    let had = db::documents(db, session).await?;
+    let is_typed: BTreeSet<Uuid> = typed.keys().copied().collect();
     let authors = db::open_commit_authors(db, session).await?;
-    let (open, documents, authors) = repo
+    let (open, renamed, files, authors) = repo
         .run(move |r| {
-            let named_now = |path: &String| ops::name_after(&renamed, path);
-            let with_document = with_document.iter().filter_map(named_now).collect();
+            let named_now = |(_, path): &(Uuid, String)| ops::name_after(&renamed, path);
+            let with_document = had.iter().filter_map(named_now).collect();
             let (open, moved) = to.onto(r, to.main, &with_document)?;
             ops::Open::read(r, open.id)?;
             if open != from {
@@ -119,17 +133,118 @@ async fn replace_with(
                 .into_iter()
                 .filter(|(path, _)| changed.contains(path))
                 .collect();
-            Ok((open, ops::then(renamed, moved), authors))
+            let renamed = ops::then(renamed, moved);
+            let mut files = Vec::new();
+            for (id, path) in had {
+                // The commit whose file the document reads the same as.
+                let same = if is_typed.contains(&id) { to } else { from };
+                let now = File::after(r, same.id, &path, open.id, &renamed)?;
+                if now != File::Same || is_typed.contains(&id) {
+                    files.push((id, path, now));
+                }
+            }
+            Ok((open, renamed, files, authors))
         })
         .await?;
-    db::replace_open_commit(db, session, from.id, open.id, &documents, &authors, saved).await?;
+    let (mut stored, mut documents) = (Vec::new(), Vec::new());
+    for (id, was, file) in files {
+        let mut snapshot = typed.remove(&id);
+        let mut edit = None;
+        let path = match file {
+            File::Gone => None,
+            File::Same => Some(was),
+            File::At { path, text } => {
+                if let Some(text) = text {
+                    let doc = match &snapshot {
+                        Some(snapshot) => text::read(snapshot, &[])?,
+                        None => {
+                            let stored = db::load_document(db, session, id).await?;
+                            let stored = stored.context("a document went away")?;
+                            text::read(&stored.snapshot, &stored.updates)?
+                        }
+                    };
+                    edit = set_text(&doc, &text)?;
+                    if edit.is_some() {
+                        snapshot = Some(text::whole(&doc));
+                    }
+                }
+                Some(path)
+            }
+        };
+        stored.push(DocumentNow {
+            id,
+            path: path.clone(),
+            snapshot,
+        });
+        documents.push(Followed { id, path, edit });
+    }
+    db::replace_open_commit(db, session, from.id, open.id, &stored, &authors).await?;
     if open != from {
         let let_go = repo.run(move |r| ops::let_go(r, session, from.id)).await;
         if let Err(e) = let_go {
             tracing::warn!(%session, "removing the ref of a replaced open commit: {e:#}");
         }
     }
-    Ok(Replaced { open, documents })
+    Ok(Replaced {
+        open,
+        renamed,
+        documents,
+    })
+}
+
+/// What became of a document's file.
+#[derive(PartialEq)]
+enum File {
+    Same,
+    /// It has this name now, and this text if that is another.
+    At {
+        path: String,
+        text: Option<String>,
+    },
+    /// It was deleted, or isn't text any more.
+    Gone,
+}
+
+impl File {
+    /// What the file `path` of `before` is in `after`, where files were `renamed`.
+    fn after(
+        r: &git2::Repository,
+        before: Oid,
+        path: &str,
+        after: Oid,
+        renamed: &Documents,
+    ) -> Result<Self> {
+        let Some(now) = ops::name_after(renamed, path) else {
+            return Ok(Self::Gone);
+        };
+        let entry = ops::file_entry(r, after, &now)?;
+        if entry.is_some() && entry == ops::file_entry(r, before, path)? {
+            return Ok(if now == path {
+                Self::Same
+            } else {
+                Self::At {
+                    path: now,
+                    text: None,
+                }
+            });
+        }
+        Ok(match text_file(r, after, &now)? {
+            None => Self::Gone,
+            Some(text) => Self::At {
+                path: now,
+                text: Some(text),
+            },
+        })
+    }
+}
+
+/// The file at `commit`, if it exists and is text, with `\n` line endings: the
+/// editor drops each `\r`, so its offsets would not match a text that kept them.
+/// Saving what was typed puts `\r\n` back.
+pub fn text_file(r: &git2::Repository, commit: Oid, path: &str) -> Result<Option<String>> {
+    let bytes = ops::read_file(r, commit, path)?;
+    let text = bytes.and_then(|bytes| String::from_utf8(bytes).ok());
+    Ok(text.map(|text| unix_lines(&text)))
 }
 
 /// Whoever changed a moved file counts for its new name too. They stay at the

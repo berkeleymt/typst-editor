@@ -14,7 +14,7 @@ use crate::{
         RepoHandle,
         ops::{self, Documents, Entry, Open},
     },
-    open_commit,
+    open_commit::{self, Replaced},
 };
 
 /// What to make of an open commit.
@@ -105,7 +105,7 @@ where
     let (db, repo, session) = (state.db.clone(), repo.clone(), session.id);
     let (author, by, replacer) = (author(user), user.id.clone(), user.id.clone());
     let job = move || async move {
-        let done: Result<(Answer<T, E>, Option<Documents>)> = async {
+        let done: Result<(Answer<T, E>, Option<Replaced>)> = async {
             let open = open_now(&db, &repo, session).await?;
             let (answer, amend) = match repo.run(move |r| decide(r, open)).await? {
                 Ok(decided) => decided,
@@ -153,11 +153,11 @@ where
                 kept,
                 replaced,
             };
-            Ok((Ok((answer, Amended::Done(done))), Some(now.documents)))
+            Ok((Ok((answer, Amended::Done(done))), Some(now)))
         }
         .await;
         match done {
-            Ok((answer, documents)) => (Ok(answer), documents),
+            Ok((answer, now)) => (Ok(answer), now),
             Err(e) => (Err(e), None),
         }
     };

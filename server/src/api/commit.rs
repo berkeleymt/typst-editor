@@ -18,7 +18,8 @@ use crate::{
     auth::perms::{Access, Write},
     db,
     git::ops::{self, Author, Documents},
-    open_commit, sync,
+    open_commit::{self, Replaced},
+    sync,
 };
 
 /// How often a commit is retried when someone else pushes at the same moment.
@@ -73,7 +74,7 @@ async fn commit(
     let outcome = state
         .collab
         .exclusive(&ctx, move || async move {
-            let outcome: anyhow::Result<Option<(Outcome, Option<Documents>)>> = async {
+            let outcome: anyhow::Result<Option<(Outcome, Option<Replaced>)>> = async {
                 let open = open_now(&db, &repo, session_id).await?;
 
                 // Credit everyone who edited the files being committed, not
@@ -120,7 +121,8 @@ async fn commit(
                         };
                         let mut now = open;
                         let mut renamed = Documents::new();
-                        let mut documents: BTreeSet<String> = documents.into_iter().collect();
+                        let mut documents: BTreeSet<String> =
+                            documents.into_iter().map(|(_, path)| path).collect();
                         let mut attempt = 1;
                         loop {
                             // Start from what the remote has now.
@@ -165,15 +167,18 @@ async fn commit(
                 let now = open_commit::replace(&db, &repo, session_id, open, after, renamed, None)
                     .await?;
                 if matches!(outcome, Ok(Some(_))) {
-                    db::record_edit(&db, session_id).await?;
+                    // The commit is made, so this must not make it look failed.
+                    if let Err(e) = db::record_edit(&db, session_id).await {
+                        tracing::warn!(session = %session_id, "noting a commit: {e:#}");
+                    }
                 }
-                Ok(Some((outcome, (now.open != open).then_some(now.documents))))
+                Ok(Some((outcome, (now.open != open).then_some(now))))
             }
             .await;
             // Changes from outside the session may have come in, even if there
             // was nothing to commit.
             match outcome {
-                Ok(Some((outcome, renamed))) => (Ok(Some(outcome)), renamed),
+                Ok(Some((outcome, now))) => (Ok(Some(outcome)), now),
                 Ok(None) => (Ok(None), None),
                 Err(e) => (Err(e), None),
             }
