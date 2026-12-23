@@ -4,6 +4,7 @@
 //! that was applied, so when something fails, the browsers concerned are cut off
 //! and catch up as they connect again.
 
+mod old_tabs;
 pub mod text;
 mod wire;
 
@@ -24,17 +25,18 @@ use tokio::{
     time::Instant,
 };
 use uuid::Uuid;
-use wire::Kind;
+use wire::FromBrowser;
 use yrs::{
     Doc, ReadTxn, StateVector, Text, Transact,
     updates::{decoder::Decode, encoder::Encode},
 };
 
+use self::old_tabs::Kind;
 use crate::{
     db::{self, User},
     git::{
         RepoHandle,
-        ops::{self, Author, Change},
+        ops::{self, Author, Change, Document, Documents},
     },
     open_commit::{self, Followed, Replaced},
 };
@@ -70,6 +72,7 @@ enum Cmd {
         conn: ConnId,
         user: User,
         can_edit: bool,
+        names: Names,
         out: mpsc::Sender<Out>,
     },
     Leave {
@@ -88,6 +91,12 @@ enum Cmd {
     Received {
         conn: ConnId,
     },
+    /// Edits that came in a request instead, as their page was going away.
+    Edits {
+        user: User,
+        bytes: Vec<u8>,
+        done: oneshot::Sender<Result<()>>,
+    },
     Flush {
         done: oneshot::Sender<Result<()>>,
     },
@@ -98,6 +107,14 @@ enum Cmd {
     Notify {
         text: String,
     },
+}
+
+/// What a browser calls documents.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Names {
+    Ids,
+    /// It is a tab from before they had ids of their own.
+    Paths,
 }
 
 /// Runs once the session's live edits are in git (or with why they aren't),
@@ -184,7 +201,13 @@ impl Collab {
             .clone()
     }
 
-    pub async fn join(&self, ctx: &SessionCtx, user: User, can_edit: bool) -> Result<Connection> {
+    pub async fn join(
+        &self,
+        ctx: &SessionCtx,
+        user: User,
+        can_edit: bool,
+        names: Names,
+    ) -> Result<Connection> {
         let conn = {
             let mut next = self.next_conn.lock().unwrap();
             *next += 1;
@@ -197,12 +220,24 @@ impl Collab {
                 conn,
                 user,
                 can_edit,
+                names,
                 out: out_tx,
             })
             .await
             .ok()
             .context("the session task stopped")?;
         Ok(Connection { conn, session, out })
+    }
+
+    /// Stores and applies what a browser couldn't be sure had arrived.
+    pub async fn edits(&self, ctx: &SessionCtx, user: User, bytes: Vec<u8>) -> Result<()> {
+        let (done, result) = oneshot::channel();
+        let sent = self
+            .session(ctx)
+            .send(Cmd::Edits { user, bytes, done })
+            .await;
+        sent.ok().context("the session task stopped")?;
+        result.await.context("the session task stopped")?
     }
 
     /// Writes every live edit to the session's open commit now.
@@ -258,6 +293,7 @@ impl Collab {
 struct Conn {
     user: User,
     can_edit: bool,
+    names: Names,
     out: mpsc::Sender<Out>,
     /// Per document: the awareness clients this browser announced, with their
     /// latest clocks, and its latest announcement to replay to newcomers.
@@ -450,6 +486,7 @@ impl Session {
                 conn,
                 user,
                 can_edit,
+                names,
                 out,
             } => {
                 self.conns.insert(
@@ -457,6 +494,7 @@ impl Session {
                     Conn {
                         user,
                         can_edit,
+                        names,
                         out,
                         awareness: HashMap::new(),
                         looking_at: None,
@@ -491,6 +529,9 @@ impl Session {
                     self.tell_if_saved(conn);
                 }
             }
+            Cmd::Edits { user, bytes, done } => {
+                let _ = done.send(self.edits(&user, &bytes).await);
+            }
             Cmd::Flush { done } => {
                 let _ = done.send(self.flush().await);
             }
@@ -501,7 +542,7 @@ impl Session {
                 let (replaced, answer) = job(flushed).await;
                 match replaced {
                     Some(replaced) => {
-                        self.follow(replaced.documents);
+                        self.follow(replaced.documents, &replaced.renamed).await;
                         self.broadcast_all(TREE_CHANGED);
                     }
                     // A job that failed may have changed the files before that.
@@ -555,18 +596,136 @@ impl Session {
     }
 
     async fn frame(&mut self, conn: ConnId, bytes: &[u8]) -> Result<()> {
-        let frame = wire::decode(bytes)?;
+        if self
+            .conns
+            .get(&conn)
+            .is_some_and(|c| c.names == Names::Paths)
+        {
+            return self.old_frame(conn, bytes).await;
+        }
+        match wire::decode(bytes)? {
+            FromBrowser::Connect(versions) => self.connect(conn, versions).await,
+            FromBrowser::Open(path) => self.open(conn, path).await,
+            FromBrowser::Edit { id, count, update } => {
+                let Some(editor) = self.editor(conn, id) else {
+                    return Ok(());
+                };
+                self.edit(Some(conn), editor, id, update).await?;
+                self.send(conn, wire::stored(id, count));
+                Ok(())
+            }
+            FromBrowser::Cursor { id, update } => self.show_cursor(conn, id, update),
+            FromBrowser::Leave(id) => {
+                self.let_go(conn, id);
+                Ok(())
+            }
+        }
+    }
+
+    /// Makes both sides equal: the browser gets what it lacks of the documents it
+    /// has open, and what it needs to send the reverse.
+    async fn connect(&mut self, conn: ConnId, versions: Vec<(Uuid, &[u8])>) -> Result<()> {
+        let versions: HashMap<Uuid, &[u8]> = versions.into_iter().collect();
+        let mut documents = Vec::new();
+        // Going by what is here: a browser can name any number of others.
+        for (id, _) in db::documents(&self.db, self.ctx.id).await? {
+            let Some(theirs) = versions.get(&id) else {
+                continue;
+            };
+            if !self.load(id).await? {
+                continue;
+            }
+            db::document_opened(&self.db, id).await?;
+            let theirs = StateVector::decode_v1(theirs)?;
+            let doc = self.docs.get_mut(&id).expect("just loaded");
+            doc.subscribers.insert(conn);
+            let txn = doc.doc.transact();
+            let ours = txn.state_vector().encode_v1();
+            documents.push((id, ours, txn.encode_diff_v1(&theirs)));
+        }
+        let files = self.files(&Documents::new()).await?;
+        self.send(conn, wire::connected(&files, &documents));
+        for (id, _, _) in documents {
+            self.show_cursors_to(conn, id);
+        }
+        Ok(())
+    }
+
+    /// The path of every document of the session, and which files were `renamed`
+    /// just now, as the message that says so.
+    async fn files(&self, renamed: &Documents) -> Result<String> {
+        let documents: HashMap<Uuid, String> =
+            HashMap::from_iter(db::documents(&self.db, self.ctx.id).await?);
+        let moved: BTreeMap<&String, &String> = renamed
+            .iter()
+            .filter_map(|(from, document)| match document {
+                Document::MovedTo(to) => Some((from, to)),
+                Document::Dropped => None,
+            })
+            .collect();
+        let files = serde_json::json!({ "type": "files", "documents": documents, "moved": moved });
+        Ok(files.to_string())
+    }
+
+    /// Starts sending the browser what happens in a file.
+    async fn open(&mut self, conn: ConnId, path: &str) -> Result<()> {
+        let Some(id) = self.document_of(path).await? else {
+            self.send(conn, wire::opened(path, None));
+            return Ok(());
+        };
+        db::document_opened(&self.db, id).await?;
+        let doc = self.docs.get_mut(&id).expect("just loaded");
+        doc.subscribers.insert(conn);
+        let opened = wire::opened(path, Some((id, &whole(&doc.doc))));
+        self.send(conn, opened);
+        self.show_cursors_to(conn, id);
+        Ok(())
+    }
+
+    /// Shows a newcomer to a document who is already there.
+    fn show_cursors_to(&mut self, conn: ConnId, id: Uuid) {
+        let others = self.conns.iter().filter(|(other, _)| **other != conn);
+        let present: Vec<Vec<u8>> = others
+            .filter_map(|(_, c)| Some(c.awareness.get(&id)?.1.clone()))
+            .collect();
+        for cursor in present {
+            self.tell(conn, id, Kind::Awareness, &cursor);
+        }
+    }
+
+    /// Unsent edits from a page that is going away. Its connection may have
+    /// brought some of them already.
+    async fn edits(&mut self, user: &User, bytes: &[u8]) -> Result<()> {
+        let mut result = Ok(());
+        for (id, update) in wire::decode_edits(bytes)? {
+            let edited = match self.load(id).await {
+                Ok(true) => self.edit(None, user.clone(), id, update).await,
+                // Of a file that is gone, there is nobody left to tell.
+                Ok(false) => Ok(()),
+                Err(e) => Err(e),
+            };
+            // One that fails doesn't keep the others from being stored.
+            result = result.and(edited);
+        }
+        result
+    }
+
+    async fn old_frame(&mut self, conn: ConnId, bytes: &[u8]) -> Result<()> {
+        let frame = old_tabs::decode(bytes)?;
         let (path, payload) = (frame.path, frame.payload);
         if frame.kind == Kind::Open {
-            return self.open(conn, path, payload).await;
+            return self.old_open(conn, path, payload).await;
         }
         let of_path = |(_, doc): &(&Uuid, &LiveDoc)| doc.path == path;
         let Some(id) = self.docs.iter().find(of_path).map(|(id, _)| *id) else {
             return Ok(());
         };
         match frame.kind {
-            Kind::StateVector => self.sync(conn, id, payload),
-            Kind::Update => self.edit(conn, id, payload).await,
+            Kind::StateVector => self.old_sync(conn, id, payload),
+            Kind::Update => match self.editor(conn, id) {
+                Some(editor) => self.edit(Some(conn), editor, id, payload).await,
+                None => Ok(()),
+            },
             Kind::Awareness => self.show_cursor(conn, id, payload),
             // Only the server says where a file went.
             Kind::Open | Kind::Moved => Ok(()),
@@ -588,9 +747,9 @@ impl Session {
         }
     }
 
-    /// Starts sending the browser what happens in a file. `held` is the id of
+    /// `open` for an old tab. `held` is the id of
     /// the document its saved copy belongs to, if it has one.
-    async fn open(&mut self, conn: ConnId, path: &str, held: &[u8]) -> Result<()> {
+    async fn old_open(&mut self, conn: ConnId, path: &str, held: &[u8]) -> Result<()> {
         // If the document it has was renamed meanwhile, point the browser to
         // it so its unsent edits follow the file.
         if let Ok(held) = Uuid::from_slice(held)
@@ -598,38 +757,28 @@ impl Session {
             && let now = &self.docs[&held].path
             && now != path
         {
-            let moved = wire::encode(Kind::Moved, path, now.as_bytes());
+            let moved = old_tabs::encode(Kind::Moved, path, now.as_bytes());
             self.send(conn, moved);
             return Ok(());
         }
         let Some(id) = self.document_of(path).await? else {
-            self.send(conn, wire::encode(Kind::Close, path, &[]));
+            self.send(conn, old_tabs::encode(Kind::Close, path, &[]));
             return Ok(());
         };
         db::document_opened(&self.db, id).await?;
         let doc = self.docs.get_mut(&id).expect("just loaded");
         doc.subscribers.insert(conn);
-        let hello = wire::encode(Kind::Open, path, id.as_bytes());
-        // Show the newcomer who is already here.
-        let present: Vec<Vec<u8>> = self
-            .conns
-            .iter()
-            .filter(|(other, _)| **other != conn)
-            .filter_map(|(_, c)| c.awareness.get(&id))
-            .map(|(_, latest)| wire::encode(Kind::Awareness, path, latest))
-            .collect();
+        let hello = old_tabs::encode(Kind::Open, path, id.as_bytes());
         // Without a saved copy it has nothing to show until it gets the text,
         // so don't wait for it to ask.
         let text = held
             .is_empty()
-            .then(|| wire::encode(Kind::Update, path, &whole(&doc.doc)));
+            .then(|| old_tabs::encode(Kind::Update, path, &whole(&doc.doc)));
         self.send(conn, hello);
         if let Some(text) = text {
             self.send(conn, text);
         }
-        for frame in present {
-            self.send(conn, frame);
-        }
+        self.show_cursors_to(conn, id);
         Ok(())
     }
 
@@ -640,7 +789,7 @@ impl Session {
     }
 
     /// Sends the browser what it is missing, going by its state vector.
-    fn sync(&mut self, conn: ConnId, id: Uuid, theirs: &[u8]) -> Result<()> {
+    fn old_sync(&mut self, conn: ConnId, id: Uuid, theirs: &[u8]) -> Result<()> {
         let Some(doc) = self.opened(conn, id) else {
             return Ok(());
         };
@@ -655,33 +804,44 @@ impl Session {
         Ok(())
     }
 
-    /// Stores, applies and relays a browser's edit. Fails if it can't be stored or
-    /// builds on edits that aren't here: connecting again sends whatever is missing.
-    async fn edit(&mut self, conn: ConnId, id: Uuid, edit: &[u8]) -> Result<()> {
-        let Some(editor) = self
-            .conns
-            .get(&conn)
-            .filter(|c| c.can_edit)
-            .map(|c| c.user.clone())
-        else {
-            return Ok(());
-        };
+    /// Who is editing, if the browser has the document open and they may.
+    fn editor(&mut self, conn: ConnId, id: Uuid) -> Option<User> {
+        self.opened(conn, id)?;
+        let conn = self.conns.get(&conn)?;
+        conn.can_edit.then(|| conn.user.clone())
+    }
+
+    /// Stores, applies and relays an edit. Fails if it can't be stored or builds
+    /// on edits that aren't here: connecting again sends whatever is missing.
+    async fn edit(
+        &mut self,
+        from: Option<ConnId>,
+        editor: User,
+        id: Uuid,
+        edit: &[u8],
+    ) -> Result<()> {
         let db = self.db.clone();
-        let Some(doc) = self.opened(conn, id) else {
-            return Ok(());
-        };
+        let doc = self.docs.get_mut(&id).context("no such document")?;
         match text::compare(edit, &doc.doc)? {
             Edit::New => {}
             Edit::Known => return Ok(()),
             Edit::Ahead => bail!("an edit builds on missing ones"),
         }
         db::store_update(&db, id, edit).await?;
+        self.stored(from, editor, id, edit)
+    }
+
+    /// Applies and relays an edit that Postgres has.
+    fn stored(&mut self, from: Option<ConnId>, editor: User, id: Uuid, edit: &[u8]) -> Result<()> {
+        let doc = self.docs.get_mut(&id).context("no such document")?;
         let is_whole = text::apply(&doc.doc, edit)?;
         doc.saved.edited(Some(editor));
-        self.relay(id, conn, Kind::Update, edit);
+        // Before relaying, which can find the last browser gone: without an autosave
+        // to come, the documents are freed then.
         let now = Instant::now();
         let first = self.autosave.map_or(now, |(_, first)| first);
         self.autosave = Some(((now + AUTOSAVE_QUIET).min(first + AUTOSAVE_MAX), first));
+        self.relay(id, from, Kind::Update, edit);
         ensure!(is_whole, "part of an edit builds on missing ones");
         Ok(())
     }
@@ -707,7 +867,7 @@ impl Session {
         if !doc.claim_cursor(&user_id, cursor.client, &in_use) {
             return Ok(());
         }
-        self.relay(id, conn, Kind::Awareness, &cursor.update);
+        self.relay(id, Some(conn), Kind::Awareness, &cursor.update);
         if let Some(from) = self.conns.get_mut(&conn) {
             let (clients, latest) = from.awareness.entry(id).or_default();
             clients.insert(cursor.client, cursor.clock);
@@ -823,7 +983,7 @@ impl Session {
         }
         self.autosave = None;
         // What was typed can end a conflict, and the file follows main again.
-        self.follow(now.documents);
+        self.follow(now.documents, &now.renamed).await;
         if is_by_someone {
             db::record_edit(&self.db, self.ctx.id).await?;
         }
@@ -836,7 +996,12 @@ impl Session {
 
     /// Does to the documents in memory what was done to the stored ones, and
     /// tells whoever has them open.
-    fn follow(&mut self, documents: Vec<Followed>) {
+    async fn follow(&mut self, documents: Vec<Followed>, renamed: &Documents) {
+        let is_listed = |followed: &Followed| match self.docs.get(&followed.id) {
+            Some(doc) => followed.path.as_ref() != Some(&doc.path),
+            None => followed.path.is_none(),
+        };
+        let has_new_list = !renamed.is_empty() || documents.iter().any(is_listed);
         for Followed { id, path, edit } in documents {
             let Some(doc) = self.docs.get_mut(&id) else {
                 continue;
@@ -869,21 +1034,38 @@ impl Session {
                 }
             }
         }
+        if !has_new_list {
+            return;
+        }
+        match self.files(renamed).await {
+            Ok(files) => {
+                let browsers = self.conns.iter().filter(|(_, c)| c.names == Names::Ids);
+                for conn in browsers.map(|(id, _)| *id).collect::<Vec<_>>() {
+                    self.deliver(conn, Out::Text(files.clone().into()));
+                }
+            }
+            Err(e) => {
+                tracing::error!(session = %self.ctx.id, "listing the files: {e:#}");
+                self.start_over();
+            }
+        }
     }
 
-    /// Lets go of whoever has the document open, telling them why.
+    /// Tells old tabs why they can't go on with the document at this path, and
+    /// lets go of them. Whoever knows it by its id goes on.
     fn send_away(&mut self, id: Uuid, why: Kind, payload: &[u8]) {
-        let Some(doc) = self.docs.get_mut(&id) else {
+        let Some(doc) = self.docs.get(&id) else {
             return;
         };
         for conn in doc.subscribers.clone() {
             self.tell(conn, id, why, payload);
-        }
-        if let Some(doc) = self.docs.get_mut(&id) {
-            doc.subscribers.clear();
-        }
-        for conn in self.conns.values_mut() {
-            conn.awareness.remove(&id);
+            let is_old = |c: &&mut Conn| c.names == Names::Paths;
+            if let Some(c) = self.conns.get_mut(&conn).filter(is_old) {
+                c.awareness.remove(&id);
+                if let Some(doc) = self.docs.get_mut(&id) {
+                    doc.subscribers.remove(&conn);
+                }
+            }
         }
     }
 
@@ -892,16 +1074,16 @@ impl Session {
             return;
         }
         let removal = wire::awareness_removal(clients.into_iter());
-        self.relay(id, from, Kind::Awareness, &removal);
+        self.relay(id, Some(from), Kind::Awareness, &removal);
     }
 
     /// Tells everyone who has the document open, except the browser it is from.
-    fn relay(&mut self, id: Uuid, from: ConnId, kind: Kind, payload: &[u8]) {
+    fn relay(&mut self, id: Uuid, from: Option<ConnId>, kind: Kind, payload: &[u8]) {
         let Some(doc) = self.docs.get(&id) else {
             return;
         };
         for conn in doc.subscribers.clone() {
-            if conn != from {
+            if Some(conn) != from {
                 self.tell(conn, id, kind, payload);
             }
         }
@@ -909,9 +1091,17 @@ impl Session {
 
     /// Tells a browser something about a document it has open.
     fn tell(&mut self, conn: ConnId, id: Uuid, kind: Kind, payload: &[u8]) {
-        if let Some(doc) = self.docs.get(&id) {
-            self.send(conn, wire::encode(kind, &doc.path, payload));
-        }
+        let (Some(doc), Some(c)) = (self.docs.get(&id), self.conns.get(&conn)) else {
+            return;
+        };
+        let message = match (c.names, kind) {
+            (Names::Paths, _) => old_tabs::encode(kind, &doc.path, payload),
+            (Names::Ids, Kind::Update) => wire::edit(id, payload),
+            (Names::Ids, Kind::Awareness) => wire::cursor(id, payload),
+            // The list of files says the rest.
+            (Names::Ids, _) => return,
+        };
+        self.send(conn, message);
     }
 
     fn send(&mut self, conn: ConnId, bytes: Vec<u8>) {
@@ -968,8 +1158,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_last_browser_can_go_while_it_is_told_of_a_new_text() {
+    fn ada() -> User {
+        User {
+            id: "ada".into(),
+            name: "Ada".into(),
+            email: None,
+            avatar_url: None,
+            groups: sqlx::types::Json(Vec::new()),
+        }
+    }
+
+    /// A session whose only browser has gone, which it hasn't noticed yet, with
+    /// the document that browser had open and an edit to it.
+    fn with_browser_gone() -> (Session, Uuid, Vec<u8>) {
         let dir = tempfile::tempdir().unwrap();
         let repo = || git2::Repository::init_bare(dir.path()).unwrap();
         let ctx = SessionCtx {
@@ -980,16 +1181,10 @@ mod tests {
         let mut session = Session::new(ctx, db);
         let (out, gone) = mpsc::channel(1);
         drop(gone);
-        let user = User {
-            id: "ada".into(),
-            name: "Ada".into(),
-            email: None,
-            avatar_url: None,
-            groups: sqlx::types::Json(Vec::new()),
-        };
         let conn = Conn {
-            user,
+            user: ada(),
             can_edit: true,
+            names: Names::Paths,
             out,
             awareness: HashMap::new(),
             looking_at: None,
@@ -1003,8 +1198,24 @@ mod tests {
 
         let newer = Doc::new();
         let edit = text::set_text(&newer, "New.").unwrap();
+        (session, id, edit.unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_last_browser_can_go_while_it_is_told_of_a_new_text() {
+        let (mut session, id, edit) = with_browser_gone();
+        let edit = Some(edit);
         let path = Some("main.typ".into());
-        session.follow(vec![Followed { id, path, edit }]);
+        let documents = vec![Followed { id, path, edit }];
+        session.follow(documents, &Documents::new()).await;
         assert!(session.conns.is_empty() && session.docs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_autosaved_when_the_last_browser_turns_out_to_be_gone() {
+        let (mut session, id, edit) = with_browser_gone();
+        session.stored(None, ada(), id, &edit).unwrap();
+        assert!(session.conns.is_empty());
+        assert!(session.autosave.is_some() && !session.docs[&id].is_saved());
     }
 }
