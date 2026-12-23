@@ -390,3 +390,37 @@ async fn a_session_that_cannot_move_onto_main_stays_as_it_was() {
         ["a.typ", "papers/cover.typ", "papers/waiver.typ"]
     );
 }
+
+/// Whether a file was renamed is told by what is in it, also in what the
+/// session shows: rewriting most of it makes it another file.
+#[tokio::test]
+async fn a_moved_file_that_is_rewritten_is_another_file() {
+    let app = App::start().await;
+    let ada = app.staff("ada").await;
+    let sides = Sides::new(&app, &ada, "docs", START).await;
+    let shown = async || {
+        let view = sides.session.view().await;
+        let kinds = view["changes"].as_array().unwrap().iter();
+        let kinds = kinds.map(|c| (c["path"].clone(), c["kind"].clone(), c["from"].clone()));
+        kinds.collect::<Vec<_>>()
+    };
+    sides.session.rename("a.typ", "c.typ").await.ok();
+    let renamed = ("c.typ".into(), "renamed".into(), "a.typ".into());
+    assert_eq!(shown().await, std::slice::from_ref(&renamed));
+    let text = sides.session.read("c.typ").await.text();
+    sides
+        .session
+        .write("c.typ", text.clone() + "Ours.\n")
+        .await
+        .ok();
+    assert_eq!(shown().await, std::slice::from_ref(&renamed));
+
+    sides.session.write("c.typ", "Ours.\n").await.ok();
+    let gone = ("a.typ".into(), "deleted".into(), Value::Null);
+    let new = ("c.typ".into(), "added".into(), Value::Null);
+    assert_eq!(shown().await, [gone, new]);
+
+    // Making a file by hand that has what a deleted one had is moving it.
+    sides.session.write("c.typ", text).await.ok();
+    assert_eq!(shown().await, [renamed]);
+}

@@ -1195,8 +1195,10 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
     merged(&session, "c2.typ", &both, version).await.ok();
     assert_eq!(session.view().await["conflicts"], json!([]));
 
-    // Only one of them, chosen by its new name: the commit still records both sides.
-    assert!(session.commit_only("Mine", &["b2.typ"]).await.json()["commit"].is_string());
+    // Only one of them: the commit still records both sides. It is chosen by both
+    // names, as main's versions are all the same and don't tell which file moved here.
+    let chosen = session.commit_only("Mine", &["b.typ", "b2.typ"]).await;
+    assert!(chosen.json()["commit"].is_string());
     let history = ada.log("docs", "commit", "path=b2.typ").await;
     let resolved = &history[0]["resolved"];
     assert_eq!(resolved["paths"], json!(["b2.typ"]));

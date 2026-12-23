@@ -1057,7 +1057,8 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     // Also through a rename that isn't committed, and warned about under the new name.
     session.rename("essay.typ", "paper.typ").await.ok();
     let opened = session.get("edits?path=draft.typ").await.json()["as_of"].clone();
-    graces.write("paper.typ", "Grace's.\n").await.ok();
+    let hers = format!("{second_text}Grace's.\n");
+    graces.write("paper.typ", hers).await.ok();
     let mut warned = by_old_name.clone();
     warned["as_of"] = opened;
     let refused = session
@@ -1085,14 +1086,13 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     let old = ["draft.typ", "essay.typ"].map(str::to_owned);
     assert!(!old.iter().any(|name| files.contains(name)), "{files:?}");
 
-    // Two files were moved away from the name: neither is replaced.
+    // Another file was moved away from the name too: what is in them tells which is meant.
     session.write("essay.typ", "Unrelated.\n").await.ok();
     session.rename("essay.typ", "a.typ").await.ok();
     let restored = session.post("restore", by_old_name.clone()).await.json();
-    assert_eq!(restored["path"], "draft.typ");
+    assert_eq!(restored["path"], "paper.typ");
     assert_eq!(session.read("a.typ").await.text(), "Unrelated.\n");
-    assert_eq!(session.read("paper.typ").await.text(), second_text);
-    session.remove("draft.typ").await.ok();
+    assert_eq!(session.read("paper.typ").await.text(), first_text);
 
     // A deleted file comes back under the name it had.
     session.remove("paper.typ").await.ok();

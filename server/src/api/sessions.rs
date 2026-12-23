@@ -115,21 +115,20 @@ async fn show_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
     let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
-    let renames = db::session_renames(&state.db, session.id).await?;
-    let (open, files, changes, conflicts) = {
-        let renames = renames.clone();
-        repo.run(move |r| {
+    let (open, files, changes, renames, conflicts) = repo
+        .run(move |r| {
             let open = ops::Open::read(r, open)?;
             let ops::Open { base, id: tip, .. } = open;
+            let renames = ops::renames(r, base, tip)?;
             Ok((
                 open,
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
+                renames,
                 ops::conflicts(r, open)?,
             ))
         })
-        .await?
-    };
+        .await?;
     let mut views = Vec::new();
     for conflict in conflicts {
         // A renamed file's edits are recorded under its new name.

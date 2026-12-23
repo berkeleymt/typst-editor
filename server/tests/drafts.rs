@@ -105,7 +105,7 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
 }
 
 #[tokio::test]
-async fn a_rewritten_renamed_file_is_still_one_rename() {
+async fn an_edited_renamed_file_is_one_rename() {
     let model = Model::start().await;
     let app = app(&model).await;
     app.workspace("docs", FILES).await;
@@ -113,7 +113,7 @@ async fn a_rewritten_renamed_file_is_still_one_rename() {
     let session = ada.start_session("docs").await;
     session.rename("snacks.typ", "lunch.typ").await.ok();
     session
-        .write("lunch.typ", "Sandwiches at noon.\n")
+        .write("lunch.typ", "= Snacks\n\nSandwiches at noon.\n")
         .await
         .ok();
 
@@ -180,8 +180,11 @@ async fn a_conflict_settled_with_your_version_is_not_called_mains_after_a_rename
     let remote = app.workspace("docs", FILES).await;
     let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    session.write("snacks.typ", "Fruit.\n").await.ok();
-    remote.push("Rewrite", &[("snacks.typ", "Cake.\n")]);
+    session
+        .write("snacks.typ", "= Snacks\n\nFruit.\n")
+        .await
+        .ok();
+    remote.push("Rewrite", &[("snacks.typ", "= Snacks\n\nCake.\n")]);
     session.conflict("snacks.typ").await;
     session.resolve("snacks.typ", "mine").await.ok();
     session.rename("snacks.typ", "lunch.typ").await.ok();
