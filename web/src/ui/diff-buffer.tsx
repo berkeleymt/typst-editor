@@ -370,11 +370,13 @@ function viewOf(editor: EditorView): View | null {
   if (sections.length === 0) return null
   const { scrollTop } = editor.scrollDOM
   const first = editor.lineBlockAtHeight(scrollTop)
-  const isAbove = sections.some(({ from }) => from === first.from)
+  const row = rowAtTop(editor, HEADER)
+  // A file's first line can have more rows, which are places in its text.
+  const isAbove = sections.some(({ from }) => from === first.from) && row <= first.from
   return {
     kind: 'left',
     ...selectionsLeft(state, (pos, side) => pointAt(sections, pos, side)),
-    top: pointAt(sections, isAbove ? first.from : rowAtTop(editor, HEADER)),
+    top: pointAt(sections, isAbove ? first.from : row),
     above: isAbove ? scrollTop - first.top : undefined,
     folds: sections.flatMap((section) => {
       const text = textIn(section)

@@ -330,3 +330,34 @@ test('a long comparison of a settled conflict comes back where it was left', asy
   await page.reload()
   await expect.poll(top).toBe(1500)
 })
+
+test("a commit's changes come back to the same words of a file's first line after the window got narrower", async ({ startSession }) => {
+  const [alice] = await startSession({ 'other.typ': 'Other' }, 'Alice')
+  const { page, session } = alice
+  await alice.replace('long.typ', Array.from({ length: 3000 }, (_, i) => `word${i + 1}`).join(' '))
+  await alice.commit('Add one long line')
+  await alice.open('other.typ')
+  await alice.fileRow('other.typ').dblclick()
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
+  await expect(editor(page)).toContainText('word1 word2')
+
+  const scroller = page.locator('.cm-scroller').first()
+  await scroller.hover()
+  await page.mouse.wheel(0, 1500)
+  await expect.poll(() => scroller.evaluate((dom) => Math.round(dom.scrollTop))).toBe(1500)
+  /** The number of a word in the first row that is all in sight, below the header. */
+  const wordAtTop = () =>
+    scroller.evaluate((dom) => {
+      const { left, top } = dom.getBoundingClientRect()
+      const at = document.caretRangeFromPoint(left + 100, top + 60)!
+      return Number(/word(\d+)/.exec(at.startContainer.textContent!.slice(at.startOffset))?.[1])
+    })
+  const before = await wordAtTop()
+  expect(before).toBeGreaterThan(200)
+  await page.getByRole('tab', { name: 'other.typ' }).click()
+  await expect(editor(page)).toHaveText('Other')
+  await page.setViewportSize({ width: 1000, height: 850 })
+  await page.getByRole('tab', { name: /Add one long line/ }).click()
+  await expect.poll(async () => Math.abs((await wordAtTop()) - before)).toBeLessThan(15)
+})
