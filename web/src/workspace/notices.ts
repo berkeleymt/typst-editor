@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useRouter } from '@tanstack/react-router'
 import { useEffect, useEffectEvent } from 'react'
 
 import { meQuery, repoParams } from '@/lib/api'
@@ -10,6 +10,7 @@ import { toast } from '@/ui/toast'
 export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
   const { data: me } = useQuery(meQuery)
   const navigate = useNavigate()
+  const router = useRouter()
 
   const say = useEffectEvent((notice: SessionNotice) => {
     if (notice.by.id === me?.id) return
@@ -22,12 +23,13 @@ export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
         : notice.type === 'undone'
           ? `${notice.by.name} undid an earlier change to ${notice.path}`
           : `${notice.by.name} discarded the changes in ${notice.path}`
+    const place = saved && ({ to: '/$owner/$repo/$', params: { ...repoParams(repo), _splat: saved.path }, search: { commit: saved.saved ?? undefined } } as const)
     toast({
       tone: 'ok',
       stays: true,
       title,
       detail: saved ? 'What was there before is in the history.' : undefined,
-      action: saved ? { label: 'Show it', run: () => void navigate({ to: '/$owner/$repo/$', params: { ...repoParams(repo), _splat: saved.path }, search: { commit: saved.saved ?? undefined } }) } : undefined,
+      action: place ? { label: 'Show it', href: router.buildLocation(place).href, run: () => void navigate(place) } : undefined,
     })
   })
 

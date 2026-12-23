@@ -1,7 +1,7 @@
 import { useNavigate } from '@tanstack/react-router'
 
 import { ApiError } from '@/lib/api'
-import { Button } from '@/ui/button'
+import { LinkButton } from '@/ui/button'
 import { EmptyState } from '@/ui/feedback'
 import { Lock } from '@/ui/icons'
 import { KeptTextsButton } from '@/workspace/kept-texts'
@@ -16,7 +16,9 @@ export function NoAccess({ slug }: { slug: string }) {
       title="You no longer have access"
       action={
         <>
-          <Button onPress={() => void navigate({ to: '/' })}>Back to workspaces</Button>
+          <LinkButton href="/" onFollow={() => void navigate({ to: '/' })}>
+            Back to workspaces
+          </LinkButton>
           <KeptTextsButton slug={slug} />
         </>
       }
