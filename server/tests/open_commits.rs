@@ -615,13 +615,48 @@ async fn documents_from_before_are_brought_in_line_with_git() {
         .await
         .unwrap();
 
+    // One lost clone doesn't keep the others from starting, or lose what git lacks.
+    let lost = Old::new(&app, "lost").await;
+    let elsewhere = Uuid::new_v4();
+    let [saved, unread] = [Uuid::new_v4(), Uuid::new_v4()];
+    sqlx::query(
+        "INSERT INTO edit_sessions
+         SELECT (jsonb_populate_record(s, jsonb_build_object('id', $1, 'workspace_id', $2))).*
+         FROM edit_sessions s WHERE id = $3",
+    )
+    .bind(elsewhere)
+    .bind(lost.id)
+    .bind(session)
+    .execute(&mut db)
+    .await
+    .unwrap();
+    for (id, path) in [(saved, "main.typ"), (unread, "notes.typ")] {
+        sqlx::query(
+            "INSERT INTO live_docs (session_id, path, doc_id, snapshot) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(elsewhere)
+        .bind(path)
+        .bind(id)
+        .bind(whole(&text("Lost.\n")))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO live_doc_updates (doc_id, update) VALUES ($1, $2)")
+        .bind(unread)
+        .bind(whole(&text("Typed.\n")))
+        .execute(&mut db)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(clone_path(&app, lost.id)).unwrap();
+
     app.restart().await;
     let mut left: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM documents")
         .fetch_all(&mut db)
         .await
         .unwrap();
     left.sort();
-    let mut expected = vec![behind, unsaved];
+    let mut expected = vec![behind, unsaved, unread];
     expected.sort();
     assert_eq!(left, expected);
     let ada = app.staff("ada").await;

@@ -850,9 +850,12 @@ impl Session {
                     self.tell(conn, id, Kind::Update, &edit);
                 }
             }
-            let was = &self.docs[&id].path;
+            // Telling the last browser can find it gone, and then the documents are freed.
+            let Some(doc) = self.docs.get(&id) else {
+                continue;
+            };
             match path {
-                Some(now) if now == *was => {}
+                Some(now) if now == doc.path => {}
                 // The browsers open it again under its new name.
                 Some(now) => {
                     self.send_away(id, Kind::Moved, now.as_bytes());
@@ -963,5 +966,45 @@ mod tests {
             !doc.claim_cursor("grace", 1, &all),
             "room made by forgetting a cursor in use"
         );
+    }
+
+    #[tokio::test]
+    async fn the_last_browser_can_go_while_it_is_told_of_a_new_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = || git2::Repository::init_bare(dir.path()).unwrap();
+        let ctx = SessionCtx {
+            id: Uuid::new_v4(),
+            repo: RepoHandle::spawn(repo(), repo(), None),
+        };
+        let db = PgPool::connect_lazy("postgres://localhost/none").unwrap();
+        let mut session = Session::new(ctx, db);
+        let (out, gone) = mpsc::channel(1);
+        drop(gone);
+        let user = User {
+            id: "ada".into(),
+            name: "Ada".into(),
+            email: None,
+            avatar_url: None,
+            groups: sqlx::types::Json(Vec::new()),
+        };
+        let conn = Conn {
+            user,
+            can_edit: true,
+            out,
+            awareness: HashMap::new(),
+            looking_at: None,
+        };
+        session.conns.insert(1, conn);
+        let id = Uuid::new_v4();
+        let doc = text::read(&text::whole(&Doc::new()), &[]).unwrap();
+        let mut doc = LiveDoc::new("main.typ".into(), doc);
+        doc.subscribers.insert(1);
+        session.docs.insert(id, doc);
+
+        let newer = Doc::new();
+        let edit = text::set_text(&newer, "New.").unwrap();
+        let path = Some("main.typ".into());
+        session.follow(vec![Followed { id, path, edit }]);
+        assert!(session.conns.is_empty() && session.docs.is_empty());
     }
 }

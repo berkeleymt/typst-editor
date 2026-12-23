@@ -297,15 +297,28 @@ pub async fn bring_documents_in_line(conn: &mut PgConnection, repos: &Repos) -> 
         let text = tokio::task::spawn_blocking(move || {
             open_commit::text_file(&Repository::open_bare(repo)?, Oid::from_str(&open)?, &name)
         });
-        let text = text
-            .await?
-            .with_context(|| format!("{path} of workspace {workspace} can't be read"))?;
-        let Some(text) = text else {
-            sqlx::query("DELETE FROM live_docs WHERE doc_id = $1")
+        let text = match text.await? {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                sqlx::query("DELETE FROM live_docs WHERE doc_id = $1")
+                    .bind(id)
+                    .execute(&mut *conn)
+                    .await?;
+                continue;
+            }
+            // What is wrong with one repository must not keep the others from starting. A
+            // document without updates was saved to git, so the file gets a new one.
+            Err(e) => {
+                tracing::error!(%workspace, path, "reading a live document's file: {e:#}");
+                sqlx::query(
+                    "DELETE FROM live_docs d WHERE doc_id = $1
+                     AND NOT EXISTS (SELECT FROM live_doc_updates u WHERE u.doc_id = d.doc_id)",
+                )
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
-            continue;
+                continue;
+            }
         };
         // One with updates has edits that git lacks, which are saved next.
         let snapshot: Option<Vec<u8>> = sqlx::query_scalar(
