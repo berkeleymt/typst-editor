@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { useEffect, useEffectEvent } from 'react'
 
+import { changesOf, type FinishedId, writeAddress } from '@/lib/address'
 import { meQuery, repoParams } from '@/lib/api'
 import type { SessionNotice, SessionSocket } from '@/lib/live'
 import { toast } from '@/ui/toast'
@@ -15,7 +16,7 @@ export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
   const say = useEffectEvent((notice: SessionNotice) => {
     if (notice.by.id === me?.id) return
     const all = notice.type === 'restored_all'
-    const saved = all ? notice.files.find((file) => file.saved) : notice.saved && notice
+    const saved = all ? notice.files.find((file) => file.saved)?.saved : notice.saved
     const title = all
       ? `${notice.by.name} restored the whole workspace to an earlier version`
       : notice.type === 'restored'
@@ -23,7 +24,7 @@ export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
         : notice.type === 'undone'
           ? `${notice.by.name} undid an earlier change to ${notice.path}`
           : `${notice.by.name} discarded the changes in ${notice.path}`
-    const place = saved && ({ to: '/$owner/$repo/$', params: { ...repoParams(repo), _splat: saved.path }, search: { commit: saved.saved ?? undefined } } as const)
+    const place = saved && ({ to: '/$owner/$repo/$', params: repoParams(repo), search: writeAddress(changesOf(saved as FinishedId)).search } as const)
     toast({
       tone: 'ok',
       stays: true,

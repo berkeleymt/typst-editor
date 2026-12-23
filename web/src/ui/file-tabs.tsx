@@ -2,7 +2,6 @@ import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Button, Tab, TabList, Tabs } from 'react-aria-components'
 
-import { nameOf, parentOf } from '../lib/paths'
 import { X } from './icons'
 import { RowLink } from './link'
 import { cls, shared } from './styles'
@@ -46,45 +45,35 @@ const styles = stylex.create({
   content: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, height: '100%', paddingLeft: 14, paddingRight: 6 },
   passing: { fontStyle: 'italic' },
   icon: { display: 'flex', flexShrink: 0 },
-  folder: { color: color.ink3 },
+  detail: { color: color.ink3 },
   close: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 18, height: 18, borderRadius: radius.inner, color: 'inherit' },
   closeHovered: { backgroundColor: color.pressed, color: color.ink },
   hidden: { opacity: 0 },
+  mark: { display: 'flex', pointerEvents: 'none' },
   dot: { width: 6, height: 6, borderRadius: radius.full, backgroundColor: color.ink3 },
 })
 
-/** A tab that isn't a file's. */
-export type ExtraTab = {
+export type OpenTab = {
   id: string
   name: string
-  icon: ReactNode
+  /** Tells it apart from others of the same name. */
+  detail?: string
+  icon?: ReactNode
   href?: string
+  /** What is opened next takes its place. */
   isPassing?: boolean
-  onKeep?: () => void
-  onSelect?: () => void
-  onClose: () => void
+  /** It has changes that aren't committed; the close button is a dot until pointed at. */
+  isChanged?: boolean
 }
 
-/** Keeps these apart from the paths. */
-const EXTRA = '\0'
-
 type Props = {
-  paths: string[]
+  tabs: OpenTab[]
+  /** The id of the one that is showing. */
   selected?: string
-  /** Files with changes that aren't committed; their close button is a dot until pointed at. */
-  changed?: Set<string>
-  /** The one tab that the next file you look at takes over. */
-  passing?: string | null
   /** Someone wants the passing tab to stay. */
-  onKeep?: (path: string) => void
-  onSelect: (path: string) => void
-  /** The address of each file. */
-  hrefOf?: (path: string) => string
-  onClose: (path: string) => void
-  /** Tabs after the files. */
-  extras?: ExtraTab[]
-  /** The id of the one that is showing, instead of a file. */
-  extra?: string
+  onKeep?: (id: string) => void
+  onSelect: (id: string) => void
+  onClose: (id: string) => void
 }
 
 /** Fades the tabs out on a side where there are more, and keeps the selected one clear of that. */
@@ -125,36 +114,29 @@ function useScroller(selected: string | undefined) {
   return ref
 }
 
-/** The files that are open, as a code editor shows them: joined to the text below. */
-export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, hrefOf, onClose, extras = [], extra }: Props) {
-  const names = paths.map(nameOf)
-  const showing = extra === undefined ? selected : EXTRA + extra
-  const scroller = useScroller(showing)
-  const items = paths.map((id, i) => ({ id, name: names[i] }))
-  const extraOf = new Map(extras.map((tab) => [EXTRA + tab.id, tab]))
-  for (const [id, { name }] of extraOf) items.push({ id, name })
-  const close = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onClose() : onClose(id))
-  const keep = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onKeep?.() : onKeep?.(id))
-  const select = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onSelect?.() : onSelect(id))
+/** What is open, as a code editor shows it: joined to the text below. */
+export function FileTabs({ tabs, selected, onKeep, onSelect, onClose }: Props) {
+  const scroller = useScroller(selected)
+  // React Aria goes to the first tab when the one that is open has none, which it has for a moment when it was just closed.
+  const isBetween = selected !== undefined && !tabs.some((tab) => tab.id === selected)
   return (
     <div
       onKeyDownCapture={(e) => {
         if (e.key !== 'Delete' && e.key !== 'Backspace') return
         // With Ctrl (Alt on macOS) held, the arrow keys focus a tab without opening it.
-        const path = (e.target as HTMLElement).closest<HTMLElement>('[role=tab]')?.dataset.key
-        if (path === undefined) return
+        const id = (e.target as HTMLElement).closest<HTMLElement>('[role=tab]')?.dataset.key
+        if (id === undefined) return
         e.preventDefault()
-        close(path)
+        onClose(id)
       }}
       {...stylex.props(styles.keys)}
     >
       {/* A new one after the last tab is closed, or it still counts as focused and takes the focus from the next file. */}
-      <Tabs key={items.length > 0 ? 'some' : 'none'} selectedKey={showing ?? ''} onSelectionChange={(key) => select(String(key))} className={cls(styles.tabs)}>
+      <Tabs key={tabs.length > 0 ? 'some' : 'none'} selectedKey={selected ?? ''} onSelectionChange={(key) => !isBetween && onSelect(String(key))} className={cls(styles.tabs)}>
         <div ref={scroller} {...stylex.props(styles.scroller)}>
-          <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, extras, hrefOf]} className={cls(styles.list)}>
-            {({ id, name }) => {
-              const isChanged = !!changed?.has(id)
-              const other = extraOf.get(id)
+          <TabList aria-label="Open files" items={tabs} className={cls(styles.list)}>
+            {({ id, name, detail, icon, href, isPassing, isChanged }) => {
+              const label = detail ? `${name} ${detail}` : name
               return (
                 <Tab
                   className={(s) =>
@@ -164,32 +146,30 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
                   {(s) => (
                     <>
                       <RowLink
-                        href={other ? other.href : hrefOf?.(id)}
+                        href={href}
                         // A middle click closes a tab, as in every editor, instead of opening the link.
                         onAuxClick={(e) => {
                           if (e.button !== 1) return
                           e.preventDefault()
-                          close(id)
+                          onClose(id)
                         }}
-                        onDoubleClick={() => keep(id)}
+                        onDoubleClick={() => onKeep?.(id)}
                         styles={[styles.content]}
                       >
-                        {other && <span {...stylex.props(styles.icon)}>{other.icon}</span>}
-                        <span {...stylex.props(shared.truncate, (id === passing || other?.isPassing) && styles.passing)}>
+                        {icon && <span {...stylex.props(styles.icon)}>{icon}</span>}
+                        <span {...stylex.props(shared.truncate, isPassing && styles.passing)}>
                           {name}
-                          {/* Two files of the same name are told apart by their folder. */}
-                          {!other && names.filter((n) => n === name).length > 1 && (
-                            <span {...stylex.props(styles.folder)}> {parentOf(id) || '/'}</span>
-                          )}
+                          {detail && <span {...stylex.props(styles.detail)}> {detail}</span>}
                         </span>
                       </RowLink>
                       <Button
-                        aria-label={isChanged ? `Close ${name}, not committed` : `Close ${name}`}
+                        aria-label={isChanged ? `Close ${label}, not committed` : `Close ${label}`}
                         excludeFromTabOrder
-                        onPress={() => close(id)}
+                        onPress={() => onClose(id)}
                         className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !isChanged && !s.isHovered && !s.isSelected && styles.hidden)}
                       >
-                        {isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}
+                        {/* Pointing swaps the two, and a press on one that goes away is no click. */}
+                        <span {...stylex.props(styles.mark)}>{isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}</span>
                       </Button>
                     </>
                   )}

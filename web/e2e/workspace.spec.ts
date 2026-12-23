@@ -455,17 +455,16 @@ test('links from before addresses had the repository and the file in them still 
   await expect(page.locator('.cm-content')).toContainText('Odd')
 
   await page.goto(`${old}?file=main.typ&changes=all`)
-  await expect(page).toHaveURL(`${session.page('main.typ')}?changes=all`)
-  // The address without a file opens the last one shown, so this one has to be.
-  await expect(page.locator('.cm-content')).toContainText('Main')
+  await expect(page).toHaveURL(`${session.workspacePage}?changes`)
 
+  // Without a file, the last one shown.
   await page.goto(old)
-  await expect(page).toHaveURL(session.page('main.typ'))
+  await expect(page).toHaveURL(session.page(file))
   const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
   await page.goto(`${old}/history?path=main.typ&entry=${entries[0].id}`)
-  await expect(page).toHaveURL(`${session.page('main.typ')}?commit=${entries[0].id}`)
+  await expect(page).toHaveURL(`${session.workspacePage}?changes&commit=${entries[0].id}`)
   await page.goto(`${old}/history/${entries[0].id}?file=main.typ`)
-  await expect(page).toHaveURL(`${session.page('main.typ')}?at=${entries[0].id}`)
+  await expect(page).toHaveURL(`${session.page('main.typ')}?commit=${entries[0].id}`)
   await expect(page.getByText('Main', { exact: true }).first()).toBeVisible()
 })
 
@@ -853,7 +852,7 @@ test('a deleted file and the folder that took its name each have a row', async (
   await rows.first().click()
   await expect(panel.getByRole('row', { name: 'a.typ', exact: true })).toBeHidden()
   await rows.last().click()
-  await expect(page).toHaveURL(/changes=notes(&|$)/)
+  await expect(page).toHaveURL(/\?changes(&|$)/)
 })
 
 test('a deleted folder has no actions for the file that took its name', async ({ startSession }) => {

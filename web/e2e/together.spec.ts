@@ -92,8 +92,7 @@ test("undo still works after a look at the file's history", async ({ startSessio
   await expectText([alice], 'main.typ', 'Alpha\nBravo typed\nCharlie')
   await alice.page.getByRole('button', { name: 'File history' }).click()
   const commit = alice.page.getByRole('row', { name: 'Change main.typ, other.typ' })
-  await commit.hover()
-  await commit.getByRole('link', { name: 'Browse at this commit' }).click()
+  await commit.click()
   await alice.page.getByRole('link', { name: 'Back to now' }).click()
   await alice.goToEndOf(2)
   await alice.undo()
@@ -466,6 +465,7 @@ for (const place of ['a commit is open', 'only the preview is shown']) {
     }
     await expect(page.locator('.cm-content')).toBeHidden()
     await alice.rename('main.typ', 'moved.typ')
+    if (place === 'a commit is open') await page.getByRole('tab', { name: /moved\.typ/ }).click()
     await expect(page).toHaveURL(/moved\.typ/)
   })
 }

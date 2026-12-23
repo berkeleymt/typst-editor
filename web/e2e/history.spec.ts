@@ -46,11 +46,13 @@ async function restoreFile(page: Page, file: string) {
 const confirmRestore = (page: Page) =>
   page.getByRole('alertdialog', { name: /^Restore this version of / }).getByRole('button', { name: 'Restore file' }).click()
 
-async function browseAt(page: Page, summary: string) {
-  if (await versions(page).isHidden()) await openList(page)
-  await version(page, summary).hover()
-  await version(page, summary).getByRole('link', { name: 'Browse at this commit' }).click()
+/** Opens a file as it was at a commit. */
+async function openAt(alice: Person, summary: string, file: string) {
+  const { page } = alice
+  await look(page, summary)
   await expect(page.getByRole('button', { name: `${summary}, history` })).toBeVisible()
+  await alice.fileRow(file).click()
+  await expect(shown(page)).toHaveCount(0)
 }
 
 /** Pushes files from outside and waits until the server has fetched them. */
@@ -93,8 +95,7 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await expect(shown(page)).toContainText('Eighty teams.')
 
   // Looking through commits reuses one tab, and a double click keeps it.
-  // Besides main.typ, which opens with the workspace.
-  const tabs = page.getByRole('tab').filter({ hasNotText: 'main.typ' })
+  const tabs = page.getByRole('tab')
   await expect(tabs).toHaveText([/Add a room/])
   await tabs.dblclick()
   await look(page, 'Open the doors earlier')
@@ -210,7 +211,7 @@ test('the uncommitted edits are above the commits and open the changes', async (
   await find(page).fill('change')
   await expect(working(page)).toBeHidden()
   await find(page).fill('')
-  await browseAt(page, 'Change main.typ, chapters/rooms.typ')
+  await look(page, 'Change main.typ, chapters/rooms.typ')
   await openList(page)
   await working(page).click()
   await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toBeVisible()
@@ -240,7 +241,6 @@ test('other branches are in the graph, to look at', async ({ startSession, serve
   await look(page, 'Change chapters/rooms.typ')
   await expect(shown(page)).toContainText('Forty rooms.')
   await expect(shown(page).getByRole('button', { name: /Restore|Undo|More actions for/ })).toHaveCount(0)
-  await browseAt(page, 'Change chapters/rooms.typ')
   await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
 })
 
@@ -471,8 +471,6 @@ test('someone who can only view is not offered to restore', async ({ startSessio
   await look(page, 'Change main.typ, chapters/rooms.typ')
   await expect(shown(page)).toContainText('Doors open at 8.')
   await expect(shown(page).getByRole('button', { name: /Restore|Undo|More actions for/ })).toHaveCount(0)
-  await shown(page).getByRole('button', { name: 'More actions' }).click()
-  await expect(page.getByRole('menuitem')).toHaveText(['Browse at this commit'])
 })
 
 test("the clock above a file opens the file's history", async ({ startSession }) => {
@@ -643,18 +641,14 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('rooms.typ')
 })
 
-test('the whole workspace can be browsed as it was, with its preview', async ({ startSession }) => {
+test('the whole workspace is shown at the commit of the open tab, with its preview', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Zoo guide.\n#include "part.typ"\n', 'part.typ': 'Sixteen badgers.\n' }, 'Alice')
   await alice.replace('part.typ', 'Forty otters.\n')
   await alice.commit('Swap the animals')
 
   const { page } = alice
   await openHistory(alice)
-  // A commit's own tab has its pages next to it.
   await look(page, 'Change main.typ, part.typ')
-  await expect(page.locator('.typst-pages')).toContainText('badgers', { timeout: 60_000 })
-  await browseAt(page, 'Change main.typ, part.typ')
-
   const preview = alice.preview
   await expect(preview).toContainText('badgers', LOADING)
   await expect(preview).not.toContainText('otters')
@@ -703,10 +697,12 @@ test("keeping a commit's preview keeps the file it shows", async ({ startSession
   const { page } = alice
   await alice.open('chapters/rooms.typ')
   await look(page, 'Change main.typ, chapters/rooms.typ')
-  await expect(page.getByText(/^main\.typ at /)).toBeVisible()
+  // The one shown before, if the commit has it.
+  await expect(page.getByText(/^chapters\/rooms\.typ at /)).toBeVisible()
   await page.getByRole('button', { name: 'Keep previewing this file' }).click()
   await page.getByRole('button', { name: /^Close Change main/ }).click()
-  await expect(page.getByText('main.typ', { exact: true }).last()).toBeVisible()
+  await alice.fileRow('main.typ').click()
+  await expect(page.getByText('chapters/rooms.typ', { exact: true }).last()).toBeVisible()
   await expect(page.getByRole('button', { name: 'Keep previewing this file' })).toHaveAttribute('aria-pressed', 'true')
 })
 
@@ -715,8 +711,7 @@ test("an old file that doesn't compile doesn't show another file's pages", async
 
   const { page } = alice
   await openHistory(alice)
-  await browseAt(page, 'Change good.typ, broken.typ, notes.md')
-  await page.getByRole('row', { name: 'good.typ' }).click()
+  await openAt(alice, 'Change good.typ, broken.typ, notes.md', 'good.typ')
   const preview = alice.preview
   await expect(preview).toContainText('badgers', LOADING)
   await page.getByRole('row', { name: 'broken.typ' }).click()
@@ -773,7 +768,7 @@ test('the files of an old version are only its own, and pointing at one loads it
   await page.keyboard.press('Enter')
   await expect(alice.fileRow('drafts')).toBeVisible()
   await openHistory(alice)
-  await browseAt(page, 'Change main.typ, notes.md')
+  await look(page, 'Change main.typ, notes.md')
   await expect(alice.fileRow('notes.md')).toBeVisible()
   await expect(alice.fileRow('drafts')).toHaveCount(0)
 
@@ -789,7 +784,7 @@ test('Ctrl+O in an old version finds a file that was renamed since', async ({ st
   await bob.open('two.typ')
   await alice.open('one.typ')
   await openList(page)
-  await browseAt(page, 'Change one.typ, two.typ')
+  await openAt(alice, 'Change one.typ, two.typ', 'one.typ')
   await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
   await expect(alice.content).toHaveText('one')
   await alice.content.click()
@@ -818,12 +813,12 @@ test('an old version and the current files each have places of their own for Ctr
   }
   await alice.useVim()
   await alice.open('one.typ')
-  // Nobody edits, so going to an old version with the same text keeps the editor.
+  // Nobody edits, so the old version has the same text.
   await alice.chooseFromMore('Stop editing')
   await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
   await go('two.typ', 'two')
   await openList(page)
-  await browseAt(page, 'Change one.typ, two.typ')
+  await openAt(alice, 'Change one.typ, two.typ', 'two.typ')
   const backToNow = page.getByRole('link', { name: 'Back to now' })
   await expect(backToNow).toBeVisible()
   await alice.content.click()
@@ -863,9 +858,8 @@ for (const editing of [true, false]) {
     await expect(line).toHaveText('more')
 
     await openList(page)
-    await browseAt(page, 'Change one.typ, two.typ, three.typ')
+    await openAt(alice, 'Change one.typ, two.typ, three.typ', 'three.typ')
     const backToNow = page.getByRole('link', { name: 'Back to now' })
-    await alice.fileRow('three.typ').click()
     await expect(alice.content).toHaveText('three')
     await backToNow.click()
     await expect(backToNow).toHaveCount(0)
@@ -878,19 +872,3 @@ for (const editing of [true, false]) {
     await expect(alice.content).toHaveText('three')
   })
 }
-
-test('a commit opens by the start of its id, also one that looks like a number', async ({ startSession }) => {
-  const [{ page, session }] = await startSession({ 'main.typ': 'Main' }, 'Alice')
-  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
-  const { id, summary } = entries[0]
-  // No commit can be made to have an id like the last two.
-  for (const start of ['3e03688', '12345678']) await page.route(`**/log/${start}`, (route) => route.fulfill({ json: entries[0] }))
-  for (const start of [id.slice(0, 7), '3e03688', '12345678']) {
-    await page.goto(`${session.page('main.typ')}?commit=${start}`)
-    await expect(page.getByRole('article', { name: summary })).toBeVisible()
-    expect(new URL(page.url()).searchParams.get('commit')).toBe(id)
-    await page.goto(`${session.page('main.typ')}?at=${start}`)
-    await expect(page.locator('.cm-content')).toHaveText('Main')
-    expect(new URL(page.url()).searchParams.get('at')).toBe(id)
-  }
-})

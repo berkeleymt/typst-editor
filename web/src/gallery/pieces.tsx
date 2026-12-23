@@ -89,9 +89,8 @@ export function Pieces() {
       <Section title="Open files" note="A dot marks changes that aren't committed. Point at a tab to close it.">
         <Panel>
           <FileTabs
-            paths={tabs}
+            tabs={tabs.map((id) => ({ id, name: id.split('/').at(-1)!, isChanged: changes.has(id) }))}
             selected={tab}
-            changed={new Set(changes.keys())}
             onSelect={setTab}
             onClose={(path) => {
               const left = tabs.filter((p) => p !== path)
