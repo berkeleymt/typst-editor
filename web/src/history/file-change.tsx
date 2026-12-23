@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react'
 import { Button, Disclosure, DisclosurePanel, Heading } from 'react-aria-components'
 
 import type { ChangedFile } from '@/lib/api'
-import { contentQuery, type LogEntry, type Source } from '@/lib/history'
+import { contentQuery, type LogEntry } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
 import { Button as PushButton, IconButton } from '@/ui/button'
 import { Diff, PlainText } from '@/ui/diff'
@@ -55,26 +55,20 @@ type Props = {
   isRestoring: boolean
 }
 
-/** Which version of the file this entry offers to put back. */
-function versionIn(entry: LogEntry, file: ChangedFile): Source | null {
-  if (entry.kind === 'saved') return { saved: entry.id }
-  return file.kind === 'deleted' ? null : { commit: entry.id }
-}
-
 /** One file of an entry; its content is only read once it is open. */
 export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestore, onUndo, isRestoring }: Props) {
   const [open, setOpen] = useState(startsOpen)
   const settled = entry.kind === 'commit' && entry.resolved?.paths.includes(file.path) ? entry.resolved : null
   // Git doesn't say so when settling a conflict kept the file deleted.
-  const result = useQuery({ ...contentQuery(slug, { commit: entry.id }, file.path), enabled: !!settled })
-  const version = settled && result.data?.kind !== 'text' && result.data?.kind !== 'binary' ? null : versionIn(entry, file)
+  const result = useQuery({ ...contentQuery(slug, entry.id, file.path), enabled: !!settled })
+  const isThere = settled ? result.data?.kind === 'text' || result.data?.kind === 'binary' : file.kind !== 'deleted'
   const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
   const isPlain = entry.kind === 'saved' || (file.kind === 'modified' && !!lines)
   const kind = settled ? 'Resolved a conflict' : file.kind === 'renamed' ? `Renamed from ${file.from}` : isPlain ? '' : kinds[file.kind]
   const isOnlyMoved = file.kind === 'renamed' && lines?.added === 0 && lines.removed === 0
   const undo = onUndo && entry.kind === 'commit' && !settled && !isOnlyMoved ? (change?: ChangedLines) => onUndo({ path: file.path, commit: entry.id, change, wasAdded: file.kind === 'added' }) : undefined
   const undoLabel = file.kind === 'deleted' ? 'Restore file' : 'Undo change'
-  const restore = onRestore && version ? () => onRestore({ path: file.path, source: version }) : undefined
+  const restore = onRestore && isThere ? () => onRestore({ path: file.path, commit: entry.id }) : undefined
   return (
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
       <div {...stylex.props(styles.header)}>
@@ -121,7 +115,7 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
 }
 
 function Saved({ slug, id, path }: { slug: string; id: string; path: string }) {
-  const { data, error } = useQuery(contentQuery(slug, { saved: id }, path))
+  const { data, error } = useQuery(contentQuery(slug, id, path))
   const image = useMemo(() => imageOf(data, path), [data, path])
   if (error) return <Note>Couldn't load this text: {error.message}</Note>
   if (!data) return <Loading />
@@ -133,8 +127,8 @@ function Change({ slug, commit, parent, file, onUndo }: { slug: string; commit: 
   const hasBefore = file.kind !== 'added' && parent !== null
   const hasAfter = file.kind !== 'deleted'
   const oldPath = file.kind === 'renamed' ? file.from : file.path
-  const before = useQuery({ ...contentQuery(slug, { commit: parent ?? '' }, oldPath), enabled: hasBefore })
-  const after = useQuery({ ...contentQuery(slug, { commit }, file.path), enabled: hasAfter })
+  const before = useQuery({ ...contentQuery(slug, parent ?? '', oldPath), enabled: hasBefore })
+  const after = useQuery({ ...contentQuery(slug, commit, file.path), enabled: hasAfter })
   const oldImage = useMemo(() => imageOf(before.data, oldPath), [before.data, oldPath])
   const newImage = useMemo(() => imageOf(after.data, file.path), [after.data, file.path])
   const error = before.error ?? after.error

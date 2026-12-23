@@ -634,14 +634,14 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
     graces
         .post(
             "restore",
-            json!({ "path": "notes.typ", "saved": answer["saved"] }),
+            json!({ "path": "notes.typ", "commit": answer["saved"] }),
         )
         .await
         .ok();
     graces
         .post(
             "restore",
-            json!({ "path": "new.typ", "saved": added["saved"] }),
+            json!({ "path": "new.typ", "commit": added["saved"] }),
         )
         .await
         .ok();

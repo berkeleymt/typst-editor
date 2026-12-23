@@ -1,8 +1,10 @@
-//! Gives the sessions from before migration 12 their open commits.
+//! What moved from Postgres to git: sessions from before migration 12 get their
+//! open commits, and the versions saved before migration 15 become commits.
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository};
 use sqlx::PgConnection;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::git::{Repos, ops};
@@ -22,13 +24,7 @@ struct Session {
 /// which migration 12 reads on the same connection. The sessions themselves
 /// stay as they are, so if one can't be converted, nothing has changed.
 pub async fn make_open_commits(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
-    let is_done: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version > $1 AND success)",
-    )
-    .bind(BEFORE)
-    .fetch_one(&mut *conn)
-    .await?;
-    if is_done {
+    if is_past(conn, BEFORE).await? {
         return Ok(());
     }
     sqlx::query(
@@ -115,5 +111,74 @@ async fn make(
         .bind(made.await??.to_string())
         .execute(conn)
         .await?;
+    Ok(())
+}
+
+/// The last migration before replaced versions were commits.
+pub const BEFORE_REPLACED: i64 = 14;
+
+/// Whether the tables have had a migration later than this one.
+async fn is_past(conn: &mut PgConnection, migration: i64) -> Result<bool> {
+    let is_past = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version > $1 AND success)",
+    );
+    Ok(is_past.bind(migration).fetch_one(conn).await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct SavedVersion {
+    session_id: Uuid,
+    workspace_id: Uuid,
+    repo: String,
+    path: String,
+    content: Vec<u8>,
+    replaced_by: String,
+    name: String,
+    email: String,
+    created_at: OffsetDateTime,
+}
+
+/// Makes a commit of each saved version, as migration 15 drops their table. The
+/// same version always gives the same commit, so starting over is fine. It
+/// needs nothing that is in the clone already, so one that was lost, with the
+/// session's changes in it, doesn't take these along.
+pub async fn keep_saved_versions(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
+    if is_past(conn, BEFORE_REPLACED).await? {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM saved_versions")
+        .fetch_all(&mut *conn)
+        .await?;
+    for id in ids {
+        let saved: SavedVersion = sqlx::query_as(
+            "SELECT v.session_id, s.workspace_id, w.repo, v.path, v.content, v.replaced_by, u.name,
+                    coalesce(u.email, u.id || '@users.noreply.id.berkeley.mt') AS email,
+                    v.created_at
+             FROM saved_versions v
+             JOIN edit_sessions s ON s.id = v.session_id
+             JOIN workspaces w ON w.id = s.workspace_id
+             JOIN users u ON u.id = v.replaced_by
+             WHERE v.id = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        let repo = repos.get(saved.workspace_id, &saved.repo).await?;
+        let made = repo.run(move |r| {
+            let version = ops::SavedVersion {
+                id,
+                path: saved.path,
+                content: saved.content,
+            };
+            let by = ops::By {
+                author: &ops::Author::new(&saved.name, &saved.email),
+                user: &saved.replaced_by,
+            };
+            let at = git2::Time::new(saved.created_at.unix_timestamp(), 0);
+            ops::keep_saved_version(r, saved.session_id, version, by, at)
+        });
+        made.await
+            .with_context(|| format!("saved version {id} can't be made a commit"))?;
+    }
     Ok(())
 }

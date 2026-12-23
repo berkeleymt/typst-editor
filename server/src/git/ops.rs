@@ -5,6 +5,7 @@ mod likeness;
 mod onto;
 mod open;
 mod remote;
+mod replaced;
 mod search;
 mod uses;
 
@@ -12,6 +13,7 @@ pub use history::*;
 pub use onto::{Document, Documents, name_after, then};
 pub use open::*;
 pub use remote::*;
+pub use replaced::*;
 pub use search::*;
 pub use uses::*;
 
@@ -27,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::parts::{Part, parts};
 use likeness::{Likeness, files_in};
-use onto::{Clash, clashes, is_inside};
+use onto::{Clash, at_or_inside, clashes, is_inside};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -371,15 +373,19 @@ fn mode_for_content(tree: &git2::Tree, path: &str) -> FileMode {
     }
 }
 
-/// The files that putting a file at `path` would replace, with their content:
-/// the one there now, those in a folder there, or one named like a folder that
-/// `path` is in.
-pub fn in_the_way(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut files = folder_files(repo, commit, path)?;
-    for file in folders_of(path).chain([path]) {
-        if let Some(content) = read_file(repo, commit, file)? {
-            files.push((file.to_owned(), content));
-        }
+/// The file `path` at `commit`, or every file in that folder.
+pub fn files_at(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Entry)>> {
+    let files = files_in(repo, &tree_of(repo, commit)?)?;
+    Ok(at_or_inside(&files, path).into_iter().collect())
+}
+
+/// The files that putting a file at `path` would replace: the one there now,
+/// those in a folder there, or one named like a folder that `path` is in.
+pub fn in_the_way(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Entry)>> {
+    let tree = tree_of(repo, commit)?;
+    let mut files = files_at(repo, commit, path)?;
+    for folder in folders_of(path) {
+        files.extend(file_at(&tree, folder).map(|entry| (folder.to_owned(), entry)));
     }
     Ok(files)
 }
@@ -422,25 +428,6 @@ pub fn duplicate_file(
     }
     let open = put_back(repo, open, &[(copy.clone(), Some(entry))], author)?;
     Ok(Some((copy, open)))
-}
-
-/// The files in the folder `path` at `commit`, with their content; none if
-/// `path` isn't a folder there.
-pub fn folder_files(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(String, Vec<u8>)>> {
-    let tree = tree_of(repo, commit)?;
-    if !is_folder(&tree, path) {
-        return Ok(Vec::new());
-    }
-    let inside = format!("{path}/");
-    let mut files = Vec::new();
-    for file in list_files(repo, commit)? {
-        if file.path.starts_with(&inside)
-            && let Some(content) = read_file(repo, commit, &file.path)?
-        {
-            files.push((file.path, content));
-        }
-    }
-    Ok(files)
 }
 
 /// Identifies the content of `path` at `commit`; `None` if it isn't there.

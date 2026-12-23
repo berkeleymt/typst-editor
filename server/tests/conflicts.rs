@@ -809,9 +809,11 @@ async fn a_file_pushed_where_the_session_has_a_folder_can_be_settled() {
 
     // The folder's files are saved, as anything a settlement replaces is.
     let saved = ada.log("docs", "saved", "folder=forms").await;
-    let mut saved: Vec<_> = saved.iter().map(|e| &e["files"][0]["path"]).collect();
-    saved.sort_by_key(|path| path.as_str());
-    assert_eq!(saved, ["forms/consent.typ", "forms/waiver.typ"]);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        support::names(&saved[0]["files"]),
+        ["forms/consent.typ", "forms/waiver.typ"]
+    );
 }
 
 /// Keeping the session's folder instead replaces main's file with it.

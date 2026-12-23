@@ -736,7 +736,7 @@ function Workspace({ slug }: { slug: string }) {
 
   function commitPane() {
     if (opened.error) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{opened.error.message}</EmptyState>
-    if (opened.entry?.id !== openCommit || !opened.entry) return <Loading />
+    if (!opened.entry) return <Loading />
     const about = openedFor?.commit === openCommit ? openedFor?.names : undefined
     return (
       <Entry

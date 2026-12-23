@@ -45,9 +45,6 @@ export const filesAtQuery = (slug: string, commit: string) =>
     staleTime: Infinity,
   })
 
-/** Where a version of a file is kept. Neither kind ever changes. */
-export type Source = { commit: string } | { saved: string }
-
 export type Content = { kind: 'text'; text: string } | { kind: 'binary'; bytes: ArrayBuffer } | { kind: 'missing' }
 
 async function readContent(url: string): Promise<Content> {
@@ -65,10 +62,11 @@ async function readContent(url: string): Promise<Content> {
   }
 }
 
-export const contentQuery = (slug: string, source: Source, path: string) =>
+/** A file at a commit, which never changes. */
+export const contentQuery = (slug: string, commit: string, path: string) =>
   queryOptions({
-    queryKey: ['content', slug, source, path],
-    queryFn: () => readContent('saved' in source ? `/api/w/${slug}/saved/${source.saved}` : fileUrlAt(commitUrl(slug, source.commit), path)),
+    queryKey: ['content', slug, commit, path],
+    queryFn: () => readContent(fileUrlAt(commitUrl(slug, commit), path)),
     staleTime: Infinity,
   })
 
@@ -100,7 +98,7 @@ export const editsQuery = (slug: string, session: string, entry: string, path: s
 type Check = { as_of: string; force: boolean }
 
 /** Answers with the file's name now: it may have been renamed since that version. `into` insists on one. */
-export const restoreFile = (slug: string, session: string, version: { path: string; into?: string } & Source & Check) =>
+export const restoreFile = (slug: string, session: string, version: { path: string; into?: string; commit: string } & Check) =>
   json<{ path: string; saved: string | null }>(`${sessionUrl(slug, session)}/restore`, post(version))
 
 /** Takes back what a commit did to a file, or one `change` of it, and keeps later edits. Fails if those are in the same lines. */
