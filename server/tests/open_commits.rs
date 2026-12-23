@@ -630,6 +630,7 @@ async fn documents_from_before_are_brought_in_line_with_git() {
     .execute(&mut db)
     .await
     .unwrap();
+    let only_copy = whole(&text("Lost.\n"));
     for (id, path) in [(saved, "main.typ"), (unread, "notes.typ")] {
         sqlx::query(
             "INSERT INTO live_docs (session_id, path, doc_id, snapshot) VALUES ($1, $2, $3, $4)",
@@ -637,7 +638,7 @@ async fn documents_from_before_are_brought_in_line_with_git() {
         .bind(elsewhere)
         .bind(path)
         .bind(id)
-        .bind(whole(&text("Lost.\n")))
+        .bind(&only_copy)
         .execute(&mut db)
         .await
         .unwrap();
@@ -659,6 +660,12 @@ async fn documents_from_before_are_brought_in_line_with_git() {
     let mut expected = vec![behind, unsaved, unread];
     expected.sort();
     assert_eq!(left, expected);
+    let set_aside: (Uuid, String, Vec<u8>) =
+        sqlx::query_as("SELECT session_id, path, snapshot FROM unread_documents")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(set_aside, (elsewhere, "main.typ".into(), only_copy));
     let ada = app.staff("ada").await;
     let session = ada.session("old", &session.to_string());
     let mut a = session.live().await;

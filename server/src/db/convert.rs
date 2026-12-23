@@ -307,12 +307,20 @@ pub async fn bring_documents_in_line(conn: &mut PgConnection, repos: &Repos) -> 
                 continue;
             }
             // What is wrong with one repository must not keep the others from starting. A
-            // document without updates was saved to git, so the file gets a new one.
+            // document without updates may be older than its file, or all that is left of
+            // it. So it is set aside, for someone to recover, and the file gets a new one.
             Err(e) => {
                 tracing::error!(%workspace, path, "reading a live document's file: {e:#}");
+                sqlx::query("CREATE TABLE IF NOT EXISTS unread_documents (LIKE live_docs)")
+                    .execute(&mut *conn)
+                    .await?;
                 sqlx::query(
-                    "DELETE FROM live_docs d WHERE doc_id = $1
-                     AND NOT EXISTS (SELECT FROM live_doc_updates u WHERE u.doc_id = d.doc_id)",
+                    "WITH unread AS (
+                         DELETE FROM live_docs d WHERE doc_id = $1
+                         AND NOT EXISTS (SELECT FROM live_doc_updates u WHERE u.doc_id = d.doc_id)
+                         RETURNING *
+                     )
+                     INSERT INTO unread_documents SELECT * FROM unread",
                 )
                 .bind(id)
                 .execute(&mut *conn)
