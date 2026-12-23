@@ -204,6 +204,19 @@ test('each vim change is its own undo step', async ({ startSession }) => {
   await expectText([alice], 'main.typ', 'Alphone\nBravo\nCharlie')
   await alice.undo()
   await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
+
+  // So does going to a line.
+  await alice.page.keyboard.type('Aone')
+  await alice.page.keyboard.press('ControlOrMeta+Alt+g')
+  await alice.page.getByLabel('Go to line').fill('3')
+  await alice.page.keyboard.press('Enter')
+  await alice.page.keyboard.type('two')
+  await alice.page.keyboard.press('Escape')
+  await expectText([alice], 'main.typ', 'Alphone\nBravo\ntwoCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alphone\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
 })
 
 test('clicking in the preview while typing with vim keys starts a new undo step', async ({ startSession }) => {

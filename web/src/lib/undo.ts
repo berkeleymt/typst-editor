@@ -225,6 +225,10 @@ const vimSteps = ViewPlugin.define(
         const vim = getCM(view)?.state.vim
         if (vim && !vim.insertMode) view.state.facet(undoManager)?.stopCapturing()
       },
+      // To the box for a line to go to, say. Nothing has the focus instead when the window loses it.
+      blur({ relatedTarget }, view) {
+        if (relatedTarget && getCM(view)) view.state.facet(undoManager)?.stopCapturing()
+      },
     },
   },
 )
