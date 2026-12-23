@@ -265,6 +265,22 @@ test('Escape while composing text leaves the list of changes open', async ({ sta
   await expect(panel).toBeHidden()
 })
 
+test('Ctrl+Enter while composing text does not commit', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page, session } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, ' more')
+  const panel = await alice.openChanges()
+  const description = panel.getByLabel('What changed')
+  await description.fill('Half')
+  await description.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, metaKey: true, isComposing: true })
+  await description.fill('Whole')
+  await description.press('ControlOrMeta+Enter')
+  await expect(page.getByText('Committed to main')).toBeVisible()
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  expect(entries[0].summary).toBe('Whole')
+})
+
 test('a button shrinks while it is clicked, not while what it opened is open', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
@@ -613,6 +629,10 @@ for (const keys of ['normal', 'vim']) {
       await page.keyboard.type('gg/Beta old')
       await page.keyboard.press('Enter')
       await expect(line).toHaveText('Beta old')
+      await page.keyboard.press('Control+o')
+      await expect(line).toHaveText('Alpha old')
+      await page.keyboard.press('Control+i')
+      await expect(line).toHaveText('Beta old')
       await page.keyboard.type('ix')
     } else {
       await page.keyboard.press('ControlOrMeta+a')
@@ -757,8 +777,12 @@ test('a big file with every row rewritten can be read and edited in the changes'
   await alice.open('main.typ')
   await page.goto(`${alice.session.page('main.typ')}?changes=data.csv`)
   await expect(page.locator('.cm-line').getByText('old0,old1,')).toBeVisible()
-  await page.getByRole('textbox', { name: 'Uncommitted changes' }).press('ControlOrMeta+End')
-  await page.keyboard.type(' typed')
+  // Typing is refused until the file's live text connects. Put in as one edit, so that it is refused whole.
+  await expect(async () => {
+    await page.getByRole('textbox', { name: 'Uncommitted changes' }).press('ControlOrMeta+End')
+    await page.keyboard.insertText(' typed')
+    await expect(page.locator('.cm-line').getByText(' typed')).toBeVisible({ timeout: 1000 })
+  }).toPass({ timeout: 20_000 })
   await expect.poll(async () => (await page.context().request.get(`${api}/files/data.csv`)).text()).toBe(`${rows('new')} typed`)
 })
 
@@ -896,10 +920,9 @@ test('committing one of two changed files leaves the other uncommitted', async (
   expect(server.read(repo, 'other.typ')).toBe('Other from Bob')
 })
 
-test('a workspace is read only until Edit, and pressing it together starts one session', async ({ startSession, server }) => {
-  const people = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+test('a workspace is read only until Edit, and pressing it together starts one session', async ({ openWorkspace, server }) => {
+  const people = await openWorkspace({ 'main.typ': 'Main' }, 'Alice', 'Bob')
   const [alice, bob] = people
-  await alice.discardSession()
   for (const { page, session } of people) {
     await page.goto(session.page('main.typ'))
     await page.locator('.cm-content').click()

@@ -9,13 +9,14 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, bad, clean_path, ctx, files::MAX_FILE_BYTES, session, session_again};
+use super::{ApiError, bad, clean_path, ctx, files::MAX_FILE_BYTES, open_now, session};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
     collab::Reset,
     db,
     git::ops::{self, Resolved},
+    open_commit,
 };
 
 pub fn routes() -> Router<AppState> {
@@ -47,11 +48,7 @@ async fn resolve(
     let path = clean_path(&request.path)?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    let (db, workspace_id, branch) = (
-        state.db.clone(),
-        workspace.id,
-        workspace.default_branch.clone(),
-    );
+    let (db, branch) = (state.db.clone(), workspace.default_branch.clone());
     let Resolve {
         keep,
         mine_version,
@@ -68,12 +65,12 @@ async fn resolve(
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<(Resolved, Option<Uuid>)> = async {
-                let (session, base) = session_again(&db, workspace_id, session_id).await?;
-                let (refname, file) = (session.branch.clone(), path.clone());
+                let open = open_now(&db, &repo, session_id).await?;
+                let file = path.clone();
                 let renames = db::session_renames(&db, session_id).await?;
                 let (resolved, before, mode, after, started_from, folder) = repo
                     .run(move |r| {
-                        let tip = ops::ref_head(r, &refname)?;
+                        let ops::Open { base, id: tip, .. } = open;
                         // Where the session has a folder, taking the other side
                         // replaces every file in it.
                         let folder = if replaces {
@@ -94,23 +91,18 @@ async fn resolve(
                             mine: &mine_version,
                             theirs: &theirs_version,
                         };
-                        let resolved = ops::resolve(
-                            r,
-                            &branch,
-                            base,
-                            &refname,
-                            &file,
-                            &name_before,
-                            keep,
-                            Some(seen),
-                        )?;
-                        let after = ops::read_file(r, ops::ref_head(r, &refname)?, &file)?;
+                        let resolved =
+                            ops::resolve(r, &branch, open, &file, &name_before, keep, Some(seen))?;
+                        let after = match &resolved {
+                            Resolved::Done(settled) => ops::read_file(r, settled.id, &file)?,
+                            _ => None,
+                        };
                         Ok((resolved, before, mode, after, started_from, folder))
                     })
                     .await?;
                 let mut kept = None;
-                if let Resolved::Done(new_base) = resolved {
-                    db::set_session_base(&db, session_id, &new_base.to_string()).await?;
+                if let Resolved::Done(settled) = resolved {
+                    open_commit::replace(&db, &repo, session_id, open, settled).await?;
                     // The commit that takes this file records the session's side.
                     db::record_settled_conflict(
                         &db,

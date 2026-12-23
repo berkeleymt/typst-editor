@@ -16,7 +16,7 @@ use super::{
     browse::{commit_now, in_history},
     clean_path, ctx,
     files::FileQuery,
-    session, session_again,
+    open_now, session,
 };
 use crate::{
     AppState,
@@ -24,6 +24,7 @@ use crate::{
     collab::Reset,
     db,
     git::ops::{self, Resolved},
+    open_commit,
 };
 
 pub fn routes() -> Router<AppState> {
@@ -130,13 +131,12 @@ enum Restored {
 fn name_here(
     r: &Repository,
     branch: &str,
-    refname: &str,
+    tip: Oid,
     renames: Vec<(String, String)>,
     source: Option<Oid>,
     file: String,
     is_old: bool,
 ) -> anyhow::Result<String> {
-    let tip = ops::ref_head(r, refname)?;
     if !is_old && ops::file_entry(r, tip, &file)?.is_some() {
         return Ok(file);
     }
@@ -203,11 +203,7 @@ async fn restore(
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
     let author = author(&access.user);
-    let (db, branch, refname) = (
-        state.db.clone(),
-        workspace.default_branch.clone(),
-        session.branch.clone(),
-    );
+    let (db, branch) = (state.db.clone(), workspace.default_branch.clone());
     let (user_id, file) = (access.user.id.clone(), path);
     let workspace_id = workspace.id;
 
@@ -215,27 +211,24 @@ async fn restore(
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<Restored> = async {
+                let open = open_now(&db, &repo, session_id).await?;
+                let tip = open.id;
                 let renames = db::session_renames(&db, session_id).await?;
                 let asked = file.clone();
                 let file = if let Some(into) = into {
                     into
                 } else {
-                    let (branch, refname) = (branch.clone(), refname.clone());
-                    let renames = renames.clone();
-                    repo.run(move |r| {
-                        name_here(r, &branch, &refname, renames, source.ok(), file, undo)
-                    })
-                    .await?
+                    let (branch, renames) = (branch.clone(), renames.clone());
+                    repo.run(move |r| name_here(r, &branch, tip, renames, source.ok(), file, undo))
+                        .await?
                 };
                 let version = match source {
                     Ok(commit) if undo => {
-                        let (refname, file) = (refname.clone(), file.clone());
                         let name = file.clone();
                         let undone = repo.run(move |r| {
                             if !in_history(r, ops::branch_head(r, &branch)?, commit) {
                                 return Ok(None);
                             }
-                            let tip = ops::ref_head(r, &refname)?;
                             ops::undo(r, commit, &asked, change, tip, &name)
                         });
                         match undone.await? {
@@ -255,9 +248,8 @@ async fn restore(
                     Err(saved) => {
                         match db::saved_version_content(&db, workspace_id, saved).await? {
                             Some(content) => {
-                                let (refname, file) = (refname.clone(), file.clone());
+                                let file = file.clone();
                                 repo.run(move |r| {
-                                    let tip = ops::ref_head(r, &refname)?;
                                     ops::content_entry(r, tip, &file, &content)
                                         .map(|v| Some(Some(v)))
                                 })
@@ -268,9 +260,8 @@ async fn restore(
                     }
                 };
                 let (current, replaced) = {
-                    let (refname, file) = (refname.clone(), file.clone());
+                    let file = file.clone();
                     repo.run(move |r| {
-                        let tip = ops::ref_head(r, &refname)?;
                         Ok((
                             ops::file_entry(r, tip, &file)?,
                             ops::in_the_way(r, tip, &file)?,
@@ -317,8 +308,10 @@ async fn restore(
                     }
                 }
                 let files = [(file.clone(), version)];
-                repo.run(move |r| ops::put_back(r, &refname, &files, &author))
+                let put_back = repo
+                    .run(move |r| ops::put_back(r, open, &files, &author))
                     .await?;
+                open_commit::replace(&db, &repo, session_id, open, put_back).await?;
                 Ok(Restored::Done {
                     path: file,
                     kept,
@@ -387,11 +380,7 @@ async fn discard_file(
     let path = clean_path(&request.path)?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
-    let (db, workspace_id, branch) = (
-        state.db.clone(),
-        workspace.id,
-        workspace.default_branch.clone(),
-    );
+    let (db, branch) = (state.db.clone(), workspace.default_branch.clone());
     let (user_id, file) = (access.user.id.clone(), path.clone());
 
     // `None` if the session hasn't changed the file. Else the id its content
@@ -400,14 +389,14 @@ async fn discard_file(
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<Option<(Option<Uuid>, Option<String>)>> = async {
-                let (session, base) = session_again(&db, workspace_id, session_id).await?;
+                let open = open_now(&db, &repo, session_id).await?;
                 let renames = db::session_renames(&db, session_id).await?;
-                let (refname, path) = (session.branch.clone(), file.clone());
+                let path = file.clone();
                 let recorded = renames.clone();
                 // The paths to put back (both sides of a rename) and the content to keep.
                 let found = repo
                     .run(move |r| {
-                        let tip = ops::ref_head(r, &refname)?;
+                        let ops::Open { base, id: tip, .. } = open;
                         let changed = ops::changed_files(r, base, tip)?;
                         if !changed.iter().any(|f| f.path == path) {
                             return Ok(None);
@@ -437,28 +426,22 @@ async fn discard_file(
                     None => None,
                 };
                 // The same as settling a conflict in the default branch's favour.
-                let mut base = base;
-                for path in paths.clone() {
-                    let (branch, refname) = (branch.clone(), session.branch.clone());
-                    let resolved = repo
-                        .run(move |r| {
-                            ops::resolve(
-                                r,
-                                &branch,
-                                base,
-                                &refname,
-                                &path,
-                                &path,
-                                ops::Keep::Theirs,
-                                None,
-                            )
-                        })
-                        .await?;
-                    if let Resolved::Done(new_base) = resolved {
-                        base = new_base;
-                        db::set_session_base(&db, session_id, &base.to_string()).await?;
-                    }
-                }
+                let put_back = paths.clone();
+                let without = repo
+                    .run(move |r| {
+                        let mut without = open;
+                        for path in &put_back {
+                            let keep = ops::Keep::Theirs;
+                            let resolved =
+                                ops::resolve(r, &branch, without, path, path, keep, None)?;
+                            if let Resolved::Done(settled) = resolved {
+                                without = settled;
+                            }
+                        }
+                        Ok(without)
+                    })
+                    .await?;
+                open_commit::replace(&db, &repo, session_id, open, without).await?;
                 db::forget_file_changes(&db, session_id, Some(&paths)).await?;
                 Ok(Some((kept, renamed_from)))
             }
@@ -525,22 +508,18 @@ async fn restore_all(
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
     let author = author(&access.user);
-    let (db, refname, user_id) = (
-        state.db.clone(),
-        session.branch.clone(),
-        access.user.id.clone(),
-    );
+    let (db, user_id) = (state.db.clone(), access.user.id.clone());
 
     let restored = state
         .collab
         .exclusive(&ctx, move || async move {
             let done: anyhow::Result<RestoredAll> = async {
+                let open = open_now(&db, &repo, session_id).await?;
                 // Each file that differs: what the session has, and what the commit had.
                 type Differing = (String, Option<Vec<u8>>, Option<ops::Entry>);
                 let differing: Vec<Differing> = {
-                    let refname = refname.clone();
+                    let tip = open.id;
                     repo.run(move |r| {
-                        let tip = ops::ref_head(r, &refname)?;
                         ops::changed_files(r, tip, commit)?
                             .into_iter()
                             .map(|file| {
@@ -585,8 +564,10 @@ async fn restore_all(
                     files.push((path, kept));
                 }
                 if !versions.is_empty() {
-                    repo.run(move |r| ops::put_back(r, &refname, &versions, &author))
+                    let put_back = repo
+                        .run(move |r| ops::put_back(r, open, &versions, &author))
                         .await?;
+                    open_commit::replace(&db, &repo, session_id, open, put_back).await?;
                 }
                 Ok(RestoredAll::Done(files))
             }

@@ -1,7 +1,9 @@
 /** What the vim extension leaves out or words badly: `gd`, and its messages, which it all shows in red. */
 import { jumpToDefinition } from '@codemirror/lsp-client'
 import { EditorView } from '@codemirror/view'
-import { CodeMirror, getCM, Vim } from '@replit/codemirror-vim'
+import { CodeMirror, Vim } from '@replit/codemirror-vim'
+
+import { jumpsOf } from './jumps'
 
 const PROBLEM = /^(\w*Error:|Invalid |No |Not |Unknown |Argument |Regular Expression missing|Substitutions should)/
 
@@ -55,19 +57,19 @@ CodeMirror.prototype.openNotification = function (template, options) {
   return openNotification.call(this, template, options)
 }
 
-// All editors share the list of jumps, and a position in one file means nothing in another.
+// The extension's own list has positions only, for whichever file is open.
 const { jumpList } = Vim.getVimGlobalState_()
-const { add, move } = jumpList
-let lastJumpIn: unknown
-jumpList.add = (cm, from, to) => {
-  // `add` leaves out `from` when the last position is the same, also when that one is in another file.
-  if (cm !== lastJumpIn) add(cm, from, from)
-  lastJumpIn = cm
-  add(cm, from, to)
+type Cm = Parameters<typeof jumpList.add>[0]
+const stateOf = (cm: Cm) => (cm as unknown as CodeMirror).cm6.state
+jumpList.add = (cm, from) => stateOf(cm).facet(jumpsOf)?.add(stateOf(cm), cm.indexFromPos(from))
+jumpList.find = (cm) => {
+  const offset = stateOf(cm).facet(jumpsOf)?.last(stateOf(cm))
+  return offset === undefined ? undefined : cm.posFromIndex(offset)
 }
-jumpList.move = (cm, offset) => {
-  const mark = move(cm, offset)
-  return mark?.cm === cm ? mark : undefined
+jumpList.move = (cm, by) => {
+  const offset = stateOf(cm).facet(jumpsOf)?.walk(stateOf(cm), by)
+  // Only its place is looked at.
+  return offset === undefined ? undefined : ({ find: () => cm.posFromIndex(offset) } as ReturnType<typeof jumpList.move>)
 }
 
 /** The editor a definition was last asked for in. */
@@ -83,10 +85,8 @@ Vim.defineAction('goToDefinition', (cm: CodeMirror) => {
 })
 Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
 
-/** Lets Ctrl+O go back from a definition in the same file. In another file, there is nothing of this one to go back to. */
-export const definitionJumps = EditorView.updateListener.of(({ view, startState, state, transactions }) => {
-  const cm = getCM(view)
-  if (!cm || view !== askedIn || !transactions.some((transaction) => transaction.isUserEvent('select.definition'))) return
-  const [from, to] = [startState, state].map((at) => cm.posFromIndex(at.selection.main.head))
-  jumpList.add(cm, from, to)
+/** Lets Ctrl+O go back from a definition in the same file. */
+export const definitionJumps = EditorView.updateListener.of(({ view, startState, transactions }) => {
+  if (view !== askedIn || !transactions.some((transaction) => transaction.isUserEvent('select.definition'))) return
+  startState.facet(jumpsOf)?.add(startState, startState.selection.main.head)
 })

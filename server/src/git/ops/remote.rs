@@ -234,7 +234,7 @@ pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Resu
 #[cfg(test)]
 mod tests {
     use super::super::{
-        tests::{author, fixture, put, start_session},
+        tests::{author, edit, fixture, outside, put, start_session},
         *,
     };
     use super::*;
@@ -276,24 +276,10 @@ mod tests {
     fn push_fails_when_the_remote_moved_on() {
         let (_dir, remote, repo) = fixture();
         let (session, base) = start_session(&repo);
-        commit_changes(
-            &remote,
-            "refs/heads/main",
-            &[put("other.typ", "x")],
-            &author(),
-            "outside",
-        )
-        .unwrap();
+        outside(&remote, &[put("other.typ", "x")]);
 
-        commit_changes(
-            &repo,
-            &session,
-            &[put("main.typ", "= Mine\n")],
-            &author(),
-            "autosave",
-        )
-        .unwrap();
-        let tip = ref_head(&repo, &session).unwrap();
+        let session = edit(&repo, session, &[put("main.typ", "= Mine\n")]);
+        let tip = session.id;
         let Squash::Committed(commit) =
             squash(&repo, "main", base, tip, &author(), "Mine", &[], &[]).unwrap()
         else {
