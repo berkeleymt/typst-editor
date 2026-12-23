@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use axum::{
     Router,
+    body::Bytes,
     extract::{
-        Path, State, WebSocketUpgrade,
+        Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderMap, header},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -21,13 +22,64 @@ use crate::{
     AppState,
     auth::{
         self,
-        perms::{self, Access, Read, Role},
+        perms::{self, Access, Read, Role, Write},
     },
-    collab::{Connection, Out},
+    collab::{Connection, Names, Out},
+    db::User,
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/w/{workspace}/sessions/{session}/ws", get(live))
+    Router::new()
+        .route(
+            "/api/w/{workspace}/sessions/{session}/live",
+            get(
+                async |state, access: Access<Read>, path, by: Query<By>, headers, upgrade| {
+                    by.check(&access.user)?;
+                    live(state, access, path, headers, upgrade, Names::Ids).await
+                },
+            ),
+        )
+        // For tabs from before documents were known by their ids.
+        .route(
+            "/api/w/{workspace}/sessions/{session}/ws",
+            get(async |state, access, path, headers, upgrade| {
+                live(state, access, path, headers, upgrade, Names::Paths).await
+            }),
+        )
+        .route("/api/w/{workspace}/sessions/{session}/edits", post(edits))
+}
+
+/// Who typed the edits, as far as the page knows: someone else may have signed
+/// in in another tab since, and these must not go out as theirs.
+#[derive(Deserialize)]
+struct By {
+    person: String,
+}
+
+impl By {
+    fn check(&self, user: &User) -> Result<(), ApiError> {
+        if self.person == user.id {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden)
+        }
+    }
+}
+
+/// What a page that is going away couldn't be sure had arrived: browsers finish
+/// a request after the page is gone, but not what a websocket is sending.
+async fn edits(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    by: Query<By>,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    by.check(&access.user)?;
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let ctx = ctx(&session, &repo);
+    state.collab.edits(&ctx, access.user, body.into()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The session's websocket: live edits and cursors for the files a browser
@@ -38,6 +90,7 @@ async fn live(
     Path((_, session_id)): Path<(String, Uuid)>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
+    names: Names,
 ) -> Result<Response, ApiError> {
     // Browsers send cookies on cross-site websocket handshakes; only our own pages may connect.
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
@@ -48,7 +101,7 @@ async fn live(
     let can_edit = access.role >= Role::Edit;
     let connection = state
         .collab
-        .join(&ctx(&session, &repo), access.user.clone(), can_edit)
+        .join(&ctx(&session, &repo), access.user.clone(), can_edit, names)
         .await?;
     let still = Allowed {
         state: state.clone(),
