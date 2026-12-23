@@ -10,7 +10,7 @@ import {
   ToggleButtonGroup,
 } from 'react-aria-components'
 
-import { Check, Icons, Minus } from './icons'
+import { Check, Minus } from './icons'
 import { cls, shared } from './styles'
 import { color, motion, radius, text } from './tokens.stylex'
 
@@ -105,7 +105,7 @@ export function Checkbox({ children, quiet, ...props }: Partial<Labelled<Checkbo
               s.isFocusVisible && shared.focus,
             )}
           >
-            {s.isIndeterminate ? <Minus size={quiet ? 10 : 12} weight="bold" /> : s.isSelected && <Check size={quiet ? 10 : 12} weight="bold" />}
+            {s.isIndeterminate ? <Minus size={quiet ? 12 : 14} /> : s.isSelected && <Check size={quiet ? 12 : 14} />}
           </span>
           {children}
         </>
@@ -155,7 +155,7 @@ export function Segmented<T extends string>({ label, value, onChange, options }:
         >
           <SelectionIndicator className={cls(shared.current, styles.slider)} />
           <span {...stylex.props(styles.above)}>
-            <Icons on={o.value === value}>{o.label}</Icons>
+            {o.label}
           </span>
         </ToggleButton>
       ))}
