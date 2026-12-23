@@ -435,6 +435,19 @@ for (const files of [{ 'a.typ': 'one\ntwo\n' }, { 'a.typ': 'one\n', 'b.typ': 'tw
     await expect.poll(saved).toBe('one\ntwo\n')
     await page.keyboard.press('Control+r')
     await expect.poll(saved).toBe('ne\nwo\n')
+
+    // Undo leaves one cursor in a file.
+    await page.keyboard.press('Escape')
+    await line(page, 'ne').click()
+    for (const key of ['0', 'Control+Alt+ArrowDown', 'c', 'w']) await page.keyboard.press(key)
+    for (const typed of ['Hi', '!']) {
+      await page.waitForTimeout(700)
+      await page.keyboard.type(typed)
+    }
+    await page.keyboard.press('Escape')
+    await expect.poll(saved).toBe('Hi!\nHi!\n')
+    await page.keyboard.press('u')
+    await expect.poll(saved).toBe('ne\nwo\n')
   })
 }
 
