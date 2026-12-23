@@ -873,7 +873,7 @@ function Workspace({ slug }: { slug: string }) {
                 Sign in
               </StatusItem>
             )}
-            {vim && !compared && !openCommit && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
+            {vim && !openCommit && (compared || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
             {!compared && !openCommit && <UsedBy users={users} onOpen={openUser} />}
@@ -917,8 +917,8 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.source)}>
               {openCommit ? (
                 commitPane()
-              ) : compared && session ? (
-                <ChangesPane slug={slug} session={session} jump={openJump} vimKeys={vim} onEdit={show} />
+              ) : compared && session && socket ? (
+                <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} onLiveText={setLiveText} />
               ) : (
                 source()
               )}
