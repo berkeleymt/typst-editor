@@ -100,11 +100,14 @@ test('losing access twice leaves the unsent text of both times', async ({ startS
   await loseAccess(' first')
   await expect.poll(() => bob.leftoversHere('main.typ')).toHaveLength(1)
   server.setOthersRole(bob.session.workspace, 'edit')
+  const edit = bob.page.getByRole('button', { name: 'Edit', exact: true })
   // As coming back to the window does, which asks for the workspace again.
   await expect(async () => {
     await bob.page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
-    await bob.page.getByRole('button', { name: 'Edit', exact: true }).click({ timeout: 1000 })
+    await expect(edit).toBeVisible({ timeout: 1000 })
   }).toPass()
+  // Not tried again: a click that worked takes the button away.
+  await edit.click()
   await expect(bob.page.getByText('Read only', { exact: true })).toBeHidden()
   await expect.poll(() => bob.text()).toBe(FILES['main.typ'])
   await loseAccess(' second')

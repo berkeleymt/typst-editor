@@ -6,7 +6,7 @@ import type { ResolvedConflict } from '@/lib/generated/ResolvedConflict'
 import { type Content, contentQuery } from '@/lib/history'
 import { imageOf } from '@/lib/images'
 import { Button } from '@/ui/button'
-import { Diff, PlainText } from '@/ui/diff'
+import { Diff } from '@/ui/diff'
 import { ImageDiff } from '@/ui/image-diff'
 import { shared } from '@/ui/styles'
 import { color } from '@/ui/tokens.stylex'
@@ -24,27 +24,23 @@ const styles = stylex.create({
 
 type Props = {
   slug: string
-  /** The commit that settled it. */
-  commit: string
   conflict: ResolvedConflict
   path: string
   onRestore?: (target: Target) => void
   isRestoring: boolean
 }
 
-/** Both originals of a settled conflict side by side, and what was committed below. */
-export function SettledConflict({ slug, commit, conflict, path, onRestore, isRestoring }: Props) {
+/** Both originals of a settled conflict side by side, for above what was committed. */
+export function SettledConflict({ slug, conflict, path, onRestore, isRestoring }: Props) {
   const { commit: oursCommit, path: oursPath } = conflict.ours[path]
   const ours = useQuery(contentQuery(slug, oursCommit, oursPath))
   const { commit: theirsCommit, path: theirsPath } = conflict.theirs[path]
   const theirs = useQuery(contentQuery(slug, theirsCommit, theirsPath))
-  const result = useQuery(contentQuery(slug, commit, path))
   const oursImage = useMemo(() => imageOf(ours.data, oursPath), [ours.data, oursPath])
   const theirsImage = useMemo(() => imageOf(theirs.data, theirsPath), [theirs.data, theirsPath])
-  const resultImage = useMemo(() => imageOf(result.data, path), [result.data, path])
-  const error = ours.error ?? theirs.error ?? result.error
+  const error = ours.error ?? theirs.error
   if (error) return <Note>Couldn't load this conflict: {error.message}</Note>
-  if (!ours.data || !theirs.data || !result.data) return <Loading />
+  if (!ours.data || !theirs.data) return <Loading />
 
   const side = (names: string[], where: string, source: string, named: string, content: Content, divided = false) => {
     const who = new Intl.ListFormat('en').format(names) || where
@@ -78,16 +74,9 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
       ) : isBinary ? (
         <Note>This isn't a text file, so its versions can't be shown here.</Note>
       ) : (
-        <Diff before={textOf(ours.data)} after={textOf(theirs.data)} layout="split" isConflict />
+        <Diff before={textOf(ours.data)} after={textOf(theirs.data)} isConflict />
       )}
       <h4 {...stylex.props(styles.result)}>Committed result</h4>
-      {resultImage ? (
-        <ImageDiff path={path} before={null} after={resultImage} />
-      ) : result.data.kind === 'text' ? (
-        <PlainText text={result.data.text} />
-      ) : (
-        <Note>{result.data.kind === 'missing' ? 'The file was deleted.' : "This isn't a text file, so it can't be shown here."}</Note>
-      )}
     </>
   )
 }

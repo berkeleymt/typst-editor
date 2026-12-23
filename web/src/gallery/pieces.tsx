@@ -43,7 +43,6 @@ export function Pieces() {
   const [mode, setMode] = useState('normal')
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
   const [sync, setSync] = useState<'connected' | 'offline' | 'signed-out'>('connected')
-  const [layout, setLayout] = useState<'unified' | 'split'>('unified')
   const doc = useResource(
     () => sampleDoc(mineText, { person: theo, after: 'pick up' }),
     (doc) => doc.dispose(),
@@ -148,20 +147,9 @@ export function Pieces() {
       </Section>
 
       <Section title="Changes" note="Changed words stand out inside changed lines. Unchanged parts fold.">
-        <Row>
-          <Segmented
-            label="Layout"
-            value={layout}
-            onChange={setLayout}
-            options={[
-              { value: 'unified', label: 'One column' },
-              { value: 'split', label: 'Side by side' },
-            ]}
-          />
-        </Row>
         <Panel>
           <div {...stylex.props(styles.tall)}>
-            <Diff before={olderText} after={mineText} layout={layout} />
+            <Diff before={olderText} after={mineText} />
           </div>
         </Panel>
       </Section>

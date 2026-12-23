@@ -13,7 +13,7 @@ export function live(text: string, doc = new Y.Doc()): LiveText {
 }
 export const frozen = (text: string, path = 'a.txt'): FrozenText => ({ id: { path, commit: 'old' }, text })
 
-const signs = { same: ' ', added: '+', removed: '-', note: '' }
+const signs = { same: ' ', added: '+', removed: '-', note: '', closed: '' }
 
 /** The multibuffer's state with shared texts, put together as its component does but without a page. */
 export class Buffer {

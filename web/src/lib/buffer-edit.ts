@@ -1,5 +1,6 @@
 import { compareLines } from './compare-lines'
 import { type BufferFile, type BufferLine, linesOf, liveTextOf, quietRuns, sourceOf } from './diff-buffer'
+import type { ChangedLines } from './diff-rows'
 
 /** A file's lines in the buffer, from a position in it on. */
 export type Section = {
@@ -316,3 +317,25 @@ export function removedPosition(section: Section, offset: number): number {
   const row = removedRows(section).find(({ at, length }) => at <= offset && offset <= at + length)
   return row ? row.from + offset - row.at : section.from
 }
+
+/** A run of changed lines: where it is in the buffer, and which lines of its file it is. */
+export type ShownChange = { path: string; from: number; to: number; lines: ChangedLines }
+
+function changesOf(section: Section): ShownChange[] {
+  const changes: ShownChange[] = []
+  let [now, old] = [0, 0]
+  let open: ShownChange | null = null
+  for (const { index, from, to } of rowsOf(section)) {
+    const { kind } = section.lines[index]
+    if (kind === 'same') open = null
+    else if (!open) changes.push((open = { path: section.file.path, from, to, lines: { from: now, to: now, old_from: old, old_to: old } }))
+    if (kind !== 'removed') now++
+    if (kind !== 'added') old++
+    if (open) Object.assign(open, { to, lines: { ...open.lines, to: now, old_to: old } })
+  }
+  return changes
+}
+
+/** The changes with any line in a part of the buffer. */
+export const changesIn = (sections: Section[], from: number, to: number) =>
+  sections.filter((section) => 'now' in section.file && section.from <= to && endOf(section) >= from).flatMap((section) => changesOf(section).filter((change) => change.from <= to && change.to >= from))
