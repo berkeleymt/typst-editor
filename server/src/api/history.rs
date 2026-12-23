@@ -408,10 +408,11 @@ async fn log_entry(
     Path((_, entry)): Path<(String, String)>,
 ) -> Result<Json<LogEntry>, ApiError> {
     if let Ok(version) = Uuid::try_parse(&entry) {
-        let saved = db::workspace_saved_version(&state.db, access.workspace.id, version)
-            .await?
-            .ok_or(ApiError::NotFound)?;
-        return Ok(Json(saved_entry(saved)));
+        let saved = db::workspace_saved_version(&state.db, access.workspace.id, version).await?;
+        // The first 32 characters of a commit's id look like a version's too.
+        if let Some(saved) = saved {
+            return Ok(Json(saved_entry(saved)));
+        }
     }
     let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
     let (_, head) = main_now(&state, &access.workspace).await?;

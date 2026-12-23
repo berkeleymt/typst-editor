@@ -597,8 +597,11 @@ async fn the_workspace_can_be_browsed_at_any_commit() {
     let short = &then.to_string()[..7];
     let files = format!("/api/w/docs/history/{short}/files");
     assert_eq!(reader.get(&files).await.json(), view);
-    let entry = reader.get(&format!("/api/w/docs/log/{short}")).await.json();
-    assert_eq!(entry["id"], then.to_string());
+    for length in [7, 32] {
+        let start = &then.to_string()[..length];
+        let entry = reader.get(&format!("/api/w/docs/log/{start}")).await.json();
+        assert_eq!(entry["id"], then.to_string());
+    }
     for not_an_id in ["HEAD", "main", "0"] {
         let files = format!("/api/w/docs/history/{not_an_id}/files");
         reader.get(&files).await.expect(StatusCode::NOT_FOUND);
