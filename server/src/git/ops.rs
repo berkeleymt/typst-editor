@@ -12,7 +12,7 @@ mod split;
 mod uses;
 
 pub use history::*;
-pub use onto::{Document, Documents, name_after, then};
+pub use onto::{Document, Documents, is_inside, name_after, then};
 pub use open::*;
 pub use remote::*;
 use replaced::unquoted;
@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use super::parts::{Part, parts};
 use likeness::{Files, Likeness, files_in};
-use onto::{Clash, at_or_inside, clashes, is_inside};
+use onto::{Clash, at_or_inside, clashes};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -759,15 +759,18 @@ pub enum Keep {
     Merged { text: String },
 }
 
-pub enum Resolved {
-    Done {
-        /// The session's new one, with the settled version.
-        open: Open,
-        /// Our file's new name if it took main's.
-        renamed: Documents,
-        /// What main calls the file; `None` if it deleted it.
-        main_path: Option<String>,
-    },
+pub struct Resolved {
+    /// The session's new one, with the settled version.
+    pub open: Open,
+    /// Our file's new name if it took main's.
+    pub renamed: Documents,
+    /// What main calls the file; `None` if it deleted it.
+    pub main_path: Option<String>,
+}
+
+/// Why a conflict isn't settled.
+#[derive(Debug)]
+pub enum Unresolved {
     /// One of the two versions is no longer the one the choice was made looking at.
     Stale,
     /// One side deleted the file, or it is a link or not text, so there is nothing to merge into.
@@ -793,16 +796,16 @@ pub fn resolve(
     path: &str,
     keep: Keep,
     seen: Seen,
-) -> Result<Resolved> {
+) -> Result<std::result::Result<Resolved, Unresolved>> {
     let trees = Trees::read(repo, open)?;
     // Without a conflict there is nothing to settle: taking a side would drop
     // the other's changes that merge cleanly.
     let mut clashes = trees.clashes(repo)?.into_iter();
     let Some(clash) = clashes.find(|clash| clash.path() == path) else {
-        return Ok(Resolved::Stale);
+        return Ok(Err(Unresolved::Stale));
     };
     if seen.mine != trees.mine_version(&clash) || seen.theirs != trees.theirs_version(&clash) {
-        return Ok(Resolved::Stale);
+        return Ok(Err(Unresolved::Stale));
     }
     let (ours_at, main_at) = (clash.ours(), clash.main());
     let theirs = main_at.and_then(|path| entry_at(&trees.main, path));
@@ -810,7 +813,7 @@ pub fn resolve(
     // Keeping a file where the default branch has a folder would delete
     // everything in that folder.
     if matches!(keep, Keep::Mine) && main_at.is_some_and(|path| is_folder(&trees.main, path)) {
-        return Ok(Resolved::Folder);
+        return Ok(Err(Unresolved::Folder));
     }
 
     let without = |path: Option<&str>| path.map(|path| (path.to_owned(), None));
@@ -853,16 +856,16 @@ pub fn resolve(
                 Ok(std::str::from_utf8(repo.find_blob(id)?.content()).is_ok())
             };
             let (Some(ours_at), Some(main_at)) = (ours_at, main_at) else {
-                return Ok(Resolved::NotText);
+                return Ok(Err(Unresolved::NotText));
             };
             let (Some((mine, mode)), Some((theirs, their_mode))) = (
                 plain_file(&trees.ours, ours_at),
                 plain_file(&trees.main, main_at),
             ) else {
-                return Ok(Resolved::NotText);
+                return Ok(Err(Unresolved::NotText));
             };
             if !is_text(mine)? || !is_text(theirs)? {
-                return Ok(Resolved::NotText);
+                return Ok(Err(Unresolved::NotText));
             }
             // Whichever side changed whether it can run.
             let base = clash.base.as_deref();
@@ -874,11 +877,11 @@ pub fn resolve(
         }
     };
     let main = repo.find_commit(open.main)?;
-    Ok(Resolved::Done {
+    Ok(Ok(Resolved {
         open: Open::on(repo, &main, &base, &ours)?,
         renamed,
         main_path: main_at.map(str::to_owned),
-    })
+    }))
 }
 
 /// The file `path` in `tree`; `None` if that is a folder or a link, or nothing.
@@ -1445,7 +1448,7 @@ mod tests {
                 mine: &found.mine_version,
                 theirs: &found.theirs_version,
             };
-            let Resolved::Done { open: settled, .. } =
+            let Ok(Resolved { open: settled, .. }) =
                 resolve(&repo, session, "main.typ", keep, seen).unwrap()
             else {
                 panic!("expected the conflict to be settled");

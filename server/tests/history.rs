@@ -298,8 +298,66 @@ async fn discarding_a_move_saves_what_is_in_a_folder_in_its_way() {
     let body = json!({ "path": "archive.typ" });
     session.post("discard", body).await.ok();
     assert_eq!(session.files().await, ["notes"]);
-    let kept = ada.log("docs", "saved", "path=notes/draft.typ").await;
-    assert_eq!(ada.saved("docs", &kept[0]["id"]).await, "Draft.\n");
+    // All that one action replaced is in one commit.
+    let kept = ada.log("docs", "saved", "").await;
+    assert_eq!(kept.len(), 1);
+    let id = kept[0]["id"].as_str().unwrap();
+    for (path, text) in [("notes/draft.typ", "Draft.\n"), ("archive.typ", "Notes.\n")] {
+        assert_eq!(ada.saved_file("docs", id, path).await, text);
+    }
+}
+
+/// A discard names the version it was decided on, like a restore.
+#[tokio::test]
+async fn a_discard_of_what_nobody_saw_is_refused() {
+    let app = App::start().await;
+    app.workspace("docs", &[("main.typ", "Old.\n")]).await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "Ada's.\n").await.ok();
+    let seen = session.open_commit().await;
+    let graces = grace.session("docs", &session.id);
+    graces.write("main.typ", "Grace's.\n").await.ok();
+
+    let discard = json!({ "path": "main.typ", "seen": seen });
+    let refused = session.post("discard", discard).await;
+    let refused = refused.refused(StatusCode::CONFLICT);
+    assert_eq!(refused["changed"][0]["path"], "main.typ");
+    assert_eq!(refused["changed"][0]["edited_by"], json!(["Ada", "Grace"]));
+    assert_eq!(session.read("main.typ").await.text(), "Grace's.\n");
+    assert!(ada.log("docs", "saved", "").await.is_empty());
+
+    let discard = json!({ "path": "main.typ", "seen": session.open_commit().await });
+    session.post("discard", discard).await.ok();
+    assert_eq!(session.read("main.typ").await.text(), "Old.\n");
+}
+
+/// Someone who has a renamed file open follows it back when that is discarded.
+#[tokio::test]
+async fn a_document_goes_back_with_a_discarded_rename() {
+    let app = App::start().await;
+    app.workspace("docs", &[("a.typ", "One.\nTwo.\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mut live = session.live().await;
+    live.open("a.typ").await;
+    let document = live.doc_id("a.typ").unwrap().to_vec();
+    session.rename("a.typ", "b.typ").await.ok();
+    live.open("b.typ").await;
+    assert_eq!(live.doc_id("b.typ").unwrap(), document);
+    live.append("b.typ", "More.\n").await;
+    session.saved("b.typ", "One.\nTwo.\nMore.\n").await;
+
+    let discard = json!({ "path": "b.typ" });
+    session.post("discard", discard).await.ok();
+    let told = live
+        .until(|live| live.moved.get("b.typ").is_some_and(|now| now == "a.typ"))
+        .await;
+    assert!(told);
+    let mut live = session.live().await;
+    assert_eq!(live.open("a.typ").await, "One.\nTwo.\n");
+    assert_eq!(live.doc_id("a.typ").unwrap(), document);
 }
 
 fn summaries(entries: &Value) -> Vec<String> {
@@ -1531,4 +1589,50 @@ async fn a_restore_from_an_older_tab_is_refused() {
         assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
     }
     assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
+}
+
+/// A restore that fails changes nothing: a document left with the old text would
+/// put that back over the restored one.
+#[tokio::test]
+async fn a_restore_that_fails_changes_nothing() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse BEFORE UPDATE OF last_activity_at ON edit_sessions
+             FOR EACH ROW EXECUTE FUNCTION refuse()",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+
+    let restore = json!({ "path": "main.typ", "commit": remote.head().to_string() });
+    let failed = session.post("restore", restore).await;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
+    assert!(ada.log("docs", "saved", "").await.is_empty());
+}
+
+/// Undoing an added file that is gone already leaves the folder there now alone.
+#[tokio::test]
+async fn undoing_an_added_file_where_a_folder_is_now_changes_nothing() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("notes", "New\n").await.ok();
+    session.commit("Add notes").await.ok();
+    let added = remote.head().to_string();
+    session.remove("notes").await.ok();
+    session.write("notes/a.typ", "A\n").await.ok();
+
+    let undo = json!({ "path": "notes", "commit": added, "undo": true });
+    let undone = session.post("restore", undo).await.json();
+    assert_eq!(undone["changed"], false);
+    assert_eq!(session.read("notes/a.typ").await.text(), "A\n");
 }

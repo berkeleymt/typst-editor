@@ -1,32 +1,29 @@
 //! Putting a session's files back to an earlier version.
 
+use std::convert::Infallible;
+
 use axum::{
     Json, Router,
     extract::{Path, State},
     routing::{get, post},
 };
 use git2::{Oid, Repository};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-    ApiError, author, bad,
+    ApiError,
+    amend::{Amend, Amended, amend},
+    author, bad,
     browse::{commit_now, in_history, session_ids},
-    clean_path, ctx,
-    files::FileQuery,
-    open_now, session,
+    clean_path, ctx, session,
 };
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
     db,
-    git::{
-        RepoHandle,
-        ops::{self, Documents, Open},
-    },
-    open_commit,
+    git::ops::{self, Document, Open},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -60,39 +57,6 @@ async fn open_commit(
     state.collab.flush(&ctx(&session, &repo)).await?;
     let open = db::open_commit(&state.db, session.id).await?;
     Ok(Json(json!({ "id": open.to_string() })))
-}
-
-/// A file that a restore would replace and that isn't what the person saw.
-#[derive(Serialize)]
-struct Changed {
-    path: String,
-    /// The names of those whose edits it can be: who made its uncommitted
-    /// changes, and the commits to it since.
-    edited_by: Vec<String>,
-}
-
-/// Which of these files are something else in the open commit than in `seen`,
-/// a commit. All of them, if there is no such commit (any more).
-async fn changed_since(
-    db: &PgPool,
-    repo: &RepoHandle,
-    session: Uuid,
-    open: Open,
-    seen: Oid,
-    paths: Vec<String>,
-) -> anyhow::Result<Vec<Changed>> {
-    let changed =
-        repo.read_history(move |r, changes| ops::changed_since(r, changes, seen, open, paths));
-    let mut all = Vec::new();
-    for (path, mut edited_by) in changed.await? {
-        for (_, name, _) in db::authors_of(db, session, Some(std::slice::from_ref(&path))).await? {
-            if !edited_by.contains(&name) {
-                edited_by.push(name);
-            }
-        }
-        all.push(Changed { path, edited_by });
-    }
-    Ok(all)
 }
 
 /// The commit a request names as `seen`.
@@ -134,34 +98,13 @@ struct Restore {
     change: Option<ops::ChangedLines>,
 }
 
-enum Restored {
-    Done {
-        /// The file's name now, which it was restored under.
-        path: String,
-        /// The commit that has the replaced content; `None` if there was no file.
-        kept: Option<Oid>,
-        /// The session's open commit now.
-        open: Oid,
-        /// Files that are called something else now.
-        renamed: Documents,
-    },
-    /// The file already is that version: nobody edited anything.
-    Unchanged {
-        path: String,
-    },
-    Changed {
-        path: String,
-        changed: Vec<Changed>,
-    },
-    /// What was to be undone has been edited since.
-    Overlaps {
-        path: String,
-    },
-    /// Bringing a file back would remove others, made since.
-    InTheWay {
-        path: String,
-    },
+/// Why nothing was restored.
+enum Refused {
     NoSuchVersion,
+    /// What was to be undone in this file has been edited since.
+    Overlaps(String),
+    /// Bringing this file back would remove others, made since.
+    InTheWay(String),
 }
 
 /// The name that `file`, as it was called in the version from `source` or is
@@ -172,7 +115,7 @@ fn name_here(
     r: &Repository,
     branch: &str,
     tip: Oid,
-    moves: Vec<(String, String)>,
+    moves: &[(String, String)],
     source: Oid,
     file: String,
     is_old: bool,
@@ -184,8 +127,8 @@ fn name_here(
     let Some(name) = ops::name_since(r, head, Some(source), &file)? else {
         return Ok(file);
     };
-    let renamed = moves.into_iter().find(|(from, _)| *from == name);
-    let name = renamed.map_or(name, |(_, to)| to);
+    let renamed = moves.iter().find(|(from, _)| *from == name);
+    let name = renamed.map_or(name, |(_, to)| to.clone());
     let is_here = ops::file_entry(r, tip, &name)?.is_some();
     Ok(if is_here { name } else { file })
 }
@@ -244,124 +187,70 @@ async fn restore(
     let (undo, change) = (request.undo, request.change);
     let seen = seen_commit(request.seen.as_deref())?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
-    let ctx = ctx(&session, &repo);
-    let (author, by) = (author(&access.user), Some(access.user.id.clone()));
-    let replacer = access.user.id.clone();
-    let (db, branch) = (state.db.clone(), workspace.default_branch.clone());
-    let file = path;
+    let (author, branch) = (author(&access.user), workspace.default_branch.clone());
     let sessions = session_ids(&state, workspace).await?;
 
-    let restored = state
-        .collab
-        .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Restored> = async {
-                let open = open_now(&db, &repo, session_id).await?;
-                let tip = open.id;
-                let moves = repo.run(move |r| ops::moves(r, open.base, open.id)).await?;
-                let asked = file.clone();
-                let file = if let Some(into) = into {
-                    into
-                } else {
-                    let (branch, moves) = (branch.clone(), moves.clone());
-                    let (at, name, is_old) = match of {
-                        Some((at, name)) => (at, name, true),
-                        None => (commit, file, undo),
-                    };
-                    repo.run(move |r| name_here(r, &branch, tip, moves, at, name, is_old))
-                        .await?
+    let decide = move |r: &Repository, open: Open| {
+        let tip = open.id;
+        let moves = ops::moves(r, open.base, tip)?;
+        let file = match into {
+            Some(into) => into,
+            None => {
+                let (at, name, is_old) = match of {
+                    Some((at, name)) => (at, name, true),
+                    None => (commit, path.clone(), undo),
                 };
-                let version = if undo {
-                    let name = file.clone();
-                    let undone = repo.run(move |r| {
-                        if !in_history(r, ops::branch_head(r, &branch)?, commit) {
-                            return Ok(None);
-                        }
-                        ops::undo(r, commit, &asked, change, tip, &name)
-                    });
-                    match undone.await? {
-                        Some(ops::Undone::To(version)) => Some(version),
-                        Some(ops::Undone::Overlaps) => {
-                            return Ok(Restored::Overlaps { path: file });
-                        }
-                        None => None,
-                    }
-                } else {
-                    let file = file.clone();
-                    repo.run(move |r| {
-                        entry_at(r, &branch, &sessions, tip, commit, &asked, &file, &moves)
-                    })
-                    .await?
-                    .map(Some)
-                };
-                let (current, replaced) = {
-                    let file = file.clone();
-                    repo.run(move |r| {
-                        Ok((
-                            ops::file_entry(r, tip, &file)?,
-                            ops::in_the_way(r, tip, &file)?,
-                        ))
-                    })
-                    .await?
-                };
-                let Some(version) = version else {
-                    return Ok(Restored::NoSuchVersion);
-                };
-                if current == version {
-                    return Ok(Restored::Unchanged { path: file });
-                }
-                if let Some(seen) = seen {
-                    // Also what goes to make room for the file.
-                    let others = replaced.iter().filter(|(path, _)| *path != file);
-                    let paths = others.map(|(path, _)| path.clone()).chain([file.clone()]);
-                    let changed =
-                        changed_since(&db, &repo, session_id, open, seen, paths.collect()).await?;
-                    if !changed.is_empty() {
-                        return Ok(Restored::Changed {
-                            path: file,
-                            changed,
-                        });
-                    }
-                }
-                if undo && replaced.iter().any(|(path, _)| *path != file) {
-                    return Ok(Restored::InTheWay { path: file });
-                }
-                let files = [(file.clone(), version)];
-                let (kept, put_back) = repo
-                    .run(move |r| {
-                        let by = ops::By {
-                            author: &author,
-                            user: &replacer,
-                        };
-                        let kept = ops::keep_replaced(r, session_id, open, replaced, by)?;
-                        Ok((kept, ops::put_back(r, open, &files, &author)?))
-                    })
-                    .await?;
-                let kept = kept.filter(|_| current.is_some());
-                let renamed = Documents::new();
-                let now = open_commit::replace(&db, &repo, session_id, open, put_back, renamed, by)
-                    .await?;
-                Ok(Restored::Done {
-                    path: file,
-                    kept,
-                    open: now.open.id,
-                    renamed: now.documents,
-                })
+                name_here(r, &branch, tip, &moves, at, name, is_old)?
             }
-            .await;
-            let reset = match &done {
-                Ok(Restored::Done { renamed, .. }) => Some(renamed.clone()),
-                _ => None,
-            };
-            (done, reset)
-        })
-        .await??;
-
-    match restored {
-        Restored::Done {
-            path, kept, open, ..
-        } => {
-            db::record_edit(&state.db, session.id).await?;
-            let kept = kept.map(|commit| commit.to_string());
+        };
+        let version = if !undo {
+            entry_at(r, &branch, &sessions, tip, commit, &path, &file, &moves)?.map(Some)
+        } else if in_history(r, ops::branch_head(r, &branch)?, commit) {
+            match ops::undo(r, commit, &path, change, tip, &file)? {
+                Some(ops::Undone::To(version)) => Some(version),
+                Some(ops::Undone::Overlaps) => return Ok(Err(Refused::Overlaps(file))),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let Some(version) = version else {
+            return Ok(Err(Refused::NoSuchVersion));
+        };
+        if ops::file_entry(r, tip, &file)? == version {
+            return Ok(Ok((file, open.into())));
+        }
+        if undo
+            && ops::in_the_way(r, tip, &file)?
+                .iter()
+                .any(|(path, _)| *path != file)
+        {
+            return Ok(Err(Refused::InTheWay(file)));
+        }
+        let to = ops::put_back(r, open, &[(file.clone(), version)], &author)?;
+        Ok(Ok((file, to.into())))
+    };
+    let (path, amended) = match amend(&state, (&session, &repo), &access.user, seen, decide).await?
+    {
+        Ok(restored) => restored,
+        Err(Refused::NoSuchVersion) => return Err(ApiError::NotFound),
+        Err(Refused::Overlaps(path)) => {
+            return Err(ApiError::Conflict(json!({
+                "error": "these lines have been edited since that commit",
+                "path": path,
+                "overlaps": true,
+            })));
+        }
+        Err(Refused::InTheWay(path)) => {
+            return Err(ApiError::Conflict(json!({
+                "error": format!("Newer files are where {path} was. Nothing was changed."),
+                "path": path,
+            })));
+        }
+    };
+    match amended {
+        Amended::Done(done) => {
+            let kept = done.kept(&path);
             let notice = json!({
                 "type": if undo { "undone" } else { "restored" },
                 "path": path,
@@ -369,34 +258,31 @@ async fn restore(
                 "saved": kept,
             });
             state.collab.notify(session.id, notice.to_string()).await;
+            let open = done.open.to_string();
             Ok(Json(
-                json!({ "path": path, "saved": kept, "changed": true, "open_commit": open.to_string() }),
+                json!({ "path": path, "saved": kept, "changed": true, "open_commit": open }),
             ))
         }
-        Restored::Unchanged { path } => Ok(Json(
+        Amended::Unchanged => Ok(Json(
             json!({ "path": path, "saved": null, "changed": false }),
         )),
-        Restored::Overlaps { path } => Err(ApiError::Conflict(json!({
-            "error": "these lines have been edited since that commit",
-            "path": path,
-            "overlaps": true,
-        }))),
-        Restored::InTheWay { path } => Err(ApiError::Conflict(json!({
-            "error": format!("Newer files are where {path} was. Nothing was changed."),
-            "path": path,
-        }))),
-        Restored::Changed { path, changed } => Err(ApiError::Conflict(json!({
+        Amended::Changed(changed) => Err(ApiError::Conflict(json!({
             "error": "this file has changed since you opened that version",
             "path": path,
             "changed": changed,
         }))),
-        Restored::NoSuchVersion => Err(ApiError::NotFound),
     }
 }
 
-/// The commit that has a discarded file's content, and the name the file
-/// went back to if a rename was undone.
-type Discarded = (Option<Oid>, Option<String>);
+#[derive(Deserialize)]
+struct Discard {
+    path: String,
+    /// As in `Restore`.
+    seen: Option<String>,
+}
+
+/// The session hasn't changed the file.
+struct NotAChange;
 
 /// Drops the session's uncommitted changes to one file, putting it back to
 /// the default branch's version: an added file goes away, a deleted one comes
@@ -406,94 +292,45 @@ async fn discard_file(
     State(state): State<AppState>,
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
-    Json(request): Json<FileQuery>,
+    Json(request): Json<Discard>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let workspace = &access.workspace;
     let path = clean_path(&request.path)?;
-    let (session, repo, _) = session(&state, workspace, session_id).await?;
-    let ctx = ctx(&session, &repo);
-    let db = state.db.clone();
+    let seen = seen_commit(request.seen.as_deref())?;
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let author = author(&access.user);
     let file = path.clone();
-
-    let (author, by) = (author(&access.user), Some(access.user.id.clone()));
-    let replacer = access.user.id.clone();
-    // `None` if the session hasn't changed the file.
-    let discarded = state
-        .collab
-        .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Option<(Discarded, Documents)>> = async {
-                let open = open_now(&db, &repo, session_id).await?;
-                let path = file.clone();
-                // The paths to put back (both sides of a rename) and the content to keep.
-                let found = repo
-                    .run(move |r| {
-                        let ops::Open { base, id: tip, .. } = open;
-                        let changed = ops::changed_files(r, base, tip)?;
-                        if !changed.iter().any(|f| f.path == path) {
-                            return Ok(None);
-                        }
-                        let renames = ops::renames(r, base, tip)?;
-                        let paths = ops::with_both_sides(vec![path], &renames);
-                        let mut content = None;
-                        for path in &paths {
-                            content = content.or(ops::file_entry(r, tip, path)?);
-                        }
-                        // A renamed file goes back to its old name.
-                        let mut renames = renames.into_iter();
-                        let renamed = renames.find(|(_, to)| paths.contains(to));
-                        Ok(Some((paths, content, renamed.map(|(from, _)| from))))
-                    })
-                    .await?;
-                let Some((paths, content, renamed_from)) = found else {
-                    return Ok(None);
-                };
-                // Its content is kept under that name.
-                let keep_as = renamed_from.as_ref().unwrap_or(&file).clone();
-                let put_back = paths.clone();
-                let (without, kept) = repo
-                    .run(move |r| {
-                        let by = ops::By {
-                            author: &author,
-                            user: &replacer,
-                        };
-                        // If the session had deleted the file, there is nothing to keep.
-                        let dropped = content.map(|entry| (keep_as, entry)).into_iter().collect();
-                        let kept = ops::keep_replaced(r, session_id, open, dropped, by)?;
-                        let without = ops::discard(r, open, &put_back, &author)?;
-                        // Files that had to go for one that came back.
-                        let mut displaced = Vec::new();
-                        for change in ops::changed_files(r, open.id, without.id)? {
-                            if change.kind == ops::ChangeKind::Deleted
-                                && !put_back.contains(&change.path)
-                                && let Some(entry) = ops::file_entry(r, open.id, &change.path)?
-                            {
-                                displaced.push((change.path, entry));
-                            }
-                        }
-                        ops::keep_replaced(r, session_id, open, displaced, by)?;
-                        Ok((without, kept))
-                    })
-                    .await?;
-                let renamed = Documents::new();
-                let now = open_commit::replace(&db, &repo, session_id, open, without, renamed, by)
-                    .await?;
-                Ok(Some(((kept, renamed_from), now.documents)))
-            }
-            .await;
-            match done {
-                Ok(Some((discarded, renamed))) => (Ok(Some(discarded)), Some(renamed)),
-                Ok(None) => (Ok(None), None),
-                Err(e) => (Err(e), None),
-            }
-        })
-        .await??;
-
-    let Some((kept, renamed_from)) = discarded else {
-        return Ok(Json(
-            json!({ "discarded": false, "saved": null, "from": null }),
-        ));
+    let decide = move |r: &Repository, open: Open| {
+        let changed = ops::changed_files(r, open.base, open.id)?;
+        if !changed.iter().any(|f| f.path == file) {
+            return Ok(Err(NotAChange));
+        }
+        let renames = ops::renames(r, open.base, open.id)?;
+        let paths = ops::with_both_sides(vec![file], &renames);
+        // A renamed file goes back to its old name.
+        let renamed = renames.into_iter().find(|(_, to)| paths.contains(to));
+        let mut amend = Amend::from(ops::discard(r, open, &paths, &author)?);
+        if let Some((from, to)) = renamed.clone() {
+            amend.renamed.insert(to, Document::MovedTo(from));
+        }
+        Ok(Ok(((paths, renamed.map(|(from, _)| from)), amend)))
     };
-    let kept = kept.map(|commit| commit.to_string());
+    let discarded = amend(&state, (&session, &repo), &access.user, seen, decide).await?;
+    let nothing = json!({ "discarded": false, "saved": null, "from": null });
+    let Ok(((paths, renamed_from), amended)) = discarded else {
+        return Ok(Json(nothing));
+    };
+    let done = match amended {
+        Amended::Done(done) => done,
+        Amended::Unchanged => return Ok(Json(nothing)),
+        Amended::Changed(changed) => {
+            return Err(ApiError::Conflict(json!({
+                "error": "this file has changed since you looked at it",
+                "path": path,
+                "changed": changed,
+            })));
+        }
+    };
+    let kept = paths.iter().find_map(|path| done.kept(path));
     let notice = json!({
         "type": "discarded",
         "path": path,
@@ -515,13 +352,6 @@ struct RestoreAll {
     seen: Option<String>,
 }
 
-enum RestoredAll {
-    /// Each file that changed, with the commit that has its content (`None`
-    /// for a file that wasn't there).
-    Done(Vec<(String, Option<Oid>)>, Documents),
-    Changed(Vec<Changed>),
-}
-
 /// Puts every file in the session back to how the workspace was at a commit,
 /// as uncommitted edits: changed files go back, deleted ones return, ones
 /// added since are removed. What it replaces is saved first, and everyone in
@@ -536,102 +366,39 @@ async fn restore_all(
     let (_, commit) = commit_now(&state, workspace, &request.commit).await?;
     let seen = seen_commit(request.seen.as_deref())?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
-    let ctx = ctx(&session, &repo);
-    let (author, by) = (author(&access.user), Some(access.user.id.clone()));
-    let replacer = access.user.id.clone();
-    let db = state.db.clone();
+    let author = author(&access.user);
 
-    let restored = state
-        .collab
-        .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<RestoredAll> = async {
-                let open = open_now(&db, &repo, session_id).await?;
-                // Each file that differs: what the session has, and what the commit had.
-                type Differing = (String, Option<ops::Entry>, Option<ops::Entry>);
-                let differing: Vec<Differing> = {
-                    let tip = open.id;
-                    repo.run(move |r| {
-                        ops::changed_files(r, tip, commit)?
-                            .into_iter()
-                            .map(|file| {
-                                let now = ops::file_entry(r, tip, &file.path)?;
-                                let then = ops::file_entry(r, commit, &file.path)?;
-                                Ok((file.path, now, then))
-                            })
-                            .collect()
-                    })
-                    .await?
-                };
-                if let Some(seen) = seen {
-                    let paths = differing.iter().map(|(path, ..)| path.clone()).collect();
-                    let changed = changed_since(&db, &repo, session_id, open, seen, paths).await?;
-                    if !changed.is_empty() {
-                        return Ok(RestoredAll::Changed(changed));
-                    }
-                }
-
-                let mut files = Vec::new();
-                let mut renamed = Documents::new();
-                if !differing.is_empty() {
-                    let (changed, put_back) = repo
-                        .run(move |r| {
-                            let had = differing
-                                .iter()
-                                .filter_map(|(path, now, _)| now.map(|now| (path.clone(), now)));
-                            let had = had.collect();
-                            let by = ops::By {
-                                author: &author,
-                                user: &replacer,
-                            };
-                            let kept = ops::keep_replaced(r, session_id, open, had, by)?;
-                            let (mut files, mut versions) = (Vec::new(), Vec::new());
-                            for (path, now, then) in differing {
-                                files.push((path.clone(), kept.filter(|_| now.is_some())));
-                                versions.push((path, then));
-                            }
-                            Ok((files, ops::put_back(r, open, &versions, &author)?))
-                        })
-                        .await?;
-                    files = changed;
-                    renamed =
-                        open_commit::replace(&db, &repo, session_id, open, put_back, renamed, by)
-                            .await?
-                            .documents;
-                }
-                Ok(RestoredAll::Done(files, renamed))
-            }
-            .await;
-            let changed = match &done {
-                Ok(RestoredAll::Done(files, renamed)) if !files.is_empty() => Some(renamed.clone()),
-                _ => None,
-            };
-            (done, changed)
-        })
-        .await??;
-
-    match restored {
-        RestoredAll::Done(files, _) => {
-            let files: Vec<serde_json::Value> = files
-                .into_iter()
-                .map(|(path, kept)| {
-                    json!({ "path": path, "saved": kept.map(|commit| commit.to_string()) })
-                })
-                .collect();
-            if !files.is_empty() {
-                db::record_edit(&state.db, session.id).await?;
-                let notice = json!({
-                    "type": "restored_all",
-                    "commit": request.commit,
-                    "by": { "id": access.user.id, "name": access.user.name },
-                    "files": files,
-                });
-                state.collab.notify(session.id, notice.to_string()).await;
-            }
-            Ok(Json(json!({ "files": files })))
+    let decide = move |r: &Repository, open: Open| {
+        let mut files = Vec::new();
+        for file in ops::changed_files(r, open.id, commit)? {
+            let then = ops::file_entry(r, commit, &file.path)?;
+            files.push((file.path, then));
         }
-        RestoredAll::Changed(changed) => Err(ApiError::Conflict(json!({
-            "error": "these files have changed since you opened that version",
-            "changed": changed,
-        }))),
-    }
+        let to = ops::put_back(r, open, &files, &author)?;
+        Ok(Ok::<_, Infallible>(((), to.into())))
+    };
+    let Ok(((), amended)) = amend(&state, (&session, &repo), &access.user, seen, decide).await?;
+    let done = match amended {
+        Amended::Done(done) => done,
+        Amended::Unchanged => return Ok(Json(json!({ "files": [] }))),
+        Amended::Changed(changed) => {
+            return Err(ApiError::Conflict(json!({
+                "error": "these files have changed since you opened that version",
+                "changed": changed,
+            })));
+        }
+    };
+    let files: Vec<serde_json::Value> = done
+        .paths
+        .iter()
+        .map(|path| json!({ "path": path, "saved": done.kept(path) }))
+        .collect();
+    let notice = json!({
+        "type": "restored_all",
+        "commit": request.commit,
+        "by": { "id": access.user.id, "name": access.user.name },
+        "files": files,
+    });
+    state.collab.notify(session.id, notice.to_string()).await;
+    Ok(Json(json!({ "files": files })))
 }
