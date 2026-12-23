@@ -85,15 +85,9 @@ pub struct FileEditor {
     pub last_edit_at: OffsetDateTime,
 }
 
-/// The people who edited `path` in the session, latest first, and the
-/// database's clock, which `since` in `file_editors_since` is compared on.
-pub async fn file_editors(
-    db: &PgPool,
-    session_id: Uuid,
-    path: &str,
-) -> Result<(OffsetDateTime, Vec<FileEditor>)> {
-    let now: OffsetDateTime = sqlx::query_scalar("SELECT now()").fetch_one(db).await?;
-    let editors = sqlx::query_as(
+/// The people who edited `path` in the session, latest first.
+pub async fn file_editors(db: &PgPool, session_id: Uuid, path: &str) -> Result<Vec<FileEditor>> {
+    Ok(sqlx::query_as(
         "SELECT u.id, u.name, e.last_edit_at
          FROM file_edits e JOIN users u ON u.id = e.user_id
          WHERE e.session_id = $1 AND e.path = $2
@@ -101,34 +95,6 @@ pub async fn file_editors(
     )
     .bind(session_id)
     .bind(path)
-    .fetch_all(db)
-    .await?;
-    Ok((now, editors))
-}
-
-/// The people other than `except` who edited `path` after `since`, also if
-/// their changes have been committed or discarded by now.
-pub async fn file_editors_since(
-    db: &PgPool,
-    session_id: Uuid,
-    path: &str,
-    since: OffsetDateTime,
-    except: &str,
-) -> Result<Vec<FileEditor>> {
-    Ok(sqlx::query_as(
-        "SELECT u.id, u.name, max(e.last_edit_at) AS last_edit_at
-         FROM (SELECT session_id, path, user_id, last_edit_at FROM file_edits
-               UNION ALL
-               SELECT session_id, path, user_id, last_edit_at FROM past_file_edits) e
-         JOIN users u ON u.id = e.user_id
-         WHERE e.session_id = $1 AND e.path = $2 AND e.last_edit_at > $3 AND e.user_id <> $4
-         GROUP BY u.id, u.name
-         ORDER BY last_edit_at DESC",
-    )
-    .bind(session_id)
-    .bind(path)
-    .bind(since)
-    .bind(except)
     .fetch_all(db)
     .await?)
 }
@@ -149,14 +115,8 @@ pub async fn forget_file_changes(
 ) -> Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query(
-        "WITH gone AS (
-             DELETE FROM file_edits
-             WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))
-             RETURNING session_id, path, user_id, last_edit_at
-         )
-         INSERT INTO past_file_edits (session_id, path, user_id, last_edit_at)
-         SELECT session_id, path, user_id, last_edit_at FROM gone
-         ON CONFLICT (session_id, path, user_id) DO UPDATE SET last_edit_at = excluded.last_edit_at",
+        "DELETE FROM file_edits
+         WHERE session_id = $1 AND ($2::text[] IS NULL OR path = ANY($2))",
     )
     .bind(session_id)
     .bind(paths)

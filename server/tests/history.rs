@@ -33,20 +33,19 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
     )
     .await;
 
-    // Ada opens the old version; the page notes the time.
-    let opened = session.get("edits?path=main.typ").await.json();
-    assert_eq!(opened["editors"][0]["name"], "Grace");
+    // Ada opens the old version; the page notes what the files are.
+    let opened = session.open_commit().await;
     // Grace keeps typing while Ada looks at it.
     g.append("main.typ", "Grace's newest text.\n").await;
     let full = "= Title\n\nFirst line.\nGrace's earlier text.\nGrace's newest text.\n";
     a.shows("main.typ", full).await;
 
-    let body = json!({ "path": "main.typ", "commit": original, "as_of": opened["as_of"] });
+    let body = json!({ "path": "main.typ", "commit": original, "seen": opened });
     let warned = session
         .post("restore", body.clone())
         .await
         .refused(StatusCode::CONFLICT);
-    assert_eq!(warned["edited_by"][0]["name"], "Grace");
+    assert_eq!(warned["changed"][0]["edited_by"], json!(["Grace"]));
     assert_eq!(
         a.text("main.typ"),
         full,
@@ -54,8 +53,7 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
     );
 
     // Warned, she restores anyway.
-    let mut forced = body.clone();
-    forced["force"] = json!(true);
+    let forced = json!({ "path": "main.typ", "commit": original });
     let saved = session.post("restore", forced).await.json()["saved"].clone();
     assert!(saved.is_string());
     a.shows("main.typ", "= Title\n\nFirst line.\n").await;
@@ -88,7 +86,7 @@ async fn restoring_an_old_version_keeps_what_it_replaces() {
 }
 
 #[tokio::test]
-async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
+async fn restoring_goes_ahead_unwarned_when_nobody_has_edited_since() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
     app.idp.person("viewer", &[]);
@@ -99,11 +97,11 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
     let original = remote.head().to_string();
     let restore = format!("{}/restore", session.path);
 
-    // Only Ada's own edits since she opened the version.
+    // Ada's own edits count too, if they are from after she opened the version.
     let mut a = session.live().await;
     a.open("main.typ").await;
     a.append("main.typ", "Ada's draft.\n").await;
-    let opened = session.get("edits?path=main.typ").await.json();
+    let opened = session.open_commit().await;
     a.append("main.typ", "More of it.\n").await;
     session
         .saved(
@@ -112,7 +110,16 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
         )
         .await;
 
-    let body = json!({ "path": "main.typ", "commit": original, "as_of": opened["as_of"] });
+    let body = json!({ "path": "main.typ", "commit": original, "seen": opened });
+    let warned = ada.post(&restore, body).await.refused(StatusCode::CONFLICT);
+    assert_eq!(warned["changed"][0]["edited_by"], json!(["Ada"]));
+    // A commit that isn't there counts as another version.
+    let nowhere = "0123456789012345678901234567890123456789";
+    let body = json!({ "path": "main.typ", "commit": original, "seen": nowhere });
+    ada.post(&restore, body).await.refused(StatusCode::CONFLICT);
+
+    let opened = session.open_commit().await;
+    let body = json!({ "path": "main.typ", "commit": original, "seen": opened });
     let saved = ada.post(&restore, body.clone()).await.json()["saved"].clone();
     assert!(saved.is_string());
     a.shows("main.typ", "= Title\n\nFirst line.\n").await;
@@ -120,8 +127,7 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
     assert_eq!(ada.post(&restore, body).await.json()["saved"], Value::Null);
 
     // Not a version of this repository, and not for someone who can only view.
-    let unknown =
-        json!({ "path": "main.typ", "commit": "0123456789012345678901234567890123456789" });
+    let unknown = json!({ "path": "main.typ", "commit": nowhere });
     ada.post(&restore, unknown)
         .await
         .expect(StatusCode::NOT_FOUND);
@@ -625,7 +631,7 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
     session.commit("Changes").await.ok();
     // Not committed: Ada adds a file, and Grace is typing in main.typ.
     session.write("extra.typ", "Extra.\n").await.ok();
-    let opened = session.get("edits?path=main.typ").await.json();
+    let opened = session.open_commit().await;
     let mut g = grace.session("docs", &session.id).live().await;
     g.open("main.typ").await;
     g.append("main.typ", "Grace is typing.\n").await;
@@ -633,14 +639,14 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
     session.saved("main.typ", graces).await;
 
     // Ada is warned about the files others edited since she opened that version.
-    let body = json!({ "commit": then, "as_of": opened["as_of"] });
+    let body = json!({ "commit": then, "seen": opened });
     let warned = ada
         .post(&restore, body.clone())
         .await
         .refused(StatusCode::CONFLICT);
-    assert_eq!(warned["edited"].as_array().unwrap().len(), 1);
-    assert_eq!(warned["edited"][0]["path"], "main.typ");
-    assert_eq!(warned["edited"][0]["edited_by"][0]["name"], "Grace");
+    assert_eq!(warned["changed"].as_array().unwrap().len(), 1);
+    assert_eq!(warned["changed"][0]["path"], "main.typ");
+    assert_eq!(warned["changed"][0]["edited_by"], json!(["Grace"]));
     assert_eq!(
         session.files().await,
         ["extra.typ", "main.typ", "new.typ", "same.typ"]
@@ -648,8 +654,7 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
     assert_eq!(g.text("main.typ"), graces);
 
     // She goes ahead.
-    let mut forced = body.clone();
-    forced["force"] = json!(true);
+    let forced = json!({ "commit": then });
     let done = ada.post(&restore, forced).await.json();
     let restored = |path: &str| {
         let files = done["files"].as_array().unwrap().iter();
@@ -862,7 +867,7 @@ async fn a_file_that_became_a_folder_can_be_restored_and_back() {
     let graces = grace.session("docs", &session.id);
     let original = remote.head().to_string();
 
-    let opened = session.get("edits?path=notes").await.json()["as_of"].clone();
+    let opened = session.open_commit().await;
     session.remove("notes").await.ok();
     graces.write("notes/a.typ", "Grace's.\n").await.ok();
     session.remove("b/x.typ").await.ok();
@@ -875,13 +880,13 @@ async fn a_file_that_became_a_folder_can_be_restored_and_back() {
     live.append("notes/a.typ", "More.\n").await;
     session.saved("notes/a.typ", "Grace's.\nMore.\n").await;
 
-    // Grace wrote in the folder that would go.
-    let body = json!({ "path": "notes", "commit": original, "as_of": opened });
+    // Ada committed the folder that would go, and Grace wrote in it.
+    let body = json!({ "path": "notes", "commit": original, "seen": opened });
     let warned = session
         .post("restore", body)
         .await
         .refused(StatusCode::CONFLICT);
-    assert_eq!(warned["edited_by"][0]["name"], "Grace");
+    assert_eq!(warned["changed"][0]["edited_by"], json!(["Ada", "Grace"]));
 
     for path in ["notes", "b/x.typ"] {
         let body = json!({ "path": path, "commit": original });
@@ -1121,11 +1126,11 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
 
     // Also through a rename that isn't committed, and warned about under the new name.
     session.rename("essay.typ", "paper.typ").await.ok();
-    let opened = session.get("edits?path=draft.typ").await.json()["as_of"].clone();
+    let opened = session.open_commit().await;
     let hers = format!("{second_text}Grace's.\n");
     graces.write("paper.typ", hers).await.ok();
     let mut warned = by_old_name.clone();
-    warned["as_of"] = opened;
+    warned["seen"] = opened;
     let refused = session
         .post("restore", warned)
         .await
@@ -1136,7 +1141,6 @@ async fn a_version_restored_by_its_old_name_goes_into_the_renamed_file() {
     graces.write("draft.typ", "New.\n").await.ok();
     let mut confirmed = by_old_name.clone();
     confirmed["into"] = refused["path"].clone();
-    confirmed["force"] = json!(true);
     session.post("restore", confirmed).await.ok();
     assert_eq!(session.read("paper.typ").await.text(), first_text);
     assert_eq!(session.read("draft.typ").await.text(), "New.\n");
@@ -1181,33 +1185,33 @@ async fn a_restore_warns_about_edits_that_were_committed_or_deleted_the_file() {
     let graces = grace.session("docs", &session.id);
     let original = remote.head().to_string();
 
-    let opened = session.get("edits?path=a.typ").await.json()["as_of"].clone();
+    let opened = session.open_commit().await;
     graces.write("a.typ", "= Grace's A\n").await.ok();
     graces.commit("Grace's").await.ok();
     graces.remove("b.typ").await.ok();
 
     for path in ["a.typ", "b.typ"] {
-        let body = json!({ "path": path, "commit": original, "as_of": opened });
+        let body = json!({ "path": path, "commit": original, "seen": opened });
         let warned = session
             .post("restore", body)
             .await
             .refused(StatusCode::CONFLICT);
-        assert_eq!(warned["edited_by"][0]["name"], "Grace", "{path}");
+        assert_eq!(
+            warned["changed"][0]["edited_by"],
+            json!(["Grace"]),
+            "{path}"
+        );
     }
-    let body = json!({ "commit": original, "as_of": opened });
+    let body = json!({ "commit": original, "seen": opened });
     let warned = session
         .post("restore-all", body)
         .await
         .refused(StatusCode::CONFLICT);
-    assert_eq!(support::names(&warned["edited"]), ["a.typ", "b.typ"]);
+    assert_eq!(support::names(&warned["changed"]), ["a.typ", "b.typ"]);
 
     // Not about edits from before she opened it.
-    let opened = session.get("edits?path=a.typ").await.json()["as_of"].clone();
-    assert_eq!(
-        session.get("edits?path=a.typ").await.json()["editors"],
-        json!([])
-    );
-    let body = json!({ "path": "a.typ", "commit": original, "as_of": opened });
+    let opened = session.open_commit().await;
+    let body = json!({ "path": "a.typ", "commit": original, "seen": opened });
     assert!(session.post("restore", body).await.json()["saved"].is_string());
 }
 
@@ -1225,22 +1229,51 @@ async fn a_restore_still_warns_after_the_folder_is_renamed() {
     let graces = grace.session("docs", &session.id);
     let original = remote.head().to_string();
 
-    let opened = session.get("edits?path=notes/a.typ").await.json()["as_of"].clone();
+    let opened = session.open_commit().await;
     graces.write("notes/a.typ", "= Grace's A\n").await.ok();
     graces.commit("Grace's").await.ok();
     graces.remove("notes/b.typ").await.ok();
     graces.rename("notes", "archive").await.ok();
     graces.commit("Archive").await.ok();
-    let archived = remote.head().to_string();
 
-    for (path, commit) in [("notes/b.typ", &original), ("archive/a.typ", &archived)] {
-        let body = json!({ "path": path, "commit": commit, "as_of": opened });
+    for path in ["notes/b.typ", "archive/a.typ"] {
+        let body = json!({ "path": path, "commit": original, "seen": opened });
         let warned = session
             .post("restore", body)
             .await
             .refused(StatusCode::CONFLICT);
-        assert_eq!(warned["edited_by"][0]["name"], "Grace", "{path}");
+        assert_eq!(
+            warned["changed"][0]["edited_by"],
+            json!(["Grace"]),
+            "{path}"
+        );
     }
+}
+
+/// A push to main that changes the file counts like an edit in the session.
+/// One to another file, or that leaves the file as it was, doesn't.
+#[tokio::test]
+async fn a_restore_warns_about_a_push() {
+    let app = App::start().await;
+    let files = [("a.typ", "= A\n"), ("b.typ", "= B\n")];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let original = remote.head().to_string();
+    session.write("b.typ", "= Ada's B\n").await.ok();
+
+    let opened = session.open_commit().await;
+    remote.push("Theirs", &[("a.typ", "= Their A\n")]);
+    session.saved("a.typ", "= Their A\n").await;
+
+    let of = |path: &str| json!({ "path": path, "commit": original, "seen": opened });
+    let warned = session.post("restore", of("a.typ")).await;
+    let warned = warned.refused(StatusCode::CONFLICT);
+    let names = warned["changed"][0]["edited_by"].as_array().unwrap();
+    assert_eq!(names.len(), 1);
+    assert_ne!(names[0], "Ada");
+    let done = session.post("restore", of("b.typ")).await.json();
+    assert_eq!(done["changed"], true);
 }
 
 /// Turning a file into a folder isn't a clash with a push to other files.

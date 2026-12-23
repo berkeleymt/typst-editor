@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 
-import { ApiError, startSession, workspaceQuery } from '@/lib/api'
+import { ApiError, openCommit, startSession, workspaceQuery } from '@/lib/api'
 import type { ChangedLines } from '@/lib/diff-rows'
-import { editsQuery, restoreFile, restoreWorkspace, undoInFile } from '@/lib/history'
+import { restoreFile, restoreWorkspace, seenQuery, undoInFile } from '@/lib/history'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
 
@@ -14,35 +14,33 @@ export type Undo = { path: string; commit: string; change?: ChangedLines; wasAdd
 
 const nameOf = (path: string) => path.split('/').at(-1)
 
-type Edited = { path: string; by: string[] }
+/** Why a restore was refused, if it is that the files changed since the version was opened. `into` is the file it is about now. */
+type Newer = { files: { path: string; edited_by: string[] }[]; into?: string }
 
-/** What others changed since the version was opened, when that is why a restore was refused. */
-function editedSince(error: unknown, target: Target): Edited[] | null {
-  if (!(error instanceof ApiError) || error.status !== 409) return null
-  const { edited, edited_by, path } = error.body ?? {}
-  if (edited) return edited.map((file) => ({ path: file.path, by: file.edited_by.map((p) => p.name) }))
-  if (edited_by && target.path) return [{ path: path ?? target.path, by: edited_by.map((p) => p.name) }]
-  return null
+function newerThan(error: unknown): Newer | null {
+  if (!(error instanceof ApiError) || error.status !== 409 || !error.body?.changed) return null
+  return { files: error.body.changed, into: error.body.path }
 }
 
-function describe(edited: Edited[]): string {
-  const people = new Intl.ListFormat('en').format(new Set(edited.flatMap((file) => file.by)))
-  const files = edited.length > 3 ? `${edited.length} files` : new Intl.ListFormat('en').format(edited.map((file) => file.path))
-  return `${people} edited ${files} since you opened this version. Restoring replaces that text for everyone. It stays in the history as a saved copy.`
+const list = (names: string[]) => new Intl.ListFormat('en').format(names)
+
+function describe({ files }: Newer): string {
+  const people = list([...new Set(files.flatMap((file) => file.edited_by))])
+  const what = files.length > 3 ? `${files.length} files` : list(files.map((file) => file.path))
+  return `${what} changed since you opened this version${people && `, with edits by ${people}`}. Restoring replaces that text for everyone. It stays in the history as a saved copy.`
 }
 
 type Props = {
   slug: string
-  /** The entry being looked at, and one of its files. */
+  /** The entry being looked at. */
   entry: string
-  path?: string
   /** Opens the list of uncommitted changes, with the file behind it if there is one. */
   onOpenChanges: (path?: string) => void
 }
 
-function question(target: Target, edited?: Edited[]) {
+function question(target: Target, newer?: Newer) {
   const confirm = target.path ? 'Restore file' : 'Restore workspace'
-  if (edited) return { title: 'Replace newer edits?', description: describe(edited), confirm }
+  if (newer) return { title: 'Replace newer edits?', description: describe(newer), confirm }
   if (target.path)
     return {
       title: `Restore this version of ${target.path}?`,
@@ -60,18 +58,19 @@ function question(target: Target, edited?: Edited[]) {
  * Puts versions back into the workspace's session, as uncommitted changes.
  * `restore` and `undo` are missing for people who can only view.
  */
-export function useRestore({ slug, entry, path, onOpenChanges }: Props): { restore?: (target: Target) => void; undo?: (what: Undo) => void; isRestoring: boolean; dialog: ReactNode } {
+export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (target: Target) => void; undo?: (what: Undo) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const open = workspace?.sessions[0]?.id
-  // The server's time when this version was opened, which later edits by others are told by.
-  // A restore doesn't move it: edits to the version's other files are still later ones.
-  const opened = useQuery({ ...editsQuery(slug, open ?? '', entry, path ?? ''), enabled: !!open && !!path })
-  const [asked, setAsked] = useState<{ target: Target; edited?: Edited[] } | null>(null)
+  // What the files were when this version was opened, which later edits are told by.
+  const opened = useQuery({ ...seenQuery(slug, open ?? '', entry), enabled: !!open })
+  // By file, as edits to the version's other files are still later ones after restoring one.
+  const [restored, setRestored] = useState<Record<string, string>>({})
+  const [asked, setAsked] = useState<{ target: Target; newer?: Newer } | null>(null)
   const [isAsking, setAsking] = useState(false)
 
-  const ask = (target: Target, edited?: Edited[]) => {
-    setAsked({ target, edited })
+  const ask = (target: Target, newer?: Newer) => {
+    setAsked({ target, newer })
     setAsking(true)
   }
 
@@ -103,32 +102,33 @@ export function useRestore({ slug, entry, path, onOpenChanges }: Props): { resto
   })
 
   const run = useMutation({
-    mutationFn: async ({ target, force, into }: { target: Target; force: boolean; into?: string }) => {
+    mutationFn: async ({ target, isAware, into }: { target: Target; isAware: boolean; into?: string }) => {
       const { id } = await startSession(slug)
-      // Without that time, any edit by someone else counts as later, so nothing is replaced unasked.
-      const check = { as_of: opened.data?.as_of ?? new Date(0).toISOString(), force }
+      // If that couldn't be read, all that differs from the version counts as newer, so nothing is
+      // replaced unasked. Where nobody was editing yet, there was nothing else to see than now.
+      const seen = isAware ? undefined : (restored[target.path ?? ''] ?? opened.data?.id ?? (open ? target.commit : (await openCommit(slug, id)).id))
       if (target.path) {
-        const { path } = await restoreFile(slug, id, { path: target.path, into, commit: target.commit, ...check })
+        const { path, open_commit } = await restoreFile(slug, id, { path: target.path, into, commit: target.commit, seen })
+        if (open_commit) setRestored((before) => ({ ...before, [target.path!]: open_commit }))
         return path
       }
-      await restoreWorkspace(slug, id, { commit: target.commit, ...check })
+      await restoreWorkspace(slug, id, { commit: target.commit, seen })
       return undefined
     },
     onSuccess: (file) => done(file ? `Restored ${nameOf(file)}` : 'Restored the whole workspace', file),
     onError: (error, { target }) => {
-      const edited = editedSince(error, target)
-      if (edited) ask(target, edited)
+      const newer = newerThan(error)
+      if (newer) ask(target, newer)
       else toast({ tone: 'bad', title: "Couldn't restore this version", detail: error.message })
     },
   })
 
-  const isFile = !!asked?.target.path
   const dialog = asked && (
     <ConfirmDialog
       isOpen={isAsking}
       onOpenChange={setAsking}
-      {...question(asked.target, asked.edited)}
-      onConfirm={() => run.mutate({ target: asked.target, force: !!asked.edited, into: isFile ? asked.edited?.[0].path : undefined })}
+      {...question(asked.target, asked.newer)}
+      onConfirm={() => run.mutate({ target: asked.target, isAware: !!asked.newer, into: asked.newer?.into })}
     />
   )
 

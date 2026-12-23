@@ -2,17 +2,17 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     routing::{get, post},
 };
 use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use time::OffsetDateTime;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{
-    ApiError, author,
+    ApiError, author, bad,
     browse::{commit_now, in_history, session_ids},
     clean_path, ctx,
     files::FileQuery,
@@ -22,7 +22,10 @@ use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
     db,
-    git::ops::{self, Documents},
+    git::{
+        RepoHandle,
+        ops::{self, Documents, Open},
+    },
     open_commit,
 };
 
@@ -32,7 +35,10 @@ pub fn routes() -> Router<AppState> {
             "/api/w/{workspace}/sessions/{session}/restore-all",
             post(restore_all),
         )
-        .route("/api/w/{workspace}/sessions/{session}/edits", get(edits))
+        .route(
+            "/api/w/{workspace}/sessions/{session}/open-commit",
+            get(open_commit),
+        )
         .route(
             "/api/w/{workspace}/sessions/{session}/restore",
             post(restore),
@@ -43,31 +49,56 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export)]
-struct FileEdits {
-    /// The server's clock now. Sent back as `as_of` when restoring, to learn
-    /// whether anyone else has edited the file since.
-    #[serde(with = "time::serde::rfc3339")]
-    #[ts(type = "string")]
-    as_of: OffsetDateTime,
-    /// Everyone who edited the file in this session, latest first.
-    editors: Vec<db::FileEditor>,
-}
-
-/// Who has edited a file in the session, and when.
-async fn edits(
+/// The session's open commit, with all that was typed until now. Someone who
+/// looks at an old version keeps it, to send as `seen` if they restore that.
+async fn open_commit(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
-    Query(query): Query<FileQuery>,
-) -> Result<Json<FileEdits>, ApiError> {
-    let path = clean_path(&query.path)?;
+) -> Result<Json<serde_json::Value>, ApiError> {
     let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    // Edits are recorded when they are saved; save what is pending first.
     state.collab.flush(&ctx(&session, &repo)).await?;
-    let (as_of, editors) = db::file_editors(&state.db, session.id, &path).await?;
-    Ok(Json(FileEdits { as_of, editors }))
+    let open = db::open_commit(&state.db, session.id).await?;
+    Ok(Json(json!({ "id": open.to_string() })))
+}
+
+/// A file that a restore would replace and that isn't what the person saw.
+#[derive(Serialize)]
+struct Changed {
+    path: String,
+    /// The names of those whose edits it can be: who made its uncommitted
+    /// changes, and the commits to it since.
+    edited_by: Vec<String>,
+}
+
+/// Which of these files are something else in the open commit than in `seen`,
+/// a commit. All of them, if there is no such commit (any more).
+async fn changed_since(
+    db: &PgPool,
+    repo: &RepoHandle,
+    session: Uuid,
+    open: Open,
+    seen: Oid,
+    paths: Vec<String>,
+) -> anyhow::Result<Vec<Changed>> {
+    let changed =
+        repo.read_history(move |r, changes| ops::changed_since(r, changes, seen, open, paths));
+    let mut all = Vec::new();
+    for (path, mut edited_by) in changed.await? {
+        for (_, name, _) in db::editors_of(db, session, Some(std::slice::from_ref(&path))).await? {
+            if !edited_by.contains(&name) {
+                edited_by.push(name);
+            }
+        }
+        all.push(Changed { path, edited_by });
+    }
+    Ok(all)
+}
+
+/// The commit a request names as `seen`.
+fn seen_commit(seen: Option<&str>) -> Result<Option<Oid>, ApiError> {
+    let seen = seen.map(Oid::from_str).transpose();
+    seen.map_err(|_| bad("`seen` isn't a commit"))
 }
 
 /// Which version to put back: one from the default branch's history, or one
@@ -79,13 +110,10 @@ struct Restore {
     /// The file to restore it into, if the person was already told which.
     into: Option<String>,
     commit: String,
-    /// `as_of` from `edits`, read when the person opened the version. If
-    /// someone else edited the file after it, the restore is refused...
-    #[serde(default, with = "time::serde::rfc3339::option")]
-    as_of: Option<OffsetDateTime>,
-    /// ...unless they were warned and want it anyway.
-    #[serde(default)]
-    force: bool,
+    /// The commit with the files as the person last saw them. If what would be
+    /// replaced is something else by now, nothing is. Without it, whatever is
+    /// there is replaced.
+    seen: Option<String>,
     /// Take back only what `commit` changed in the file, and keep what was
     /// edited since. `path` is its name in that commit.
     #[serde(default)]
@@ -100,6 +128,8 @@ enum Restored {
         path: String,
         /// The commit that has the replaced content; `None` if there was no file.
         kept: Option<Oid>,
+        /// The session's open commit now.
+        open: Oid,
         /// Files that are called something else now.
         renamed: Documents,
     },
@@ -107,9 +137,9 @@ enum Restored {
     Unchanged {
         path: String,
     },
-    EditedBy {
+    Changed {
         path: String,
-        editors: Vec<db::FileEditor>,
+        changed: Vec<Changed>,
     },
     /// What was to be undone has been edited since.
     Overlaps {
@@ -193,6 +223,7 @@ async fn restore(
     let into = request.into.as_deref().map(clean_path).transpose()?;
     let commit = Oid::from_str(&request.commit).map_err(|_| ApiError::NotFound)?;
     let (undo, change) = (request.undo, request.change);
+    let seen = seen_commit(request.seen.as_deref())?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
     let (author, replacer) = (author(&access.user), access.user.id.clone());
@@ -248,30 +279,24 @@ async fn restore(
                     })
                     .await?
                 };
-                if let (Some(as_of), false) = (request.as_of, request.force || undo) {
-                    // Also of what goes to make room for the file.
-                    let mut others: Vec<db::FileEditor> = Vec::new();
-                    for path in replaced.iter().map(|(path, _)| path).chain([&file]) {
-                        for editor in
-                            db::file_editors_since(&db, session_id, path, as_of, &user_id).await?
-                        {
-                            if !others.iter().any(|other| other.id == editor.id) {
-                                others.push(editor);
-                            }
-                        }
-                    }
-                    if !others.is_empty() {
-                        return Ok(Restored::EditedBy {
-                            path: file,
-                            editors: others,
-                        });
-                    }
-                }
                 let Some(version) = version else {
                     return Ok(Restored::NoSuchVersion);
                 };
                 if current == version {
                     return Ok(Restored::Unchanged { path: file });
+                }
+                if let Some(seen) = seen {
+                    // Also what goes to make room for the file.
+                    let others = replaced.iter().filter(|(path, _)| *path != file);
+                    let paths = others.map(|(path, _)| path.clone()).chain([file.clone()]);
+                    let changed =
+                        changed_since(&db, &repo, session_id, open, seen, paths.collect()).await?;
+                    if !changed.is_empty() {
+                        return Ok(Restored::Changed {
+                            path: file,
+                            changed,
+                        });
+                    }
                 }
                 if undo && replaced.iter().any(|(path, _)| *path != file) {
                     return Ok(Restored::InTheWay { path: file });
@@ -297,6 +322,7 @@ async fn restore(
                 Ok(Restored::Done {
                     path: file,
                     kept,
+                    open: now.open.id,
                     renamed: now.documents,
                 })
             }
@@ -310,7 +336,9 @@ async fn restore(
         .await??;
 
     match restored {
-        Restored::Done { path, kept, .. } => {
+        Restored::Done {
+            path, kept, open, ..
+        } => {
             db::record_edit(&state.db, session.id).await?;
             db::record_file_edit(&state.db, session.id, &path, &access.user.id).await?;
             let kept = kept.map(|commit| commit.to_string());
@@ -322,7 +350,7 @@ async fn restore(
             });
             state.collab.notify(session.id, notice.to_string()).await;
             Ok(Json(
-                json!({ "path": path, "saved": kept, "changed": true }),
+                json!({ "path": path, "saved": kept, "changed": true, "open_commit": open.to_string() }),
             ))
         }
         Restored::Unchanged { path } => Ok(Json(
@@ -337,10 +365,10 @@ async fn restore(
             "error": format!("Newer files are where {path} was. Nothing was changed."),
             "path": path,
         }))),
-        Restored::EditedBy { path, editors } => Err(ApiError::Conflict(json!({
-            "error": "someone else has edited this file since you opened that version",
+        Restored::Changed { path, changed } => Err(ApiError::Conflict(json!({
+            "error": "this file has changed since you opened that version",
             "path": path,
-            "edited_by": editors,
+            "changed": changed,
         }))),
         Restored::NoSuchVersion => Err(ApiError::NotFound),
     }
@@ -462,25 +490,15 @@ async fn discard_file(
 #[derive(Deserialize)]
 struct RestoreAll {
     commit: String,
-    /// When the person opened that version, as in `Restore`.
-    #[serde(default, with = "time::serde::rfc3339::option")]
-    as_of: Option<OffsetDateTime>,
-    #[serde(default)]
-    force: bool,
-}
-
-/// A file a whole-workspace restore would replace that others have edited since.
-#[derive(Serialize)]
-struct EditedFile {
-    path: String,
-    edited_by: Vec<db::FileEditor>,
+    /// As in `Restore`.
+    seen: Option<String>,
 }
 
 enum RestoredAll {
     /// Each file that changed, with the commit that has its content (`None`
     /// for a file that wasn't there).
     Done(Vec<(String, Option<Oid>)>, Documents),
-    Edited(Vec<EditedFile>),
+    Changed(Vec<Changed>),
 }
 
 /// Puts every file in the session back to how the workspace was at a commit,
@@ -495,10 +513,11 @@ async fn restore_all(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = &access.workspace;
     let (_, commit) = commit_now(&state, workspace, &request.commit).await?;
+    let seen = seen_commit(request.seen.as_deref())?;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
     let ctx = ctx(&session, &repo);
     let (author, replacer) = (author(&access.user), access.user.id.clone());
-    let (db, user_id) = (state.db.clone(), access.user.id.clone());
+    let db = state.db.clone();
 
     let restored = state
         .collab
@@ -521,20 +540,11 @@ async fn restore_all(
                     })
                     .await?
                 };
-                if let (Some(as_of), false) = (request.as_of, request.force) {
-                    let mut edited = Vec::new();
-                    for (path, ..) in &differing {
-                        let edited_by =
-                            db::file_editors_since(&db, session_id, path, as_of, &user_id).await?;
-                        if !edited_by.is_empty() {
-                            edited.push(EditedFile {
-                                path: path.clone(),
-                                edited_by,
-                            });
-                        }
-                    }
-                    if !edited.is_empty() {
-                        return Ok(RestoredAll::Edited(edited));
+                if let Some(seen) = seen {
+                    let paths = differing.iter().map(|(path, ..)| path.clone()).collect();
+                    let changed = changed_since(&db, &repo, session_id, open, seen, paths).await?;
+                    if !changed.is_empty() {
+                        return Ok(RestoredAll::Changed(changed));
                     }
                 }
 
@@ -599,9 +609,9 @@ async fn restore_all(
             }
             Ok(Json(json!({ "files": files })))
         }
-        RestoredAll::Edited(edited) => Err(ApiError::Conflict(json!({
-            "error": "others have edited these files since you opened that version",
-            "edited": edited,
+        RestoredAll::Changed(changed) => Err(ApiError::Conflict(json!({
+            "error": "these files have changed since you opened that version",
+            "changed": changed,
         }))),
     }
 }

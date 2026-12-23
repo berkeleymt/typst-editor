@@ -41,7 +41,7 @@ type Props = {
 
 /** What one commit changed, or one saved text, file by file. */
 export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrowse, hrefOfBrowsing }: Props) {
-  const { restore: put, undo, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: filesOf(entry)[0]?.path, onOpenChanges })
+  const { restore: put, undo, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
   const restore = isAside ? undefined : put

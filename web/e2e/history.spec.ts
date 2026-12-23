@@ -324,7 +324,7 @@ test('a file is restored from the history, and what it replaced is kept', async 
   await bob.replace('main.typ', "Bob's draft.\n")
   await restoreFile(page, 'main.typ')
   const warning = page.getByRole('alertdialog', { name: 'Replace newer edits?' })
-  await expect(warning).toContainText('Bob edited main.typ')
+  await expect(warning).toContainText('main.typ changed since you opened this version, with edits by Bob')
   await warning.getByRole('button', { name: 'Cancel' }).click()
   expect(await alice.savedText('main.typ')).toBe("Bob's draft.\n")
 
@@ -513,17 +513,17 @@ test('the whole workspace is restored without committing it', async ({ startSess
   await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('extra.typ')
 })
 
-test("others' edits are not replaced unasked when their times can't be read", async ({ startSession }) => {
+test("others' edits are not replaced unasked when what was there can't be read", async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await bob.replace('main.typ', "Bob's draft.\n")
 
   const { page } = alice
-  await page.route('**/edits?*', (route) => route.fulfill({ status: 500, json: { error: 'Broken' } }))
+  await page.route('**/open-commit', (route) => route.fulfill({ status: 500, json: { error: 'Broken' } }))
   await openHistory(alice)
   await look(page, 'Change main.typ, chapters/rooms.typ')
   await expect(shown(page).getByRole('button', { name: 'Undo change main.typ' })).toBeEnabled()
   await restoreFile(page, 'main.typ')
-  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('Bob edited main.typ')
+  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('main.typ changed since you opened this version, with edits by Bob')
   expect(await alice.savedText('main.typ')).toBe("Bob's draft.\n")
 })
 
@@ -544,7 +544,7 @@ test('restoring one file still warns about newer edits to the others', async ({ 
   await expect(version(page, 'Saved copy of main.typ')).toBeVisible()
   await page.keyboard.press('Escape')
   await restoreFile(page, 'chapters/rooms.typ')
-  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('Bob edited chapters/rooms.typ')
+  await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('chapters/rooms.typ changed since you opened this version, with edits by Bob')
   expect(await alice.savedText('chapters/rooms.typ')).toBe("Bob's rooms.\n")
 })
 

@@ -541,6 +541,11 @@ impl Session<'_> {
         self.person.post(&path, body).await
     }
 
+    /// The commit with the files as they are now, all that was typed included.
+    pub async fn open_commit(&self) -> Value {
+        self.get("open-commit").await.json()["id"].clone()
+    }
+
     pub async fn view(&self) -> Value {
         self.person.get(&self.path).await.json()
     }

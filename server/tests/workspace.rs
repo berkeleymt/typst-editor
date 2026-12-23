@@ -752,26 +752,13 @@ async fn a_conflict_says_who_edited_our_side() {
     let grace = app.sign_in("grace").await;
     let edsger = app.sign_in("edsger").await;
     let session = ada.start_session("docs").await;
-    let editors = async || -> Vec<String> {
-        let list = session.get("edits?path=notes.typ").await.json()["editors"].clone();
-        let mut names: Vec<String> = list
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["name"].as_str().unwrap().to_owned())
-            .collect();
-        names.sort();
-        names
-    };
 
     // Edsger edits the file and it is committed: his edits are no longer "ours to merge".
     let mut e = edsger.session("docs", &session.id).live().await;
     e.open("notes.typ").await;
     e.append("notes.typ", "Edsger.\n").await;
     session.saved("notes.typ", "Notes.\nEdsger.\n").await;
-    assert_eq!(editors().await, ["Edsger"]);
     session.commit("Edsger's line").await.ok();
-    assert!(editors().await.is_empty());
 
     // Grace types in it and Ada uploads over it; main changes it too.
     let mut g = grace.session("docs", &session.id).live().await;
