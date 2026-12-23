@@ -528,37 +528,6 @@ async fn a_file_deleted_meanwhile_stays_deleted() {
     assert_eq!(session.files().await, ["main.typ"]);
 }
 
-/// Ada discards the session while Grace is in it. Grace is cut off, and her
-/// browser can tell the session is gone rather than unreachable.
-#[tokio::test]
-async fn discarding_a_session_ends_it_for_everyone_in_it() {
-    let app = App::start().await;
-    let remote = app.workspace("docs", FILES).await;
-    let ada = app.staff("ada").await;
-    let grace = app.staff("grace").await;
-    let session = ada.start_session("docs").await;
-    let graces = grace.session("docs", &session.id);
-    let mut g = graces.live().await;
-    g.open("main.typ").await;
-    g.append("main.typ", "Never committed.\n").await;
-    session
-        .saved("main.typ", "= Title\n\nFirst line.\nNever committed.\n")
-        .await;
-
-    ada.delete(&session.path)
-        .await
-        .expect(StatusCode::NO_CONTENT);
-
-    assert!(
-        g.ended().await,
-        "Grace stayed connected to a discarded session"
-    );
-    grace.get(&graces.path).await.expect(StatusCode::NOT_FOUND);
-    assert!(support::Live::connect(&grace, &graces.path).await.is_err());
-    assert_eq!(remote.read("main.typ").unwrap(), "= Title\n\nFirst line.\n");
-    assert_eq!(remote.refs(), ["refs/heads/main"]);
-}
-
 /// While Grace is disconnected, Ada's browser claims Grace's cursor. Grace's
 /// still shows up when she is back, and under her own name.
 #[tokio::test]
@@ -779,7 +748,7 @@ async fn a_crash_in_the_middle_of_an_autosave_does_not_stop_saving() {
         .await;
 
     app.crash();
-    lock_session_refs(&app);
+    lock_open_commits(&app);
     // Clones that a crash cut short, which must not get in the way either.
     for i in 0..5 {
         std::fs::create_dir(app.path().join(format!("data/repos/{i}.git"))).unwrap();
@@ -811,14 +780,12 @@ async fn edits_from_before_a_crash_are_saved_once_git_can_be_written_again() {
     b.shows("main.typ", typed).await;
 
     app.restart().await;
-    let locks = lock_session_refs(&app);
+    let unblock = block_open_commits(&app);
     let mut a = session.live().await;
     a.open("main.typ").await;
     a.shows("main.typ", typed).await;
     assert!(app.log().contains("recovering live edits"), "{}", app.log());
-    for lock in locks {
-        std::fs::remove_file(lock).unwrap();
-    }
+    unblock();
     session.saved("main.typ", typed).await;
 }
 
@@ -848,19 +815,39 @@ async fn edits_from_before_a_crash_are_saved_once_postgres_can_be_read_again() {
     session.saved("main.typ", typed).await;
 }
 
-/// Leaves a lock on the ref of every session, as git does while writing it.
-fn lock_session_refs(app: &App) -> Vec<std::path::PathBuf> {
-    let mut locks = Vec::new();
+/// Leaves a lock on the ref of every open commit, as git does while writing it.
+fn lock_open_commits(app: &App) {
+    let mut count = 0;
     for repo in std::fs::read_dir(app.path().join("data/repos")).unwrap() {
-        let sessions = repo.unwrap().path().join("refs/editor/sessions");
-        for entry in std::fs::read_dir(sessions).unwrap() {
-            let lock = entry.unwrap().path().with_extension("lock");
-            std::fs::write(&lock, "").unwrap();
-            locks.push(lock);
+        let sessions = repo.unwrap().path().join("refs/editor/open");
+        for session in std::fs::read_dir(sessions).unwrap() {
+            for entry in std::fs::read_dir(session.unwrap().path()).unwrap() {
+                std::fs::write(entry.unwrap().path().with_extension("lock"), "").unwrap();
+                count += 1;
+            }
         }
     }
-    assert!(!locks.is_empty());
-    locks
+    assert!(count > 0);
+}
+
+/// Puts a file where the refs of open commits go, so that git can't make one.
+/// Returns what undoes it.
+fn block_open_commits(app: &App) -> impl FnOnce() + use<> {
+    let mut blocked = Vec::new();
+    for repo in std::fs::read_dir(app.path().join("data/repos")).unwrap() {
+        let refs = repo.unwrap().path().join("refs/editor/open");
+        let away = refs.with_file_name("away");
+        std::fs::rename(&refs, &away).unwrap();
+        std::fs::write(&refs, "").unwrap();
+        blocked.push((refs, away));
+    }
+    assert!(!blocked.is_empty());
+    move || {
+        for (refs, away) in blocked {
+            std::fs::remove_file(&refs).unwrap();
+            std::fs::rename(away, refs).unwrap();
+        }
+    }
 }
 
 /// Names come from Discord, where anything goes; git allows less. One

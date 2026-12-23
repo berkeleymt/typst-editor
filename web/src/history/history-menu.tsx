@@ -157,7 +157,7 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
   }
   const top = working && !q && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap(({ from }) => from ?? [])].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
-  const graph = !q && isAll ? layOut(entries, top?.session.base_commit, log.hasNextPage) : undefined
+  const graph = !q && isAll ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
   const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))
   const width = laneX(lanes - 1) + 6
   const newest = graph && entries.find((entry) => entry.kind === 'commit' && !entry.aside)?.id

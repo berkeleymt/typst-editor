@@ -55,6 +55,13 @@ impl App {
 
     /// Starts the server with these settings on top of the usual ones.
     pub async fn start_with(settings: &[(&str, &str)]) -> Self {
+        let mut app = Self::stopped(settings).await;
+        app.launch().await;
+        app
+    }
+
+    /// One whose server hasn't run yet, on an empty database.
+    pub async fn stopped(settings: &[(&str, &str)]) -> Self {
         let admin_db = std::env::var("TEST_DATABASE_URL")
             .unwrap_or_else(|_| "postgres://typst:typst@localhost:5432/typst".into());
         let name = format!("test_{}", uuid::Uuid::new_v4().simple());
@@ -70,7 +77,7 @@ impl App {
         let dir = TempDir::new().unwrap();
         std::fs::create_dir_all(dir.path().join("remotes")).unwrap();
         let port = free_port();
-        let mut app = Self {
+        Self {
             url: format!("http://127.0.0.1:{port}"),
             idp: Idp::start().await,
             db,
@@ -81,16 +88,19 @@ impl App {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
-        };
+        }
+    }
+
+    pub async fn launch(&mut self) {
         // Another test may take the port between `free_port` and the server's start.
         for _ in 0..5 {
-            if app.start_server().await {
-                return app;
+            if self.start_server().await {
+                return;
             }
-            app.port = free_port();
-            app.url = format!("http://127.0.0.1:{}", app.port);
+            self.port = free_port();
+            self.url = format!("http://127.0.0.1:{}", self.port);
         }
-        panic!("every port was taken:\n{}", app.log());
+        panic!("every port was taken:\n{}", self.log());
     }
 
     /// How much memory each Typst process that is still running holds, in MiB.
@@ -115,8 +125,18 @@ impl App {
         held
     }
 
-    /// Whether the server came up; `false` if its port is taken.
-    async fn start_server(&mut self) -> bool {
+    /// Starts the server and waits for it to give up.
+    pub async fn fails_to_start(&mut self) {
+        self.spawn_server();
+        let gave_up = eventually(async || {
+            let server = self.server.as_mut().unwrap();
+            server.try_wait().unwrap().is_some_and(|s| !s.success())
+        });
+        assert!(gave_up.await, "the server kept running:\n{}", self.log());
+        self.server = None;
+    }
+
+    fn spawn_server(&mut self) {
         let log = std::fs::File::create(self.dir.path().join("server.log")).unwrap();
         let server = Command::new(env!("CARGO_BIN_EXE_typst-editor"))
             .env_clear()
@@ -143,7 +163,11 @@ impl App {
             .spawn()
             .unwrap();
         self.server = Some(server);
+    }
 
+    /// Whether the server came up; `false` if its port is taken.
+    async fn start_server(&mut self) -> bool {
+        self.spawn_server();
         let started = Instant::now();
         loop {
             // From the log, as another test's server may answer on a taken port.
@@ -232,7 +256,7 @@ impl App {
         remote
     }
 
-    /// Stops the server from changing the rows of the open sessions for now.
+    /// Stops the server from changing the rows of the sessions for now.
     pub async fn hold_sessions(&self) -> HeldSessions {
         let mut conn = PgConnection::connect(&self.db).await.unwrap();
         for query in ["BEGIN", "SELECT id FROM edit_sessions FOR UPDATE"] {

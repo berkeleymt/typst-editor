@@ -619,7 +619,7 @@ pub fn paths(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        tests::{author, fixture, put, start_session},
+        tests::{fixture, outside, put},
         *,
     };
     use super::*;
@@ -644,17 +644,15 @@ mod tests {
     #[test]
     fn commits_elsewhere_dont_use_up_the_look_back_of_a_files_history() {
         let (_dir, _remote, repo) = fixture();
-        let (session, _) = start_session(&repo);
+        let mut head = branch_head(&repo, "main").unwrap();
         for content in ["one", "two", "three"] {
-            let change = [put("main.typ", content)];
-            commit_changes(&repo, &session, &change, &author(), "Elsewhere").unwrap();
+            head = outside(&repo, &[put("main.typ", content)]);
         }
-        let head = ref_head(&repo, &session).unwrap();
         let summaries = |filter: LogFilter| -> Vec<String> {
             let (commits, _) = log(&repo, &ChangesCache::default(), head, &filter, 1).unwrap();
             commits.into_iter().map(|commit| commit.summary).collect()
         };
-        assert_eq!(summaries(LogFilter::default()), ["Elsewhere"]);
+        assert_eq!(summaries(LogFilter::default()), ["outside"]);
         let path = Some("lib/util.typ".to_owned());
         assert_eq!(
             summaries(LogFilter {

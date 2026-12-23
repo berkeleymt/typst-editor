@@ -43,7 +43,7 @@ struct DraftedDescription {
     text: Option<String>,
 }
 
-/// Writes everyone's live edits to the session's git ref now, instead of at
+/// Writes everyone's live edits to the session's open commit now, instead of at
 /// the next autosave, and lets them be described at once.
 async fn save(
     State(state): State<AppState>,
@@ -97,13 +97,12 @@ async fn changes_to_describe(
     paths: &[String],
 ) -> Result<String, ApiError> {
     let paths = paths.to_vec();
-    let (live, repo, recorded) = session(state, &access.workspace, session_id).await?;
+    let (live, repo, open) = session(state, &access.workspace, session_id).await?;
     let renames = db::session_renames(&state.db, live.id).await?;
     let settled = db::settled_conflicts(&state.db, live.id).await?;
     Ok(repo
         .run(move |r| {
-            let tip = ops::ref_head(r, &live.branch)?;
-            let base = ops::session_base(r, recorded, tip)?;
+            let ops::Open { base, id: tip, .. } = ops::Open::read(r, open)?;
             let changed = ops::changed_files(r, base, tip)?;
             let paths = ops::with_both_sides(paths, &changed, &renames);
             // Settled by taking the default branch's version, so there is no change to show.
