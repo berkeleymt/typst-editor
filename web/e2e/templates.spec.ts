@@ -102,6 +102,7 @@ test('a commit that breaks another document says so first', async ({ startSessio
   await alice.openChanges()
   await tick(panel, 'poster.typ')
   await expect(warning).toHaveText('1 file won’t compile')
-  await panel.getByRole('button', { name: 'Commit anyway' }).click()
+  await expect(panel.getByRole('button', { name: 'Commit anyway' })).toBeVisible()
+  await panel.getByLabel('What changed').press('ControlOrMeta+Enter')
   await expect(page.getByText('Committed to main')).toBeVisible()
 })

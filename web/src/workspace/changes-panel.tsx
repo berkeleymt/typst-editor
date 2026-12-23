@@ -4,6 +4,7 @@ import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef, 
 import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel } from 'react-aria-components'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
+import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
@@ -144,6 +145,8 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
     onSettled: () =>
       Promise.all([queryClient.invalidateQueries(sessionQuery(slug, session.id)), queryClient.invalidateQueries(mainQuery(slug))]),
   })
+  const canCommit = picked.length > 0 && !commit.isPending
+  const commitPicked = () => commit.mutate({ picked, rest: paths.length - picked.length })
   const conflicts = commit.error instanceof ApiError ? commit.error.body?.conflicts : undefined
 
   const formRef = useRef<HTMLDivElement>(null)
@@ -211,6 +214,11 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
             placeholder={suggested}
             value={message}
             onChange={(typed) => onForm((old) => ({ ...old, typed }))}
+            onKeyDown={(e) => {
+              if (!matches(e, 'mod+enter')) return
+              e.preventDefault()
+              if (canCommit && !e.repeat) commitPicked()
+            }}
           />
         )}
         {commit.error && (
@@ -227,7 +235,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
         )}
         {isWaiting && <p {...stylex.props(styles.checking)}>Checking the files this affects…</p>}
         {allowed.length > 0 ? (
-          <Button variant={broken.length > 0 ? 'secondary' : 'primary'} isDisabled={picked.length === 0} isPending={commit.isPending} onPress={() => commit.mutate({ picked, rest: paths.length - picked.length })}>
+          <Button variant={broken.length > 0 ? 'secondary' : 'primary'} isDisabled={picked.length === 0} isPending={commit.isPending} onPress={commitPicked}>
             {broken.length > 0 ? 'Commit anyway' : `Commit ${countOf(picked.length)} to ${branch}`}
           </Button>
         ) : (
