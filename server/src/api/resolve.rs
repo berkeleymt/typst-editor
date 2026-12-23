@@ -95,6 +95,8 @@ async fn resolve(
                     let renamed = renamed.clone();
                     let now = open_commit::replace(&db, &repo, session_id, open, *settled, renamed)
                         .await?;
+                    // Taking main's side can give the file main's name.
+                    let path = ops::name_after(&now.documents, &path).unwrap_or(path);
                     renamed_now = Some(now.documents);
                     // The commit that takes this file records the session's side.
                     db::record_settled_conflict(

@@ -363,6 +363,10 @@ async fn restore(
     }
 }
 
+/// The id a discarded file's content was saved under, and the name the file
+/// went back to if a rename was undone.
+type Discarded = (Option<Uuid>, Option<String>);
+
 /// Drops the session's uncommitted changes to one file, putting it back to
 /// the default branch's version: an added file goes away, a deleted one comes
 /// back. What is dropped is saved first, like a restore, and everyone in the
@@ -381,12 +385,11 @@ async fn discard_file(
     let (user_id, file) = (access.user.id.clone(), path.clone());
 
     let author = author(&access.user);
-    // `None` if the session hasn't changed the file. Else the id its content
-    // was saved under, and the name it went back to if a rename was undone.
+    // `None` if the session hasn't changed the file.
     let discarded = state
         .collab
         .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Option<(Option<Uuid>, Option<String>, Documents)>> = async {
+            let done: anyhow::Result<Option<(Discarded, Documents)>> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let renames = db::session_renames(&db, session_id).await?;
                 let path = file.clone();
@@ -431,11 +434,11 @@ async fn discard_file(
                 let now =
                     open_commit::replace(&db, &repo, session_id, open, without, renamed).await?;
                 db::forget_file_changes(&db, session_id, Some(&paths)).await?;
-                Ok(Some((kept, renamed_from, now.documents)))
+                Ok(Some(((kept, renamed_from), now.documents)))
             }
             .await;
             match done {
-                Ok(Some((kept, from, renamed))) => (Ok(Some((kept, from))), Some(renamed)),
+                Ok(Some((discarded, renamed))) => (Ok(Some(discarded)), Some(renamed)),
                 Ok(None) => (Ok(None), None),
                 Err(e) => (Err(e), None),
             }

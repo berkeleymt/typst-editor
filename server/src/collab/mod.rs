@@ -852,7 +852,9 @@ impl Session {
             };
             doc.logged = 0;
             let editors: Vec<String> = unsaved.editors.iter().map(|u| u.id.clone()).collect();
-            db::record_file_edits(&self.db, self.ctx.id, path, &editors).await?;
+            // With the text saved, the file can already have gone where main moved it.
+            let path = ops::name_after(&now.documents, path).unwrap_or_else(|| path.clone());
+            db::record_file_edits(&self.db, self.ctx.id, &path, &editors).await?;
             doc.unsaved = None;
         }
         self.autosave = None;
