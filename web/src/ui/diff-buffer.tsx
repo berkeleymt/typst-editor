@@ -585,9 +585,11 @@ function pointAt(sections: Section[], pos: number, side?: number): Point {
   return { ...(section.file.base ?? { path: section.file.path, commit: '' }), at: removedAt(section, pos) ?? 0 }
 }
 
+/** Null if it isn't there, or not yet. */
 function posOf(sections: Section[], point: Point): number | null {
   for (const section of sections) {
-    const { base, path } = section.file
+    const { base, path, isLoading } = section.file
+    if (isLoading) continue
     if ('commit' in point && base && isSameText(base, point)) return removedPosition(section, point.at)
     const live = liveOf(section)
     const offset = live && offsetIn(live, point)
