@@ -42,6 +42,7 @@ for (const mode of ['reading', 'editing'] as const) {
     await page.goto(mode === 'editing' ? session.link('main.typ') : session.page('main.typ'))
     await expect(content).toContainText('Main')
     await expect(preview).toContainText('Main', { timeout: 90_000 })
+    await page.getByRole('row', { name: 'a', exact: true }).click()
     network.slowDown({ megabitsPerSecond: 100, delayMs: ROUND_TRIP_MS })
 
     const tries: number[] = []
@@ -86,7 +87,8 @@ test('Home and End reach both ends of a list longer than the screen', async ({ s
   await page.goto(session.link('main.typ'))
   await expect(content).toContainText('Main')
   const list = page.getByRole('treegrid', { name: 'Files' })
-  await list.getByRole('row', { name: 'note-0.typ' }).focus()
+  await list.getByRole('row', { name: 'docs' }).click()
+  await expect(list.getByRole('row', { name: '0', exact: true })).toBeVisible()
   await page.keyboard.press('End')
   await expect(list.getByRole('row', { name: 'main.typ' })).toBeFocused()
   await expect(list.getByRole('row', { name: 'main.typ' })).toBeInViewport()
@@ -108,7 +110,7 @@ test('the name of a new file can be typed when its folder is out of sight', asyn
 
   await page.keyboard.type('half')
   await list.evaluate((e) => (e.scrollTop = 0))
-  await expect(list.getByRole('row', { name: 'note-0.typ' })).toBeInViewport()
+  await expect(list.getByRole('row', { name: 'docs' })).toBeInViewport()
   await page.keyboard.type('-typed.typ')
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/half-typed\.typ/)

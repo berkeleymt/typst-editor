@@ -3,10 +3,12 @@
 mod history;
 mod remote;
 mod search;
+mod uses;
 
 pub use history::*;
 pub use remote::*;
 pub use search::*;
+pub use uses::*;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -16,7 +18,7 @@ use git2::{
     FileMode, ObjectType, Oid, Repository, Signature, TreeWalkMode, TreeWalkResult,
     build::TreeUpdateBuilder,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::parts::{Part, parts};
 
@@ -63,7 +65,7 @@ pub struct ChangedFile {
 
 /// The recorded renames `(from, to)` that are renames right now: `from` is
 /// gone from the session and `to` is new in it.
-fn current_renames<'a>(
+pub fn current_renames<'a>(
     changed: &[ChangedFile],
     renames: &'a [(String, String)],
 ) -> Vec<&'a (String, String)> {
@@ -721,8 +723,8 @@ pub fn changed_files(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<C
     Ok(files)
 }
 
-/// `changes` between `base` and `session` as text for a person or a model to
-/// read, at most about `max_bytes` of it, shared evenly by the files.
+/// `changes` between `base` and `session` as a git patch for a model to read,
+/// at most about `max_bytes` of it, shared evenly by the files.
 pub fn describe_changes(
     repo: &Repository,
     base: Oid,
@@ -735,20 +737,33 @@ pub fn describe_changes(
     for change in changes {
         let path = &change.path;
         let from = change.from.as_ref().unwrap_or(path);
-        let mut file = match change.kind {
-            ChangeKind::Added => format!("Added {path}\n"),
-            ChangeKind::Deleted => format!("Deleted {path}\n"),
-            ChangeKind::Renamed => format!("Renamed {from} to {path}\n"),
-            ChangeKind::Modified => format!("Changed {path}\n"),
+        let (old_name, new_name) = (format!("a/{from}"), format!("b/{path}"));
+        let mut file = format!("diff --git {old_name} {new_name}\n");
+        let (old_name, new_name) = match change.kind {
+            ChangeKind::Added => {
+                file.push_str("new file mode 100644\n");
+                ("/dev/null", new_name.as_str())
+            }
+            ChangeKind::Deleted => {
+                file.push_str("deleted file mode 100644\n");
+                (old_name.as_str(), "/dev/null")
+            }
+            ChangeKind::Renamed => {
+                file.push_str(&format!("rename from {from}\nrename to {path}\n"));
+                (old_name.as_str(), new_name.as_str())
+            }
+            ChangeKind::Modified => (old_name.as_str(), new_name.as_str()),
         };
         let old = read_file(repo, base, from)?.unwrap_or_default();
         let new = read_file(repo, session, path)?.unwrap_or_default();
         let mut patch = git2::Patch::from_buffers(&old, None, &new, None, None)?;
         let patch = patch.to_buf()?;
         let patch = String::from_utf8_lossy(&patch);
-        // Files that aren't text have no hunks.
         if let Some(hunks) = patch.find("\n@@") {
+            file.push_str(&format!("--- {old_name}\n+++ {new_name}\n"));
             file.push_str(&patch[hunks + 1..]);
+        } else if old != new {
+            file.push_str(&format!("Binary files {old_name} and {new_name} differ\n"));
         }
         if file.len() > share {
             file.truncate(file.floor_char_boundary(share));
@@ -759,7 +774,6 @@ pub fn describe_changes(
             break;
         }
         text.push_str(&file);
-        text.push('\n');
     }
     Ok(text)
 }
@@ -854,6 +868,42 @@ fn fork_point<'r>(head: &git2::Commit<'r>, settled: &[Settled]) -> Result<git2::
     Ok(head.clone())
 }
 
+/// The tree `head` would have with what the session changed since `base`, or
+/// the files that don't merge cleanly.
+fn merged<'r>(
+    repo: &'r Repository,
+    head: Oid,
+    base: Oid,
+    session: Oid,
+    renames: &[(String, String)],
+) -> Result<std::result::Result<git2::Tree<'r>, Vec<String>>> {
+    let sides = sides(repo, head, base, session, renames)?;
+    let mut merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
+    let conflicting = conflicts_in(&merged, &sides)?;
+    if !conflicting.is_empty() {
+        return Ok(Err(conflicting));
+    }
+    Ok(Ok(repo.find_tree(merged.write_tree_to(repo)?)?))
+}
+
+/// What `squash` would put on top of `head`, as a commit on no branch; `None`
+/// if it wouldn't merge cleanly.
+pub fn preview_squash(
+    repo: &Repository,
+    head: Oid,
+    base: Oid,
+    session: Oid,
+    renames: &[(String, String)],
+) -> Result<Option<Oid>> {
+    let Ok(tree) = merged(repo, head, base, session, renames)? else {
+        return Ok(None);
+    };
+    let sig = editor_signature()?;
+    let head = repo.find_commit(head)?;
+    let commit = repo.commit(None, &sig, &sig, "Chosen files", &tree, &[&head])?;
+    Ok(Some(commit))
+}
+
 /// Squashes what the session changed since `base` into one commit on top of
 /// `branch`, for `push` to move the branch to. Writes nothing if the branch
 /// changed the same files in a way that doesn't merge cleanly.
@@ -881,14 +931,10 @@ pub fn squash(
         return Ok(Squash::NothingToCommit);
     }
 
-    let sides = sides(repo, head.id(), base, session, renames)?;
-    let mut merged = repo.merge_trees(&sides.base, &sides.head, &sides.session, None)?;
-    let conflicting = conflicts_in(&merged, &sides)?;
-    if !conflicting.is_empty() {
-        return Ok(Squash::Conflicts(conflicting));
-    }
-
-    let tree = repo.find_tree(merged.write_tree_to(repo)?)?;
+    let tree = match merged(repo, head.id(), base, session, renames)? {
+        Ok(tree) => tree,
+        Err(conflicting) => return Ok(Squash::Conflicts(conflicting)),
+    };
     let author = signature(author)?;
     let committer = editor_signature()?;
     if settled.is_empty() {
@@ -1095,41 +1141,50 @@ fn move_session(
     Ok((base, tip))
 }
 
-/// The versions of a file that can't be merged at commit. When both sides are
-/// text, the changes that really clash can be settled one by one and sent
-/// back as merged text; otherwise it is one side or the other.
+/// A file that can't be merged at commit.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct Conflict {
     pub path: String,
-    /// The version both sides started from; `None` if the file didn't exist
-    /// then or isn't text.
-    pub base: Option<String>,
-    /// The session's version; `None` if the session deleted it or it isn't text.
-    pub mine: Option<String>,
-    /// The default branch's version, likewise.
-    pub theirs: Option<String>,
-    /// Identifies the default branch's version, to send back when settling
-    /// with merged text; `None` if the default branch deleted the file.
-    pub theirs_version: Option<String>,
-    /// Identifies the session's version, to send back when settling so that
-    /// text typed since isn't overwritten; `None` if the session deleted the file.
-    pub mine_version: Option<String>,
-    /// Set when one side has a folder where the other has a file: which side
-    /// the folder is on. That side's text is `None`; taking it takes the
-    /// folder and drops the other side's file.
-    pub folder: Option<Side>,
-    /// The file cut into what merges by itself and what is to be settled;
-    /// `None` if either side isn't text or is a link.
-    pub parts: Option<Vec<Part>>,
+    /// Identifies what the session has there, a deletion included, to send
+    /// back when settling so that text typed since isn't overwritten.
+    pub mine_version: String,
+    /// The same for the default branch.
+    pub theirs_version: String,
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub between: Between,
 }
 
+/// How the two sides of a conflict can be settled.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
-#[serde(rename_all = "lowercase")]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Between {
+    /// Both are text: the changes that really clash can be settled one by one
+    /// and sent back as merged text.
+    Texts {
+        /// The file cut into what merges by itself and what is to be settled.
+        parts: Vec<Part>,
+    },
+    /// They can't be put together, so it is one side or the other.
+    Sides { mine: Side, theirs: Side },
+}
+
+/// What one side of a conflict has at its path.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Side {
-    Mine,
-    Theirs,
+    /// A text file, or a link, whose text is where it leads.
+    Text {
+        text: String,
+    },
+    /// A file that isn't text.
+    Binary,
+    /// Taking it takes the folder and drops the other side's file.
+    Folder,
+    Deleted,
 }
 
 /// The files that committing the session onto `branch` would conflict on.
@@ -1142,40 +1197,43 @@ pub fn conflicts(
 ) -> Result<Vec<Conflict>> {
     let head = branch_head(repo, branch)?;
     let sides = sides(repo, head, base, session, renames)?;
-    let version = |tree: &git2::Tree, path: &str| entry_at(tree, path).map(entry_version);
-    let text = |tree: &git2::Tree, path: &str| -> Option<String> {
-        let blob = repo.find_blob(tree.get_path(Path::new(path)).ok()?.id());
-        String::from_utf8(blob.ok()?.content().to_vec()).ok()
+    let side = |tree: &git2::Tree, path: &str| -> Result<Side> {
+        let Some((id, _)) = entry_at(tree, path) else {
+            return Ok(Side::Deleted);
+        };
+        if is_folder(tree, path) {
+            return Ok(Side::Folder);
+        }
+        let Ok(blob) = repo.find_blob(id) else {
+            return Ok(Side::Binary);
+        };
+        Ok(match String::from_utf8(blob.content().to_vec()) {
+            Ok(text) => Side::Text { text },
+            Err(_) => Side::Binary,
+        })
     };
     conflicting_paths(repo, &sides)?
         .into_iter()
         .map(|path| {
-            let base = text(&sides.base, &path);
-            let mine = text(&sides.session, &path);
-            let theirs = text(&sides.head, &path);
             let is_linked = [&sides.session, &sides.head]
                 .iter()
                 .any(|tree| is_link(tree, &path));
-            let parts = match (&mine, &theirs) {
-                (Some(mine), Some(theirs)) if !is_linked => {
-                    Some(parts(base.as_deref(), mine, theirs)?)
+            let between = match (side(&sides.session, &path)?, side(&sides.head, &path)?) {
+                (Side::Text { text: mine }, Side::Text { text: theirs }) if !is_linked => {
+                    let base = match side(&sides.base, &path)? {
+                        Side::Text { text } => Some(text),
+                        _ => None,
+                    };
+                    Between::Texts {
+                        parts: parts(base.as_deref(), &mine, &theirs)?,
+                    }
                 }
-                _ => None,
+                (mine, theirs) => Between::Sides { mine, theirs },
             };
             Ok(Conflict {
-                base,
-                mine,
-                theirs,
-                parts,
-                theirs_version: version(&sides.head, &path),
-                mine_version: version(&sides.session, &path),
-                folder: if is_folder(&sides.head, &path) {
-                    Some(Side::Theirs)
-                } else if is_folder(&sides.session, &path) {
-                    Some(Side::Mine)
-                } else {
-                    None
-                },
+                between,
+                mine_version: mine_version(entry_at(&sides.session, &path)),
+                theirs_version: theirs_version(entry_at(&sides.head, &path)),
                 path,
             })
         })
@@ -1228,17 +1286,17 @@ fn conflicts_in(merged: &git2::Index, sides: &Sides) -> Result<Vec<String>> {
     Ok(paths)
 }
 
+/// How a conflict is settled.
+#[derive(Debug, Deserialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(tag = "keep", rename_all = "lowercase")]
 pub enum Keep {
     /// The session's version replaces the default branch's.
     Mine,
     /// The session takes the default branch's version, dropping its own changes to the file.
     Theirs,
-    /// Text put together from both, against the default branch's version
-    /// `theirs_version` (see `Conflict`).
-    Merged {
-        text: String,
-        theirs_version: String,
-    },
+    /// Text put together from both.
+    Merged { text: String },
 }
 
 pub enum Resolved {
@@ -1252,18 +1310,18 @@ pub enum Resolved {
     Folder,
 }
 
-/// The versions of a conflicting file a choice was made looking at; each is
-/// checked against the file as it is now when given.
-#[derive(Clone, Copy, Default)]
+/// The versions of a conflicting file a choice was made looking at.
+#[derive(Clone, Copy)]
 pub struct Seen<'a> {
-    /// The session's version (`mine_version` of `Conflict`).
-    pub mine: Option<&'a str>,
-    /// The default branch's version; `Some(None)` when the file was deleted there.
-    pub theirs: Option<Option<&'a str>>,
+    /// `mine_version` of `Conflict`.
+    pub mine: &'a str,
+    /// `theirs_version` of `Conflict`.
+    pub theirs: &'a str,
 }
 
 /// Settles a conflict on `path`, so the next commit goes through. If the
 /// session renamed the file, the default branch has it as `path_before`.
+/// Refused if either side isn't what was `seen`, if that is given.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve(
     repo: &Repository,
@@ -1273,7 +1331,7 @@ pub fn resolve(
     path: &str,
     path_before: &str,
     keep: Keep,
-    seen: Seen,
+    seen: Option<Seen>,
 ) -> Result<Resolved> {
     let head = branch_head(repo, branch)?;
     let head_tree = tree_of(repo, head)?;
@@ -1286,23 +1344,10 @@ pub fn resolve(
     let theirs_path = if moved { path_before } else { path };
     let theirs = entry_at(&head_tree, theirs_path);
 
-    // The choice was made looking at an older text than the session has now.
-    if let Some(mine) = seen.mine
-        && entry_at(&tip_commit.tree()?, path)
-            .map(entry_version)
-            .as_deref()
-            != Some(mine)
+    if let Some(seen) = seen
+        && (seen.mine != mine_version(entry_at(&tip_commit.tree()?, path))
+            || seen.theirs != theirs_version(theirs))
     {
-        return Ok(Resolved::Stale);
-    }
-    // Or at an older version than the default branch has now (`None`: the
-    // file was deleted there).
-    let theirs_version = theirs.map(entry_version);
-    let theirs_seen = match &keep {
-        Keep::Merged { theirs_version, .. } => Some(Some(theirs_version.as_str())),
-        _ => seen.theirs,
-    };
-    if theirs_seen.is_some_and(|seen| seen != theirs_version.as_deref()) {
         return Ok(Resolved::Stale);
     }
     if matches!(keep, Keep::Merged { .. }) {
@@ -1329,7 +1374,7 @@ pub fn resolve(
     let new_tip_tree = match keep {
         Keep::Mine => tip_commit.tree()?,
         Keep::Theirs => with_entry(repo, &tip_commit.tree()?, path, theirs)?,
-        Keep::Merged { text, .. } => {
+        Keep::Merged { text } => {
             let tree = tip_commit.tree()?;
             let is_executable = |tree: &git2::Tree, path: &str| {
                 plain_file(tree, path).is_some_and(|(_, mode)| mode == FileMode::BlobExecutable)
@@ -1456,9 +1501,18 @@ fn entry_at(tree: &git2::Tree, path: &str) -> Option<Entry> {
     Some((entry.id(), entry.filemode()))
 }
 
-/// Identifies what a tree has at a path. A file and a link can have the same content.
-fn entry_version((id, mode): Entry) -> String {
-    format!("{id}-{mode:o}")
+/// Identifies what the session has at a path. A file and a link can have the same content.
+fn mine_version(entry: Option<Entry>) -> String {
+    entry.map_or("deleted".to_owned(), |(id, mode)| format!("{id}-{mode:o}"))
+}
+
+/// The same for the default branch. A folder there is one version whatever is
+/// in it: it is taken as it is by then, and taking it drops nothing of it.
+fn theirs_version(entry: Option<Entry>) -> String {
+    match entry {
+        Some((_, mode)) if mode == i32::from(FileMode::Tree) => "folder".to_owned(),
+        _ => mine_version(entry),
+    }
 }
 
 fn is_link(tree: &git2::Tree, path: &str) -> bool {
@@ -1969,8 +2023,7 @@ mod tests {
         let found = conflicts(&repo, "main", new_base, tip, &[]).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "main.typ");
-        assert_eq!(found[0].mine.as_deref(), Some("= Mine\n"));
-        assert_eq!(found[0].theirs.as_deref(), Some("= Theirs\n"));
+        assert!(matches!(&found[0].between, Between::Texts { .. }));
     }
 
     #[test]
@@ -2018,14 +2071,7 @@ mod tests {
             .unwrap();
 
             let Resolved::Done(new_base) = resolve(
-                &repo,
-                "main",
-                base,
-                &session,
-                "main.typ",
-                "main.typ",
-                keep,
-                Seen::default(),
+                &repo, "main", base, &session, "main.typ", "main.typ", keep, None,
             )
             .unwrap() else {
                 panic!("expected the conflict to be settled");
