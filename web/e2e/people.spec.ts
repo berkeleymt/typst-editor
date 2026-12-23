@@ -86,6 +86,36 @@ test('someone signed out elsewhere is told, and their edits are sent once they s
   await expect.poll(() => bob.text()).toBe('Alpha unsent\nBravo\nCharlie')
 })
 
+test('losing access twice leaves the unsent text of both times', async ({ startSession, server }) => {
+  const [, bob] = await startSession(FILES, 'Alice', 'Bob')
+  const lowered = bob.page.getByText('You can only view this workspace now', { exact: true })
+  await bob.open('main.typ')
+  const loseAccess = async (text: string) => {
+    await bob.goOffline()
+    await bob.typeAtEndOf(1, text)
+    server.setOthersRole(bob.session.workspace, 'view')
+    await bob.goOnline()
+    await expect(lowered.first()).toBeVisible()
+  }
+  await loseAccess(' first')
+  await expect.poll(() => bob.leftoversHere('main.typ')).toHaveLength(1)
+  server.setOthersRole(bob.session.workspace, 'edit')
+  // As coming back to the window does, which asks for the workspace again.
+  await expect(async () => {
+    await bob.page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+    await bob.page.getByRole('button', { name: 'Edit', exact: true }).click({ timeout: 1000 })
+  }).toPass()
+  await expect(bob.page.getByText('Read only', { exact: true })).toBeHidden()
+  await expect.poll(() => bob.text()).toBe(FILES['main.typ'])
+  await loseAccess(' second')
+  await expect
+    .poll(() => bob.leftoversHere('main.typ'))
+    .toEqual([
+      { path: 'main.typ', text: 'Alpha first\nBravo\nCharlie' },
+      { path: 'main.typ', text: 'Alpha second\nBravo\nCharlie' },
+    ])
+})
+
 test("unsent edits are not sent as someone else's who signs in", async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   const { page } = bob

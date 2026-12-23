@@ -35,8 +35,11 @@ function AppLayout() {
   useEffect(() => {
     const tabs = new BroadcastChannel(SIGNED_OUT)
     tabs.onmessage = async () => {
-      // Signed out in another tab, which can't know. It says so in the status bar, and signing in again sends them.
-      if (hasUnsentText()) return void forgetDocuments()
+      // Signed out in another tab, which can't know. What is on screen stays, and signing in again sends the edits.
+      if (hasUnsentText()) {
+        queryClient.removeQueries({ type: 'inactive' })
+        return forgetDocuments()
+      }
       // Everything fetched while signed in, revisions' text included.
       queryClient.clear()
       queryClient.setQueryData(meQuery.queryKey, null)

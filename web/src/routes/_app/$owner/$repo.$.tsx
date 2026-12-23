@@ -277,9 +277,9 @@ function Workspace({ slug }: { slug: string }) {
   }
   const tabs = useFileTabs(slug, file, show)
   const unsendable = useLeftovers(slug)
-  // Its tab shows it, also if that was closed.
+  // Its tab shows it, and stays until it is dismissed: nothing else leads there once the file is gone.
   const addTab = useEffectEvent(tabs.add)
-  useEffect(() => unsendable.forEach(({ path }) => addTab(path)), [unsendable])
+  useEffect(() => unsendable.forEach(({ path }) => addTab(path)), [unsendable, tabs.paths])
   function closeFile(path: string) {
     if (!openCommit) return tabs.close(path)
     tabs.close(path, (next) => void navigate({ params: fileAt(next), search: { commit: openCommit, at: browsed }, replace: true }))

@@ -5,8 +5,9 @@ export type LeftoverReason = 'deleted' | 'discarded' | 'read-only' | 'no-access'
 
 /** Text with edits that can't be sent any more, for the person to copy. Only this browser tab has it. */
 export type Leftover = {
-  /** The document it was in. */
-  id: string
+  id: number
+  /** The document it was in. The same one can leave several, as when someone loses access twice. */
+  document: string
   workspace: string
   path: string
   /** The whole file as this tab last had it. */
@@ -22,8 +23,10 @@ class Leftovers extends Emitter {
   /** A new array with every change. */
   all: readonly Leftover[] = []
 
-  add(leftover: Leftover) {
-    this.all = [...this.all.filter((other) => other.id !== leftover.id), leftover]
+  private count = 0
+
+  add(leftover: Omit<Leftover, 'id'>) {
+    this.all = [...this.all, { ...leftover, id: ++this.count }]
     this.emit()
   }
 
@@ -36,6 +39,8 @@ class Leftovers extends Emitter {
     this.all = []
     this.emit()
   }
+
+  isFrom = (document: string) => this.all.some((leftover) => leftover.document === document)
 
   of = (workspace: string) => this.all.filter((leftover) => isSameWorkspace(leftover.workspace, workspace))
 }

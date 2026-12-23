@@ -25,6 +25,9 @@ test('text for a deleted file can be read, copied and dismissed', async ({ start
   await expect(tab).toBeVisible()
   await expect(bob.content).toHaveText('Other')
   await tab.click()
+  await bob.switchTo('other.typ')
+  await tab.click({ button: 'middle' })
+  await tab.click()
   await expect(page.getByText("Your last edits to main.typ couldn't be sent. The file was deleted.")).toBeVisible()
   const text = 'Alpha unsent\nBravo\nCharlie'
   expect(await bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text }])

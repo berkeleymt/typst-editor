@@ -39,11 +39,19 @@ test('signing out leaves no document text in the browser', async ({ startSession
       ...(await indexedDB.databases()).map(({ name }) => name),
       ...(await (await caches.open('typst-editor-workspaces')).keys()).map(({ url }) => url),
     ])
+  await alice.replace('main.typ', 'New problem\n')
   await alice.open('main.typ')
   const others = [await alice.openTab(), await alice.openTab()]
   for (const tab of others) await tab.open('main.typ')
   // One tab has text that reached nobody. The others can't know.
   const [idle, typing] = others
+  // It has shown an earlier version too.
+  await typing.page.getByRole('button', { name: 'File history' }).click()
+  await typing.page.getByRole('row', { name: /^Change main\.typ/ }).click()
+  await expect(typing.page.getByText('Secret problem')).toBeVisible()
+  const earlier = typing.page.url()
+  await typing.page.evaluate((url) => window.history.pushState({}, '', url), alice.session.page('main.typ'))
+  await typing.content.waitFor()
   await typing.page.evaluate(() => (WebSocket.prototype.send = () => {}))
   await typing.typeAtEndOf(1, ' More.')
 
@@ -55,6 +63,10 @@ test('signing out leaves no document text in the browser', async ({ startSession
   await expect.poll(kept).toEqual([])
   await expect(typing.page.getByText('You were signed out.')).toBeVisible()
   await expect(typing.content).toContainText('More.')
+  await typing.page.evaluate((url) => window.history.pushState({}, '', url), earlier)
+  await expect(typing.content).toBeHidden()
+  await typing.page.waitForTimeout(500)
+  await expect(typing.page.getByText('Secret problem')).toHaveCount(0)
 })
 
 test('signing out asks before losing text that was not sent', async ({ startSession }) => {

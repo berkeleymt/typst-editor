@@ -472,7 +472,7 @@ export class SessionSocket extends Emitter {
   private giveUp(document: Document, reason: LeftoverReason) {
     if (document.unsent > 0) {
       const { id, path } = document
-      leftovers.add({ id, workspace: this.workspace, path, text: textOf(document).toString(), reason })
+      leftovers.add({ document: id, workspace: this.workspace, path, text: textOf(document).toString(), reason })
     }
     this.forget(document)
   }

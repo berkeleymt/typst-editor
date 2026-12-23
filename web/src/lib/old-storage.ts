@@ -43,8 +43,6 @@ function withoutOldTabs(session: string, run: () => Promise<void>): Promise<void
   return locks ? locks.request(`${START}open:${session}`, run) : run()
 }
 
-const isLeftover = (id: string) => leftovers.all.some((leftover) => leftover.id === id)
-
 /** Settles once `isNeeded` is false. */
 function untilDone(live: SessionSocket | null, isNeeded: () => boolean): Promise<void> {
   return new Promise((resolve) => {
@@ -78,7 +76,7 @@ async function adopt(session: string, docId: string, marks: Mark[], person: stri
     const id = dashed(docId)
     const live = SessionSocket.of(workspace, session, person)
     live.adopt(id, path, update)
-    void untilDone(live, () => live.isUnsent(id) || isLeftover(id)).then(() => forget(session, docId))
+    void untilDone(live, () => live.isUnsent(id) || leftovers.isFrom(id)).then(() => forget(session, docId))
   } else await forget(session, docId)
 }
 
@@ -89,9 +87,10 @@ async function forget(session: string, docId: string) {
 }
 
 function show(session: string, { workspace, path, text, reason }: Kept) {
-  const id = `${session}:${path}:${text}`
-  leftovers.add({ id, workspace, path, text, reason })
-  void untilDone(null, () => isLeftover(id)).then(() => removeFrom<Kept>(keptKey(session), (kept) => kept.path === path && kept.text === text))
+  // Its document wasn't noted.
+  const document = `${session}:${path}:${text}`
+  leftovers.add({ document, workspace, path, text, reason })
+  void untilDone(null, () => leftovers.isFrom(document)).then(() => removeFrom<Kept>(keptKey(session), (kept) => kept.path === path && kept.text === text))
 }
 
 async function adoptSession(session: string, person: string) {
