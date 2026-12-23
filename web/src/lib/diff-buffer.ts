@@ -16,6 +16,8 @@ export type FileContent<Now extends LiveText | FrozenText = LiveText | FrozenTex
   | { kind: 'deleted'; before: FrozenText }
   /** `id` is of the text there is, for coming back to the file. */
   | { kind: 'note'; note: string; id?: FrozenText['id'] }
+  /** Only its header is shown. */
+  | { kind: 'closed'; id: FrozenText['id'] }
 
 export type BufferFile<Now extends LiveText | FrozenText = LiveText | FrozenText> = FileContent<Now> & {
   path: string
@@ -35,12 +37,12 @@ export const liveTextOf = (file: BufferFile): Y.Text | null => ('now' in file &&
 
 /** The file's text at this moment: empty when it was deleted, and not there when only a note is. */
 export function sourceOf(file: BufferFile): string | undefined {
-  if (file.kind === 'note') return undefined
+  if (file.kind === 'note' || file.kind === 'closed') return undefined
   return file.kind === 'deleted' ? '' : file.now.text.toString()
 }
 
 export type BufferLine = {
-  kind: 'same' | 'added' | 'removed' | 'note'
+  kind: 'same' | 'added' | 'removed' | 'note' | 'closed'
   text: string
   number?: number
   /** Where the changed words are in `text`. */
@@ -50,6 +52,8 @@ export type BufferLine = {
 /** The file's lines as they are in the buffer when its text is `source`: removed ones above the ones that took their place. */
 export function linesOf(file: BufferFile, source = sourceOf(file) ?? ''): BufferLine[] {
   if (file.kind === 'note') return [{ kind: 'note', text: file.note, words: [] }]
+  // Every file has a line of its own, for where it starts.
+  if (file.kind === 'closed') return [{ kind: 'closed', text: '', words: [] }]
   if (file.kind === 'same') return source.split('\n').map((text, i) => ({ kind: 'same', text, number: i + 1, words: [] }))
   const lines: BufferLine[] = []
   let run: DiffRow[] = []

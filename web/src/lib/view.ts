@@ -23,6 +23,8 @@ export type Left = {
   top: Point
   /** Each text that was shown, with what was folded in it. */
   folds: { text: TextId; folds: Fold[] }[]
+  /** The files that were closed, of several. */
+  closed?: string[]
 }
 export type View = { kind: 'new' } | Left
 

@@ -29,7 +29,7 @@ import {
   workspaceQuery,
   writeFile,
 } from '@/lib/api'
-import { Entry } from '@/history/entry'
+import { Entry, type OpenedFor } from '@/history/entry'
 import { HistoryMenu } from '@/history/history-menu'
 import { Loading } from '@/history/notes'
 import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, writeAddress } from '@/lib/address'
@@ -246,12 +246,15 @@ function Workspace({ slug }: { slug: string }) {
   /** What was open last as it is now. */
   const [lastNow, setLastNow] = useState<Address | null>(null)
   const [jump, setJump] = useState<Jump>({ path: askedFile ?? '', isTab: !askedFile })
+  /** What the history was filtered to when a commit was opened from it. */
+  const [openedFor, setOpenedFor] = useState<OpenedFor | null>(null)
   // Going back and a rename change what is open too.
   const [lastShown, setLastShown] = useState<Address | null>(null)
   if (!isSameAddress(address, lastShown)) {
     setLastShown(address)
     // A jump is for one visit to the changes, however they are left.
     if (isSameAddress(lastShown, changesOf('now'))) setJump(({ path }) => ({ path, isTab: true }))
+    if (openedFor && isSameAddress(lastShown, changesOf(openedFor.commit))) setOpenedFor({ ...openedFor, isTab: true })
     showSourceOf(address)
     if (address?.commit === 'now') setLastNow(address)
   }
@@ -345,7 +348,6 @@ function Workspace({ slug }: { slug: string }) {
   const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(() => (askedHistory ? aboutOf(askedHistory) : null))
   const [historyQuery, setHistoryQuery] = useState('')
   /** The commit last opened from one file's history, which shows that file first. */
-  const [openedFor, setOpenedFor] = useState<{ commit: string; names: string[] } | null>(null)
   function showHistory(about: HistoryAbout) {
     setHistoryQuery('')
     setHistoryAbout(about)
@@ -785,13 +787,15 @@ function Workspace({ slug }: { slug: string }) {
     }
     if (unknown) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{unknown.message}</EmptyState>
     if (!entry) return <Loading />
-    const about = openedFor?.commit === openCommit ? openedFor.names : undefined
     return (
       <Entry
         key={openCommit}
         slug={slug}
         entry={entry}
-        isAbout={about ? (changed) => about.includes(changed.path) || (changed.kind === 'renamed' && about.includes(changed.from)) : undefined}
+        openedFor={openedFor?.commit === openCommit ? openedFor : null}
+        savedView={savedView!}
+        vimKeys={vim}
+        onVimMode={setVimMode}
         onShowFile={(path) => showHistory({ kind: 'file', path })}
         onOpenChanges={openUncommitted}
       />
@@ -855,7 +859,7 @@ function Workspace({ slug }: { slug: string }) {
         hrefOfWorking={(path) => (path ? hrefOfChanges(path) : hrefTo(atNow(), { committing: true }))}
         selected={openCommit}
         onOpen={({ id }, names) => {
-          setOpenedFor(names.length > 0 ? { commit: id, names } : null)
+          setOpenedFor(names.length > 0 ? { commit: id as FinishedId, names } : null)
           open(changesOf(id as FinishedId))
         }}
         hrefOf={(id) => hrefTo(changesOf(id as FinishedId))}
@@ -990,7 +994,7 @@ function Workspace({ slug }: { slug: string }) {
             {sessionId && connection === 'signed-out' && (
               <StatusItem isNewWindow href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
             )}
-            {vim && (isUncommittedOpen || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
+            {vim && (address?.show.kind === 'changes' || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} hrefOf={hrefOfProblem} />
             <StatusSpace />
             {file && <UsedBy users={users} onOpen={openUser} hrefOf={hrefOfFile} />}

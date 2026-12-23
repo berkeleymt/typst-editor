@@ -296,8 +296,8 @@ export const showMatches = EditorState.transactionExtender.of((tr) => {
 /** The text of a section as it is now, if it has one. */
 export const textIn = ({ file }: Section): ShownText | null => ('now' in file ? file.now : null)
 
-/** Its text before the changes, or the one that its note is about. */
-const oldTextIn = ({ file }: Section) => ('before' in file ? file.before.id : file.kind === 'note' ? file.id : undefined)
+/** Its text before the changes, or the one that isn't shown. */
+const oldTextIn = ({ file }: Section) => ('before' in file ? file.before.id : 'id' in file ? file.id : undefined)
 
 /** The place in a file's text that a position shows, or else in its old text. */
 export function pointAt(sections: Section[], pos: number, side?: number): Point {

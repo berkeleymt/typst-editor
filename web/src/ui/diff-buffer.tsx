@@ -2,30 +2,33 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldKeymap, unfoldEffect } from '@codemirror/language'
 import { highlightSelectionMatches } from '@codemirror/search'
-import { Compartment, EditorState, type Extension, Prec, type Range, RangeSetBuilder, StateField } from '@codemirror/state'
-import { type Command, Decoration, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, WidgetType } from '@codemirror/view'
+import { Compartment, EditorState, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
+import { type Command, Decoration, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, ViewPlugin, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
 
-import { endOf, placeAt, type Section } from '@/lib/buffer-edit'
+import { changesIn, endOf, placeAt, type Section, type ShownChange } from '@/lib/buffer-edit'
 import { commandOf, matchKeymap } from '@/lib/cursors'
-import { type BufferFile, type BufferLine, liveTextOf } from '@/lib/diff-buffer'
+import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@/lib/diff-buffer'
 import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { editing, foldAsLeft, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, textIn, type Typed, typed, typstData } from '@/lib/multibuffer'
-import { hints } from '@/lib/read-only'
+import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { typstSyntax } from '@/lib/typst-syntax'
 import { sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, type Left, rowAtTop, selectionOf, selectionsLeft, type View } from '@/lib/view'
+import { IconButton } from './button'
 import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
+import { Undo } from './icons'
 import { keyRepeat } from './key-repeat'
-import { color, font, text } from './tokens.stylex'
+import { color, font, radius, text } from './tokens.stylex'
 
 const HEADER = 30
 
@@ -141,6 +144,7 @@ const lineLooks = {
   added: Decoration.line({ class: 'cm-diff-added' }),
   removed: Decoration.line({ class: 'cm-diff-removed' }),
   note: Decoration.line({ class: 'cm-diff-note' }),
+  closed: Decoration.line({ class: 'cm-diff-closed' }),
 }
 const word = Decoration.mark({ class: 'cm-diff-word' })
 
@@ -178,6 +182,71 @@ const drawing = (headerOf: (path: string) => HTMLElement) =>
     return Decoration.set(all, true)
   })
 
+const roots = new WeakMap<HTMLElement, Root>()
+
+/** Lies over the end of a change's first line. */
+class UndoButton extends WidgetType {
+  readonly change: ShownChange
+  readonly undo: (change: ShownChange) => void
+  constructor(change: ShownChange, undo: (change: ShownChange) => void) {
+    super()
+    this.change = change
+    this.undo = undo
+  }
+  eq({ change }: UndoButton) {
+    return JSON.stringify(change) === JSON.stringify(this.change)
+  }
+  toDOM() {
+    const dom = document.createElement('span')
+    dom.className = 'cm-diff-undo'
+    const root = createRoot(dom)
+    roots.set(dom, root)
+    root.render(
+      <IconButton label="Undo this change" size="xs" side="left" onPress={() => this.undo(this.change)}>
+        <Undo />
+      </IconButton>,
+    )
+    return dom
+  }
+  destroy(dom: HTMLElement) {
+    // Later, as React may be the one that is drawing now.
+    queueMicrotask(() => roots.get(dom)?.unmount())
+  }
+}
+
+/** Where the change under the pointer starts. */
+const setPointed = StateEffect.define<number | null>()
+const pointed = StateField.define<number | null>({
+  create: () => null,
+  update: (old, tr) => tr.effects.find((e) => e.is(setPointed))?.value ?? (tr.docChanged || tr.effects.some((e) => e.is(setPointed)) ? null : old),
+  provide: (field) => EditorView.decorations.compute([field], (state) => {
+    const from = state.field(field)
+    return from === null ? Decoration.none : Decoration.set(Decoration.line({ class: 'cm-diff-pointed' }).range(from))
+  }),
+})
+
+/** Has a button on each change that takes it back. */
+const undoButtons = (undo: (change: ShownChange) => void): Extension => [
+  pointed,
+  EditorView.decorations.compute([sectionsIn], (state) => {
+    const changes = changesIn(state.field(sectionsIn), 0, state.doc.length).filter(({ path }) => state.field(sectionsIn).some(({ file }) => file.path === path && file.kind === 'changed'))
+    return Decoration.set(changes.map((change) => Decoration.widget({ widget: new UndoButton(change, undo), side: 1 }).range(state.doc.lineAt(change.from).to)))
+  }),
+  ViewPlugin.define(() => ({}), {
+    eventHandlers: {
+      mousemove({ target }, view) {
+        const line = target instanceof Element && target.closest('.cm-line')
+        const pos = line ? view.posAtDOM(line) : null
+        const from = pos === null ? null : (changesIn(view.state.field(sectionsIn), pos, pos)[0]?.from ?? null)
+        if (from !== view.state.field(pointed)) view.dispatch({ effects: setPointed.of(from) })
+      },
+      mouseleave(_, view) {
+        if (view.state.field(pointed) !== null) view.dispatch({ effects: setPointed.of(null) })
+      },
+    },
+  }),
+]
+
 /** Vim opens a line above by going to the end of the one before, which at the top of a file is in another file. */
 const openAtTop = Prec.highest(
   EditorView.domEventHandlers({
@@ -188,7 +257,7 @@ const openAtTop = Prec.highest(
       if (state.inputState.operator || state.inputState.keyBuffer.length > 0) return false
       const { from } = view.state.doc.lineAt(view.state.selection.main.head)
       const sections = view.state.field(sectionsIn)
-      if (from === 0 || !sections.some((s) => s.from === from) || !placeAt(sections, from)) return false
+      if (view.state.readOnly || from === 0 || !sections.some((s) => s.from === from) || !placeAt(sections, from)) return false
       view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
       Vim.handleKey(cm, 'i', 'user')
       return true
@@ -216,6 +285,11 @@ const look = EditorView.theme({
   '.cm-diff-added .cm-diff-word': { backgroundColor: color.diffAddedWord },
   '.cm-diff-removed .cm-diff-word': { backgroundColor: color.diffDeletedWord },
   '.cm-line.cm-diff-note': { color: color.ink3, fontFamily: font.ui },
+  '.cm-line.cm-diff-closed': { height: '0', overflow: 'hidden' },
+  '.cm-line:has(> .cm-diff-undo)': { position: 'relative' },
+  '.cm-diff-undo': { position: 'absolute', top: '0', right: '6px', display: 'flex', borderRadius: radius.inner, backgroundColor: color.panel, opacity: '0' },
+  '.cm-diff-pointed .cm-diff-undo, .cm-diff-undo:focus-within': { opacity: '1' },
+  '@media (hover: none)': { '.cm-diff-undo': { opacity: '1' } },
   '.cm-foldPlaceholder': { margin: '0', padding: '0 6px', fontFamily: font.ui, fontSize: text.small, cursor: 'pointer' },
 })
 
@@ -303,30 +377,45 @@ function viewOf(editor: EditorView): View | null {
       if (!text) return []
       return { text: text.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
     }),
+    closed: sections.flatMap(({ file }) => (file.kind === 'closed' ? [file.path] : [])),
   }
 }
 
 type Props = {
   label: string
-  files: BufferFile[]
   /** Brings a file into view; a new object each time, even for the same file. */
   jump?: { path: string }
   /** How this was left, which it goes back to unless there is a `jump`. */
   savedView?: SavedView
   vimKeys?: boolean
-  /** Someone here changed these files. */
-  onEdit?: (paths: string[]) => void
   onVimMode?: (mode: string) => void
   header: (file: BufferFile) => ReactNode
   /** Shown between a file's header and its text. */
   below?: (file: BufferFile) => ReactNode
-}
+} & (
+  | {
+      files: BufferFile[]
+      readOnly?: undefined
+      onUndo?: undefined
+      /** Someone here changed these files. */
+      onEdit: (paths: string[]) => void
+    }
+  | {
+      files: BufferFile<FrozenText>[]
+      /** Answers someone who tries to type. */
+      readOnly: string
+      /** Offers to take back single changes. */
+      onUndo?: (change: ShownChange) => void
+      onEdit?: undefined
+    }
+)
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, onEdit, onVimMode, header, below }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, onEdit, onVimMode, header, below }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
+  const [undoing] = useState(() => new Compartment())
   const [headers] = useState(() => new Map<string, HTMLElement>())
   const [stuck, setStuck] = useState<{ path: string; shift: number } | null>(null)
   const isHeld = useRef(false)
@@ -432,6 +521,8 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, onE
 
   const extensions = useEffectEvent((): Extension => [
     openAtTop,
+    readOnly === undefined ? [] : readOnlyText(readOnly),
+    undoing.of([]),
     EditorView.scrollMargins.of(() => ({ top: HEADER })),
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
@@ -493,6 +584,12 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, onE
     watchVim(editor, (mode) => modeChanged(mode))
   }, [vimKeys, vimMode])
 
+  const undoChange = useEffectEvent((change: ShownChange) => onUndo?.(change))
+  const canUndo = !!onUndo
+  useEffect(() => {
+    view.current?.dispatch({ effects: undoing.reconfigure(canUndo ? undoButtons((change) => undoChange(change)) : []) })
+  }, [canUndo, undoing])
+
   const start = useEffectEvent(() => {
     const left = savedView?.view()
     back.current = left?.kind === 'left' ? { view: left, came: new Set(), isPlaced: !!jump } : null
@@ -504,9 +601,13 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, onE
   useLayoutEffect(() => start(), [savedView])
 
   const show = useEffectEvent((editor: EditorView) => {
+    const isOpen = editor.state.field(sectionsIn).some(({ file }) => file.path === stuck?.path && file.kind !== 'closed')
     editor.dispatch(showFiles(editor.state, files))
     restore(editor)
     reveal(editor)
+    const top = editor.state.field(sectionsIn).find(({ file }) => file.path === stuck?.path)
+    // Closed from the header that was kept in sight.
+    if (isOpen && top?.file.kind === 'closed') editor.scrollDOM.scrollTop = editor.lineBlockAt(top.from).top
     stick(editor)
   })
   useEffect(() => {

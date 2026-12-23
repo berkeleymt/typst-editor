@@ -10,7 +10,7 @@ import { foldEffect, unfoldEffect } from '@codemirror/language'
 import { expect, test } from '@playwright/test'
 import * as Y from 'yjs'
 
-import { removedAt } from '../src/lib/buffer-edit.ts'
+import { changesIn, removedAt } from '../src/lib/buffer-edit.ts'
 import { type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
 import { foldsIn, posOf } from '../src/lib/multibuffer.ts'
 import { offsetIn, pointIn } from '../src/lib/view.ts'
@@ -104,6 +104,27 @@ test.describe('changed and removed lines', () => {
     expect(shown.lines).toEqual(['+above', '+ZERO', ' one', '-two', '+TWO', ' three', '-four', '-five', ' six'])
     expect(shown.numbers).toEqual([1, 2, 3, 2, 4, 5, 4, 5, 6])
     expect(hidden.lines).toEqual([' above', ' ZERO', ' one', ' TWO', ' three', ' six', ' '])
+  })
+
+  // With removed lines hidden, the file editor's marks find them; change-marks.spec.ts has those.
+  test('diff_hunks_in_range', () => {
+    const { buffer } = changed(text('one', 'two', 'three', 'four', 'five', 'six'), text('ZERO', 'one', 'TWO', 'three', 'six'))
+    const all = changesIn(buffer.sections, 0, buffer.state.doc.length)
+    expect(all.map(({ lines }) => lines)).toEqual([
+      { from: 0, to: 1, old_from: 0, old_to: 0 },
+      { from: 2, to: 3, old_from: 1, old_to: 2 },
+      { from: 4, to: 4, old_from: 3, old_to: 5 },
+    ])
+    const [one, three] = [buffer.startOf('one'), buffer.startOf('three')]
+    expect(changesIn(buffer.sections, one, three)).toEqual([all[1]])
+    expect(changesIn(buffer.sections, 0, three).at(-1)).toEqual(all[1])
+    expect(changesIn(buffer.sections, three, three)).toEqual([])
+  })
+
+  test('diff_hunks_in_range_query_starting_at_added_row', () => {
+    const { buffer } = changed(text('one', 'two', 'three'), text('one', 'TWO', 'three'))
+    const added = buffer.startOf('TWO')
+    expect(changesIn(buffer.sections, added, added)).toEqual([{ path, from: buffer.startOf('two'), to: buffer.endOfLine('TWO'), lines: { from: 1, to: 2, old_from: 1, old_to: 2 } }])
   })
 
   test('diff_hunks_with_multiple_excerpts', () => {
