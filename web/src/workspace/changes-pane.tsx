@@ -6,6 +6,7 @@ import type * as Y from 'yjs'
 import type { SessionView } from '@/lib/api'
 import type { BufferFile } from '@/lib/diff-buffer'
 import type { SessionSocket } from '@/lib/live'
+import type { SavedView } from '@/lib/tabs'
 import { inTreeOrder } from '@/lib/tree'
 import { LinkButton } from '@/ui/button'
 import { DiffBuffer } from '@/ui/diff-buffer'
@@ -20,14 +21,15 @@ const styles = stylex.create({
   title: { display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0, fontWeight: 500 },
 })
 
-/** The file to bring into view. A new object brings it back after scrolling away. */
-export type Jump = { path: string }
+/** The file last asked for. A new object brings it back after scrolling away, unless the tab itself was opened, which is then as it was left. */
+export type Jump = { path: string; isTab?: boolean }
 
 type Props = {
   slug: string
   session: SessionView
   socket: SessionSocket
   jump: Jump
+  savedView: SavedView
   vimKeys: boolean
   onVimMode: (mode: string) => void
   /** This person changed something here. */
@@ -44,7 +46,7 @@ type Props = {
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
+export function ChangesPane({ slug, session, socket, jump, savedView, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   // The files edited here, the last one at the end. They stay until the next commit even without changes, so that none goes away while someone types in it or can still undo.
   const [edited, setEdited] = useState<{ paths: string[]; base: string }>({ paths: [], base: '' })
@@ -53,7 +55,7 @@ export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, o
   const uncommitted = uncommittedPaths(session)
   const list = inTreeOrder([...new Set([...uncommitted, ...kept])]).join('\n')
   const paths = useMemo(() => (list ? list.split('\n') : []), [list])
-  const files = useMemo(() => paths.map((path) => loaded.get(path) ?? { path, note: 'Loading…' }), [paths, loaded])
+  const files = useMemo(() => paths.map((path) => loaded.get(path) ?? { path, note: 'Loading…', isLoading: true }), [paths, loaded])
 
   const editedFile = files.find((f) => f.path === last)
   const text = editedFile && 'live' in editedFile ? editedFile.live : undefined
@@ -83,7 +85,8 @@ export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, o
       <DiffBuffer
         label="Uncommitted changes"
         files={files}
-        jump={jump}
+        jump={jump.isTab ? undefined : jump}
+        savedView={savedView}
         vimKeys={vimKeys}
         onEdit={(paths) => {
           onEdit()
@@ -138,20 +141,22 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
   const canType = canEdit && !images && !isBinary && before !== undefined && after !== undefined
   const { file, state } = useLiveFile(socket, canType ? path : null, ignore)
   const live = state === 'ready' ? (file?.text ?? undefined) : undefined
+  const document = live && (file?.docId ?? undefined)
+  const { base_commit } = session
 
   const read = useCallback((): BufferFile => {
-    const file = { path, from, counts, canEdit }
+    const file = { path, from, counts, canEdit, base: { path: from ?? path, commit: base_commit } }
     if (message) return { ...file, note: `Couldn't load this file: ${message}` }
     if (from && isUnchanged && !isKept) return { ...file, note: 'Moved without other changes.' }
     // The empty line is the space below them.
     if (images) return { ...file, images, note: '' }
     if (isBinary) return { ...file, note: "This isn't a text file, so its changes can't be shown here." }
-    if (before === undefined || after === undefined) return { ...file, note: 'Loading…' }
+    if (before === undefined || after === undefined) return { ...file, note: 'Loading…', isLoading: true }
     if (before === after && after !== '' && !isKept) return { ...file, note: isSameButEndings ? 'Only the line endings changed.' : 'Moved without other changes.' }
     if (before === '' && after === '' && !live) return { ...file, note: 'This file is empty.' }
     if (!counts && !isKept) return { ...file, note: 'Too much changed in this file to show here.' }
-    return { ...file, before, after, live }
-  }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live])
+    return { ...file, before, after, live, document, isLoading: canType && !live }
+  }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live, document, canType, base_commit])
 
   useEffect(() => onLoaded((old) => new Map(old).set(path, read())), [onLoaded, path, read])
   return null

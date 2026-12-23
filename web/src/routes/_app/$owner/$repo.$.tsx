@@ -264,7 +264,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   // Kept here, so that closing the list doesn't lose what was typed.
   const [commitForm, setCommitForm] = useState<CommitForm>(emptyForm)
-  const [jump, setJump] = useState<Jump>({ path: askedFile ?? '' })
+  const [jump, setJump] = useState<Jump>({ path: askedFile ?? '', isTab: !askedFile })
   const [isResolving, setIsResolving] = useState(false)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -298,6 +298,7 @@ function Workspace({ slug }: { slug: string }) {
     if (!next || (path && next.commit === commit)) jumps.leaveFor(path)
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump && jump.path === path ? jump : null))
+    setJump(({ path }) => ({ path, isTab: true }))
     showSourceOf(next)
     // The list of changes can be what the address was for.
     go(next, { committing: address ? undefined : isCommitOpen || undefined }, !address || isSameAddress(next, address))
@@ -322,8 +323,8 @@ function Workspace({ slug }: { slug: string }) {
     if (file) setGoTo({ path: file, ...cursor.get() })
   }
   function showChanges(path: string) {
-    setJump({ path })
     open(changesOf('now'))
+    setJump({ path })
   }
   function startCommit() {
     if (isStuck) return setIsResolving(true)
@@ -417,7 +418,7 @@ function Workspace({ slug }: { slug: string }) {
     jumps.moved(now)
     list.moved(now)
     setLastNow((old) => old && movedAddress(old, now))
-    setJump((old) => (now(old.path) === old.path ? old : { path: now(old.path) }))
+    setJump((old) => (now(old.path) === old.path ? old : { ...old, path: now(old.path) }))
     const next = address && movedAddress(address, now)
     if (next !== address) go(next, { committing: isCommitOpen || undefined }, true)
     setLastPreviewed((old) => old && movedPath(old, from, to))
@@ -758,6 +759,7 @@ function Workspace({ slug }: { slug: string }) {
             session={session}
             socket={socket}
             jump={jump}
+            savedView={savedView!}
             vimKeys={vim}
             onVimMode={setVimMode}
             onEdit={() => list.keep(changesOf('now'))}

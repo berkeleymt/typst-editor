@@ -9,6 +9,10 @@ export type BufferFile = {
   from?: string | null
   counts?: { added: number; removed: number } | null
   canEdit?: boolean
+  /** More of it is still to come. */
+  isLoading?: boolean
+  /** Where its text before the changes is. */
+  base?: { path: string; commit: string }
   /** What to draw for an image. */
   images?: { before: Blob | null; after: Blob | null }
 } & (
@@ -17,6 +21,8 @@ export type BufferFile = {
       after: string
       /** The shared text that `after` was read from, if the file can be changed here. */
       live?: Y.Text
+      /** The id of `live`. */
+      document?: string
     }
   | { note: string }
 )

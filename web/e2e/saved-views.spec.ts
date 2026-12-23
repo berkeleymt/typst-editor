@@ -9,12 +9,12 @@ const editor = (page: Page) => page.locator('.cm-content')
 const activeLine = (page: Page) => page.locator('.cm-activeLine')
 const folds = (page: Page) => page.locator('.cm-foldPlaceholder')
 
-/** The line at the top edge of the editor. */
-const topLine = (page: Page) =>
-  page.locator('.cm-scroller').first().evaluate((scroller) => {
-    const { top } = scroller.getBoundingClientRect()
+/** The line at the top edge of the editor, or that far below it. */
+const topLine = (page: Page, below = 0) =>
+  page.locator('.cm-scroller').first().evaluate((scroller, below) => {
+    const top = scroller.getBoundingClientRect().top + below
     return [...scroller.querySelectorAll('.cm-line')].find((line) => line.getBoundingClientRect().bottom > top + 2)?.textContent
-  })
+  }, below)
 
 async function scrollTo(page: Page, text: string) {
   const scroller = page.locator('.cm-scroller').first()
@@ -105,4 +105,42 @@ test('a file has a place of its own at each commit', async ({ startSession }) =>
   await expect.poll(() => topLine(page)).toBe('Line 100')
   await page.getByRole('tab').last().click()
   await expect.poll(() => topLine(page)).toBe('Line 50')
+})
+
+test('the changes come back as they were left, also after a reload and with what others typed above', async ({ startSession }) => {
+  const long = LINES.join('\n')
+  const [alice, bob] = await startSession({ 'a.typ': long, 'b.typ': long, 'c.typ': 'Other' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('c.typ')
+  for (const path of ['a.typ', 'b.typ']) await alice.replace(path, long.replace('Line 100', 'Line 100!'))
+  await page.goto(`${alice.session.workspacePage}?changes`)
+  await expect(folds(page)).toHaveText(['96 unchanged lines', '97 unchanged lines', '96 unchanged lines', '97 unchanged lines'])
+
+  // Both files open their first half.
+  await folds(page).nth(2).click()
+  await folds(page).nth(0).click()
+  await scrollTo(page, 'Line 98')
+  const removed = page.locator('.cm-line.cm-diff-removed').last()
+  await removed.click()
+  await page.keyboard.press('Home')
+  // A file's header covers the first lines.
+  const top = await topLine(page, 30)
+
+  const isAsLeft = async () => {
+    await expect(page.locator('.cm-line.cm-diff-removed.cm-activeLine')).toHaveText('Line 100')
+    await expect.poll(() => topLine(page, 30)).toBe(top)
+    await expect(folds(page)).toHaveCount(1)
+  }
+  await alice.fileRow('c.typ').click()
+  await expect(editor(page)).toHaveText('Other')
+  await bob.open('a.typ')
+  await bob.typeAtEndOf(4, '\nNew one\nNew two')
+  await page.getByRole('tab', { name: /changes/i }).click()
+  await isAsLeft()
+  await page.reload()
+  await isAsLeft()
+
+  // The file asked for wins from where the tab was.
+  await page.goto(`${alice.session.workspacePage}?changes&file=a.typ`)
+  await expect.poll(() => topLine(page)).toBe('Line 1')
 })
