@@ -545,11 +545,16 @@ function Workspace({ slug }: { slug: string }) {
   }
 
   const inFolder = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`)
+  // Another tab can be open once the server has answered.
+  const latestMoved = useRef(moved)
+  useEffect(() => {
+    latestMoved.current = moved
+  })
   async function rename(from: string, to: string) {
     const isEmptyFolder = !treeFiles.some((path) => inFolder(path, from))
     if (!isEmptyFolder && !(await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to)))) return false
     setNewFolders((old) => old.map((path) => movedPath(path, from, to)))
-    moved(from, to)
+    latestMoved.current(from, to)
     return true
   }
   function remove(path: string) {
