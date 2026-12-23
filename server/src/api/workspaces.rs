@@ -142,19 +142,14 @@ async fn show(
         Vec::new()
     } else {
         let repo = repo(&state, &access.workspace).await?;
-        let mut with_renames = Vec::new();
-        for session in open {
-            let renames = db::session_renames(&state.db, session.id).await?;
-            with_renames.push((session, renames));
-        }
         repo.run(move |r| {
-            with_renames
-                .into_iter()
-                .map(|(session, renames)| {
+            open.into_iter()
+                .map(|session| {
                     // A session whose open commit can't be read is still listed.
                     let changed = (|| -> anyhow::Result<Vec<String>> {
                         let open = ops::Open::read(r, session.open_commit.0)?;
                         let changed = ops::changed_files(r, open.base, open.id)?;
+                        let renames = ops::renames(r, open.base, open.id)?;
                         Ok(ops::with_renames(changed, &renames)
                             .into_iter()
                             .map(|f| f.path)
