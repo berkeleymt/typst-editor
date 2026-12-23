@@ -215,7 +215,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
             value={message}
             onChange={(typed) => onForm((old) => ({ ...old, typed }))}
             onKeyDown={(e) => {
-              if (!matches(e, 'mod+enter')) return
+              if (e.nativeEvent.isComposing || !matches(e, 'mod+enter')) return
               e.preventDefault()
               if (canCommit && !e.repeat) commitPicked()
             }}
