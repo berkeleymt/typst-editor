@@ -5,6 +5,7 @@ import { Button, Collection, type DropTarget, ListLayout, type ListLayoutOptions
 import { Avatar } from './avatar'
 import { ArrowUpRight, ChevronRight, CircleAlert, Copy, Download, FileIcon, FilePlus, Folder, FolderIcon, FolderPlus, Grip, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
 import { isMac, matches } from '../lib/commands'
+import { nameOf, parentOf } from '../lib/paths'
 import { buildTree, folderId, isValidPath, movedPath, type TreeNode } from '../lib/tree'
 import { IMAGE } from '../lsp/files'
 import { IconButton } from './button'
@@ -23,7 +24,7 @@ const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   tree: { flexGrow: 1, minHeight: 0, paddingInline: 6 },
   rows: { height: '100%', overflow: 'auto', paddingBottom: 12 },
-  tightRows: { paddingTop: TOP, scrollPaddingTop: TOP },
+  bareRows: { paddingTop: TOP, scrollPaddingTop: TOP },
   row: {
     display: 'flex',
     alignItems: 'center',
@@ -33,13 +34,9 @@ const styles = stylex.create({
     cursor: 'default',
     userSelect: 'none',
   },
-  // Edge to edge, as in a code editor.
-  tight: { height: 28, borderRadius: 0 },
-  // Rows float in from the edges; the resize handle adds the rest of the gap on the right.
-  bare: { borderRadius: radius.control },
   person: { display: 'grid', flexShrink: 0 },
+  // The resize handle adds the rest of the gap on the right.
   bareTree: { paddingInlineStart: 8, paddingInlineEnd: 2 },
-  tightTree: { paddingInline: 0 },
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
@@ -173,9 +170,7 @@ type Props = {
   onReveal?: (path?: string) => void
   /** Folders are open until closed, instead of the other way around. */
   startOpen?: boolean
-  /** Low rows with a line down each open folder. */
-  tight?: boolean
-  /** Straight on the window, with no line under the title until the list is scrolled. */
+  /** Straight on the window, with a line down each open folder. */
   bare?: boolean
   /** Goes to this file's row, then calls `onWent`. */
   goTo?: string | null
@@ -205,7 +200,6 @@ type Props = {
 
 const none: string[] = []
 
-const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 const idAt = (target: EventTarget) => (target as Element).closest<HTMLElement>('[data-key]')?.dataset.key ?? ''
 
 async function copy(what: 'path' | 'link', text: string) {
@@ -241,11 +235,11 @@ function withNew(nodes: TreeNode[], dir: string, isFolder: boolean, at = ''): Tr
 
 function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   if (!from) return marks[change].name
-  const isMove = change === 'renamed' && from.split('/').at(-1) === name
+  const isMove = change === 'renamed' && nameOf(from) === name
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, tight, bare, goTo, onWent, onSelect, hrefOf, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, bare, goTo, onWent, onSelect, hrefOf, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   // The folders that are not as they start.
   const [toggled, setToggled] = useState(() => storedFolders(storageKey))
@@ -393,7 +387,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   async function dropIn(dir: string) {
     const from = dragged.current && pathOf(dragged.current)
     if (!from || !canDropIn(dir)) return
-    const to = join(dir, from.slice(from.lastIndexOf('/') + 1))
+    const to = join(dir, nameOf(from))
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Rename one of them first.' })
     // React Aria selects rows that appear right after a drop, which here would open them.
     isDropping.current = true
@@ -443,7 +437,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     onDrop: ({ target }) => void dropIn(dirOf(target)),
     renderDragPreview: ([item]) => {
       const id = item[DRAG_TYPE]
-      const name = pathOf(id).split('/').at(-1)!
+      const name = nameOf(pathOf(id))
       return (
         <div {...stylex.props(styles.preview)}>
           {id.endsWith('/') ? <FolderIcon open={false} {...stylex.props(styles.icon)} /> : <FileIcon name={name} {...stylex.props(styles.icon)} />}
@@ -578,7 +572,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         id={node.id}
         textValue={node.name || (node.children ? 'New folder' : 'New file')}
         className={(s) =>
-          cls(styles.row, tight && styles.tight, bare && styles.bare, s.isHovered && dropDir === null && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow, !!dropDir && node.id.startsWith(folderId(dropDir)) && styles.dropRow, s.isDragging && styles.dragged, node.id === menuRow && styles.menuOpen)
+          cls(styles.row, s.isHovered && dropDir === null && styles.hovered, s.isSelected && styles.selected, s.isSelected && ticks && styles.selectedTicked, s.isFocusVisible && shared.focusRow, !!dropDir && node.id.startsWith(folderId(dropDir)) && styles.dropRow, s.isDragging && styles.dragged, node.id === menuRow && styles.menuOpen)
         }
       >
         <TreeItemContent>
@@ -593,9 +587,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
                 <RowLink
                   href={node.children || isNaming ? undefined : hrefOf?.(node.path)}
                   title={ticks && [node.path, notes?.get(node.path)].filter(Boolean).join('\n')}
-                  styles={[styles.content, ticks && styles.ticked, styles.indent(level, tight ? 6 : 4)]}
+                  styles={[styles.content, ticks && styles.ticked, styles.indent(level, bare ? 6 : 4)]}
                 >
-                  {tight && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
+                  {bare && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
                   {node.children ? (
                     <Button slot="chevron" className={cls(styles.chevron)}>
                       <ChevronRight size={12} {...stylex.props(styles.chevronIcon, isExpanded && styles.open)} />
@@ -635,7 +629,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={heading ?? title} flush={tight} bare={bare} scrolled={scrolled}>
+      <PaneHeader title={heading ?? title} scrolled={scrolled}>
         {actions}
         {canEdit && (
           <>
@@ -654,7 +648,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         )}
       </PaneHeader>
       <div
-        {...stylex.props(styles.tree, tight && styles.tightTree, bare && styles.bareTree)}
+        {...stylex.props(styles.tree, bare && styles.bareTree)}
         onContextMenu={openMenu}
         onDragStartCapture={(e) => {
           const id = idAt(e.target)
@@ -703,7 +697,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             aria-label={title}
             // Without a way to rename, nothing can move.
             dragAndDropHooks={onRename && dragAndDropHooks}
-            className={cls(styles.rows, tight && styles.tightRows, dropDir === '' && styles.dropTop)}
+            className={cls(styles.rows, bare && styles.bareRows, dropDir === '' && styles.dropTop)}
             onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
             items={nodes}
             dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow, dropDir, canEdit, hrefOf]}

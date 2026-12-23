@@ -7,7 +7,6 @@ import '@fontsource-variable/ibm-plex-sans'
 import '@fontsource-variable/ibm-plex-sans/wght-italic.css'
 import './fonts/devin.css'
 import './global.css'
-import './index.css'
 import { routeTree } from './routeTree.gen'
 import { watchInputKind } from './ui/input-kind'
 

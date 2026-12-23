@@ -6,11 +6,12 @@ import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
+import { nameOf } from '@/lib/paths'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
 import { Checkbox } from '@/ui/choice'
-import { Banner, EmptyState } from '@/ui/feedback'
+import { Banner, EmptyState, ErrorText } from '@/ui/feedback'
 import { TextField } from '@/ui/field'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { Check, ChevronRight, GitCommitHorizontal, TriangleAlert } from '@/ui/icons'
@@ -30,7 +31,6 @@ const styles = stylex.create({
   count: { fontWeight: 400, color: color.ink3 },
   files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 96 },
   form: { display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0, padding: 12, borderTopWidth: 1, borderColor: color.line },
-  error: { color: color.bad },
   checking: { color: color.ink3, fontSize: text.small },
   broken: { flexShrink: 0, marginInline: -6 },
   brokenTitle: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', paddingBlock: 4, paddingInline: 6, borderRadius: radius.control, textAlign: 'start' },
@@ -44,7 +44,6 @@ const styles = stylex.create({
   stops: { color: color.ink3, fontSize: text.small },
 })
 
-const nameOf = (path: string) => path.split('/').at(-1)!
 const countOf = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`
 
 /** A larger file's lines are only counted once it is opened. */
@@ -167,7 +166,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   if (isEmpty) {
     return (
       <>
-        <PaneHeader flush bare title="Files to commit" />
+        <PaneHeader title="Files to commit" />
         <EmptyState icon={isSaving ? undefined : <Check size={20} />} title={isSaving ? 'Saving…' : `Everything is on ${branch}`}>{isSaving ? 'What you typed shows up here in a moment.' : 'What you change next shows up here.'}</EmptyState>
       </>
     )
@@ -189,7 +188,6 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
               onChange={(isTicked) => tick(allowed, isTicked)}
             />
           }
-          tight
           bare
           files={paths}
           selected={selected ?? undefined}
@@ -227,11 +225,11 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
           />
         )}
         {commit.error && (
-          <p role="alert" {...stylex.props(styles.error)}>
+          <ErrorText>
             {conflicts
               ? `Nothing was committed. Also changed on ${branch}, in ways that don't combine: ${conflicts.join(', ')}.`
               : `Couldn't commit: ${commit.error.message}`}
-          </p>
+          </ErrorText>
         )}
         {broken.length > 0 && (
           <div role="alert">

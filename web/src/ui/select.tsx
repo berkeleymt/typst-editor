@@ -3,13 +3,12 @@ import type { ReactNode } from 'react'
 import { Button, ListBox, ListBoxItem, Select as AriaSelect, SelectValue } from 'react-aria-components'
 
 import { Check, ChevronsUpDown } from './icons'
-import { FieldParts, fieldLook } from './field'
+import { FieldParts, fieldLook, fieldStyle } from './field'
 import { Floating, floating } from './menu'
 import { cls, shared } from './styles'
 import { color } from './tokens.stylex'
 
 const styles = stylex.create({
-  field: { display: 'flex', flexDirection: 'column', gap: 6, width: '100%' },
   trigger: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, textAlign: 'left' },
   chevron: { color: color.ink3 },
   list: { minWidth: 'var(--trigger-width)' },
@@ -28,7 +27,7 @@ type Props<T extends string> = {
 
 export function Select<T extends string>({ label, hint, value, onChange, options, ...props }: Props<T>) {
   return (
-    <AriaSelect {...props} value={value} onChange={(key) => onChange(key as T)} className={cls(styles.field)}>
+    <AriaSelect {...props} value={value} onChange={(key) => onChange(key as T)} className={cls(fieldStyle)}>
       <FieldParts label={label} hint={hint}>
         <Button
           className={(s) => cls(...fieldLook({ ...s, isFocused: false, isInvalid: false }), styles.trigger, s.isFocusVisible && shared.focus)}

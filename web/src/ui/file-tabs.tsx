@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Button, Tab, TabList, Tabs } from 'react-aria-components'
 
+import { nameOf, parentOf } from '../lib/paths'
 import { X } from './icons'
 import { RowLink } from './link'
 import { cls, shared } from './styles'
@@ -126,7 +127,7 @@ function useScroller(selected: string | undefined) {
 
 /** The files that are open, as a code editor shows them: joined to the text below. */
 export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, hrefOf, onClose, extras = [], extra }: Props) {
-  const names = paths.map((path) => path.split('/').at(-1)!)
+  const names = paths.map(nameOf)
   const showing = extra === undefined ? selected : EXTRA + extra
   const scroller = useScroller(showing)
   const items = paths.map((id, i) => ({ id, name: names[i] }))
@@ -178,7 +179,7 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
                           {name}
                           {/* Two files of the same name are told apart by their folder. */}
                           {!other && names.filter((n) => n === name).length > 1 && (
-                            <span {...stylex.props(styles.folder)}> {id.split('/').slice(0, -1).join('/') || '/'}</span>
+                            <span {...stylex.props(styles.folder)}> {parentOf(id) || '/'}</span>
                           )}
                         </span>
                       </RowLink>

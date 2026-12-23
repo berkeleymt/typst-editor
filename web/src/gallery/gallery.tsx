@@ -4,9 +4,10 @@ import { type ReactNode, useEffect, useState } from 'react'
 
 import { Monitor, Moon, Sun } from '../ui/icons'
 import { Segmented } from '../ui/choice'
+import { PageTitle } from '../ui/page-title'
 import { shared } from '../ui/styles'
 import { Toaster } from '../ui/toast'
-import { color, motion, radius, text } from '../ui/tokens.stylex'
+import { color, motion, radius } from '../ui/tokens.stylex'
 import { Basics } from './basics'
 import { Foundations } from './foundations'
 import { Pieces } from './pieces'
@@ -41,8 +42,6 @@ const styles = stylex.create({
   scroll: { flexGrow: 1, minHeight: 0, overflow: 'auto' },
   page: { maxWidth: 1180, marginInline: 'auto', paddingInline: 32, paddingBottom: 96 },
   intro: { paddingTop: 36, paddingBottom: 28 },
-  title: { fontSize: text.display, lineHeight: '28px', fontWeight: 600, letterSpacing: '-0.02em' },
-  about: { color: color.ink2, marginTop: 4 },
 })
 
 type Theme = 'system' | 'light' | 'dark'
@@ -86,8 +85,7 @@ export function Gallery({ page }: { page: PageId }) {
       <div key={page} {...stylex.props(styles.scroll)}>
         <main {...stylex.props(styles.page)}>
           <div {...stylex.props(styles.intro)}>
-            <h1 {...stylex.props(styles.title)}>{title}</h1>
-            <p {...stylex.props(styles.about)}>{about}</p>
+            <PageTitle title={title}>{about}</PageTitle>
           </div>
           <Content />
         </main>

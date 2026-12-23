@@ -21,8 +21,7 @@ const styles = stylex.create({
     color: color.ink3,
     fontVariantNumeric: 'tabular-nums',
   },
-  flush: { height: 32, gap: 10, paddingInline: 8, borderTopWidth: 1, borderColor: color.line },
-  bare: { borderTopWidth: 0 },
+  roomy: { height: 32, gap: 10, paddingInline: 8 },
   item: { display: 'inline-flex', alignItems: 'center', gap: 5, height: 22, paddingInline: 6, borderRadius: radius.inner, whiteSpace: 'nowrap', cursor: 'default' },
   hovered: { backgroundColor: color.hover, color: color.ink },
   space: { flexGrow: 1 },
@@ -31,7 +30,6 @@ const styles = stylex.create({
   problems: { width: 420, maxWidth: '90vw', maxHeight: 320, overflow: 'auto', padding: 4, outline: 'none' },
   user: { display: 'flex', gap: 8, width: '100%', paddingBlock: 6, paddingInline: 8, borderRadius: radius.control, textAlign: 'start', color: color.ink, cursor: 'default' },
   userHovered: { backgroundColor: color.hover },
-  userIcon: { flexShrink: 0, marginTop: 2 },
   words: { display: 'flex', flexDirection: 'column', overflowWrap: 'anywhere' },
   where: { color: color.ink3, fontSize: text.small },
   mode: { fontSize: text.micro, fontWeight: 600, letterSpacing: '0.03em', backgroundColor: color.pressed, color: color.ink2 },
@@ -39,7 +37,8 @@ const styles = stylex.create({
   visual: { backgroundColor: color.accentSoft, color: color.accentText },
 })
 
-export const StatusBar = ({ flush, bare, children }: { flush?: boolean; bare?: boolean; children: ReactNode }) => <footer {...stylex.props(styles.bar, flush && styles.flush, bare && styles.bare)}>{children}</footer>
+/** `roomy` for the one along the bottom of the window. */
+export const StatusBar = ({ roomy, children }: { roomy?: boolean; children: ReactNode }) => <footer {...stylex.props(styles.bar, roomy && styles.roomy)}>{children}</footer>
 export const StatusSpace = () => <span {...stylex.props(styles.space)} />
 
 export function StatusItem({ href, children }: { href?: string; children: ReactNode }) {
@@ -127,7 +126,9 @@ export function UsedBy({ users, onOpen, hrefOf }: { users: { path: string; throu
                     })}
                     className={(s) => cls(styles.user, s.isHovered && styles.userHovered, s.isFocusVisible && shared.focusInset)}
                   >
-                    <FileText size={15} {...stylex.props(styles.userIcon)} />
+                    <span {...stylex.props(shared.firstLine)}>
+                      <FileText size={15} />
+                    </span>
                     <span {...stylex.props(shared.grow, styles.words)}>
                       <span>{path}</span>
                       {through && <span {...stylex.props(styles.where)}>through {through}</span>}

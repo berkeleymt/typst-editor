@@ -12,6 +12,11 @@
   }
   :root {
     color-scheme: light dark;
+    tab-size: 4;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
   html,
   body,
@@ -56,6 +61,10 @@
   button:focus-visible {
     outline: 1.5px solid var(--focus-ring);
     outline-offset: 2px;
+  }
+  /* Search fields have a clear button of their own, or none. */
+  ::-webkit-search-cancel-button {
+    display: none;
   }
   ::placeholder {
     color: light-dark(oklch(0.53 0 0), oklch(0.66 0 0));

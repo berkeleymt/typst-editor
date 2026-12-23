@@ -6,6 +6,7 @@ import { Autocomplete, AutocompleteStateContext, Collection, Dialog, Header, Inp
 import { FileIcon, FilePlus, Search } from './icons'
 import type { Command } from '../lib/commands'
 import { fuzzyFilter } from '../lib/fuzzy'
+import { nameOf, parentOf } from '../lib/paths'
 import { announceTyping } from '../lib/quiet'
 import { Overlay } from './dialog'
 import { Kbd } from './kbd'
@@ -16,14 +17,15 @@ import { color, font, radius, text } from './tokens.stylex'
 const styles = stylex.create({
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
   search: { display: 'flex', alignItems: 'center', gap: 10, height: 50, flexShrink: 0, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
-  input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink, '::-webkit-search-cancel-button': { display: 'none' } },
+  input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink },
   list: { height: 348, minHeight: 0, overflow: 'auto', padding: 6 },
   heading: { paddingInline: 10, paddingBlock: 6, fontSize: text.small, color: color.ink3 },
   row: { height: 36, borderRadius: radius.control, cursor: 'default' },
   content: { display: 'flex', alignItems: 'center', gap: 10, height: '100%', paddingInline: 10 },
   active: { backgroundColor: color.pressed },
   icon: { display: 'grid', color: color.ink3 },
-  folder: { color: color.ink3, marginLeft: 8, fontSize: text.small },
+  name: { display: 'flex', alignItems: 'baseline', gap: 8 },
+  folder: { color: color.ink3, fontSize: text.small },
   ex: { fontFamily: font.inline, fontSize: text.micro, color: color.ink3 },
   none: { padding: 32, textAlign: 'center', color: color.ink3 },
   footer: { display: 'flex', flexShrink: 0, gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
@@ -91,8 +93,8 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
       .map((path) => ({
         id: path,
         section: 'Files',
-        label: path.split('/').at(-1)!,
-        folder: path.split('/').slice(0, -1).join('/'),
+        label: nameOf(path),
+        folder: parentOf(path),
         icon: <FileIcon name={path} />,
         href: hrefOf?.(path),
         run: () => onOpenFile(path),
@@ -184,9 +186,9 @@ function Rows({ rows, none, onChoose }: { rows: Row[]; none: string; onChoose: (
     >
       <RowLink href={row.href} styles={[styles.content]}>
         {row.icon && <span {...stylex.props(styles.icon)}>{row.icon}</span>}
-        <span {...stylex.props(shared.grow, shared.truncate)}>
-          {row.label}
-          {row.folder && <span {...stylex.props(styles.folder)}>{row.folder}</span>}
+        <span {...stylex.props(shared.grow, styles.name)}>
+          <span {...stylex.props(shared.truncate)}>{row.label}</span>
+          {row.folder && <span {...stylex.props(shared.truncate, styles.folder)}>{row.folder}</span>}
         </span>
         {row.ex && <span {...stylex.props(styles.ex)}>:{row.ex}</span>}
         {row.keys && <Kbd keys={row.keys} />}

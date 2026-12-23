@@ -1,4 +1,3 @@
-import * as stylex from '@stylexjs/stylex'
 import { useSuspenseQuery } from '@tanstack/react-query'
 
 import { logout, meQuery } from '../lib/api'
@@ -6,9 +5,7 @@ import { hasUnsentText, SIGNED_OUT } from '../lib/live'
 import { Avatar } from '../ui/avatar'
 import { Button } from '../ui/button'
 import { Menu } from '../ui/menu'
-import { toast } from '../ui/toast'
-
-const styles = stylex.create({ name: { marginInlineStart: 2 } })
+import { toastError } from '../ui/toast'
 
 /** Who is signed in, and the way out. */
 export function AccountMenu() {
@@ -20,7 +17,7 @@ export function AccountMenu() {
     try {
       await logout()
     } catch (e) {
-      toast({ tone: 'bad', title: "Couldn't sign you out", detail: e instanceof Error ? e.message : String(e) })
+      toastError("Couldn't sign you out", e)
       return
     }
     const tabs = new BroadcastChannel(SIGNED_OUT)
@@ -32,7 +29,7 @@ export function AccountMenu() {
     <Menu label="Account" align="end" entries={[{ label: 'Sign out', run: () => void signOut() }]}>
       <Button variant="ghost">
         <Avatar person={{ id: me.id, name: me.name, avatarUrl: me.avatar_url }} />
-        <span {...stylex.props(styles.name)}>{me.name}</span>
+        {me.name}
       </Button>
     </Menu>
   )

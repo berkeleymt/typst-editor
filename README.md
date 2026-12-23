@@ -24,7 +24,7 @@ to the default branch, follow pushes made elsewhere, and see a file's history.
   - `git`: git2 behind one worker thread per repository; a session's
     uncommitted changes are a commit that is still open, kept by a hidden ref
     (`refs/editor/open/<session>/<commit>`).
-- `web/`: React with TanStack Router and Query, Tailwind and shadcn/ui, built with Vite.
+- `web/`: React with TanStack Router and Query, React Aria and StyleX, built with Vite.
   CodeMirror bound to Yjs for editing; typst.ts compiles the preview in a worker.
   The preview and the server's PDF export must run the same Typst version
   (0.14.2 today: typst.ts 0.7.0 in `web/`, the `typst` crate in `server/`).

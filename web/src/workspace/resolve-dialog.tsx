@@ -9,6 +9,7 @@ import { type Choice, type Choices, type Clash, type Keyed, type Pick, settledTe
 import { Button } from '../ui/button'
 import { ClashText } from '../ui/clash-text'
 import { Dialog } from '../ui/dialog'
+import { ErrorText } from '@/ui/feedback'
 import { Check, Pencil, UnfoldVertical } from '../ui/icons'
 import { cls, shared } from '../ui/styles'
 import { Tabs } from '../ui/tabs'
@@ -53,7 +54,6 @@ const styles = stylex.create({
   },
   foldHovered: { color: color.ink, backgroundColor: color.pressed },
   progress: { marginRight: 'auto', alignSelf: 'center', color: color.ink2 },
-  error: { color: color.bad },
 })
 
 type Whole = 'mine' | 'theirs'
@@ -139,9 +139,9 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
   const content = (
     <div {...stylex.props(styles.file)}>
       {failed && (
-        <p role="alert" {...stylex.props(styles.error)}>
+        <ErrorText>
           {isStale ? `${path} changed in the meantime. Check the versions below and settle it again.` : `Couldn't settle ${path}: ${failed.message}`}
-        </p>
+        </ErrorText>
       )}
       {conflict.kind === 'texts' ? (
         <>

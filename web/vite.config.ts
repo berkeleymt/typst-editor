@@ -3,7 +3,6 @@ import { promisify } from 'node:util'
 import { brotliCompress, constants } from 'node:zlib'
 
 import { unplugin as stylex } from '@stylexjs/unplugin'
-import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
@@ -47,7 +46,6 @@ export default defineConfig({
     }),
     stylexDevCss,
     react(),
-    tailwindcss(),
     compressed,
   ],
   resolve: { alias: { '@': new URL('./src', import.meta.url).pathname } },
