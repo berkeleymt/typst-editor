@@ -265,6 +265,32 @@ test('Ctrl+O finds a file that someone else renamed', async ({ startSession }) =
   await expect(page).toHaveURL(/first\.typ/)
 })
 
+test('Ctrl+O finds a file that was first edited in the changes, and then renamed by someone else', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'one.typ': 'one', 'two.typ': 'two' }, 'Alice', 'Bob')
+  const { page, session } = alice
+  expect((await page.context().request.put(`${session.api}/files/one.typ`, { data: 'one new' })).ok()).toBe(true)
+  await alice.useVim()
+  await alice.open('two.typ')
+  await (await alice.openChanges()).getByRole('row', { name: 'one.typ', exact: true }).click()
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+  await buffer.getByText('one new').click()
+  await page.keyboard.type('A!')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.savedText('one.typ')).toBe('one new!')
+  await page.getByRole('button', { name: 'Edit file one.typ' }).click()
+  await expect(alice.content).toHaveText('one new!')
+  await alice.content.click()
+  await page.keyboard.type(':e two.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.content).toHaveText('two')
+  await bob.rename('one.typ', 'first.typ')
+  await expect(alice.fileRow('first.typ')).toBeVisible()
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(alice.content).toHaveText('one new!')
+  await expect(page).toHaveURL(/first\.typ/)
+})
+
 test('Ctrl+O goes to the end of a file with Windows line endings that is shorter now', async ({ startSession }) => {
   const [alice] = await startSession({ 'one.typ': 'one\r\ntwo\r\nend', 'two.typ': 'uno' }, 'Alice')
   const { page } = alice

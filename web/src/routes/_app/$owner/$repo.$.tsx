@@ -39,7 +39,7 @@ import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
-import { hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
+import { foldersKey, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
@@ -100,6 +100,8 @@ type Search = {
   at?: string
   /** The list of changes to commit is open. */
   committing?: true
+  /** The history to open on arriving: of a file, of a folder if it ends in a slash, or `/` for all of it. */
+  history?: string
 }
 
 const word = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
@@ -110,6 +112,7 @@ export const Route = createFileRoute('/_app/$owner/$repo/$')({
     commit: word(search.commit),
     at: word(search.at),
     committing: search.committing === true || undefined,
+    history: word(search.history),
   }),
   loader: async ({ context: { queryClient }, params: { repo: slug } }) => {
     const workspace = await queryClient.ensureQueryData(workspaceQuery(slug))
@@ -134,6 +137,7 @@ const never = () => () => {}
 /** The same workspace, with another file open. */
 const fileAt = (path: string | undefined) => (old: { owner: string; repo: string }) => ({ ...old, _splat: path })
 const nobody: Present[] = []
+const aboutOf = (history: string): HistoryAbout => (history === '/' ? {} : history.endsWith('/') ? { folder: history.slice(0, -1) } : { path: history })
 
 function RefusedPage({ error }: { error: unknown }) {
   const { repo: slug } = Route.useParams()
@@ -151,7 +155,7 @@ function WorkspacePage() {
 function Workspace({ slug }: { slug: string }) {
   const { owner, _splat } = Route.useParams()
   const file = _splat || undefined
-  const { changes: openChange, commit: openCommit, at: browsed, committing: isCommitOpen = false } = Route.useSearch()
+  const { changes: openChange, commit: openCommit, at: browsed, committing: isCommitOpen = false, history: askedHistory } = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
   const { data: workspace, error: refused } = useSuspenseQuery(workspaceQuery(slug))
@@ -203,6 +207,7 @@ function Workspace({ slug }: { slug: string }) {
   const [treeWidth, setTreeWidth] = useState(232)
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
+  const [lastRevealed, setLastRevealed] = useState<string>()
   /** Only the source's place can show a file without pages. */
   const showIfPageless = (path: string | undefined) => {
     if (path && !path.endsWith('.typ') && view === 'read') setView('split')
@@ -275,7 +280,7 @@ function Workspace({ slug }: { slug: string }) {
     void navigate({ search: (old) => ({ ...old, ...(isOpen && { at: undefined }), committing: isOpen || undefined }), replace: true })
   }
   const closeChanges = () => void navigate({ search: {}, replace: true })
-  const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(null)
+  const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(() => (askedHistory ? aboutOf(askedHistory) : null))
   const [historyQuery, setHistoryQuery] = useState('')
   /** The commit last opened from one file's history, which shows that file first. */
   const [openedFor, setOpenedFor] = useState<{ commit: string; names: string[] } | null>(null)
@@ -310,7 +315,8 @@ function Workspace({ slug }: { slug: string }) {
     return byPath
   }, [others])
   const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
-  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, (from, to) => jumps.moved((path) => movedPath(path, from, to)))
+  const jumpsMoved = (from: string, to: string) => jumps.moved((path) => movedPath(path, from, to))
+  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, jumpsMoved)
 
   // The preview follows the open file unless it is kept on one. Beside an image or anything else without pages, it stays on the last document.
   const pinKey = `typst-editor:main:${slug}`
@@ -336,6 +342,8 @@ function Workspace({ slug }: { slug: string }) {
   const hasArrived = useRef(false)
   const arrive = useEffectEvent(() => {
     if (!file && compiled && !compared && !openCommit) show(compiled)
+    // Said once: closing it has to last through a reload.
+    else if (askedHistory) void navigate({ search: (old) => ({ ...old, history: undefined }), replace: true })
   })
   const isLoaded = files !== undefined
   useEffect(() => {
@@ -351,7 +359,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** Tabs and the preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
-    jumps.moved((path) => movedPath(path, from, to))
+    jumpsMoved(from, to)
     tabs.moved(from, to)
     setLastPreviewed((old) => old && movedPath(old, from, to))
     // A folder's deleted files stay where they were.
@@ -401,7 +409,7 @@ function Workspace({ slug }: { slug: string }) {
     if (file && !openCommit) setGoTo({ path: file, ...cursor.get() })
   }
   /** The workspace as it is now, with the list of what isn't committed. */
-  function openUncommitted(path = file) {
+  function openUncommitted(path?: string) {
     switchTo(true)
     void navigate({ params: fileAt(path), search: { committing: true } })
   }
@@ -721,6 +729,34 @@ function Workspace({ slug }: { slug: string }) {
         )}
       </BarGroup>
       {others.length > 0 && <People people={others} />}
+      <HistoryMenu
+        slug={slug}
+        branch={branch}
+        trigger={
+          browsed ? (
+            <CommitButton commit={browsed} summary={browsedEntry?.summary} />
+          ) : (
+            <BranchButton branch={branch} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
+          )
+        }
+        about={historyAbout}
+        onAbout={setHistoryAbout}
+        query={historyQuery}
+        onQuery={setHistoryQuery}
+        working={joinedId && joined ? { session: joined, form: commitForm } : null}
+        onOpenWorking={(path) => (path ? showChanges(path) : void navigate({ search: { commit: openCommit, committing: true } }))}
+        selected={openCommit}
+        onOpen={({ id }, names) => {
+          setOpenedFor(names.length > 0 ? { commit: id, names } : null)
+          showCommit(id)
+        }}
+        onBrowse={(commit) => void browseAt(commit)}
+      />
+      {browsed && (
+        <Button size="sm" onPress={backToNow}>
+          Back to now
+        </Button>
+      )}
       {sessionId ? (
         session && (
           <>
@@ -817,6 +853,9 @@ function Workspace({ slug }: { slug: string }) {
                   errors={errorFiles}
                   people={people}
                   canEdit={sessionId !== null}
+                  storageKey={foldersKey(slug)}
+                  lastRevealed={lastRevealed}
+                  onReveal={setLastRevealed}
                   onSelect={show}
                   onPoint={(path) => loadAhead(has(path) ? path : null)}
                   onKeep={tabs.keep}
@@ -838,36 +877,13 @@ function Workspace({ slug }: { slug: string }) {
         }
         status={
           <StatusBar flush bare>
-            <HistoryMenu
-              slug={slug}
-              trigger={
-                browsed ? (
-                  <CommitButton commit={browsed} summary={browsedEntry?.summary} />
-                ) : (
-                  <BranchButton slug={slug} branch={branch} session={sessionId} hasChanges={canCommit} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
-                )
-              }
-              about={historyAbout}
-              onAbout={setHistoryAbout}
-              query={historyQuery}
-              onQuery={setHistoryQuery}
-              working={joinedId && joined ? { session: joined, form: commitForm } : null}
-              onOpenWorking={(path) => (path ? showChanges(path) : void navigate({ search: { commit: openCommit, committing: true } }))}
-              selected={openCommit}
-              onOpen={({ id }, names) => {
-                setOpenedFor(names.length > 0 ? { commit: id, names } : null)
-                showCommit(id)
-              }}
-              onBrowse={(commit) => void browseAt(commit)}
-            />
-            {browsed && <StatusItem onPress={backToNow}>Back to now</StatusItem>}
             {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
             {sessionId && connection === 'signed-out' && (
               <StatusItem onPress={() => window.location.assign(`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`)}>
                 Sign in
               </StatusItem>
             )}
-            {vim && !compared && !openCommit && file && exists && !isImage(file) && <VimMode mode={vimMode} />}
+            {vim && !openCommit && (compared || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} />
             <StatusSpace />
             {!compared && !openCommit && <UsedBy users={users} onOpen={openUser} />}
@@ -911,8 +927,8 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.source)}>
               {openCommit ? (
                 commitPane()
-              ) : compared && session ? (
-                <ChangesPane slug={slug} session={session} jump={openJump} vimKeys={vim} onEdit={show} />
+              ) : compared && session && socket ? (
+                <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} onLiveText={setLiveText} onMoved={jumpsMoved} />
               ) : (
                 source()
               )}

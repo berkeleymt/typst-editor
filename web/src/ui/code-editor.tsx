@@ -17,7 +17,7 @@ import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from './read-only'
 import { Jumps } from '../lib/jumps'
 import { editorSetup } from '../lib/editor-setup'
-import { sharedUndo, undoManagerFor } from '../lib/undo'
+import { cursorSteps, sharedUndo, undoManagerFor } from '../lib/undo'
 import { definitionJumps } from '../lib/vim'
 
 const styles = stylex.create({ root: { height: '100%', minHeight: 0, overflow: 'hidden' } })
@@ -105,7 +105,8 @@ const fromCursor = lineNumbers({
   },
 })
 
-function watchVim(editor: EditorView, onMode: (mode: string) => void) {
+/** Reports vim's mode. Call when vim keys are turned on or off. */
+export function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   const cm = getCM(editor)
   watchKeyRepeat(editor)
   if (!cm) return
@@ -169,7 +170,8 @@ export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly
           keyRepeat,
           jumps.extension,
           definitionJumps,
-          sharedUndo(text),
+          sharedUndo(undoManagerFor(text)),
+          cursorSteps(text),
           // Before the line numbers, so it is left of them. There with nothing to compare too,
           // so the text doesn't move when Edit is pressed.
           changeGutter,

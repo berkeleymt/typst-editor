@@ -135,6 +135,105 @@ async fn restoring_goes_ahead_unwarned_when_nobody_else_has_edited() {
     assert_eq!(viewer.log("docs", "saved", "").await.len(), 1);
 }
 
+/// A commit is undone in a file, whole or one change at a time, and what was
+/// edited since stays, unless it is in the same lines.
+#[tokio::test]
+async fn undoing_a_change_keeps_later_edits() {
+    let app = App::start().await;
+    let text = |a: &str, c: &str, e: &str| format!("{a}b1\nb2\n{c}d1\nd2\n{e}");
+    let old = text("a\n", "c\n", "e");
+    let remote = app.workspace("docs", &[("main.typ", &old)]).await;
+    let ada = app.staff("ada").await;
+    let edit = text("A\n", "", "e");
+    let commit = remote.push("Edit", &[("main.typ", &edit)]).to_string();
+    let session = ada.start_session("docs").await;
+    let undo = async |change: Value| {
+        let body = json!({ "path": "main.typ", "commit": commit, "undo": true, "change": change });
+        session.post("restore", body).await
+    };
+    let write = async |text: String| {
+        session.write("main.typ", text).await.ok();
+    };
+
+    // Only the deleted section comes back, below a line edited since.
+    write(text("A\n", "", "E")).await;
+    let section = json!({ "from": 3, "to": 3, "old_from": 3, "old_to": 4 });
+    let done = undo(section.clone()).await.json();
+    assert_eq!(done["changed"], true);
+    session.saved("main.typ", &text("A\n", "c\n", "E")).await;
+    assert_eq!(undo(section).await.json()["changed"], false);
+
+    // Then all that is left of the commit.
+    undo(Value::Null).await.ok();
+    session.saved("main.typ", &text("a\n", "c\n", "E")).await;
+
+    write(text("Other\n", "", "e")).await;
+    let refused = undo(Value::Null).await.refused(StatusCode::CONFLICT);
+    assert_eq!(refused["overlaps"], true);
+    session.saved("main.typ", &text("Other\n", "", "e")).await;
+
+    let nowhere = json!({ "from": 90, "to": 91, "old_from": 0, "old_to": 0 });
+    undo(nowhere).await.expect(StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn undoing_an_added_or_deleted_file() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    remote.push("Add", &[("new.typ", "New.\n")]);
+    let added = remote.head().to_string();
+    let session = ada.start_session("docs").await;
+    let undo = json!({ "path": "new.typ", "commit": added, "undo": true });
+
+    session.write("new.typ", "New.\nMore.\n").await.ok();
+    session
+        .post("restore", undo.clone())
+        .await
+        .refused(StatusCode::CONFLICT);
+    session.write("new.typ", "New.\n").await.ok();
+    let done = session.post("restore", undo.clone()).await.json();
+    assert!(done["saved"].is_string());
+    session.read("new.typ").await.expect(StatusCode::NOT_FOUND);
+    assert_eq!(session.post("restore", undo).await.json()["changed"], false);
+}
+
+/// A change is undone in the file it was made to, not in one that got its name.
+#[tokio::test]
+async fn undoing_never_touches_another_file() {
+    let app = App::start().await;
+    let body = "One.\nTwo.\nThree.\n";
+    let old = format!("Guide\n{body}");
+    let files = [("draft.typ", &*old), ("notes", "Notes.\n")];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let edited = format!("Handbook\n{body}");
+    let retitle = remote.push("Retitle", &[("draft.typ", &edited)]);
+    let deleted = remote.delete("Delete notes", "notes");
+    let session = ada.start_session("docs").await;
+    let undo = async |path: &str, commit: git2::Oid| {
+        let body = json!({ "path": path, "commit": commit.to_string(), "undo": true });
+        session.post("restore", body).await
+    };
+
+    session.rename("draft.typ", "handbook.typ").await.ok();
+    session
+        .write("draft.typ", "Handbook\nAnother.\n")
+        .await
+        .ok();
+    assert_eq!(
+        undo("draft.typ", retitle).await.json()["path"],
+        "handbook.typ"
+    );
+    session.saved("handbook.typ", &old).await;
+    session.saved("draft.typ", "Handbook\nAnother.\n").await;
+
+    // A folder has the deleted file's name now.
+    session.write("notes/new.typ", "New.\n").await.ok();
+    undo("notes", deleted).await.refused(StatusCode::CONFLICT);
+    session.saved("notes/new.typ", "New.\n").await;
+}
+
 fn summaries(entries: &Value) -> Vec<String> {
     let commits = entries.as_array().unwrap().iter();
     commits
@@ -231,6 +330,16 @@ async fn the_workspace_has_one_history() {
         json!({ "id": null, "name": "Outsider" })
     );
     assert_eq!(find("Initial files")["parent"], Value::Null);
+    assert_eq!(
+        title["lines"],
+        json!({ "main.typ": { "added": 1, "removed": 3 } })
+    );
+    assert_eq!(
+        find("Initial files")["lines"]["main.typ"],
+        json!({ "added": 3, "removed": 0 })
+    );
+    let one = ada.get(&format!("/api/w/docs/log/{}", remote.head())).await;
+    assert_eq!(one.json()["lines"], title["lines"]);
     let saved: Vec<&Value> = entries
         .as_array()
         .unwrap()
@@ -267,6 +376,14 @@ async fn the_workspace_has_one_history() {
     assert_eq!(journal["entries"].as_array().unwrap().len(), 3);
     assert_eq!(journal["names"], json!(["journal.typ", "notes.typ"]));
     assert_eq!(all["names"], json!([]));
+    let called = |log: &Value| -> Vec<Value> {
+        let entries = log["entries"].as_array().unwrap();
+        entries.iter().map(|e| e["path"].clone()).collect()
+    };
+    assert_eq!(
+        called(&journal),
+        ["journal.typ", "journal.typ", "notes.typ"]
+    );
     // Under a name it no longer has, up to the rename that ended it.
     assert_eq!(
         summaries(&log("?path=notes.typ").await["entries"]),
@@ -622,6 +739,83 @@ async fn the_history_shows_outside_pushes_in_order() {
     assert_eq!(of_file[0]["summary"], "One more");
 }
 
+/// Other branches' commits are listed with the branch's name on the newest,
+/// can be opened, and go when the branch does. Its place can be taken by one
+/// inside its name.
+#[tokio::test]
+async fn the_history_shows_other_branches() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let start = remote.head();
+    remote.push("Try a layout", &[("main.typ", "= Layout\n")]);
+    let tip = remote.push("Try a font", &[("main.typ", "= Font\n")]);
+    remote.branch("trial", tip);
+    remote.branch("same", start);
+    remote.force(start);
+    remote.push("On main", &[("notes.typ", "Notes.\n")]);
+
+    let log = async |query: &str| ada.get(&format!("/api/w/docs/log{query}")).await.json();
+    let page = log("").await;
+    let of = |summary: &str| {
+        let entries = page["entries"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["summary"] == summary);
+        let entry = entry.unwrap();
+        (entry["branches"].clone(), entry["aside"].clone())
+    };
+    assert_eq!(page["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(of("Try a font"), (json!(["trial"]), json!(true)));
+    assert_eq!(of("Try a layout"), (json!([]), json!(true)));
+    assert_eq!(of("On main"), (json!([]), json!(false)));
+    assert_eq!(of("Initial files"), (json!(["same"]), json!(false)));
+    assert_eq!(summaries(&log("?q=trial").await["entries"]), ["Try a font"]);
+    let of_file = log("?path=main.typ").await;
+    assert_eq!(summaries(&of_file["entries"]), ["Initial files"]);
+
+    let file = format!("/api/w/docs/history/{tip}/files/main.typ");
+    assert_eq!(ada.get(&file).await.text(), "= Font\n");
+
+    let entry = ada.get(&format!("/api/w/docs/log/{tip}")).await.json();
+    assert_eq!(entry["aside"], true);
+    assert_eq!(entry["branches"], json!(["trial"]));
+
+    remote.delete_branch("trial");
+    remote.branch("trial/two", start);
+    let page = log("").await;
+    assert_eq!(summaries(&page["entries"]), ["On main", "Initial files"]);
+    assert_eq!(page["entries"][1]["branches"], json!(["same", "trial/two"]));
+    ada.get(&file).await.refused(StatusCode::NOT_FOUND);
+}
+
+/// A branch that starts from a commit a merge brought in, which isn't listed,
+/// joins the graph where that one's own branch started.
+#[tokio::test]
+async fn a_branch_from_a_merged_one_joins_where_that_one_started() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let start = remote.head();
+    let draft = remote.push("Draft", &[("main.typ", "= Draft\n")]);
+    remote.push("Revise", &[("main.typ", "= Revised\n")]);
+    let revision = remote.push("Revise again", &[("main.typ", "= Final\n")]);
+    remote.branch("revision", revision);
+    remote.force(start);
+    remote.push("On main", &[("notes.typ", "Notes.\n")]);
+    remote.merge("Merge draft", draft);
+
+    let page = ada.get("/api/w/docs/log").await.json();
+    let of = |summary: &str| {
+        let entries = page["entries"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["summary"] == summary);
+        entry.unwrap().clone()
+    };
+    assert_eq!(page["entries"].as_array().unwrap().len(), 5);
+    assert_eq!(of("Revise")["parent"], draft.to_string());
+    assert_eq!(of("Revise")["joins"], start.to_string());
+    assert_eq!(of("Revise again")["joins"], Value::Null);
+    assert_eq!(of("Merge draft")["joins"], Value::Null);
+}
+
 /// A path that was a file is a folder now, and the other way round: restoring
 /// one file or everything puts back what was there, and saves what goes.
 #[tokio::test]
@@ -741,6 +935,21 @@ async fn restoring_only_the_executable_bit_can_be_committed() {
     session.saved("other.typ", "Other.\n").await;
     session.commit("Script again").await.ok();
     assert!(remote.is_executable_at(remote.head(), "run.sh"));
+}
+
+#[tokio::test]
+async fn undoing_a_file_undoes_its_executable_bit_beside_later_edits() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("run.sh", "echo hi\n")]).await;
+    let commit = remote.make_executable("Script", "run.sh").to_string();
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("run.sh", "echo hi\necho bye\n").await.ok();
+    let body = json!({ "path": "run.sh", "commit": commit, "undo": true });
+    session.post("restore", body).await.ok();
+    session.commit("Not a script").await.ok();
+    assert!(!remote.is_executable_at(remote.head(), "run.sh"));
+    assert_eq!(remote.read("run.sh").unwrap(), "echo hi\necho bye\n");
 }
 
 /// Main takes the session's image but not its executable bit, then goes back.

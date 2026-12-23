@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { type MouseEvent, type ReactNode, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Collection, type DropTarget, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, useDragAndDrop, Virtualizer } from 'react-aria-components'
 
 import { Avatar } from './avatar'
@@ -107,6 +107,11 @@ class RowLayout<T> extends ListLayout<T, RowOptions> {
     super.update(context)
   }
 
+  // Places every row, not only those in sight: End can't reach a row whose place is from before a folder above it opened.
+  protected layoutIfNeeded() {
+    super.layoutIfNeeded(new Rect(0, 0, Infinity, Infinity))
+  }
+
   getVisibleLayoutInfos(rect: Rect) {
     const named = this.naming !== null && this.virtualizer?.collection.getItem(this.naming) ? this.getLayoutInfo(this.naming) : null
     // The list doesn't know of the space above its first row.
@@ -161,6 +166,13 @@ type Props = {
   /** Shown when the pointer rests on a file. */
   notes?: Map<string, string>
   canEdit?: boolean
+  /** Where this browser remembers the open folders. */
+  storageKey?: string
+  /** The file whose folders were last opened for it, so that they aren't again when the tree comes back. */
+  lastRevealed?: string
+  onReveal?: (path?: string) => void
+  /** Folders are open until closed, instead of the other way around. */
+  startOpen?: boolean
   /** Low rows with a line down each open folder. */
   tight?: boolean
   /** Straight on the window, with no line under the title until the list is scrolled. */
@@ -202,6 +214,11 @@ async function copyPath(path: string) {
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name)
 
+/** The folders a path is in, outermost first. */
+const foldersTo = (path: string) => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
+
+const storedFolders = (key?: string) => new Set((key && localStorage.getItem(key)?.split('\n')) || [])
+
 const pathOf = (id: string) => id.replace(/\/$/, '')
 
 function foldersIn(nodes: TreeNode[]): string[] {
@@ -219,9 +236,33 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, tight, bare, onSelect, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, tight, bare, onSelect, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
-  const [closed, setClosed] = useState<Set<string>>(new Set())
+  // The folders that are not as they start.
+  const [toggled, setToggled] = useState(() => storedFolders(storageKey))
+  const saved = useRef(toggled)
+  const open = (paths: string[]) =>
+    setToggled((old) => new Set(startOpen ? [...old].filter((path) => !paths.includes(path)) : [...old, ...paths]))
+  // The folders of the open file open with it, and can be closed again.
+  const [revealed, setRevealed] = useState(lastRevealed)
+  if (selected !== revealed) {
+    setRevealed(selected)
+    if (selected) open(foldersTo(selected))
+  }
+  useEffect(() => onReveal?.(revealed), [onReveal, revealed])
+  useEffect(() => {
+    if (!storageKey) return
+    // Only what changed here is written, as another tab may have changed other folders.
+    const stored = storedFolders(storageKey)
+    for (const path of saved.current) if (!toggled.has(path)) stored.delete(path)
+    for (const path of toggled) if (!saved.current.has(path)) stored.add(path)
+    saved.current = toggled
+    try {
+      localStorage.setItem(storageKey, [...stored].join('\n'))
+    } catch {
+      // The browser's storage is full: the folders are only remembered until the page closes.
+    }
+  }, [storageKey, toggled])
   const [scrolled, setScrolled] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const rows = useRef<HTMLDivElement>(null)
@@ -242,7 +283,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   // The open file's folder is gone once its last file is.
   const beside = selected ? parentOf(selected) : ''
   const target = folder ?? (folders.includes(beside) ? beside : '')
-  const expanded = folders.filter((path) => !closed.has(path))
+  const expanded = folders.filter((path) => toggled.has(path) !== startOpen)
 
   function point(path: string | null) {
     if (path === pointed.current) return
@@ -251,19 +292,15 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   }
 
   function toggle(path: string) {
-    setClosed((old) => {
+    setToggled((old) => {
       const next = new Set(old)
       if (!next.delete(path)) next.add(path)
       return next
     })
   }
 
-  function open(dir: string) {
-    setClosed((old) => new Set([...old].filter((path) => path !== dir && !dir.startsWith(`${path}/`))))
-  }
-
   function startNew(dir: string, kind: 'new' | 'new-folder' = 'new') {
-    open(dir)
+    if (dir) open([...foldersTo(dir), dir])
     setNaming({ kind, dir })
   }
 
@@ -280,6 +317,10 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
 
   /** Renames, and the folder that new files go in stays the same one. */
   async function follow(from: string, to: string) {
+    // What was moved stays in sight, and a folder stays as open as it was.
+    const inside = [...toggled].filter((path) => path === from || path.startsWith(`${from}/`))
+    open(foldersTo(to))
+    setToggled((old) => new Set([...old, ...inside.map((path) => to + path.slice(from.length))]))
     if (!(await onRename?.(from, to))) return
     setClicked((old) => old && { folder: movedPath(old.folder, from, to), file: old.file && movedPath(old.file, from, to) })
   }
@@ -327,7 +368,6 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     // React Aria selects rows that appear right after a drop, which here would open them.
     isDropping.current = true
     setTimeout(() => (isDropping.current = false), 100)
-    open(dir)
     await follow(from, to)
   }
 
@@ -393,6 +433,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     if (!isValidPath(to)) return void toast({ tone: 'bad', title: `${to} can't be used as a name` })
     if (from !== null && to.startsWith(`${from}/`)) return void toast({ tone: 'bad', title: `${from} can't go inside itself` })
     if (isTaken(to)) return void toast({ tone: 'bad', title: `${to} already exists`, detail: 'Pick another name.' })
+    if (from === null) open(foldersTo(to))
     if (naming.kind === 'new-folder') {
       onCreateFolder?.(to)
       // The next new file or upload goes in it.
@@ -639,7 +680,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
               }
             }}
             expandedKeys={expanded.map(folderId)}
-            onExpandedChange={(keys) => setClosed(new Set(folders.filter((path) => !keys.has(folderId(path)))))}
+            onExpandedChange={(keys) =>
+              setToggled((old) => new Set([...[...old].filter((path) => !folders.includes(path)), ...folders.filter((path) => keys.has(folderId(path)) !== startOpen)]))
+            }
           >
             {item}
           </Tree>
@@ -652,8 +695,10 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         multiple
         hidden
         onChange={(e) => {
+          const dir = uploadDir.current
           const picked = [...(e.target.files ?? [])]
-          if (picked.length > 0) onUpload?.(uploadDir.current, picked)
+          if (dir && picked.length > 0) open([...foldersTo(dir), dir])
+          if (picked.length > 0) onUpload?.(dir, picked)
           e.target.value = ''
         }}
       />
