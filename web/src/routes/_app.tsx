@@ -1,10 +1,11 @@
 import * as stylex from '@stylexjs/stylex'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Outlet, redirect, useRouter } from '@tanstack/react-router'
 import { useEffect } from 'react'
 
 import { meQuery } from '@/lib/api'
-import { forgetDocuments, SIGNED_OUT } from '@/lib/live'
+import { forgetDocuments, hasUnsentText, SIGNED_OUT } from '@/lib/live'
+import { adoptOldEdits } from '@/lib/old-storage'
 import { Toaster } from '@/ui/toast'
 
 const styles = stylex.create({
@@ -24,10 +25,21 @@ export const Route = createFileRoute('/_app')({
 function AppLayout() {
   const queryClient = useQueryClient()
   const router = useRouter()
+  const { data: me } = useQuery(meQuery)
+  const person = me?.id
+
+  useEffect(() => {
+    if (person) void adoptOldEdits(person)
+  }, [person])
 
   useEffect(() => {
     const tabs = new BroadcastChannel(SIGNED_OUT)
     tabs.onmessage = async () => {
+      // Signed out in another tab, which can't know. What is on screen stays, and signing in again sends the edits.
+      if (hasUnsentText()) {
+        queryClient.removeQueries({ type: 'inactive' })
+        return forgetDocuments()
+      }
       // Everything fetched while signed in, revisions' text included.
       queryClient.clear()
       queryClient.setQueryData(meQuery.queryKey, null)
