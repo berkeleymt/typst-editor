@@ -142,9 +142,10 @@ where
                     keep(r, session, open, amend, edited_by, by)
                 })
                 .await?;
+            // Nothing can fail after this: open documents would keep the old text.
+            db::record_edit(&db, session).await?;
             let now =
                 open_commit::replace(&db, &repo, session, open, to, renamed, Some(by)).await?;
-            db::record_edit(&db, session).await?;
             let done = Done {
                 open: now.open.id,
                 paths,

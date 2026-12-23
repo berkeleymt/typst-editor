@@ -1590,3 +1590,29 @@ async fn a_restore_from_an_older_tab_is_refused() {
     }
     assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
 }
+
+/// A restore that fails changes nothing: a document left with the old text would
+/// put that back over the restored one.
+#[tokio::test]
+async fn a_restore_that_fails_changes_nothing() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    let mut db = PgConnection::connect(&app.db).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse BEFORE UPDATE OF last_activity_at ON edit_sessions
+             FOR EACH ROW EXECUTE FUNCTION refuse()",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+
+    let restore = json!({ "path": "main.typ", "commit": remote.head().to_string() });
+    let failed = session.post("restore", restore).await;
+    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
+}
