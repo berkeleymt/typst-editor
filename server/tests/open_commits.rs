@@ -626,10 +626,10 @@ async fn documents_from_before_are_brought_in_line_with_git() {
     assert_eq!(left, expected);
     let ada = app.staff("ada").await;
     let session = ada.session("old", &session.to_string());
-    session.saved("notes.typ", "Notes.\nTyped.\n").await;
     let mut a = session.live().await;
     assert_eq!(a.open("main.typ").await, "= Newer\n");
     assert_eq!(a.doc_id("main.typ").unwrap(), behind.as_bytes());
     assert_eq!(a.open("notes.typ").await, "Notes.\nTyped.\n");
     assert_eq!(a.doc_id("notes.typ").unwrap(), unsaved.as_bytes());
+    session.saved("notes.typ", "Notes.\nTyped.\n").await;
 }
