@@ -260,6 +260,35 @@ test("replacing all of a file's text neither drops nor adds a line break at its 
   expect(await alice.savedText('b.typ')).toBe('new\n')
 })
 
+test('typing before the file has connected says so', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'a.typ': 'Old\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    server.onMessage(async (message) => {
+      await released
+      ws.send(message)
+    })
+  })
+  await openChanges(alice, { 'a.typ': 'New\n' })
+  await line(page, 'New').click()
+  await page.keyboard.press('x')
+  await expect(page.getByText('Still connecting. Try again in a moment')).toBeVisible()
+  expect(await shown(page)).toEqual(['-Old', '+New'])
+
+  release()
+  await expect(async () => {
+    await line(page, 'New').click({ timeout: 1000 })
+    await page.keyboard.press('End')
+    await page.keyboard.press('x')
+    await expect(line(page, 'Newx')).toBeVisible({ timeout: 1000 })
+  }).toPass()
+  await expect.poll(() => alice.savedText('a.typ')).toBe('Newx\n')
+})
+
 test('moving many lines at once moves them all, unless a removed line is in the way', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'Old\n' }, 'Alice')
   const { page } = alice
