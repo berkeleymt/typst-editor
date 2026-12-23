@@ -761,8 +761,12 @@ test('a big file with every row rewritten can be read and edited in the changes'
   await alice.open('main.typ')
   await page.goto(`${alice.session.page('main.typ')}?changes=data.csv`)
   await expect(page.locator('.cm-line').getByText('old0,old1,')).toBeVisible()
-  await page.getByRole('textbox', { name: 'Uncommitted changes' }).press('ControlOrMeta+End')
-  await page.keyboard.type(' typed')
+  // Typing is refused until the file's live text connects. Put in as one edit, so that it is refused whole.
+  await expect(async () => {
+    await page.getByRole('textbox', { name: 'Uncommitted changes' }).press('ControlOrMeta+End')
+    await page.keyboard.insertText(' typed')
+    await expect(page.locator('.cm-line').getByText(' typed')).toBeVisible({ timeout: 1000 })
+  }).toPass({ timeout: 20_000 })
   await expect.poll(async () => (await page.context().request.get(`${api}/files/data.csv`)).text()).toBe(`${rows('new')} typed`)
 })
 
