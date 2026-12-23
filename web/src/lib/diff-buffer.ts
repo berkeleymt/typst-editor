@@ -1,9 +1,23 @@
 import type * as Y from 'yjs'
 
 import { diffRows, type DiffRow, type Line } from './diff-rows'
+import type { TextId } from './view'
 
-/** A file in the buffer: what changed in it, or a line that says why that isn't shown. */
-export type BufferFile = {
+/** A text that can be typed in, shared with everyone who has it open. */
+export type LiveText = { id: { document: string }; text: Y.Text }
+/** A text that never changes. */
+export type FrozenText = { id: Exclude<TextId, { document: string }>; text: string }
+
+/** What the buffer shows of a file: all of its text, what changed in it, or a line that says why that isn't shown. */
+export type FileContent<Now extends LiveText | FrozenText = LiveText | FrozenText> =
+  | { kind: 'same'; now: Now }
+  | { kind: 'added'; now: Now }
+  | { kind: 'changed'; before: FrozenText; now: Now }
+  | { kind: 'deleted'; before: FrozenText }
+  /** `id` is of the text there is, for coming back to the file. */
+  | { kind: 'note'; note: string; id?: FrozenText['id'] }
+
+export type BufferFile<Now extends LiveText | FrozenText = LiveText | FrozenText> = FileContent<Now> & {
   path: string
   /** Where it was, if it moved. */
   from?: string | null
@@ -11,21 +25,19 @@ export type BufferFile = {
   canEdit?: boolean
   /** More of it is still to come. */
   isLoading?: boolean
-  /** Where its text before the changes is. */
-  base?: { path: string; commit: string }
   /** What to draw for an image. */
   images?: { before: Blob | null; after: Blob | null }
-} & (
-  | {
-      before: string
-      after: string
-      /** The shared text that `after` was read from, if the file can be changed here. */
-      live?: Y.Text
-      /** The id of `live`. */
-      document?: string
-    }
-  | { note: string }
-)
+}
+
+const isLive = (text: LiveText | FrozenText): text is LiveText => typeof text.text !== 'string'
+
+export const liveTextOf = (file: BufferFile): Y.Text | null => ('now' in file && isLive(file.now) ? file.now.text : null)
+
+/** The file's text at this moment: empty when it was deleted, and not there when only a note is. */
+export function sourceOf(file: BufferFile): string | undefined {
+  if (file.kind === 'note') return undefined
+  return file.kind === 'deleted' ? '' : file.now.text.toString()
+}
 
 export type BufferLine = {
   kind: 'same' | 'added' | 'removed' | 'note'
@@ -35,9 +47,10 @@ export type BufferLine = {
   words: { from: number; to: number }[]
 }
 
-/** The file's lines as they are in the buffer: removed ones above the ones that took their place. */
-export function linesOf(file: BufferFile): BufferLine[] {
-  if ('note' in file) return [{ kind: 'note', text: file.note, words: [] }]
+/** The file's lines as they are in the buffer when its text is `source`: removed ones above the ones that took their place. */
+export function linesOf(file: BufferFile, source = sourceOf(file) ?? ''): BufferLine[] {
+  if (file.kind === 'note') return [{ kind: 'note', text: file.note, words: [] }]
+  if (file.kind === 'same') return source.split('\n').map((text, i) => ({ kind: 'same', text, number: i + 1, words: [] }))
   const lines: BufferLine[] = []
   let run: DiffRow[] = []
   const endRun = () => {
@@ -45,7 +58,7 @@ export function linesOf(file: BufferFile): BufferLine[] {
     for (const { after } of run) if (after) lines.push(lineOf(after, 'added'))
     run = []
   }
-  for (const row of diffRows(file.before, file.after)) {
+  for (const row of diffRows('before' in file ? file.before.text : '', source)) {
     if (!row.same) {
       run.push(row)
       continue
@@ -55,7 +68,7 @@ export function linesOf(file: BufferFile): BufferLine[] {
   }
   endRun()
   // Somewhere to type in an empty file.
-  if (file.live && file.after === '') lines.push({ kind: 'added', text: '', number: 1, words: [] })
+  if (liveTextOf(file) && source === '') lines.push({ kind: 'added', text: '', number: 1, words: [] })
   return lines
 }
 

@@ -13,10 +13,10 @@ import * as Y from 'yjs'
 
 import { endOf, placeAt, type Section } from '@/lib/buffer-edit'
 import { commandOf, matchKeymap } from '@/lib/cursors'
-import type { BufferFile, BufferLine } from '@/lib/diff-buffer'
+import { type BufferFile, type BufferLine, liveTextOf } from '@/lib/diff-buffer'
 import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
-import { editing, foldAsLeft, foldsIn, liveOf, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, type Typed, typed, typstData } from '@/lib/multibuffer'
+import { editing, foldAsLeft, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, textIn, type Typed, typed, typstData } from '@/lib/multibuffer'
 import { hints } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { typstSyntax } from '@/lib/typst-syntax'
@@ -299,9 +299,9 @@ function viewOf(editor: EditorView): View | null {
     ...selectionsLeft(state, (pos, side) => pointAt(sections, pos, side)),
     top: pointAt(sections, editor.scrollDOM.scrollTop === 0 ? 0 : rowAtTop(editor, HEADER)),
     folds: sections.flatMap((section) => {
-      const live = liveOf(section)
-      if (!live) return []
-      return { text: live.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
+      const text = textIn(section)
+      if (!text) return []
+      return { text: text.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
     }),
   }
 }
@@ -313,7 +313,6 @@ type Props = {
   jump?: { path: string }
   /** How this was left, which it goes back to unless there is a `jump`. */
   savedView?: SavedView
-  collapsed?: Set<string>
   vimKeys?: boolean
   /** Someone here changed these files. */
   onEdit?: (paths: string[]) => void
@@ -323,17 +322,15 @@ type Props = {
   below?: (file: BufferFile) => ReactNode
 }
 
-const none = new Set<string>()
-
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, collapsed = none, vimKeys = false, onEdit, onVimMode, header, below }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, onEdit, onVimMode, header, below }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
   const [headers] = useState(() => new Map<string, HTMLElement>())
   const [stuck, setStuck] = useState<{ path: string; shift: number } | null>(null)
   const isHeld = useRef(false)
-  /** How it was left, and the documents that have their folds back. */
+  /** How it was left, and the texts that have their folds back. */
   const back = useRef<{ view: Left; came: Set<string>; isPlaced: boolean } | null>(null)
   const isAllHere = files.every(({ isLoading }) => !isLoading)
 
@@ -385,9 +382,9 @@ export function DiffBuffer({ label, files, jump, savedView, collapsed = none, vi
     if (!left) return
     const sections = editor.state.field(sectionsIn)
     const came = sections.filter((section) => {
-      const document = 'document' in section.file && section.file.document
-      if (!document || left.came.has(document)) return false
-      left.came.add(document)
+      const text = JSON.stringify(textIn(section)?.id)
+      if (!text || left.came.has(text)) return false
+      left.came.add(text)
       return true
     })
     const selection = left.isPlaced || !isHeld.current ? null : selectionOf(left.view, (point) => posOf(sections, point))
@@ -422,11 +419,11 @@ export function DiffBuffer({ label, files, jump, savedView, collapsed = none, vi
     const isUndo = event.transaction.origin instanceof Y.UndoManager
     const spec = showChanged(view.current.state, event.target, isUndo, vimKeys)
     if (spec) view.current.dispatch(spec)
-    const file = isUndo && files.find((f) => 'live' in f && f.live === event.target)
+    const file = isUndo && files.find((f) => liveTextOf(f) === event.target)
     if (file) onEdit?.([file.path])
   })
   useEffect(() => {
-    const texts = files.flatMap((file) => ('live' in file && file.live ? [file.live] : []))
+    const texts = files.flatMap((file) => liveTextOf(file) ?? [])
     for (const text of texts) text.observe(textChanged)
     return () => {
       for (const text of texts) text.unobserve(textChanged)
@@ -507,14 +504,14 @@ export function DiffBuffer({ label, files, jump, savedView, collapsed = none, vi
   useLayoutEffect(() => start(), [savedView])
 
   const show = useEffectEvent((editor: EditorView) => {
-    editor.dispatch(showFiles(editor.state, files.map((file) => (collapsed.has(file.path) ? { path: file.path, note: '' } : file))))
+    editor.dispatch(showFiles(editor.state, files))
     restore(editor)
     reveal(editor)
     stick(editor)
   })
   useEffect(() => {
     if (view.current) show(view.current)
-  }, [files, collapsed])
+  }, [files])
 
   useEffect(() => {
     if (!jump) return
@@ -547,7 +544,7 @@ export function DiffBuffer({ label, files, jump, savedView, collapsed = none, vi
         createPortal(
           <>
             <div {...stylex.props(file === top && styles.covered)}>{row(file)}</div>
-            {!collapsed.has(file.path) && below?.(file)}
+            {below?.(file)}
           </>,
           headers.get(file.path)!,
           file.path,

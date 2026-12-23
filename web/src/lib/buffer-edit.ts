@@ -1,5 +1,5 @@
 import { compareLines } from './compare-lines'
-import { type BufferFile, type BufferLine, linesOf, quietRuns } from './diff-buffer'
+import { type BufferFile, type BufferLine, linesOf, liveTextOf, quietRuns, sourceOf } from './diff-buffer'
 
 /** A file's lines in the buffer, from a position in it on. */
 export type Section = {
@@ -80,23 +80,28 @@ export function moverBetween(old: string, next: string): (offset: number) => num
   }
 }
 
-/** The files one after another. Those that are the same in `old` keep the lines they have there, as comparing takes a while. */
-export function sectionsOf(files: BufferFile[], old: Section[] = []): Section[] {
+/** The files one after another, with the text that `textOf` says each has. Those that are the same in `old` keep the lines they have there, as comparing takes a while. */
+export function sectionsOf(files: BufferFile[], old: Section[] = [], textOf = sourceOf): Section[] {
   const known = new Map(old.map((section) => [section.file.path, section]))
   const sections: Section[] = []
   let from = 0
   for (const file of files) {
     const before = known.get(file.path)
-    const lines = before && !before.isTyped && isSameFile(before.file, file) ? before.lines : linesOf(file)
-    const section = { file, lines, from, source: 'note' in file ? undefined : file.after }
+    const source = textOf(file)
+    const isSame = before && !before.isTyped && before.source === source && isSameKind(before.file, file)
+    const section = { file, lines: isSame ? before.lines : linesOf(file, source), from, source }
     sections.push(section)
     from = endOf(section) + 1
   }
   return sections
 }
 
-const isSameFile = (a: BufferFile, b: BufferFile) =>
-  'note' in a ? 'note' in b && a.note === b.note : !('note' in b) && a.before === b.before && a.after === b.after && !a.live === !b.live
+/** Whether the same source has the same lines in both. */
+function isSameKind(a: BufferFile, b: BufferFile) {
+  if (a.kind !== b.kind || !liveTextOf(a) !== !liveTextOf(b)) return false
+  if (a.kind === 'note' && b.kind === 'note') return a.note === b.note
+  return !('before' in a && 'before' in b) || a.before.text === b.before.text
+}
 
 export const endOf = ({ lines, from }: Section) => from + lines.reduce((sum, { text }) => sum + text.length + 1, 0) - 1
 
@@ -157,13 +162,13 @@ export function editIn(section: Section, from: number, to: number, insert: strin
   if (from === to) {
     const row = rows.find((r) => r.from <= from && from <= r.to)
     if (!row || insert === '') return null
-    if (row.isCurrent) return closed(source, { at: row.at + from - row.from, remove: 0, insert }, isAtEnd(row))
+    if (row.isCurrent) return closed(section, { at: row.at + from - row.from, remove: 0, insert }, isAtEnd(row))
     // A new line after a removed one goes above the line that comes next.
     if (from !== row.to || !insert.startsWith('\n')) return null
     const next = current.find((r) => r.from > from)
     if (next) return { at: next.at, remove: 0, insert: `${insert.slice(1)}\n`, lead: -1 }
     const last = current.at(-1)
-    return last ? closed(source, { at: last.at + last.to - last.from, remove: 0, insert }, true) : null
+    return last ? closed(section, { at: last.at + last.to - last.from, remove: 0, insert }, true) : null
   }
 
   const start = rows.find((r) => r.to === from)
@@ -202,17 +207,21 @@ export function editIn(section: Section, from: number, to: number, insert: strin
     }
   }
   // All of the file, with its last line break, which isn't shown.
-  if (!isReplacing && from === first.from && first.index === 0 && to === last.to && last.index === rows.length - 1 && /[^\n]\n$/.test(insert)) {
+  if (!isReplacing && !hasAllLines(section) && from === first.from && first.index === 0 && to === last.to && last.index === rows.length - 1 && /[^\n]\n$/.test(insert)) {
     return { at: 0, remove: source.length, insert }
   }
   if (begin === end && !(from >= first.from && from <= first.to)) return null
   const edit = { at: begin, remove: end - begin, insert: text, lead }
-  return isReplacing ? edit : closed(source, edit, isAtEnd(last))
+  return isReplacing ? edit : closed(section, edit, isAtEnd(last))
 }
 
-/** The last line break of a file isn't shown as a line, so an empty last line needs one more. */
-function closed(source: string, edit: Edit, isAtEnd: boolean): Edit {
-  if (!isAtEnd || source.endsWith('\n')) return edit
+/** Whether an empty last line is shown too, which it isn't among changes. */
+const hasAllLines = ({ file }: Section) => file.kind === 'same'
+
+/** Where the last line break of a file isn't shown as a line, an empty last line needs one more. */
+function closed(section: Section, edit: Edit, isAtEnd: boolean): Edit {
+  const source = section.source ?? ''
+  if (!isAtEnd || source.endsWith('\n') || hasAllLines(section)) return edit
   const next = applyEdit(source, edit)
   return next.endsWith('\n') && edit.at + edit.remove === source.length ? { ...edit, insert: `${edit.insert}\n` } : edit
 }
@@ -250,6 +259,7 @@ export function editInPlace(sections: Section[], from: number, to: number, inser
 export type Fold = { from: number; to: number }
 
 function runsOf(section: Section): Fold[] {
+  if (section.file.kind === 'same') return []
   const rows = rowsOf(section)
   return quietRuns(section.lines).map(({ first, last }) => ({ from: rows[first].from, to: rows[last].to }))
 }
