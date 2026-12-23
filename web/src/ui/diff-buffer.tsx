@@ -733,7 +733,8 @@ export function DiffBuffer({ label, files, jump, savedView, collapsed = none, vi
       return true
     })
     const selection = left.isPlaced || !isHeld.current ? null : selectionOf(left.view, (point) => posOf(sections, point))
-    if (selection) left.isPlaced = true
+    // Files that are still loading can have more of it.
+    if (selection && isAllHere) left.isPlaced = true
     const effects = foldAsLeft(editor.state, left.view, came)
     if (selection || effects.length > 0) editor.dispatch({ selection: selection ?? undefined, effects })
   }
@@ -889,6 +890,7 @@ export function DiffBuffer({ label, files, jump, savedView, collapsed = none, vi
   useEffect(() => {
     if (!jump) return
     isHeld.current = true
+    if (back.current) back.current.isPlaced = true
     if (view.current) jumped(view.current)
   }, [jump])
   // What is below a header can grow at any time, as when an image loads.

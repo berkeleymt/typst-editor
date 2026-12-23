@@ -195,3 +195,52 @@ test('a jump to a line is for the version it was made in', async ({ startSession
   await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
   await expect.poll(() => topLine(page)).toBe('Line 50')
 })
+
+test('the changes come back with every cursor when their files load one after the other', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'One', 'b.typ': 'Two' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  for (const path of ['a.typ', 'b.typ']) await alice.replace(path, 'needle')
+  await page.goto(`${alice.session.workspacePage}?changes`)
+  const lines = page.locator('.cm-line:not(.cm-diff-removed)', { hasText: /needle|found/ })
+  await expect(lines).toHaveText(['needle', 'needle'])
+  await lines.first().dblclick()
+  await page.keyboard.press('ControlOrMeta+Shift+L')
+  await page.keyboard.type('found')
+  await expect(lines).toHaveText(['found', 'found'])
+  await expect.poll(() => alice.savedText('b.typ')).toBe('found')
+
+  let load = () => {}
+  const isAsked = new Promise<void>((resolve) => (load = resolve))
+  await page.route('**/base/b.typ*', async (route) => {
+    await isAsked
+    await route.continue()
+  })
+  await page.reload()
+  await expect(lines).toHaveText(['found'])
+  load()
+  await expect(lines).toHaveText(['found', 'found'])
+  await page.locator('.cm-content').focus()
+  await page.keyboard.type('!')
+  await expect(lines).toHaveText(['found!', 'found!'])
+})
+
+test('a file chosen in the list of changes is only shown first on that visit', async ({ startSession }) => {
+  const long = LINES.join('\n')
+  const [alice] = await startSession({ 'a.typ': '', 'c.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.open('c.typ')
+  await alice.replace('a.typ', long)
+  await alice.fileRow('c.typ').dblclick()
+  await (await alice.openChanges()).getByRole('row', { name: 'a.typ' }).click()
+  await expect.poll(() => topLine(page)).toBe('Line 1')
+  await page.locator('.cm-scroller').first().hover()
+  await page.mouse.wheel(0, 10)
+  await scrollTo(page, 'Line 100')
+  // A file's header covers the first lines.
+  const top = await topLine(page, 30)
+  await page.goBack()
+  await expect(editor(page)).toHaveText('Other')
+  await page.goForward()
+  await expect.poll(() => topLine(page, 30)).toBe(top)
+})
