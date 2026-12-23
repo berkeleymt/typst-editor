@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueries, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
-import { type ComponentProps, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import {
@@ -38,6 +38,7 @@ import { useCommit } from '@/history/use-commit'
 import { type Command, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { filesAtQuery, logEntryQuery } from '@/lib/history'
+import { Jumps } from '@/lib/jumps'
 import { foldersKey, hasUnsentEdits, keepUnsentTexts, type Present } from '@/lib/live'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
@@ -204,6 +205,7 @@ function Workspace({ slug }: { slug: string }) {
   const isUnsaved = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.unsaved ?? false)
 
   const [cursor] = useState(() => new Cursor())
+  const [jumps] = useState(() => new Jumps())
   const [goTo, setGoTo] = useState<SourcePlace | null>(() => (file && askedLine ? { path: file, line: askedLine, column: askedColumn } : null))
   const [reveal, setReveal] = useState<PagePlace | null>(null)
   const [liveText, setLiveText] = useState<{ path: string; text: Y.Text } | null>(null)
@@ -252,6 +254,7 @@ function Workspace({ slug }: { slug: string }) {
   const hrefOfNow = hrefTo(file, { commit: openCommit })
 
   const show = (path: string | undefined, isRenamed = false) => {
+    jumps.leaveFor(path)
     // A jump is for one visit; opening another file by hand forgets it.
     setGoTo((jump) => (jump?.path === path ? jump : null))
     // The changes, or a commit, stay in the editor's place while the file gets a new name.
@@ -327,7 +330,8 @@ function Workspace({ slug }: { slug: string }) {
     return byPath
   }, [others])
   const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => main && void queryClient.prefetchQuery(fileAtQuery(slug, main.commit, path)))
-  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined)
+  const jumpsMoved = (from: string, to: string) => jumps.moved((path) => movedPath(path, from, to))
+  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, jumpsMoved)
 
   // The preview follows the open file unless it is kept on one. Beside an image or anything else without pages, it stays on the last document.
   const pinKey = `typst-editor:main:${slug}`
@@ -370,6 +374,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** Tabs and the preview follow a file, or a folder's files, to a new name. */
   function moved(from: string, to: string) {
+    jumpsMoved(from, to)
     tabs.moved(from, to)
     setLastPreviewed((old) => old && movedPath(old, from, to))
     // A folder's deleted files stay where they were.
@@ -408,6 +413,9 @@ function Workspace({ slug }: { slug: string }) {
   useEffect(() => {
     if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: show })
   })
+
+  // Before the editor of a new version takes over, so that the place in the old one is known.
+  useLayoutEffect(() => jumps.update({ version: browsed, shown: file, has, open: show }))
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)
@@ -535,6 +543,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   function openAt(place: SourcePlace) {
     if (view === 'read') setView('split')
+    jumps.leaveFor(place.path)
     setGoTo({ ...place })
     if (place.path !== file || compared || openCommit) void navigate({ params: fileAt(place.path), search: { at: browsed } })
   }
@@ -625,6 +634,7 @@ function Workspace({ slug }: { slug: string }) {
 
   const editorOptions = {
     marks,
+    jumps,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: goTo?.path === file ? goTo : null,
@@ -941,7 +951,7 @@ function Workspace({ slug }: { slug: string }) {
               {openCommit ? (
                 commitPane()
               ) : compared && session && socket ? (
-                <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} hrefOf={hrefOfFile} onLiveText={setLiveText} />
+                <ChangesPane slug={slug} session={session} socket={socket} jump={openJump} vimKeys={vim} onVimMode={setVimMode} onOpen={show} hrefOf={hrefOfFile} onLiveText={setLiveText} onMoved={jumpsMoved} />
               ) : (
                 source()
               )}
