@@ -1477,7 +1477,13 @@ async fn a_saved_copy_does_not_show_the_files_around_it() {
     };
     assert!(support::eventually(is_gone).await);
     assert_eq!(reader.saved_file("docs", &id, "main.typ").await, "= Mine\n");
-    for what in ["files", "files/secret.typ", "search?q=Password", "uses"] {
+    for what in [
+        "files",
+        "files/secret.typ",
+        "search?q=Password",
+        "matches?q=Password",
+        "uses",
+    ] {
         let path = format!("/api/w/docs/history/{id}/{what}");
         reader.get(&path).await.refused(StatusCode::NOT_FOUND);
     }

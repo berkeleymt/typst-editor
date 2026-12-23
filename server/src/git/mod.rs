@@ -70,7 +70,7 @@ impl RepoHandle {
         run_on(&self.jobs, f).await
     }
 
-    /// For reading many commits: on a thread and a repository handle of its
+    /// For reading many commits or every file: on a thread and a repository handle of its
     /// own, so that nothing waits for it.
     pub async fn read_history<T, F>(&self, f: F) -> Result<T>
     where
