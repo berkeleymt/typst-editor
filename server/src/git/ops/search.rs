@@ -121,7 +121,9 @@ impl Words {
     /// matches again in the text it shows (`web/src/lib/matches.ts`).
     fn folded(text: &str, match_case: bool) -> impl Iterator<Item = char> {
         text.chars().flat_map(move |c| {
-            let lower = (!match_case).then(|| c.to_lowercase());
+            // A sigma that ends a word is written `ς`, and both have the capital `Σ`.
+            let sigma = |c| if c == 'ς' { 'σ' } else { c };
+            let lower = (!match_case).then(|| c.to_lowercase().map(sigma));
             let same = match_case.then_some(c);
             lower.into_iter().flatten().chain(same)
         })

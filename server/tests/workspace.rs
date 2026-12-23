@@ -416,7 +416,7 @@ async fn every_file_with_a_match_is_listed_with_how_many_it_has() {
     // Matches don't overlap.
     assert_eq!(find("aa").await, one("d.typ", 2));
     assert_eq!(find("lan&word=true").await, []);
-    for letters in ["%C4%B0X", "%CE%B1%CF%83"] {
+    for letters in ["%C4%B0X", "%CE%B1%CF%83", "%CE%B1%CF%82"] {
         assert_eq!(find(letters).await, one("d.typ", 1), "{letters}");
     }
     assert_eq!(find("%20").await, []);
