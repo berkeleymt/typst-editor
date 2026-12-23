@@ -73,7 +73,7 @@ export function ProblemList<P extends ListedProblem>({ label, problems, file, on
         return (
           <li key={i}>
             {href ? (
-              <Link href={href} onClick={follow(() => onOpen(problem))} className={look}>
+              <Link href={href} onClickCapture={follow(() => onOpen(problem))} className={look}>
                 {content}
               </Link>
             ) : (

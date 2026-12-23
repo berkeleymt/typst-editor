@@ -105,7 +105,7 @@ type LinkButtonProps = Omit<LinkProps, 'className' | 'style' | 'children' | 'onC
 /** A link that looks like a button. */
 export function LinkButton({ variant = 'secondary', size = 'md', onFollow, children, ...props }: LinkButtonProps) {
   return (
-    <Link {...props} onClick={onFollow && follow(onFollow)} className={(s) => cls(...look(variant, size, s))}>
+    <Link {...props} onClickCapture={onFollow && follow(onFollow)} className={(s) => cls(...look(variant, size, s))}>
       {children}
     </Link>
   )
@@ -136,7 +136,7 @@ type IconLinkProps = Omit<LinkButtonProps, 'variant' | 'aria-label'> & Pick<Icon
 export function IconLink({ label, size = 'md', side, onFollow, children, ...props }: IconLinkProps) {
   return (
     <Tooltip label={label} side={side}>
-      <Link {...props} aria-label={label} onClick={onFollow && follow(onFollow)} className={(s) => cls(...look('ghost', size, s), styles.square)}>
+      <Link {...props} aria-label={label} onClickCapture={onFollow && follow(onFollow)} className={(s) => cls(...look('ghost', size, s), styles.square)}>
         {children}
       </Link>
     </Tooltip>

@@ -276,7 +276,7 @@ function Broken({ documents, has, onOpenAt, hrefAt }: { documents: BrokenDocumen
               <li key={key}>
                 <Link
                   href={hrefAt(...to)}
-                  onClick={follow(() => onOpenAt(...to))}
+                  onClickCapture={follow(() => onOpenAt(...to))}
                   className={(s) => cls(styles.cause, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)}
                 >
                   <span>{error.message}</span>

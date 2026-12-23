@@ -121,7 +121,7 @@ export function UsedBy({ users, onOpen, hrefOf }: { users: { path: string; throu
                 <li key={path}>
                   <Link
                     href={hrefOf(path)}
-                    onClick={follow(() => {
+                    onClickCapture={follow(() => {
                       close()
                       onOpen(path)
                     })}

@@ -100,11 +100,18 @@ test('commits, versions and changes open in a new tab', async ({ startSession })
   await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
 })
 
-test('a problem opens at its line in a new tab', async ({ startSession }) => {
+test('a problem opens at its line, here or in a new tab', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Badger\n\n#missing' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
   const problems = await alice.openProblems(LOADING)
   const opened = await openInNewTab(page, problems.getByRole('link', { name: /unknown variable/ }))
   await expect(opened.getByText('Ln 3, Col 2')).toBeVisible(LOADING)
+  await opened.close()
+
+  // Enter follows it without loading the page again.
+  await page.evaluate(() => document.documentElement.setAttribute('data-same-page', ''))
+  await problems.getByRole('link', { name: /unknown variable/ }).press('Enter')
+  await expect(page.getByText('Ln 3, Col 2')).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-same-page')
 })

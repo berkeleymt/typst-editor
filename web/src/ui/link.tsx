@@ -8,7 +8,10 @@ type Click = Pick<MouseEvent, 'button' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'a
 /** Opens a new tab or window, downloads, or shows the browser's menu. */
 const isForBrowser = (e: Click) => e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey
 
-/** For a link's `onClick`: a plain click does `go` instead of loading the page again. */
+/**
+ * For a link's `onClickCapture`: a plain click does `go` instead of loading the
+ * page again. React Aria's `onClick` misses the click the browser makes for Enter.
+ */
 export const follow = (go: () => void) => (e: MouseEvent) => {
   if (isForBrowser(e)) return
   e.preventDefault()
