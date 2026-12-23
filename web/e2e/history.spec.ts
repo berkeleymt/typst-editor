@@ -504,7 +504,7 @@ test('the whole workspace is restored without committing it', async ({ startSess
   await expect(page.getByText('Restored the whole workspace')).toBeVisible()
   expect(await alice.savedText('main.typ')).toBe(FILES['main.typ'])
   await openList(page)
-  await expect(version(page, 'Saved copy of extra.typ')).toBeVisible()
+  await expect(version(page, 'Saved copies of 3 files')).toBeVisible()
   // Nothing was committed.
   await expect(versions(page).getByRole('row', { name: 'Rewrite' })).toHaveCount(1)
   await page.keyboard.press('Escape')
