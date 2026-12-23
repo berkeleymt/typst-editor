@@ -1,7 +1,7 @@
 import { gotoLine } from '@codemirror/search'
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueries, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
-import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
+import { createFileRoute, redirect, useNavigate, useRouter } from '@tanstack/react-router'
 import { type ComponentProps, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
@@ -123,6 +123,16 @@ export const Route = createFileRoute('/_app/$owner/$repo/$')({
     line: count(search.line),
     column: count(search.column),
   }),
+  // The start of a commit's id is enough to get here, but everything after goes by the whole id.
+  beforeLoad: async ({ context: { queryClient }, params, search }) => {
+    const wholeId = async (id: string | undefined) => {
+      if (!id || !/^[0-9a-f]{1,39}$/.test(id)) return id
+      const entry = await queryClient.ensureQueryData(logEntryQuery(params.repo, id)).catch(() => null)
+      return entry?.id ?? id
+    }
+    const [commit, at] = await Promise.all([wholeId(search.commit), wholeId(search.at)])
+    if (commit !== search.commit || at !== search.at) throw redirect({ to: '/$owner/$repo/$', params, search: { ...search, commit, at }, replace: true })
+  },
   loader: async ({ context: { queryClient }, params: { repo: slug } }) => {
     const workspace = await queryClient.ensureQueryData(workspaceQuery(slug))
     const session = wasEditing(slug) && workspace.role !== 'view' ? workspace.sessions[0] : undefined
@@ -604,7 +614,7 @@ function Workspace({ slug }: { slug: string }) {
     [files, changes],
   )
   const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
-  const changedCount = new Set([...changes.keys(), ...(sessionId ? (session?.settled ?? []) : [])]).size
+  const changedCount = changes.size
   /** Nothing can be committed before a conflict is settled. */
   const isStuck = conflicts.length > 0 && changedCount === conflicts.length
 

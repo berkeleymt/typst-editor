@@ -56,11 +56,9 @@ async fn resolve(
         ..
     } = request;
     // Whoever puts the two sides together wrote the result.
-    let wrote = matches!(keep, ops::Keep::Merged { .. });
-    // Keeping the session's version replaces nothing in it.
-    let replaces = !matches!(keep, ops::Keep::Mine);
-    let (user_id, author) = (access.user.id.clone(), author(&access.user));
-    let replacer = user_id.clone();
+    let by = matches!(keep, ops::Keep::Merged { .. }).then(|| access.user.id.clone());
+    let author = author(&access.user);
+    let replacer = access.user.id.clone();
     // Runs after live edits are flushed, so the version check sees what was typed up to now.
     let (resolved, kept) = state
         .collab
@@ -68,73 +66,63 @@ async fn resolve(
             let done: anyhow::Result<(Resolved, Option<Oid>, Option<Documents>)> = async {
                 let open = open_now(&db, &repo, session_id).await?;
                 let file = path.clone();
-                let (resolved, before, mode, kept) = repo
+                let files = std::slice::from_ref(&path);
+                let authors = db::authors_of(&db, session_id, Some(files)).await?;
+                let (resolved, kept) = repo
                     .run(move |r| {
-                        let tip = open.id;
-                        let before = ops::read_file(r, tip, &file)?;
-                        let mode = ops::mode_at(r, tip, &file)?;
                         let seen = ops::Seen {
                             mine: &mine_version,
                             theirs: &theirs_version,
                         };
                         let resolved = ops::resolve(r, open, &file, keep, seen)?;
-                        let mut kept = None;
-                        if let Resolved::Done {
+                        let Resolved::Done {
                             open: settled,
                             renamed,
-                            ..
+                            main_path,
                         } = &resolved
-                            && replaces
-                        {
-                            // What the session had is kept, as a restore does: its file, or
-                            // every file in its folder. Taking main's side can give it main's name.
-                            let mut had = ops::files_at(r, tip, &file)?;
-                            for (path, _) in &mut had {
-                                *path = ops::name_after(renamed, path).unwrap_or(path.clone());
+                        else {
+                            return Ok((resolved, None));
+                        };
+                        // What the session had: its file, or every file in its folder. Taking
+                        // main's side can give it main's name.
+                        let name_now =
+                            |path: String| ops::name_after(renamed, &path).unwrap_or(path);
+                        let files = ops::files_at(r, open.id, &file)?.into_iter();
+                        let files: Vec<_> =
+                            files.map(|(path, had)| (name_now(path), had)).collect();
+                        let mut replaced = Vec::new();
+                        for (path, had) in &files {
+                            if ops::file_entry(r, settled.id, path)? != Some(*had) {
+                                replaced.push(path.clone());
                             }
-                            let settled = settled.id;
-                            let mut replaced = Vec::new();
-                            for (path, entry) in had {
-                                if ops::file_entry(r, settled, &path)? != Some(entry) {
-                                    replaced.push((path, entry));
-                                }
-                            }
-                            let by = ops::By {
-                                author: &author,
-                                user: &replacer,
-                            };
-                            kept = ops::keep_replaced(r, session_id, open, replaced, by)?;
                         }
-                        Ok((resolved, before, mode, kept))
+                        let side = ops::OurSide {
+                            main: open.main,
+                            path: name_now(file),
+                            main_path: main_path.clone(),
+                            files,
+                            edited_by: authors.into_iter().map(|(_, name, _)| name).collect(),
+                        };
+                        let by = ops::By {
+                            author: &author,
+                            user: &replacer,
+                        };
+                        let kept = ops::keep_settled(r, session_id, side, &replaced, by, None)?;
+                        Ok((resolved, (!replaced.is_empty()).then_some(kept)))
                     })
                     .await?;
                 let mut renamed_now = None;
                 if let Resolved::Done {
                     open: settled,
                     renamed,
-                    main_path,
+                    ..
                 } = &resolved
                 {
                     let renamed = renamed.clone();
-                    let now = open_commit::replace(&db, &repo, session_id, open, *settled, renamed)
-                        .await?;
-                    // Taking main's side can give the file main's name.
-                    let path = ops::name_after(&now.documents, &path).unwrap_or(path);
+                    let now =
+                        open_commit::replace(&db, &repo, session_id, open, *settled, renamed, by)
+                            .await?;
                     renamed_now = Some(now.documents);
-                    // The commit that takes this file records the session's side.
-                    db::record_settled_conflict(
-                        &db,
-                        session_id,
-                        &path,
-                        before.as_deref(),
-                        mode,
-                        (open.main, main_path.as_deref()),
-                        &user_id,
-                    )
-                    .await?;
-                    if wrote {
-                        db::record_file_edit(&db, session_id, &path, &user_id).await?;
-                    }
                 }
                 Ok((resolved, kept, renamed_now))
             }

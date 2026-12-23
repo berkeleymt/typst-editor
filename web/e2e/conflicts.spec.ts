@@ -65,6 +65,7 @@ test('a file deleted here and changed on main is settled by picking a side', asy
   await page.getByRole('menuitem', { name: /Delete/ }).click()
   await page.getByRole('button', { name: 'Delete file' }).click()
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  await expect.poll(() => alice.savedText('other.typ')).toBeNull()
   server.push(alice.session.repo, { 'other.typ': 'Other pushed' })
 
   await page.getByRole('button', { name: 'Resolve' }).click()
@@ -85,6 +86,7 @@ test('a side picked for a whole file is asked for again once the file changed on
   await page.getByRole('menuitem', { name: /Delete/ }).click()
   await page.getByRole('button', { name: 'Delete file' }).click()
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  await expect.poll(() => alice.savedText('other.typ')).toBeNull()
   server.push(alice.session.repo, { 'other.typ': 'Other pushed' })
 
   await page.getByRole('button', { name: 'Resolve' }).click()

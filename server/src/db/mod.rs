@@ -1,9 +1,9 @@
 //! Postgres: who people are and their browser logins. Document content lives in git.
 
+mod authors;
 mod convert;
 mod live_docs;
 mod open_commits;
-mod versions;
 mod workspaces;
 
 use anyhow::Result;
@@ -13,9 +13,9 @@ use time::OffsetDateTime;
 
 use crate::git::Repos;
 
+pub use authors::*;
 pub use live_docs::*;
 pub use open_commits::*;
-pub use versions::*;
 pub use workspaces::*;
 
 /// Connects and brings the tables up to date. `repos` is for the sessions whose
@@ -34,6 +34,8 @@ pub async fn connect(url: &str, repos: &Repos) -> Result<PgPool> {
         .run_to(convert::BEFORE_REPLACED, &mut *conn)
         .await?;
     convert::keep_saved_versions(&mut conn, repos).await?;
+    migrator.run_to(convert::BEFORE_SETTLED, &mut *conn).await?;
+    convert::keep_settled_conflicts(&mut conn, repos).await?;
     migrator.run(&mut *conn).await?;
     drop(conn);
     Ok(pool)

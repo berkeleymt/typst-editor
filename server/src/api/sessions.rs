@@ -93,10 +93,13 @@ struct SessionView {
     /// Files also changed on the default branch that don't merge; they block
     /// committing them.
     conflicts: Vec<ConflictView>,
-    /// Files whose conflict was settled and that haven't been committed since.
-    /// They can be committed even when they are no longer in `changes` (the
-    /// default branch's version was taken): the commit records both sides.
-    settled: Vec<String>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct Editor {
+    id: String,
+    name: String,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -104,9 +107,9 @@ struct SessionView {
 struct ConflictView {
     #[serde(flatten)]
     conflict: ops::Conflict,
-    /// Who in the session edited the file since it was last committed, latest
-    /// first: whose lines `mine` holds. Not known line by line.
-    edited_by: Vec<db::FileEditor>,
+    /// Who in the session edited the file since it was last committed: whose
+    /// lines `mine` holds. Not known line by line.
+    edited_by: Vec<Editor>,
 }
 
 async fn show_session(
@@ -115,7 +118,7 @@ async fn show_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
     let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
-    let (open, files, changes, renames, conflicts) = repo
+    let (open, files, changes, conflicts) = repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
             let ops::Open { base, id: tip, .. } = open;
@@ -124,28 +127,20 @@ async fn show_session(
                 open,
                 ops::list_files(r, tip)?,
                 ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
-                renames,
                 ops::conflicts(r, open)?,
             ))
         })
         .await?;
     let mut views = Vec::new();
     for conflict in conflicts {
-        // A renamed file's edits are recorded under its new name.
-        let mut edited_by = db::file_editors(&state.db, session.id, &conflict.path).await?;
-        for (_, to) in renames.iter().filter(|(from, _)| *from == conflict.path) {
-            edited_by.extend(db::file_editors(&state.db, session.id, to).await?);
-        }
+        let files = std::slice::from_ref(&conflict.path);
+        let authors = db::authors_of(&state.db, session.id, Some(files)).await?;
+        let edited_by = authors.into_iter().map(|(id, name, _)| Editor { id, name });
         views.push(ConflictView {
             conflict,
-            edited_by,
+            edited_by: edited_by.collect(),
         });
     }
-    let settled = db::settled_conflicts(&state.db, session.id)
-        .await?
-        .into_iter()
-        .map(|file| file.path)
-        .collect();
     Ok(Json(SessionView {
         session,
         base_commit: open.base.to_string(),
@@ -153,6 +148,5 @@ async fn show_session(
         files,
         changes,
         conflicts: views,
-        settled,
     }))
 }

@@ -231,8 +231,8 @@ export class Person {
     // What was just typed or changed through the API can take a moment to be saved and to reach the page.
     const [id] = await this.sessionIds()
     await expect(async () => {
-      const { changes, settled } = await (await this.context.request.get(`${this.session.workspaceApi}/sessions/${id}`)).json()
-      const { size } = new Set([...changes.map((change: { path: string }) => change.path), ...settled])
+      const { changes } = await (await this.context.request.get(`${this.session.workspaceApi}/sessions/${id}`)).json()
+      const size = changes.length
       expect(size).toBeGreaterThan(0)
       await expect(panel.getByRole('button', { name: `Commit ${size} ${size === 1 ? 'file' : 'files'} to main`, exact: true })).toBeVisible({ timeout: 1000 })
     }).toPass({ timeout: 20_000 })

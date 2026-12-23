@@ -20,10 +20,4 @@ changes: Array<ChangedFile>,
  * Files also changed on the default branch that don't merge; they block
  * committing them.
  */
-conflicts: Array<ConflictView>, 
-/**
- * Files whose conflict was settled and that haven't been committed since.
- * They can be committed even when they are no longer in `changes` (the
- * default branch's version was taken): the commit records both sides.
- */
-settled: Array<string>, id: string, title: string, created_by_name: string | null, created_at: string, last_activity_at: string, };
+conflicts: Array<ConflictView>, id: string, title: string, created_by_name: string | null, created_at: string, last_activity_at: string, };

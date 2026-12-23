@@ -356,7 +356,7 @@ async fn a_session_that_cannot_move_onto_main_stays_as_it_was() {
     let kept = async |db: &mut PgConnection| -> Vec<String> {
         let paths = "SELECT open_commit FROM edit_sessions
              UNION ALL (SELECT path FROM live_docs ORDER BY path)
-             UNION ALL (SELECT path FROM file_edits ORDER BY path)";
+             UNION ALL (SELECT path FROM open_commit_authors ORDER BY path)";
         sqlx::query_scalar(paths).fetch_all(db).await.unwrap()
     };
     let before = kept(&mut db).await;
@@ -365,7 +365,7 @@ async fn a_session_that_cannot_move_onto_main_stays_as_it_was() {
     sqlx::raw_sql(
         "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
              AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$;
-         CREATE TRIGGER refuse BEFORE UPDATE ON file_edits
+         CREATE TRIGGER refuse BEFORE INSERT ON open_commit_authors
              FOR EACH ROW EXECUTE FUNCTION refuse();",
     )
     .execute(&mut db)
@@ -379,7 +379,7 @@ async fn a_session_that_cannot_move_onto_main_stays_as_it_was() {
     assert!(refused, "{}", app.log());
     assert_eq!(kept(&mut db).await, before);
 
-    sqlx::raw_sql("DROP TRIGGER refuse ON file_edits")
+    sqlx::raw_sql("DROP TRIGGER refuse ON open_commit_authors")
         .execute(&mut db)
         .await
         .unwrap();
@@ -453,9 +453,9 @@ async fn a_file_both_renamed_gets_the_name_that_is_picked() {
     assert_eq!(sides.remote.read("b3.typ"), None);
     let history = ada.log("docs", "commit", "path=b2.typ").await;
     let settled = &history[0]["resolved"];
-    assert_eq!(settled["theirs_paths"]["b2.typ"], "b3.typ");
-    let theirs = json!({ "path": "b3.typ", "commit": settled["theirs"] });
-    sides.session.post("restore", theirs).await.ok();
+    assert_eq!(settled["theirs"]["b2.typ"]["path"], "b3.typ");
+    let theirs = &settled["theirs"]["b2.typ"];
+    sides.session.post("restore", theirs.clone()).await.ok();
 }
 
 /// A choice between two names is about the names it was made looking at.

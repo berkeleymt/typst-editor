@@ -125,8 +125,6 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   const { paths, clashing, allowed, picked } = picksOf(session, renames, left)
   const notes = new Map<string, string>()
   for (const change of session.changes) if (change.kind === 'renamed') notes.set(change.path, `Was ${change.from}`)
-  // Settled by taking the branch's version: nothing changes, but the commit records it.
-  for (const path of session.settled) if (!changes.has(path)) notes.set(path, `Same as ${branch}, conflict settled`)
   for (const path of clashing) notes.set(path, 'Resolve its conflict first')
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 

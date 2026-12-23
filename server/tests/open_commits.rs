@@ -80,6 +80,26 @@ async fn old_app() -> App {
 }
 
 impl Old {
+    /// Leaves the session as the server that made its open commit did, with the
+    /// tables as of this migration.
+    async fn converted(&self, db: &mut PgConnection, session: Uuid, open: Oid, until: i64) {
+        sqlx::query(
+            "CREATE TEMPORARY TABLE converted_sessions
+                 (session_id uuid, workspace_id uuid, open_commit text)",
+        )
+        .execute(&mut *db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO converted_sessions VALUES ($1, $2, $3)")
+            .bind(session)
+            .bind(self.id)
+            .bind(open.to_string())
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        sqlx::migrate!().run_to(until, &mut *db).await.unwrap();
+    }
+
     async fn new(app: &App, name: &str) -> Self {
         let id = Uuid::new_v4();
         let remote = app.remote(&format!("bmt/{name}"), FILES);
@@ -125,7 +145,7 @@ impl Old {
             .create_updated(&self.clone, &parent.tree().unwrap())
             .unwrap();
         let tree = self.clone.find_tree(tree).unwrap();
-        let sig = Signature::now("Typst editor", "typst-editor@localhost").unwrap();
+        let sig = Signature::now("BMT Typst", "typst@berkeley.mt").unwrap();
         self.clone
             .commit(None, &sig, &sig, message, &tree, &[&parent])
             .unwrap()
@@ -429,24 +449,9 @@ async fn saved_versions_are_kept_without_the_clone() {
     let main = lost.remote.head();
     let id = lost.session(&app, "open", main, main).await;
     lost.save(&app, id, "Not lost.\n").await;
-    // As the server that made the open commits left it, before the clone went.
-    let open = lost.commit(lost.commit(main, "Base", &[]), "Open", &[]);
+    let open = lost.commit(lost.commit(main, "Session base", &[]), "Open", &[]);
     let mut db = connect(&app).await;
-    sqlx::query(
-        "CREATE TEMPORARY TABLE converted_sessions
-             (session_id uuid, workspace_id uuid, open_commit text)",
-    )
-    .execute(&mut db)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO converted_sessions VALUES ($1, $2, $3)")
-        .bind(id)
-        .bind(lost.id)
-        .bind(open.to_string())
-        .execute(&mut db)
-        .await
-        .unwrap();
-    sqlx::migrate!().run_to(14, &mut db).await.unwrap();
+    lost.converted(&mut db, id, open, 14).await;
     std::fs::remove_dir_all(lost.clone.path()).unwrap();
 
     app.launch().await;
@@ -496,4 +501,68 @@ async fn a_saved_version_is_found_by_its_old_id_and_has_no_mode() {
         assert_eq!(old.remote.read("main.typ").unwrap(), "Saved.\n");
         assert_eq!(old.remote.is_executable_at(head, "main.typ"), is_executable);
     }
+}
+
+/// A conflict settled before our side of it was a commit is still recorded by
+/// the commit that takes its file.
+#[tokio::test]
+async fn conflicts_settled_before_are_still_recorded() {
+    let mut app = old_app().await;
+    let old = Old::new(&app, "old").await;
+    let main = old.remote.head();
+    let mixed = old.commit(main, "Autosave", &[("main.typ", "= Mixed\n")]);
+    let session = old.session(&app, "open", main, mixed).await;
+    sqlx::query(
+        "INSERT INTO settled_conflicts (session_id, path, ours, settled_by)
+         VALUES ($1, 'main.typ', $2, 'ada')",
+    )
+    .bind(session)
+    .bind(&b"= Mine\n"[..])
+    .execute(&mut connect(&app).await)
+    .await
+    .unwrap();
+
+    app.restart().await;
+    let ada = app.staff("ada").await;
+    let session = ada.session("old", &session.to_string());
+    // Nothing of it was replaced, so it isn't a saved copy.
+    assert!(ada.log("old", "saved", "").await.is_empty());
+    session.commit("Mixed").await.ok();
+    let parents = old.remote.parents(old.remote.head());
+    assert_eq!(parents.len(), 2);
+    assert_eq!(old.remote.parents(parents[1]), [main]);
+    assert_eq!(
+        old.remote.read_at(parents[1], "main.typ").unwrap(),
+        "= Mine\n"
+    );
+}
+
+/// Git can have deleted the commit that a conflict was with after a force push.
+/// Nothing can be put on top of it then, which doesn't keep the server from starting.
+#[tokio::test]
+async fn a_conflict_with_a_commit_that_is_gone_does_not_stop_the_server() {
+    let mut app = old_app().await;
+    let old = Old::new(&app, "old").await;
+    let main = old.remote.head();
+    let session = old.session(&app, "open", main, main).await;
+    let base = old.commit(main, "Session base", &[]);
+    let open = old.commit(base, "Open", &[("main.typ", "= Mixed\n")]);
+    let mut db = connect(&app).await;
+    old.converted(&mut db, session, open, 16).await;
+    sqlx::query(
+        "INSERT INTO settled_conflicts (session_id, path, ours, main_commit, settled_by)
+         VALUES ($1, 'main.typ', $2, $3, 'ada')",
+    )
+    .bind(session)
+    .bind(&b"= Mine\n"[..])
+    .bind("1".repeat(40))
+    .execute(&mut db)
+    .await
+    .unwrap();
+
+    app.restart().await;
+    let ada = app.staff("ada").await;
+    let session = ada.session("old", &session.to_string());
+    session.commit("Mixed").await.ok();
+    assert_eq!(old.remote.parents(old.remote.head()).len(), 1);
 }
