@@ -613,6 +613,10 @@ for (const keys of ['normal', 'vim']) {
       await page.keyboard.type('gg/Beta old')
       await page.keyboard.press('Enter')
       await expect(line).toHaveText('Beta old')
+      await page.keyboard.press('Control+o')
+      await expect(line).toHaveText('Alpha old')
+      await page.keyboard.press('Control+i')
+      await expect(line).toHaveText('Beta old')
       await page.keyboard.type('ix')
     } else {
       await page.keyboard.press('ControlOrMeta+a')

@@ -16,6 +16,7 @@ import { commandOf, matchKeymap } from '@/lib/cursors'
 import { compareLines } from '@/lib/compare-lines'
 import { type BufferFile, type BufferLine, linesOf } from '@/lib/diff-buffer'
 import { escapes } from '@/lib/editor-setup'
+import { Jumps } from '@/lib/jumps'
 import { typstSyntax, typstTokens } from '@/lib/typst-syntax'
 import { sharedUndo, UndoAcross } from '@/lib/undo'
 import { watchVim } from './code-editor'
@@ -690,7 +691,9 @@ export function DiffBuffer({ label, files, jump, collapsed = none, vimKeys = fal
   ])
 
   useEffect(() => {
-    const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: extensions() }) })
+    const jumps = new Jumps()
+    const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [jumps.extension, extensions()] }) })
+    jumps.follow(editor, '')
     view.current = editor
     const onScroll = () => scrolled(editor)
     editor.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
