@@ -241,6 +241,20 @@ async fn a_discarded_edit_earns_no_credit() {
     assert!(!two.credits_grace(None).await);
 }
 
+/// Taking main's version of a conflict leaves nothing of what others wrote.
+#[tokio::test]
+async fn an_edit_given_up_for_mains_version_earns_no_credit() {
+    let two = Two::start(FILES).await;
+    two.grace().write("a.typ", "Grace's.\n").await.ok();
+    two.remote.push("Theirs", &[("a.typ", "Main's.\n")]);
+    two.ada().conflict("a.typ").await;
+    two.ada().resolve("a.typ", "theirs").await.ok();
+    two.ada().write("b.typ", "Ada's.\n").await.ok();
+    assert!(!two.credits_grace(Some(&["b.typ"])).await);
+    two.ada().write("a.typ", "Ada's.\n").await.ok();
+    assert!(!two.credits_grace(None).await);
+}
+
 /// Whoever deleted a file is credited, also when another takes its name.
 #[tokio::test]
 async fn a_deleted_file_keeps_its_credit_when_another_takes_its_name() {
