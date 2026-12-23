@@ -147,6 +147,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
         <>
           <div {...stylex.props(styles.top)}>
             <p {...stylex.props(styles.note)}>
+              {conflict.theirs_path && `${branch} calls it ${conflict.theirs_path}. It keeps the name ${path}. `}
               {clashes.length === 0 ? 'The two versions now fit together. Nothing is left to pick.' : 'Pick a version of each part. You can edit either one, before or after.'}
             </p>
             {clashes.length > 1 && (
@@ -178,7 +179,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
           )}
         </>
       ) : (
-        <WholeSides path={path} mine={conflict.mine} theirs={conflict.theirs} branch={branch} by={by} picked={whole} onPick={(whole) => setDrafts((all) => ({ ...all, [path]: { whole, of: versions } }))} />
+        <WholeSides path={path} theirsPath={conflict.theirs_path} mine={conflict.mine} theirs={conflict.theirs} branch={branch} by={by} picked={whole} onPick={(whole) => setDrafts((all) => ({ ...all, [path]: { whole, of: versions } }))} />
       )}
     </div>
   )
@@ -273,12 +274,12 @@ function ClashSides({ clash, number, count, branch, by, choice, onChoose }: Clas
   )
 }
 
-type WholeProps = { path: string; mine: SideContent; theirs: SideContent; branch: string; by: string; picked?: Whole; onPick: (side: Whole) => void }
+type WholeProps = { path: string; theirsPath: string | null; mine: SideContent; theirs: SideContent; branch: string; by: string; picked?: Whole; onPick: (side: Whole) => void }
 
 const notShown = { deleted: 'Deleted.', folder: 'A folder with this name.', binary: "Not a text file, so it can't be shown here." }
 
 /** For what can't be put together from text: a deleted file, a folder, a link, an image. */
-function WholeSides({ path, mine, theirs, branch, by, picked, onPick }: WholeProps) {
+function WholeSides({ path, theirsPath, mine, theirs, branch, by, picked, onPick }: WholeProps) {
   const about = (side: SideContent, label: string) =>
     side.kind === 'text' ? (
       <div {...stylex.props(styles.tall)}>
@@ -295,7 +296,9 @@ function WholeSides({ path, mine, theirs, branch, by, picked, onPick }: WholePro
       <p {...stylex.props(styles.note)}>
         {isStuck
           ? `${branch} has a folder called ${path}. To keep your file too, close this and rename it. Using ${branch}'s folder saves your file in its history.`
-          : 'These versions can’t be combined, so pick one.'}
+          : theirsPath
+            ? `This session calls it ${path}, and ${branch} calls it ${theirsPath}. Pick one to use its name.`
+            : 'These versions can’t be combined, so pick one.'}
       </p>
       <div role="group" aria-label={path} {...stylex.props(styles.sides)}>
         <Side title="This session" by={by} {...side('mine')} onPick={isStuck ? undefined : side('mine').onPick}>

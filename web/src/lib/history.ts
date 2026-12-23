@@ -12,20 +12,17 @@ import type { MainView } from './generated/MainView'
 
 export type { LogAuthor, LogEntry }
 
-/** Which part of the workspace's history to list. */
-export type HistoryFilter = {
-  path?: string
-  folder?: string
-  /** Words to find in the description, the author's name, the files or the id. */
-  q?: string
-}
+/** Which commits to list: every one, or a file's or folder's. */
+export type HistoryAbout = { kind: 'all' } | { kind: 'file' | 'folder'; path: string }
 
-export const logQuery = (slug: string, filter: HistoryFilter) =>
+/** `q` has words to find in the description, the author's name, the files or the id. */
+export const logQuery = (slug: string, about: HistoryAbout, q: string) =>
   infiniteQueryOptions({
-    queryKey: ['log', slug, filter],
+    queryKey: ['log', slug, about, q],
     queryFn: ({ pageParam }) => {
       const query = new URLSearchParams({ offset: String(pageParam) })
-      for (const [name, value] of Object.entries(filter)) if (value) query.set(name, value)
+      if (about.kind !== 'all') query.set(about.kind === 'file' ? 'path' : 'folder', about.path)
+      if (q) query.set('q', q)
       return json<LogPage>(`/api/w/${slug}/log?${query}`)
     },
     initialPageParam: 0,

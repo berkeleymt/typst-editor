@@ -103,7 +103,7 @@ test('uncommitted images are shown in the changes, and make room for themselves'
   await expect(page.getByText('Before', { exact: true })).toBeInViewport()
 
   await page.setViewportSize({ width: 1400, height: 1000 })
-  const [picturePlace, nextFile] = await Promise.all([image(page, 'logo.svg, after').boundingBox(), page.getByRole('button', { name: 'Edit file new.png' }).boundingBox()])
+  const [picturePlace, nextFile] = await Promise.all([image(page, 'logo.svg, after').boundingBox(), page.getByRole('link', { name: 'Edit file new.png' }).boundingBox()])
   expect(picturePlace!.height).toBe(380)
   expect(nextFile!.y).toBeGreaterThan(picturePlace!.y + 380)
 

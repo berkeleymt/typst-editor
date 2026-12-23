@@ -123,5 +123,6 @@ test('a key added to a data file completes after switching back', async ({ start
   await expect.poll(() => alice.savedText('data.json')).toContain('zebra-two')
   await alice.switchTo('main.typ')
   await complete(alice, 3)
-  await expect(option(alice, 'zebra-two')).toBeVisible()
+  // The language server reads the file again a moment after it is saved.
+  await expectSoon(alice, 'zebra-two')
 })

@@ -32,7 +32,7 @@ use crate::{
     db::{self, User},
     git::{
         RepoHandle,
-        ops::{self, Author, Change},
+        ops::{self, Author, Change, Document, Documents},
     },
     open_commit,
 };
@@ -64,15 +64,6 @@ const TREE_CHANGED: &str = r#"{"type":"tree"}"#;
 
 /// The answer to `Cmd::Received`.
 const RECEIVED: &str = "received";
-
-pub enum Reset {
-    /// These files or folders were deleted, moved or overwritten in git.
-    Paths(Vec<String>),
-    /// A file or folder was renamed in git.
-    Moved { from: String, to: String },
-    /// Any file may have changed (a commit merged in outside changes).
-    Reconcile,
-}
 
 enum Cmd {
     Join {
@@ -112,7 +103,7 @@ enum Cmd {
 /// Runs once the session's live edits are in git (or with why they aren't),
 /// and says how git changed underneath the live documents. What it gives
 /// besides is called once they match.
-type Job = Box<dyn FnOnce(Result<()>) -> BoxFuture<'static, (Option<Reset>, Answer)> + Send>;
+type Job = Box<dyn FnOnce(Result<()>) -> BoxFuture<'static, (Option<Documents>, Answer)> + Send>;
 type Answer = Box<dyn FnOnce() + Send>;
 
 pub struct Collab {
@@ -232,7 +223,7 @@ impl Collab {
     ) -> Result<T>
     where
         T: Send + 'static,
-        Fut: Future<Output = (T, Option<Reset>)> + Send + 'static,
+        Fut: Future<Output = (T, Option<Documents>)> + Send + 'static,
     {
         let (done, result) = oneshot::channel();
         let job: Job = Box::new(move |flushed| {
@@ -493,15 +484,13 @@ impl Session {
             Cmd::Notify { text } => self.broadcast_all(text),
             Cmd::Exclusive { job } => {
                 let flushed = self.flush().await;
-                let (reset, answer) = job(flushed).await;
-                if let Some(reset) = reset {
-                    if let Err(e) = self.reset(reset).await {
-                        tracing::error!(session = %self.ctx.id, "resetting live documents: {e:#}");
+                let (changed, answer) = job(flushed).await;
+                if let Some(renamed) = changed {
+                    if let Err(e) = self.follow_open_commit(&renamed).await {
+                        tracing::error!(session = %self.ctx.id, "updating live documents: {e:#}");
                     }
                     self.broadcast_all(TREE_CHANGED);
                 }
-                // Only now: were the server to die between a rename's answer
-                // and its document moving along, offline edits couldn't follow.
                 answer();
             }
         }
@@ -845,7 +834,14 @@ impl Session {
                 Ok((open, ops::change_files(r, open, &changes, &author)?))
             })
             .await?;
-        open_commit::replace(&self.db, &self.ctx.repo, self.ctx.id, open, saved).await?;
+        // Everything logged is in git with this; the snapshots alone are enough to resume.
+        let unsaved = self.docs.values().filter(|doc| doc.unsaved.is_some());
+        let snapshots: Vec<(Uuid, Vec<u8>)> =
+            unsaved.map(|doc| (doc.doc_id, doc.snapshot())).collect();
+        let renamed = Documents::new();
+        let (db, repo, session) = (&self.db, &self.ctx.repo, self.ctx.id);
+        let now = open_commit::replace_saving(db, repo, session, open, saved, renamed, &snapshots)
+            .await?;
 
         if first.is_some() {
             db::record_edit(&self.db, self.ctx.id).await?;
@@ -854,14 +850,18 @@ impl Session {
             let Some(unsaved) = &doc.unsaved else {
                 continue;
             };
-            // Everything logged is in git now; the snapshot alone is enough to resume.
-            db::compact_live_doc(&self.db, doc.doc_id, &doc.snapshot()).await?;
             doc.logged = 0;
             let editors: Vec<String> = unsaved.editors.iter().map(|u| u.id.clone()).collect();
-            db::record_file_edits(&self.db, self.ctx.id, path, &editors).await?;
+            // With the text saved, the file can already have gone where main moved it.
+            let path = ops::name_after(&now.documents, path).unwrap_or_else(|| path.clone());
+            db::record_file_edits(&self.db, self.ctx.id, &path, &editors).await?;
             doc.unsaved = None;
         }
         self.autosave = None;
+        // What was typed can end a conflict, and the file follows main again.
+        if now.open != saved {
+            self.follow_open_commit(&now.documents).await?;
+        }
         self.broadcast_all(TREE_CHANGED);
         if self.conns.is_empty() {
             self.docs.clear();
@@ -869,43 +869,25 @@ impl Session {
         Ok(())
     }
 
-    /// Brings the documents in memory in line with git. The stored documents
-    /// of files nobody has open are left alone and brought in line when next
-    /// opened (see `load`): forgetting them would give the file a new document,
-    /// and a browser holding unsent edits to the old one would discard them.
-    async fn reset(&mut self, reset: Reset) -> Result<()> {
-        match reset {
-            Reset::Paths(paths) => {
-                for changed in &paths {
-                    for path in self.loaded_in(changed) {
-                        self.follow_git(&path).await?;
-                    }
-                }
-            }
-            Reset::Moved { from, to } => {
-                db::move_live_docs(&self.db, self.ctx.id, &from, &to).await?;
-                // Whoever has a moved file open is told where it went; the
-                // document is loaded again under its new name when they follow.
-                for path in self.loaded_in(&from) {
-                    let now = format!("{to}{}", &path[from.len()..]);
-                    self.drop_doc(&path, Kind::Moved, now.as_bytes());
-                }
-            }
-            Reset::Reconcile => {
-                let paths: Vec<String> = self.docs.keys().cloned().collect();
-                for path in &paths {
-                    self.follow_git(path).await?;
-                }
+    /// Brings the documents in memory in line with the open commit, after files
+    /// were `renamed`. The stored documents of files nobody has open are left
+    /// alone and brought in line when next opened (see `load`): forgetting them
+    /// would give the file a new document, and a browser holding unsent edits to
+    /// the old one would discard them.
+    async fn follow_open_commit(&mut self, renamed: &Documents) -> Result<()> {
+        // Whoever has a moved file open is told where it went; the document is
+        // loaded again under its new name when they follow.
+        for (path, document) in renamed {
+            match document {
+                Document::MovedTo(now) => self.drop_doc(path, Kind::Moved, now.as_bytes()),
+                Document::Dropped => self.drop_doc(path, Kind::Close, &[]),
             }
         }
+        let paths: Vec<String> = self.docs.keys().cloned().collect();
+        for path in &paths {
+            self.follow_git(path).await?;
+        }
         Ok(())
-    }
-
-    /// The documents in memory of the file `path`, or of every file in the folder `path`.
-    fn loaded_in(&self, path: &str) -> Vec<String> {
-        let folder = format!("{path}/");
-        let inside = |doc: &&String| *doc == path || doc.starts_with(&folder);
-        self.docs.keys().filter(inside).cloned().collect()
     }
 
     /// Makes a document say what git has now: a file that was overwritten (an
