@@ -205,6 +205,107 @@ pub async fn pdf(request: &Request, timeout: Duration) -> Result<Vec<u8>, Failur
     .and_then(|(reply, pdf)| answer::<Value>(reply).map(|_| pdf))
 }
 
+/// One check at a time, so that PDFs and jumps never wait for more than one of its documents.
+static CHECKING: Semaphore = Semaphore::const_new(1);
+/// How long one check may go on; what is left by then stays unchecked.
+const CHECK_FOR: Duration = Duration::from_secs(20);
+
+/// A document that compiled before and doesn't any more.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct BrokenDocument {
+    pub path: String,
+    #[ts(as = "super::export::Diagnostic")]
+    pub error: Value,
+}
+
+#[derive(Default, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct Checked {
+    pub broken: Vec<BrokenDocument>,
+    /// How many documents there was no time for.
+    #[ts(type = "number")]
+    pub unchecked: usize,
+}
+
+/// A document to check, and what it was called before.
+pub struct Document {
+    pub path: String,
+    pub was: String,
+}
+
+/// Which of `documents` compile at `before` and not at `after`.
+pub async fn check(
+    repo: PathBuf,
+    packages: PathBuf,
+    (before, after): (Oid, Oid),
+    documents: Vec<Document>,
+    timeout: Duration,
+) -> Result<Checked> {
+    let _checking = CHECKING.acquire().await?;
+    let until = Instant::now() + CHECK_FOR;
+    let mut process = None;
+    let mut checked = Checked::default();
+    for Document { path, was } in documents {
+        let mut compile = async |commit: Oid, main: &str| -> Result<Option<Result<(), Value>>> {
+            let request = Request {
+                repo: repo.clone(),
+                packages: packages.clone(),
+                job: Job {
+                    commit: commit.to_string(),
+                    main: main.to_owned(),
+                    utc_offset: 0,
+                    task: Task::Prepare,
+                },
+            };
+            let _running = RUNNING.acquire().await?;
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            let compiled = within(timeout.min(left), async {
+                // Only goes back once it has answered: one given up on must not get another job.
+                let mut running = match process.take() {
+                    Some(running) => running,
+                    None => Process::start(&request)?,
+                };
+                let reply = running.ask(&request.job).await?;
+                if reply.is_some() && running.memory() < MEMORY_LIMIT / 2 {
+                    process = Some(running);
+                }
+                Ok(reply)
+            });
+            match compiled.await.and_then(answer::<Value>) {
+                Ok(_) => Ok(Some(Ok(()))),
+                Err(Failure::Document(errors)) => {
+                    let errors = errors.as_array().cloned().unwrap_or_default();
+                    let first = errors.into_iter().find(|e| e["severity"] == "error");
+                    Ok(Some(Err(first.unwrap_or_default())))
+                }
+                Err(Failure::Limit(_)) if Instant::now() >= until => Ok(None),
+                Err(Failure::Limit(message)) => Ok(Some(Err(serde_json::json!({
+                    "severity": "error", "path": null, "line": null, "message": message, "hints": [],
+                })))),
+                Err(Failure::Other(e)) => Err(e),
+            }
+        };
+        let error = match compile(after, &path).await? {
+            Some(Ok(())) => continue,
+            Some(Err(error)) => error,
+            None => {
+                checked.unchecked += 1;
+                continue;
+            }
+        };
+        match compile(before, &was).await? {
+            Some(Ok(())) => checked.broken.push(BrokenDocument { path, error }),
+            Some(Err(_)) => {}
+            None => checked.unchecked += 1,
+        }
+    }
+    Ok(checked)
+}
+
 /// The process that has a document compiled. Jobs for the same one take turns,
 /// so a click made while it is being prepared waits for that.
 struct Kept {

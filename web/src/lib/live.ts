@@ -74,7 +74,7 @@ export type SessionNotice =
        * `discarded`: someone dropped the file's uncommitted changes.
        * Either way what was there before is saved under `saved`.
        */
-      type: 'restored' | 'discarded'
+      type: 'restored' | 'undone' | 'discarded'
       path: string
       /** For `discarded`: the name the file went back to if that undid a rename. */
       from?: string | null
@@ -241,6 +241,9 @@ export function keepUnsentTexts(
   })
 }
 
+/** Where this device keeps which folders are open in a workspace's file tree. */
+export const foldersKey = (workspace: string) => `typst-editor:folders:${workspace}`
+
 /** An unsent edit still on this device, ready to be sent if its person gets access again. */
 export type UnsentText = TypedText & { reason: 'no-access'; sessionId: string; docId: string }
 
@@ -275,8 +278,8 @@ export function deleteUnsent({ sessionId, docId, path }: UnsentText): Promise<vo
 /** Heard by every tab, the signing-out one included: a document open in any would otherwise stay. */
 export const SIGNED_OUT = 'typst-editor:signed-out'
 
-/** What this device keeps of documents, by the start of its localStorage key. */
-const KEPT_HERE = ['doc', 'unsent', 'kept', 'main', 'sending'].map((kind) => `typst-editor:${kind}:`)
+/** What this device keeps of documents and their names, by the start of its localStorage key. */
+const KEPT_HERE = ['doc', 'unsent', 'kept', 'main', 'sending', 'folders'].map((kind) => `typst-editor:${kind}:`)
 
 /** Whether forgetting everything would lose text that exists nowhere else. */
 export function hasUnsentText(): boolean {
@@ -727,7 +730,7 @@ export class SessionSocket extends Emitter {
         } else if (message.type === 'people') {
           this.people = message.people
           this.emit()
-        } else if (message.type === 'restored' || message.type === 'discarded' || message.type === 'restored_all') {
+        } else if (message.type === 'restored' || message.type === 'undone' || message.type === 'discarded' || message.type === 'restored_all') {
           this.notices = [...this.notices, { ...message, at: Date.now() }]
           this.emit()
         }

@@ -16,7 +16,7 @@ import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from './read-only'
 import { editorSetup } from '../lib/editor-setup'
-import { sharedUndo, undoManagerFor } from '../lib/undo'
+import { cursorSteps, sharedUndo, undoManagerFor } from '../lib/undo'
 import { definitionJumps } from '../lib/vim'
 
 const styles = stylex.create({ root: { height: '100%', minHeight: 0, overflow: 'hidden' } })
@@ -102,7 +102,8 @@ const fromCursor = lineNumbers({
   },
 })
 
-function watchVim(editor: EditorView, onMode: (mode: string) => void) {
+/** Reports vim's mode. Call when vim keys are turned on or off. */
+export function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   const cm = getCM(editor)
   watchKeyRepeat(editor)
   if (!cm) return
@@ -110,6 +111,11 @@ function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   cm.on('vim-mode-change', ({ mode, subMode }: { mode: string; subMode?: string }) =>
     onMode(subMode === 'linewise' ? 'visual line' : subMode === 'blockwise' ? 'visual block' : mode),
   )
+}
+
+/** Unless the person is typing in a field elsewhere, as when a file takes a while to open. */
+function takeFocus(editor: EditorView) {
+  if (!document.activeElement?.matches('input:not([type=checkbox]), textarea')) editor.focus()
 }
 
 export function CodeEditor({ handle, text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
@@ -143,7 +149,7 @@ export function CodeEditor({ handle, text, awareness, readOnly, vimKeys = false,
   const edited = useEffectEvent(() => onEdit?.())
   const modeChanged = useEffectEvent((mode: string) => onVimMode?.(mode))
   const start = useEffectEvent((editor: EditorView) => {
-    if (autoFocus) editor.focus()
+    if (autoFocus) takeFocus(editor)
     cursorMoved(placeOf(editor.state))
   })
   const vimAtStart = useEffectEvent(() => (vimKeys ? vim() : []))
@@ -160,7 +166,8 @@ export function CodeEditor({ handle, text, awareness, readOnly, vimKeys = false,
           keys.current.of(vimAtStart()),
           keyRepeat,
           definitionJumps,
-          sharedUndo(text),
+          sharedUndo(undoManagerFor(text)),
+          cursorSteps(text),
           // Before the line numbers, so it is left of them. There with nothing to compare too,
           // so the text doesn't move when Edit is pressed.
           changeGutter,
@@ -223,7 +230,7 @@ export function CodeEditor({ handle, text, awareness, readOnly, vimKeys = false,
     if (!editor || !goTo) return
     const at = offsetOf(editor.state.doc, goTo)
     editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
-    editor.focus()
+    takeFocus(editor)
   }, [goTo])
 
   // Also for each new editor, so the same dependencies as the one that makes it.
