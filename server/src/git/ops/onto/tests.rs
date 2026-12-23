@@ -242,3 +242,22 @@ fn open_files_that_main_swaps_get_new_documents() -> Result<()> {
     assert_eq!(documents, [dropped("a.typ"), dropped("b.typ")]);
     Ok(())
 }
+
+#[test]
+fn a_file_put_where_main_moved_one_away_does_not_follow() -> Result<()> {
+    let sides = Sides::new()?;
+    let start = sides.change("main", &Files::new(), START)?;
+    let main = sides.change("main", &start, "mv a.typ c.typ")?;
+    let ours = sides.change("ours", &start, "mv a.typ t; mv b.typ a.typ; mv t b.typ")?;
+    let mut moved = sides.move_onto(&start, &main, &ours)?;
+    for _ in 0..2 {
+        let clashes: Vec<String> = moved.clashes.iter().map(show).collect();
+        assert_eq!(clashes, ["a.typ|c.typ|a.typ"]);
+        assert_eq!(moved.ours, ours);
+        moved = sides.move_onto(&moved.base, &main, &moved.ours)?;
+    }
+    let (base, kept) = settled(&moved, &main, &moved.clashes[0], false);
+    let after = sides.move_onto(&base, &main, &kept)?;
+    ensure!(after.clashes.is_empty() && after.ours == ours);
+    Ok(())
+}
