@@ -95,6 +95,8 @@ function offset(doc: Text, { line, character }: Position) {
 }
 
 async function docsAt(view: EditorView, pos: number): Promise<Tooltip | null> {
+  // On something shown between the lines, the position is that of the code after it.
+  if (view.contentDOM.querySelector(':scope > [contenteditable=false]:hover')) return null
   const plugin = LSPPlugin.get(view)
   if (!plugin) return null
   plugin.client.sync()
