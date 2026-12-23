@@ -16,6 +16,8 @@ export const shared = stylex.create({
   disabled: { opacity: 0.42 },
   truncate: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   grow: { flexGrow: 1, minWidth: 0 },
+  /** Around an icon beside text that may wrap: as tall as one line, so the icon is centered on the first. */
+  firstLine: { display: 'grid', placeItems: 'center', flexShrink: 0, height: '1lh' },
   code: { fontFamily: font.code },
   inlineCode: { fontFamily: font.inline },
   /** The one you're looking at, among tabs or views: raised off a gray strip. Rows in a list fill with gray instead. */
@@ -36,4 +38,10 @@ export const shared = stylex.create({
   fieldHovered: { borderColor: color.ink3 },
   fieldFocused: { borderColor: color.accentText },
   fieldInvalid: { borderColor: color.bad },
+  /** Behind an image: shows what is transparent. Light in both themes, so that dark drawings stay readable. */
+  checkered: {
+    backgroundColor: 'oklch(1 0 0)',
+    backgroundImage: 'repeating-conic-gradient(oklch(0.93 0 0) 0 25%, transparent 0 50%)',
+    backgroundSize: '16px 16px',
+  },
 })

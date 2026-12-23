@@ -1,0 +1,270 @@
+import { compareLines } from './compare-lines'
+import { type BufferFile, type BufferLine, linesOf, quietRuns } from './diff-buffer'
+
+/** A file's lines in the buffer, from a position in it on. */
+export type Section = {
+  file: BufferFile
+  lines: BufferLine[]
+  from: number
+  /** The file's text now, which the lines that aren't removed show; not there when a note is shown instead. */
+  source?: string
+}
+
+/** One stretch of a text replaced. */
+export type Edit = {
+  at: number
+  remove: number
+  insert: string
+  /** How much later in `insert` the text comes that was asked for; negative if its start was left out. */
+  lead?: number
+}
+
+/** The edit without what the one before it in the same text already replaced; null if nothing is left of it. */
+export function afterEdit(edit: Edit, before: Edit | undefined): Edit | null {
+  const from = before ? Math.max(edit.at, before.at + before.remove) : edit.at
+  if (from === edit.at) return edit
+  const remove = Math.max(edit.at + edit.remove - from, 0)
+  return remove > 0 || edit.insert ? { ...edit, at: from, remove } : null
+}
+
+export const applyEdit = (text: string, { at, remove, insert }: Edit) => text.slice(0, at) + insert + text.slice(at + remove)
+
+/** What was replaced to get from one text to the other. */
+export function editBetween(old: string, next: string): Edit {
+  const most = Math.min(old.length, next.length)
+  let start = 0
+  while (start < most && old[start] === next[start]) start++
+  let end = 0
+  while (end < most - start && old[old.length - 1 - end] === next[next.length - 1 - end]) end++
+  return { at: start, remove: old.length - start - end, insert: next.slice(start, next.length - end) }
+}
+
+/** Where a place in a text is after an edit. */
+export function moveThrough(offset: number, { at, remove, insert }: Edit) {
+  if (offset <= at) return offset
+  return offset >= at + remove ? offset - remove + insert.length : at
+}
+
+/** Where places in `old` are in `next`, which can differ from it in several places. A place in an unchanged line stays in that line. */
+export function moverBetween(old: string, next: string): (offset: number) => number {
+  const edit = editBetween(old, next)
+  const from = edit.at === 0 ? 0 : old.lastIndexOf('\n', edit.at - 1) + 1
+  const lineEnd = old.indexOf('\n', edit.at + edit.remove)
+  const after = lineEnd < 0 ? 0 : old.length - lineEnd
+  const [before, now] = [old, next].map((text) => text.slice(from, text.length - after).split('\n'))
+  const parts = old && (before.length > 1 || now.length > 1) ? compareLines(before, now, 200) : null
+  if (!parts) return (offset) => moveThrough(offset, edit)
+
+  const textOf = (lines: string[]) => lines.map((line) => `${line}\n`).join('')
+  /** Stretches of `old` up to `end`, and how places in each move. */
+  const stretches: { end: number; by: number; edit: Edit }[] = [{ end: from, by: 0, edit: { at: from, remove: 0, insert: '' } }]
+  let [at, by] = [from, 0]
+  const add = (was: string, is: string) => {
+    const change = editBetween(was, is)
+    stretches.push({ end: at + was.length, by, edit: { ...change, at: at + change.at } })
+    at += was.length
+    by += is.length - was.length
+  }
+  for (let i = 0; i < parts.length; i++) {
+    const { added, removed, value } = parts[i]
+    const text = textOf(value)
+    if (removed) add(text, parts[i + 1]?.added ? textOf(parts[++i].value) : '')
+    else if (added) add('', text)
+    else add(text, text)
+  }
+  return (offset) => {
+    const stretch = stretches.find(({ end }) => offset < end)
+    return Math.min(stretch ? moveThrough(offset, stretch.edit) + stretch.by : offset + by, next.length)
+  }
+}
+
+export function sectionsOf(files: BufferFile[], readLines = linesOf): Section[] {
+  const sections: Section[] = []
+  let from = 0
+  for (const file of files) {
+    const section = { file, lines: readLines(file), from, source: 'note' in file ? undefined : file.after }
+    sections.push(section)
+    from = endOf(section) + 1
+  }
+  return sections
+}
+
+export const endOf = ({ lines, from }: Section) => from + lines.reduce((sum, { text }) => sum + text.length + 1, 0) - 1
+
+export const textOf = (sections: Section[]) => sections.flatMap(({ lines }) => lines.map(({ text }) => text)).join('\n')
+
+type Row = { index: number; from: number; to: number; isCurrent: boolean; /** Where a current line is in the source. */ at: number }
+const found = new WeakMap<Section, Row[]>()
+
+function rowsOf(section: Section): Row[] {
+  let rows = found.get(section)
+  if (rows) return rows
+  let from = section.from
+  let at = 0
+  rows = section.lines.map(({ kind, text }, index) => {
+    const isCurrent = kind === 'same' || kind === 'added'
+    const row = { index, from, to: from + text.length, isCurrent, at }
+    from = row.to + 1
+    if (isCurrent) at += text.length + 1
+    return row
+  })
+  found.set(section, rows)
+  return rows
+}
+const foundCurrent = new WeakMap<Section, Row[]>()
+function currentRows(section: Section): Row[] {
+  let rows = foundCurrent.get(section)
+  if (!rows) foundCurrent.set(section, (rows = rowsOf(section).filter((row) => row.isCurrent)))
+  return rows
+}
+
+export type Place = { path: string; offset: number }
+
+/** The place in a file that a position in the buffer shows; null in a removed line or a note. */
+export function placeAt(sections: Section[], pos: number): Place | null {
+  const section = sections.findLast(({ from }) => from <= pos)
+  const row = section && currentRows(section).find(({ from, to }) => from <= pos && pos <= to)
+  return row ? { path: section.file.path, offset: row.at + pos - row.from } : null
+}
+
+export function positionOf(sections: Section[], { path, offset }: Place): number | null {
+  const section = sections.find(({ file }) => file.path === path)
+  const row = section && currentRows(section).findLast(({ at }) => at <= offset)
+  return row ? Math.min(row.from + offset - row.at, row.to) : null
+}
+
+/**
+ * What replacing a stretch of the buffer means for the text of one of its
+ * files: removed lines in the stretch aren't part of it. Null if nothing in
+ * the stretch can change.
+ */
+export function editIn(section: Section, from: number, to: number, insert: string, isLast: boolean, isReplacing = false): Edit | null {
+  const { source } = section
+  if (source === undefined) return null
+  const rows = rowsOf(section)
+  const current = currentRows(section)
+  const isAtEnd = (row: Row) => row === current.at(-1)
+
+  if (from === to) {
+    const row = rows.find((r) => r.from <= from && from <= r.to)
+    if (!row || insert === '') return null
+    if (row.isCurrent) return closed(source, { at: row.at + from - row.from, remove: 0, insert }, isAtEnd(row))
+    // A new line after a removed one goes above the line that comes next.
+    if (from !== row.to || !insert.startsWith('\n')) return null
+    const next = current.find((r) => r.from > from)
+    if (next) return { at: next.at, remove: 0, insert: `${insert.slice(1)}\n`, lead: -1 }
+    const last = current.at(-1)
+    return last ? closed(source, { at: last.at + last.to - last.from, remove: 0, insert }, true) : null
+  }
+
+  const start = rows.find((r) => r.to === from)
+  const after = start && rows[start.index + 1]
+  if (start && after && to === after.from && (!start.isCurrent || !after.isCurrent)) {
+    // Only the line break beside a removed line: join the current lines on both sides of it.
+    if (!start.isCurrent && !after.isCurrent) return null
+    const above = current.findLast((r) => r.to <= from)
+    const below = current.find((r) => r.from >= to)
+    return above && below ? { at: below.at - 1, remove: 1, insert } : null
+  }
+
+  const touched = current.filter((r) => r.from <= to && r.to >= from)
+  if (touched.length === 0) return null
+  const [first, last] = [touched[0], touched.at(-1)!]
+  let begin = first.at + Math.max(from - first.from, 0)
+  let end = last.at + Math.min(to, last.to) - last.from
+  let text = insert
+  let lead = 0
+  if (from <= first.from && (to > last.to || (to === last.to && isLast && from < first.from && last.index === rows.length - 1))) {
+    // Whole lines, with the line break after them.
+    if (end < source.length) end++
+    else if (begin > 0) begin--
+    if (text && !text.endsWith('\n') && !isAtEnd(last)) text += '\n'
+    else if (text && isAtEnd(last)) {
+      const hasBreak = end > last.at + last.to - last.from
+      // Past the last line, the line break only keeps the next file apart.
+      if (hasBreak || to > last.to) text = text.replace(/\n$/, '')
+      const isClosed = text.endsWith('\n')
+      if (hasBreak) text += '\n'
+      else if (begin < first.at) {
+        text = `\n${text}`
+        lead = 1
+      }
+      if (isClosed && to === last.to) return { at: begin, remove: end - begin, insert: text, lead }
+    }
+  }
+  // All of the file, with its last line break, which isn't shown.
+  if (!isReplacing && from === first.from && first.index === 0 && to === last.to && last.index === rows.length - 1 && /[^\n]\n$/.test(insert)) {
+    return { at: 0, remove: source.length, insert }
+  }
+  if (begin === end && !(from >= first.from && from <= first.to)) return null
+  const edit = { at: begin, remove: end - begin, insert: text, lead }
+  return isReplacing ? edit : closed(source, edit, isAtEnd(last))
+}
+
+/** The last line break of a file isn't shown as a line, so an empty last line needs one more. */
+function closed(source: string, edit: Edit, isAtEnd: boolean): Edit {
+  if (!isAtEnd || source.endsWith('\n')) return edit
+  const next = applyEdit(source, edit)
+  return next.endsWith('\n') && edit.at + edit.remove === source.length ? { ...edit, insert: `${edit.insert}\n` } : edit
+}
+
+/**
+ * The sections if the buffer itself changes as asked: an edit within the
+ * current lines of one file, or of whole ones. Its lines aren't compared
+ * again yet. Null if removed lines are in the way.
+ */
+export function editInPlace(sections: Section[], from: number, to: number, insert: string, source: string): Section[] | null {
+  const index = sections.findLastIndex((s) => s.from <= from)
+  const section = sections[index]
+  const rows = rowsOf(section)
+  const first = rows.findIndex((r) => r.from <= from && from <= r.to)
+  let last = rows.findIndex((r) => r.from <= to && to <= r.to)
+  let lines: string[]
+  const isWhole = from === rows[first]?.from && to > from && (last < 0 ? to === endOf(section) + 1 : rows[last].from === to) && (insert === '' || insert.endsWith('\n'))
+  if (first < 0) return null
+  if (isWhole) {
+    last = (last < 0 ? rows.length : last) - 1
+    lines = insert === '' ? [] : insert.slice(0, -1).split('\n')
+    if (lines.length + rows.length - (last - first + 1) === 0) return null
+  } else {
+    if (last < 0) return null
+    lines = (section.lines[first].text.slice(0, from - rows[first].from) + insert + section.lines[last].text.slice(to - rows[last].from)).split('\n')
+  }
+  if (!rows.slice(first, last + 1).every((r) => r.isCurrent)) return null
+  const isSame = first === last && lines.length === 1 && lines[0] === section.lines[first].text
+  const edited = lines.map((text): BufferLine => ({ kind: isSame ? section.lines[first].kind : 'added', text, words: [] }))
+  const next = { ...section, source, lines: [...section.lines.slice(0, first), ...edited, ...section.lines.slice(last + 1)] }
+  const by = insert.length - (to - from)
+  return sections.map((s, i) => (i < index ? s : i === index ? next : { ...s, from: s.from + by }))
+}
+
+export type Fold = { from: number; to: number }
+
+function runsOf(section: Section): Fold[] {
+  const rows = rowsOf(section)
+  return quietRuns(section.lines).map(({ first, last }) => ({ from: rows[first].from, to: rows[last].to }))
+}
+
+/** What to fold: in a file that just came, every unchanged run; in others only what was folded. */
+export function foldsAfter(old: Section[], next: Section[], folds: Fold[]): Fold[] {
+  return next.flatMap((section) => {
+    const before = old.find((s) => s.file.path === section.file.path)
+    if (before?.source === undefined || section.source === undefined) return runsOf(section)
+    const move = moverBetween(before.source, section.source)
+    const was = folds.flatMap((fold) => {
+      const rows = currentRows(before).filter((r) => r.from >= fold.from && r.to <= fold.to)
+      if (rows.length === 0) return []
+      const last = rows.at(-1)!
+      return { from: move(rows[0].at), to: move(last.at + last.to - last.from) }
+    })
+    if (was.length === 0) return []
+    const rows = rowsOf(section)
+    return quietRuns(section.lines).flatMap((run) => {
+      const lines = rows.slice(run.first, run.last + 1)
+      return was.flatMap(({ from, to }) => {
+        const inside = lines.filter((r) => r.at >= from && r.at + r.to - r.from <= to)
+        return inside.length > 3 ? { from: inside[0].from, to: inside.at(-1)!.to } : []
+      })
+    })
+  })
+}

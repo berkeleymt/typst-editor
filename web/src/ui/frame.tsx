@@ -11,8 +11,9 @@ const styles = stylex.create({
   group: { display: 'flex', alignItems: 'center', gap: 4 },
   // No narrower than its buttons: only the `Where` in it gives up room.
   grow: { flexGrow: 1, minWidth: 'min-content' },
+  // The window shows around what is in it, except where the status bar is.
   body: { display: 'flex', flexGrow: 1, minHeight: 0, paddingInline: 8 },
-  last: { paddingBottom: 8 },
+  noStatus: { paddingBottom: 8 },
   islands: { display: 'flex', flexGrow: 1, flexBasis: 0, minWidth: 0, minHeight: 0 },
   sheet: {
     display: 'flex',
@@ -42,7 +43,7 @@ const styles = stylex.create({
 type FrameProps = {
   /** The title bar's contents, evenly spaced: usually a `Where`, then buttons. Things that belong together go in a `BarGroup`. */
   bar: ReactNode
-  /** Before the main content: the files' `Pane` and its resize handle. */
+  /** Beside the children: a `raised` pane and its resize handle. */
   side?: ReactNode
   /** Below everything: a `StatusBar`. */
   status?: ReactNode
@@ -51,12 +52,12 @@ type FrameProps = {
   children: ReactNode
 }
 
-/** Every screen: a gray window with one sheet, or several islands, set into it. */
+/** Every screen: a gray window with one sheet set into it, or several `islands`. */
 export function Frame({ bar, side, status, islands, children }: FrameProps) {
   return (
     <div {...stylex.props(styles.window)}>
       <header {...stylex.props(styles.bar)}>{bar}</header>
-      <div {...stylex.props(styles.body, !status && styles.last)}>
+      <div {...stylex.props(styles.body, !status && styles.noStatus)}>
         {side}
         <main {...stylex.props(islands ? styles.islands : styles.sheet)}>{children}</main>
       </div>

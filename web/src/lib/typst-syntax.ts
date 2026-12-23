@@ -1,18 +1,21 @@
 /** Colors for Typst source. Line by line and approximate, so it never holds up typing. */
-import { type IndentContext, StreamLanguage, type StreamParser } from '@codemirror/language'
+import { type IndentContext, StreamLanguage, type StreamParser, StringStream } from '@codemirror/language'
+import type { Text } from '@codemirror/state'
 import { tags } from '@lezer/highlight'
 
 type Mode = 'markup' | 'code' | 'math'
+/** Inside a `#…` that is not in brackets here. A statement, like `#let`, has spaces in it; an expression ends at one. */
+type Inline = false | 'expression' | 'statement'
 type State = {
   /** The innermost bracket or `$` we are in, last. `indent` is that of the line it is on,
-   *  and `nested` counts the brackets in its text that are only text, as in `[see [1]]`. */
-  stack: { mode: Mode; close: string; indent: number; nested?: number }[]
+   *  and `nested` counts the brackets in its text that are only text, as in `[see [1]]`.
+   *  `after` is what goes on once it closes. */
+  stack: { mode: Mode; close: string; indent: number; nested?: number; after?: Inline }[]
   /** How many of `stack` were open before this line and still are. */
   older: number
   /** The indentation of the line with the outermost bracket that this line closes, if that is another line. */
   closed: number | null
-  /** Inside a `#…` expression that has no brackets of its own yet. */
-  inline: boolean
+  inline: Inline
   comment: number
   /** What closes the raw text or string we are in. */
   raw: string | null
@@ -21,7 +24,16 @@ type State = {
 const KEYWORDS =
   /^(?:let|set|show|if|else|for|in|while|break|continue|return|import|include|as|context|and|or|not|none|auto|true|false)(?![\w-])/
 
+const STATEMENT = /^(?:let|set|show|if|for|while|import|include|return|context)\b/
+
 const mode = (state: State): Mode => (state.inline ? 'code' : (state.stack.at(-1)?.mode ?? 'markup'))
+
+/** What the editor's commands for comments and brackets go by. */
+export const typstTokens = {
+  commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
+  closeBrackets: { brackets: ['(', '[', '{', '"', '$'] },
+  indentOnInput: /^\s*[)\]}]$/,
+}
 
 function startLine(state: State) {
   state.older = state.stack.length
@@ -32,11 +44,7 @@ const parser: StreamParser<State> = {
   name: 'typst',
   startState: () => ({ stack: [], older: 0, closed: null, inline: false, comment: 0, raw: null }),
   copyState: (s) => ({ ...s, stack: s.stack.slice() }),
-  languageData: {
-    commentTokens: { line: '//', block: { open: '/*', close: '*/' } },
-    closeBrackets: { brackets: ['(', '[', '{', '"', '$'] },
-    indentOnInput: /^\s*[)\]}]$/,
-  },
+  languageData: typstTokens,
   blankLine: startLine,
   indent(state, after, { simulatedBreak, unit }: IndentContext) {
     const top = state.stack.at(-1)
@@ -96,7 +104,10 @@ const parser: StreamParser<State> = {
       }
       if (top.close === '$') return 'math'
       // `#f(..)` may go on with `[..]`, `(..)` or `.field`; anything else is back to text.
-      state.inline = mode({ ...state, inline: false }) !== 'code' && /[[(.]/.test(stream.peek() ?? '')
+      // So may a statement: `#let f(..) = ..`, `#if a [..] else [..]`.
+      const goesOn = top.after === 'statement' && (top.close === ')' || stream.match(/^\s*else\b/, false))
+      if (goesOn) state.inline = 'statement'
+      else state.inline = mode({ ...state, inline: false }) !== 'code' && /[[(.]/.test(stream.peek() ?? '') && 'expression'
       return 'bracket'
     }
 
@@ -113,7 +124,7 @@ const parser: StreamParser<State> = {
       if (stream.sol() && stream.match(/^\s*=+\s.*/)) return 'heading'
       if (stream.sol() && stream.match(/^\s*[-+/]\s/)) return 'keyword'
       if (stream.match('#')) {
-        state.inline = true
+        state.inline = stream.match(STATEMENT, false) ? 'statement' : 'expression'
         return 'keyword'
       }
       if (stream.match('$')) {
@@ -135,7 +146,7 @@ const parser: StreamParser<State> = {
 
     if (now === 'math') {
       if (stream.match('#')) {
-        state.inline = true
+        state.inline = stream.match(STATEMENT, false) ? 'statement' : 'expression'
         return 'keyword'
       }
       if (stream.match(/^"[^"]*"?/)) return 'string'
@@ -145,10 +156,7 @@ const parser: StreamParser<State> = {
     }
 
     if (stream.eatSpace()) {
-      // `#name text`: the expression ends at the space, unless a statement keyword started it.
-      if (state.inline && !/#(?:let|set|show|if|for|while|import|include|return|context)\b/.test(stream.string.slice(0, stream.pos))) {
-        state.inline = false
-      }
+      if (state.inline === 'expression') state.inline = false
       return null
     }
     if (stream.match('"')) {
@@ -160,12 +168,12 @@ const parser: StreamParser<State> = {
     if (stream.match(/^[\p{L}_][\p{L}\p{N}_-]*(?=[([])/u)) return 'function'
     if (stream.match(/^[\p{L}_][\p{L}\p{N}_-]*(?=\s*:)/u)) return 'propertyName'
     if (stream.match(/^[\p{L}_][\p{L}\p{N}_-]*/u)) {
-      if (state.inline && !/[\s.([=]/.test(stream.peek() ?? ' ')) state.inline = false
+      if (state.inline === 'expression' && !/[\s.([=]/.test(stream.peek() ?? ' ')) state.inline = false
       return 'variableName'
     }
     const open = stream.next()!
     if (open === '(' || open === '{' || open === '[') {
-      state.stack.push({ mode: open === '[' ? 'markup' : 'code', close: { '(': ')', '{': '}', '[': ']' }[open], indent: stream.indentation() })
+      state.stack.push({ mode: open === '[' ? 'markup' : 'code', close: { '(': ')', '{': '}', '[': ']' }[open], indent: stream.indentation(), after: state.inline })
       state.inline = false
       return 'bracket'
     }
@@ -190,3 +198,18 @@ export const typstCode = StreamLanguage.define({
   name: 'typst-code',
   startState: (): State => ({ stack: [{ mode: 'code', close: '', indent: 0 }], older: 0, closed: null, inline: false, comment: 0, raw: null }),
 })
+
+/** The first line from `from` on that ends in text, where a `#…` can follow, and not inside code, math, raw text or a comment. */
+export function lineEndingInText(doc: Text, from: number) {
+  const state = parser.startState!(2)
+  for (let n = 1; n <= doc.lines; n++) {
+    const stream = new StringStream(doc.line(n).text, 2, 2)
+    while (!stream.eol()) {
+      stream.start = stream.pos
+      parser.token(stream, state)
+      if (stream.pos === stream.start) stream.next()
+    }
+    if (n >= from && state.comment === 0 && !state.raw && mode({ ...state, inline: false }) === 'markup') return doc.line(n)
+  }
+  return doc.line(from)
+}

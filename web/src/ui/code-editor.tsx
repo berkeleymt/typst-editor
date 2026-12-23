@@ -1,22 +1,25 @@
 import { indentWithTab } from '@codemirror/commands'
 import { type Diagnostic, setDiagnostics } from '@codemirror/lint'
-import { Compartment, EditorState, type Extension, type Text } from '@codemirror/state'
-import { EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
+import { Compartment, EditorState, type Extension, Text } from '@codemirror/state'
+import { type Command, EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useEffectEvent, useRef } from 'react'
+import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useRef } from 'react'
 import { yCollab } from 'y-codemirror.next'
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
+import { compareWith } from '../lib/changes'
 import { typstFolding } from '../lib/typst-folding'
-import { typstSyntax } from '../lib/typst-syntax'
-import { changeGutter, compareWith } from './change-gutter'
+import { lineEndingInText, typstSyntax } from '../lib/typst-syntax'
+import { changeGutter } from './change-gutter'
 import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from './read-only'
+import { Jumps } from '../lib/jumps'
 import { editorSetup } from '../lib/editor-setup'
-import { sharedUndo, undoManagerFor } from '../lib/undo'
+import { cursorSteps, sharedUndo, undoManagerFor } from '../lib/undo'
+import { definitionJumps } from '../lib/vim'
 
 const styles = stylex.create({ root: { height: '100%', minHeight: 0, overflow: 'hidden' } })
 
@@ -24,9 +27,19 @@ export type Place = { line: number; column: number }
 /** Something wrong with a stretch of the text. */
 export type Mark = Place & { endLine: number; endColumn: number; severity: 'error' | 'warning'; message: string }
 
+export type EditorHandle = {
+  run: (command: Command) => void
+  /** Puts Typst markup on a line of its own: the cursor's if that is blank, else a new one below it and any code around it. */
+  insertLine: (line: string) => void
+}
+
 type Props = {
+  handle?: Ref<EditorHandle>
   /** The shared text; the editor is bound to it both ways. */
   text: Y.Text
+  path?: string
+  /** Where vim's Ctrl+O goes. Leave out to keep it in this editor. */
+  jumps?: Jumps
   /** Carries everyone's cursors. */
   awareness: Awareness
   /** Only to read. The words answer someone who tries to type. */
@@ -94,7 +107,8 @@ const fromCursor = lineNumbers({
   },
 })
 
-function watchVim(editor: EditorView, onMode: (mode: string) => void) {
+/** Reports vim's mode. Call when vim keys are turned on or off. */
+export function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   const cm = getCM(editor)
   watchKeyRepeat(editor)
   if (!cm) return
@@ -104,7 +118,12 @@ function watchVim(editor: EditorView, onMode: (mode: string) => void) {
   )
 }
 
-export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
+/** Unless the person is typing in a field elsewhere, as when a file takes a while to open. */
+function takeFocus(editor: EditorView) {
+  if (!document.activeElement?.matches('input:not([type=checkbox]), textarea')) editor.focus()
+}
+
+export function CodeEditor({ handle, text, path = '', jumps, awareness, readOnly, vimKeys = false, relativeNumbers = false, language, compareTo, autoFocus = true, goTo, marks, onEdit, onCursor, onVimMode }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const keys = useRef(new Compartment())
@@ -112,27 +131,56 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
   const comparison = useRef(new Compartment())
   const isRelative = useRef(relativeNumbers)
 
+  useImperativeHandle(handle, () => ({
+    run: (command) => {
+      const editor = view.current
+      if (!editor) return
+      // First, as a command can put the focus somewhere else.
+      editor.focus()
+      command(editor)
+    },
+    insertLine: (added) => {
+      const editor = view.current
+      if (!editor) return
+      const { doc, selection } = editor.state
+      const line = lineEndingInText(doc, doc.lineAt(selection.main.head).number)
+      const insert = line.text.trim() ? `\n${added}` : added
+      editor.dispatch({ changes: { from: line.to, insert }, selection: { anchor: line.to + insert.length }, scrollIntoView: true })
+      editor.focus()
+    },
+  }))
+
   const cursorMoved = useEffectEvent((place: Place) => onCursor?.(place))
   const edited = useEffectEvent(() => onEdit?.())
   const modeChanged = useEffectEvent((mode: string) => onVimMode?.(mode))
   const start = useEffectEvent((editor: EditorView) => {
-    if (autoFocus) editor.focus()
+    if (autoFocus) takeFocus(editor)
     cursorMoved(placeOf(editor.state))
   })
   const vimAtStart = useEffectEvent(() => (vimKeys ? vim() : []))
+  const jumpsAtStart = useEffectEvent(() => ({ jumps: jumps ?? new Jumps(), path }))
   const comparedAtStart = useEffectEvent(() => compareWith(compareTo ?? null))
 
   useEffect(() => {
+    // Its length can differ from the string's: a Windows line ending counts as one.
+    const doc = Text.of(text.toString().split(/\r\n?|\n/))
+    const { jumps, path } = jumpsAtStart()
+    const cursor = jumps.startIn(path, doc.length)
     const editor = new EditorView({
       parent: parent.current!,
+      scrollTo: cursor > 0 ? EditorView.scrollIntoView(cursor, { y: 'center' }) : undefined,
       state: EditorState.create({
-        doc: text.toString(),
+        doc,
+        selection: { anchor: cursor },
         extensions: [
           // Before editorSetup, so vim's keys win over the default keymap.
           readOnly === undefined ? [] : readOnlyText(readOnly),
           keys.current.of(vimAtStart()),
           keyRepeat,
-          sharedUndo(text),
+          jumps.extension,
+          definitionJumps,
+          sharedUndo(undoManagerFor(text)),
+          cursorSteps(text),
           // Before the line numbers, so it is left of them. There with nothing to compare too,
           // so the text doesn't move when Edit is pressed.
           changeGutter,
@@ -164,6 +212,7 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
     const onText = (event: Y.YTextEvent) => event.transaction.local && edited()
     text.observe(onText)
     view.current = editor
+    jumps.follow(editor, path)
     start(editor)
     watchVim(editor, (mode) => modeChanged(mode))
     return () => {
@@ -194,8 +243,8 @@ export function CodeEditor({ text, awareness, readOnly, vimKeys = false, relativ
     const editor = view.current
     if (!editor || !goTo) return
     const at = offsetOf(editor.state.doc, goTo)
-    editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
-    editor.focus()
+    editor.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }), userEvent: 'select' })
+    takeFocus(editor)
   }, [goTo])
 
   // Also for each new editor, so the same dependencies as the one that makes it.

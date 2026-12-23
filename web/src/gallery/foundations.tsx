@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useState } from 'react'
 
-import { File, FileText, Folder, GitCommitHorizontal, History, Image, PanelLeft, Search, Settings, Users } from '../ui/icons'
+import { File, FileText, Folder, GitCommitHorizontal, History, Image, Search, Settings, Users } from '../ui/icons'
 import { Button } from '../ui/button'
 import { color, font, motion, radius, syntax, text } from '../ui/tokens.stylex'
 import { Panel, Row, Section } from './frame'
@@ -15,7 +15,8 @@ const styles = stylex.create({
   light: { colorScheme: 'light', color: color.ink },
   dark: { colorScheme: 'dark', color: color.ink },
   swatches: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: 12 },
-  chip: { height: 44, borderRadius: radius.control, boxShadow: `inset 0 0 0 1px ${color.line}`, marginBottom: 6 },
+  swatch: { display: 'flex', flexDirection: 'column', gap: 6 },
+  chip: { height: 44, borderRadius: radius.control, boxShadow: `inset 0 0 0 1px ${color.line}` },
   fill: (value: string) => ({ backgroundColor: value }),
   muted: { color: color.ink3 },
   small: { fontSize: text.small },
@@ -40,6 +41,10 @@ const colors: [string, string][] = [
   ['Accent', color.accent],
   ['Selected', color.accentSoft],
   ['Added, saved', color.ok],
+  ['Edited', color.changed],
+  ['Edited, in a diff', color.diffEdited],
+  ['Added, in a diff', color.diffAdded],
+  ['Deleted, in a diff', color.diffDeleted],
   ['Warning', color.warn],
   ['Error, deleted', color.bad],
 ]
@@ -56,7 +61,7 @@ function Swatches({ list }: { list: [string, string][] }) {
   return (
     <div {...stylex.props(styles.swatches)}>
       {list.map(([name, value]) => (
-        <div key={name}>
+        <div key={name} {...stylex.props(styles.swatch)}>
           <div {...stylex.props(styles.chip, styles.fill(value))} />
           <span {...stylex.props(styles.small)}>{name}</span>
         </div>
@@ -115,9 +120,9 @@ export function Foundations() {
           </div>
         </div>
       </Section>
-      <Section title="Icons" note="Phosphor, 16px beside text and 14px inside small controls.">
+      <Section title="Icons" note="From Zed, 16px beside text and 14px inside small controls.">
         <div {...stylex.props(styles.icons)}>
-          {[Folder, FileText, File, Image, Search, History, GitCommitHorizontal, Users, PanelLeft, Settings].map((Icon, i) => (
+          {[Folder, FileText, File, Image, Search, History, GitCommitHorizontal, Users, Settings].map((Icon, i) => (
             <Icon key={i} size={16} />
           ))}
         </div>

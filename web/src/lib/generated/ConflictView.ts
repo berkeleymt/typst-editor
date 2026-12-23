@@ -10,36 +10,19 @@ export type ConflictView = {
  */
 edited_by: Array<FileEditor>, path: string, 
 /**
- * The version both sides started from; `None` if the file didn't exist
- * then or isn't text.
+ * What the default branch renamed the file to, if the session gave it another name.
  */
-base: string | null, 
+theirs_path: string | null, 
 /**
- * The session's version; `None` if the session deleted it or it isn't text.
+ * Identifies what the session has there, a deletion included, to send
+ * back when settling so that text typed since isn't overwritten.
  */
-mine: string | null, 
+mine_version: string, 
 /**
- * The default branch's version, likewise.
+ * The same for the default branch.
  */
-theirs: string | null, 
+theirs_version: string, } & ({ "kind": "texts", 
 /**
- * Identifies the default branch's version, to send back when settling
- * with merged text; `None` if the default branch deleted the file.
+ * The file cut into what merges by itself and what is to be settled.
  */
-theirs_version: string | null, 
-/**
- * Identifies the session's version, to send back when settling so that
- * text typed since isn't overwritten; `None` if the session deleted the file.
- */
-mine_version: string | null, 
-/**
- * Set when one side has a folder where the other has a file: which side
- * the folder is on. That side's text is `None`; taking it takes the
- * folder and drops the other side's file.
- */
-folder: Side | null, 
-/**
- * The file cut into what merges by itself and what is to be settled;
- * `None` if either side isn't text.
- */
-parts: Array<Part> | null, };
+parts: Array<Part>, } | { "kind": "sides", mine: Side, theirs: Side, });

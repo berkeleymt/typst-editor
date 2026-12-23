@@ -100,37 +100,6 @@ pub async fn live_docs_with_updates(db: &PgPool, session_id: Uuid) -> Result<Vec
     .await?)
 }
 
-/// Moves the live documents at `from`, or under it if it is a folder, to `to`,
-/// keeping their ids: they are the same documents under a new name.
-pub async fn move_live_docs(db: &PgPool, session_id: Uuid, from: &str, to: &str) -> Result<()> {
-    let (from_folder, to_folder) = (format!("{from}/"), format!("{to}/"));
-    let mut tx = db.begin().await?;
-    // Leftovers of files that used to be at the target.
-    sqlx::query(
-        "DELETE FROM live_docs
-         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
-    )
-    .bind(session_id)
-    .bind(to)
-    .bind(&to_folder)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE live_docs
-         SET path = CASE WHEN path = $2 THEN $4 ELSE $5 || substr(path, length($3) + 1) END
-         WHERE session_id = $1 AND (path = $2 OR starts_with(path, $3))",
-    )
-    .bind(session_id)
-    .bind(from)
-    .bind(&from_folder)
-    .bind(to)
-    .bind(&to_folder)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
 /// Where the document `doc_id` lives now, if the session still has it.
 pub async fn live_doc_path(db: &PgPool, session_id: Uuid, doc_id: Uuid) -> Result<Option<String>> {
     Ok(

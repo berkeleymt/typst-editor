@@ -1,38 +1,49 @@
 import * as stylex from '@stylexjs/stylex'
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { Button, Tab, TabList, Tabs } from 'react-aria-components'
 
+import { nameOf, parentOf } from '../lib/paths'
 import { X } from './icons'
+import { RowLink } from './link'
 import { cls, shared } from './styles'
 import { color, motion, radius } from './tokens.stylex'
 
+/** How wide the fade is where tabs run out of the row. */
+const FADE = 32
+
 const styles = stylex.create({
   keys: { display: 'contents' },
-  tabs: { display: 'flex', minWidth: 0, flexGrow: 1, height: '100%' },
-  list: { display: 'flex', height: '100%', overflowX: 'auto', scrollbarWidth: 'none' },
+  tabs: { display: 'flex', minWidth: 0, flexGrow: 1, height: '100%', boxShadow: `inset 0 -1px ${color.line}` },
+  scroller: {
+    position: 'relative',
+    minWidth: 0,
+    overflowX: 'auto',
+    scrollbarWidth: 'none',
+    maskImage: 'linear-gradient(to right, transparent, black var(--fade-left, 0px), black calc(100% - var(--fade-right, 0px)), transparent)',
+  },
+  list: { display: 'flex', width: 'max-content', height: '100%' },
   tab: {
     position: 'relative',
     display: 'flex',
     alignItems: 'center',
-    gap: 6,
     maxWidth: 220,
     height: '100%',
     flexShrink: 0,
-    paddingLeft: 14,
     paddingRight: 6,
     borderRightWidth: 1,
     borderBottomWidth: 1,
     borderColor: color.line,
+    borderBottomColor: 'transparent',
     color: color.ink3,
     cursor: 'default',
     userSelect: 'none',
     transitionProperty: 'color',
     transitionDuration: motion.quick,
   },
-  rest: { flexGrow: 1, height: '100%', borderBottomWidth: 1, borderColor: color.line },
   hovered: { color: color.ink },
-  // Open at the bottom, so the tab and the text below it are one surface.
-  selected: { color: color.ink, backgroundColor: color.panel, borderBottomColor: 'transparent' },
+  // Covers the line under the row, so the tab and the text below it are one surface.
+  selected: { color: color.ink, backgroundColor: color.panel },
+  content: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, height: '100%', paddingLeft: 14, paddingRight: 6 },
   passing: { fontStyle: 'italic' },
   icon: { display: 'flex', flexShrink: 0 },
   folder: { color: color.ink3 },
@@ -42,8 +53,20 @@ const styles = stylex.create({
   dot: { width: 6, height: 6, borderRadius: radius.full, backgroundColor: color.ink3 },
 })
 
-/** The tab that isn't a file's, among paths. */
-const EXTRA = '\0extra'
+/** A tab that isn't a file's. */
+export type ExtraTab = {
+  id: string
+  name: string
+  icon: ReactNode
+  href?: string
+  isPassing?: boolean
+  onKeep?: () => void
+  onSelect?: () => void
+  onClose: () => void
+}
+
+/** Keeps these apart from the paths. */
+const EXTRA = '\0'
 
 type Props = {
   paths: string[]
@@ -55,17 +78,64 @@ type Props = {
   /** Someone wants the passing tab to stay. */
   onKeep?: (path: string) => void
   onSelect: (path: string) => void
+  /** The address of each file. */
+  hrefOf?: (path: string) => string
   onClose: (path: string) => void
-  /** Something other than a file, open in a tab after the files. It is the selected one. */
-  extra?: { name: string; icon: ReactNode; onClose: () => void }
+  /** Tabs after the files. */
+  extras?: ExtraTab[]
+  /** The id of the one that is showing, instead of a file. */
+  extra?: string
+}
+
+/** Fades the tabs out on a side where there are more, and keeps the selected one clear of that. */
+function useScroller(selected: string | undefined) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const scroller = ref.current!
+    // Until someone scrolls away from it.
+    let isFollowing = true
+    const leave = () => void (isFollowing = false)
+    const fade = () => {
+      const hiddenRight = scroller.scrollWidth - scroller.clientWidth - scroller.scrollLeft
+      scroller.style.setProperty('--fade-left', `${Math.min(FADE, scroller.scrollLeft)}px`)
+      scroller.style.setProperty('--fade-right', `${Math.min(FADE, hiddenRight)}px`)
+    }
+    const observer = new ResizeObserver(() => {
+      const tab = scroller.querySelector<HTMLElement>('[role=tab][aria-selected=true]')
+      if (tab && isFollowing) {
+        const { offsetLeft: left, offsetWidth: width } = tab
+        // Less than a fade's width on either side when the row is hardly wider than the tab.
+        const margin = Math.max(0, Math.min(FADE, (scroller.clientWidth - width) / 2))
+        scroller.scrollLeft = Math.min(Math.max(scroller.scrollLeft, left + width + margin - scroller.clientWidth), left - margin)
+      }
+      fade()
+    })
+    observer.observe(scroller)
+    observer.observe(scroller.firstElementChild!)
+    scroller.addEventListener('scroll', fade, { passive: true })
+    scroller.addEventListener('wheel', leave, { passive: true })
+    scroller.addEventListener('touchmove', leave, { passive: true })
+    return () => {
+      observer.disconnect()
+      scroller.removeEventListener('scroll', fade)
+      scroller.removeEventListener('wheel', leave)
+      scroller.removeEventListener('touchmove', leave)
+    }
+  }, [selected])
+  return ref
 }
 
 /** The files that are open, as a code editor shows them: joined to the text below. */
-export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, onClose, extra }: Props) {
-  const names = paths.map((path) => path.split('/').at(-1)!)
+export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, hrefOf, onClose, extras = [], extra }: Props) {
+  const names = paths.map(nameOf)
+  const showing = extra === undefined ? selected : EXTRA + extra
+  const scroller = useScroller(showing)
   const items = paths.map((id, i) => ({ id, name: names[i] }))
-  if (extra) items.push({ id: EXTRA, name: extra.name })
-  const close = (id: string) => (id === EXTRA ? extra?.onClose() : onClose(id))
+  const extraOf = new Map(extras.map((tab) => [EXTRA + tab.id, tab]))
+  for (const [id, { name }] of extraOf) items.push({ id, name })
+  const close = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onClose() : onClose(id))
+  const keep = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onKeep?.() : onKeep?.(id))
+  const select = (id: string) => (extraOf.has(id) ? extraOf.get(id)?.onSelect?.() : onSelect(id))
   return (
     <div
       onKeyDownCapture={(e) => {
@@ -78,45 +148,56 @@ export function FileTabs({ paths, selected, changed, passing, onKeep, onSelect, 
       }}
       {...stylex.props(styles.keys)}
     >
-      <Tabs selectedKey={extra ? EXTRA : (selected ?? '')} onSelectionChange={(key) => key !== EXTRA && onSelect(String(key))} className={cls(styles.tabs)}>
-        <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, extra]} className={cls(styles.list)}>
-          {({ id, name }) => {
-            const isChanged = !!changed?.has(id)
-            return (
-              <Tab
-                className={(s) =>
-                  cls(styles.tab, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isFocusVisible && shared.focusInset)
-                }
-              >
-                {(s) => (
-                  <>
-                    {id === EXTRA && <span {...stylex.props(styles.icon)}>{extra?.icon}</span>}
-                    <span
-                      {...stylex.props(shared.truncate, id === passing && styles.passing)}
-                      onAuxClick={(e) => e.button === 1 && close(id)}
-                      onDoubleClick={() => id !== EXTRA && onKeep?.(id)}
-                    >
-                      {name}
-                      {/* Two files of the same name are told apart by their folder. */}
-                      {id !== EXTRA && names.filter((n) => n === name).length > 1 && (
-                        <span {...stylex.props(styles.folder)}> {id.split('/').slice(0, -1).join('/') || '/'}</span>
-                      )}
-                    </span>
-                    <Button
-                      aria-label={isChanged ? `Close ${name}, not committed` : `Close ${name}`}
-                      excludeFromTabOrder
-                      onPress={() => close(id)}
-                      className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !isChanged && !s.isHovered && !s.isSelected && styles.hidden)}
-                    >
-                      {isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}
-                    </Button>
-                  </>
-                )}
-              </Tab>
-            )
-          }}
-        </TabList>
-        <span {...stylex.props(styles.rest)} />
+      {/* A new one after the last tab is closed, or it still counts as focused and takes the focus from the next file. */}
+      <Tabs key={items.length > 0 ? 'some' : 'none'} selectedKey={showing ?? ''} onSelectionChange={(key) => select(String(key))} className={cls(styles.tabs)}>
+        <div ref={scroller} {...stylex.props(styles.scroller)}>
+          <TabList aria-label="Open files" items={items} dependencies={[changed, paths, passing, extras, hrefOf]} className={cls(styles.list)}>
+            {({ id, name }) => {
+              const isChanged = !!changed?.has(id)
+              const other = extraOf.get(id)
+              return (
+                <Tab
+                  className={(s) =>
+                    cls(styles.tab, s.isHovered && styles.hovered, s.isSelected && styles.selected, s.isFocusVisible && shared.focusInset)
+                  }
+                >
+                  {(s) => (
+                    <>
+                      <RowLink
+                        href={other ? other.href : hrefOf?.(id)}
+                        // A middle click closes a tab, as in every editor, instead of opening the link.
+                        onAuxClick={(e) => {
+                          if (e.button !== 1) return
+                          e.preventDefault()
+                          close(id)
+                        }}
+                        onDoubleClick={() => keep(id)}
+                        styles={[styles.content]}
+                      >
+                        {other && <span {...stylex.props(styles.icon)}>{other.icon}</span>}
+                        <span {...stylex.props(shared.truncate, (id === passing || other?.isPassing) && styles.passing)}>
+                          {name}
+                          {/* Two files of the same name are told apart by their folder. */}
+                          {!other && names.filter((n) => n === name).length > 1 && (
+                            <span {...stylex.props(styles.folder)}> {parentOf(id) || '/'}</span>
+                          )}
+                        </span>
+                      </RowLink>
+                      <Button
+                        aria-label={isChanged ? `Close ${name}, not committed` : `Close ${name}`}
+                        excludeFromTabOrder
+                        onPress={() => close(id)}
+                        className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !isChanged && !s.isHovered && !s.isSelected && styles.hidden)}
+                      >
+                        {isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}
+                      </Button>
+                    </>
+                  )}
+                </Tab>
+              )
+            }}
+          </TabList>
+        </div>
       </Tabs>
     </div>
   )

@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { encodePath } from '@/typst/files'
+import type { ChangedLines } from './diff-rows'
 import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
 import type { FileEdits } from './generated/FileEdits'
@@ -11,22 +12,17 @@ import type { MainView } from './generated/MainView'
 
 export type { LogAuthor, LogEntry }
 
-/** Which part of the workspace's history to list; everything given has to match. */
-export type HistoryFilter = {
-  path?: string
-  folder?: string
-  /** A person's id. */
-  person?: string
-  /** The name of someone who only commits from outside, and has no id. */
-  author?: string
-}
+/** Which commits to list: every one, or a file's or folder's. */
+export type HistoryAbout = { kind: 'all' } | { kind: 'file' | 'folder'; path: string }
 
-export const logQuery = (slug: string, filter: HistoryFilter) =>
+/** `q` has words to find in the description, the author's name, the files or the id. */
+export const logQuery = (slug: string, about: HistoryAbout, q: string) =>
   infiniteQueryOptions({
-    queryKey: ['log', slug, filter],
+    queryKey: ['log', slug, about, q],
     queryFn: ({ pageParam }) => {
       const query = new URLSearchParams({ offset: String(pageParam) })
-      for (const [name, value] of Object.entries(filter)) if (value) query.set(name, value)
+      if (about.kind !== 'all') query.set(about.kind === 'file' ? 'path' : 'folder', about.path)
+      if (q) query.set('q', q)
       return json<LogPage>(`/api/w/${slug}/log?${query}`)
     },
     initialPageParam: 0,
@@ -41,19 +37,6 @@ export const logEntryQuery = (slug: string, id: string) =>
     staleTime: Infinity,
   })
 
-export const logPeopleQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['log-people', slug],
-    queryFn: () => json<LogAuthor[]>(`/api/w/${slug}/log/people`),
-  })
-
-/** Every file that has been in the workspace, deleted ones too. */
-export const logPathsQuery = (slug: string) =>
-  queryOptions({
-    queryKey: ['log-paths', slug],
-    queryFn: () => json<string[]>(`/api/w/${slug}/log/paths`),
-  })
-
 /** Every file in the workspace at a commit. */
 export const filesAtQuery = (slug: string, commit: string) =>
   queryOptions({
@@ -61,9 +44,6 @@ export const filesAtQuery = (slug: string, commit: string) =>
     queryFn: () => json<MainView>(filesAtUrl(slug, commit)),
     staleTime: Infinity,
   })
-
-/** Where a version of a file is kept. Neither kind ever changes. */
-export type Source = { commit: string } | { saved: string }
 
 export type Content = { kind: 'text'; text: string } | { kind: 'binary'; bytes: ArrayBuffer } | { kind: 'missing' }
 
@@ -82,10 +62,11 @@ async function readContent(url: string): Promise<Content> {
   }
 }
 
-export const contentQuery = (slug: string, source: Source, path: string) =>
+/** A file at a commit, which never changes. */
+export const contentQuery = (slug: string, commit: string, path: string) =>
   queryOptions({
-    queryKey: ['content', slug, source, path],
-    queryFn: () => readContent('saved' in source ? `/api/w/${slug}/saved/${source.saved}` : fileUrlAt(commitUrl(slug, source.commit), path)),
+    queryKey: ['content', slug, commit, path],
+    queryFn: () => readContent(fileUrlAt(commitUrl(slug, commit), path)),
     staleTime: Infinity,
   })
 
@@ -95,6 +76,13 @@ export const sessionContentQuery = (slug: string, session: string, side: 'files'
     queryKey: ['session-content', slug, session, side, path, version],
     queryFn: () => readContent(`${sessionUrl(slug, session)}/${side}/${encodePath(path)}`),
     staleTime: Infinity,
+  })
+
+/** A file as it is now. `at` is a `sessionUrl` or a `commitUrl`. */
+export const currentContentQuery = (at: string, path: string) =>
+  queryOptions({
+    queryKey: ['current-content', at, path],
+    queryFn: () => readContent(fileUrlAt(at, path)),
   })
 
 /** Read each time a version is opened, and not again while it is: `as_of` is when that was. */
@@ -110,8 +98,12 @@ export const editsQuery = (slug: string, session: string, entry: string, path: s
 type Check = { as_of: string; force: boolean }
 
 /** Answers with the file's name now: it may have been renamed since that version. `into` insists on one. */
-export const restoreFile = (slug: string, session: string, version: { path: string; into?: string } & Source & Check) =>
+export const restoreFile = (slug: string, session: string, version: { path: string; into?: string; commit: string } & Check) =>
   json<{ path: string; saved: string | null }>(`${sessionUrl(slug, session)}/restore`, post(version))
+
+/** Takes back what a commit did to a file, or one `change` of it, and keeps later edits. Fails if those are in the same lines. */
+export const undoInFile = (slug: string, session: string, what: { path: string; commit: string; change?: ChangedLines }) =>
+  json<{ path: string; changed: boolean }>(`${sessionUrl(slug, session)}/restore`, post({ ...what, undo: true }))
 
 export const restoreWorkspace = (slug: string, session: string, version: { commit: string } & Check) =>
   json<{ files: { path: string; saved: string | null }[] }>(`${sessionUrl(slug, session)}/restore-all`, post(version))
@@ -124,7 +116,7 @@ export function filesOf(entry: LogEntry): ChangedFile[] {
   if (entry.kind === 'saved' || !entry.resolved) return entry.files
   const changed = new Set(entry.files.map((file) => file.path))
   const unchanged = entry.resolved.paths.filter((path) => !changed.has(path))
-  return [...unchanged.map((path): ChangedFile => ({ path, kind: 'modified', from: null })), ...entry.files]
+  return [...unchanged.map((path): ChangedFile => ({ path, kind: 'modified' })), ...entry.files]
 }
 
 /** Puts the files that `isAbout` picks first, keeping the order otherwise. */

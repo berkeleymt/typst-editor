@@ -56,18 +56,6 @@ async fn pressing_edit_puts_everyone_in_the_same_session() {
         .await
         .json();
     assert_eq!(again, json!({ "id": id, "created": false }));
-
-    // Once it is discarded, the next Edit starts a new one.
-    people[0]
-        .delete(&session.path)
-        .await
-        .expect(StatusCode::NO_CONTENT);
-    let next = people[2]
-        .post("/api/w/docs/sessions", json!({}))
-        .await
-        .json();
-    assert_eq!(next["created"], true);
-    assert_ne!(next["id"], id);
 }
 
 #[tokio::test]
@@ -559,8 +547,9 @@ async fn a_conflict_in_a_file_left_out_does_not_block_the_commit() {
     let view = session.view().await;
     assert_eq!(names(&view["changes"]), ["notes.typ"]);
     assert_eq!(view["conflicts"][0]["path"], "notes.typ");
-    assert_eq!(view["conflicts"][0]["mine"], "Ada's notes.\n");
-    assert_eq!(view["conflicts"][0]["theirs"], "Main's notes.\n");
+    let clash = &view["conflicts"][0]["parts"][0];
+    assert_eq!(clash["mine"], "Ada's notes.\n");
+    assert_eq!(clash["theirs"], "Main's notes.\n");
     session.resolve("notes.typ", "mine").await.ok();
     session.commit("Notes").await.ok();
     assert_eq!(remote.read("notes.typ").unwrap(), "Ada's notes.\n");
@@ -645,14 +634,14 @@ async fn one_files_changes_can_be_discarded_and_recovered() {
     graces
         .post(
             "restore",
-            json!({ "path": "notes.typ", "saved": answer["saved"] }),
+            json!({ "path": "notes.typ", "commit": answer["saved"] }),
         )
         .await
         .ok();
     graces
         .post(
             "restore",
-            json!({ "path": "new.typ", "saved": added["saved"] }),
+            json!({ "path": "new.typ", "commit": added["saved"] }),
         )
         .await
         .ok();
@@ -682,7 +671,7 @@ async fn a_rename_is_one_change() {
     // Renamed, then edited under the new name: still a rename.
     session.rename("notes.typ", "journal.typ").await.ok();
     session
-        .write("journal.typ", "Notes, now a journal.\n")
+        .write("journal.typ", "Notes.\nNow a journal.\n")
         .await
         .ok();
     assert_eq!(
@@ -698,7 +687,7 @@ async fn a_rename_is_one_change() {
     session.rename("diary.typ", "notes.typ").await.ok();
     assert_eq!(
         changes().await,
-        json!([{ "path": "notes.typ", "kind": "modified", "from": null }])
+        json!([{ "path": "notes.typ", "kind": "modified" }])
     );
     // A new file that is renamed is just a new file.
     session.write("draft.typ", "Draft.\n").await.ok();
@@ -708,8 +697,8 @@ async fn a_rename_is_one_change() {
     assert_eq!(
         changes().await,
         json!([
-            { "path": "essay.typ", "kind": "added", "from": null },
-            { "path": "notes.typ", "kind": "modified", "from": null },
+            { "path": "essay.typ", "kind": "added" },
+            { "path": "notes.typ", "kind": "modified" },
             { "path": "shared/style.typ", "kind": "renamed", "from": "lib/style.typ" },
         ])
     );
@@ -747,7 +736,7 @@ async fn a_rename_is_one_change() {
     let kept = ada.log("docs", "saved", "path=notes.typ").await;
     assert_eq!(kept[0]["id"], undone["saved"]);
     let text = ada.saved("docs", &undone["saved"]).await;
-    assert_eq!(text, "Notes, now a journal.\n");
+    assert_eq!(text, "Notes.\nNow a journal.\n");
 }
 
 /// A conflict names the people in the session whose edits are on our side,
@@ -963,8 +952,8 @@ async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
     let session = ada.start_session("docs").await;
     let start = remote.head().to_string();
     let added_and_deleted = json!([
-        { "path": "journal.typ", "kind": "added", "from": null },
-        { "path": "notes.typ", "kind": "deleted", "from": null },
+        { "path": "journal.typ", "kind": "added" },
+        { "path": "notes.typ", "kind": "deleted" },
     ]);
 
     // Deleted on its own, then by going back to before it was there.
@@ -1053,6 +1042,22 @@ async fn a_workspace_goes_by_its_repositorys_name() {
 }
 
 #[tokio::test]
+async fn the_pdf_shows_emoji() {
+    let app = App::start().await;
+    let files = [("main.typ", "🧠 2️⃣🟰\n"), ("plain.typ", "Brain\n")];
+    app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let at = ada.browse("docs").await;
+    let pictures = async |main: &str| {
+        let path = format!("{at}/pdf?main={main}");
+        let pdf = ada.get(&path).await.ok().body;
+        pdf.windows(15).filter(|w| w == b"/Subtype /Image").count()
+    };
+    assert_eq!(pictures("plain.typ").await, 0);
+    assert!(pictures("main.typ").await >= 3);
+}
+
+#[tokio::test]
 async fn the_pdf_uses_fonts_from_the_workspace() {
     let app = App::start().await;
     let source = "#set text(font: \"Handbk Sans Mono\")\nHello\n";
@@ -1087,4 +1092,103 @@ fn replace(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
         }
     }
     data
+}
+
+#[tokio::test]
+async fn the_files_each_file_uses_are_read_from_its_source() {
+    let app = App::start().await;
+    let files = [
+        (
+            "guide.typ",
+            "#import \"lib/style.typ\": *\n// #include \"notes.typ\"\n#csv(\"data/rooms.csv\")\n#include \"gone.typ\"\n",
+        ),
+        (
+            "poster.typ",
+            "#import \"@local/brand:1.0.0\": *\n#import \"@local/logo:2.0.0\": *\n",
+        ),
+        ("lib/style.typ", "#import \"/lib/colors.typ\": *\n"),
+        ("lib/colors.typ", "#let gold = yellow\n"),
+        ("notes.typ", "Read guide.typ first.\n"),
+        ("data/rooms.csv", "a,b\n"),
+        (
+            "packages/brand/typst.toml",
+            "[package]\nname = \"brand\"\nversion = \"1.0.0\"\nentrypoint = \"src/lib.typ\"\n",
+        ),
+        (
+            "packages/brand/src/lib.typ",
+            "#import \"/lib/colors.typ\": *\n",
+        ),
+        ("packages/brand/lib/colors.typ", "#let gold = orange\n"),
+        (
+            "packages/logo/2.0.0/typst.toml",
+            "[package]\nname = \"logo\"\nversion = \"2.0.0\"\nentrypoint = \"lib.typ\"\n",
+        ),
+        ("packages/logo/2.0.0/lib.typ", "#let logo = 1\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    app.idp.person("ada", &[STAFF]);
+    let ada = app.sign_in("ada").await;
+    let committed = json!({
+        "guide.typ": ["data/rooms.csv", "lib/style.typ"],
+        "lib/style.typ": ["lib/colors.typ"],
+        // From the package when imported as one, from the workspace when opened by path.
+        "packages/brand/src/lib.typ": ["lib/colors.typ", "packages/brand/lib/colors.typ"],
+        "poster.typ": [
+            "packages/brand/src/lib.typ",
+            "packages/brand/typst.toml",
+            "packages/logo/2.0.0/lib.typ",
+            "packages/logo/2.0.0/typst.toml",
+        ],
+    });
+    let at = format!("/api/w/docs/history/{}", remote.head());
+    assert_eq!(ada.get(&format!("{at}/uses")).await.json(), committed);
+
+    // A session's are read as it is now.
+    let session = ada.start_session("docs").await;
+    session
+        .write("notes.typ", "#include \"guide.typ\"\n")
+        .await
+        .ok();
+    let uses = ada.get(&format!("{}/uses", session.path)).await.json();
+    assert_eq!(uses["notes.typ"], json!(["guide.typ"]));
+}
+
+/// Reading what files use only parses them, which can overflow the stack as compiling can.
+#[tokio::test]
+async fn no_text_stops_the_server() {
+    let app = App::start().await;
+    let guide = "#include \"notes.typ\"\n";
+    let deep = |open: &str, close: &str| open.repeat(200_000) + &close.repeat(200_000);
+    let parens = format!("#{}1{}", "(".repeat(200_000), ")".repeat(200_000));
+    let lists: String = (0..3000).map(|n| " ".repeat(n) + "- a\n").collect();
+    let manifest = format!("package = {}", deep("[", "]"));
+    let files = [
+        ("a.typ", parens.as_str()),
+        ("b.typ", &deep("#[", "]")),
+        ("c.typ", &format!("#{}1", "-".repeat(200_000))),
+        ("d.typ", &format!("$ {} $", deep("(", ")"))),
+        ("e.typ", &lists),
+        ("guide.typ", guide),
+        ("notes.typ", "Badger"),
+        ("packages/logo/typst.toml", &manifest),
+        ("poster.typ", "#import \"@local/logo:1.0.0\": *\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let at = format!("/api/w/docs/history/{}", remote.head());
+    let used = json!({
+        "guide.typ": ["notes.typ"],
+        "poster.typ": ["packages/logo/typst.toml"],
+    });
+    assert_eq!(ada.get(&format!("{at}/uses")).await.json(), used);
+
+    let session = ada.start_session("docs").await;
+    session.write("notes.typ", parens.as_str()).await.ok();
+    let uses = ada.get(&format!("{}/uses", session.path)).await.json();
+    assert_eq!(uses, used);
+    let body = json!({ "paths": ["notes.typ"] });
+    let checked = session.post("check", body).await.json();
+    let broken = checked["broken"].as_array().unwrap();
+    let broken: Vec<_> = broken.iter().map(|b| &b["path"]).collect();
+    assert_eq!(broken, ["guide.typ", "notes.typ"]);
 }

@@ -1,5 +1,7 @@
 //! Committing a session to the default branch.
 
+use std::collections::BTreeSet;
+
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -9,14 +11,13 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, author, bad, clean_path, ctx, email_or_placeholder, session, session_again};
+use super::{ApiError, author, bad, clean_path, ctx, email_or_placeholder, open_now, session};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
-    collab::Reset,
     db,
-    git::ops::{self, Author, Squash},
-    sync,
+    git::ops::{self, Author, Documents, Squash},
+    open_commit, sync,
 };
 
 /// How often a commit is retried when someone else pushes at the same moment.
@@ -51,7 +52,7 @@ async fn commit(
         .unwrap_or_else(|| session.title.clone());
     let author = author(&access.user);
     let branch = workspace.default_branch.clone();
-    let (db, workspace_id, user_id) = (state.db.clone(), workspace.id, access.user.id.clone());
+    let (db, user_id) = (state.db.clone(), access.user.id.clone());
 
     let paths = match request.paths {
         Some(paths) if paths.is_empty() => return Err(bad("choose at least one file to commit")),
@@ -67,28 +68,26 @@ async fn commit(
     let outcome = state
         .collab
         .exclusive(&ctx, move || async move {
-            let outcome: anyhow::Result<Option<(Squash, bool)>> = async {
-                // Read after the flush: it records who edited, and a sync may have moved the base.
-                let (session, base) = session_again(&db, workspace_id, session_id).await?;
+            let outcome: anyhow::Result<Option<(Squash, Option<Documents>)>> = async {
+                let open = open_now(&db, &repo, session_id).await?;
 
                 // Credit everyone who edited the files being committed, not
                 // only whoever clicked commit.
                 // A renamed file may be chosen by its old name; its editors
                 // are kept under the new one. Only what is a rename right now
                 // counts, as for what the commit takes.
-                let renames = db::session_renames(&db, session.id).await?;
                 let edited = match paths.clone() {
                     Some(paths) => {
-                        let (refname, renames) = (session.branch.clone(), renames.clone());
                         let both = repo.run(move |r| {
-                            let changed = ops::changed_files(r, base, ops::ref_head(r, &refname)?)?;
+                            let changed = ops::changed_files(r, open.base, open.id)?;
+                            let renames = ops::renames(r, open.base, open.id)?;
                             Ok(ops::with_needed(paths, &changed, &renames))
                         });
                         Some(both.await?)
                     }
                     None => None,
                 };
-                let co_authors: Vec<String> = db::editors_of(&db, session.id, edited.as_deref())
+                let co_authors: Vec<String> = db::editors_of(&db, session_id, edited.as_deref())
                     .await?
                     .into_iter()
                     .filter(|(id, _, _)| *id != user_id)
@@ -99,17 +98,16 @@ async fn commit(
                     .collect();
                 message = ops::with_trailers(&message, &co_authors);
 
-                let refname = session.branch.clone();
                 let token = repo.token().await?;
-                let mut settled = db::settled_conflicts(&db, session.id).await?;
-                let outcome = repo
+                let mut settled = db::settled_conflicts(&db, session_id).await?;
+                let documents = db::documents(&db, session_id).await?;
+                let done = repo
                     .run_remote(move |r| {
-                        let (mut base, mut tip) = (base, ops::ref_head(r, &refname)?);
                         // Only the session's changed files can be chosen; a renamed
                         // one goes with both its old and new path.
-                        let paths = match paths {
+                        let mut paths = match paths {
                             Some(paths) => {
-                                let changed = ops::changed_files(r, base, tip)?;
+                                let changed = ops::changed_files(r, open.base, open.id)?;
                                 let known = |p: &String| {
                                     changed.iter().any(|f| f.path == *p)
                                         || settled.iter().any(|f| f.path == *p)
@@ -117,6 +115,7 @@ async fn commit(
                                 if !paths.iter().all(known) {
                                     return Ok(None);
                                 }
+                                let renames = ops::renames(r, open.base, open.id)?;
                                 let paths = ops::with_needed(paths, &changed, &renames);
                                 // Only the chosen files' settled conflicts are recorded.
                                 settled.retain(|f| paths.contains(&f.path));
@@ -124,51 +123,45 @@ async fn commit(
                             }
                             None => None,
                         };
-                        for file in &mut settled {
-                            file.path_before =
-                                ops::name_before(r, base, tip, &renames, &file.path)?;
-                        }
-                        // Set if the session's base moved without a commit being made.
-                        let mut moved = None;
+                        let mut now = open;
+                        let mut renamed = Documents::new();
+                        let mut documents: BTreeSet<String> = documents.into_iter().collect();
                         let mut attempt = 1;
                         loop {
                             // Start from what the remote has now.
                             ops::fetch(r, &branch, &token)?;
-                            // Changes the default branch has made too stop being the
-                            // session's, or it would undo a later revert of them.
                             let head = ops::branch_head(r, &branch)?;
-                            if ops::has_settled_changes(r, base, tip, head)? {
-                                (base, tip) = ops::follow(r, base, &refname, head)?;
-                                moved = Some(base);
+                            let (moved, step) = now.onto(r, head, &documents)?;
+                            now = moved;
+                            let name_now = |path: &String| ops::name_after(&step, path);
+                            documents = documents.iter().filter_map(name_now).collect();
+                            // What was chosen by the names from before the push.
+                            for path in paths.iter_mut().flatten() {
+                                *path = name_now(path).unwrap_or_else(|| path.clone());
                             }
-                            // What goes to the default branch: all of the session, or
-                            // the chosen files.
-                            let chosen = match &paths {
-                                Some(paths) => {
-                                    let changed = ops::changed_files(r, base, tip)?;
-                                    let still: Vec<String> = paths
-                                        .iter()
-                                        .filter(|p| changed.iter().any(|f| f.path == **p))
-                                        .cloned()
-                                        .collect();
-                                    ops::select(r, base, tip, &still)?.ok_or_else(|| {
-                                        anyhow::anyhow!("a chosen file is unchanged")
-                                    })?
+                            for file in &mut settled {
+                                file.path =
+                                    name_now(&file.path).unwrap_or_else(|| file.path.clone());
+                            }
+                            renamed = ops::then(renamed, step);
+                            let outcome = match ops::chosen(r, now, paths.as_deref())? {
+                                Ok(tree) => {
+                                    ops::squash(r, now.main, &tree, &author, &message, &settled)?
                                 }
-                                None => tip,
+                                Err(in_the_way) => Squash::Conflicts(in_the_way),
                             };
-                            let outcome = ops::squash(
-                                r, &branch, base, chosen, &author, &message, &settled, &renames,
-                            )?;
                             let Squash::Committed(commit) = outcome else {
-                                return Ok(Some((outcome, None, moved, paths)));
+                                return Ok(Some((outcome, now, renamed, paths)));
                             };
                             match ops::push(r, &branch, commit, &token) {
                                 Ok(()) => {
                                     // The session carries on from the new commit,
                                     // still holding what wasn't chosen.
-                                    let (new_base, _) = ops::follow(r, chosen, &refname, commit)?;
-                                    return Ok(Some((outcome, Some(new_base), None, paths)));
+                                    let chosen = paths.as_deref();
+                                    let (after, step) =
+                                        ops::after_commit(r, now, chosen, commit, &documents)?;
+                                    let renamed = ops::then(renamed, step);
+                                    return Ok(Some((outcome, after, renamed, paths)));
                                 }
                                 Err(e) if attempt == PUSH_ATTEMPTS => return Err(e),
                                 Err(_) => attempt += 1,
@@ -176,35 +169,37 @@ async fn commit(
                         }
                     })
                     .await?;
-                let Some((outcome, committed, moved, paths)) = outcome else {
+                let Some((outcome, after, renamed, paths)) = done else {
                     return Ok(None);
                 };
-                if let Some(new_base) = committed {
-                    let base = new_base.to_string();
-                    db::rebase_session(&db, session.id, &base).await?;
+                let now =
+                    open_commit::replace(&db, &repo, session_id, open, after, renamed).await?;
+                if matches!(outcome, Squash::Committed(_)) {
+                    db::record_edit(&db, session_id).await?;
                     // What was committed is no longer this session's change.
-                    db::forget_file_changes(&db, session.id, paths.as_deref()).await?;
-                } else if let Some(new_base) = moved {
-                    db::set_session_base(&db, session.id, &new_base.to_string()).await?;
+                    db::forget_file_changes(&db, session_id, paths.as_deref()).await?;
                 }
-                Ok(Some((outcome, committed.is_some() || moved.is_some())))
+                Ok(Some((outcome, (now.open != open).then_some(now.documents))))
             }
             .await;
             // Changes from outside the session may have come in, even if there
             // was nothing to commit.
-            let reset = matches!(outcome, Ok(Some((_, true)))).then_some(Reset::Reconcile);
-            (outcome.map(|done| done.map(|(outcome, _)| outcome)), reset)
+            match outcome {
+                Ok(Some((outcome, renamed))) => (Ok(Some(outcome)), renamed),
+                Ok(None) => (Ok(None), None),
+                Err(e) => (Err(e), None),
+            }
         })
         .await??;
     let Some(outcome) = outcome else {
         return Err(bad(
-            "only files the session has changed or settled can be committed",
+            "these files changed while you were committing. Check the list and commit again.",
         ));
     };
 
     match outcome {
         Squash::Committed(commit) => {
-            // Other open sessions pick the commit up like any outside push.
+            // Other sessions pick the commit up like any outside push.
             sync::workspace_soon(
                 &state,
                 db::WorkspaceRepo {

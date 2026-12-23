@@ -2,25 +2,35 @@ import type { Part as Cut } from './generated/Part.ts'
 
 export type Pick = 'mine' | 'theirs' | 'both'
 /** A piece of a file changed in two places: text there is no doubt about, or two versions of the same lines. */
-export type Part = { kind: 'agreed'; text: string } | { kind: 'clash'; key: string; mine: string; theirs: string }
-export type Clash = Extract<Part, { kind: 'clash' }>
+export type Part = Extract<Cut, { kind: 'agreed' }> | Clash
+type CutClash = Extract<Cut, { kind: 'clash' }>
+export type Clash = CutClash & { key: string }
+type Versions = { mine_version: string; theirs_version: string }
+export type Keyed = Versions & { parts: Part[] }
 /** What someone decided about a clash. The texts are as shown in an editor: no final newline. */
 export type Choice = { mine?: string; theirs?: string; pick?: Pick }
 /** By the clash's key. */
 export type Choices = Record<string, Choice>
 
+let made = 0
+
 /**
- * Gives each clash a key made from its texts and where it is in this session's
- * version, so that a choice survives a change to another part of the default
- * branch's version. Choices are dropped when this session's version changes,
- * as lines may have moved and they could end up on the wrong clash.
+ * Gives each clash a key to keep choices by. A clash keeps its key from
+ * `before` when its texts are the same and so is its place in a version that
+ * didn't change. When both versions changed, nothing says whether it is the
+ * same clash or another with its texts, so every key is new.
  */
-export const withKeys = (parts: Cut[], mineVersion: string | null): Part[] =>
-  parts.map((part) => {
-    if (part.kind === 'agreed') return part
-    const { at, ...clash } = part
-    return { ...clash, key: JSON.stringify([mineVersion, at, clash.mine, clash.theirs]) }
-  })
+export function withKeys({ parts, mine_version, theirs_version }: Versions & { parts: Cut[] }, before?: Keyed): Keyed {
+  const side = before?.mine_version === mine_version ? 'at' : before?.theirs_version === theirs_version ? 'theirs_at' : null
+  const placeOf = (clash: CutClash) => JSON.stringify([side && clash[side], clash.mine, clash.theirs])
+  const places = (parts: Cut[]) => parts.flatMap((part) => (part.kind === 'clash' ? [placeOf(part)] : []))
+  // Where one side has no lines, two clashes can be in one place.
+  const only = (places: string[]) => new Set(places.filter((place) => places.indexOf(place) === places.lastIndexOf(place)))
+  const [then, now] = side && before ? [only(places(before.parts)), only(places(parts))] : []
+  const oldKeys = new Map(before?.parts.flatMap((part) => (part.kind === 'clash' && then?.has(placeOf(part)) ? [[placeOf(part), part.key]] : [])))
+  const keyOf = (clash: CutClash) => (now?.has(placeOf(clash)) && oldKeys.get(placeOf(clash))) || `${++made}`
+  return { mine_version, theirs_version, parts: parts.map((part) => (part.kind === 'clash' ? { ...part, key: keyOf(part) } : part)) }
+}
 
 export const shownText = (text: string) => text.replaceAll('\r\n', '\n').replace(/\n$/, '')
 

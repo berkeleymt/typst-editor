@@ -1,8 +1,11 @@
 import { EditorState, type Extension, StateEffect, StateField } from '@codemirror/state'
-import { EditorView, showTooltip, type Tooltip } from '@codemirror/view'
+import { EditorView, showTooltip, type Tooltip, ViewPlugin } from '@codemirror/view'
 import { getCM } from '@replit/codemirror-vim'
 
 const show = StateEffect.define<string | null>()
+
+/** Says `words` at the cursor for a moment. */
+export const sayAtCursor = (words: string) => show.of(words)
 
 const hint = StateField.define<Tooltip | null>({
   create: () => null,
@@ -12,10 +15,14 @@ const hint = StateField.define<Tooltip | null>({
       const words = effect.value
       return words === null ? null : { pos: tr.state.selection.main.head, above: true, create: () => ({ dom: bubble(words) }) }
     }
-    return tr.selection ? null : shown
+    return shown && tr.docChanged ? { ...shown, pos: tr.changes.mapPos(shown.pos) } : shown
   },
   provide: (field) => showTooltip.from(field),
 })
+
+function hide(view: EditorView) {
+  if (view.state.field(hint)) view.dispatch({ effects: show.of(null) })
+}
 
 function bubble(words: string) {
   const dom = document.createElement('div')
@@ -30,23 +37,38 @@ const look = EditorView.theme({
   '.cm-scroller:not(.cm-vimMode) .cm-cursorLayer': { display: 'none' },
   '.cm-content': { caretColor: 'transparent' },
   '.cm-scroller:not(.cm-vimMode) :is(.cm-activeLine, .cm-activeLineGutter)': { backgroundColor: 'transparent', color: 'inherit' },
-  '.cm-readOnlyHint': { padding: '4px 9px' },
 })
+
+/** Needed for `sayAtCursor`. */
+export const hints: Extension = [
+  hint,
+  // Not when the cursor moves: vim sets it after every command, also one that was refused.
+  EditorView.domEventObservers({ keydown: (_, view) => hide(view), mousedown: (_, view) => hide(view) }),
+  ViewPlugin.define(() => {
+    let timer = 0
+    return {
+      update({ transactions, view }) {
+        if (!transactions.some((tr) => tr.effects.some((e) => e.is(show) && e.value !== null))) return
+        window.clearTimeout(timer)
+        timer = window.setTimeout(() => view.dispatch({ effects: show.of(null) }), 3000)
+      },
+      destroy: () => window.clearTimeout(timer),
+    }
+  }),
+  EditorView.theme({ '.cm-readOnlyHint': { padding: '4px 9px' } }),
+]
 
 const startsInsert = new Set(['i', 'I', 'a', 'A', 'o', 'O'])
 
 /** Text to read: no cursor unless vim keys are on, and trying to change it says `words` where you are. */
 export function readOnlyText(words: string): Extension {
-  let timer = 0
   const tell = (view: EditorView) => {
-    window.clearTimeout(timer)
-    view.dispatch({ effects: [show.of(words), EditorView.scrollIntoView(view.state.selection.main.head)] })
-    timer = window.setTimeout(() => view.dom.isConnected && view.dispatch({ effects: show.of(null) }), 3000)
+    view.dispatch({ effects: [sayAtCursor(words), EditorView.scrollIntoView(view.state.selection.main.head)] })
     return true
   }
   return [
     EditorState.readOnly.of(true),
-    hint,
+    hints,
     look,
     EditorView.domEventHandlers({
       beforeinput: (_, view) => tell(view),

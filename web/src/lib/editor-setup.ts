@@ -1,8 +1,8 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
-import { defaultKeymap, deleteCharBackward } from '@codemirror/commands'
+import { defaultKeymap, deleteCharBackward, selectLine } from '@codemirror/commands'
 import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
-import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
+import { gotoLine, highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { EditorState, type Extension } from '@codemirror/state'
 import {
   crosshairCursor,
@@ -16,6 +16,8 @@ import {
   lineNumbers,
   rectangularSelection,
 } from '@codemirror/view'
+
+import { matchKeymap } from './cursors'
 
 /** Whether a character at `pos` is escaped, by an odd number of backslashes before it. */
 const isEscaped = (state: EditorState, pos: number) =>
@@ -35,6 +37,13 @@ const deleteEscaped = (view: EditorView) => {
   return ranges.length === 1 && main.empty && main.head > 0 && isEscaped(view.state, main.head - 1) && deleteCharBackward(view)
 }
 
+/** CodeMirror's keys, with selecting a line where Zed and VS Code have it. Going to a line is a command of the workspace. */
+export const defaultKeys = [{ key: 'Mod-l', run: selectLine }, ...defaultKeymap.filter(({ run }) => run !== selectLine)]
+export const searchKeys = searchKeymap.filter(({ run }) => run !== gotoLine)
+
+/** Goes before `closeBrackets` and its keys. */
+export const escapes: Extension = [plainEscapes, keymap.of([{ key: 'Backspace', run: deleteEscaped }])]
+
 /** CodeMirror's basicSetup without its undo history, which counts other people's edits as yours. See `sharedUndo`. */
 export const editorSetup: Extension = [
   lineNumbers(),
@@ -47,12 +56,12 @@ export const editorSetup: Extension = [
   indentOnInput(),
   syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
   bracketMatching(),
-  plainEscapes,
+  escapes,
   closeBrackets(),
   autocompletion(),
   rectangularSelection(),
   crosshairCursor(),
   highlightActiveLine(),
   highlightSelectionMatches(),
-  keymap.of([{ key: 'Backspace', run: deleteEscaped }, ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
+  keymap.of([...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
 ]

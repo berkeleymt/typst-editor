@@ -1,3 +1,4 @@
+import { picture } from './support/documents.ts'
 import { expect, LOADING, test } from './support/fixtures.ts'
 
 test("the preview's own styles stay inside it, and its pages can still be clicked", async ({ startSession }) => {
@@ -52,6 +53,12 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   const width = async () => (await box(0)).width
   // The room for pages, between the panel's paddings.
   const room = () => alice.preview.evaluate((pages) => pages.parentElement!.clientWidth - 32)
+
+  const zoom = page.getByRole('button', { name: /^Zoom: / })
+  const chooseZoom = async (choice: string) => {
+    await zoom.click()
+    await page.getByRole('menuitem', { name: choice, exact: true }).click()
+  }
 
   expect(await width()).toBeCloseTo(await room(), 0)
   const [first, second, small] = [await box(0), await box(1), await box(2)]
@@ -108,9 +115,48 @@ test('pages fit the width until someone zooms, with a gap between them', async (
   await expect.poll(width).toBeCloseTo(fitted, 0)
   expect(Math.abs((await middle()) - nearEnd)).toBeLessThan(0.02)
 
-  await page.getByRole('button', { name: 'Fit to width' }).click()
+  await chooseZoom('Fit to width')
   await expect.poll(async () => (await width()) - (await room())).toBeCloseTo(0, 0)
-  await expect(page.getByRole('button', { name: 'Fit to width' })).toHaveCount(0)
+
+  // At 100% a page is as big as on paper: A4 is 596 points wide, rounded up, and an inch is 72 points or 96 pixels.
+  await chooseZoom('100%')
+  const actual = (596 / 72) * 96
+  await expect.poll(width).toBeCloseTo(actual, 0)
+  await expect(zoom).toHaveText('100%')
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await expect(zoom).toHaveText('120%')
+
+  // With the window to itself, the preview starts out fitted; back beside the source, it is as it was.
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect.poll(async () => (await width()) - (await room())).toBeCloseTo(0, 0)
+  await expect(zoom).toHaveText(`${Math.round(((await width()) / actual) * 100)}%`)
+  await chooseZoom('75%')
+  await expect.poll(width).toBeCloseTo(actual * 0.75, 0)
+  await page.getByRole('button', { name: 'Show the source again' }).click()
+  await expect.poll(width).toBeCloseTo(actual * 1.2, 0)
+  await expect(zoom).toHaveText('120%')
+})
+
+test('the way back from only the preview stays in reach in a narrow window', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Sixteen badgers.\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('badgers', { timeout: 90_000 })
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await page.setViewportSize({ width: 400, height: 600 })
+  await expect(page.getByRole('button', { name: 'Zoom in' })).toBeHidden()
+  await page.getByRole('button', { name: /^Zoom: / }).click()
+  await page.getByRole('menuitem', { name: '50%', exact: true }).click()
+  await page.getByRole('button', { name: 'Zoom: 50%' }).click()
+  await page.getByRole('menuitem', { name: 'Zoom in' }).click()
+  await expect(page.getByRole('button', { name: 'Zoom: 60%' })).toBeVisible()
+  // Beside the file tree there is less room still.
+  await expect(page.getByRole('button', { name: 'Hide files' })).toBeVisible()
+  await page.setViewportSize({ width: 370, height: 600 })
+  const back = page.getByRole('button', { name: 'Show the source again' })
+  await expect(back).toBeInViewport({ ratio: 1 })
+  await back.click()
+  await expect(page.getByRole('button', { name: 'Show only the preview' })).toBeVisible()
 })
 
 test("the preview's name and pages change together, and pages that take long leave no old ones behind", async ({ startSession }) => {
@@ -177,11 +223,112 @@ test('text under the mouse is highlighted, and the document is prepared for a cl
   await expect(otters).toHaveCSS('background-color', none)
 })
 
+test('the last document stays in the preview beside an image or another file without pages', async ({ startSession }) => {
+  const [alice] = await startSession(
+    { 'guides/venue.typ': 'Sixteen badgers.\n', 'guides/rooms.typ': 'Seven walruses.\n', 'logo.svg': picture('red'), 'data.csv': 'a,b\n' },
+    'Alice',
+  )
+  const { page, preview } = alice
+  const image = page.getByRole('img', { name: 'logo.svg' })
+  await alice.open('guides/venue.typ')
+  await expect(preview).toContainText('badgers', LOADING)
+  await alice.fileRow('rooms.typ').click()
+  await expect(preview).toContainText('walruses')
+
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('walruses')
+  await alice.fileRow('data.csv').click()
+  await expect.poll(() => alice.text()).toContain('a,b')
+  await expect(preview).toContainText('walruses')
+
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await page.reload()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('walruses', LOADING)
+
+  await alice.chooseForFile('rooms.typ', 'Rename')
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('halls.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.fileRow('halls.typ')).toBeVisible()
+  await expect(preview).toContainText('walruses')
+
+  // With only the preview showing, an image still has to come into view.
+  await alice.fileRow('venue.typ').click()
+  await expect(preview).toContainText('badgers')
+  await page.getByRole('button', { name: 'Show only the preview' }).click()
+  await expect(image).toBeHidden()
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('badgers')
+})
+
+test('going back to an image, or renaming a document to something else, brings the source into view', async ({ startSession }) => {
+  const [alice] = await startSession({ 'guides/venue.typ': 'Sixteen badgers.\n', 'logo.svg': picture('red') }, 'Alice')
+  const { page, preview } = alice
+  const image = page.getByRole('img', { name: 'logo.svg' })
+  const onlyPreview = page.getByRole('button', { name: 'Show only the preview' })
+  await alice.open('guides/venue.typ')
+  await expect(preview).toContainText('badgers', LOADING)
+  await alice.fileRow('logo.svg').click()
+  await expect(image).toBeVisible()
+  await alice.fileRow('venue.typ').click()
+  await expect(page.locator('.cm-content')).toContainText('badgers')
+  await onlyPreview.click()
+  await page.goBack()
+  await expect(image).toBeVisible()
+  await expect(preview).toContainText('badgers')
+
+  // It can still be put away by hand.
+  await onlyPreview.click()
+  await expect(image).toBeHidden()
+
+  await alice.fileRow('venue.typ').click()
+  await expect(image).toBeHidden()
+  await alice.rename('guides/venue.typ', 'guides/venue.md')
+  await expect(page.locator('.cm-content')).toContainText('badgers')
+  await expect(preview).toBeHidden()
+})
+
+test('the preview beside an image follows a document a colleague renames', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'guides/venue.typ': 'Sixteen badgers.\n', 'logo.svg': picture('red') }, 'Alice', 'Bob')
+  await Promise.all([alice.open('guides/venue.typ'), bob.open('guides/venue.typ')])
+  await expect(alice.preview).toContainText('badgers', LOADING)
+  await alice.page.getByRole('tab', { name: /venue\.typ/ }).dblclick()
+  await alice.fileRow('logo.svg').click()
+  await expect(alice.page.getByRole('img', { name: 'logo.svg' })).toBeVisible()
+  await alice.page.reload()
+  await expect(alice.preview).toContainText('badgers', LOADING)
+  await bob.rename('guides/venue.typ', 'guides/hall.typ')
+  await expect(alice.fileRow('hall.typ')).toBeVisible()
+  await expect(alice.page.getByText('guides/hall.typ', { exact: true })).toBeVisible()
+  await expect(alice.preview).toContainText('badgers')
+  // Its tab does too.
+  await alice.page.getByRole('tab', { name: /hall\.typ/ }).click()
+  await expect(alice.page.locator('.cm-content')).toContainText('badgers')
+  await expect(alice.page.getByRole('tab', { name: /venue\.typ/ })).toHaveCount(0)
+})
+
+test('the PDF is exported from the button above the preview', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '= Handbook\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Handbook', { timeout: 90_000 })
+
+  const exported = page.context().waitForEvent('response', (response) => response.url().includes('/pdf?main=main.typ'))
+  await page.getByRole('link', { name: 'Export PDF' }).click()
+  const response = await exported
+  expect(response.status()).toBe(200)
+  expect(response.headers()['content-type']).toBe('application/pdf')
+})
+
 test('the preview gives way in a narrow window, instead of pushing the rest out', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Sixteen badgers.' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  await expect(page.locator('.typst-pages')).toContainText('badgers', { timeout: 90_000 })
+  await expect(alice.preview).toContainText('badgers', LOADING)
 
   await page.setViewportSize({ width: 540, height: 850 })
   await expect(page.getByRole('button', { name: 'Show only the preview' })).toBeInViewport({ ratio: 1 })

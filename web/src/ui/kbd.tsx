@@ -5,8 +5,8 @@ import { color, text } from './tokens.stylex'
 
 const isMac = navigator.platform.startsWith('Mac')
 const names: Record<string, string> = isMac
-  ? { mod: '⌘', shift: '⇧', alt: '⌥', enter: '↵', escape: 'esc', backspace: '⌫', delete: '⌦', f2: 'F2' }
-  : { mod: 'Ctrl', shift: 'Shift', alt: 'Alt', enter: 'Enter', escape: 'Esc', backspace: 'Backspace', delete: 'Del', f2: 'F2' }
+  ? { mod: '⌘', ctrl: '⌃', shift: '⇧', alt: '⌥', enter: '↵', escape: 'esc', backspace: '⌫', delete: '⌦', f2: 'F2', f8: 'F8' }
+  : { mod: 'Ctrl', ctrl: 'Ctrl', shift: 'Shift', alt: 'Alt', enter: 'Enter', escape: 'Esc', backspace: 'Backspace', delete: 'Del', f2: 'F2', f8: 'F8' }
 
 const styles = stylex.create({
   kbd: { fontFamily: 'inherit', fontSize: text.micro, color: color.ink3, whiteSpace: 'nowrap', flexShrink: 0 },

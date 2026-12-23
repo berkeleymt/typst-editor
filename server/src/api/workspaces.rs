@@ -1,7 +1,6 @@
 //! The workspaces themselves: listing and adding them, and their settings.
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
-use git2::Oid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -138,26 +137,19 @@ async fn show(
     State(state): State<AppState>,
     access: Access<Read>,
 ) -> Result<Json<WorkspaceView>, ApiError> {
-    let open = db::open_sessions(&state.db, access.workspace.id).await?;
+    let open = db::sessions(&state.db, access.workspace.id).await?;
     let sessions = if open.is_empty() {
         Vec::new()
     } else {
         let repo = repo(&state, &access.workspace).await?;
-        let mut with_renames = Vec::new();
-        for session in open {
-            let renames = db::session_renames(&state.db, session.id).await?;
-            with_renames.push((session, renames));
-        }
         repo.run(move |r| {
-            with_renames
-                .into_iter()
-                .map(|(session, renames)| {
-                    // A session whose ref can't be read is still listed.
+            open.into_iter()
+                .map(|session| {
+                    // A session whose open commit can't be read is still listed.
                     let changed = (|| -> anyhow::Result<Vec<String>> {
-                        let tip = ops::ref_head(r, &session.branch)?;
-                        let recorded = Oid::from_str(&session.base_commit)?;
-                        let base = ops::session_base(r, recorded, tip)?;
-                        let changed = ops::changed_files(r, base, tip)?;
+                        let open = ops::Open::read(r, session.open_commit.0)?;
+                        let changed = ops::changed_files(r, open.base, open.id)?;
+                        let renames = ops::renames(r, open.base, open.id)?;
                         Ok(ops::with_renames(changed, &renames)
                             .into_iter()
                             .map(|f| f.path)

@@ -24,6 +24,16 @@ async fn conflict_after(session: &Session<'_>, path: &str, before: &Value) -> Va
     found
 }
 
+/// The whole text of one side of a conflict between two texts.
+fn text_of(conflict: &Value, side: &str) -> String {
+    let parts = conflict["parts"].as_array().unwrap().iter();
+    let texts = parts.map(|part| match part["kind"].as_str().unwrap() {
+        "agreed" => part["text"].as_str().unwrap(),
+        _ => part[side].as_str().unwrap(),
+    });
+    texts.collect()
+}
+
 /// Settles `path` with merged text, made from the session's text as it is now.
 async fn merged(
     session: &Session<'_>,
@@ -34,6 +44,7 @@ async fn merged(
     let mine_version = session.conflict(path).await["mine_version"].clone();
     let body = json!({
         "path": path,
+        "keep": "merged",
         "text": text,
         "theirs_version": theirs_version,
         "mine_version": mine_version,
@@ -42,7 +53,7 @@ async fn merged(
 }
 
 #[tokio::test]
-async fn a_conflict_comes_with_the_original_and_is_settled_with_merged_text() {
+async fn a_conflict_comes_with_both_sides_and_is_settled_with_merged_text() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
     let ada = app.staff("ada").await;
@@ -58,10 +69,12 @@ async fn a_conflict_comes_with_the_original_and_is_settled_with_merged_text() {
     );
 
     let c = session.conflict("main.typ").await;
-    assert_eq!(c["base"], "= Title\n\nOne.\n\nTwo.\n");
-    assert_eq!(c["mine"], "= Title\n\nOne, says Ada.\n\nTwo.\n");
-    assert_eq!(c["theirs"], "= Title\n\nOne, says main.\n\nTwo.\n");
-    assert!(c["theirs_version"].is_string());
+    assert_eq!(c["kind"], "texts");
+    assert_eq!(text_of(&c, "mine"), "= Title\n\nOne, says Ada.\n\nTwo.\n");
+    assert_eq!(
+        text_of(&c, "theirs"),
+        "= Title\n\nOne, says main.\n\nTwo.\n"
+    );
     session
         .commit("Ada's wording")
         .await
@@ -112,7 +125,7 @@ async fn merged_text_is_refused_once_main_has_changed_again() {
     assert!(
         support::eventually(async || {
             second = session.conflict("main.typ").await;
-            second["theirs"] == "= Main's second title\n\nOne.\n\nTwo.\n"
+            text_of(&second, "theirs") == "= Main's second title\n\nOne.\n\nTwo.\n"
         })
         .await
     );
@@ -167,13 +180,15 @@ async fn deleted_files_and_images_are_settled_by_keeping_one_side() {
     remote.push_bytes("New logo", &[("logo.png", &[0xff, 0xd8, 0x00, 0x02])]);
 
     let deleted = session.conflict("other.typ").await;
-    assert_eq!(deleted["base"], "Other.\n");
-    assert_eq!(deleted["mine"], Value::Null);
-    assert_eq!(deleted["theirs"], "Other, edited.\n");
+    assert_eq!(deleted["kind"], "sides");
+    assert_eq!(deleted["mine"], json!({ "kind": "deleted" }));
+    assert_eq!(
+        deleted["theirs"],
+        json!({ "kind": "text", "text": "Other, edited.\n" })
+    );
     let image = session.conflict("logo.png").await;
-    assert_eq!(image["mine"], Value::Null);
-    assert_eq!(image["theirs"], Value::Null);
-    assert!(image["theirs_version"].is_string());
+    assert_eq!(image["mine"], json!({ "kind": "binary" }));
+    assert_eq!(image["theirs"], json!({ "kind": "binary" }));
 
     for c in [&deleted, &image] {
         let path = c["path"].as_str().unwrap();
@@ -181,18 +196,21 @@ async fn deleted_files_and_images_are_settled_by_keeping_one_side() {
             .await
             .expect(StatusCode::BAD_REQUEST);
     }
-    // Neither `keep` nor `text`, or both, is not a choice.
-    session
-        .post("resolve", json!({ "path": "other.typ" }))
-        .await
-        .expect(StatusCode::BAD_REQUEST);
-    session
-        .post(
-            "resolve",
-            json!({ "path": "other.typ", "keep": "mine", "text": "x", "theirs_version": "y" }),
-        )
-        .await
-        .expect(StatusCode::BAD_REQUEST);
+    // No choice, merged text without the text, or a choice made on nothing.
+    let versions = json!({
+        "path": "other.typ",
+        "mine_version": deleted["mine_version"],
+        "theirs_version": deleted["theirs_version"],
+    });
+    let mut textless = versions.clone();
+    textless["keep"] = json!("merged");
+    let blind = json!({ "path": "other.typ", "keep": "mine" });
+    for body in [versions, textless, blind] {
+        session
+            .post("resolve", body)
+            .await
+            .expect(StatusCode::UNPROCESSABLE_ENTITY);
+    }
 
     session.resolve("other.typ", "theirs").await.ok();
     session.resolve("logo.png", "mine").await.ok();
@@ -203,6 +221,139 @@ async fn deleted_files_and_images_are_settled_by_keeping_one_side() {
         remote.read_bytes("logo.png").unwrap(),
         [0xff, 0xd8, 0x00, 0x01]
     );
+}
+
+#[tokio::test]
+async fn a_file_main_made_a_link_is_settled_by_keeping_one_side() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("other.typ", "Ada's.\n").await.ok();
+    remote.link("Link", "other.typ", "main.typ");
+
+    let conflict = session.conflict("other.typ").await;
+    assert_eq!(conflict["kind"], "sides");
+    merged(
+        &session,
+        "other.typ",
+        "main.typ",
+        &conflict["theirs_version"],
+    )
+    .await
+    .expect(StatusCode::BAD_REQUEST);
+    session.resolve("other.typ", "theirs").await.ok();
+    session.write("main.typ", "Edited.\n").await.ok();
+    session.commit("Keep the link").await.ok();
+    assert!(remote.is_link_at(remote.head(), "other.typ"));
+    // The session's side is recorded as the file it was.
+    let ours = remote.parents(remote.head())[1];
+    assert_eq!(remote.read_at(ours, "other.typ").unwrap(), "Ada's.\n");
+    assert!(!remote.is_link_at(ours, "other.typ"));
+}
+
+#[tokio::test]
+async fn merged_text_is_executable_when_main_made_it_so() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("other.typ", "Ada's.\n").await.ok();
+    remote.push("Edit", &[("other.typ", "Main's.\n")]);
+    remote.make_executable("Make it run", "other.typ");
+    remote.push("Last", &[("last.typ", "Last.\n")]);
+    assert!(
+        support::eventually(async || session.view().await["files"]
+            .to_string()
+            .contains("last.typ"))
+        .await
+    );
+
+    let conflict = session.conflict("other.typ").await;
+    merged(
+        &session,
+        "other.typ",
+        "Both.\n",
+        &conflict["theirs_version"],
+    )
+    .await
+    .ok();
+    session.commit("Both").await.ok();
+    assert_eq!(remote.read("other.typ").unwrap(), "Both.\n");
+    assert!(remote.is_executable_at(remote.head(), "other.typ"));
+    let ours = remote.parents(remote.head())[1];
+    // That came in before the texts were settled.
+    assert!(remote.is_executable_at(ours, "other.typ"));
+}
+
+#[tokio::test]
+async fn a_moved_script_stays_executable_when_merged_with_a_new_file_on_main() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    remote.make_executable("Make it run", "other.typ");
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("other.typ", "deploy.typ").await.ok();
+    remote.push("Its own", &[("deploy.typ", "Main's.\n")]);
+
+    let conflict = session.conflict("deploy.typ").await;
+    merged(
+        &session,
+        "deploy.typ",
+        "Both.\n",
+        &conflict["theirs_version"],
+    )
+    .await
+    .ok();
+    session.commit("Both").await.ok();
+    assert!(remote.is_executable_at(remote.head(), "deploy.typ"));
+}
+
+#[tokio::test]
+async fn a_choice_made_before_main_made_the_file_a_link_is_refused() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("other.typ").await.ok();
+    remote.push("Edit", &[("other.typ", "main.typ")]);
+    let conflict = session.conflict("other.typ").await;
+    let seen = conflict["theirs_version"].clone();
+    let link = remote.link("Link", "other.typ", "main.typ");
+    let keep = json!({
+        "path": "other.typ",
+        "keep": "mine",
+        "mine_version": conflict["mine_version"],
+        "theirs_version": seen,
+    });
+    assert!(
+        support::eventually(async || session.conflict("other.typ").await["theirs_version"] != seen)
+            .await
+    );
+
+    session
+        .post("resolve", keep)
+        .await
+        .expect(StatusCode::CONFLICT);
+    assert!(remote.is_link_at(link, "other.typ"));
+}
+
+#[tokio::test]
+async fn a_large_text_can_be_settled() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("other.typ", "Ada's.\n").await.ok();
+    remote.push("Edit", &[("other.typ", "Main's.\n")]);
+
+    let conflict = session.conflict("other.typ").await;
+    let large = "1,2,3\n".repeat(600_000);
+    merged(&session, "other.typ", &large, &conflict["theirs_version"])
+        .await
+        .ok();
+    session.commit("Large").await.ok();
+    assert!(remote.read("other.typ").unwrap() == large);
 }
 
 /// Ada reads a conflict and works out a merge; Grace keeps typing in the file
@@ -225,7 +376,6 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
         .await;
     remote.push("Outside", &[("other.typ", "Main's other.\n")]);
     let seen = session.conflict("other.typ").await;
-    assert!(seen["mine_version"].is_string());
 
     // Grace types on while Ada is looking at the conflict.
     g.append("other.typ", "Grace's second line.\n").await;
@@ -234,6 +384,7 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
     // Ada's merge, and her "take main's", were both decided on the old text: refused.
     let stale_merge = json!({
         "path": "other.typ",
+        "keep": "merged",
         "text": "Main's other.\nGrace's first line.\n",
         "theirs_version": seen["theirs_version"],
         "mine_version": seen["mine_version"],
@@ -243,30 +394,38 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
         .await
         .refused(StatusCode::CONFLICT);
     assert_eq!(refused["stale"], true);
-    let stale_keep =
-        json!({ "path": "other.typ", "keep": "theirs", "mine_version": seen["mine_version"] });
+    let stale_keep = json!({
+        "path": "other.typ",
+        "keep": "theirs",
+        "mine_version": seen["mine_version"],
+        "theirs_version": seen["theirs_version"],
+    });
     session
         .post("resolve", stale_keep)
         .await
         .expect(StatusCode::CONFLICT);
     // Merged text must say which text it was merged from.
     let unversioned = json!({
-        "path": "other.typ", "text": "x", "theirs_version": seen["theirs_version"],
+        "path": "other.typ",
+        "keep": "merged",
+        "text": "x",
+        "theirs_version": seen["theirs_version"],
     });
     session
         .post("resolve", unversioned)
         .await
-        .expect(StatusCode::BAD_REQUEST);
+        .expect(StatusCode::UNPROCESSABLE_ENTITY);
     g.shows("other.typ", now).await;
     session.saved("other.typ", now).await;
 
     // She reads it again and merges with everything in: accepted, and what
     // the merge replaced is kept.
     let seen = session.conflict("other.typ").await;
-    assert_eq!(seen["mine"], now);
+    assert_eq!(text_of(&seen, "mine"), now);
     let merge = "Main's other.\nGrace's first line.\nGrace's second line.\n";
     let body = json!({
         "path": "other.typ",
+        "keep": "merged",
         "text": merge,
         "theirs_version": seen["theirs_version"],
         "mine_version": seen["mine_version"],
@@ -282,10 +441,7 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
         .await;
     remote.push("Outside again", &[("other.typ", "Main's other, again.\n")]);
     session.conflict("other.typ").await;
-    let done = session
-        .post("resolve", json!({ "path": "other.typ", "keep": "theirs" }))
-        .await
-        .json();
+    let done = session.resolve("other.typ", "theirs").await.json();
     assert_eq!(
         saved(&done["saved"]).await,
         format!("{merge}Grace's third line.\n")
@@ -295,10 +451,7 @@ async fn settling_a_conflict_never_drops_what_was_typed_meanwhile() {
     session.write("main.typ", "Ada's.\n").await.ok();
     remote.push("Outside, main.typ", &[("main.typ", "Main's.\n")]);
     session.conflict("main.typ").await;
-    let done = session
-        .post("resolve", json!({ "path": "main.typ", "keep": "mine" }))
-        .await
-        .json();
+    let done = session.resolve("main.typ", "mine").await.json();
     assert_eq!(done["saved"], Value::Null);
 }
 
@@ -376,7 +529,8 @@ async fn a_revert_on_main_is_not_undone_when_only_part_of_the_changes_were_the_s
     session.saved("a.typ", &theirs).await;
     // The file is saved just before the session is compared with the new main.
     assert!(support::eventually(async || session.changes().await == ["b.typ"]).await);
-    assert_eq!(session.read("b.typ").await.text(), mine);
+    let merged = text("The first.", "Three, says Ada.", "Five, says main.");
+    assert_eq!(session.read("b.typ").await.text(), merged);
 
     // Main takes the fix back, and Ada commits her own change.
     let reverted = text("Teh first.", "Three.", "Five, says main.");
@@ -489,14 +643,8 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     let theirs = remote.head();
 
     // Ada takes main's version of main.typ, by mistake, and merges other.typ by hand.
-    let c = session.conflict("main.typ").await;
-    session
-        .post(
-            "resolve",
-            json!({ "path": "main.typ", "keep": "theirs", "mine_version": c["mine_version"] }),
-        )
-        .await
-        .ok();
+    session.conflict("main.typ").await;
+    session.resolve("main.typ", "theirs").await.ok();
     merged(
         &session,
         "other.typ",
@@ -528,13 +676,16 @@ async fn a_settled_conflict_is_recorded_in_history_with_both_sides() {
     assert_eq!(view["settled"], json!(["other.typ"]));
     assert_eq!(support::names(&view["changes"]), ["new.typ", "other.typ"]);
 
-    // On main it is a merge: main's side, and our side on top of where our edits started.
+    // On main it is a merge: main's side, and our side on top of what it was in conflict with.
     let merge = remote.parents(remote.head());
     assert_eq!(merge.len(), 2);
     assert_eq!(merge[0], theirs);
-    assert_eq!(remote.parents(merge[1]), [fork]);
+    assert_eq!(remote.parents(merge[1]), [theirs]);
     assert_eq!(remote.read_at(merge[1], "main.typ").unwrap(), graces);
-    assert_eq!(remote.read_at(merge[1], "other.typ").unwrap(), "Other.\n");
+    assert_eq!(
+        remote.read_at(merge[1], "other.typ").unwrap(),
+        "Main's other.\n"
+    );
     assert_eq!(remote.read_at(merge[1], "new.typ"), None);
     assert_ne!(started, fork);
 
@@ -638,8 +789,11 @@ async fn a_file_pushed_where_the_session_has_a_folder_can_be_settled() {
     assert_eq!(session.read("forms/consent.typ").await.text(), "Consent.\n");
 
     let found = session.conflict("forms").await;
-    assert_eq!(found["folder"], "mine");
-    assert_eq!(found["theirs"], "A file.\n");
+    assert_eq!(found["mine"], json!({ "kind": "folder" }));
+    assert_eq!(
+        found["theirs"],
+        json!({ "kind": "text", "text": "A file.\n" })
+    );
     session.commit("Mine").await.expect(StatusCode::CONFLICT);
     assert_eq!(remote.read("forms").as_deref(), Some("A file.\n"));
 
@@ -655,9 +809,11 @@ async fn a_file_pushed_where_the_session_has_a_folder_can_be_settled() {
 
     // The folder's files are saved, as anything a settlement replaces is.
     let saved = ada.log("docs", "saved", "folder=forms").await;
-    let mut saved: Vec<_> = saved.iter().map(|e| &e["files"][0]["path"]).collect();
-    saved.sort_by_key(|path| path.as_str());
-    assert_eq!(saved, ["forms/consent.typ", "forms/waiver.typ"]);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        support::names(&saved[0]["files"]),
+        ["forms/consent.typ", "forms/waiver.typ"]
+    );
 }
 
 /// Keeping the session's folder instead replaces main's file with it.
@@ -789,8 +945,8 @@ async fn a_folder_pushed_where_the_session_has_a_file_is_not_deleted() {
     session.saved("other.typ", "Main's other.\n").await;
 
     let found = session.conflict("notes").await;
-    assert_eq!(found["folder"], "theirs");
-    assert_eq!(found["mine"], "Mine.\n");
+    assert_eq!(found["theirs"], json!({ "kind": "folder" }));
+    assert_eq!(found["mine"], json!({ "kind": "text", "text": "Mine.\n" }));
     session.commit("Mine").await.expect(StatusCode::CONFLICT);
     session
         .resolve("notes", "mine")
@@ -853,7 +1009,7 @@ async fn a_file_given_up_for_a_folder_stays_executable_in_history() {
     remote.push("A folder instead", &[("build/x.typ", "Outside.\n")]);
     let arrived = support::eventually(async || {
         let view = session.view().await;
-        view["conflicts"][0]["folder"] == "theirs"
+        view["conflicts"][0]["theirs"]["kind"] == "folder"
     })
     .await;
     assert!(arrived, "main's folder never showed up as the other side");
@@ -925,10 +1081,10 @@ async fn keeping_one_side_is_refused_when_main_moved_since_it_was_shown() {
     assert_eq!(session.conflict("other.typ").await, newer);
 
     // The file is then deleted outside: a choice made before that is refused
-    // too, and one made knowing it (`theirs_version: null`) goes through.
+    // too, and one made knowing it goes through.
     remote.delete("Remove it", "other.typ");
     let deleted = conflict_after(&session, "other.typ", &newer).await;
-    assert_eq!(deleted["theirs_version"], Value::Null);
+    assert_eq!(deleted["theirs"], json!({ "kind": "deleted" }));
     let mut choice = json!({
         "path": "other.typ",
         "keep": "mine",
@@ -936,7 +1092,7 @@ async fn keeping_one_side_is_refused_when_main_moved_since_it_was_shown() {
         "theirs_version": newer["theirs_version"],
     });
     stale(choice.clone()).await;
-    choice["theirs_version"] = Value::Null;
+    choice["theirs_version"] = deleted["theirs_version"].clone();
     session.post("resolve", choice).await.ok();
     session.commit("Keep ours").await.ok();
     assert_eq!(remote.read("other.typ").unwrap(), "Ada's other.\n");
@@ -987,9 +1143,9 @@ async fn a_file_without_a_conflict_cannot_be_settled() {
 }
 
 /// The session renames a file and edits it while main edits the same line
-/// under the old name: one conflict, with all three versions, that can be
+/// under the old name: one conflict, with both versions, that can be
 /// settled every way there is, and that the history records. A file main deleted
-/// stays under its new name.
+/// is one with nothing on main's side.
 #[tokio::test]
 async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
     let app = App::start().await;
@@ -1024,22 +1180,27 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
 
     session.conflict("c2.typ").await;
     let view = session.view().await;
-    let renamed = ["a2.typ", "b2.typ", "c2.typ"];
+    let renamed = ["a2.typ", "b2.typ", "c2.typ", "gone2.typ"];
     assert_eq!(support::names(&view["conflicts"]), renamed);
     let found = &view["conflicts"][0];
-    assert_eq!(found["base"], started);
-    assert_eq!(found["mine"], mine);
-    assert_eq!(found["theirs"], theirs);
+    assert_eq!(text_of(found, "mine"), mine);
+    assert_eq!(text_of(found, "theirs"), theirs);
+    // Only the line both edited clashes, as compared with the original.
+    let parts = found["parts"].as_array().unwrap();
+    assert_eq!(parts.iter().filter(|p| p["kind"] == "clash").count(), 1);
 
     session.resolve("a2.typ", "theirs").await.ok();
     session.resolve("b2.typ", "mine").await.ok();
+    session.resolve("gone2.typ", "mine").await.ok();
     let both = text("Both.");
     let version = &view["conflicts"][2]["theirs_version"];
     merged(&session, "c2.typ", &both, version).await.ok();
     assert_eq!(session.view().await["conflicts"], json!([]));
 
-    // Only one of them, chosen by its new name: the commit still records both sides.
-    assert!(session.commit_only("Mine", &["b2.typ"]).await.json()["commit"].is_string());
+    // Only one of them: the commit still records both sides. It is chosen by both
+    // names, as main's versions are all the same and don't tell which file moved here.
+    let chosen = session.commit_only("Mine", &["b.typ", "b2.typ"]).await;
+    assert!(chosen.json()["commit"].is_string());
     let history = ada.log("docs", "commit", "path=b2.typ").await;
     let resolved = &history[0]["resolved"];
     assert_eq!(resolved["paths"], json!(["b2.typ"]));
@@ -1070,18 +1231,19 @@ async fn a_conflict_with_a_file_main_renamed_is_listed_once() {
     session.write("a.typ", text("Mine.")).await.ok();
     remote.rename("a.typ", "moved.typ", &text("Theirs."));
 
-    let found = session.conflict("a.typ").await;
-    assert_eq!(found["theirs"], Value::Null);
+    let found = session.conflict("moved.typ").await;
+    assert_eq!(text_of(&found, "mine"), text("Mine."));
+    assert_eq!(text_of(&found, "theirs"), text("Theirs."));
     let view = session.view().await;
-    assert_eq!(support::names(&view["conflicts"]), ["a.typ"]);
-    session.resolve("a.typ", "mine").await.ok();
-    session.commit("Keep mine too").await.ok();
-    assert_eq!(remote.read("a.typ").unwrap(), text("Mine."));
-    assert_eq!(remote.read("moved.typ").unwrap(), text("Theirs."));
+    assert_eq!(support::names(&view["conflicts"]), ["moved.typ"]);
+    session.resolve("moved.typ", "mine").await.ok();
+    session.commit("Keep mine").await.ok();
+    assert_eq!(remote.read("a.typ"), None);
+    assert_eq!(remote.read("moved.typ").unwrap(), text("Mine."));
 }
 
-/// Loading the session while it is half way through following main shows the
-/// same as right after: only its own changes, and only what really conflicts.
+/// Loading the session while it is half way through following main shows it as
+/// it was, then as it is after: only its own changes, and only what conflicts.
 #[tokio::test]
 async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
     let app = App::start().await;
@@ -1092,31 +1254,37 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
     let session = ada.start_session("docs").await;
     session.write("a.typ", text("Mine.")).await.ok();
 
-    // The session's files move first, and what they are compared with after that.
     let held = app.hold_sessions().await;
-    remote.rename("a.typ", "moved.typ", &text("Theirs."));
-    let mut during = Value::Null;
-    let moved = support::eventually(async || {
-        during = session.view().await;
-        support::names(&during["files"]).contains(&"moved.typ".to_owned())
-    })
-    .await;
-    assert!(moved, "the session never got main's file");
-    assert_eq!(support::names(&during["conflicts"]), ["a.typ"]);
+    let head = remote.rename("a.typ", "moved.typ", &text("Theirs."));
+    let open_commits = || {
+        let refs = app.path().join("data/repos");
+        let repo = std::fs::read_dir(refs).unwrap().next().unwrap().unwrap();
+        let repo = git2::Repository::open_bare(repo.path()).unwrap();
+        repo.references_glob("refs/editor/open/*").unwrap().count()
+    };
+    // The new open commit is made, but isn't the session's yet.
+    assert!(support::eventually(async || open_commits() == 2).await);
+    let during = session.view().await;
+    assert_ne!(during["main_commit"], head.to_string());
+    assert_eq!(support::names(&during["files"]), ["a.typ"]);
+    assert_eq!(during["conflicts"], json!([]));
     assert_eq!(support::names(&during["changes"]), ["a.typ"]);
-
     let list = async || ada.get("/api/w/docs").await.json()["sessions"][0]["changed"].clone();
     assert_eq!(list().await, json!(["a.typ"]));
-    let before = session.get("base/moved.typ").await;
-    assert_eq!(before.ok().text(), text("Theirs."));
 
     drop(held);
-    let done = support::eventually(async || app.log().contains("session followed"));
-    assert!(done.await, "the session never finished following main");
-    let after = session.view().await;
-    for part in ["base_commit", "files", "conflicts", "changes"] {
-        assert_eq!(after[part], during[part], "{part}");
-    }
+    let mut after = Value::Null;
+    let followed = support::eventually(async || {
+        after = session.view().await;
+        after["main_commit"] == head.to_string()
+    });
+    assert!(followed.await, "the session never followed main");
+    assert_eq!(support::names(&after["files"]), ["moved.typ"]);
+    assert_eq!(support::names(&after["conflicts"]), ["moved.typ"]);
+    assert_eq!(support::names(&after["changes"]), ["moved.typ"]);
+    assert_eq!(list().await, json!(["moved.typ"]));
+    let before = session.get("base/moved.typ").await;
+    assert_eq!(before.ok().text(), text("Start."));
 }
 
 /// The session's folder is kept over a file main has by that name. Committing

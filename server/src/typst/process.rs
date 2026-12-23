@@ -1,9 +1,10 @@
-//! Runs each compile in a process of its own. A document can nest deeply
+//! Compiles and parses in processes of their own. A document can nest deeply
 //! enough to overflow the stack, ask for more memory than there is, or loop
 //! forever, and Typst can't be stopped from inside; a process can be, and
 //! takes nothing else down with it.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     io::{BufRead, Write},
     path::PathBuf,
@@ -27,7 +28,7 @@ use super::{
     export::{self, Compiled, ExportError, PagePlace, SourcePlace},
 };
 
-/// The server's first argument when it is started to compile one document.
+/// The server's first argument when it is started to read Typst.
 pub const COMMAND: &str = "typst-job";
 
 const MEMORY_LIMIT: u64 = 1 << 30;
@@ -62,6 +63,8 @@ pub enum Task {
     Prepare,
     SourceAt(PagePlace),
     PageOf(SourcePlace),
+    /// Only parses the file, for the strings in it.
+    Strings,
 }
 
 pub struct Request {
@@ -203,6 +206,150 @@ pub async fn pdf(request: &Request, timeout: Duration) -> Result<Vec<u8>, Failur
     })
     .await
     .and_then(|(reply, pdf)| answer::<Value>(reply).map(|_| pdf))
+}
+
+/// One check at a time, so that PDFs and jumps never wait for more than one of its documents.
+static CHECKING: Semaphore = Semaphore::const_new(1);
+/// How long one check may go on; what is left by then stays unchecked.
+const CHECK_FOR: Duration = Duration::from_secs(20);
+
+/// A document that compiled before and doesn't any more.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct BrokenDocument {
+    pub path: String,
+    #[ts(as = "super::export::Diagnostic")]
+    pub error: Value,
+}
+
+#[derive(Default, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct Checked {
+    pub broken: Vec<BrokenDocument>,
+    /// How many documents there was no time for.
+    #[ts(type = "number")]
+    pub unchecked: usize,
+}
+
+/// A document to check, and what it was called before.
+pub struct Document {
+    pub path: String,
+    pub was: String,
+}
+
+/// Which of `documents` compile at `before` and not at `after`.
+pub async fn check(
+    repo: PathBuf,
+    packages: PathBuf,
+    (before, after): (Oid, Oid),
+    documents: Vec<Document>,
+    timeout: Duration,
+) -> Result<Checked> {
+    let _checking = CHECKING.acquire().await?;
+    let until = Instant::now() + CHECK_FOR;
+    let mut process = None;
+    let mut checked = Checked::default();
+    for Document { path, was } in documents {
+        let mut compile = async |commit: Oid, main: &str| -> Result<Option<Result<(), Value>>> {
+            let request = Request {
+                repo: repo.clone(),
+                packages: packages.clone(),
+                job: Job {
+                    commit: commit.to_string(),
+                    main: main.to_owned(),
+                    utc_offset: 0,
+                    task: Task::Prepare,
+                },
+            };
+            let _running = RUNNING.acquire().await?;
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            let compiled = within(timeout.min(left), async {
+                // Only goes back once it has answered: one given up on must not get another job.
+                let mut running = match process.take() {
+                    Some(running) => running,
+                    None => Process::start(&request)?,
+                };
+                let reply = running.ask(&request.job).await?;
+                if reply.is_some() && running.memory() < MEMORY_LIMIT / 2 {
+                    process = Some(running);
+                }
+                Ok(reply)
+            });
+            match compiled.await.and_then(answer::<Value>) {
+                Ok(_) => Ok(Some(Ok(()))),
+                Err(Failure::Document(errors)) => {
+                    let errors = errors.as_array().cloned().unwrap_or_default();
+                    let first = errors.into_iter().find(|e| e["severity"] == "error");
+                    Ok(Some(Err(first.unwrap_or_default())))
+                }
+                Err(Failure::Limit(_)) if Instant::now() >= until => Ok(None),
+                Err(Failure::Limit(message)) => Ok(Some(Err(serde_json::json!({
+                    "severity": "error", "path": null, "line": null, "message": message, "hints": [],
+                })))),
+                Err(Failure::Other(e)) => Err(e),
+            }
+        };
+        let error = match compile(after, &path).await? {
+            Some(Ok(())) => continue,
+            Some(Err(error)) => error,
+            None => {
+                checked.unchecked += 1;
+                continue;
+            }
+        };
+        match compile(before, &was).await? {
+            Some(Ok(())) => checked.broken.push(BrokenDocument { path, error }),
+            Some(Err(_)) => {}
+            None => checked.unchecked += 1,
+        }
+    }
+    Ok(checked)
+}
+
+/// Not `RUNNING`, so that reading files never waits for a document to compile.
+static READING: Semaphore = Semaphore::const_new(AT_ONCE);
+
+/// The strings in each of the Typst files at `paths`. One nested too deeply to parse has none.
+pub async fn strings(
+    repo: PathBuf,
+    packages: PathBuf,
+    commit: Oid,
+    paths: Vec<String>,
+    timeout: Duration,
+) -> Result<BTreeMap<String, Vec<String>>, Failure> {
+    let _reading = READING.acquire().await?;
+    let replies = within(timeout, async {
+        let mut process = None;
+        let mut replies = BTreeMap::new();
+        for path in paths {
+            let request = Request {
+                repo: repo.clone(),
+                packages: packages.clone(),
+                job: Job {
+                    commit: commit.to_string(),
+                    main: path,
+                    utc_offset: 0,
+                    task: Task::Strings,
+                },
+            };
+            let mut running = match process.take() {
+                Some(running) => running,
+                None => Process::start(&request)?,
+            };
+            if let Some(reply) = running.ask(&request.job).await? {
+                process = Some(running);
+                replies.insert(request.job.main, reply);
+            }
+        }
+        Ok(replies)
+    });
+    let replies = replies.await?.into_iter();
+    replies
+        .map(|(path, reply)| Ok((path, answer(Some(reply))?)))
+        .collect()
 }
 
 /// The process that has a document compiled. Jobs for the same one take turns,
@@ -349,6 +496,27 @@ fn answer_to<'a>(
     last: &mut Last<'a>,
     pdf: &mut Vec<u8>,
 ) -> Result<Value, ExportError> {
+    Ok(match task {
+        Task::Pdf => {
+            *pdf = export::pdf(compiled(job, last)?)?;
+            Value::Null
+        }
+        Task::Prepare => {
+            compiled(job, last)?;
+            Value::Null
+        }
+        Task::SourceAt(place) => {
+            serde_json::json!(export::source_at(compiled(job, last)?, place))
+        }
+        Task::PageOf(place) => serde_json::json!(export::page_of(compiled(job, last)?, place)),
+        Task::Strings => serde_json::json!(export::strings(job)?),
+    })
+}
+
+fn compiled<'l, 'a>(
+    job: &export::Job<'a>,
+    last: &'l mut Last<'a>,
+) -> Result<&'l Compiled<'a>, ExportError> {
     let of = (job.commit, job.main.clone(), job.utc_offset);
     let compiled = match last.take() {
         Some((from, compiled)) if from == of => compiled,
@@ -357,16 +525,7 @@ fn answer_to<'a>(
             job.compile()?
         }
     };
-    let (_, compiled) = last.insert((of, compiled));
-    Ok(match task {
-        Task::Pdf => {
-            *pdf = export::pdf(compiled)?;
-            Value::Null
-        }
-        Task::Prepare => Value::Null,
-        Task::SourceAt(place) => serde_json::json!(export::source_at(compiled, place)),
-        Task::PageOf(place) => serde_json::json!(export::page_of(compiled, place)),
-    })
+    Ok(&last.insert((of, compiled)).1)
 }
 
 /// Lowers a limit to `value`; one that is lower already stays.

@@ -1,3 +1,4 @@
+import * as stylex from '@stylexjs/stylex'
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Outlet, redirect, useRouter } from '@tanstack/react-router'
 import { useEffect } from 'react'
@@ -5,6 +6,10 @@ import { useEffect } from 'react'
 import { meQuery } from '@/lib/api'
 import { forgetDocuments, SIGNED_OUT } from '@/lib/live'
 import { Toaster } from '@/ui/toast'
+
+const styles = stylex.create({
+  screen: { display: 'flex', flexDirection: 'column', height: '100svh', overflow: 'auto' },
+})
 
 /** Everything behind sign-in. */
 export const Route = createFileRoute('/_app')({
@@ -34,7 +39,7 @@ function AppLayout() {
   }, [queryClient, router])
 
   return (
-    <div className="flex h-svh flex-col overflow-auto">
+    <div {...stylex.props(styles.screen)}>
       <Outlet />
       <Toaster />
     </div>

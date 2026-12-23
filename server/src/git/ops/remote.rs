@@ -1,5 +1,6 @@
 //! Talking to a workspace's remote: cloning, fetching and pushing.
 
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
@@ -123,6 +124,66 @@ pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
         .map_err(|e| remote_error(e, "fetching from the remote"))
 }
 
+/// Where the remote's other branches are kept, apart from the one the editor works on.
+const OTHERS: &str = "refs/editor/branches/";
+
+/// Brings the remote's branches other than `branch` up to date, for showing in
+/// the history. Drops the ones that are gone first: a branch inside the name of
+/// an old one (`x/y` after `x`) couldn't be stored beside it.
+pub fn fetch_others(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
+    let mut remote = repo.find_remote("origin")?;
+    let mut there = HashMap::new();
+    {
+        let connection = remote
+            .connect_auth(git2::Direction::Fetch, Some(callbacks(token)), None)
+            .map_err(|e| remote_error(e, "looking at the remote"))?;
+        for head in connection.list()? {
+            // As in `check_remote`; a name that isn't UTF-8 is left out.
+            let name = std::panic::catch_unwind(AssertUnwindSafe(|| head.name().to_owned()));
+            if let Some(name) = name
+                .ok()
+                .as_deref()
+                .and_then(|n| n.strip_prefix("refs/heads/"))
+                && name != branch
+            {
+                there.insert(name.to_owned(), head.oid());
+            }
+        }
+    }
+    let here: HashMap<String, Oid> = other_branches(repo)?.into_iter().collect();
+    for name in here.keys().filter(|name| !there.contains_key(*name)) {
+        repo.find_reference(&format!("{OTHERS}{name}"))?.delete()?;
+    }
+    let changed: Vec<String> = there
+        .iter()
+        .filter(|(name, head)| here.get(*name) != Some(head))
+        .map(|(name, _)| format!("+refs/heads/{name}:{OTHERS}{name}"))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let mut options = git2::FetchOptions::new();
+    options.remote_callbacks(callbacks(token));
+    options.download_tags(git2::AutotagOption::None);
+    remote
+        .fetch(&changed, Some(&mut options), None)
+        .map_err(|e| remote_error(e, "fetching the other branches"))
+}
+
+/// The remote's other branches as last fetched, by name, with their newest commits.
+pub fn other_branches(repo: &Repository) -> Result<Vec<(String, Oid)>> {
+    let mut branches = Vec::new();
+    for reference in repo.references_glob(&format!("{OTHERS}*"))? {
+        let reference = reference?;
+        let name = String::from_utf8_lossy(reference.name_bytes()).into_owned();
+        if let (Some(name), Some(head)) = (name.strip_prefix(OTHERS), reference.target()) {
+            branches.push((name.to_owned(), head));
+        }
+    }
+    branches.sort();
+    Ok(branches)
+}
+
 /// What is being pushed. The local branch only moves once the remote has it,
 /// so nobody is shown a commit that then turns out not to exist.
 const OUTGOING: &str = "refs/editor/outgoing";
@@ -173,7 +234,7 @@ pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Resu
 #[cfg(test)]
 mod tests {
     use super::super::{
-        tests::{author, fixture, put, start_session},
+        tests::{commit_all, edit, fixture, outside, put, start_session},
         *,
     };
     use super::*;
@@ -215,27 +276,10 @@ mod tests {
     fn push_fails_when_the_remote_moved_on() {
         let (_dir, remote, repo) = fixture();
         let (session, base) = start_session(&repo);
-        commit_changes(
-            &remote,
-            "refs/heads/main",
-            &[put("other.typ", "x")],
-            &author(),
-            "outside",
-        )
-        .unwrap();
+        outside(&remote, &[put("other.typ", "x")]);
 
-        commit_changes(
-            &repo,
-            &session,
-            &[put("main.typ", "= Mine\n")],
-            &author(),
-            "autosave",
-        )
-        .unwrap();
-        let tip = ref_head(&repo, &session).unwrap();
-        let Squash::Committed(commit) =
-            squash(&repo, "main", base, tip, &author(), "Mine", &[], &[]).unwrap()
-        else {
+        let session = edit(&repo, session, &[put("main.typ", "= Mine\n")]);
+        let Squash::Committed(commit) = commit_all(&repo, session, "Mine") else {
             panic!("expected a commit");
         };
         assert!(push(&repo, "main", commit, &None).is_err());

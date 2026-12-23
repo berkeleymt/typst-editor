@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useState } from 'react'
 
 import type { Command } from '../lib/commands'
+import { movedPath } from '../lib/tree'
 import { useResource } from '../lib/use-resource'
 import { Button } from '../ui/button'
 import { Segmented, Switch } from '../ui/choice'
@@ -9,12 +10,11 @@ import { CodeEditor } from '../ui/code-editor'
 import { Diff } from '../ui/diff'
 import { FileTabs } from '../ui/file-tabs'
 import { FileTree } from '../ui/file-tree'
-import { VersionList } from '../ui/history'
 import { Palette } from '../ui/palette'
 import { Pane, ResizeHandle } from '../ui/pane'
-import { Problems, StatusBar, StatusItem, StatusSpace, type Sync, SyncStatus, VimMode } from '../ui/status-bar'
+import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, VimMode } from '../ui/status-bar'
 import { toast } from '../ui/toast'
-import { changes, files, mineText, olderText, people, priya, theo, versions } from './data'
+import { changes, files, mineText, olderText, people, priya, theo } from './data'
 import { Panel, Row, Section } from './frame'
 import { sampleDoc } from './sample-doc'
 
@@ -36,14 +36,14 @@ export function Pieces() {
   const [width, setWidth] = useState(240)
   const [file, setFile] = useState('handbook/arrival.typ')
   const [list, setList] = useState(files)
+  const [folders, setFolders] = useState<string[]>([])
   const [tabs, setTabs] = useState(['handbook/arrival.typ', 'lib/style.typ', 'main.typ', 'letters/welcome.typ'])
   const [tab, setTab] = useState<string | undefined>('handbook/arrival.typ')
   const [vim, setVim] = useState(true)
   const [mode, setMode] = useState('normal')
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
-  const [sync, setSync] = useState<Sync>('saved')
+  const [sync, setSync] = useState<'connected' | 'offline' | 'signed-out'>('connected')
   const [layout, setLayout] = useState<'unified' | 'split'>('unified')
-  const [version, setVersion] = useState('1')
   const doc = useResource(
     () => sampleDoc(mineText, { person: theo, after: 'pick up' }),
     (doc) => doc.dispose(),
@@ -66,10 +66,17 @@ export function Pieces() {
                 canEdit
                 onSelect={setFile}
                 onCreate={(path) => setList([...list, path])}
-                onRename={(from, to) => setList(list.map((p) => (p === from ? to : p)))}
+                onRename={async (from, to) => {
+                  setList(list.map((p) => movedPath(p, from, to)))
+                  setFolders(folders.map((p) => movedPath(p, from, to)))
+                  setFile(movedPath(file, from, to))
+                  return true
+                }}
                 onDuplicate={(path) => setList([...list, path.replace(/(\.[^./]*)?$/, '-copy$1')])}
                 onDownload={() => {}}
                 onHistory={() => {}}
+                onCreateFolder={(path) => setFolders([...folders, path])}
+                emptyFolders={folders}
                 onDelete={(path) => setList(list.filter((p) => p !== path))}
                 onUpload={(dir, added) => setList([...list, ...added.map((f) => (dir ? `${dir}/${f.name}` : f.name))])}
               />
@@ -107,8 +114,7 @@ export function Pieces() {
             value={sync}
             onChange={setSync}
             options={[
-              { value: 'saved', label: 'Saved' },
-              { value: 'saving', label: 'Saving' },
+              { value: 'connected', label: 'Connected' },
               { value: 'offline', label: 'Offline' },
               { value: 'signed-out', label: 'Signed out' },
             ]}
@@ -120,7 +126,7 @@ export function Pieces() {
           </div>
           <StatusBar>
             {vim && <VimMode mode={mode} />}
-            <SyncStatus state={sync} />
+            {sync !== 'connected' && <SyncProblem state={sync} />}
             <StatusSpace />
             <Problems
               problems={[
@@ -158,12 +164,6 @@ export function Pieces() {
           <div {...stylex.props(styles.tall)}>
             <Diff before={olderText} after={mineText} layout={layout} />
           </div>
-        </Panel>
-      </Section>
-
-      <Section title="Versions" note="The arrow keys move through them.">
-        <Panel>
-          <VersionList versions={versions} selected={version} onSelect={setVersion} />
         </Panel>
       </Section>
     </>

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     ApiError,
-    browse::{commit_now, main_fetched, main_now},
+    browse::{commit_now, main_fetched, main_now, replaced_now},
     clean_path, email_or_placeholder,
 };
 use crate::{
@@ -29,7 +29,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/log/people", get(log_people))
         .route("/api/w/{workspace}/log/paths", get(log_paths))
         .route("/api/w/{workspace}/log/{entry}", get(log_entry))
-        .route("/api/w/{workspace}/saved/{version}", get(saved_version))
 }
 
 /// Who did something in the workspace's history. `id` is set when the name
@@ -46,24 +45,40 @@ struct LogAuthor {
 #[ts(export)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum LogEntry {
-    /// A commit on the default branch. One that settled a conflict has `resolved` set.
+    /// A commit on a branch. One that settled a conflict has `resolved` set.
     Commit {
         /// The commit's id.
         id: String,
         /// The commit before it, to compare against; `null` for the first.
         parent: Option<String>,
+        /// The listed commit its line in the graph leads to, if that isn't its
+        /// parent: one that a merge brought in is not listed.
+        joins: Option<String>,
         /// Seconds since the Unix epoch.
         #[ts(type = "number")]
         time: i64,
         author: LogAuthor,
         summary: String,
+        /// The whole description, for searching.
+        #[serde(skip)]
+        message: String,
         files: Vec<ChangedFile>,
-        resolved: Option<ops::ResolvedConflict>,
+        /// What the file asked about was called in it, or what it was moved
+        /// away from; `null` when not asking about one.
+        path: Option<String>,
+        /// How many lines it added to and removed from each text file, by path.
+        lines: ops::LineCounts,
+        resolved: Option<Box<ops::ResolvedConflict>>,
+        /// The other branches whose newest commit this is.
+        branches: Vec<String>,
+        /// Whether it is only on other branches, not on the default one.
+        aside: bool,
     },
-    /// A file's content kept from just before a restore, a discard or the
-    /// settling of a conflict replaced it. Read it at `saved/{id}`.
+    /// Files kept from just before a restore, a discard or the settling of a
+    /// conflict replaced them.
     Saved {
-        id: Uuid,
+        /// The id of the commit that has them.
+        id: String,
         #[ts(type = "number")]
         time: i64,
         /// Whose action replaced the content.
@@ -80,6 +95,36 @@ impl LogEntry {
         match self {
             LogEntry::Commit { time, .. } | LogEntry::Saved { time, .. } => *time,
         }
+    }
+
+    /// Whether each word, in lowercase, is somewhere in the entry.
+    fn matches(&self, words: &[String]) -> bool {
+        let (id, text, author, files, branches) = match self {
+            LogEntry::Commit {
+                id,
+                message,
+                author,
+                files,
+                branches,
+                ..
+            } => (id.clone(), message, author, files, branches.as_slice()),
+            LogEntry::Saved {
+                id,
+                summary,
+                author,
+                files,
+                ..
+            } => (id.clone(), summary, author, files, &[][..]),
+        };
+        let mut texts = vec![text.to_lowercase(), author.name.to_lowercase()];
+        texts.extend(branches.iter().map(|name| name.to_lowercase()));
+        for file in files {
+            texts.push(file.path.to_lowercase());
+            texts.extend(file.renamed_from().map(str::to_lowercase));
+        }
+        words
+            .iter()
+            .all(|word| id.starts_with(word) || texts.iter().any(|text| text.contains(word)))
     }
 }
 
@@ -104,6 +149,9 @@ struct LogQuery {
     person: Option<String>,
     /// Only what the author with this name did, for people who commit from outside.
     author: Option<String>,
+    /// Only entries with each of these words in the description, the author's
+    /// name, a changed file's path or the start of the id.
+    q: Option<String>,
     #[serde(default)]
     offset: usize,
     limit: Option<usize>,
@@ -120,28 +168,34 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         },
         id: commit.commit,
         parent: commit.parent,
+        joins: None,
         time: commit.time,
         summary: commit.summary,
+        message: commit.message,
         files: commit.files,
-        resolved: commit.resolved,
+        path: commit.path,
+        lines: ops::LineCounts::new(),
+        resolved: commit.resolved.map(Box::new),
+        branches: Vec::new(),
+        aside: false,
     }
 }
 
-fn saved_entry(saved: db::SavedEntry) -> LogEntry {
+fn saved_entry(replaced: &ops::Replaced) -> LogEntry {
+    let files = replaced.paths.iter().map(|path| ChangedFile {
+        path: path.clone(),
+        kind: ops::ChangeKind::Modified,
+    });
     LogEntry::Saved {
-        id: saved.id,
-        time: saved.created_at.unix_timestamp(),
-        summary: format!("Saved copy of {}", saved.path),
-        files: vec![ChangedFile {
-            path: saved.path,
-            kind: ops::ChangeKind::Modified,
-            from: None,
-        }],
+        id: replaced.commit.to_string(),
+        time: replaced.time,
+        summary: replaced.summary.clone(),
+        files: files.collect(),
         author: LogAuthor {
-            id: Some(saved.user_id),
-            name: saved.user_name,
+            id: Some(replaced.user.clone()),
+            name: replaced.name.clone(),
         },
-        session: saved.session_id,
+        session: replaced.session,
     }
 }
 
@@ -158,7 +212,7 @@ async fn author_ids(state: &AppState) -> Result<HashMap<String, String>, ApiErro
 }
 
 /// Everything that happened in the workspace, newest first, in pages: the
-/// default branch's commits and the saved versions of every session.
+/// branches' commits (only the default one's when filtered) and the replaced files of every session.
 async fn log(
     State(state): State<AppState>,
     access: Access<Read>,
@@ -179,26 +233,44 @@ async fn log(
         path: path.clone(),
         folder: folder.clone(),
         emails,
+        person: query.person.clone(),
         author: query.author.clone(),
     };
+    // A filter is for the files and people of the default branch.
+    let has_branches =
+        path.is_none() && folder.is_none() && query.person.is_none() && query.author.is_none();
     // Later pages carry on from what the first one found.
     let (repo, head) = if query.offset == 0 {
         main_fetched(&state, &access.workspace).await?
     } else {
         main_now(&state, &access.workspace).await?
     };
-    let (commits, names) = repo
-        .read_history(move |r, changes| ops::log(r, changes, head, &filter, LOG_DEPTH))
+    let (commits, names, saved, asides, heads) = repo
+        .read_history(move |r, changes| {
+            let (commits, names) = ops::log(r, changes, head, &filter, LOG_DEPTH)?;
+            let mut saved = ops::all_replaced(r, changes)?;
+            saved.retain(|replaced| filter.keeps_replaced(replaced, &names));
+            if !has_branches {
+                return Ok((commits, names, saved, Vec::new(), Vec::new()));
+            }
+            let logs = ops::branch_logs(r, changes, head, LOG_DEPTH)?;
+            let listed: HashSet<&str> = commits
+                .iter()
+                .chain(logs.iter().flatten())
+                .map(|c| c.commit.as_str())
+                .collect();
+            let joins = logs.iter().map(|log| {
+                let first = log.last().and_then(|first| first.parent.as_deref());
+                first
+                    .map(|from| ops::first_listed(r, from, &listed))
+                    .transpose()
+                    .map(Option::flatten)
+            });
+            let joins = joins.collect::<Result<Vec<_>, _>>()?;
+            let asides: Vec<_> = logs.into_iter().zip(joins).collect();
+            Ok((commits, names, saved, asides, ops::other_branches(r)?))
+        })
         .await?;
-    let saved = db::workspace_saved_versions(
-        &state.db,
-        access.workspace.id,
-        path.is_some().then_some(names.as_slice()),
-        folder.as_deref(),
-        query.person.as_deref(),
-        query.author.as_deref(),
-    )
-    .await?;
 
     // Each with the time it is sorted by. Commits stay in the branch's order: one
     // made by a computer whose clock is behind counts as made with the one before.
@@ -209,20 +281,72 @@ async fn log(
         entries.push((at, commit_entry(commit, &ids)));
     }
     entries.reverse();
-    entries.extend(saved.into_iter().map(|version| {
-        let entry = saved_entry(version);
+    // A branch's commits count as made after the one it starts from, and go before it.
+    for (aside, from) in asides {
+        let mut at = entries
+            .iter()
+            .find(|(_, entry)| matches!(entry, LogEntry::Commit { id, .. } if Some(id) == from.as_ref()))
+            .map_or(i64::MIN, |(at, _)| *at);
+        let mut own: Vec<(i64, LogEntry)> = Vec::new();
+        for commit in aside.into_iter().rev() {
+            at = at.max(commit.time);
+            let mut entry = commit_entry(commit, &ids);
+            if let LogEntry::Commit {
+                parent,
+                joins,
+                aside,
+                ..
+            } = &mut entry
+            {
+                *aside = true;
+                if own.is_empty() && from != *parent {
+                    *joins = from.clone();
+                }
+            }
+            own.push((at, entry));
+        }
+        own.reverse();
+        entries.splice(0..0, own);
+    }
+    for (_, entry) in &mut entries {
+        if let LogEntry::Commit { id, branches, .. } = entry {
+            let here = heads.iter().filter(|(_, head)| head.to_string() == *id);
+            branches.extend(here.map(|(name, _)| name.clone()));
+        }
+    }
+    entries.extend(saved.iter().map(|replaced| {
+        let entry = saved_entry(replaced);
         (entry.time(), entry)
     }));
     // Stable, so commits made in the same second stay in the branch's order.
     entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
 
+    let words: Vec<String> = query
+        .q
+        .iter()
+        .flat_map(|q| q.split_whitespace())
+        .map(str::to_lowercase)
+        .collect();
+    entries.retain(|(_, entry)| entry.matches(&words));
+
     let total = entries.len();
-    let entries: Vec<LogEntry> = entries
+    let mut entries: Vec<LogEntry> = entries
         .into_iter()
         .skip(query.offset)
         .take(limit)
         .map(|(_, entry)| entry)
         .collect();
+    // Only for the page: it reads the content of every file they changed.
+    let entries = repo
+        .read_history(move |r, changes| {
+            for entry in &mut entries {
+                if let LogEntry::Commit { id, lines, .. } = entry {
+                    *lines = changes.lines_of(r, git2::Oid::from_str(id)?)?;
+                }
+            }
+            Ok(entries)
+        })
+        .await?;
     let end = query.offset + entries.len();
     Ok(Json(LogPage {
         entries,
@@ -239,20 +363,24 @@ async fn log_people(
     let ids = author_ids(&state).await?;
     let (repo, head) = main_now(&state, &access.workspace).await?;
     let authors = repo
-        .read_history(move |r, _| ops::authors(r, head, LOG_DEPTH))
+        .read_history(move |r, changes| {
+            let authors = ops::authors(r, head, LOG_DEPTH)?.into_iter();
+            let authors = authors.map(|(name, email)| LogAuthor {
+                id: ids.get(&email.to_lowercase()).cloned(),
+                name,
+            });
+            let replaced = ops::all_replaced(r, changes)?;
+            let replacers = replaced.iter().map(|replaced| LogAuthor {
+                id: Some(replaced.user.clone()),
+                name: replaced.name.clone(),
+            });
+            Ok(authors.chain(replacers).collect::<Vec<_>>())
+        })
         .await?;
-    let replacers = db::workspace_replacers(&state.db, access.workspace.id).await?;
 
-    let committed = authors.into_iter().map(|(name, email)| LogAuthor {
-        id: ids.get(&email.to_lowercase()).cloned(),
-        name,
-    });
-    let replaced = replacers
-        .into_iter()
-        .map(|(id, name)| LogAuthor { id: Some(id), name });
     let mut seen = HashSet::new();
-    let mut people: Vec<LogAuthor> = committed
-        .chain(replaced)
+    let mut people: Vec<LogAuthor> = authors
+        .into_iter()
         .filter(|person| seen.insert(person.id.clone().ok_or_else(|| person.name.clone())))
         .collect();
     people.sort_by_key(|person| person.name.to_lowercase());
@@ -265,37 +393,51 @@ async fn log_paths(
     access: Access<Read>,
 ) -> Result<Json<BTreeSet<String>>, ApiError> {
     let (repo, head) = main_now(&state, &access.workspace).await?;
-    let mut paths = repo
-        .read_history(move |r, changes| ops::paths(r, changes, head, LOG_DEPTH))
+    let paths = repo
+        .read_history(move |r, changes| {
+            let mut paths = ops::paths(r, changes, head, LOG_DEPTH)?;
+            for replaced in ops::all_replaced(r, changes)? {
+                paths.extend(replaced.paths.iter().cloned());
+            }
+            Ok(paths)
+        })
         .await?;
-    paths.extend(db::workspace_saved_paths(&state.db, access.workspace.id).await?);
     Ok(Json(paths))
 }
 
-/// One entry of the workspace's history, by its commit's or saved version's id.
+/// One entry of the workspace's history, by its commit's id.
 async fn log_entry(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, entry)): Path<(String, String)>,
 ) -> Result<Json<LogEntry>, ApiError> {
-    if let Ok(version) = Uuid::try_parse(&entry) {
-        let saved = db::workspace_saved_version(&state.db, access.workspace.id, version)
-            .await?
-            .ok_or(ApiError::NotFound)?;
-        return Ok(Json(saved_entry(saved)));
+    if let Some((_, replaced)) = replaced_now(&state, &access.workspace, &entry).await? {
+        return Ok(Json(saved_entry(&replaced)));
     }
     let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
-    let details = repo.run(move |r| ops::commit_details(r, commit)).await?;
-    Ok(Json(commit_entry(details, &author_ids(&state).await?)))
-}
-
-/// A saved version's content, from any session the workspace has had.
-async fn saved_version(
-    State(state): State<AppState>,
-    access: Access<Read>,
-    Path((_, version)): Path<(String, Uuid)>,
-) -> Result<Vec<u8>, ApiError> {
-    db::saved_version_content(&state.db, access.workspace.id, version)
-        .await?
-        .ok_or(ApiError::NotFound)
+    let ids = author_ids(&state).await?;
+    let (_, head) = main_now(&state, &access.workspace).await?;
+    let (details, is_aside, names, counts) = repo
+        .read_history(move |r, changes| {
+            let is_aside = commit != head && !r.graph_descendant_of(head, commit)?;
+            let heads = ops::other_branches(r)?.into_iter();
+            let names = heads.filter(|(_, at)| *at == commit).map(|(name, _)| name);
+            let counts = changes.lines_of(r, commit)?;
+            let details = ops::commit_details(r, commit)?;
+            Ok((details, is_aside, names.collect(), counts))
+        })
+        .await?;
+    let mut entry = commit_entry(details, &ids);
+    if let LogEntry::Commit {
+        aside,
+        branches,
+        lines,
+        ..
+    } = &mut entry
+    {
+        *lines = counts;
+        *aside = is_aside;
+        *branches = names;
+    }
+    Ok(Json(entry))
 }

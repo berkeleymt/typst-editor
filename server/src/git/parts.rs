@@ -18,6 +18,8 @@ pub enum Part {
         theirs: String,
         /// Its first line in the session's version, from 0.
         at: usize,
+        /// The same in the default branch's version.
+        theirs_at: usize,
     },
 }
 
@@ -75,7 +77,7 @@ impl Parts {
     }
 
     /// Lines that are the same in both versions at either end aren't in doubt.
-    fn clash(&mut self, mine: &[&str], theirs: &[&str], at: usize) {
+    fn clash(&mut self, mine: &[&str], theirs: &[&str], at: usize, theirs_at: usize) {
         let same = |(a, b): &(&&str, &&str)| a == b;
         let start = mine.iter().zip(theirs).take_while(same).count();
         let (common, mine) = mine.split_at(start);
@@ -89,6 +91,7 @@ impl Parts {
             mine: mine.concat(),
             theirs: theirs.concat(),
             at: at + start,
+            theirs_at: theirs_at + start,
         });
         self.agree(after);
     }
@@ -111,7 +114,8 @@ fn compare(parts: &mut Parts, mine: &str, theirs: &str) -> Result<()> {
     for change in changes {
         parts.agree(&mine[done..change.from]);
         let theirs = &theirs[change.new_from..change.new_to];
-        parts.clash(&mine[change.from..change.to], theirs, change.from);
+        let mine = &mine[change.from..change.to];
+        parts.clash(mine, theirs, change.from, change.new_from);
         done = change.to;
     }
     parts.agree(&mine[done..]);
@@ -161,11 +165,84 @@ fn merge(parts: &mut Parts, base: &str, mine: &str, theirs: &str) -> Result<()> 
         } else if last_other.is_none() || ours == others {
             parts.agree(ours);
         } else {
-            parts.clash(ours, others, mine_from);
+            parts.clash(ours, others, mine_from, theirs_from);
         }
     }
     parts.agree(&base[base_done..]);
     Ok(())
+}
+
+/// `mine` with the changes from `base` to `other` made in it too, or `None` if
+/// they overlap its own. Unlike in `parts`, changes may touch: a paragraph can
+/// come back above one that was edited. What `mine` already has isn't repeated.
+pub fn also(base: &str, mine: &str, other: &str) -> Result<Option<String>> {
+    // A last line is the same line with and without a line break, which one gets
+    // when another is added below it.
+    let is_crlf = [base, mine, other].iter().any(|text| text.contains("\r\n"));
+    let ending = if is_crlf { "\r\n" } else { "\n" };
+    let is_open = |text: &str| !text.is_empty() && !text.ends_with('\n');
+    let close = |text: &str| format!("{text}{}", if is_open(text) { ending } else { "" });
+    let is_same_end = is_open(base) == is_open(mine) && base.lines().last() == mine.lines().last();
+    let stays_open = is_open(if is_same_end { other } else { mine });
+    let (base, mine, other) = (close(base), close(mine), close(other));
+    let Some(mut text) = also_closed(&base, &mine, &other)? else {
+        return Ok(None);
+    };
+    if stays_open && text.ends_with(ending) {
+        text.truncate(text.len() - ending.len());
+    }
+    Ok(Some(text))
+}
+
+fn also_closed(base: &str, mine: &str, other: &str) -> Result<Option<String>> {
+    let (ours, others) = (changes(base, mine)?, changes(base, other)?);
+    let (base, mine, other) = (lines(base), lines(mine), lines(other));
+    let ours: Vec<_> = ours
+        .iter()
+        .map(|c| (c.from, c.to, &mine[c.new_from..c.new_to]))
+        .collect();
+    let mut all = ours.clone();
+    for change in &others {
+        let (from, to) = (change.from, change.to);
+        let new = &other[change.new_from..change.new_to];
+        let mut is_done = false;
+        for &(our_from, our_to, our_new) in &ours {
+            let is_insert = from == to;
+            if (our_from, our_to, our_new) == (from, to, new)
+                || (is_insert && our_from == from && our_new.starts_with(new))
+                || (is_insert && our_to == to && our_new.ends_with(new))
+            {
+                is_done = true;
+            } else if (our_from < to && from < our_to) || (our_from, our_to) == (from, to) {
+                return Ok(None);
+            }
+        }
+        if !is_done {
+            all.push((from, to, new));
+        }
+    }
+    all.sort_by_key(|&(from, to, _)| (from, to));
+    let mut kept: Vec<&str> = Vec::new();
+    let mut done = 0;
+    for (from, to, new) in all {
+        kept.extend(&base[done..from]);
+        kept.extend(new);
+        done = to;
+    }
+    kept.extend(&base[done..]);
+    Ok(Some(kept.concat()))
+}
+
+/// What was the last line may not end in a line break, and gets one if lines follow.
+pub fn join(lines: &[&str]) -> String {
+    let mut text = String::new();
+    for line in lines {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(line);
+    }
+    text
 }
 
 #[cfg(test)]
@@ -174,13 +251,42 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn changes_are_made_beside_others_but_not_over_them() {
+        let also = |base, mine, other| also(base, mine, other).unwrap();
+        let some = |text: &str| Some(text.to_owned());
+        // A line comes back above, and below, one that was edited.
+        assert_eq!(also("a\nc\n", "a\nC\n", "a\nb\nc\n"), some("a\nb\nC\n"));
+        assert_eq!(also("a\nc\n", "A\nc\n", "a\nb\nc\n"), some("A\nb\nc\n"));
+        // It's there already.
+        assert_eq!(also("a\nc\n", "a\nb\nC\n", "a\nb\nc\n"), some("a\nb\nC\n"));
+        assert_eq!(also("a\nc\n", "a\nb\nc\n", "a\nb\nc\n"), some("a\nb\nc\n"));
+        // After a last line without a line break.
+        assert_eq!(also("a", "a", "a\nb"), some("a\nb"));
+        assert_eq!(also("x\na", "X\na", "x\na\nb"), some("X\na\nb"));
+        // One was added below it, or the line break itself was.
+        assert_eq!(also("b", "b\nc", "a"), some("a\nc"));
+        assert_eq!(also("b", "b\nc\n", "a"), some("a\nc\n"));
+        assert_eq!(also("x\r\nb", "x\r\nb\r\nc", "x\r\na"), some("x\r\na\r\nc"));
+        assert_eq!(also("x\nb\n", "X\nb\n", "x\na"), some("X\na"));
+        // The same line, a line in the middle of what goes, and two in one place.
+        assert_eq!(also("a\nb\n", "a\nB\n", "a\nx\n"), None);
+        assert_eq!(also("a\nb\nc\nd\n", "a\nb\nx\nc\nd\n", "a\nd\n"), None);
+        assert_eq!(also("a\nc\n", "a\nx\nc\n", "a\nb\nc\n"), None);
+    }
+
     fn agreed(text: &str) -> Part {
         Part::Agreed { text: text.into() }
     }
 
-    fn clash(mine: &str, theirs: &str, at: usize) -> Part {
+    fn clash(mine: &str, theirs: &str, at: usize, theirs_at: usize) -> Part {
         let (mine, theirs) = (mine.into(), theirs.into());
-        Part::Clash { mine, theirs, at }
+        Part::Clash {
+            mine,
+            theirs,
+            at,
+            theirs_at,
+        }
     }
 
     fn cut(base: &str, mine: &str, theirs: &str) -> Vec<Part> {
@@ -204,7 +310,7 @@ mod tests {
         let (mine, theirs) = ("My heading\nCaption\n", "Heading\nNew caption\n");
         assert_eq!(
             cut("Heading\nCaption\n", mine, theirs),
-            [clash(mine, theirs, 0)]
+            [clash(mine, theirs, 0, 0)]
         );
     }
 
@@ -214,7 +320,7 @@ mod tests {
             cut("a\nb\nc\n", "new\nmine\nend\n", "new\ntheirs\nmore\nend\n"),
             [
                 agreed("new\n"),
-                clash("mine\n", "theirs\nmore\n", 1),
+                clash("mine\n", "theirs\nmore\n", 1, 1),
                 agreed("end\n")
             ]
         );
@@ -231,7 +337,7 @@ mod tests {
     fn a_repeated_line_added_where_the_other_side_added_one_is_a_clash() {
         assert_eq!(
             cut("A\nB\nC\n", "A\nA\nB\n", "A\nX\nB\n"),
-            [agreed("A\n"), clash("A\n", "X\n", 1), agreed("B\n")]
+            [agreed("A\n"), clash("A\n", "X\n", 1, 1), agreed("B\n")]
         );
     }
 
@@ -266,13 +372,13 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         let rest = agreed(&format!("{rows}New caption\n"));
         // Not `assert_eq`, which would print the whole file.
-        assert!(cut == [clash("My heading\n", "Their heading\n", 0), rest]);
+        assert!(cut == [clash("My heading\n", "Their heading\n", 0, 0), rest]);
     }
 
     #[test]
     fn without_a_base_every_difference_is_a_clash() {
         let cut = parts(None, "a\nmine\nb\n", "a\nb\nmore\n").unwrap();
-        let (mine, more) = (clash("mine\n", "", 1), clash("", "more\n", 3));
+        let (mine, more) = (clash("mine\n", "", 1, 1), clash("", "more\n", 3, 2));
         assert_eq!(cut, [agreed("a\n"), mine, agreed("b\n"), more]);
     }
 
@@ -310,6 +416,20 @@ mod tests {
             let clashes = cut.iter().any(|part| matches!(part, Part::Clash { .. }));
             let merged = git_merge(&base, &mine, &theirs);
             assert_eq!(clashes, merged.is_none());
+            for part in &cut {
+                if let Part::Clash {
+                    mine: text,
+                    theirs: other,
+                    at,
+                    theirs_at,
+                } = part
+                {
+                    let is_at = |file: &str, at: usize, text: &str| {
+                        lines(file)[at..].concat().starts_with(text)
+                    };
+                    assert!(is_at(&mine, *at, text) && is_at(&theirs, *theirs_at, other));
+                }
+            }
             if let Some(merged) = merged {
                 clean += 1;
                 assert_eq!(

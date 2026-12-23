@@ -1,5 +1,5 @@
 /** Vim keys. */
-import { expect, test } from './support/fixtures.ts'
+import { expect, LOADING, test } from './support/fixtures.ts'
 
 // The accent popup itself can't be tested: it belongs to macOS, which shows it only where text can be typed.
 test('on a Mac, only insert mode is a place to type', async ({ startSession }) => {
@@ -59,10 +59,9 @@ test('an iPad, which says it is a Mac, keeps a place to type for its keyboard', 
   await expect(content).toHaveAttribute('contenteditable', 'true')
 })
 
-test('read only text shows the cursor only with vim keys on', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
+test('read only text shows the cursor only with vim keys on', async ({ openWorkspace }) => {
+  const [alice] = await openWorkspace({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
   const { page } = alice
-  await alice.discardSession()
   await page.goto(alice.session.page('main.typ'))
   await page.locator('.cm-line').nth(1).click()
   const shownCursors = page.locator('.cm-cursor, .cm-fat-cursor').filter({ visible: true })
@@ -88,6 +87,276 @@ test('read only text shows the cursor only with vim keys on', async ({ startSess
   await alice.toggleVim()
   await expect(shownCursors).toHaveCount(0)
   expect(await colorOf(2)).toBe(await colorOf(1))
+})
+
+test(':e opens files, and alone asks which', async ({ startSession }) => {
+  const [alice] = await startSession(
+    { 'main.typ': 'the main file', 'chapters/one.typ': 'chapter one', 'chapters/two.typ': 'chapter two', 'chapters/main.typ': 'main of chapters', 'chapters/deep/three.typ': 'chapter three', 'lib/style.typ': 'the styles' },
+    'Alice',
+  )
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  const content = page.locator('.cm-content')
+  const run = async (command: string) => {
+    await content.click()
+    await page.keyboard.type(command)
+    await page.keyboard.press('Enter')
+  }
+
+  await run(':e chapters/one.typ')
+  await expect(content).toHaveText('chapter one')
+  // From the open file's folder.
+  await run(':e two.typ')
+  await expect(content).toHaveText('chapter two')
+  await run(':e deep/three.typ')
+  await expect(content).toHaveText('chapter three')
+  await run(':e ../main.typ')
+  await expect(content).toHaveText('main of chapters')
+  await run(':edit ../main.typ')
+  await expect(content).toHaveText('the main file')
+  await run(':open style.typ')
+  await expect(content).toHaveText('the styles')
+
+  await run(':e missing.typ')
+  await expect(page.locator('.cm-vim-problem')).toHaveText('No file named missing.typ')
+  await expect(content).toHaveText('the styles')
+
+  await run(':e')
+  await expect(page.getByRole('dialog')).toBeVisible()
+})
+
+test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
+  const [alice] = await startSession(
+    {
+      'main.typ': '#import "lib/style.typ": title\n#let answer-line = [Answer]\n#title[Hi]\n#answer-line\n',
+      'lib/style.typ': '// Styles\n#let title(body) = strong(body)\n',
+    },
+    'Alice',
+  )
+  const { page } = alice
+  const cursorLine = page.locator('.cm-activeLine')
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.goToEndOf(4)
+  // Only once: the answer to a second one could move the cursor after Ctrl+O.
+  await page.keyboard.type('gd')
+  await expect(cursorLine).toContainText('#let answer-line', LOADING)
+  await page.keyboard.press('Control+o')
+  await expect(cursorLine).toHaveText('#answer-line')
+  // Also from insert mode.
+  await page.keyboard.press('i')
+  await page.keyboard.press('F12')
+  await expect(cursorLine).toContainText('#let answer-line')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+o')
+  await expect(cursorLine).toHaveText('#answer-line')
+
+  await alice.goToEndOf(3)
+  await page.keyboard.type('0lgd')
+  await expect(cursorLine).toContainText('#let title(body)')
+  await page.keyboard.press('Control+o')
+  await expect(cursorLine).toHaveText('#title[Hi]')
+  await page.keyboard.press('Control+i')
+  await expect(cursorLine).toContainText('#let title(body)')
+})
+
+test('Ctrl+O and Ctrl+I go through the places jumped from in every file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one\ntwo\nthree', 'two.typ': 'uno\ndos\ntres', 'three.typ': 'eins\nzwei' }, 'Alice')
+  const { page } = alice
+  const content = page.locator('.cm-content')
+  const cursorLine = page.locator('.cm-activeLine')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  const edit = async (file: string) => {
+    await page.keyboard.type(`:e ${file}`)
+    await page.keyboard.press('Enter')
+  }
+  const back = async (line: string, keys = 'Control+o') => {
+    await page.keyboard.press(keys)
+    await expect(cursorLine).toHaveText(line)
+  }
+  await alice.useVim()
+  await alice.open('one.typ')
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.type('0j')
+  await edit('two.typ')
+  await expect(content).toContainText('uno')
+  await page.keyboard.type('G')
+  await expect(cursorLine).toHaveText('tres')
+  await files.getByRole('row', { name: 'three.typ' }).click()
+  await expect(content).toContainText('eins')
+  await page.locator('.cm-line').first().click()
+
+  await back('tres')
+  await back('uno')
+  await back('two')
+  // Nothing before it.
+  await back('two')
+  await back('uno', 'Control+i')
+  await back('tres', 'Control+i')
+  await page.keyboard.type('2')
+  await back('two')
+
+  // Places move with the text.
+  await page.keyboard.type('Onew')
+  await page.keyboard.press('Escape')
+  await edit('two.typ')
+  await expect(content).toContainText('uno')
+  await back('new')
+  await back('eins')
+  await back('tres')
+  await back('two')
+})
+
+test('Ctrl+O finds renamed files, and passes over deleted ones', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one', 'two.typ': 'two', 'three.typ': 'three' }, 'Alice')
+  const { page } = alice
+  const content = page.locator('.cm-content')
+  const files = page.getByRole('treegrid', { name: 'Files' })
+  await alice.useVim()
+  await alice.open('one.typ')
+  await alice.rename('one.typ', 'first.typ')
+  await expect(page).toHaveURL(/first\.typ/)
+  for (const file of ['two', 'three']) {
+    await content.click()
+    await page.keyboard.type(`:e ${file}.typ`)
+    await page.keyboard.press('Enter')
+    await expect(content).toHaveText(file)
+  }
+  await alice.remove('two.typ')
+  await expect(files.getByRole('row', { name: 'two.typ' }).getByText('two.typ')).toHaveCSS('text-decoration-line', 'line-through')
+  await content.click()
+  await page.keyboard.press('Control+o')
+  await expect(content).toHaveText('one')
+  await expect(page).toHaveURL(/first\.typ/)
+})
+
+test('Ctrl+O goes back to another place on the same line', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'cat cat' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.content.click()
+  await page.keyboard.type('0*')
+  await page.keyboard.press('Control+o')
+  await page.keyboard.type('iA')
+  await expect(alice.content).toHaveText('Acat cat')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+i')
+  await page.keyboard.type('iB')
+  await expect(alice.content).toHaveText('Acat Bcat')
+})
+
+test('Ctrl+O finds a file that someone else renamed', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'one.typ': 'one', 'two.typ': 'two' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('one.typ')
+  await alice.content.click()
+  await page.keyboard.type(':e two.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.content).toHaveText('two')
+  await bob.rename('one.typ', 'first.typ')
+  await expect(alice.fileRow('first.typ')).toBeVisible()
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(alice.content).toHaveText('one')
+  await expect(page).toHaveURL(/first\.typ/)
+})
+
+test('Ctrl+O finds a file that was first edited in the changes, and then renamed by someone else', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'one.typ': 'one', 'two.typ': 'two' }, 'Alice', 'Bob')
+  const { page, session } = alice
+  expect((await page.context().request.put(`${session.api}/files/one.typ`, { data: 'one new' })).ok()).toBe(true)
+  await alice.useVim()
+  await alice.open('two.typ')
+  await (await alice.openChanges()).getByRole('row', { name: 'one.typ', exact: true }).click()
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+  await buffer.getByText('one new').click()
+  await page.keyboard.type('A!')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.savedText('one.typ')).toBe('one new!')
+  await page.getByRole('link', { name: 'Edit file one.typ' }).click()
+  await expect(alice.content).toHaveText('one new!')
+  await alice.content.click()
+  await page.keyboard.type(':e two.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.content).toHaveText('two')
+  await bob.rename('one.typ', 'first.typ')
+  await expect(alice.fileRow('first.typ')).toBeVisible()
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(alice.content).toHaveText('one new!')
+  await expect(page).toHaveURL(/first\.typ/)
+})
+
+test('Ctrl+O goes to the end of a file with Windows line endings that is shorter now', async ({ startSession }) => {
+  const [alice] = await startSession({ 'one.typ': 'one\r\ntwo\r\nend', 'two.typ': 'uno' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('one.typ')
+  await alice.content.click()
+  await page.keyboard.type('Gonot committed')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type(':e two.typ')
+  await page.keyboard.press('Enter')
+  await expect(alice.content).toHaveText('uno')
+  await alice.chooseFromMore('Stop editing')
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+  await alice.content.click()
+  await page.keyboard.press('Control+o')
+  await expect(page.locator('.cm-activeLine')).toHaveText('end')
+})
+
+test('vim messages are red only for problems', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'cat cat\ndog\ncat' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  const message = page.locator('.cm-vim-message')
+  const run = async (command: string) => {
+    await page.locator('.cm-content').click()
+    await page.keyboard.type(command)
+    await page.keyboard.press('Enter')
+  }
+  const color = () => message.evaluate((element) => getComputedStyle(element).color)
+
+  await run(':%s/cat/cow/g')
+  await expect(message).toHaveText('3 substitutions on 2 lines')
+  expect(await alice.text()).toBe('cow cow\ndog\ncow')
+  const plain = await color()
+  expect(plain).toBe(await page.locator('.cm-panels').first().evaluate((panel) => getComputedStyle(panel).color))
+
+  await run(':%s/dog/pig/')
+  await expect(message).toHaveText('1 substitution on 1 line')
+  expect(await color()).toBe(plain)
+
+  await run(':%s/horse/pig/')
+  await expect(message).toHaveText('No matches for /horse/im')
+  expect(await color()).not.toBe(plain)
+
+  // Refused, after another command replaced things without a message.
+  await run(':g/cow/s/cow/hen/')
+  await run(':%s/pig/fox/c')
+  await page.keyboard.press('n')
+  await expect(message).toHaveText('Nothing replaced')
+  expect(await alice.text()).toBe('hen cow\npig\nhen')
+
+  await run(':nonsense')
+  await expect(message).toHaveText('Not an editor command ":nonsense"')
+  expect(await color()).not.toBe(plain)
+})
+
+test('replacing in read only text says it is read only', async ({ openWorkspace }) => {
+  const [alice] = await openWorkspace({ 'main.typ': 'cat cat' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await page.goto(alice.session.page('main.typ'))
+  await page.locator('.cm-content').click()
+  await page.keyboard.type(':%s/cat/cow/')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.cm-vim-problem')).toHaveText('This file is read only')
+  expect(await alice.text()).toBe('cat cat')
 })
 
 test('the letter under the cursor stays put while a command waits for more keys', async ({ startSession }) => {

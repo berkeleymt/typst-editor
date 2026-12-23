@@ -34,17 +34,18 @@ type Props = {
 
 /** Both originals of a settled conflict side by side, and what was committed below. */
 export function SettledConflict({ slug, commit, conflict, path, onRestore, isRestoring }: Props) {
-  const ours = useQuery(contentQuery(slug, { commit: conflict.ours }, path))
-  const theirs = useQuery(contentQuery(slug, { commit: conflict.theirs }, path))
-  const result = useQuery(contentQuery(slug, { commit }, path))
+  const ours = useQuery(contentQuery(slug, conflict.ours, path))
+  const theirsPath = Object.hasOwn(conflict.theirs_paths, path) ? conflict.theirs_paths[path] : path
+  const theirs = useQuery(contentQuery(slug, conflict.theirs, theirsPath))
+  const result = useQuery(contentQuery(slug, commit, path))
   const oursImage = useMemo(() => imageOf(ours.data, path), [ours.data, path])
-  const theirsImage = useMemo(() => imageOf(theirs.data, path), [theirs.data, path])
+  const theirsImage = useMemo(() => imageOf(theirs.data, theirsPath), [theirs.data, theirsPath])
   const resultImage = useMemo(() => imageOf(result.data, path), [result.data, path])
   const error = ours.error ?? theirs.error ?? result.error
   if (error) return <Note>Couldn't load this conflict: {error.message}</Note>
   if (!ours.data || !theirs.data || !result.data) return <Loading />
 
-  const side = (names: string[], where: string, source: string, content: Content, divided = false) => {
+  const side = (names: string[], where: string, source: string, path: string, content: Content, divided = false) => {
     const who = new Intl.ListFormat('en').format(names) || where
     return (
       <div role="group" aria-label={who} {...stylex.props(styles.side, divided && styles.divided)}>
@@ -56,7 +57,7 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
           </span>
         </span>
         {onRestore && content.kind !== 'missing' && (
-          <Button size="sm" isDisabled={isRestoring} onPress={() => onRestore({ path, source: { commit: source } })}>
+          <Button size="sm" isDisabled={isRestoring} onPress={() => onRestore({ path, commit: source })}>
             Restore this
           </Button>
         )}
@@ -68,8 +69,8 @@ export function SettledConflict({ slug, commit, conflict, path, onRestore, isRes
   return (
     <>
       <div {...stylex.props(styles.sides)}>
-        {side(conflict.ours_by, 'In the editor', conflict.ours, ours.data)}
-        {side(conflict.theirs_by, 'On main', conflict.theirs, theirs.data, true)}
+        {side(conflict.ours_by, 'In the editor', conflict.ours, path, ours.data)}
+        {side(conflict.theirs_by, 'On main', conflict.theirs, theirsPath, theirs.data, true)}
       </div>
       {oursImage || theirsImage ? (
         <ImageDiff path={path} before={oursImage} after={theirsImage} labels={['In the editor', 'On main']} />

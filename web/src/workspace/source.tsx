@@ -1,33 +1,41 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { type ComponentProps, useEffect, useEffectEvent, useMemo, useSyncExternalStore } from 'react'
+import { type ComponentProps, type Ref, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
+import { currentContentQuery } from '../lib/history'
+import { imageOf } from '../lib/images'
 import type { LiveFile, SessionSocket } from '../lib/live'
+import { useDataUrl } from '../lib/use-data-url'
 import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
-import { CodeEditor } from '../ui/code-editor'
+import { relative } from '../lsp/files'
+import { CodeEditor, type EditorHandle } from '../ui/code-editor'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
 import { personColor } from '../ui/person'
+import { shared } from '../ui/styles'
+import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
-  imagePane: { display: 'grid', placeItems: 'center', height: '100%', overflow: 'auto', padding: 24 },
-  image: { maxWidth: '100%', maxHeight: '100%' },
+  imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.strip },
+  image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', outline: `1px solid ${color.lineStrong}` },
 })
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'text' | 'awareness' | 'language' | 'compareTo'>
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'path' | 'awareness' | 'language' | 'compareTo'> & { editor: RefObject<EditorHandle | null> }
 
-export const ImageView = ({ src, path }: { src: string; path: string }) => (
-  <div {...stylex.props(styles.imagePane)}>
-    <img src={src} alt={path} {...stylex.props(styles.image)} />
-  </div>
-)
+/** An image as it is at `at`, a `sessionUrl` or a `commitUrl`. */
+export function ImageView({ at, path }: { at: string; path: string }) {
+  // Until the new one is here, so the image doesn't blink when a session starts.
+  const { data: content } = useQuery({ ...currentContentQuery(at, path), placeholderData: (old) => old })
+  const src = useDataUrl(useMemo(() => imageOf(content, path), [content, path]))
+  return <div {...stylex.props(styles.imagePane)}>{src && <img src={src} alt={path} {...stylex.props(shared.checkered, styles.image)} />}</div>
+}
 
 const NotText = ({ path }: { path: string }) => (
   <EmptyState icon={<FileText size={20} />} title="Not a text file">
@@ -38,7 +46,7 @@ const NotText = ({ path }: { path: string }) => (
 type CommittedProps = EditorOptions & { workspace: string; commit: string; path: string }
 
 /** A file as it is at a commit. */
-export function CommittedSource({ workspace, commit, path, ...editor }: CommittedProps) {
+export function CommittedSource({ workspace, commit, path, editor, ...options }: CommittedProps) {
   const { data: text } = useQuery({
     ...fileAtQuery(workspace, commit, path),
     // When the branch moves, the old text stays until the new one is here.
@@ -57,10 +65,17 @@ export function CommittedSource({ workspace, commit, path, ...editor }: Committe
   )
 
   if (text === null) return <NotText path={path} />
-  return shared && <CodeEditor {...editor} text={shared.doc.getText('content')} awareness={shared.awareness} />
+  return shared && <CodeEditor {...options} handle={editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
+}
+
+export type LiveSourceHandle = {
+  path: string
+  /** Writes an `#image(…)` for each path below the cursor's line. */
+  insertImages: (paths: string[]) => void
 }
 
 type LiveProps = EditorOptions & {
+  handle?: Ref<LiveSourceHandle>
   socket: SessionSocket
   path: string
   /** The file on the default branch that this one is marked as different from: the commit, and its path there. */
@@ -72,7 +87,19 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor }: LiveProps) {
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, editor, ...options }: LiveProps) {
+  useImperativeHandle(
+    handle,
+    () => ({
+      path,
+      insertImages: (images) => {
+        const folder = path.split('/').slice(0, -1)
+        const calls = images.map((image) => `#image("${relative(folder, image).replace(/[\\"]/g, '\\$&')}")`)
+        editor.current?.insertLine(calls.join('\n'))
+      },
+    }),
+    [path, editor],
+  )
   const { data: me } = useSuspenseQuery(meQuery)
   const { data: original } = useQuery({
     ...baseFileQuery(socket.workspace, socket.sessionId, base.commit, base.path),
@@ -90,8 +117,8 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
 
   // Your name and color beside your cursor in other people's editors.
   const user = useMemo(() => {
-    const color = personColor(me?.id ?? '')
-    return { name: me?.name ?? 'Someone', color, colorLight: `color-mix(in oklab, ${color} 25%, transparent)` }
+    const own = personColor(me?.id ?? '')
+    return { name: me?.name ?? 'Someone', color: own, colorLight: `color-mix(in oklab, ${own} 25%, transparent)` }
   }, [me])
   useEffect(() => {
     if (!awareness) return
@@ -107,13 +134,14 @@ export function LiveSource({ socket, path, base, onLiveText, onMoved, ...editor 
   }, [onLiveText, path, text])
 
   if (state === 'gone') return <NotText path={path} />
-  return text && awareness && <CodeEditor {...editor} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return text && awareness && <CodeEditor {...options} handle={editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
-function useLiveFile(socket: SessionSocket, path: string, onMoved: (to: string) => void) {
+/** A file of the session, open for as long as the component is there. */
+export function useLiveFile(socket: SessionSocket, path: string | null, onMoved: (to: string) => void) {
   const file = useResource(
-    () => socket.open(path),
-    (file) => socket.release(file),
+    () => (path === null ? null : socket.open(path)),
+    (file) => file && socket.release(file),
     [socket, path],
   )
   const state = useSyncExternalStore(
@@ -133,10 +161,57 @@ export function FollowRename({ socket, path, onMoved }: { socket: SessionSocket;
   return null
 }
 
+/**
+ * Starts loading the file someone points at, so it is there when they click.
+ * Returns what to call with the path pointed at, or null once it is none.
+ */
+export function useLoadAhead(socket: SessionSocket | null, load: (path: string) => void) {
+  const timer = useRef<number | undefined>(undefined)
+  const letGo = useRef<(() => void) | null>(null)
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current)
+      letGo.current?.()
+      letGo.current = null
+    },
+    [socket],
+  )
+  return (path: string | null) => {
+    window.clearTimeout(timer.current)
+    if (path === null || isImage(path)) return
+    timer.current = window.setTimeout(() => {
+      if (!socket) return load(path)
+      const previous = letGo.current
+      letGo.current = openAhead(socket, path)
+      previous?.()
+    }, POINTED_AT_MS)
+  }
+}
+
+/** Long enough that moving across the file list doesn't load everything on the way. */
+const POINTED_AT_MS = 50
+
+/** Opens a file until the returned function is called, or it is deleted or renamed. */
+function openAhead(socket: SessionSocket, path: string) {
+  const file = socket.open(path)
+  let isOpen = true
+  const letGo = () => {
+    if (!isOpen) return
+    isOpen = false
+    stop()
+    socket.release(file)
+  }
+  const stop = file.subscribe(() => {
+    if (file.state === 'gone' || file.state === 'moved') letGo()
+  })
+  return letGo
+}
+
 const keptOpen = new WeakMap<SessionSocket, Map<string, LiveFile>>()
 
 /** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */
-export function useKeptOpen(socket: SessionSocket | null, path: string | undefined) {
+export function useKeptOpen(socket: SessionSocket | null, path: string | undefined, onMoved: (from: string, to: string) => void) {
+  const moved = useEffectEvent(onMoved)
   useEffect(() => {
     if (!socket || !path) return
     const files = keptOpen.get(socket) ?? new Map<string, LiveFile>()
@@ -150,7 +225,10 @@ export function useKeptOpen(socket: SessionSocket | null, path: string | undefin
         // Another file can be made at this path later, or already have its name.
         stop()
         if (files.get(path) === file) files.delete(path)
-        if (file.movedTo) keep(file.movedTo)
+        if (file.movedTo) {
+          moved(path, file.movedTo)
+          keep(file.movedTo)
+        }
         socket.release(file)
       })
     }

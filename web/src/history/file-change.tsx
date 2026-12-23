@@ -4,16 +4,19 @@ import { useMemo, useState } from 'react'
 import { Button, Disclosure, DisclosurePanel, Heading } from 'react-aria-components'
 
 import type { ChangedFile } from '@/lib/api'
-import { contentQuery, type LogEntry, type Source } from '@/lib/history'
+import { contentQuery, type LogEntry } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
 import { Button as PushButton, IconButton } from '@/ui/button'
 import { Diff, PlainText } from '@/ui/diff'
-import { ChevronRight, History } from '@/ui/icons'
+import type { ChangedLines } from '@/lib/diff-rows'
+import { ChevronRight, History, MoreHorizontal, Undo as UndoIcon } from '@/ui/icons'
 import { ImageDiff } from '@/ui/image-diff'
+import { Menu } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, motion, text } from '@/ui/tokens.stylex'
+import { LineCounts } from '@/workspace/line-counts'
 import { Loading, Note } from './notes'
-import type { Target } from './restore'
+import type { Target, Undo } from './restore'
 import { SettledConflict } from './settled-conflict'
 
 const styles = stylex.create({
@@ -38,7 +41,7 @@ const styles = stylex.create({
   deleted: { color: color.bad },
 })
 
-const kinds = { added: 'Added', modified: '', deleted: 'Deleted', renamed: 'Renamed' }
+const kinds = { added: 'Added', modified: 'Changed', deleted: 'Deleted' }
 
 type Props = {
   slug: string
@@ -48,24 +51,24 @@ type Props = {
   onShowFile: (path: string) => void
   /** Missing for people who can only view. */
   onRestore?: (target: Target) => void
+  onUndo?: (what: Undo) => void
   isRestoring: boolean
 }
 
-/** Which version of the file this entry offers to put back: for a deleted file, the one before it was deleted. */
-function versionIn(entry: LogEntry, file: ChangedFile): Source | null {
-  if (entry.kind === 'saved') return { saved: entry.id }
-  if (file.kind !== 'deleted') return { commit: entry.id }
-  return entry.parent ? { commit: entry.parent } : null
-}
-
 /** One file of an entry; its content is only read once it is open. */
-export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestore, isRestoring }: Props) {
+export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestore, onUndo, isRestoring }: Props) {
   const [open, setOpen] = useState(startsOpen)
   const settled = entry.kind === 'commit' && entry.resolved?.paths.includes(file.path) ? entry.resolved : null
   // Git doesn't say so when settling a conflict kept the file deleted.
-  const result = useQuery({ ...contentQuery(slug, { commit: entry.id }, file.path), enabled: !!settled })
-  const version = settled && result.data?.kind !== 'text' && result.data?.kind !== 'binary' ? null : versionIn(entry, file)
-  const kind = settled ? 'Resolved a conflict' : file.from ? `Renamed from ${file.from}` : entry.kind === 'commit' ? kinds[file.kind] : ''
+  const result = useQuery({ ...contentQuery(slug, entry.id, file.path), enabled: !!settled })
+  const isThere = settled ? result.data?.kind === 'text' || result.data?.kind === 'binary' : file.kind !== 'deleted'
+  const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
+  const isPlain = entry.kind === 'saved' || (file.kind === 'modified' && !!lines)
+  const kind = settled ? 'Resolved a conflict' : file.kind === 'renamed' ? `Renamed from ${file.from}` : isPlain ? '' : kinds[file.kind]
+  const isOnlyMoved = file.kind === 'renamed' && lines?.added === 0 && lines.removed === 0
+  const undo = onUndo && entry.kind === 'commit' && !settled && !isOnlyMoved ? (change?: ChangedLines) => onUndo({ path: file.path, commit: entry.id, change, wasAdded: file.kind === 'added' }) : undefined
+  const undoLabel = file.kind === 'deleted' ? 'Restore file' : 'Undo change'
+  const restore = onRestore && isThere ? () => onRestore({ path: file.path, commit: entry.id }) : undefined
   return (
     <Disclosure isExpanded={open} onExpandedChange={setOpen} className={cls(styles.file)}>
       <div {...stylex.props(styles.header)}>
@@ -73,16 +76,29 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
           <Button slot="trigger" className={(s) => cls(styles.toggle, s.isFocusVisible && shared.focusInset)}>
             <ChevronRight size={12} {...stylex.props(styles.chevron, open && styles.open)} />
             <span {...stylex.props(shared.truncate)}>{file.path}</span>
-            <span {...stylex.props(styles.kind, file.kind === 'added' && styles.added, file.kind === 'deleted' && styles.deleted)}>{kind}</span>
+            {kind && <span {...stylex.props(styles.kind, file.kind === 'added' && styles.added, file.kind === 'deleted' && styles.deleted)}>{kind}</span>}
+            {lines && <LineCounts {...lines} />}
           </Button>
         </Heading>
         <IconButton label="Show only this file's history" size="sm" side="left" onPress={() => onShowFile(file.path)}>
           <History size={15} />
         </IconButton>
-        {onRestore && version && (
-          <PushButton size="sm" aria-label={`Restore file ${file.path}`} isDisabled={isRestoring} onPress={() => onRestore({ path: file.path, source: version })}>
+        {undo && (
+          <PushButton size="sm" aria-label={`${undoLabel} ${file.path}`} isDisabled={isRestoring} onPress={() => undo()}>
+            {undoLabel}
+          </PushButton>
+        )}
+        {restore && !undo && (
+          <PushButton size="sm" aria-label={`Restore file ${file.path}`} isDisabled={isRestoring} onPress={restore}>
             Restore file
           </PushButton>
+        )}
+        {restore && undo && (
+          <Menu label={`More actions for ${file.path}`} align="end" entries={[{ label: 'Restore this version…', icon: <UndoIcon size={14} />, disabled: isRestoring, run: restore }]}>
+            <IconButton label={`More actions for ${file.path}`} size="sm">
+              <MoreHorizontal size={15} />
+            </IconButton>
+          </Menu>
         )}
       </div>
       <DisclosurePanel>
@@ -91,7 +107,7 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
         ) : settled ? (
           <SettledConflict slug={slug} commit={entry.id} conflict={settled} path={file.path} onRestore={onRestore} isRestoring={isRestoring} />
         ) : (
-          <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} />
+          <Change slug={slug} commit={entry.id} parent={entry.parent} file={file} onUndo={isRestoring ? undefined : undo} />
         )}
       </DisclosurePanel>
     </Disclosure>
@@ -99,7 +115,7 @@ export function FileChange({ slug, entry, file, startsOpen, onShowFile, onRestor
 }
 
 function Saved({ slug, id, path }: { slug: string; id: string; path: string }) {
-  const { data, error } = useQuery(contentQuery(slug, { saved: id }, path))
+  const { data, error } = useQuery(contentQuery(slug, id, path))
   const image = useMemo(() => imageOf(data, path), [data, path])
   if (error) return <Note>Couldn't load this text: {error.message}</Note>
   if (!data) return <Loading />
@@ -107,23 +123,23 @@ function Saved({ slug, id, path }: { slug: string; id: string; path: string }) {
   return data.kind === 'text' ? <PlainText text={data.text} /> : <Note>This isn't a text file, so it can't be shown here.</Note>
 }
 
-function Change({ slug, commit, parent, file }: { slug: string; commit: string; parent: string | null; file: ChangedFile }) {
+function Change({ slug, commit, parent, file, onUndo }: { slug: string; commit: string; parent: string | null; file: ChangedFile; onUndo?: (change: ChangedLines) => void }) {
   const hasBefore = file.kind !== 'added' && parent !== null
   const hasAfter = file.kind !== 'deleted'
-  const before = useQuery({ ...contentQuery(slug, { commit: parent ?? '' }, file.from ?? file.path), enabled: hasBefore })
-  const after = useQuery({ ...contentQuery(slug, { commit }, file.path), enabled: hasAfter })
-  const oldPath = file.from ?? file.path
+  const oldPath = file.kind === 'renamed' ? file.from : file.path
+  const before = useQuery({ ...contentQuery(slug, parent ?? '', oldPath), enabled: hasBefore })
+  const after = useQuery({ ...contentQuery(slug, commit, file.path), enabled: hasAfter })
   const oldImage = useMemo(() => imageOf(before.data, oldPath), [before.data, oldPath])
   const newImage = useMemo(() => imageOf(after.data, file.path), [after.data, file.path])
   const error = before.error ?? after.error
   if (error) return <Note>Couldn't load this file: {error.message}</Note>
   if ((hasBefore && !before.data) || (hasAfter && !after.data)) return <Loading />
 
-  if (file.from && isSame(before.data, after.data)) return <Note>Moved without other changes.</Note>
+  if (file.kind === 'renamed' && isSame(before.data, after.data)) return <Note>Moved without other changes.</Note>
   if ((oldImage || !hasBefore) && (newImage || !hasAfter)) return <ImageDiff path={file.path} before={oldImage} after={newImage} />
   if (before.data?.kind === 'binary' || after.data?.kind === 'binary') return <Note>This isn't a text file, so its changes can't be shown here.</Note>
   const old = before.data?.kind === 'text' ? before.data.text : ''
   const now = after.data?.kind === 'text' ? after.data.text : ''
   if (old === now) return <Note>This file is empty.</Note>
-  return <Diff before={old} after={now} />
+  return <Diff before={old} after={now} onUndo={hasBefore && hasAfter ? onUndo : undefined} />
 }

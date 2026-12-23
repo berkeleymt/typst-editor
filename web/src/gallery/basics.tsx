@@ -24,7 +24,6 @@ const styles = stylex.create({
   settings: { width: 280 },
   target: { display: 'grid', placeItems: 'center', height: 80, borderRadius: radius.panel, borderWidth: 1, borderStyle: 'dashed', borderColor: color.lineStrong, color: color.ink3 },
   pad: { padding: 16 },
-  strong: { fontWeight: 550, marginBottom: 8 },
 })
 
 const fileMenu: MenuEntry[] = [
@@ -159,12 +158,12 @@ export function Basics() {
             label="Editor settings"
             align="start"
             content={
-              <div {...stylex.props(styles.stack)}>
+              <>
                 <Switch isSelected={vim} onChange={setVim}>
                   Vim keys
                 </Switch>
                 <Switch defaultSelected>Wrap long lines</Switch>
-              </div>
+              </>
             }
           >
             <Button>Open popover</Button>
@@ -220,7 +219,7 @@ export function Basics() {
         </Row>
         <Panel>
           <Banner tone="warn" action={<Button size="sm">Resolve</Button>}>
-            handbook/arrival.typ was also changed on main. Settle it before committing.
+            handbook/arrival.typ was also changed on main. Resolve it before committing.
           </Banner>
           <Banner tone="bad">Couldn't rename the file: that name is taken.</Banner>
           <Banner tone="accent">You can view this workspace but not edit it.</Banner>

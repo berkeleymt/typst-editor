@@ -1,7 +1,7 @@
 //! Reading a whole version of the workspace: the default branch, a commit of it,
 //! or a session as it is right now.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -21,6 +21,7 @@ use crate::{
         RepoHandle,
         ops::{self, TreeEntry},
     },
+    typst::process,
 };
 
 /// How long opening the default branch waits to hear from the remote.
@@ -31,11 +32,13 @@ pub fn routes() -> Router<AppState> {
         .route("/api/w/{workspace}/main", get(main_files))
         .route("/api/w/{workspace}/history/{commit}/files", get(files_at))
         .route("/api/w/{workspace}/history/{commit}/search", get(search))
+        .route("/api/w/{workspace}/history/{commit}/uses", get(uses))
         .route(
             "/api/w/{workspace}/history/{commit}/files/{*path}",
             get(read_file_at),
         )
         .route("/api/w/{workspace}/sessions/{session}/search", get(search))
+        .route("/api/w/{workspace}/sessions/{session}/uses", get(uses))
 }
 
 /// The default branch, for browsing without a session.
@@ -82,14 +85,18 @@ async fn files_at(
     }))
 }
 
-/// A file as it was at a commit on the default branch.
+/// A file as it was at a commit of a branch, or when something replaced it.
 async fn read_file_at(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, commit, path)): Path<(String, String, String)>,
 ) -> Result<Vec<u8>, ApiError> {
     let path = clean_path(&path)?;
-    let (repo, commit) = commit_now(&state, &access.workspace, &commit).await?;
+    let replaced = replaced_now(&state, &access.workspace, &commit).await?;
+    let (repo, commit) = match replaced.filter(|(_, replaced)| replaced.has(&path)) {
+        Some((repo, replaced)) => (repo, replaced.commit),
+        None => commit_now(&state, &access.workspace, &commit).await?,
+    };
     repo.run(move |r| ops::read_file(r, commit, &path))
         .await?
         .ok_or(ApiError::NotFound)
@@ -100,8 +107,11 @@ async fn read_file_at(
 async fn fetch_to_browse(workspace: &Workspace, repo: &RepoHandle) {
     let fetched = async {
         let (branch, token) = (workspace.default_branch.clone(), repo.token().await?);
-        repo.run_remote(move |r| ops::fetch(r, &branch, &token))
-            .await
+        repo.run_remote(move |r| {
+            ops::fetch(r, &branch, &token)?;
+            ops::fetch_others(r, &branch, &token)
+        })
+        .await
     };
     match tokio::time::timeout(BROWSE_FETCH, fetched).await {
         Ok(Ok(())) => {}
@@ -117,7 +127,7 @@ pub async fn main_fetched(
     state: &AppState,
     workspace: &Workspace,
 ) -> Result<(RepoHandle, Oid), ApiError> {
-    if db::open_sessions(&state.db, workspace.id).await?.is_empty() {
+    if db::sessions(&state.db, workspace.id).await?.is_empty() {
         fetch_to_browse(workspace, &repo(state, workspace).await?).await;
     }
     main_now(state, workspace).await
@@ -155,7 +165,38 @@ pub fn in_history(repo: &Repository, head: Oid, commit: Oid) -> bool {
     commit == head || repo.graph_descendant_of(head, commit).unwrap_or(false)
 }
 
-/// A commit of the default branch's history, by its id.
+/// The workspace's sessions, which files are kept from when something replaces them.
+pub async fn session_ids(state: &AppState, workspace: &Workspace) -> Result<Vec<Uuid>, ApiError> {
+    let sessions = db::sessions(&state.db, workspace.id).await?;
+    Ok(sessions.into_iter().map(|session| session.id).collect())
+}
+
+/// Files that something replaced, by the commit that has them or, for a link from
+/// before they were commits, the id they had. Only those files of the commit
+/// are for people to read (see `Replaced::entry`).
+pub async fn replaced_now(
+    state: &AppState,
+    workspace: &Workspace,
+    id: &str,
+) -> Result<Option<(RepoHandle, Arc<ops::Replaced>)>, ApiError> {
+    let repo = repo(state, workspace).await?;
+    let sessions = session_ids(state, workspace).await?;
+    let replaced = match (Oid::from_str(id), Uuid::parse_str(id)) {
+        (Ok(commit), _) => {
+            let replaced = repo.run(move |r| ops::replaced(r, &sessions, commit));
+            replaced.await?.map(Arc::new)
+        }
+        (_, Ok(id)) => {
+            let all = repo.read_history(ops::all_replaced);
+            let mut all = all.await?.into_iter();
+            all.find(|replaced| replaced.saved_version == Some(id))
+        }
+        _ => None,
+    };
+    Ok(replaced.map(|replaced| (repo, replaced)))
+}
+
+/// A commit of a branch's history, by its id.
 pub async fn commit_now(
     state: &AppState,
     workspace: &Workspace,
@@ -163,7 +204,13 @@ pub async fn commit_now(
 ) -> Result<(RepoHandle, Oid), ApiError> {
     let commit = Oid::from_str(commit).map_err(|_| ApiError::NotFound)?;
     let (repo, head) = main_now(state, workspace).await?;
-    if !repo.run(move |r| Ok(in_history(r, head, commit))).await? {
+    let known = repo
+        .run(move |r| {
+            let mut others = ops::other_branches(r)?.into_iter();
+            Ok(in_history(r, head, commit) || others.any(|(_, at)| in_history(r, at, commit)))
+        })
+        .await?;
+    if !known {
         return Err(ApiError::NotFound);
     }
     Ok((repo, commit))
@@ -195,7 +242,7 @@ impl Version {
         };
         let (session, repo, _) = session(state, workspace, id).await?;
         state.collab.flush(&ctx(&session, &repo)).await?;
-        let commit = repo.run(move |r| ops::ref_head(r, &session.branch)).await?;
+        let commit = db::open_commit(&state.db, session.id).await?;
         Ok((repo, commit))
     }
 }
@@ -216,4 +263,33 @@ async fn search(
         .run(move |r| ops::search(r, commit, &needle, 200))
         .await?;
     Ok(Json(hits))
+}
+
+/// Which files each Typst file uses.
+async fn uses(
+    State(state): State<AppState>,
+    access: Access<Read>,
+    Path(version): Path<Version>,
+) -> Result<Json<ops::Uses>, ApiError> {
+    let (repo, commit) = version.files(&state, &access.workspace).await?;
+    Ok(Json(uses_at(&state, &repo, commit).await?))
+}
+
+/// Which files each Typst file uses at `commit`.
+pub async fn uses_at(
+    state: &AppState,
+    repo: &RepoHandle,
+    commit: Oid,
+) -> Result<ops::Uses, ApiError> {
+    let files = repo.run(move |r| ops::list_files(r, commit)).await?;
+    let typst = files.into_iter().map(|f| f.path);
+    let strings = process::strings(
+        repo.path().to_owned(),
+        state.packages.dir().to_owned(),
+        commit,
+        typst.filter(|path| path.ends_with(".typ")).collect(),
+        state.config.typst_timeout,
+    )
+    .await?;
+    Ok(repo.run(move |r| ops::uses(r, commit, &strings)).await?)
 }

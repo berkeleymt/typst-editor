@@ -1,5 +1,5 @@
 /** Several people in one session: whatever happens, everyone ends up with the same text. */
-import { expect, expectText, type Person, test } from './support/fixtures.ts'
+import { expect, expectText, LOADING, type Person, test } from './support/fixtures.ts'
 
 // `test.fail` marks a known bug: once it is fixed the test fails until it is made a plain `test`.
 
@@ -9,20 +9,17 @@ const FILES = {
 }
 
 /** Drops everything this page sends from its next edit on. Resolves once that edit is dropped. */
-function loseEdits({ page }: Person) {
-  return page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        const { send } = WebSocket.prototype
-        let dropped = false
-        WebSocket.prototype.send = function (data) {
-          // 2 is an update: the edits. Nothing after them gets through either.
-          if (data instanceof Uint8Array && data[0] === 2) dropped = true
-          if (dropped) resolve()
-          else send.call(this, data)
-        }
-      }),
-  )
+async function loseEdits({ page }: Person) {
+  await page.evaluate(() => {
+    const { send } = WebSocket.prototype
+    WebSocket.prototype.send = function (data) {
+      // 2 is an update: the edits. Nothing after them gets through either.
+      if (data instanceof Uint8Array && data[0] === 2) document.documentElement.dataset.lostEdit = ''
+      if (document.documentElement.dataset.lostEdit === undefined) send.call(this, data)
+    }
+  })
+  // Not a promise in the page: Chrome can garbage-collect one while Playwright waits for it.
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
 }
 
 test('typing at the same time reaches everyone', async ({ startSession }) => {
@@ -58,7 +55,7 @@ for (const keys of ['normal', 'vim']) {
     const [alice, bob] = people
     if (keys === 'vim') await alice.useVim()
     await Promise.all(people.map((p) => p.open('main.typ')))
-    await Promise.all([alice.typeAtEndOf(1, ' one'), bob.typeAtEndOf(3, ' two')])
+    await Promise.all([alice.insertAtEndOf(1, ' one'), bob.typeAtEndOf(3, ' two')])
     await expectText(people, 'main.typ', 'Alpha one\nBravo\nCharlie two')
     await alice.undo()
     await expectText(people, 'main.typ', 'Alpha\nBravo\nCharlie two')
@@ -75,7 +72,7 @@ for (const keys of ['normal', 'vim']) {
     const [alice, bob] = people
     if (keys === 'vim') await alice.useVim()
     await Promise.all(people.map((p) => p.open('main.typ')))
-    await alice.typeAtEndOf(1, ' one')
+    await alice.insertAtEndOf(1, ' one')
     await expect.poll(() => bob.text()).toBe('Alpha one\nBravo\nCharlie')
     await alice.switchTo('other.typ')
     await bob.typeAtEndOf(3, ' two')
@@ -91,11 +88,13 @@ for (const keys of ['normal', 'vim']) {
 test("undo still works after a look at the file's history", async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.open('main.typ')
-  await alice.typeAtEndOf(2, ' typed')
+  await alice.insertAtEndOf(2, ' typed')
   await expectText([alice], 'main.typ', 'Alpha\nBravo typed\nCharlie')
   await alice.page.getByRole('button', { name: 'File history' }).click()
-  await alice.page.getByRole('option', { name: 'Change main.typ, other.typ' }).waitFor()
-  await alice.page.goBack()
+  const commit = alice.page.getByRole('row', { name: 'Change main.typ, other.typ' })
+  await commit.hover()
+  await commit.getByRole('link', { name: 'Browse at this commit' }).click()
+  await alice.page.getByRole('link', { name: 'Back to now' }).click()
   await alice.goToEndOf(2)
   await alice.undo()
   await expectText([alice], 'main.typ', FILES['main.typ'])
@@ -104,7 +103,7 @@ test("undo still works after a look at the file's history", async ({ startSessio
 test('undo still works after a colleague renames the file', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
-  await alice.typeAtEndOf(1, ' mine')
+  await alice.insertAtEndOf(1, ' mine')
   await bob.typeAtEndOf(2, ' yours')
   await expectText([alice, bob], 'main.typ', 'Alpha mine\nBravo yours\nCharlie')
   await bob.rename('main.typ', 'moved.typ')
@@ -163,11 +162,11 @@ test('everyone sees each other\'s cursors again right after a reconnect', async 
 test('switching vim keys on or off keeps one undo history', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.open('main.typ')
-  await alice.typeAtEndOf(1, ' one')
+  await alice.insertAtEndOf(1, ' one')
   await alice.toggleVim()
   await alice.goToEndOf(1)
   await alice.page.keyboard.press('A')
-  await alice.type(' two')
+  await alice.page.keyboard.insertText(' two')
   await alice.page.keyboard.press('Escape')
   await alice.toggleVim()
   await alice.undo()
@@ -183,13 +182,62 @@ test('each vim change is its own undo step', async ({ startSession }) => {
   await alice.open('main.typ')
   await alice.goToEndOf(1)
   for (const key of ['x', 'x', '0', 'c', 'w']) await alice.page.keyboard.press(key)
-  await alice.page.keyboard.type('Beta')
+  // However long the pauses are.
+  await alice.page.waitForTimeout(700)
+  await alice.page.keyboard.type('Be')
+  await alice.page.waitForTimeout(700)
+  await alice.page.keyboard.type('ta')
   await alice.page.keyboard.press('Escape')
   await expectText([alice], 'main.typ', 'Beta\nBravo\nCharlie')
   await alice.undo()
   await expectText([alice], 'main.typ', 'Alp\nBravo\nCharlie')
   await alice.undo()
   await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
+
+  // Moving the cursor while typing starts a new one.
+  await alice.page.keyboard.type('Aone')
+  await alice.page.keyboard.press('ArrowLeft')
+  await alice.page.keyboard.type('two')
+  await alice.page.keyboard.press('Escape')
+  await expectText([alice], 'main.typ', 'Alphontwoe\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alphone\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
+
+  // So does going to a line.
+  await alice.page.keyboard.type('Aone')
+  await alice.page.keyboard.press('Control+g')
+  await alice.page.getByLabel('Go to line').fill('3')
+  await alice.page.keyboard.press('Enter')
+  await alice.page.keyboard.type('two')
+  await alice.page.keyboard.press('Escape')
+  await expectText([alice], 'main.typ', 'Alphone\nBravo\ntwoCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alphone\nBravo\nCharlie')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alph\nBravo\nCharlie')
+})
+
+test('clicking in the preview while typing with vim keys starts a new undo step', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Alpha\n\nBravo' }, 'Alice')
+  await alice.useVim()
+  await alice.open('main.typ')
+  const bravo = alice.preview.getByText('Bravo')
+  await expect(bravo).toBeAttached(LOADING)
+  await alice.goToEndOf(1)
+  await alice.page.keyboard.type('Aone')
+  await expect(alice.preview.getByText('Alphaone')).toBeAttached()
+  const box = (await bravo.boundingBox())!
+  await alice.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await expect(alice.page.locator('.cm-activeLine')).toContainText('Bra')
+  await alice.page.keyboard.type('two')
+  await alice.page.keyboard.press('Escape')
+  await expect.poll(() => alice.text()).toMatch(/^Alphaone\n\n(?=.*two).+$/)
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alphaone\n\nBravo')
+  await alice.undo()
+  await expectText([alice], 'main.typ', 'Alpha\n\nBravo')
 })
 
 for (const command of ['q', 'wq']) {
@@ -345,9 +393,9 @@ test('offline edits in two files follow them when a colleague swaps their names'
   await Promise.all([alice.open('third.typ'), bob.open('other.typ')])
   await bob.switchTo('main.typ')
   await bob.goOffline()
-  await bob.typeAtEndOf(1, ' one')
+  await bob.insertAtEndOf(1, ' one')
   await bob.switchTo('other.typ')
-  await bob.typeAtEndOf(1, ' two')
+  await bob.insertAtEndOf(1, ' two')
   await alice.rename('main.typ', 'swap.typ')
   await alice.rename('other.typ', 'main.typ')
   await alice.rename('swap.typ', 'other.typ')
@@ -371,6 +419,56 @@ test('a renamed file stays open and editable while the file list is still loadin
   await bob.typeAtEndOf(1, ' still here')
   await expect.poll(() => alice.savedText('moved.typ')).toBe('Alpha still here\nBravo\nCharlie')
 })
+
+test('a renamed file stays open when the file list is the first to say so', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  const { page } = bob
+  const held: (() => void)[] = []
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer()
+    server.onMessage((message) => {
+      // 5 says where a file went.
+      if (typeof message !== 'string' && message[0] === 5) held.push(() => ws.send(message))
+      else ws.send(message)
+    })
+  })
+  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+  await bob.insertAtEndOf(1, ' mine')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha mine\nBravo\nCharlie')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await alice.rename('main.typ', 'moved.typ')
+  await expect(page.getByText("main.typ isn't in this workspace.")).toBeVisible()
+  expect(held).toHaveLength(1)
+  held[0]()
+  await expect(page).toHaveURL(/moved\.typ/)
+  await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
+  await expect(page.locator('.cm-content')).toBeVisible()
+  await bob.undo()
+  await expectText([bob], 'moved.typ', FILES['main.typ'])
+
+  // The pinned preview follows too.
+  await bob.switchTo('other.typ')
+  await alice.switchTo('moved.typ')
+  await alice.typeAtEndOf(1, ' pinned')
+  await expect(bob.preview).toContainText('pinned', LOADING)
+})
+
+for (const place of ['a commit is open', 'only the preview is shown']) {
+  test(`a file renamed while ${place} is there under its new name afterwards`, async ({ startSession }) => {
+    const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+    const { page } = bob
+    await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
+    if (place === 'a commit is open') {
+      await page.getByRole('button', { name: 'File history' }).click()
+      await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+    } else {
+      await page.getByRole('button', { name: 'Show only the preview' }).click()
+    }
+    await expect(page.locator('.cm-content')).toBeHidden()
+    await alice.rename('main.typ', 'moved.typ')
+    await expect(page).toHaveURL(/moved\.typ/)
+  })
+}
 
 test('offline edits are all sent after a swap that only one of two tabs saw', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
@@ -587,4 +685,25 @@ test('replacing the open file leaves the cursor in place', async ({ startSession
   await expect.poll(() => bob.text()).toBe('Alpha replaced\nBravo\nCharlie')
   await bob.type(' here')
   await expectText([alice, bob], 'main.typ', 'Alpha replaced\nBravo here\nCharlie')
+})
+
+test('a commit refused because its file was just renamed says so, and goes through when tried again', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  const { page, session } = alice
+  await alice.replace('draft.typ', 'Draft')
+  await alice.open('main.typ')
+  await page.route('**/commit', async (route) => {
+    await bob.rename('draft.typ', 'notes.typ')
+    await route.continue()
+  }, { times: 1 })
+  const panel = await alice.openChanges()
+  await panel.getByLabel('What changed').fill('Add a draft')
+  const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
+  await commit.click()
+  await expect(panel.getByRole('alert')).toHaveText("Couldn't commit: these files changed while you were committing. Check the list and commit again.")
+  await expect(panel.getByRole('row', { name: 'notes.typ' })).toBeVisible()
+  await expect(panel.getByLabel('What changed')).toHaveValue('Add a draft')
+  await commit.click()
+  await expect(panel).toBeHidden()
+  expect(server.read(session.repo, 'notes.typ')).toBe('Draft')
 })

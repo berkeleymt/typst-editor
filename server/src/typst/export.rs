@@ -1,8 +1,10 @@
-//! The Typst compiler over a session's files at one commit: PDF export, and
-//! jumping between a place in the source and a place on a page.
+//! The Typst compiler over a session's files at one commit: PDF export,
+//! jumping between a place in the source and a place on a page, and the
+//! strings in a file. Any of it can overflow the stack, so it only runs in the
+//! processes that `process` starts.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -15,7 +17,10 @@ use ::typst::{
     introspection::{Location, Tag},
     layout::{Abs, Frame, FrameItem, PagedDocument, Point, Transform},
     model::{FigureCaption, FigureElem, HeadingElem, OutlineEntry},
-    syntax::{FileId, Lines, LinkedNode, Side, Source, Span, SyntaxKind, package::PackageSpec},
+    syntax::{
+        FileId, Lines, LinkedNode, Side, Source, Span, SyntaxKind, SyntaxNode, ast,
+        package::PackageSpec,
+    },
     text::{Font, FontBook, Glyph},
     utils::LazyHash,
 };
@@ -112,6 +117,28 @@ pub fn pdf(Compiled { world, document }: &Compiled) -> Result<Vec<u8>, ExportErr
     typst_pdf::pdf(document, &typst_pdf::PdfOptions::default()).map_err(|errors| {
         ExportError::Document(errors.iter().map(|e| diagnostic(world, e)).collect())
     })
+}
+
+/// The strings in the file the job names. Blocking.
+pub fn strings(job: &Job) -> Result<HashSet<String>, ExportError> {
+    let repo = Repository::open_bare(job.repo)?;
+    let text = ops::read_file(&repo, job.commit, &job.main)?.unwrap_or_default();
+    let mut found = HashSet::new();
+    if let Ok(text) = std::str::from_utf8(&text) {
+        strings_in(&::typst::syntax::parse(text), &mut found);
+    }
+    Ok(found)
+}
+
+fn strings_in(node: &SyntaxNode, found: &mut HashSet<String>) {
+    if node.kind() == SyntaxKind::Str
+        && let Some(string) = node.cast::<ast::Str>()
+    {
+        found.insert(string.get().to_string());
+    }
+    for child in node.children() {
+        strings_in(child, found);
+    }
 }
 
 /// A place in a source file; line and column counted from 1. Columns count
@@ -496,6 +523,10 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
         };
         let path = id.vpath().as_rootless_path().to_string_lossy().into_owned();
         let path = match id.package() {
+            // These are files of the workspace too.
+            Some(package) if package.namespace == "local" => {
+                format!("{}/{path}", world.local_package_dir(package).ok()?.0)
+            }
             Some(package) => format!("{package}: {path}"),
             None => path,
         };
@@ -529,7 +560,7 @@ impl Fonts {
         }
     }
 
-    /// The fonts bundled with Typst, parsed once.
+    /// The bundled fonts, parsed once.
     fn bundled() -> Arc<Self> {
         static FONTS: OnceLock<Arc<Fonts>> = OnceLock::new();
         FONTS
@@ -583,18 +614,11 @@ impl SessionWorld<'_> {
         let path = id.vpath().as_rootless_path();
         match id.package() {
             None => self.read_from_repo(path),
-            // `@local` packages are folders in the workspace: `packages/<name>/<version>/`,
-            // or `packages/<name>/` for one that isn't versioned by folder.
             Some(spec) if spec.namespace == "local" => {
-                let versioned = Path::new("packages")
-                    .join(spec.name.as_str())
-                    .join(spec.version.to_string());
-                let dir = if self.read_from_repo(&versioned.join("typst.toml")).is_ok() {
-                    versioned
-                } else {
-                    Path::new("packages").join(spec.name.as_str())
-                };
-                self.read_from_repo(&dir.join(path))
+                let (dir, _) = self
+                    .local_package_dir(spec)
+                    .map_err(|e| FileError::Other(Some(e.to_string().into())))?;
+                self.read_from_repo(&Path::new(&dir).join(path))
             }
             Some(spec) if spec.namespace == "preview" => {
                 let archive = self.archive(spec).map_err(FileError::Package)?;
@@ -605,6 +629,10 @@ impl SessionWorld<'_> {
             }
             Some(spec) => Err(FileError::Package(PackageError::NotFound(spec.clone()))),
         }
+    }
+
+    fn local_package_dir(&self, spec: &PackageSpec) -> anyhow::Result<(String, Option<Vec<u8>>)> {
+        ops::local_package_dir(&self.repo.lock().unwrap(), self.commit, spec)
     }
 
     fn read_from_repo(&self, path: &Path) -> FileResult<Bytes> {

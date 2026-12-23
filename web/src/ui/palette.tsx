@@ -1,26 +1,31 @@
 import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useContext, useEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Autocomplete, AutocompleteStateContext, Collection, Dialog, Header, Input, Menu, MenuItem, MenuSection, SearchField } from 'react-aria-components'
 
-import { FilePlus, FileText, Search } from './icons'
+import { FileIcon, FilePlus, Search } from './icons'
 import type { Command } from '../lib/commands'
 import { fuzzyFilter } from '../lib/fuzzy'
+import { nameOf, parentOf } from '../lib/paths'
 import { announceTyping } from '../lib/quiet'
 import { Overlay } from './dialog'
 import { Kbd } from './kbd'
+import { RowLink } from './link'
 import { cls, shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
   search: { display: 'flex', alignItems: 'center', gap: 10, height: 50, flexShrink: 0, paddingInline: 16, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
-  input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink, '::-webkit-search-cancel-button': { display: 'none' } },
+  input: { flexGrow: 1, minWidth: 0, height: '100%', fontSize: text.heading, color: color.ink },
   list: { height: 348, minHeight: 0, overflow: 'auto', padding: 6 },
   heading: { paddingInline: 10, paddingBlock: 6, fontSize: text.small, color: color.ink3 },
-  row: { display: 'flex', alignItems: 'center', gap: 10, height: 36, paddingInline: 10, borderRadius: radius.control, cursor: 'default' },
+  row: { height: 36, borderRadius: radius.control, cursor: 'default' },
+  content: { display: 'flex', alignItems: 'center', gap: 10, height: '100%', paddingInline: 10 },
   active: { backgroundColor: color.pressed },
   icon: { display: 'grid', color: color.ink3 },
-  folder: { color: color.ink3, marginLeft: 8, fontSize: text.small },
+  name: { display: 'flex', alignItems: 'baseline', gap: 8 },
+  folder: { color: color.ink3, fontSize: text.small },
   ex: { fontFamily: font.inline, fontSize: text.micro, color: color.ink3 },
   none: { padding: 32, textAlign: 'center', color: color.ink3 },
   footer: { display: 'flex', flexShrink: 0, gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
@@ -28,14 +33,18 @@ const styles = stylex.create({
 })
 
 /** `section` is the heading the row is listed under. */
-type Row = { section?: string; id: string; label: string; folder?: string; icon?: ReactNode; keys?: string; ex?: string; run: () => void }
+type Row = { section?: string; id: string; label: string; folder?: string; icon?: ReactNode; keys?: string; ex?: string; href?: string; run: () => void }
+
+export type PaletteMode = 'files' | 'text' | 'commands'
 
 type Props = {
-  /** Starts listing commands (`>` typed for you) or files; null is closed. */
-  mode: 'files' | 'commands' | null
+  /** Starts listing commands (`>` typed for you) or files, or lists only text in files; null is closed. */
+  mode: PaletteMode | null
   files: string[]
   commands: Command[]
   onOpenFile: (path: string) => void
+  /** The address of a file, or of a place in one. */
+  hrefOf?: (path: string, place?: { line: number; column: number }) => string
   /** Lines in files that have the typed text, listed below the files. */
   lines?: { path: string; line: number; column: number; text: string }[]
   onOpenLine?: (path: string, line: number, column: number) => void
@@ -50,21 +59,25 @@ type Props = {
 
 /** Quick open and every command, in one box. */
 export function Palette({ mode, onClose, ...props }: Props) {
+  // What it lists stays the same until it is gone.
+  const [last, setLast] = useState(mode)
+  if (mode && mode !== last) setLast(mode)
   return (
     <Overlay isOpen={mode !== null} onOpenChange={(open) => !open && onClose()} size="palette">
       <Dialog aria-label="Search, or run a command" className={cls(styles.dialog)}>
-        <Contents {...props} start={mode === 'commands' ? '>' : ''} onClose={onClose} />
+        <Contents key={last} {...props} start={last === 'commands' ? '>' : ''} isOnlyText={last === 'text'} onClose={onClose} />
       </Dialog>
     </Overlay>
   )
 }
 
-function Contents({ start, files, commands, lines = [], isSearching = false, onOpenFile, onOpenLine, onType, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string }) {
+function Contents({ start, isOnlyText, files, commands, lines = [], isSearching = false, onOpenFile, hrefOf, onOpenLine, onType, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string; isOnlyText: boolean }) {
   const [input, setInput] = useState(start)
   useEffect(announceTyping, [input])
 
+  const label = isOnlyText ? 'Search text in every file' : 'Search files and text, or type > for commands'
   let rows: Row[]
-  if (input.startsWith('>')) {
+  if (input.startsWith('>') && !isOnlyText) {
     const available = commands.filter((c) => c.enabled !== false)
     rows = fuzzyFilter(available, input.slice(1).trim(), (c) => c.title).map((c) => ({
       id: c.id,
@@ -75,17 +88,18 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
     }))
   } else {
     const typed = input.trim().replace(/^\/+|\/+$/g, '')
-    rows = fuzzyFilter(files, typed, (path) => path)
+    rows = (isOnlyText ? [] : fuzzyFilter(files, typed, (path) => path))
       .slice(0, 50)
       .map((path) => ({
         id: path,
         section: 'Files',
-        label: path.split('/').at(-1)!,
-        folder: path.split('/').slice(0, -1).join('/'),
-        icon: <FileText size={15} />,
+        label: nameOf(path),
+        folder: parentOf(path),
+        icon: <FileIcon name={path} />,
+        href: hrefOf?.(path),
         run: () => onOpenFile(path),
       }))
-    if (typed.length > 1 && onOpenLine) {
+    if (input.trim().length > 1 && onOpenLine) {
       rows.push(
         ...lines.slice(0, 50).map(({ path, line, column, text }) => ({
           id: `${path}:${line}`,
@@ -93,12 +107,13 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
           label: text.trim(),
           folder: `${path}:${line}`,
           icon: <Search size={15} />,
+          href: hrefOf?.(path, { line, column }),
           run: () => onOpenLine(path, line, column),
         })),
       )
     }
     // Offered only once there is no better match, so that Enter can't create a file by accident.
-    if (onCreateFile && !isSearching && typed && !files.includes(typed)) {
+    if (onCreateFile && !isOnlyText && !isSearching && typed && !files.includes(typed)) {
       rows.push({ id: '\0create', section: 'New file', label: `Create ${typed}`, icon: <FilePlus size={15} />, run: () => onCreateFile(typed) })
     }
   }
@@ -106,7 +121,8 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
   function choose(id: unknown) {
     const row = rows.find((r) => r.id === id)
     if (!row) return
-    onClose()
+    // Gone first, as it takes back the focus that a command puts somewhere else.
+    flushSync(onClose)
     row.run()
   }
 
@@ -115,32 +131,34 @@ function Contents({ start, files, commands, lines = [], isSearching = false, onO
       inputValue={input}
       onInputChange={(text) => {
         setInput(text)
-        onType?.(text.startsWith('>') ? '' : text)
+        onType?.(text.startsWith('>') && !isOnlyText ? '' : text)
       }}
     >
-      <SearchField aria-label="Search files and text, or type > for commands" autoFocus className={cls(styles.search)}>
+      <SearchField aria-label={label} autoFocus className={cls(styles.search)}>
         <Search size={16} />
-        <PaletteInput onEnter={() => choose(rows[0]?.id)} onEscape={onClose} />
+        <PaletteInput placeholder={label} onEnter={() => choose(rows[0]?.id)} onEscape={onClose} />
       </SearchField>
-      <Rows rows={rows} isSearching={isSearching} onChoose={choose} />
+      <Rows rows={rows} none={isSearching ? 'Searching…' : isOnlyText && input.trim().length < 2 ? 'Type what to look for.' : 'Nothing matches.'} onChoose={choose} />
       <div {...stylex.props(styles.footer)}>
         <span {...stylex.props(styles.hint)}>
           <Kbd keys="enter" /> to open
         </span>
-        <span {...stylex.props(styles.hint)}>
-          <Kbd keys=">" /> for commands
-        </span>
+        {!isOnlyText && (
+          <span {...stylex.props(styles.hint)}>
+            <Kbd keys=">" /> for commands
+          </span>
+        )}
       </div>
     </Autocomplete>
   )
 }
 
 /** Before anything is typed no row has the focus yet; Enter takes the first, which looks chosen. */
-function PaletteInput({ onEnter, onEscape }: { onEnter: () => void; onEscape: () => void }) {
+function PaletteInput({ placeholder, onEnter, onEscape }: { placeholder: string; onEnter: () => void; onEscape: () => void }) {
   const focused = useContext(AutocompleteStateContext)?.focusedNodeId
   return (
     <Input
-      placeholder="Search files and text, or type > for commands"
+      placeholder={placeholder}
       onKeyDownCapture={(e) => {
         if (e.nativeEvent.isComposing) return
         // One Escape closes, instead of clearing the box first.
@@ -159,20 +177,22 @@ function PaletteInput({ onEnter, onEscape }: { onEnter: () => void; onEscape: ()
   )
 }
 
-function Rows({ rows, isSearching, onChoose }: { rows: Row[]; isSearching: boolean; onChoose: (id: unknown) => void }) {
+function Rows({ rows, none, onChoose }: { rows: Row[]; none: string; onChoose: (id: unknown) => void }) {
   const focused = useContext(AutocompleteStateContext)?.focusedNodeId
   const item = (row: Row) => (
     <MenuItem
       textValue={row.label}
       className={(s) => cls(styles.row, (s.isFocused || (!focused && row === rows[0])) && styles.active)}
     >
-      {row.icon && <span {...stylex.props(styles.icon)}>{row.icon}</span>}
-      <span {...stylex.props(shared.grow, shared.truncate)}>
-        {row.label}
-        {row.folder && <span {...stylex.props(styles.folder)}>{row.folder}</span>}
-      </span>
-      {row.ex && <span {...stylex.props(styles.ex)}>:{row.ex}</span>}
-      {row.keys && <Kbd keys={row.keys} />}
+      <RowLink href={row.href} styles={[styles.content]}>
+        {row.icon && <span {...stylex.props(styles.icon)}>{row.icon}</span>}
+        <span {...stylex.props(shared.grow, styles.name)}>
+          <span {...stylex.props(shared.truncate)}>{row.label}</span>
+          {row.folder && <span {...stylex.props(shared.truncate, styles.folder)}>{row.folder}</span>}
+        </span>
+        {row.ex && <span {...stylex.props(styles.ex)}>:{row.ex}</span>}
+        {row.keys && <Kbd keys={row.keys} />}
+      </RowLink>
     </MenuItem>
   )
   const sections = [...new Set(rows.map((row) => row.section))]
@@ -180,7 +200,7 @@ function Rows({ rows, isSearching, onChoose }: { rows: Row[]; isSearching: boole
     <Menu
       aria-label="Results"
       onAction={onChoose}
-      renderEmptyState={() => <p {...stylex.props(styles.none)}>{isSearching ? 'Searching…' : 'Nothing matches.'}</p>}
+      renderEmptyState={() => <p {...stylex.props(styles.none)}>{none}</p>}
       className={cls(styles.list)}
     >
       {sections.map((section) => {

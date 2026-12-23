@@ -1,6 +1,7 @@
 //! HTTP JSON routes. Thin: each one checks who is asking and calls into the other modules.
 
 mod browse;
+mod check;
 mod commit;
 mod documents;
 mod drafts;
@@ -14,7 +15,6 @@ mod sessions;
 mod typst;
 mod workspaces;
 
-use anyhow::Context;
 use axum::{
     Json, Router,
     extract::State,
@@ -34,7 +34,7 @@ use crate::{
     db::{self, EditSession, User},
     git::{
         RepoHandle,
-        ops::{Author, RemoteError},
+        ops::{Author, Open, RemoteError},
     },
 };
 
@@ -48,6 +48,7 @@ pub fn routes() -> Router<AppState> {
         .merge(files::routes())
         .merge(restore::routes())
         .merge(live::routes())
+        .merge(check::routes())
         .merge(commit::routes())
         .merge(drafts::routes())
         .merge(resolve::routes())
@@ -135,38 +136,30 @@ async fn repo(state: &AppState, workspace: &Workspace) -> Result<RepoHandle, Api
     Ok(state.repos.get(workspace.id, &workspace.repo).await?)
 }
 
-/// An open session of this workspace, its repository, and its base commit.
+/// A session of this workspace, its repository, and its open commit.
 async fn session(
     state: &AppState,
     workspace: &Workspace,
     id: Uuid,
 ) -> Result<(EditSession, RepoHandle, Oid), ApiError> {
-    let session = db::open_session(&state.db, workspace.id, id)
+    let session = db::session(&state.db, workspace.id, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let base = Oid::from_str(&session.base_commit).map_err(anyhow::Error::from)?;
-    Ok((session, repo(state, workspace).await?, base))
+    let open = session.open_commit.0;
+    Ok((session, repo(state, workspace).await?, open))
 }
 
-/// The session and its base commit, read again inside `Collab::exclusive`: a
-/// sync or a commit may have moved the base since the request came in.
-async fn session_again(
-    db: &PgPool,
-    workspace_id: Uuid,
-    id: Uuid,
-) -> anyhow::Result<(EditSession, Oid)> {
-    let session = db::open_session(db, workspace_id, id)
-        .await?
-        .context("the session was closed")?;
-    let base = Oid::from_str(&session.base_commit)?;
-    Ok((session, base))
+/// The session's open commit, read inside `Collab::exclusive`: it has what was
+/// typed until now, and nothing else replaces it meanwhile.
+async fn open_now(db: &PgPool, repo: &RepoHandle, session_id: Uuid) -> anyhow::Result<Open> {
+    let open = db::open_commit(db, session_id).await?;
+    repo.run(move |r| Open::read(r, open)).await
 }
 
 fn ctx(session: &EditSession, repo: &RepoHandle) -> SessionCtx {
     SessionCtx {
         id: session.id,
         repo: repo.clone(),
-        refname: session.branch.clone(),
     }
 }
 

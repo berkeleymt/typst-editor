@@ -18,12 +18,13 @@ to the default branch, follow pushes made elsewhere, and see a file's history.
   - `db`: queries and migrations (`server/migrations`, run at startup).
   - `collab`: one task per session owning its Yjs documents (yrs); edits are
     logged to Postgres, relayed over the session websocket and autosaved to
-    the session's git ref.
+    the session's open commit.
   - `typst`: fonts and the Universe package cache shared by the browser
     preview and the server, and PDF export with the Typst compiler.
-  - `git`: git2 behind one worker thread per repository; sessions are hidden
-    refs (`refs/editor/sessions/<id>`) squashed onto the default branch.
-- `web/`: React with TanStack Router and Query, Tailwind and shadcn/ui, built with Vite.
+  - `git`: git2 behind one worker thread per repository; a session's
+    uncommitted changes are a commit that is still open, kept by a hidden ref
+    (`refs/editor/open/<session>/<commit>`).
+- `web/`: React with TanStack Router and Query, React Aria and StyleX, built with Vite.
   CodeMirror bound to Yjs for editing; typst.ts compiles the preview in a worker.
   The preview and the server's PDF export must run the same Typst version
   (0.14.2 today: typst.ts 0.7.0 in `web/`, the `typst` crate in `server/`).
@@ -59,6 +60,13 @@ Checks, as CI runs them:
 (cd web && pnpm exec playwright install chromium && pnpm e2e)
 ```
 
+On a pull request, CI runs the server's checks only if the server changed and the
+web app's only if the web app changed. The browser tests run once the pull request
+has the `ready to merge` label, in three parts at the same time; until every part
+has passed, the `e2e` check doesn't. Add the label last, because every push after it
+runs them again. On `main`, both sides' checks always run, and the image is built
+only there.
+
 `cargo test` needs the Postgres from `docker compose`. Most of what it runs is
 `server/tests/`: each test starts the real server on a database of its own, with
 a git remote on disk and a stand-in for id.berkeley.mt, and drives it the way
@@ -67,12 +75,13 @@ test there rather than a unit test.
 
 `pnpm e2e` runs the browser tests in `web/e2e` against the real app. It builds
 the web app and the server, then starts Postgres, a Dex where each test browser
-is a different person, and the server on :3100 with its own database and local git
-remotes, so it doesn't touch your development data. Tests set up through the API and
+is a different person, and three servers from :3100 up, each with its own database and
+local git remotes, so it doesn't touch your development data. The tests that measure
+speed run last in CI, one at a time. Tests set up through the API and
 use `web/e2e/support/fixtures.ts` for everything that depends on how the screens
 look. `pnpm e2e -g "undo"` runs one test and `pnpm e2e --ui` steps through them.
-When a test fails, `pnpm exec playwright show-report` has the video and trace of
-every browser and the server's log; CI keeps the same report as an artifact.
+When a test fails, `pnpm exec playwright show-report` has a screenshot and
+the trace of every browser and the server's log; CI keeps the same report as an artifact.
 
 `web/e2e/random.spec.ts` has two or three people do random things in random
 order: type, delete, undo, switch files, go offline, stall, reload, rename,
@@ -108,7 +117,7 @@ API's JSON, from the Rust types; commit what it changes.
 | `TYPST_TIMEOUT_SECS` | How long compiling one document may take; defaults to 30 |
 | `GROUP_RECHECK_SECS` | How often a signed-in person's groups are read again from the issuer; defaults to 300 |
 | `LIVE_TIMEOUT_SECS` | How long a browser in a session may be silent before it is taken to be gone; browsers send a heartbeat every 5 seconds. Defaults to 30 |
-| `OPENROUTER_API_KEY` | Drafts commit descriptions with a fast language model through [OpenRouter](https://openrouter.ai), sending the chosen files' changes only to a provider that doesn't keep them. A workspace's admins can turn it off for that workspace; unset, it is off everywhere |
+| `OPENROUTER_API_KEY` | Drafts commit descriptions with a fast language model through [OpenRouter](https://openrouter.ai), sending changes, as people edit, only to a provider that doesn't keep them. A workspace's admins can turn it off for that workspace; unset, it is off everywhere |
 | `OPENROUTER_URL` | Defaults to `https://openrouter.ai/api/v1` |
 | `BIND` | Defaults to `[::]:3000` |
 | `STATIC_DIR` | The built web app to serve; set in the image, unset in development |

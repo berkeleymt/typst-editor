@@ -1,14 +1,17 @@
 import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Dialog, DialogTrigger } from 'react-aria-components'
 import type * as Y from 'yjs'
 
 import type { FileEntry, PagePlace } from '@/lib/api'
 
-import { IconButton } from '../ui/button'
+import { Button, IconButton } from '../ui/button'
 import { Spinner } from '../ui/feedback'
-import { FitWidth, ZoomIn, ZoomOut } from '../ui/icons'
+import { CircleAlert, ZoomIn, ZoomOut } from '../ui/icons'
+import { Floating, Menu } from '../ui/menu'
 import { PaneHeader } from '../ui/pane'
 import { ProblemList } from '../ui/problem-list'
+import { cls } from '../ui/styles'
 import { color, motion, radius, text } from '../ui/tokens.stylex'
 
 import { type Problem, toProblem } from './problems'
@@ -35,6 +38,9 @@ const STYLE = `
   .typst-text:hover .tsel { background: rgb(0 0 0 / 8%); }
   .pseudo-link:hover { fill: rgb(0 0 0 / 8%); }
 `
+
+/** What a page with anything on it has. */
+const DRAWN = 'use, image, path, foreignObject'
 
 /** One page, drawn. */
 type Sheet = HTMLElement
@@ -130,6 +136,8 @@ type Props = {
   version: string
   /** The file to compile. */
   main: string
+  /** Said after the file's name when these aren't the latest pages, such as which commit they are of. */
+  at?: string
   /** The open file's live text, when it is being edited. */
   live: { path: string; text: Y.Text } | null
   /** A spot on a page was clicked. */
@@ -140,12 +148,17 @@ type Props = {
   reveal?: PagePlace | null
   /** Called with everything wrong with the document after each compile, and with nothing once the preview is gone. */
   onProblems?: (problems: Problem[]) => void
+  /** Shown instead of pages that have nothing on them. */
+  whenEmpty?: ReactNode
   /** The file open beside the preview. */
   open?: string
   /** An error was chosen from those listed when there are no pages. */
   onOpenProblem: (problem: Problem) => void
+  hrefOfProblem?: (problem: Problem) => string | undefined
   /** Whether the files can still change, unlike an old version's. */
   canFix?: boolean
+  /** Whether the preview has the window to itself. It has a zoom of its own then. */
+  isAlone?: boolean
   /** Buttons at the end of the header. */
   actions?: ReactNode
 }
@@ -154,6 +167,8 @@ type Props = {
 const COMPILE_LIMIT_MS = 30_000
 /** How long after the last change a new worker is started to replace a bloated one. */
 const REPLACE_AFTER_MS = 1000
+/** How long the pages may be behind the text before the preview says so: half-typed code often fails for a moment. */
+const OUTDATED_AFTER_MS = 600
 /** How long one document may stay on screen while the next one compiles. */
 const SWITCH_WITHIN_MS = 300
 
@@ -162,15 +177,22 @@ const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { 
 const ZOOM_STEP = 1.2
 const MIN_ZOOM = 0.25
 const MAX_ZOOM = 6
+/** Pixels per point at 100%, the size on paper: CSS has 96 pixels in an inch, and Typst 72 points. */
+const ACTUAL_SIZE = 96 / 72
+const ZOOM_PERCENTS = [50, 75, 100, 125, 150, 200]
 
 /** How many errors the preview lists. A broken table can have thousands, and the list is drawn again as people type. */
 const MOST_LISTED = 50
 
 const styles = stylex.create({
-  root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+  root: { containerType: 'inline-size', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   scroller: { position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 16, backgroundColor: color.strip },
   pages: { transitionProperty: 'opacity', transitionDuration: motion.move },
   zoomed: (zoom: number) => ({ width: 'max-content', minWidth: '100%', '--point': `${zoom}px` }),
+  // The zoom's menu and the buttons after it stay in reach in a narrow pane.
+  roomy: { display: { default: 'contents', '@container (max-width: 280px)': 'none' } },
+  // Wide enough for three digits, so that the buttons beside it stay put.
+  percent: { minWidth: '4ch', textAlign: 'center', fontVariantNumeric: 'tabular-nums' },
   marker: {
     position: 'absolute',
     width: 12,
@@ -183,9 +205,13 @@ const styles = stylex.create({
     pointerEvents: 'none',
   },
   note: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small, whiteSpace: 'nowrap' },
-  // Only once they stay out of date: half-typed code often fails for a moment.
-  stale: { opacity: 0.6, transitionDelay: '600ms' },
-  errors: { position: 'absolute', insetInline: 0, top: 0, display: 'flex', flexDirection: 'column', gap: 4, padding: 8 },
+  stale: { opacity: 0.5, transitionDelay: `${OUTDATED_AFTER_MS}ms` },
+  popup: { width: 420, maxWidth: '90vw', maxHeight: 'inherit', overflow: 'auto', outline: 'none' },
+  bad: { color: color.bad },
+  errors: { display: 'flex', flexDirection: 'column', gap: 4, padding: 8 },
+  insteadOfPages: { position: 'absolute', insetInline: 0, top: 0 },
+  hidden: { visibility: 'hidden' },
+  blank: { position: 'absolute', inset: 0, display: 'grid' },
   errorsTitle: { paddingInline: 8, paddingBlock: 6, fontWeight: 550 },
   more: { paddingInline: 8, color: color.ink3, fontSize: text.small },
 })
@@ -209,7 +235,55 @@ function broken(before: Showing, target: Target, problems: Problem[]): Showing {
   return { target, state: 'broken', sheets, problems }
 }
 
-export function Preview({ filesUrl, files, version, main, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, canFix = true, actions }: Props) {
+const counted = (errors: Problem[]) => `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`
+
+type ErrorsProps = { errors: Problem[]; file?: string; onOpen: (problem: Problem) => void; hrefOf?: (problem: Problem) => string | undefined }
+
+function Errors({ title, errors, file, onOpen, hrefOf }: ErrorsProps & { title: string }) {
+  return (
+    <div {...stylex.props(styles.errors)}>
+      <p {...stylex.props(styles.errorsTitle)}>{title}</p>
+      <ProblemList label="Errors" problems={errors.slice(0, MOST_LISTED)} file={file} onOpen={onOpen} hrefOf={hrefOf} />
+      {errors.length > MOST_LISTED && <p {...stylex.props(styles.more)}>And {errors.length - MOST_LISTED} more.</p>}
+    </div>
+  )
+}
+
+/** Says that the pages are from before the errors, once that has lasted a moment. Opens the list of them. */
+function OutOfDate({ errors, file, onOpen, hrefOf }: ErrorsProps) {
+  const [isShown, setIsShown] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setIsShown(true), OUTDATED_AFTER_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+  if (!isShown) return null
+  return (
+    <DialogTrigger>
+      <Button variant="ghost" size="sm" aria-label="Out of date">
+        <CircleAlert size={13} {...stylex.props(styles.bad)} />
+        <span {...stylex.props(styles.roomy)}>Out of date</span>
+      </Button>
+      <Floating placement="bottom end" maxHeight={320}>
+        <Dialog aria-label="Why the preview is out of date" className={cls(styles.popup)}>
+          {({ close }) => (
+            <Errors
+              title={`Fix ${counted(errors)} to update the preview`}
+              errors={errors}
+              file={file}
+              hrefOf={hrefOf}
+              onOpen={(problem) => {
+                close()
+                onOpen(problem)
+              }}
+            />
+          )}
+        </Dialog>
+      </Floating>
+    </DialogTrigger>
+  )
+}
+
+export function Preview({ filesUrl, files, version, main, at, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, hrefOfProblem, canFix = true, isAlone = false, whenEmpty, actions }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -243,6 +317,7 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
     return () => window.clearTimeout(timer)
   }, [isCurrent, main, version])
   const shownSheets = (showing.state !== 'waiting' && showing.sheets) || NO_SHEETS
+  const isBlank = useMemo(() => showing.state !== 'waiting' && !!showing.sheets && shownSheets.every((sheet) => !sheet.querySelector(DRAWN)), [showing, shownSheets])
   useLayoutEffect(() => {
     sheets.current ??= new Sheets(container.current!)
     sheets.current.show(shownSheets)
@@ -396,7 +471,12 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   }, [ready, live])
 
   /** Pixels per point, or null to fit the pages to the width. */
-  const [zoom, setZoom] = useState<number | null>(null)
+  const [zooms, setZooms] = useState<{ beside: number | null; alone: number | null }>({ beside: null, alone: null })
+  const place = isAlone ? 'alone' : 'beside'
+  const zoom = zooms[place]
+  const setZoom = (next: number | null) => setZooms((old) => ({ ...old, [place]: next }))
+  /** How big the pages are on screen, chosen or fitted; null until there are some. */
+  const [percent, setPercent] = useState<number | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const marker = useRef<HTMLDivElement>(null)
   /** Where a page is on screen, and how many pixels a point on it takes. */
@@ -452,7 +532,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           top: spot.atTop ? -view.scrollTop : box.top + spot.y * box.height - y,
         })
       }
-      if (scale) spot = null
+      if (scale) {
+        spot = null
+        setPercent(Math.round((scale / ACTUAL_SIZE) * 100))
+      }
       note()
     })
     observer.observe(content)
@@ -507,31 +590,52 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
   const problems = showing.state === 'waiting' ? NO_PROBLEMS : showing.problems
   useEffect(() => onProblems?.(problems), [onProblems, problems])
   useEffect(() => () => onProblems?.([]), [onProblems])
-  const errors = showing.state === 'broken' && !showing.sheets ? problems.filter((p) => p.severity === 'error') : []
-  const count = `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`
+  const errors = problems.filter((p) => p.severity === 'error')
+  const isStale = showing.state === 'broken' && showing.sheets !== null
 
-  const pages = stylex.props(styles.pages, zoom !== null && styles.zoomed(zoom), showing.state === 'broken' && styles.stale)
+  // While another document takes over, `whenEmpty` is already about that one.
+  const instead = isCurrent && isBlank ? whenEmpty : null
+
+  const pages = stylex.props(styles.pages, !!instead && styles.hidden, zoom !== null && styles.zoomed(zoom), isStale && styles.stale)
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader flush title={showing.target.main}>
+      <PaneHeader flush title={at ? `${showing.target.main} at ${at}` : showing.target.main}>
+        {isStale && <OutOfDate errors={errors} file={open} onOpen={onOpenProblem} hrefOf={hrefOfProblem} />}
         {isStarting && (
           <span role="status" {...stylex.props(styles.note)}>
             <Spinner size={11} />
             Starting…
           </span>
         )}
-        {zoom !== null && (
-          <IconButton label="Fit to width" size="sm" onPress={() => setZoom(null)}>
-            <FitWidth size={15} />
+        <span {...stylex.props(styles.roomy)}>
+          <IconButton label="Zoom out" size="sm" onPress={() => zoomBy(1 / ZOOM_STEP)}>
+            <ZoomOut size={15} />
           </IconButton>
+        </span>
+        {percent !== null && (
+          <Menu
+            label="Zoom"
+            align="end"
+            entries={[
+              { label: 'Zoom in', run: () => zoomBy(ZOOM_STEP) },
+              { label: 'Zoom out', run: () => zoomBy(1 / ZOOM_STEP) },
+              'separator',
+              { label: 'Fit to width', checked: zoom === null, run: () => setZoom(null) },
+              'separator',
+              ...ZOOM_PERCENTS.map((choice) => ({ label: `${choice}%`, checked: zoom !== null && percent === choice, run: () => setZoom((choice / 100) * ACTUAL_SIZE) })),
+            ]}
+          >
+            <Button variant="ghost" size="sm" aria-label={`Zoom: ${percent}%`}>
+              <span {...stylex.props(styles.percent)}>{percent}%</span>
+            </Button>
+          </Menu>
         )}
-        <IconButton label="Zoom out" size="sm" onPress={() => zoomBy(1 / ZOOM_STEP)}>
-          <ZoomOut size={15} />
-        </IconButton>
-        <IconButton label="Zoom in" size="sm" onPress={() => zoomBy(ZOOM_STEP)}>
-          <ZoomIn size={15} />
-        </IconButton>
+        <span {...stylex.props(styles.roomy)}>
+          <IconButton label="Zoom in" size="sm" onPress={() => zoomBy(ZOOM_STEP)}>
+            <ZoomIn size={15} />
+          </IconButton>
+        </span>
         {actions}
       </PaneHeader>
       <div ref={scroller} {...stylex.props(styles.scroller)}>
@@ -544,11 +648,10 @@ export function Preview({ filesUrl, files, version, main, live, onClickPage, onE
           className={`typst-pages ${pages.className}`}
         />
         <div ref={marker} aria-hidden {...stylex.props(styles.marker)} />
-        {errors.length > 0 && (
-          <div {...stylex.props(styles.errors)}>
-            <p {...stylex.props(styles.errorsTitle)}>{canFix ? `Fix ${count} to see the preview` : `${count} in this version`}</p>
-            <ProblemList label="Errors" problems={errors.slice(0, MOST_LISTED)} file={open} onOpen={onOpenProblem} />
-            {errors.length > MOST_LISTED && <p {...stylex.props(styles.more)}>And {errors.length - MOST_LISTED} more.</p>}
+        {instead && <div {...stylex.props(styles.blank)}>{instead}</div>}
+        {showing.state === 'broken' && !showing.sheets && (
+          <div {...stylex.props(styles.insteadOfPages)}>
+            <Errors title={canFix ? `Fix ${counted(errors)} to see the preview` : `${counted(errors)} in this version`} errors={errors} file={open} onOpen={onOpenProblem} hrefOf={hrefOfProblem} />
           </div>
         )}
       </div>

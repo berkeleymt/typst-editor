@@ -17,14 +17,24 @@ test('an error is underlined where it is, marked in the tree and listed, and the
   // Characters outside the basic plane count as one to Typst and two to the editor.
   await person.replace('handbook/check-in.typ', 'Doors open.\n\n🦡🦡 #late and #text(size: 11)[soon]\n')
   await expect(page.getByText('1 error', { exact: true })).toBeVisible()
+  // The closed folder shows it too.
+  await expect(marked('handbook')).toBeVisible()
+  await page.getByRole('row', { name: 'handbook' }).click()
   await expect(marked('check-in.typ')).toBeVisible()
   await expect(marked('main.typ')).toHaveCount(0)
   await expect(underlined).toHaveCount(0)
   await expect(pages).toContainText('Doors open at nine.')
-  await expect(pages).toHaveCSS('opacity', '0.6')
+  await expect(pages).toHaveCSS('opacity', '0.5')
+  const outdated = page.getByRole('button', { name: 'Out of date' })
+  await outdated.click()
+  const why = page.getByRole('dialog', { name: 'Why the preview is out of date' })
+  await expect(why).toContainText('Fix 1 error to update the preview')
+  await why.getByRole('link', { name: 'handbook/check-in.typ:3' }).click()
+  await expect(why).toBeHidden()
+  await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
 
   await page.getByRole('button', { name: '1 error' }).click()
-  await page.getByRole('dialog', { name: 'Problems' }).getByRole('button', { name: /unknown variable: late.*handbook\/check-in\.typ:3/ }).click()
+  await page.getByRole('dialog', { name: 'Problems' }).getByRole('link', { name: /unknown variable: late.*Line 3/ }).click()
   await expect(underlined).toHaveText('late')
   await expect(person.content).toBeFocused()
   await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
@@ -43,6 +53,7 @@ test('an error is underlined where it is, marked in the tree and listed, and the
   await page.getByRole('button', { name: 'Show preview' }).click()
   await expect(pages).toContainText('Doors open at ten.')
   await expect(pages).toHaveCSS('opacity', '1')
+  await expect(outdated).toHaveCount(0)
 })
 
 test('an error inside a package is marked where the document uses it', async ({ startSession }) => {
@@ -68,6 +79,31 @@ test('an error is underlined in the right place after an emoji and an unusual li
   await expect(person.page.locator('.cm-lintRange-error')).toHaveText('missing', LOADING)
 })
 
+test('a price or an email address that breaks the document says what to type instead', async ({ startSession }) => {
+  const [person] = await startSession({ 'main.typ': 'The fee is $5,000 this year.\n' }, 'Alice')
+  await person.open('main.typ')
+  const problems = await person.openProblems({ timeout: 60_000 })
+  const price = 'If this is a price or a plain $, type \\$ instead.'
+  await expect(problems).toContainText(`unclosed delimiter. ${price}`)
+  await person.replace('main.typ', 'It costs $5 for one and $10 for two.\n')
+  await expect(problems).toContainText(`unknown variable: for. ${price}`)
+  await person.replace('main.typ', 'It costs $.99 each and $1.99 for two.\n')
+  await expect(problems).toContainText(`unknown variable: each. ${price}`)
+  await person.replace('main.typ', 'Write to staff@berkeley.mt today.\n')
+  await expect(problems).toContainText('in the document. If this is an email address or a plain @, type \\@ instead.')
+
+  // Mistakes in math and in code stay as Typst has them.
+  await person.replace('main.typ', 'Math with $wrong$ names.\n')
+  await expect(problems).toContainText('unknown variable: wrong, hints:')
+  await expect(problems).not.toContainText('instead')
+  await person.replace('main.typ', 'Math with $"$5" + missing$ names.\n')
+  await expect(problems).toContainText('unknown variable: missing, hints:')
+  await expect(problems).not.toContainText('instead')
+  await person.replace('main.typ', 'See #ref(<gone>).\n')
+  await expect(problems).toContainText('label `<gone>` does not exist')
+  await expect(problems).not.toContainText('instead')
+})
+
 test('without any pages, the preview lists the errors, and choosing one opens its line', async ({ startSession }) => {
   const [person] = await startSession(
     { 'main.typ': 'Welcome, badgers.\n\n#include "handbook/check-in.typ"\n', 'handbook/check-in.typ': 'Doors open.\n\n#(1 2)\n#(3 4)\n' },
@@ -79,7 +115,7 @@ test('without any pages, the preview lists the errors, and choosing one opens it
   const errors = page.getByRole('list', { name: 'Errors' })
   await expect(errors.getByRole('listitem')).toHaveCount(2, LOADING)
   await page.getByRole('button', { name: 'Show only the preview' }).click()
-  await errors.getByRole('button', { name: 'handbook/check-in.typ:4' }).click()
+  await errors.getByRole('link', { name: 'handbook/check-in.typ:4' }).click()
   await expect(person.content).toBeFocused()
   await expect(page.getByText(/^Ln 4, /)).toBeVisible()
 

@@ -2,8 +2,8 @@ import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { Button as AriaButton, type ButtonProps as AriaButtonProps, Link, type LinkProps, ToggleButton } from 'react-aria-components'
 
-import { Icons } from './icons'
 import { Spinner } from './feedback'
+import { follow } from './link'
 import { cls, shared } from './styles'
 import { color, motion, radius, text } from './tokens.stylex'
 import { Tooltip } from './tooltip'
@@ -16,6 +16,7 @@ const styles = stylex.create({
     justifyContent: 'center',
     flexShrink: 0,
     gap: 6,
+    maxWidth: '100%',
     borderRadius: radius.control,
     fontWeight: 500,
     whiteSpace: 'nowrap',
@@ -24,7 +25,8 @@ const styles = stylex.create({
     transitionProperty: 'background-color, color, scale',
     transitionDuration: motion.quick,
   },
-  down: { scale: 0.97 },
+  // A button also counts as pressed for as long as what it opened is open.
+  down: { scale: { default: null, ':active': 0.97 } },
 
   primary: { backgroundColor: color.accent, color: color.onAccent },
   primaryHover: { backgroundColor: color.accentHover },
@@ -40,18 +42,20 @@ const styles = stylex.create({
   danger: { backgroundColor: color.badFill, color: color.onAccent },
   dangerHover: { filter: 'brightness(0.92)' },
 
+  /** Fits in a line of code. */
+  xs: { height: 20, paddingInline: 6, fontSize: text.small, borderRadius: radius.inner },
   sm: { height: 26, paddingInline: 8, fontSize: text.small },
   md: { height: 30, paddingInline: 10, fontSize: text.body },
   lg: { height: 38, paddingInline: 16, fontSize: text.body },
   square: { aspectRatio: '1', paddingInline: 0 },
 
-  content: { display: 'inline-flex', alignItems: 'center', gap: 6 },
+  content: { display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 },
   hidden: { opacity: 0 },
   spinner: { position: 'absolute' },
 })
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
-type Size = 'sm' | 'md' | 'lg'
+type Size = 'xs' | 'sm' | 'md' | 'lg'
 type State = { isHovered: boolean; isPressed: boolean; isFocusVisible: boolean; isDisabled: boolean }
 
 const hover = { primary: styles.primaryHover, secondary: styles.secondaryHover, ghost: styles.ghostHover, danger: styles.dangerHover }
@@ -91,12 +95,18 @@ export function Button({ variant = 'secondary', size = 'md', children, ...props 
   )
 }
 
-type LinkButtonProps = Omit<LinkProps, 'className' | 'style' | 'children'> & { variant?: Variant; size?: Size; children: ReactNode }
+type LinkButtonProps = Omit<LinkProps, 'className' | 'style' | 'children' | 'onClick' | 'onPress'> & {
+  variant?: Variant
+  size?: Size
+  /** What a plain click does, instead of loading the address. */
+  onFollow?: () => void
+  children: ReactNode
+}
 
 /** A link that looks like a button. */
-export function LinkButton({ variant = 'secondary', size = 'md', children, ...props }: LinkButtonProps) {
+export function LinkButton({ variant = 'secondary', size = 'md', onFollow, children, ...props }: LinkButtonProps) {
   return (
-    <Link {...props} className={(s) => cls(...look(variant, size, s))}>
+    <Link {...props} onClickCapture={onFollow && follow(onFollow)} className={(s) => cls(...look(variant, size, s))}>
       {children}
     </Link>
   )
@@ -106,7 +116,7 @@ type IconButtonProps = Omit<AriaButtonProps, 'className' | 'style' | 'children' 
   /** What it does: the accessible name and the tooltip. */
   label: string
   keys?: string
-  size?: 'sm' | 'md'
+  size?: 'xs' | 'sm' | 'md'
   side?: 'top' | 'right' | 'bottom' | 'left'
   children: ReactNode
 }
@@ -117,6 +127,19 @@ export function IconButton({ label, keys, size = 'md', side, children, ...props 
       <AriaButton {...props} aria-label={label} className={(s) => cls(...look('ghost', size, s), styles.square)}>
         {children}
       </AriaButton>
+    </Tooltip>
+  )
+}
+
+type IconLinkProps = Omit<LinkButtonProps, 'variant' | 'aria-label'> & Pick<IconButtonProps, 'label' | 'side'>
+
+/** A link that looks like an icon button. */
+export function IconLink({ label, size = 'md', side, onFollow, children, ...props }: IconLinkProps) {
+  return (
+    <Tooltip label={label} side={side}>
+      <Link {...props} aria-label={label} onClickCapture={onFollow && follow(onFollow)} className={(s) => cls(...look('ghost', size, s), styles.square)}>
+        {children}
+      </Link>
     </Tooltip>
   )
 }
@@ -134,7 +157,7 @@ export function IconToggle({ label, keys, size = 'md', side, children, isSelecte
         isDisabled={isDisabled}
         className={(s) => cls(...look('ghost', size, s), styles.square, s.isSelected && !plain && styles.ghostOn)}
       >
-        <Icons on={isSelected}>{children}</Icons>
+        {children}
       </ToggleButton>
     </Tooltip>
   )

@@ -1,13 +1,15 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Button as AriaButton } from 'react-aria-components'
 
-import { ApiError, type Conflict, resolveConflict, sessionQuery } from '../lib/api'
-import { type Choice, type Choices, type Clash, type Pick, settledText, shownText, withKeys } from '../lib/clashes'
+import { ApiError, type ConflictView, type Keep, resolveConflict, sessionQuery } from '../lib/api'
+import type { Side as SideContent } from '../lib/generated/Side'
+import { type Choice, type Choices, type Clash, type Keyed, type Pick, settledText, shownText, withKeys } from '../lib/clashes'
 import { Button } from '../ui/button'
 import { ClashText } from '../ui/clash-text'
 import { Dialog } from '../ui/dialog'
+import { ErrorText } from '@/ui/feedback'
 import { Check, Pencil, UnfoldVertical } from '../ui/icons'
 import { cls, shared } from '../ui/styles'
 import { Tabs } from '../ui/tabs'
@@ -52,17 +54,23 @@ const styles = stylex.create({
   },
   foldHovered: { color: color.ink, backgroundColor: color.pressed },
   progress: { marginRight: 'auto', alignSelf: 'center', color: color.ink2 },
-  error: { color: color.bad },
 })
 
-type FileConflict = Conflict & { edited_by: { id: string; name: string }[] }
-type Draft = { choices: Choices; whole?: 'mine' | 'theirs' }
+type Whole = 'mine' | 'theirs'
+/**
+ * What someone picked so far: a version of each part, or of the whole file when it can't be split into parts,
+ * with `of` the versions that was picked from.
+ */
+type Draft = { choices: Choices } | { whole: Whole; of: string }
+
+const keyFiles = (conflicts: ConflictView[], before?: Map<string, Keyed>) =>
+  new Map(conflicts.flatMap((c) => (c.kind === 'texts' ? [[c.path, withKeys(c, before?.get(c.path))]] : [])))
 
 type Props = {
   slug: string
   session: string
   branch: string
-  conflicts: FileConflict[]
+  conflicts: ConflictView[]
   isOpen: boolean
   onClose: () => void
 }
@@ -74,6 +82,14 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const conflict = conflicts.find((c) => c.path === selected) ?? conflicts[0]
 
+  // Follows every file, also while closed: keys carry over from one version to the next.
+  const [keyed, setKeyed] = useState(() => ({ conflicts, files: keyFiles(conflicts) }))
+  let { files } = keyed
+  if (keyed.conflicts !== conflicts) {
+    files = keyFiles(conflicts, files)
+    setKeyed({ conflicts, files })
+  }
+
   const isSettled = isOpen && conflicts.length === 0
   const finish = useEffectEvent(() => {
     toast({ tone: 'ok', title: 'All settled', detail: 'You can commit now.' })
@@ -83,10 +99,9 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
     if (isSettled) finish()
   }, [isSettled])
 
-  const parts = useMemo(() => (conflict?.parts ? withKeys(conflict.parts, conflict.mine_version) : null), [conflict])
 
   const settle = useMutation({
-    mutationFn: ({ conflict, ...choice }: { conflict: FileConflict } & ({ keep: 'mine' | 'theirs' } | { text: string })) =>
+    mutationFn: ({ conflict, ...choice }: { conflict: ConflictView } & Keep) =>
       resolveConflict(slug, session, conflict, choice),
     onSuccess: (_, { conflict }) => setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([path]) => path !== conflict.path))),
     // Also after a failure, which can mean that the file has changed.
@@ -96,21 +111,27 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
   if (!isOpen || !conflict) return null
 
   const { path } = conflict
+  const parts = files.get(path)?.parts ?? []
   // A file can be called `constructor`, which every object has.
   const draftIn = (all: Record<string, Draft>): Draft => (Object.hasOwn(all, path) ? all[path] : { choices: {} })
+  const choicesIn = (draft: Draft) => ('choices' in draft ? draft.choices : {})
   const draft = draftIn(drafts)
-  const change = (next: (old: Draft) => Draft) => setDrafts((all) => ({ ...all, [path]: next(draftIn(all)) }))
-  const clashes = parts?.filter((p) => p.kind === 'clash') ?? []
-  const left = parts ? clashes.filter((c) => !draft.choices[c.key]?.pick).length : draft.whole ? 0 : 1
+  const choices = choicesIn(draft)
+  const versions = JSON.stringify([conflict.mine_version, conflict.theirs_version])
+  const whole = 'whole' in draft && draft.of === versions ? draft.whole : undefined
+  const clashes = parts.filter((p) => p.kind === 'clash')
+  const picked = clashes.filter((c) => choices[c.key]?.pick).length
   const by = conflict.edited_by.map((p) => p.name).join(', ')
 
   const choose = (keys: string[], choice: Choice) =>
-    change((old) => ({ ...old, choices: { ...old.choices, ...Object.fromEntries(keys.map((key) => [key, { ...old.choices[key], ...choice }])) } }))
+    setDrafts((all) => {
+      const old = choicesIn(draftIn(all))
+      return { ...all, [path]: { choices: { ...old, ...Object.fromEntries(keys.map((key) => [key, { ...old[key], ...choice }])) } } }
+    })
 
-  function send() {
-    if (parts) settle.mutate({ conflict, text: settledText(parts, draft.choices) })
-    else if (draft.whole) settle.mutate({ conflict, keep: draft.whole })
-  }
+  let answer: Keep | null = null
+  if (conflict.kind === 'sides') answer = whole ? { keep: whole } : null
+  else if (picked === clashes.length) answer = { keep: 'merged', text: settledText(parts, choices) }
 
   const failed = settle.error && settle.variables?.conflict.path === path ? settle.error : null
   const isStale = failed instanceof ApiError && failed.status === 409
@@ -118,14 +139,15 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
   const content = (
     <div {...stylex.props(styles.file)}>
       {failed && (
-        <p role="alert" {...stylex.props(styles.error)}>
+        <ErrorText>
           {isStale ? `${path} changed in the meantime. Check the versions below and settle it again.` : `Couldn't settle ${path}: ${failed.message}`}
-        </p>
+        </ErrorText>
       )}
-      {parts ? (
+      {conflict.kind === 'texts' ? (
         <>
           <div {...stylex.props(styles.top)}>
             <p {...stylex.props(styles.note)}>
+              {conflict.theirs_path && `${branch} calls it ${conflict.theirs_path}. It keeps the name ${path}. `}
               {clashes.length === 0 ? 'The two versions now fit together. Nothing is left to pick.' : 'Pick a version of each part. You can edit either one, before or after.'}
             </p>
             {clashes.length > 1 && (
@@ -150,14 +172,14 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
                 count={clashes.length}
                 branch={branch}
                 by={by}
-                choice={draft.choices[part.key] ?? {}}
+                choice={choices[part.key] ?? {}}
                 onChoose={(choice) => choose([part.key], choice)}
               />
             ),
           )}
         </>
       ) : (
-        <WholeSides conflict={conflict} branch={branch} by={by} picked={draft.whole} onPick={(whole) => change((old) => ({ ...old, whole }))} />
+        <WholeSides path={path} theirsPath={conflict.theirs_path} mine={conflict.mine} theirs={conflict.theirs} branch={branch} by={by} picked={whole} onPick={(whole) => setDrafts((all) => ({ ...all, [path]: { whole, of: versions } }))} />
       )}
     </div>
   )
@@ -171,9 +193,9 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
       description={`Changed in this session and on ${branch}. Nothing changes until you settle the file.`}
       footer={
         <>
-          <span {...stylex.props(styles.progress)}>{clashes.length > 0 && `${clashes.length - left} of ${clashes.length} picked`}</span>
+          <span {...stylex.props(styles.progress)}>{clashes.length > 0 && `${picked} of ${clashes.length} picked`}</span>
           <Button onPress={onClose}>Later</Button>
-          <Button variant="primary" isDisabled={left > 0} isPending={settle.isPending} onPress={send}>
+          <Button variant="primary" isDisabled={!answer} isPending={settle.isPending} onPress={() => answer && settle.mutate({ conflict, ...answer })}>
             Settle this file
           </Button>
         </>
@@ -252,40 +274,39 @@ function ClashSides({ clash, number, count, branch, by, choice, onChoose }: Clas
   )
 }
 
-type WholeProps = { conflict: FileConflict; branch: string; by: string; picked?: 'mine' | 'theirs'; onPick: (side: 'mine' | 'theirs') => void }
+type WholeProps = { path: string; theirsPath: string | null; mine: SideContent; theirs: SideContent; branch: string; by: string; picked?: Whole; onPick: (side: Whole) => void }
 
-/** For what can't be put together from text: a deleted file, a folder, an image. */
-function WholeSides({ conflict, branch, by, picked, onPick }: WholeProps) {
-  const { folder, path } = conflict
-  const about = (side: 'mine' | 'theirs') => {
-    const value = conflict[side]
-    if (folder === side) return <p {...stylex.props(styles.about)}>A folder with this name.</p>
-    if (value !== null) {
-      return (
-        <div {...stylex.props(styles.tall)}>
-          <ClashText key={value} label={side === 'mine' ? "This session's version" : `${branch}'s version`} initial={shownText(value)} />
-        </div>
-      )
-    }
-    return <p {...stylex.props(styles.about)}>{conflict[`${side}_version`] === null ? 'Deleted.' : "Not a text file, so it can't be shown here."}</p>
-  }
-  const side = (own: 'mine' | 'theirs') => ({ isPicked: picked === own, isDropped: !!picked && picked !== own, onPick: () => onPick(own) })
+const notShown = { deleted: 'Deleted.', folder: 'A folder with this name.', binary: "Not a text file, so it can't be shown here." }
+
+/** For what can't be put together from text: a deleted file, a folder, a link, an image. */
+function WholeSides({ path, theirsPath, mine, theirs, branch, by, picked, onPick }: WholeProps) {
+  const about = (side: SideContent, label: string) =>
+    side.kind === 'text' ? (
+      <div {...stylex.props(styles.tall)}>
+        <ClashText key={side.text} label={label} initial={shownText(side.text)} />
+      </div>
+    ) : (
+      <p {...stylex.props(styles.about)}>{notShown[side.kind]}</p>
+    )
+  const side = (own: Whole) => ({ isPicked: picked === own, isDropped: !!picked && picked !== own, onPick: () => onPick(own) })
   // Keeping the file would delete the branch's folder.
-  const isStuck = folder === 'theirs'
+  const isStuck = theirs.kind === 'folder'
   return (
     <>
       <p {...stylex.props(styles.note)}>
         {isStuck
           ? `${branch} has a folder called ${path}. To keep your file too, close this and rename it. Using ${branch}'s folder saves your file in its history.`
-          : 'These versions can’t be combined, so pick one.'}
+          : theirsPath
+            ? `This session calls it ${path}, and ${branch} calls it ${theirsPath}. Pick one to use its name.`
+            : 'These versions can’t be combined, so pick one.'}
       </p>
       <div role="group" aria-label={path} {...stylex.props(styles.sides)}>
         <Side title="This session" by={by} {...side('mine')} onPick={isStuck ? undefined : side('mine').onPick}>
-          {about('mine')}
+          {about(mine, "This session's version")}
         </Side>
         <div />
         <Side title={`On ${branch}`} {...side('theirs')}>
-          {about('theirs')}
+          {about(theirs, `${branch}'s version`)}
         </Side>
       </div>
     </>

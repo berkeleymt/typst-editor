@@ -22,9 +22,9 @@ const styles = stylex.create({
   label: { fontSize: text.small, lineHeight: '18px', fontWeight: 500, color: color.ink2 },
   hint: { fontSize: text.small, lineHeight: '18px', color: color.ink3 },
   error: { fontSize: text.small, lineHeight: '18px', color: color.bad },
-  area: { height: 'auto', minHeight: 70, paddingBlock: 4, resize: 'none', fieldSizing: 'content' },
+  area: { height: 'auto', minHeight: 70, maxHeight: '25vh', paddingBlock: 4, resize: 'none', fieldSizing: 'content' },
   search: { position: 'relative', width: '100%' },
-  searchInput: { paddingInline: 28, '::-webkit-search-cancel-button': { display: 'none' } },
+  searchInput: { paddingInline: 28 },
   searchIcon: { position: 'absolute', left: 8, top: 7, color: color.ink3, pointerEvents: 'none' },
   clear: {
     position: 'absolute',
@@ -42,6 +42,9 @@ const styles = stylex.create({
 })
 
 type State = { isHovered: boolean; isFocused: boolean; isInvalid: boolean; isDisabled: boolean }
+
+/** A label, its control and the hint below, stacked. */
+export const fieldStyle = styles.field
 
 export const fieldLook = (s: State) =>
   [

@@ -9,12 +9,12 @@ async function complete(person: Person, line: number) {
 }
 
 /** Asks for completions again until this one is there. */
-async function expectSoon(person: Person, name: string) {
+async function expectSoon(person: Person, name: string, timeout = 15_000) {
   await expect(async () => {
     await person.page.keyboard.press('Escape')
     await person.page.keyboard.press('Control+Space')
     await expect(option(person, name)).toBeVisible({ timeout: 1000 })
-  }).toPass({ timeout: 15_000 })
+  }).toPass({ timeout })
 }
 
 test('names from every import complete right after opening the file', async ({ startSession }) => {
@@ -39,11 +39,13 @@ test('names from every import complete right after opening the file', async ({ s
 // so a file whose address has to be encoded is never the one it asked for.
 for (const path of ['my lib/s t.typ', '中/x.typ', 'a#b/c.typ', '100%/x.typ']) {
   test.fail(`names complete from ${path}`, async ({ startSession }) => {
-    const [alice] = await startSession({ 'main.typ': `#import "${path}": *\n\n#zeb`, [path]: '#let zebra-one = 1\n' }, 'Alice')
+    const files = { 'main.typ': `#import "plain.typ": *\n#import "${path}": *\n\n#zeb`, 'plain.typ': '#let zebra-one = 1\n', [path]: '#let zebra-two = 2\n' }
+    const [alice] = await startSession(files, 'Alice')
     await alice.open('main.typ')
-    await complete(alice, 3)
-    // Shorter than `LOADING`, as every run waits all of it.
-    await expect(option(alice, 'zebra-one')).toBeVisible({ timeout: 30_000 })
+    await complete(alice, 4)
+    // Both files are asked for together, so once one is there the other doesn't take long.
+    await expect(option(alice, 'zebra-one')).toBeVisible(LOADING)
+    await expectSoon(alice, 'zebra-two', 3_000)
   })
 }
 
@@ -121,5 +123,6 @@ test('a key added to a data file completes after switching back', async ({ start
   await expect.poll(() => alice.savedText('data.json')).toContain('zebra-two')
   await alice.switchTo('main.typ')
   await complete(alice, 3)
-  await expect(option(alice, 'zebra-two')).toBeVisible()
+  // The language server reads the file again a moment after it is saved.
+  await expectSoon(alice, 'zebra-two')
 })
