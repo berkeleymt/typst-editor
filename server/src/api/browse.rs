@@ -21,6 +21,7 @@ use crate::{
         RepoHandle,
         ops::{self, TreeEntry},
     },
+    typst::process,
 };
 
 /// How long opening the default branch waits to hear from the remote.
@@ -236,5 +237,24 @@ async fn uses(
     Path(version): Path<Version>,
 ) -> Result<Json<ops::Uses>, ApiError> {
     let (repo, commit) = version.files(&state, &access.workspace).await?;
-    Ok(Json(repo.run(move |r| ops::uses(r, commit)).await?))
+    Ok(Json(uses_at(&state, &repo, commit).await?))
+}
+
+/// Which files each Typst file uses at `commit`.
+pub async fn uses_at(
+    state: &AppState,
+    repo: &RepoHandle,
+    commit: Oid,
+) -> Result<ops::Uses, ApiError> {
+    let files = repo.run(move |r| ops::list_files(r, commit)).await?;
+    let typst = files.into_iter().map(|f| f.path);
+    let strings = process::strings(
+        repo.path().to_owned(),
+        state.packages.dir().to_owned(),
+        commit,
+        typst.filter(|path| path.ends_with(".typ")).collect(),
+        state.config.typst_timeout,
+    )
+    .await?;
+    Ok(repo.run(move |r| ops::uses(r, commit, &strings)).await?)
 }

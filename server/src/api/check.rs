@@ -10,7 +10,7 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, ctx, session};
+use super::{ApiError, browse::uses_at, ctx, session};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -62,15 +62,29 @@ async fn check(
                 return Ok(None);
             };
             let after = ops::unpublished(r, before, &after)?;
-            let moved = ops::current_renames(&changed, &renames);
+            let moved: Vec<_> = ops::current_renames(&changed, &renames)
+                .into_iter()
+                .cloned()
+                .collect();
             // An edit to a file the default branch renamed lands under its new name.
             let mut edited: Vec<String> = ops::changed_files(r, before, after)?
                 .into_iter()
                 .map(|f| f.path)
                 .collect();
             edited.extend(paths.iter().cloned());
-            // A deleted file is only used by what still names it, which the earlier uses tell.
-            let uses = [ops::uses(r, before)?, ops::uses(r, after)?];
+            Ok(Some((before, after, edited, moved, paths)))
+        })
+        .await?;
+    let Some((before, after, edited, moved, paths)) = found else {
+        return Ok(Json(process::Checked::default()));
+    };
+    // A deleted file is only used by what still names it, which the earlier uses tell.
+    let uses = [
+        uses_at(&state, &repo, before).await?,
+        uses_at(&state, &repo, after).await?,
+    ];
+    let documents = repo
+        .run(move |r| {
             let mut documents = Vec::new();
             for path in ops::reached(&uses, &edited) {
                 if !path.ends_with(".typ") || ops::read_file(r, after, &path)?.is_none() {
@@ -85,18 +99,15 @@ async fn check(
                     documents.push(process::Document { path, was });
                 }
             }
-            Ok(Some(((before, after), documents)))
+            Ok(documents)
         })
         .await?;
-    let Some((commits, documents)) = found else {
-        return Ok(Json(process::Checked::default()));
-    };
     let packages = state.packages.dir().to_owned();
     let timeout = state.config.typst_timeout;
     let checked = process::check(
         repo.path().to_owned(),
         packages,
-        commits,
+        (before, after),
         documents,
         timeout,
     );
