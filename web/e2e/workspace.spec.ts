@@ -1203,6 +1203,25 @@ test('arriving without a file opens the one in the preview, and closing it leave
   await expect(page.locator('.cm-content')).toHaveText('Notes')
 })
 
+test('a long list of changes scrolls above the message and Commit', async ({ startSession }) => {
+  const paths = Array.from({ length: 30 }, (_, i) => `part-${i + 10}.typ`)
+  const [alice] = await startSession(Object.fromEntries(paths.map((path) => [path, 'Part'])), 'Alice')
+  const { page, session } = alice
+  for (const path of paths) expect((await page.context().request.put(`${session.api}/files/${path}`, { data: 'New part' })).ok()).toBe(true)
+  await alice.open('part-10.typ')
+  await expect(page.getByRole('button', { name: '30 uncommitted changes' })).toBeVisible()
+  const panel = await alice.openChanges()
+  const list = panel.getByRole('treegrid', { name: 'Changed files' })
+  const message = panel.getByRole('textbox')
+  await expect(message).toBeInViewport({ ratio: 1 })
+  const [listBox, messageBox] = [(await list.boundingBox())!, (await message.boundingBox())!]
+  expect(listBox.y + listBox.height).toBeLessThanOrEqual(messageBox.y)
+
+  await list.evaluate((dom) => dom.scrollTo(0, dom.scrollHeight))
+  await expect(list.getByRole('row', { name: /part-39\.typ/ })).toBeInViewport({ ratio: 1 })
+  await expect(panel.getByRole('button', { name: 'Commit 30 files to main' })).toBeInViewport({ ratio: 1 })
+})
+
 test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {
   const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
   const [alice] = await startSession({ 'main.typ': 'Main', ...files }, 'Alice')

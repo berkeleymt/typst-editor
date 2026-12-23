@@ -114,6 +114,16 @@ impl Remote {
         add_commit(&repo, &who, message, &tree)
     }
 
+    /// Makes the message of the newest commit on `main` one that isn't UTF-8,
+    /// as clients with another encoding can push.
+    pub fn garble_message(&self) {
+        let repo = self.repo();
+        let odb = repo.odb().unwrap();
+        let mut commit = odb.read(self.head()).unwrap().data().to_vec();
+        commit.extend(b" caf\xe9");
+        self.force(odb.write(git2::ObjectType::Commit, &commit).unwrap());
+    }
+
     /// Someone else pushes a commit to `main` that deletes `path`.
     pub fn delete(&self, message: &str, path: &str) -> Oid {
         let repo = self.repo();

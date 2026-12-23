@@ -479,7 +479,7 @@ async fn a_saved_version_is_found_by_its_old_id_and_has_no_mode() {
     assert_eq!(content, "Saved.\n");
 
     let session = ada.session("docs", &id.to_string());
-    let restore = json!({ "path": "main.typ", "commit": entry["id"], "force": true });
+    let restore = json!({ "path": "main.typ", "commit": entry["id"] });
     for is_executable in [true, false] {
         if is_executable {
             old.remote.make_executable("Runs", "main.typ");
