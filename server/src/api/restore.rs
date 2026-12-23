@@ -217,6 +217,9 @@ async fn restore(
         let Some(version) = version else {
             return Ok(Err(Refused::NoSuchVersion));
         };
+        if ops::file_entry(r, tip, &file)? == version {
+            return Ok(Ok((file, open.into())));
+        }
         if undo
             && ops::in_the_way(r, tip, &file)?
                 .iter()

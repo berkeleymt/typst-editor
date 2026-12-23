@@ -132,6 +132,9 @@ where
                 let authors = db::authors_of(&db, session, Some(files)).await?;
                 edited_by.extend(authors.into_iter().map(|(_, name, _)| name));
             }
+            // Before anything is kept, and not after the files are replaced: failing
+            // there would leave the old text in open documents.
+            db::record_edit(&db, session).await?;
             let renamed = amend.renamed.clone();
             let (kept, replaced) = repo
                 .run(move |r| {
@@ -142,8 +145,6 @@ where
                     keep(r, session, open, amend, edited_by, by)
                 })
                 .await?;
-            // Nothing can fail after this: open documents would keep the old text.
-            db::record_edit(&db, session).await?;
             let now =
                 open_commit::replace(&db, &repo, session, open, to, renamed, Some(by)).await?;
             let done = Done {

@@ -1615,4 +1615,24 @@ async fn a_restore_that_fails_changes_nothing() {
     let failed = session.post("restore", restore).await;
     assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
+    assert!(ada.log("docs", "saved", "").await.is_empty());
+}
+
+/// Undoing an added file that is gone already leaves the folder there now alone.
+#[tokio::test]
+async fn undoing_an_added_file_where_a_folder_is_now_changes_nothing() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("notes", "New\n").await.ok();
+    session.commit("Add notes").await.ok();
+    let added = remote.head().to_string();
+    session.remove("notes").await.ok();
+    session.write("notes/a.typ", "A\n").await.ok();
+
+    let undo = json!({ "path": "notes", "commit": added, "undo": true });
+    let undone = session.post("restore", undo).await.json();
+    assert_eq!(undone["changed"], false);
+    assert_eq!(session.read("notes/a.typ").await.text(), "A\n");
 }
