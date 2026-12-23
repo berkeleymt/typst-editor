@@ -823,9 +823,11 @@ pub fn resolve(
     let mut renamed = Documents::new();
     let ours = match keep {
         Keep::Mine => {
-            // What we deleted is the file at main's name from here on.
+            // What we deleted is the file at main's name from here on, unless we
+            // put another at its old one.
             if let (None, Some(from), Some(to)) = (ours_at, clash.base.as_deref(), main_at)
                 && from != to
+                && entry_at(&trees.ours, from).is_none()
             {
                 renamed.insert(from.to_owned(), Document::MovedTo(to.to_owned()));
             }
