@@ -73,7 +73,7 @@ export type WorkingCopy = {
 /** What the next commit would be called: what was typed, or a draft of it. */
 function useDescription(slug: string, { session, form }: WorkingCopy) {
   const renames = new Map(session.changes.flatMap((c) => (c.kind === 'renamed' ? [[c.path, c.from] as const] : [])))
-  const { picked } = picksOf(session, renames, form.left)
+  const { picked } = picksOf(session, renames, form)
   const typed = firstLine(form.typed)
   const { text } = useDraftedDescription({ slug, session, paths: typed ? [] : picked })
   return { typed, draft: firstLine(text) }

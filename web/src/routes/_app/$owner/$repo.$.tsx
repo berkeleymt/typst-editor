@@ -72,7 +72,7 @@ import { toast, toastError } from '@/ui/toast'
 import { color, radius } from '@/ui/tokens.stylex'
 import { BranchButton, CommitButton } from '@/workspace/branch-button'
 import { ChangesPane, type Jump } from '@/workspace/changes-pane'
-import { ChangesMenu, type CommitForm, emptyForm, leftAfterMove } from '@/workspace/changes-panel'
+import { ChangesMenu, type CommitForm, emptyForm, formAfterMove } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
 import { KeptTextsBanner } from '@/workspace/kept-texts'
@@ -389,7 +389,7 @@ function Workspace({ slug }: { slug: string }) {
     jumpsMoved(from, to)
     tabs.moved(from, to)
     setLastPreviewed((old) => old && movedPath(old, from, to))
-    if (joined) setCommitForm((old) => ({ ...old, left: leftAfterMove(joined, old.left, from, to) }))
+    if (joined) setCommitForm((old) => formAfterMove(joined, old, from, to))
     // The file list can have the new name already.
     const path = pinned.find((path) => path === from || has(path))
     const next = path && movedPath(path, from, to)
