@@ -109,8 +109,10 @@ struct FileAt {
 }
 
 /// Which version to put back: one from the default branch's history, or one
-/// kept when something replaced it.
+/// kept when something replaced it. Fields that it doesn't have are refused: a
+/// tab from before `seen` says in others what it must not replace.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Restore {
     /// The file's name now, or the one it had in that version.
     path: String,
@@ -509,6 +511,7 @@ async fn discard_file(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RestoreAll {
     commit: String,
     /// As in `Restore`.

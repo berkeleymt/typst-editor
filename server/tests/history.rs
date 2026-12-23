@@ -1450,7 +1450,6 @@ async fn a_saved_copy_keeps_its_author_through_a_new_email() {
         1
     );
 }
-}
 
 /// What was pushed since someone opened a version counts as newer too, also
 /// for a restore that starts the session, and whatever its message is.
@@ -1477,7 +1476,9 @@ async fn a_push_since_a_version_was_opened_is_not_replaced_unasked() {
 async fn a_side_is_restored_into_its_own_file() {
     let app = App::start().await;
     let text = |end: &str| format!("Alpha\nBravo\nCharlie\n{end}\n");
-    let remote = app.workspace("docs", &[("draft.typ", &text("Delta"))]).await;
+    let remote = app
+        .workspace("docs", &[("draft.typ", &text("Delta"))])
+        .await;
     let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.rename("draft.typ", "final.typ").await.ok();
@@ -1495,4 +1496,25 @@ async fn a_side_is_restored_into_its_own_file() {
     assert_eq!(restored["path"], "final.typ");
     assert_eq!(session.read("final.typ").await.text(), text("Theirs"));
     assert_eq!(session.read("draft.typ").await.text(), "Another draft.\n");
+}
+
+/// A tab from before `seen` asks with other fields. It is refused, rather than
+/// taken to mean that anything may be replaced.
+#[tokio::test]
+async fn a_restore_from_an_older_tab_is_refused() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+
+    let commit = remote.head().to_string();
+    let check = json!({ "commit": commit, "as_of": "2026-01-01T00:00:00Z", "force": false });
+    let mut file = check.clone();
+    file["path"] = json!("main.typ");
+    for (what, body) in [("restore", file), ("restore-all", check)] {
+        let refused = session.post(what, body).await;
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(session.read("main.typ").await.text(), "= Mine\n");
 }

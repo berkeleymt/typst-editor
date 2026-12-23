@@ -64,7 +64,7 @@ export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (
   // What the files were when this version was opened, which later edits are told by.
   const opened = useQuery({ ...seenQuery(slug, workspace?.sessions[0]?.id, entry), enabled: !!workspace })
   // By file, as edits to the version's other files are still later ones after restoring one.
-  const [restored, setRestored] = useState<Record<string, string>>({})
+  const [restored, setRestored] = useState<ReadonlyMap<string, string>>(new Map())
   const [asked, setAsked] = useState<{ target: Target; newer?: Newer } | null>(null)
   const [isAsking, setAsking] = useState(false)
 
@@ -105,10 +105,10 @@ export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (
       const { id } = await startSession(slug)
       const file = target.of ?? target.path ?? ''
       // If that couldn't be read, all that differs from the version counts as newer, so nothing is replaced unasked.
-      const seen = isAware ? undefined : (restored[file] ?? opened.data ?? target.commit)
+      const seen = isAware ? undefined : (restored.get(file) ?? opened.data ?? target.commit)
       if (target.path) {
         const { path, open_commit } = await restoreFile(slug, id, { path: target.path, into, of: target.of ? { commit: entry, path: target.of } : undefined, commit: target.commit, seen })
-        if (open_commit) setRestored((before) => ({ ...before, [file]: open_commit }))
+        if (open_commit) setRestored((before) => new Map(before).set(file, open_commit))
         return path
       }
       await restoreWorkspace(slug, id, { commit: target.commit, seen })
