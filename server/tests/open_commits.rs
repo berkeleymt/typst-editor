@@ -263,6 +263,12 @@ async fn saved_versions_outlive_the_closed_sessions_they_were_in() {
     let main = only.remote.head();
     let closed = only.session(&app, "closed", main, main).await;
     let in_only = only.save(&app, closed, "Kept too.\n").await;
+    // Its clone was lost, but has nothing that the remote doesn't.
+    let lost = Old::new(&app, "lost").await;
+    let main = lost.remote.head();
+    let closed = lost.session(&app, "closed", main, main).await;
+    let in_lost = lost.save(&app, closed, "Not lost.\n").await;
+    std::fs::remove_dir_all(lost.clone.path()).unwrap();
     let neither = Old::new(&app, "neither").await;
     let main = neither.remote.head();
     neither.session(&app, "closed", main, main).await;
@@ -271,6 +277,7 @@ async fn saved_versions_outlive_the_closed_sessions_they_were_in() {
     let ada = app.staff("ada").await;
     assert_eq!(ada.saved("both", &in_both).await, "Kept.\n");
     assert_eq!(ada.saved("only", &in_only).await, "Kept too.\n");
+    assert_eq!(ada.saved("lost", &in_lost).await, "Not lost.\n");
     let sessions = async |name: &str| {
         let view = ada.get(&format!("/api/w/{name}")).await.json();
         let sessions = view["sessions"].as_array().unwrap().clone();
@@ -278,6 +285,7 @@ async fn saved_versions_outlive_the_closed_sessions_they_were_in() {
     };
     assert_eq!(sessions("both").await, [json!(open)]);
     assert_eq!(sessions("only").await.len(), 1);
+    assert_eq!(sessions("lost").await.len(), 1);
     assert_eq!(sessions("neither").await, [] as [Value; 0]);
     let new = ada.start_session("only").await;
     assert!(new.changes().await.is_empty());
