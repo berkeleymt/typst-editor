@@ -1,12 +1,13 @@
-import { diffLines, diffWordsWithSpace } from 'diff'
+import { diffWordsWithSpace } from 'diff'
+import { compareLines } from './compare-lines'
 
 export type Span = { text: string; changed: boolean }
 export type Line = { number: number; spans: Span[] }
 /** One row of a comparison: a line on both sides, or on one only. `same` rows are identical. */
 export type DiffRow = { same: boolean; before?: Line; after?: Line }
 
-const endWithNewline = (text: string) => (text === '' || text.endsWith('\n') ? text : `${text}\n`)
-const lines = (text: string) => text.replace(/\n$/, '').split('\n')
+/** The text's lines. A missing final newline isn't a change worth showing. */
+const linesOf = (text: string) => (text ? text.replace(/\n$/, '').split('\n') : [])
 const plain = (number: number, text: string): Line => ({ number, spans: [{ text, changed: false }] })
 
 /** Compares two texts line by line, marking the changed words of lines that were edited. */
@@ -14,28 +15,34 @@ export function diffRows(before: string, after: string): DiffRow[] {
   const rows: DiffRow[] = []
   let oldNumber = 1
   let newNumber = 1
-  // A missing final newline isn't a change worth showing.
-  const [old, next] = [endWithNewline(before), endWithNewline(after)]
+  let compared = 0
+  const [old, next] = [linesOf(before), linesOf(after)]
   // Texts with too little in common to compare in time are shown as replaced.
-  const parts = diffLines(old, next, { timeout: 1000 }) ?? [
+  const parts = compareLines(old, next, 1000) ?? [
     { added: false, removed: true, value: old },
     { added: true, removed: false, value: next },
-  ].filter((part) => part.value)
+  ]
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]
     if (!part.added && !part.removed) {
-      for (const text of lines(part.value)) rows.push({ same: true, before: plain(oldNumber++, text), after: plain(newNumber++, text) })
+      for (const text of part.value) rows.push({ same: true, before: plain(oldNumber++, text), after: plain(newNumber++, text) })
       continue
     }
     const following = parts[i + 1]
-    const removed = part.removed ? lines(part.value) : []
-    const added = part.added ? lines(part.value) : part.removed && following?.added ? lines(following.value) : []
+    const removed = part.removed ? part.value : []
+    const added = part.added ? part.value : part.removed && following?.added ? following.value : []
     if (part.removed && following?.added) i++
     for (let j = 0; j < Math.max(removed.length, added.length); j++) {
       const row: DiffRow = { same: false }
       if (j < removed.length) row.before = plain(oldNumber++, removed[j])
       if (j < added.length) row.after = plain(newNumber++, added[j])
-      if (row.before && row.after) markWords(row.before, row.after, removed[j], added[j])
+      if (row.before && row.after) {
+        const length = removed[j].length + added[j].length
+        if (length <= MAX_WORDS_LENGTH && compared + length <= MAX_COMPARED) {
+          compared += length
+          markWords(row.before, row.after, removed[j], added[j])
+        }
+      }
       rows.push(row)
     }
   }
@@ -55,16 +62,16 @@ export function linesIn(rows: DiffRow[], start: number, end: number): ChangedLin
 
 /** How many lines were added and removed, or null if that takes too long to work out. */
 export function countLines(before: string, after: string): { added: number; removed: number } | null {
-  // A whole file has nothing to be compared with, so it's counted however long that takes.
-  if (!before || !after) return { added: after ? lines(after).length : 0, removed: before ? lines(before).length : 0 }
-  const parts = diffLines(endWithNewline(before), endWithNewline(after), { timeout: 200 })
+  const parts = compareLines(linesOf(before), linesOf(after), 200)
   if (!parts) return null
-  const sum = (some: typeof parts) => some.reduce((n, part) => n + part.count, 0)
-  return { added: sum(parts.filter((p) => p.added)), removed: sum(parts.filter((p) => p.removed)) }
+  const count = (some: typeof parts) => some.reduce((n, part) => n + part.value.length, 0)
+  return { added: count(parts.filter((p) => p.added)), removed: count(parts.filter((p) => p.removed)) }
 }
 
 /** Longer lines take too long to compare word by word. */
 const MAX_WORDS_LENGTH = 5000
+/** The changed lines after this many characters of them are shown without their changed words, so that a big rewritten file doesn't freeze the page. */
+const MAX_COMPARED = 200_000
 
 function markWords(before: Line, after: Line, oldText: string, newText: string) {
   const words = changedWords(oldText, newText)

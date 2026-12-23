@@ -27,7 +27,7 @@ const styles = stylex.create({
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'awareness' | 'language' | 'compareTo'>
+type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'path' | 'awareness' | 'language' | 'compareTo'>
 
 /** An image as it is at `at`, a `sessionUrl` or a `commitUrl`. */
 export function ImageView({ at, path }: { at: string; path: string }) {
@@ -65,7 +65,7 @@ export function CommittedSource({ workspace, commit, path, ...editor }: Committe
   )
 
   if (text === null) return <NotText path={path} />
-  return shared && <CodeEditor {...editor} text={shared.doc.getText('content')} awareness={shared.awareness} />
+  return shared && <CodeEditor {...editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
 }
 
 export type LiveSourceHandle = {
@@ -135,7 +135,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, ..
   }, [onLiveText, path, text])
 
   if (state === 'gone') return <NotText path={path} />
-  return text && awareness && <CodeEditor {...editor} handle={inside} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return text && awareness && <CodeEditor {...editor} handle={inside} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
 }
 
 /** A file of the session, open for as long as the component is there. */
@@ -211,7 +211,8 @@ function openAhead(socket: SessionSocket, path: string) {
 const keptOpen = new WeakMap<SessionSocket, Map<string, LiveFile>>()
 
 /** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */
-export function useKeptOpen(socket: SessionSocket | null, path: string | undefined) {
+export function useKeptOpen(socket: SessionSocket | null, path: string | undefined, onMoved: (from: string, to: string) => void) {
+  const moved = useEffectEvent(onMoved)
   useEffect(() => {
     if (!socket || !path) return
     const files = keptOpen.get(socket) ?? new Map<string, LiveFile>()
@@ -225,7 +226,10 @@ export function useKeptOpen(socket: SessionSocket | null, path: string | undefin
         // Another file can be made at this path later, or already have its name.
         stop()
         if (files.get(path) === file) files.delete(path)
-        if (file.movedTo) keep(file.movedTo)
+        if (file.movedTo) {
+          moved(path, file.movedTo)
+          keep(file.movedTo)
+        }
         socket.release(file)
       })
     }
