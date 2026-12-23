@@ -90,6 +90,11 @@ test('text that was only just typed is found, and typing in the results reaches 
   await alice.switchTo('a.typ')
   await alice.undo()
   await expect.poll(() => alice.text()).toBe('First walrus and more\nSecond of Bob\n')
+  // So does the same search from the palette.
+  await search(alice, 'walrus')
+  await expect(count(page)).toHaveText('1 match in 1 file')
+  await alice.switchTo('a.typ')
+  await expect.poll(() => alice.text()).toBe('First walrus and more\nSecond of Bob\n')
 })
 
 test('case and whole words can matter, and a typed search takes the place of the last', async ({ startSession }) => {

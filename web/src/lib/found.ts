@@ -48,6 +48,10 @@ export const foundQuery = (at: string, base: string, { words, matchCase, wholeWo
 /** Makes the lists of a session again: something replaced its files. */
 export const findAgain = (client: QueryClient, slug: string, session: string) => client.invalidateQueries({ queryKey: [KEY, sessionUrl(slug, session)] })
 
+/** Makes one of its lists again, for someone who searches for the same words again. */
+export const searchAgain = (client: QueryClient, slug: string, session: string, words: string) =>
+  client.invalidateQueries({ queryKey: [KEY, sessionUrl(slug, session)], predicate: ({ queryKey }) => queryKey[3] === words })
+
 /** Its files have new names. */
 export const moveFound = (client: QueryClient, slug: string, session: string, now: (path: string) => string) =>
   client.setQueriesData<Found>({ queryKey: [KEY, sessionUrl(slug, session)] }, (old) => {

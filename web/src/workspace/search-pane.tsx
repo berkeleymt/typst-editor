@@ -156,7 +156,7 @@ function useExcerpts<Now extends LiveText | FrozenText>({ path, shown, wanted }:
     change((old) => ({ ...old, files: old.files.map((file) => (file.path === path ? { ...file, shown: { count: wanted, part: { id: next.id, excerpts: next.excerpts } as never } } : file)) }))
   }, [now, part, count, wanted, words, path, change])
   useEffect(() => {
-    if (now === null) onLoaded({ path, kind: 'note', note: "This file can't be shown any more." })
+    if (now === null) onLoaded({ path, kind: 'note', note: "This file can't be shown here." })
     else onLoaded(now && part ? ({ path, kind: 'same', canEdit, now: { ...now, ...part } } as BufferFile<Now>) : loading(path))
   }, [now, part, path, canEdit, onLoaded])
 }

@@ -35,7 +35,7 @@ import { Loading } from '@/history/notes'
 import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, searchOf, type Words, writeAddress } from '@/lib/address'
 import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { moveFound } from '@/lib/found'
+import { moveFound, searchAgain } from '@/lib/found'
 import { filesAtQuery, filesOf, type HistoryAbout, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
 import { leftovers } from '@/lib/leftovers'
@@ -1147,7 +1147,10 @@ function Workspace({ slug }: { slug: string }) {
         hrefOf={hrefOfFile}
         onOpenLine={(path, line, column) => openAt({ path, line, column })}
         onCreateFile={sessionId ? (path) => void createFile(path) : undefined}
-        onShowAll={(typed) => open(allMatchesOf(typed))}
+        onShowAll={(typed) => {
+          if (sessionId && commit === 'now') void searchAgain(queryClient, slug, sessionId, typed)
+          open(allMatchesOf(typed))
+        }}
         hrefOfAll={(typed) => hrefTo(allMatchesOf(typed))}
         onClose={() => setPalette(null)}
       />

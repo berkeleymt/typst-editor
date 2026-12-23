@@ -189,6 +189,10 @@ test.describe('which lines are shown', () => {
     expect(marked.map(({ from, to }) => buffer.state.doc.sliceString(from, to))).toEqual(['badger', 'badger'])
   })
 
+  test('every way to write a sigma is the same letter without its case', () => {
+    for (const words of ['λόγος', 'ΛΌΓΟΣ', 'λόγοσ']) expect(matchesIn('ΛΌΓΟΣ λόγος', { ...look, words })).toEqual([{ from: 0, to: 5 }, { from: 6, to: 11 }])
+  })
+
   test('set_anchored_excerpts_after_edit', () => {
     const now = live(withBadgerAt(6))
     now.text.insert(0, 'new\n')

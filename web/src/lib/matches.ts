@@ -5,8 +5,8 @@ const isWord = (character: string | undefined) => !!character && /[\p{Alphabetic
 const lastOf = (text: string) => [...text.slice(-2)].at(-1)
 const firstOf = (text: string) => [...text.slice(0, 2)][0]
 
-/** Each letter by itself: of a whole word, a last `Σ` has another lower case. */
-const lower = (text: string) => text.replaceAll('Σ', 'σ').toLowerCase()
+/** Each letter by itself, with one sigma: one that ends a word is written `ς`. */
+const lower = (text: string) => text.toLowerCase().replaceAll('ς', 'σ')
 
 /** Where the words are in a text, one match after another. The same as the server's `Words` in `search.rs`, which says which files have any. */
 export function matchesIn(text: string, { words, matchCase, wholeWord }: Words): FrozenRange[] {
