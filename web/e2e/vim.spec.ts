@@ -1,5 +1,5 @@
 /** Vim keys. */
-import { expect, LOADING, test } from './support/fixtures.ts'
+import { canType, expect, LOADING, test } from './support/fixtures.ts'
 
 // The accent popup itself can't be tested: it belongs to macOS, which shows it only where text can be typed.
 test('on a Mac, only insert mode is a place to type', async ({ startSession }) => {
@@ -273,6 +273,8 @@ test('Ctrl+O finds a file that was first edited in the changes, and then renamed
   await alice.open('two.typ')
   await (await alice.openChanges()).getByRole('row', { name: 'one.typ', exact: true }).click()
   const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
+  await expect(buffer.getByText('one new')).toBeVisible()
+  await expect.poll(() => canType(page)).toBe(true)
   await buffer.getByText('one new').click()
   await page.keyboard.type('A!')
   await page.keyboard.press('Escape')
