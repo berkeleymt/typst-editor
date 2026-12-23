@@ -306,6 +306,13 @@ const MOST_IN_PLACE = 50
 
 const NOT_HERE = "Removed lines can't be changed"
 
+/** Why typing in this file does nothing. */
+function whyNot(file: BufferFile | undefined) {
+  if (!file?.canEdit) return "This can't be changed"
+  if (!('live' in file)) return 'Press Edit file to change this'
+  return file.live ? NOT_HERE : 'Still connecting. Try again in a moment'
+}
+
 /** Turns what is typed in the buffer into edits of the files it shows. */
 const editing = EditorState.transactionFilter.of(asEdits)
 function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] {
@@ -386,8 +393,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   }
   if (changes.some((c) => c.edits.length === 0 && c.insert) || kept.length === 0) {
     const section = sections.findLast((s) => s.from <= head)
-    const canEdit = section && 'live' in section.file && section.file.live
-    const effects = sayAtCursor(canEdit ? NOT_HERE : section?.file.canEdit ? 'Press Edit file to change this' : "This can't be changed")
+    const effects = sayAtCursor(whyNot(section?.file))
     // Replace goes on to the next match.
     return tr.isUserEvent('input.replace') ? { effects, selection: tr.newSelection.map(tr.changes.invertedDesc), scrollIntoView: true } : { effects }
   }
