@@ -108,6 +108,22 @@ test("the files, search and preview are those of the open tab's commit", async (
   await expect(alice.fileRow('old.typ')).toHaveCount(0)
 })
 
+test('pressing a tab puts the cursor in what it shows', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await alice.fileRow('a.typ').dblclick()
+  await openCommit(alice, 'Change a.typ, b.typ')
+  await alice.fileRow('a.typ').dblclick()
+  // Again once each is loaded, when it shows before the button is let go.
+  for (const [tab, isReadOnly] of [[0, false], [1, true], [0, false], [1, true], [0, false]] as const) {
+    await tabs(page).nth(tab).click()
+    await expect(tabs(page).nth(tab)).toHaveAttribute('aria-selected', 'true')
+    await expect(backToNow(page)).toHaveCount(isReadOnly ? 1 : 0)
+    await expect(editor(page)).toBeFocused()
+  }
+})
+
 test('Back to now goes to the same file, or to what was open last if that is gone', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other', 'old.typ': 'Walrus' }, 'Alice')
   const { page } = alice
@@ -124,6 +140,17 @@ test('Back to now goes to the same file, or to what was open last if that is gon
   await openCommit(alice, 'Change main.typ, other.typ, old.typ')
   await alice.fileRow('old.typ').click()
   await expect(editor(page)).toHaveText('Walrus')
+  await backToNow(page).click()
+  await expect(backToNow(page)).toHaveCount(0)
+  await expect(editor(page)).toHaveText('Main')
+
+  // What was open last can be deleted meanwhile.
+  await alice.open('other.typ')
+  await openCommit(alice, 'Change main.typ, other.typ, old.typ')
+  await alice.fileRow('old.typ').click()
+  await expect(editor(page)).toHaveText('Walrus')
+  await alice.remove('other.typ')
+  await expect(backToNow(page)).toHaveAttribute('href', /main\.typ/)
   await backToNow(page).click()
   await expect(backToNow(page)).toHaveCount(0)
   await expect(editor(page)).toHaveText('Main')

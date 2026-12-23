@@ -347,7 +347,8 @@ function Workspace({ slug }: { slug: string }) {
   function atNow(): Address | null {
     if (file && (!now || isNow(file))) return fileIn('now', file)
     const previewed = [lastPreviewed, 'main.typ'].find(isNow)
-    return lastNow ?? (previewed ? fileIn('now', previewed) : null)
+    if (lastNow && (lastNow.show.kind !== 'file' || !now || isNow(lastNow.show.path))) return lastNow
+    return previewed ? fileIn('now', previewed) : null
   }
   function backToNow() {
     keepPlace()
