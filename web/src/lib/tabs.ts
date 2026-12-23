@@ -1,6 +1,16 @@
 import { type Address, isSameAddress } from './address'
+import type { View } from './view'
 
-export type Tab = { address: Address }
+export type Tab = { address: Address; view: View }
+
+/** Where an editor starts, and what it tells how it is left. */
+export type SavedView = {
+  view: () => View
+  /** `read` gives null while there is nothing to save yet. Call what is returned just before the editor goes. */
+  follow: (read: () => View | null) => () => void
+}
+
+const opened = (address: Address): Tab => ({ address, view: { kind: 'new' } })
 
 /** Every open tab, each showing something else. */
 export type Tabs = {
@@ -9,7 +19,7 @@ export type Tabs = {
   passing: Tab | null
 }
 
-const storageKey = (workspace: string) => `typst-editor:open-tabs:${workspace}`
+const storageKey = (workspace: string) => `typst-editor:tabs:${workspace}`
 
 export const allTabs = ({ kept, passing }: Tabs) => (passing ? [...kept, passing] : kept)
 
@@ -18,7 +28,7 @@ const isAt = (address: Address) => (tab: Tab | null) => !!tab && isSameAddress(t
 function keeping(tabs: Tabs, address: Address): Tabs {
   if (tabs.kept.some(isAt(address))) return tabs
   const isPassing = isAt(address)(tabs.passing)
-  return { kept: [...tabs.kept, isPassing && tabs.passing ? tabs.passing : { address }], passing: isPassing ? null : tabs.passing }
+  return { kept: [...tabs.kept, isPassing && tabs.passing ? tabs.passing : opened(address)], passing: isPassing ? null : tabs.passing }
 }
 
 /** The tabs of one workspace, kept for this browser tab so that they are still there after a reload. The page's address says which one is showing. */
@@ -26,6 +36,8 @@ export class TabList {
   private tabs: Tabs
   private readonly workspace: string
   private listeners = new Set<() => void>()
+  /** The tab on screen, and how it is now. */
+  private shown: { address: Address; read: () => View | null } | null = null
 
   /** What the page's address shows on arriving gets a tab that stays. */
   constructor(workspace: string, shown: Address | null) {
@@ -49,7 +61,7 @@ export class TabList {
 
   /** Has a tab for it, in the passing one's place if it is new. */
   open(address: Address) {
-    if (!allTabs(this.tabs).some(isAt(address))) this.set({ ...this.tabs, passing: { address } })
+    if (!allTabs(this.tabs).some(isAt(address))) this.set({ ...this.tabs, passing: opened(address) })
   }
 
   /** Has a tab for it that stays. */
@@ -72,8 +84,38 @@ export class TabList {
     return left[Math.min(Math.max(index, 0), left.length - 1)]?.address ?? null
   }
 
+  /** How the tab for `address` was left. */
+  savedView(address: Address): SavedView {
+    return {
+      view: () => allTabs(this.tabs).find(isAt(address))?.view ?? { kind: 'new' },
+      follow: (read) => {
+        const shown = { address, read }
+        this.shown = shown
+        window.addEventListener('pagehide', this.save)
+        return () => {
+          if (this.shown !== shown) return
+          this.save()
+          this.shown = null
+          window.removeEventListener('pagehide', this.save)
+        }
+      },
+    }
+  }
+
+  private save = () => {
+    const view = this.shown?.read()
+    if (!this.shown || !view) return
+    const isShown = isAt(this.shown.address)
+    const saved = (tab: Tab) => (isShown(tab) ? { ...tab, view } : tab)
+    const { kept, passing } = this.tabs
+    this.set({ kept: kept.map(saved), passing: passing && saved(passing) })
+  }
+
   /** Files have new names: `now` gives each its new one. All at once, so that two can swap theirs. */
   moved(now: (path: string) => string) {
+    // The editor may go before it hears of the new name.
+    this.save()
+    if (this.shown) this.shown.address = movedAddress(this.shown.address, now)
     const before = allTabs(this.tabs)
     const after = new Map(before.map((tab) => [tab, movedTab(tab, now)]))
     const arrived = [...after].flatMap(([tab, next]) => (tab === next ? [] : [next]))

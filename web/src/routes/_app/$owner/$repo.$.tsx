@@ -178,14 +178,14 @@ function Workspace({ slug }: { slug: string }) {
   const { owner, _splat } = Route.useParams()
   const search = Route.useSearch()
   const { committing: isCommitOpen = false, file: askedFile, history: askedHistory, line: askedLine, column: askedColumn = 1 } = search
-  const asked = readAddress(_splat || undefined, search)
+  const asked = useMemo(() => readAddress(_splat || undefined, { changes: search.changes, commit: search.commit }), [_splat, search.changes, search.commit])
   /** The finished commit that the selected tab is about. */
   const openCommit = !asked || asked.commit === 'now' ? undefined : asked.commit
   const { data: entry, error: unknown } = useQuery({ ...logEntryQuery(slug, openCommit ?? ''), enabled: !!openCommit })
   // A text that was replaced is no version of the workspace.
   const isReplaced = entry?.kind === 'saved'
   /** What the selected tab shows. The whole workspace is shown at its commit. */
-  const address = asked && isReplaced ? changesOf(asked.commit) : asked
+  const address = useMemo(() => (asked && isReplaced ? changesOf(asked.commit) : asked), [asked, isReplaced])
   const browsed = isReplaced ? undefined : openCommit
   const commit: CommitId = browsed ?? 'now'
   const file = address?.show.kind === 'file' ? address.show.path : undefined
@@ -297,8 +297,7 @@ function Workspace({ slug }: { slug: string }) {
     const path = next?.show.kind === 'file' ? next.show.path : undefined
     if (!next || (path && next.commit === commit)) jumps.leaveFor(path)
     // A jump is for one visit; opening another file by hand forgets it.
-    if (path || !next) setGoTo((jump) => (jump?.path === path ? jump : null))
-    else keepPlace()
+    setGoTo((jump) => (jump && jump.path === path ? jump : null))
     showSourceOf(next)
     // The list of changes can be what the address was for.
     go(next, { committing: address ? undefined : isCommitOpen || undefined }, !address || isSameAddress(next, address))
@@ -351,7 +350,7 @@ function Workspace({ slug }: { slug: string }) {
     return previewed ? fileIn('now', previewed) : null
   }
   function backToNow() {
-    keepPlace()
+    setGoTo(null)
     go(atNow())
   }
 
@@ -687,6 +686,7 @@ function Workspace({ slug }: { slug: string }) {
   const marks = useMemo(() => marksIn(problems, file), [problems, file])
   const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
 
+  const savedView = useMemo(() => address && list.savedView(address), [list, address])
   const editorOptions = {
     marks,
     jumps,
@@ -698,7 +698,7 @@ function Workspace({ slug }: { slug: string }) {
   }
 
   function source() {
-    if (!file) {
+    if (!file || !savedView) {
       return (
         <EmptyState icon={<FileText size={20} />} title="No file open" action={<Button onPress={() => openPalette('files')}>Search files and text</Button>}>
           Pick one on the left.
@@ -714,12 +714,13 @@ function Workspace({ slug }: { slug: string }) {
       )
     }
     if (isImage(file)) return <ImageView key={file} at={version.url} path={file} />
-    if (version.kind === 'reading') return <CommittedSource key={file} {...editorOptions} editor={editor} workspace={slug} commit={version.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
+    if (version.kind === 'reading') return <CommittedSource key={openKey} {...editorOptions} savedView={savedView} blob={version.files.find((f) => f.path === file)!.blob} editor={editor} workspace={slug} commit={version.commit} path={file} readOnly={browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'} />
     return (
       socket && (
         <LiveSource
           key={file}
           {...editorOptions}
+          savedView={savedView}
           editor={editor}
           handle={openSource}
           socket={socket}

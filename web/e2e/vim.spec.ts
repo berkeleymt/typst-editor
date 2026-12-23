@@ -201,10 +201,11 @@ test('Ctrl+O and Ctrl+I go through the places jumped from in every file', async 
   await page.keyboard.type('Onew')
   await page.keyboard.press('Escape')
   await edit('two.typ')
-  await expect(content).toContainText('uno')
+  // It is where it was left, so that isn't also a place to go back to.
+  await expect(cursorLine).toHaveText('tres')
   await back('new')
   await back('eins')
-  await back('tres')
+  await back('uno')
   await back('two')
 })
 
