@@ -4,7 +4,7 @@ import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, us
 import type * as Y from 'yjs'
 
 import type { SessionView } from '@/lib/api'
-import type { BufferFile } from '@/lib/diff-buffer'
+import { type BufferFile, liveTextOf } from '@/lib/diff-buffer'
 import type { SessionSocket } from '@/lib/live'
 import type { SavedView } from '@/lib/tabs'
 import { inTreeOrder } from '@/lib/tree'
@@ -55,10 +55,10 @@ export function ChangesPane({ slug, session, socket, jump, savedView, vimKeys, o
   const uncommitted = uncommittedPaths(session)
   const list = inTreeOrder([...new Set([...uncommitted, ...kept])]).join('\n')
   const paths = useMemo(() => (list ? list.split('\n') : []), [list])
-  const files = useMemo(() => paths.map((path) => loaded.get(path) ?? { path, note: 'Loading…', isLoading: true }), [paths, loaded])
+  const files = useMemo((): BufferFile[] => paths.map((path) => loaded.get(path) ?? { path, kind: 'note', note: 'Loading…', isLoading: true }), [paths, loaded])
 
   const editedFile = files.find((f) => f.path === last)
-  const text = editedFile && 'live' in editedFile ? editedFile.live : undefined
+  const text = editedFile && liveTextOf(editedFile)
   useEffect(() => {
     if (!text || last === undefined) return
     onLiveText({ path: last, text })
@@ -140,23 +140,32 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
 
   const canType = canEdit && !images && !isBinary && before !== undefined && after !== undefined
   const { file, state } = useLiveFile(socket, canType ? path : null, ignore)
-  const live = state === 'ready' ? (file?.text ?? undefined) : undefined
-  const document = live && (file?.document?.id)
+  const live = state === 'ready' ? file?.text : null
+  const document = state === 'ready' ? file?.document?.id : null
   const { base_commit } = session
+  const kind = change?.kind
+  const blob = session.files.find((f) => f.path === path)?.blob
 
   const read = useCallback((): BufferFile => {
-    const file = { path, from, counts, canEdit, base: { path: from ?? path, commit: base_commit } }
-    if (message) return { ...file, note: `Couldn't load this file: ${message}` }
-    if (from && isUnchanged && !isKept) return { ...file, note: 'Moved without other changes.' }
+    const id = { path: from ?? path, commit: base_commit }
+    const file = { path, from, counts, canEdit }
+    const noted = (note: string): BufferFile => ({ ...file, kind: 'note', note, id })
+    if (message) return noted(`Couldn't load this file: ${message}`)
+    if (from && isUnchanged && !isKept) return noted('Moved without other changes.')
     // The empty line is the space below them.
-    if (images) return { ...file, images, note: '' }
-    if (isBinary) return { ...file, note: "This isn't a text file, so its changes can't be shown here." }
-    if (before === undefined || after === undefined) return { ...file, note: 'Loading…', isLoading: true }
-    if (before === after && after !== '' && !isKept) return { ...file, note: isSameButEndings ? 'Only the line endings changed.' : 'Moved without other changes.' }
-    if (before === '' && after === '' && !live) return { ...file, note: 'This file is empty.' }
-    if (!counts && !isKept) return { ...file, note: 'Too much changed in this file to show here.' }
-    return { ...file, before, after, live, document, isLoading: canType && !live }
-  }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live, document, canType, base_commit])
+    if (images) return { ...noted(''), images }
+    if (isBinary) return noted("This isn't a text file, so its changes can't be shown here.")
+    if (before === undefined || after === undefined) return { ...noted('Loading…'), isLoading: true }
+    if (before === after && after !== '' && !isKept) return noted(isSameButEndings ? 'Only the line endings changed.' : 'Moved without other changes.')
+    if (before === '' && after === '' && !live) return noted('This file is empty.')
+    if (!counts && !isKept) return noted('Too much changed in this file to show here.')
+    const old = { id, text: before }
+    if (kind === 'deleted') return { ...file, kind, before: old }
+    const isLoading = !live || !document
+    // Until it is connected, the text saved last is there to read.
+    const now = isLoading ? { id: { path, blob: blob ?? '' }, text: after } : { id: { document }, text: live }
+    return kind === 'added' ? { ...file, kind, now, isLoading } : { ...file, kind: 'changed', before: old, now, isLoading }
+  }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live, document, kind, blob, base_commit])
 
   useEffect(() => onLoaded((old) => new Map(old).set(path, read())), [onLoaded, path, read])
   return null

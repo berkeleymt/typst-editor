@@ -27,11 +27,11 @@ export type Left = {
 export type View = { kind: 'new' } | Left
 
 /** The text an editor shows, for saving places in it. */
-export type ShownText = { id: TextId; text: Y.Text }
+export type ShownText = { id: TextId; text: Y.Text | string }
 
 /** `side` is the character it stays with: the one before it when negative. */
 export function pointIn({ id, text }: ShownText, at: number, side = 0): Point {
-  if ('document' in id) return { ...id, at: Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text, at, side)) }
+  if ('document' in id && typeof text !== 'string') return { ...id, at: Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text, at, side)) }
   return { ...id, at }
 }
 
@@ -45,6 +45,7 @@ export function isSameText(a: TextId, b: TextId) {
 export function offsetIn({ id, text }: ShownText, point: Point): number | null {
   if (!isSameText(id, point)) return null
   if (!('document' in point)) return point.at
+  if (typeof text === 'string') return null
   const found = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(point.at), text.doc!)
   return found?.type === text ? found.index : null
 }
