@@ -59,25 +59,27 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, onVimMode, o
   const undo = isAside ? undefined : takeBack
   const at = new Date(entry.time * 1000)
 
-  const { files, about } = useMemo(() => {
-    const isAbout = (file: ChangedFile) => !!openedFor && (openedFor.names.includes(file.path) || (file.kind === 'renamed' && openedFor.names.includes(file.from)))
-    const files = aboutFirst(filesOf(entry), isAbout)
-    return { files, about: files.filter(isAbout) }
-  }, [entry, openedFor])
-  const openAtFirst = () => new Set((about.length > 0 ? about : files).slice(0, OPEN_AT_FIRST).map(({ path }) => path))
+  const isAbout = (file: ChangedFile) => !!openedFor && (openedFor.names.includes(file.path) || (file.kind === 'renamed' && openedFor.names.includes(file.from)))
   const isAsked = !!openedFor && !openedFor.isTab
-  const [open, setOpen] = useState(() => {
-    const left = savedView.view()
-    const closed = left.kind === 'left' && !isAsked ? left.closed : undefined
-    return closed ? new Set(files.map(({ path }) => path).filter((path) => !closed.includes(path))) : openAtFirst()
+  const atFirst = () => {
+    const files = aboutFirst(filesOf(entry), isAbout)
+    const about = files.filter(isAbout)
+    return { files, open: new Set((about.length > 0 ? about : files).slice(0, OPEN_AT_FIRST).map(({ path }) => path)), jump: isAsked && about.length > 0 ? { path: about[0].path } : undefined }
+  }
+  const [{ files, open, jump }, setList] = useState(() => {
+    const view = savedView.view()
+    const left = view.kind === 'left' && !isAsked ? view.files : undefined
+    if (!left) return atFirst()
+    const place = new Map(left.map(({ path }, i) => [path, i]))
+    const files = [...filesOf(entry)].sort((a, b) => (place.get(a.path) ?? left.length) - (place.get(b.path) ?? left.length))
+    return { files, open: new Set(left.filter(({ isClosed }) => !isClosed).map(({ path }) => path)), jump: undefined }
   })
   const [lastOpenedFor, setLastOpenedFor] = useState(openedFor)
   if (openedFor !== lastOpenedFor) {
     setLastOpenedFor(openedFor)
-    if (isAsked) setOpen(openAtFirst())
+    if (isAsked) setList(atFirst())
   }
-  const jump = useMemo(() => (isAsked && about.length > 0 ? { path: about[0].path } : undefined), [isAsked, about])
-  const toggle = (path: string) => setOpen((old) => (old.has(path) ? new Set([...old].filter((other) => other !== path)) : new Set(old).add(path)))
+  const toggle = (path: string) => setList(({ open, ...list }) => ({ ...list, open: open.has(path) ? new Set([...open].filter((other) => other !== path)) : new Set(open).add(path) }))
 
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   const shown = useMemo(

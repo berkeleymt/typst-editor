@@ -279,3 +279,54 @@ test("a commit's changes come back as they were left, also after a reload", asyn
   await page.locator('.cm-scroller').first().evaluate((scroller) => scroller.scrollTo(0, 0))
   await expect(page.getByRole('article').getByRole('heading', { name: 'a.typ' }).getByRole('button')).toHaveAttribute('aria-expanded', 'false')
 })
+
+test("a commit opened from a file's history keeps that file first after a reload", async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B' }, 'Alice')
+  const { page } = alice
+  await alice.replace('a.typ', 'A, more')
+  await alice.replace('b.typ', 'B, more')
+  await alice.commit('Change two files')
+  await alice.open('b.typ')
+  await page.getByRole('button', { name: 'File history' }).click()
+  await page.getByRole('row', { name: 'Change two files' }).click()
+  const header = (path: string) => page.getByRole('article').getByRole('heading', { level: 3 }).getByRole('button', { name: path })
+  const isAsLeft = async () => {
+    // Nothing is saved before the text is there.
+    await expect(editor(page)).toContainText('B, more')
+    await expect(header('b.typ')).toHaveAttribute('aria-expanded', 'true')
+    await expect(header('a.typ')).toHaveAttribute('aria-expanded', 'false')
+    // The header at the top is not in the text, so it comes last in the page.
+    expect((await header('b.typ').boundingBox())!.y).toBeLessThan((await header('a.typ').boundingBox())!.y)
+  }
+  await isAsLeft()
+  await page.reload()
+  await isAsLeft()
+})
+
+test('a long comparison of a settled conflict comes back where it was left', async ({ startSession, server }) => {
+  const long = (word: string) => LINES.map((line) => `${line} ${word}`).join('\n')
+  const [alice] = await startSession({ 'long.typ': long('before'), 'other.typ': 'Other' }, 'Alice')
+  const { page, session } = alice
+  await alice.replace('long.typ', long('here'))
+  server.push(session.repo, { 'long.typ': long('there') })
+  await alice.settle('long.typ', 'theirs')
+  await alice.replace('other.typ', 'Other, changed')
+  await alice.commit('Settle it')
+  await alice.open('other.typ')
+  await alice.fileRow('other.typ').dblclick()
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
+  await expect(page.getByRole('article')).toContainText('Line 1 here')
+
+  const scroller = page.locator('.cm-scroller').first()
+  await scroller.hover()
+  await page.mouse.wheel(0, 1500)
+  const top = () => scroller.evaluate((dom) => Math.round(dom.scrollTop))
+  await expect.poll(top).toBe(1500)
+  await page.getByRole('tab', { name: 'other.typ' }).click()
+  await expect(editor(page)).toHaveText('Other, changed')
+  await page.getByRole('tab', { name: /Settle it/ }).click()
+  await expect.poll(top).toBe(1500)
+  await page.reload()
+  await expect.poll(top).toBe(1500)
+})

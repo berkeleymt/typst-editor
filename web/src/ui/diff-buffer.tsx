@@ -368,16 +368,20 @@ function viewOf(editor: EditorView): View | null {
   const { state } = editor
   const sections = state.field(sectionsIn)
   if (sections.length === 0) return null
+  const { scrollTop } = editor.scrollDOM
+  const first = editor.lineBlockAtHeight(scrollTop)
+  const isAbove = sections.some(({ from }) => from === first.from)
   return {
     kind: 'left',
     ...selectionsLeft(state, (pos, side) => pointAt(sections, pos, side)),
-    top: pointAt(sections, editor.scrollDOM.scrollTop === 0 ? 0 : rowAtTop(editor, HEADER)),
+    top: pointAt(sections, isAbove ? first.from : rowAtTop(editor, HEADER)),
+    above: isAbove ? scrollTop - first.top : undefined,
     folds: sections.flatMap((section) => {
       const text = textIn(section)
       if (!text) return []
       return { text: text.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
     }),
-    closed: sections.flatMap(({ file }) => (file.kind === 'closed' ? [file.path] : [])),
+    files: sections.map(({ file }) => ({ path: file.path, isClosed: file.kind === 'closed' })),
   }
 }
 
@@ -457,7 +461,9 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     const top = back.current && posOf(sections, back.current.view.top)
     if (top === null) return
     if (sections.some(({ from }) => from === top)) {
-      editor.scrollDOM.scrollTop = editor.lineBlockAt(top).top
+      const block = editor.lineBlockAt(top)
+      // What is above the text can still be loading, and grow.
+      editor.scrollDOM.scrollTop = block.top + Math.min(back.current?.view.above ?? 0, Math.max(0, block.height - HEADER))
       return
     }
     const now = editor.coordsAtPos(top)?.top
@@ -590,12 +596,13 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     view.current?.dispatch({ effects: undoing.reconfigure(canUndo ? undoButtons((change) => undoChange(change)) : []) })
   }, [canUndo, undoing])
 
+  // Until everything is there it isn't as it was left, unless the person already moved.
+  const read = useEffectEvent(() => (view.current && (isAllHere || !isHeld.current) ? viewOf(view.current) : null))
   const start = useEffectEvent(() => {
     const left = savedView?.view()
     back.current = left?.kind === 'left' ? { view: left, came: new Set(), isPlaced: !!jump } : null
     isHeld.current = true
-    // Until everything is there it isn't as it was left, unless the person already moved.
-    return savedView?.follow(() => (view.current && (isAllHere || !isHeld.current) ? viewOf(view.current) : null))
+    return savedView?.follow(() => read())
   })
   // Its cleanup comes while the editor is still on the page, and the other effects' may not.
   useLayoutEffect(() => start(), [savedView])

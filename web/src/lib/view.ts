@@ -21,10 +21,12 @@ export type Left = {
   cursor: Selection
   others: Selection[]
   top: Point
+  /** How far below the top of a file it was, if what is above the file's text was there. */
+  above?: number
   /** Each text that was shown, with what was folded in it. */
   folds: { text: TextId; folds: Fold[] }[]
-  /** The files that were closed, of several. */
-  closed?: string[]
+  /** The files as they were listed, of several. */
+  files?: { path: string; isClosed: boolean }[]
 }
 export type View = { kind: 'new' } | Left
 
