@@ -20,7 +20,7 @@ import { shared } from '../ui/styles'
 import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
-  imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.window },
+  imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.strip },
   image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', outline: `1px solid ${color.lineStrong}` },
 })
 

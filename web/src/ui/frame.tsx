@@ -11,10 +11,10 @@ const styles = stylex.create({
   group: { display: 'flex', alignItems: 'center', gap: 4 },
   // No narrower than its buttons: only the `Where` in it gives up room.
   grow: { flexGrow: 1, minWidth: 'min-content' },
-  // The window shows around the sheet, except where the side or the status bar is.
-  body: { display: 'flex', flexGrow: 1, minHeight: 0, paddingInlineEnd: 8 },
-  noSide: { paddingInlineStart: 8 },
+  // The window shows around what is in it, except where the status bar is.
+  body: { display: 'flex', flexGrow: 1, minHeight: 0, paddingInline: 8 },
   noStatus: { paddingBottom: 8 },
+  islands: { display: 'flex', flexGrow: 1, flexBasis: 0, minWidth: 0, minHeight: 0 },
   sheet: {
     display: 'flex',
     flexGrow: 1,
@@ -43,21 +43,23 @@ const styles = stylex.create({
 type FrameProps = {
   /** The title bar's contents, evenly spaced: usually a `Where`, then buttons. Things that belong together go in a `BarGroup`. */
   bar: ReactNode
-  /** Beside the sheet, on the window itself: the file tree and its resize handle. */
+  /** Beside the children: a `raised` pane and its resize handle. */
   side?: ReactNode
-  /** Below the sheet: a `StatusBar`. */
+  /** Below everything: a `StatusBar`. */
   status?: ReactNode
+  /** The children are `raised` panes with the window between them, instead of sharing one sheet. */
+  islands?: boolean
   children: ReactNode
 }
 
-/** Every screen: a gray window with one sheet set into it. */
-export function Frame({ bar, side, status, children }: FrameProps) {
+/** Every screen: a gray window with one sheet set into it, or several `islands`. */
+export function Frame({ bar, side, status, islands, children }: FrameProps) {
   return (
     <div {...stylex.props(styles.window)}>
       <header {...stylex.props(styles.bar)}>{bar}</header>
-      <div {...stylex.props(styles.body, !side && styles.noSide, !status && styles.noStatus)}>
+      <div {...stylex.props(styles.body, !status && styles.noStatus)}>
         {side}
-        <main {...stylex.props(styles.sheet)}>{children}</main>
+        <main {...stylex.props(islands ? styles.islands : styles.sheet)}>{children}</main>
       </div>
       {status}
     </div>

@@ -1222,13 +1222,14 @@ test('a long list of changes scrolls above the message and Commit', async ({ sta
   await expect(panel.getByRole('button', { name: 'Commit 30 files to main' })).toBeInViewport({ ratio: 1 })
 })
 
-test('a line shows under the title of the files while they are scrolled', async ({ startSession }) => {
-  const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`part-${i + 10}.typ`, 'Part']))
-  const [alice] = await startSession({ 'main.typ': 'Main', ...files }, 'Alice')
+test('a line shows under the title of the files to commit while they are scrolled', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
+  await Promise.all(Array.from({ length: 40 }, (_, i) => alice.replace(`part-${i + 10}.typ`, 'Part')))
   await alice.open('main.typ')
-  const header = page.getByText('Files', { exact: true }).locator('..')
-  const tree = page.getByRole('treegrid', { name: 'Files' })
+  const panel = await alice.openChanges()
+  const header = panel.getByText('Files to commit').locator('../..')
+  const tree = panel.getByRole('treegrid', { name: 'Changed files' })
   await expect(tree.getByRole('row', { name: 'part-10.typ' })).toBeVisible()
   await expect(header).toHaveCSS('box-shadow', 'none')
   await tree.hover()

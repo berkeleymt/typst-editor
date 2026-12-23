@@ -25,7 +25,7 @@
   }
   body {
     font: 14px/21px 'IBM Plex Sans Variable', system-ui, sans-serif;
-    background: light-dark(oklch(0.945 0 0), oklch(0.155 0 0));
+    background: light-dark(oklch(0.93 0 0), oklch(0.145 0 0));
     color: light-dark(oklch(0.25 0 0), oklch(0.93 0 0));
   }
   button,
@@ -67,7 +67,7 @@
     display: none;
   }
   ::placeholder {
-    color: light-dark(oklch(0.53 0 0), oklch(0.66 0 0));
+    color: light-dark(oklch(0.5 0 0), oklch(0.66 0 0));
     opacity: 1;
   }
   @media (prefers-reduced-motion: reduce) {

@@ -323,3 +323,14 @@ test('the PDF is exported from the button above the preview', async ({ startSess
   expect(response.status()).toBe(200)
   expect(response.headers()['content-type']).toBe('application/pdf')
 })
+
+test('the preview gives way in a narrow window, instead of pushing the rest out', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Sixteen badgers.' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('badgers', LOADING)
+
+  await page.setViewportSize({ width: 540, height: 850 })
+  await expect(page.getByRole('button', { name: 'Show only the preview' })).toBeInViewport({ ratio: 1 })
+  expect(await page.evaluate(() => [...document.querySelectorAll('#root > *')].map((el) => el.scrollWidth - el.clientWidth))).toEqual([0])
+})

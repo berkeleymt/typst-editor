@@ -35,8 +35,7 @@ const styles = stylex.create({
     userSelect: 'none',
   },
   person: { display: 'grid', flexShrink: 0 },
-  // The resize handle adds the rest of the gap on the right.
-  bareTree: { paddingInlineStart: 8, paddingInlineEnd: 2 },
+  bareTree: { paddingInline: 8 },
   guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
@@ -170,7 +169,9 @@ type Props = {
   onReveal?: (path?: string) => void
   /** Folders are open until closed, instead of the other way around. */
   startOpen?: boolean
-  /** Straight on the window, with a line down each open folder. */
+  /** The title lines up with the open files beside it, instead of having no line until the list is scrolled. */
+  flush?: boolean
+  /** More room around the rows, with a line down each open folder. */
   bare?: boolean
   /** Goes to this file's row, then calls `onWent`. */
   goTo?: string | null
@@ -239,7 +240,7 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
   return `${isMove ? 'moved' : marks[change].name} from ${from}`
 }
 
-export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, bare, goTo, onWent, onSelect, hrefOf, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
+export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, flush, bare, goTo, onWent, onSelect, hrefOf, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
   // The folders that are not as they start.
   const [toggled, setToggled] = useState(() => storedFolders(storageKey))
@@ -629,7 +630,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
 
   return (
     <div {...stylex.props(styles.root)}>
-      <PaneHeader title={heading ?? title} scrolled={scrolled}>
+      <PaneHeader title={heading ?? title} flush={flush} scrolled={scrolled}>
         {actions}
         {canEdit && (
           <>
