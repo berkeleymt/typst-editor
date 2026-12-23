@@ -625,8 +625,13 @@ impl Session {
     /// Makes both sides equal: the browser gets what it lacks of the documents it
     /// has open, and what it needs to send the reverse.
     async fn connect(&mut self, conn: ConnId, versions: Vec<(Uuid, &[u8])>) -> Result<()> {
+        let versions: HashMap<Uuid, &[u8]> = versions.into_iter().collect();
         let mut documents = Vec::new();
-        for (id, theirs) in versions {
+        // Going by what is here: a browser can name any number of others.
+        for (id, _) in db::documents(&self.db, self.ctx.id).await? {
+            let Some(theirs) = versions.get(&id) else {
+                continue;
+            };
             if !self.load(id).await? {
                 continue;
             }
@@ -823,12 +828,20 @@ impl Session {
             Edit::Ahead => bail!("an edit builds on missing ones"),
         }
         db::store_update(&db, id, edit).await?;
+        self.stored(from, editor, id, edit)
+    }
+
+    /// Applies and relays an edit that Postgres has.
+    fn stored(&mut self, from: Option<ConnId>, editor: User, id: Uuid, edit: &[u8]) -> Result<()> {
+        let doc = self.docs.get_mut(&id).context("no such document")?;
         let is_whole = text::apply(&doc.doc, edit)?;
         doc.saved.edited(Some(editor));
-        self.relay(id, from, Kind::Update, edit);
+        // Before relaying, which can find the last browser gone: without an autosave
+        // to come, the documents are freed then.
         let now = Instant::now();
         let first = self.autosave.map_or(now, |(_, first)| first);
         self.autosave = Some(((now + AUTOSAVE_QUIET).min(first + AUTOSAVE_MAX), first));
+        self.relay(id, from, Kind::Update, edit);
         ensure!(is_whole, "part of an edit builds on missing ones");
         Ok(())
     }
@@ -1145,8 +1158,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_last_browser_can_go_while_it_is_told_of_a_new_text() {
+    fn ada() -> User {
+        User {
+            id: "ada".into(),
+            name: "Ada".into(),
+            email: None,
+            avatar_url: None,
+            groups: sqlx::types::Json(Vec::new()),
+        }
+    }
+
+    /// A session whose only browser has gone, which it hasn't noticed yet, with
+    /// the document that browser had open and an edit to it.
+    fn with_browser_gone() -> (Session, Uuid, Vec<u8>) {
         let dir = tempfile::tempdir().unwrap();
         let repo = || git2::Repository::init_bare(dir.path()).unwrap();
         let ctx = SessionCtx {
@@ -1157,15 +1181,8 @@ mod tests {
         let mut session = Session::new(ctx, db);
         let (out, gone) = mpsc::channel(1);
         drop(gone);
-        let user = User {
-            id: "ada".into(),
-            name: "Ada".into(),
-            email: None,
-            avatar_url: None,
-            groups: sqlx::types::Json(Vec::new()),
-        };
         let conn = Conn {
-            user,
+            user: ada(),
             can_edit: true,
             names: Names::Paths,
             out,
@@ -1181,9 +1198,24 @@ mod tests {
 
         let newer = Doc::new();
         let edit = text::set_text(&newer, "New.").unwrap();
+        (session, id, edit.unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_last_browser_can_go_while_it_is_told_of_a_new_text() {
+        let (mut session, id, edit) = with_browser_gone();
+        let edit = Some(edit);
         let path = Some("main.typ".into());
         let documents = vec![Followed { id, path, edit }];
         session.follow(documents, &Documents::new()).await;
         assert!(session.conns.is_empty() && session.docs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_edit_is_autosaved_when_the_last_browser_turns_out_to_be_gone() {
+        let (mut session, id, edit) = with_browser_gone();
+        session.stored(None, ada(), id, &edit).unwrap();
+        assert!(session.conns.is_empty());
+        assert!(session.autosave.is_some() && !session.docs[&id].is_saved());
     }
 }
