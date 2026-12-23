@@ -822,7 +822,15 @@ pub fn resolve(
     let base = with_entries(repo, trees.base.clone(), &base_files)?;
     let mut renamed = Documents::new();
     let ours = match keep {
-        Keep::Mine => trees.ours,
+        Keep::Mine => {
+            // What we deleted is the file at main's name from here on.
+            if let (None, Some(from), Some(to)) = (ours_at, clash.base.as_deref(), main_at)
+                && from != to
+            {
+                renamed.insert(from.to_owned(), Document::MovedTo(to.to_owned()));
+            }
+            trees.ours
+        }
         Keep::Theirs => {
             // Main's name too if main also moved it; one only we gave it stays.
             let at = match (ours_at, main_at) {

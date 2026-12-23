@@ -294,3 +294,14 @@ async fn typing_in_a_file_that_main_moves_earns_credit() {
     two.ada().saved("moved.typ", &edited).await;
     assert!(two.credits_grace(None).await);
 }
+
+/// Whoever deleted a file is credited where main has it now.
+#[tokio::test]
+async fn a_deletion_kept_after_main_moved_the_file_earns_credit() {
+    let two = Two::start(FILES).await;
+    two.grace().remove("a.typ").await.ok();
+    two.remote.rename("a.typ", "moved.typ", "A.\n");
+    two.ada().conflict("moved.typ").await;
+    two.ada().resolve("moved.typ", "mine").await.ok();
+    assert!(two.credits_grace(None).await);
+}
