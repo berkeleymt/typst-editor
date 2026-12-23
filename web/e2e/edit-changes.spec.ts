@@ -16,7 +16,7 @@ async function openChanges({ page, session }: Person, files: Record<string, stri
   const [first] = Object.keys(files)
   await page.goto(`${new URL(page.url()).pathname}?file=${first}&changes=${first}`)
   const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
-  for (const path of Object.keys(files)) await expect(page.getByRole('button', { name: `Edit file ${path}` })).toBeVisible()
+  for (const path of Object.keys(files)) await expect(page.getByRole('link', { name: `Edit file ${path}` })).toBeVisible()
   await expect(page.getByText('Loading…')).toHaveCount(0)
   return buffer
 }
@@ -168,7 +168,7 @@ test('Windows line endings, pasted lines and a rename keep working', async ({ st
   await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new pasted', '+Three', '-Beta', '+Beta new'])
 
   expect((await page.context().request.post(`${api}/rename`, { data: { from: 'b.typ', to: 'c.typ' } })).ok()).toBe(true)
-  await expect(page.getByRole('button', { name: 'Edit file c.typ' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Edit file c.typ' })).toBeVisible()
   await line(page, 'Beta new').click()
   await page.keyboard.press('End')
   await page.keyboard.type('!')
@@ -206,7 +206,7 @@ test('undo brings back every file an edit changed, with or without changes left'
   await page.keyboard.press('End')
   await page.keyboard.type('!')
   await saved('One\n', 'Beta\n', 'Gamma new!\n')
-  await expect(page.getByRole('button', { name: 'Edit file' })).toHaveCount(3)
+  await expect(page.getByRole('link', { name: 'Edit file' })).toHaveCount(3)
   await page.keyboard.press('ControlOrMeta+z')
   await page.keyboard.press('ControlOrMeta+z')
   await saved('One\nTwo\n', 'New\nBeta\n', 'Gamma new\n')
@@ -589,7 +589,7 @@ test('undo in the changes and in the file goes through a revert from the gutter 
   await page.keyboard.press('End')
   await page.keyboard.type('!')
   await saved('One\nTwo\nThree kept!\n', 'Beta new\n')
-  await page.getByRole('button', { name: 'Edit file a.typ' }).click()
+  await page.getByRole('link', { name: 'Edit file a.typ' }).click()
   await expect.poll(() => alice.markedLines()).toEqual(['3 changed'])
   await alice.clickMark(1)
   await page.getByRole('button', { name: 'Revert' }).click()

@@ -456,6 +456,8 @@ test('links from before addresses had the repository and the file in them still 
 
   await page.goto(`${old}?file=main.typ&changes=all`)
   await expect(page).toHaveURL(`${session.page('main.typ')}?changes=all`)
+  // The address without a file opens the last one shown, so this one has to be.
+  await expect(page.locator('.cm-content')).toContainText('Main')
 
   await page.goto(old)
   await expect(page).toHaveURL(session.page('main.typ'))
@@ -536,7 +538,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(buffer).toContainText('Moved without other changes.')
   await expect(buffer).toContainText("This isn't a text file")
   await expect(buffer.getByText('Two')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Edit file old.typ' })).toBeHidden()
+  await expect(page.getByRole('link', { name: 'Edit file old.typ' })).toBeHidden()
   await expect(panel).toBeHidden()
 
   await page.setViewportSize({ width: 1400, height: 380 })
@@ -558,7 +560,7 @@ test('the sidebar counts the changed lines of each file, and opens them all in o
   await expect(counts('main.typ')).toHaveAccessibleName('2 added, 2 removed')
   await page.keyboard.press('Escape')
 
-  await page.getByRole('button', { name: 'Edit file main.typ' }).click()
+  await page.getByRole('link', { name: 'Edit file main.typ' }).click()
   await expect(buffer).toBeHidden()
   await expect(page.locator('.cm-content')).toContainText('Line 2 edited')
 
@@ -598,7 +600,7 @@ test('what was unfolded in the changes stays so while others edit, and nothing n
   await page.keyboard.press('Shift+Enter')
   const match = page.locator('.cm-searchMatch-selected')
   await expect(match).toHaveText('Row 23.')
-  const header = await page.getByRole('button', { name: 'Edit file b.typ' }).boundingBox()
+  const header = await page.getByRole('link', { name: 'Edit file b.typ' }).boundingBox()
   expect((await match.boundingBox())!.y).toBeGreaterThan(header!.y + header!.height)
   await page.keyboard.press('ControlOrMeta+Home')
   await page.keyboard.press('Escape')
@@ -741,7 +743,7 @@ test('a copy of a changed file shows all its lines and leaves the folds of the o
   await expect(fold).toBeVisible()
   const words = await fold.textContent()
   await put('a.typ', text)
-  await expect(page.getByRole('button', { name: 'Edit file a.typ' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Edit file a.typ' })).toBeVisible()
   await expect(page.locator('.cm-line.cm-diff-added')).toHaveCount(22)
   await expect(fold).toHaveText([words!])
 })
@@ -803,13 +805,13 @@ test('a rename while the changes are open keeps the file open and unticked', asy
 
   await tick(panel, 'main.typ')
   await panel.getByRole('row', { name: 'main.typ', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Edit file main.typ' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Edit file main.typ' })).toBeVisible()
   await bob.rename('main.typ', 'moved.typ')
-  await expect(page.getByRole('button', { name: 'Edit file moved.typ' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Edit file moved.typ' })).toBeVisible()
   await alice.openChanges()
   await expect(panel.getByRole('checkbox', { name: 'moved.typ', exact: true })).not.toBeChecked()
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Edit file moved.typ' }).click()
+  await page.getByRole('link', { name: 'Edit file moved.typ' }).click()
   await expect(page.locator('.cm-content')).toContainText('Main edited')
   await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
 })
@@ -989,7 +991,7 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   }
 
   await openMenu('intro.typ')
-  await expect(page.getByRole('menuitem')).toHaveText([/^Rename/, 'Duplicate', 'Move', 'Copy path', 'Download', 'File history', 'New file', 'New folder', 'Upload files', /^Delete/])
+  await expect(page.getByRole('menuitem')).toHaveText([/^Rename/, 'Duplicate', 'Move', 'Open in new tab', 'Copy link', 'Copy path', 'Download', 'File history', 'New file', 'New folder', 'Upload files', /^Delete/])
   await page.keyboard.press('Escape')
 
   // Both take what was typed a moment ago, before it is autosaved.
@@ -1030,7 +1032,7 @@ test("a file's menu duplicates, downloads, copies its path and shows its history
   await page.getByRole('button', { name: 'More', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Stop editing' }).click()
   await openMenu('intro.typ')
-  await expect(page.getByRole('menuitem')).toHaveText(['Copy path', 'Download', 'File history'])
+  await expect(page.getByRole('menuitem')).toHaveText(['Open in new tab', 'Copy link', 'Copy path', 'Download', 'File history'])
 })
 
 test('a new folder takes an uploaded image, which goes into the open document', async ({ startSession }) => {

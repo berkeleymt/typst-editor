@@ -36,10 +36,11 @@ type Props = {
   /** Opens the list of uncommitted changes, with a file behind it if there is one. */
   onOpenChanges: (path?: string) => void
   onBrowse: (commit: string) => void
+  hrefOfBrowsing: (commit: string) => string
 }
 
 /** What one commit changed, or one saved text, file by file. */
-export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrowse }: Props) {
+export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrowse, hrefOfBrowsing }: Props) {
   const { restore: put, undo, isRestoring, dialog } = useRestore({ slug, entry: entry.id, path: filesOf(entry)[0]?.path, onOpenChanges })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
@@ -65,7 +66,7 @@ export function Entry({ slug, entry, isAbout, onShowFile, onOpenChanges, onBrows
             label="More actions"
             align="end"
             entries={[
-              { label: 'Browse at this commit', icon: <FolderOpen size={14} />, run: () => onBrowse(entry.id) },
+              { label: 'Browse at this commit', icon: <FolderOpen size={14} />, href: hrefOfBrowsing(entry.id), run: () => onBrowse(entry.id) },
               ...(restore ? [{ label: 'Restore whole workspace…', icon: <Undo size={14} />, disabled: isRestoring, run: () => restore({ commit: entry.id }) }] : []),
             ]}
           >

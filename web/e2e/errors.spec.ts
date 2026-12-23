@@ -29,12 +29,12 @@ test('an error is underlined where it is, marked in the tree and listed, and the
   await outdated.click()
   const why = page.getByRole('dialog', { name: 'Why the preview is out of date' })
   await expect(why).toContainText('Fix 1 error to update the preview')
-  await why.getByRole('button', { name: 'handbook/check-in.typ:3' }).click()
+  await why.getByRole('link', { name: 'handbook/check-in.typ:3' }).click()
   await expect(why).toBeHidden()
   await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
 
   await page.getByRole('button', { name: '1 error' }).click()
-  await page.getByRole('dialog', { name: 'Problems' }).getByRole('button', { name: /unknown variable: late.*Line 3/ }).click()
+  await page.getByRole('dialog', { name: 'Problems' }).getByRole('link', { name: /unknown variable: late.*Line 3/ }).click()
   await expect(underlined).toHaveText('late')
   await expect(person.content).toBeFocused()
   await expect(page.getByText('Ln 3, Col 7')).toBeVisible()
@@ -115,7 +115,7 @@ test('without any pages, the preview lists the errors, and choosing one opens it
   const errors = page.getByRole('list', { name: 'Errors' })
   await expect(errors.getByRole('listitem')).toHaveCount(2, LOADING)
   await page.getByRole('button', { name: 'Show only the preview' }).click()
-  await errors.getByRole('button', { name: 'handbook/check-in.typ:4' }).click()
+  await errors.getByRole('link', { name: 'handbook/check-in.typ:4' }).click()
   await expect(person.content).toBeFocused()
   await expect(page.getByText(/^Ln 4, /)).toBeVisible()
 

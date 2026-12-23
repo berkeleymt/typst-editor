@@ -7,7 +7,7 @@ import type { SessionView } from '@/lib/api'
 import type { BufferFile } from '@/lib/diff-buffer'
 import type { SessionSocket } from '@/lib/live'
 import { inTreeOrder } from '@/lib/tree'
-import { Button } from '@/ui/button'
+import { LinkButton } from '@/ui/button'
 import { DiffBuffer } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
 import { ImageDiff } from '@/ui/image-diff'
@@ -32,6 +32,7 @@ type Props = {
   onVimMode: (mode: string) => void
   /** Opens a file by itself. */
   onOpen: (path: string) => void
+  hrefOf: (path: string) => string
   /** Reports the live text of the file that was edited last, for the preview. */
   onLiveText: (live: { path: string; text: Y.Text } | null) => void
   /** Someone renamed a file that was edited here. */
@@ -41,7 +42,7 @@ type Props = {
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onOpen, onLiveText, onMoved }: Props) {
+export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, onOpen, hrefOf, onLiveText, onMoved }: Props) {
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   // The files edited here, the last one at the end. They stay until the next commit even without changes, so that none goes away while someone types in it or can still undo.
   const [edited, setEdited] = useState<{ paths: string[]; base: string }>({ paths: [], base: '' })
@@ -91,9 +92,9 @@ export function ChangesPane({ slug, session, socket, jump, vimKeys, onVimMode, o
               {counts && <LineCounts {...counts} />}
             </span>
             {canEdit && (
-              <Button size="sm" variant="ghost" aria-label={`Edit file ${path}`} onPress={() => onOpen(path)}>
+              <LinkButton size="sm" variant="ghost" aria-label={`Edit file ${path}`} href={hrefOf(path)} onFollow={() => onOpen(path)}>
                 Edit file
-              </Button>
+              </LinkButton>
             )}
           </>
         )}
