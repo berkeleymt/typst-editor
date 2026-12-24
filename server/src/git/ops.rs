@@ -573,13 +573,20 @@ pub fn with_trailers(message: &str, trailers: &[String]) -> String {
     format!("{message}{gap}{}", trailers.join("\n"))
 }
 
-/// Whether every line of a message's last paragraph is a trailer, `Key: value`.
+/// Whether a line of a trailer goes on with the value of the one above.
+fn goes_on(line: &str) -> bool {
+    line.starts_with([' ', '\t'])
+}
+
+/// Whether a message's last paragraph is all trailers, `Key: value`.
 fn are_trailers(paragraph: &str) -> bool {
-    paragraph.lines().all(|line| {
-        line.split_once(": ").is_some_and(|(key, _)| {
-            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    !goes_on(paragraph)
+        && paragraph.lines().all(|line| {
+            goes_on(line)
+                || line.split_once(": ").is_some_and(|(key, _)| {
+                    !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
         })
-    })
 }
 
 /// Marks a merge commit as settling a conflict in a file: `Settled-conflict: <path>`.
