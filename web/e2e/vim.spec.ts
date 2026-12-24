@@ -421,3 +421,35 @@ test('the block cursor is as wide on a space as on a letter', async ({ startSess
   await expect.poll(() => block.evaluate((cursor) => getComputedStyle(cursor).clipPath)).not.toBe('none')
   expect(await widthOf()).toBeCloseTo(width, 1)
 })
+
+test('c on selected lines leaves one to type in', async ({ startSession }) => {
+  const text = 'one\ntwo\nthree\nfour\n'
+  const [alice] = await startSession({ 'a.typ': text }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const cases = [
+    { from: 'two', keys: 'Vjcnew', after: 'one\nnew\nfour\n' },
+    { from: 'three', keys: 'Vkcnew', after: 'one\nnew\nfour\n' },
+    { from: 'two', keys: 'VSnew', after: 'one\nnew\nthree\nfour\n' },
+    { from: 'two', keys: 'vCnew', after: 'one\nnew\nthree\nfour\n' },
+    { from: 'two', keys: '0vlcn', after: 'one\nno\nthree\nfour\n' },
+  ]
+  for (const { from, keys, after } of cases) {
+    await page.locator('.cm-line').getByText(from, { exact: true }).click()
+    await page.keyboard.type(keys)
+    await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+    await page.keyboard.press('Escape')
+    await page.keyboard.type('u')
+    await expect.poll(() => alice.savedText('a.typ')).toBe(text)
+  }
+
+  // The dot repeats it, and what was there can be put elsewhere.
+  await page.locator('.cm-line').getByText('one', { exact: true }).click()
+  await page.keyboard.type('Vcnew')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jj.')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\nfour\n')
+  await page.keyboard.type('jp')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\nfour\nthree\n')
+})
