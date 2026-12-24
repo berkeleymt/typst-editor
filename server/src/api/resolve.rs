@@ -20,11 +20,12 @@ use super::{
 use crate::{
     AppState,
     auth::perms::{Access, Write},
-    git::ops::{self, Open, Unresolved},
+    git::ops::{self, CantRebase, Open, Unresolved},
 };
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/w/{workspace}/sessions/{session}/rebase", post(rebase))
         .route(
             "/api/w/{workspace}/sessions/{session}/resolve",
             // As JSON, a text can take twice its size: a line break is two characters.
@@ -64,12 +65,21 @@ async fn settle(
     let file = path.clone();
     let decide = move |r: &Repository, open: Open| {
         // Someone else may have settled it, which is as good.
-        let to = ops::settle(r, open, &file, take_theirs, &author)?;
+        let Some((to, renamed)) = ops::settle(r, open, &file, take_theirs, &author)? else {
+            return Ok(Ok(((), open.into())));
+        };
+        // Main's file goes where a folder of ours is: that is what clashes.
+        let is_main = open
+            .held(r)?
+            .iter()
+            .any(|held| held.path == file && held.is_main);
         let in_the_way = ops::in_the_way(r, open.id, &file)?;
-        if take_theirs && to.is_some() && in_the_way.iter().any(|(other, _)| *other != file) {
+        if take_theirs && !is_main && in_the_way.iter().any(|(other, _)| *other != file) {
             return Ok(Err(()));
         }
-        Ok(Ok(((), to.unwrap_or(open).into())))
+        let mut amend = Amend::from(to);
+        amend.renamed = renamed;
+        Ok(Ok(((), amend)))
     };
     match amend(&state, (&session, &repo), &access.user, None, decide).await? {
         Ok(((), Amended::Done(done))) => Ok(Json(json!({ "saved": done.kept(&path) }))),
@@ -78,6 +88,51 @@ async fn settle(
             "error": format!("Newer files are where {path} was. Nothing was changed."),
         }))),
     }
+}
+
+/// Puts main's side of every conflict into the files. The text stays as it is
+/// if any of them can't have it.
+async fn rebase(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let main = access.workspace.default_branch.clone();
+    let decide = move |r: &Repository, open: Open| {
+        Ok(ops::rebase(r, open, &main)?.map(|rebased| {
+            let settles = rebased.put_in.into_iter();
+            let amend = Amend {
+                to: rebased.open,
+                renamed: rebased.renamed,
+                settles: settles
+                    .map(|(path, main_path)| Settles { path, main_path })
+                    .collect(),
+            };
+            ((), amend)
+        }))
+    };
+    let refused = match amend(&state, (&session, &repo), &access.user, None, decide).await? {
+        Ok(((), amended)) => {
+            let kept = match amended {
+                Amended::Done(done) => done.kept.map(|commit| commit.to_string()),
+                Amended::Unchanged | Amended::Changed(_) => None,
+            };
+            return Ok(Json(json!({ "saved": kept })));
+        }
+        Err(refused) => refused,
+    };
+    let (error, paths) = match refused {
+        CantRebase::Broken(paths) => (
+            "Fix the conflict markers first, or press “Mark as resolved”.",
+            paths,
+        ),
+        CantRebase::Other(paths) => ("Settle the conflict from the revert first.", paths),
+    };
+    Err(ApiError::Conflict(json!({
+        "error": format!("{error} Nothing was changed: {}.", paths.join(", ")),
+        "paths": paths,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -117,7 +172,7 @@ async fn resolve(
                 let amend = Amend {
                     to: resolved.open,
                     renamed: resolved.renamed,
-                    settles: Some(Settles { path, main_path }),
+                    settles: vec![Settles { path, main_path }],
                 };
                 Ok(((), amend))
             }

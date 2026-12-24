@@ -247,6 +247,9 @@ export const prepareJumps = (at: string, main: string) => json(`${at}/jump/prepa
 export const jumpToPage = (at: string, main: string, place: SourcePlace) =>
   json<PagePlace | null>(`${at}/jump/page`, post({ main, ...place })).catch(() => null)
 
+/** Puts main's side of every conflict into the files. */
+export const rebase = (slug: string, session: string) => json<{ saved: string | null }>(`${sessionUrl(slug, session)}/rebase`, post({}))
+
 /** Ends the conflict that a file shows, with the file as it is now or with the version it clashes with. */
 export const settleConflict = (slug: string, session: string, path: string, keep: 'current' | 'theirs') =>
   json<{ saved: string | null }>(`${sessionUrl(slug, session)}/settle`, post({ path, keep }))

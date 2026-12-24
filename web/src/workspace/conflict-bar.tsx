@@ -28,20 +28,35 @@ export function ConflictBar({ slug, session, conflict }: Props) {
   if (conflict.kind === 'markers')
     return (
       <Banner tone="warn" action={button('Mark as resolved', 'current')}>
-        {name} has a conflict. Choose a version in the text, or edit it and take the markers out.
+        {name} has a conflict{conflict.theirs_path && `, and ${conflict.name} calls it ${conflict.theirs_path}`}. Choose a version in the text, or edit it and take the markers out.
       </Banner>
     )
+  if (conflict.kind === 'name')
+    return (
+      <Banner
+        tone="warn"
+        action={
+          <>
+            {button(`Keep ${name}`, 'current')}
+            {button(`Use ${nameOf(conflict.theirs_path ?? '')}`, 'theirs')}
+          </>
+        }
+      >
+        {name} has a conflict: {conflict.name} calls it {conflict.theirs_path}.
+      </Banner>
+    )
+  const other = conflict.is_main ? conflict.name : `“${conflict.name}”`
   return (
     <Banner
       tone="warn"
       action={
         <>
           {button(conflict.mine_deleted ? 'Keep it deleted' : "Keep this session's", 'current')}
-          {button(conflict.theirs_deleted ? 'Delete it' : 'Use the other', 'theirs')}
+          {button(conflict.theirs_deleted ? 'Delete it' : conflict.is_main ? `Use ${conflict.name}'s` : 'Use the other', 'theirs')}
         </>
       }
     >
-      {name} has a conflict: this session {conflict.mine_deleted ? 'deleted it' : 'has one version'}, and “{conflict.name}” {conflict.theirs_deleted ? 'has no such file' : 'has another'}.
+      {name} has a conflict: this session {conflict.mine_deleted ? 'deleted it' : 'has one version'}, and {other} {conflict.theirs_deleted ? 'has no such file' : 'has another'}.
     </Banner>
   )
 }

@@ -22,6 +22,7 @@ import {
   request,
   saveSession,
   searchQuery,
+  rebase,
   sessionQuery,
   type SourcePlace,
   startSession,
@@ -85,7 +86,6 @@ import { SearchPane } from '@/workspace/search-pane'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
 import { ConflictBar } from '@/workspace/conflict-bar'
 import type { Unsettled } from '@/lib/generated/Unsettled'
-import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
@@ -285,7 +285,6 @@ function Workspace({ slug }: { slug: string }) {
   }
   // Kept here, so that closing the list doesn't lose what was typed.
   const [commitForm, setCommitForm] = useState<CommitForm>(emptyForm)
-  const [isResolving, setIsResolving] = useState(false)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
   // Git keeps no empty folders, so one is only here until it has a file.
@@ -667,9 +666,24 @@ function Workspace({ slug }: { slug: string }) {
   /** Nothing can be committed before a conflict is settled. */
   const clashCount = new Set([...conflicts, ...unsettled].map(({ path }) => path)).size
   const isStuck = clashCount > 0 && changedCount === clashCount
+  /** A file here where main has a folder stays out of it: it has to be renamed. */
+  const inFoldersPlace = conflicts.filter((conflict) => conflict.kind === 'sides' && conflict.theirs.kind === 'folder')
+  const rebasable = conflicts.filter((conflict) => !inFoldersPlace.includes(conflict))
+  const rebaseNow = useMutation({
+    mutationFn: () => rebase(slug, joinedId!),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['session', slug] })
+      const first = queryClient.getQueryData(sessionQuery(slug, joinedId!).queryKey)?.unsettled[0]
+      if (first) openConflict(first)
+    },
+    onError: (error) => {
+      toast({ tone: 'bad', title: `Couldn't rebase onto ${branch}`, detail: error.message })
+    },
+  })
+  const resolveLabel = rebasable.length > 0 ? `Rebase onto ${branch}` : clashCount === 1 ? 'Resolve conflict' : 'Resolve conflicts'
   function resolve() {
     setIsCommitOpen(false)
-    if (conflicts.length > 0) setIsResolving(true)
+    if (rebasable.length > 0) rebaseNow.mutate()
     else if (unsettled.length > 0) openConflict(unsettled[0])
   }
   function openConflict(conflict: Unsettled) {
@@ -701,7 +715,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !joinedId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: joinedId !== null, run: startCommit },
     { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: joinedId !== null, run: () => setIsCommitOpen(!isCommitOpen) },
-    { id: 'resolve', title: 'Resolve conflicts', enabled: clashCount > 0, run: resolve },
+    { id: 'resolve', title: resolveLabel, enabled: clashCount > 0, run: resolve },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory({ kind: 'file', path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory({ kind: 'all' }) },
     { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
@@ -970,6 +984,7 @@ function Workspace({ slug }: { slug: string }) {
               onSelect={showChanges}
               hrefOf={hrefOfChanges}
               onResolve={resolve}
+              resolveLabel={resolveLabel}
               onCommitted={() => {
                 close(changesOf('now'))
                 if (!isUncommittedOpen) setIsCommitOpen(false)
@@ -984,7 +999,7 @@ function Workspace({ slug }: { slug: string }) {
             {isStuck && (
               <Button variant="primary" size="sm" onPress={resolve}>
                 <TriangleAlert size={14} />
-                Resolve {clashCount === 1 ? 'conflict' : 'conflicts'}
+                {resolveLabel}
               </Button>
             )}
           </>
@@ -1104,22 +1119,28 @@ function Workspace({ slug }: { slug: string }) {
             </div>
             {file && !browsed && <LeftoverTexts leftovers={unsendable.filter(({ path }) => path === file)} />}
             {tab.header}
-            {conflicts.length > 0 && !browsed && (
+            {rebasable.length > 0 && !browsed && (
               <Banner
                 tone="warn"
                 action={
                   // While nothing else can be done, it is the main button.
                   !isStuck && (
-                    <Button size="sm" onPress={() => setIsResolving(true)}>
-                      Resolve
+                    <Button size="sm" isPending={rebaseNow.isPending} onPress={resolve}>
+                      {resolveLabel}
                     </Button>
                   )
                 }
               >
-                {conflicts.length === 1 ? `${nameOf(conflicts[0].path)} was` : `${conflicts.length} files were`} also changed on {branch}. Resolve{' '}
-                {conflicts.length === 1 ? 'it' : 'them'} before committing.
+                {rebasable.length === 1 ? `${nameOf(rebasable[0].path)} has` : `${rebasable.length} files have`} conflicting changes on {branch}
+                {rebasable.length === 1 ? '' : `: ${rebasable.map(({ path }) => nameOf(path)).join(', ')}`}. Rebasing shows both versions in the text.
               </Banner>
             )}
+            {!browsed &&
+              inFoldersPlace.map(({ path }) => (
+                <Banner key={path} tone="warn">
+                  {branch} has a folder named {nameOf(path)}. Rename the file here to keep both, or delete it.
+                </Banner>
+              ))}
             {sessionId && !browsed && shownConflicts.map((conflict) => <ConflictBar key={conflict.path} slug={slug} session={sessionId} conflict={conflict} />)}
             {conflicts.length === 0 && unsettled.length > 0 && shownConflicts.length === 0 && !browsed && (
               <Banner
@@ -1215,9 +1236,6 @@ function Workspace({ slug }: { slug: string }) {
       />
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
       {joined && <DraftAhead slug={slug} session={joined} />}
-      {joinedId && (
-        <ResolveDialog key={joinedId} slug={slug} session={joinedId} branch={branch} conflicts={conflicts} isOpen={isResolving} onClose={() => setIsResolving(false)} />
-      )}
       <ConfirmDialog
         isOpen={deleting !== null}
         onOpenChange={(isOpen) => !isOpen && setDeleting(null)}

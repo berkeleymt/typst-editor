@@ -25,6 +25,10 @@ pub struct Held {
     pub path: String,
     /// What `theirs` is, for people.
     pub name: String,
+    /// Whether it is main's version.
+    pub is_main: bool,
+    /// What `theirs` calls the file, if that clashes too.
+    pub theirs_path: Option<String>,
     /// The version that both sides changed. No entry in any of them: no file.
     pub base: Option<Entry>,
     /// The session's, from before the conflict was put into the file.
@@ -36,6 +40,8 @@ pub struct Held {
 struct Line {
     path: String,
     name: String,
+    is_main: bool,
+    theirs_path: Option<String>,
 }
 
 /// The conflicts kept in `commit`.
@@ -53,12 +59,13 @@ pub(super) fn read(repo: &Repository, commit: Option<Oid>) -> Result<Vec<Held>> 
     let lines = commit.message()?.lines().skip(2).enumerate();
     lines
         .map(|(i, line)| {
-            let Line { path, name } =
-                serde_json::from_str(line).context("a conflict without a file")?;
+            let line: Line = serde_json::from_str(line).context("a conflict without a file")?;
             let side = |side: &str| file_at(&tree, &format!("{i}/{side}"));
             Ok(Held {
-                path,
-                name,
+                path: line.path,
+                name: line.name,
+                is_main: line.is_main,
+                theirs_path: line.theirs_path,
                 base: side("base"),
                 mine: side("mine"),
                 theirs: side("theirs"),
@@ -75,8 +82,13 @@ pub(super) fn write(repo: &Repository, held: &[Held]) -> Result<Option<Oid>> {
     let mut message = format!("{HELD}\n\n");
     let mut files = Vec::new();
     for (i, held) in held.iter().enumerate() {
-        let (path, name) = (held.path.clone(), held.name.clone());
-        message.push_str(&serde_json::to_string(&Line { path, name })?);
+        let line = Line {
+            path: held.path.clone(),
+            name: held.name.clone(),
+            is_main: held.is_main,
+            theirs_path: held.theirs_path.clone(),
+        };
+        message.push_str(&serde_json::to_string(&line)?);
         message.push('\n');
         for (side, entry) in [
             ("base", held.base),
@@ -104,10 +116,20 @@ pub(super) fn renamed(held: Vec<Held>, names: &Documents) -> Vec<Held> {
 }
 
 impl Held {
-    /// All three versions, if each is a text, which markers can show.
-    fn texts(&self, repo: &Repository) -> Option<[String; 3]> {
-        let text = |entry: Option<Entry>| text(repo, entry?);
-        Some([text(self.base)?, text(self.mine)?, text(self.theirs)?])
+    /// All three versions, if each is a text, which markers can show. Of a file
+    /// that both sides added everything clashes.
+    pub(super) fn texts(&self, repo: &Repository) -> Option<[String; 3]> {
+        let (mine, theirs) = (text(repo, self.mine?)?, text(repo, self.theirs?)?);
+        let base = self
+            .base
+            .map_or(Some(String::new()), |base| text(repo, base))?;
+        Some([base, mine, theirs])
+    }
+
+    /// Whether the two versions only have another name.
+    fn is_about_name(&self) -> bool {
+        let id = |entry: Option<Entry>| entry.map(|(id, _)| id);
+        self.theirs_path.is_some() && id(self.mine) == id(self.theirs)
     }
 
     /// The file's text with this conflict in it; `None` if markers can't show it.
@@ -120,6 +142,10 @@ impl Held {
 
     /// What is still to be settled of it where the file is `now`, if anything is.
     fn left(&self, repo: &Repository, now: Option<Entry>) -> Option<Left> {
+        if self.is_about_name() {
+            let is_left = now.is_some() && self.theirs_path.as_ref() != Some(&self.path);
+            return is_left.then_some(Left::Name);
+        }
         if let Some(versions) = self.texts(repo) {
             let line = first_leftover(&versions, &self.name, &text(repo, now?)?)?;
             return Some(Left::Markers { line });
@@ -151,6 +177,8 @@ pub enum Left {
         mine_deleted: bool,
         theirs_deleted: bool,
     },
+    /// To choose the name.
+    Name,
 }
 
 /// A file with a conflict to settle.
@@ -160,6 +188,9 @@ pub struct Unsettled {
     pub path: String,
     /// What the version is that clashes with the session's.
     pub name: String,
+    pub is_main: bool,
+    /// What that calls the file, if the names clash.
+    pub theirs_path: Option<String>,
     #[serde(flatten)]
     #[ts(flatten)]
     pub left: Left,
@@ -172,8 +203,13 @@ pub fn unsettled_files(repo: &Repository, open: Open) -> Result<Vec<Unsettled>> 
     Ok(held
         .filter_map(|held| {
             let left = held.left(repo, file_at(&ours, &held.path))?;
-            let Held { path, name, .. } = held;
-            Some(Unsettled { path, name, left })
+            Some(Unsettled {
+                path: held.path,
+                name: held.name,
+                is_main: held.is_main,
+                theirs_path: held.theirs_path,
+                left,
+            })
         })
         .collect())
 }

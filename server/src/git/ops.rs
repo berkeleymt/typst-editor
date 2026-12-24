@@ -783,15 +783,155 @@ pub fn settle(
     path: &str,
     take_theirs: bool,
     author: &Author,
-) -> Result<Option<Open>> {
+) -> Result<Option<(Open, Documents)>> {
     let mut held = open.held(repo)?.into_iter();
     let Some(held) = held.find(|held| held.path == path) else {
         return Ok(None);
     };
+    let mut renamed = Documents::new();
     if !take_theirs {
-        return open.without_held(repo, path).map(Some);
+        return Ok(Some((open.without_held(repo, path)?, renamed)));
     }
-    put_back(repo, open, &[(held.path, held.theirs)], author).map(Some)
+    let mut files = vec![(held.path.clone(), held.theirs)];
+    if let Some(to) = held.theirs_path.filter(|to| *to != held.path) {
+        files = vec![(held.path.clone(), None), (to.clone(), held.theirs)];
+        renamed.insert(held.path, Document::MovedTo(to));
+    }
+    Ok(Some((put_back(repo, open, &files, author)?, renamed)))
+}
+
+pub struct Rebased {
+    pub open: Open,
+    pub renamed: Documents,
+    /// The files whose conflicts are new, each with main's name for it.
+    pub put_in: Vec<(String, Option<String>)>,
+}
+
+/// Why nothing was done.
+pub enum CantRebase {
+    /// The markers in these files are broken, so what is whose can't be told.
+    Broken(Vec<String>),
+    /// These files show a conflict with something else, and one can't be in another.
+    Other(Vec<String>),
+}
+
+/// Puts the default branch's side of every conflict into the files, as one to
+/// settle there. A file of ours where that has a folder is left for renaming:
+/// keeping it would delete all in the folder.
+pub fn rebase(
+    repo: &Repository,
+    open: Open,
+    main_name: &str,
+) -> Result<std::result::Result<Rebased, CantRebase>> {
+    let trees = Trees::read(repo, open)?;
+    let mut all_held = open.held(repo)?;
+    let (mut base, mut ours) = (trees.base.clone(), trees.ours.clone());
+    let (mut renamed, mut put_in) = (Documents::new(), Vec::new());
+    let (mut broken, mut other) = (Vec::new(), Vec::new());
+    for clash in trees.clashes(repo)? {
+        let (ours_at, main_at) = (clash.ours(), clash.main());
+        if main_at.is_some_and(|path| is_folder(&trees.main, path)) {
+            continue;
+        }
+        let path = clash.path().to_owned();
+        let theirs = main_at.and_then(|path| file_at(&trees.main, path));
+        let mut mine = ours_at.and_then(|path| file_at(&trees.ours, path));
+        let had = all_held.iter().position(|held| held.path == path);
+        let had = had.map(|at| all_held.remove(at));
+        let held = match had {
+            Some(had) if !had.is_main => {
+                other.push(path);
+                continue;
+            }
+            Some(had) => {
+                let mut text = None;
+                if let Some(versions) = had.texts(repo)
+                    && let Some(now) = mine.and_then(|now| held::text(repo, now))
+                {
+                    let without = mine_only(&now, false);
+                    if markers::first_leftover(&versions, &had.name, &without).is_some() {
+                        broken.push(path);
+                        continue;
+                    }
+                    let mode = mine.map_or(FileMode::Blob.into(), |(_, mode)| mode);
+                    mine = Some((repo.blob(without.as_bytes())?, mode));
+                    let was = clash.base.as_deref();
+                    let was = was.and_then(|path| file_at(&trees.base, path));
+                    text = match (was.map(|was| held::text(repo, was)), theirs) {
+                        (Some(Some(was)), Some(theirs)) => match held::text(repo, theirs) {
+                            Some(new) => Some(markers::redrawn(&was, &new, &now, main_name)?),
+                            None => None,
+                        },
+                        _ => None,
+                    };
+                }
+                let theirs_path = theirs_path(&clash).map(str::to_owned);
+                (
+                    Held {
+                        mine,
+                        theirs,
+                        theirs_path: theirs_path.or(had.theirs_path.clone()),
+                        ..had
+                    },
+                    text,
+                )
+            }
+            None => {
+                let was = clash.base.as_deref();
+                let held = Held {
+                    path: path.clone(),
+                    name: main_name.to_owned(),
+                    is_main: true,
+                    theirs_path: theirs_path(&clash).map(str::to_owned),
+                    base: was.and_then(|path| file_at(&trees.base, path)),
+                    mine,
+                    theirs,
+                };
+                let text = held.marked(repo)?;
+                put_in.push((path.clone(), main_at.map(str::to_owned)));
+                (held, text)
+            }
+        };
+        let (held, text) = held;
+        // What we deleted is the file at main's name from here on, unless we put
+        // another at its old one.
+        if let (None, Some(from), Some(to)) = (ours_at, clash.base.as_deref(), main_at)
+            && from != to
+            && entry_at(&trees.ours, from).is_none()
+        {
+            renamed.insert(from.to_owned(), Document::MovedTo(to.to_owned()));
+        }
+        let was = clash.base.iter().map(|path| (path.clone(), None));
+        let is = main_at.map(|path| (path.to_owned(), theirs));
+        base = with_entries(repo, base, &was.chain(is).collect::<Vec<_>>())?;
+        let now = match (text, held.mine, theirs) {
+            (Some(text), Some((_, mode)), Some((_, their_mode))) => {
+                // Whichever side changed whether it can run.
+                let was = held.base.map_or(FileMode::Blob.into(), |(_, mode)| mode);
+                let mode = if mode == was { their_mode } else { mode };
+                Some((repo.blob(text.as_bytes())?, mode))
+            }
+            _ => held.mine,
+        };
+        if ours_at.is_some() && now.is_some() {
+            ours = with_entry(repo, &ours, &path, now)?;
+        }
+        all_held.push(held);
+    }
+    if !broken.is_empty() {
+        return Ok(Err(CantRebase::Broken(broken)));
+    }
+    if !other.is_empty() {
+        return Ok(Err(CantRebase::Other(other)));
+    }
+    all_held.sort_by(|a, b| a.path.cmp(&b.path));
+    let held = held::unsettled(repo, all_held, &ours);
+    let main = repo.find_commit(open.main)?;
+    Ok(Ok(Rebased {
+        open: Open::on(repo, &main, &base, &ours, &held)?,
+        renamed,
+        put_in,
+    }))
 }
 
 /// How a conflict is settled.
