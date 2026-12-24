@@ -4,7 +4,7 @@
 use anyhow::Result;
 
 use super::line_hunks;
-use crate::git::parts::{Part, also_or_clash};
+use crate::git::parts::{Part, also_or_clash, parts};
 
 /// What the session's side is called.
 const MINE: &str = "This session";
@@ -40,6 +40,20 @@ fn size_for(mine: &str, theirs: &str) -> usize {
 /// `mine` with the changes from `base` to `theirs`. Where they clash, both
 /// versions are in it, that of `theirs` with a name.
 pub fn with_conflicts(base: &str, mine: &str, theirs: &str, name: &str) -> Result<String> {
+    Ok(marked(
+        also_or_clash(base, mine, theirs)?,
+        mine,
+        theirs,
+        name,
+    ))
+}
+
+/// The same, where changes that touch clash too, as when main's come in.
+pub fn with_mains(base: Option<&str>, mine: &str, theirs: &str, name: &str) -> Result<String> {
+    Ok(marked(parts(base, mine, theirs)?, mine, theirs, name))
+}
+
+fn marked(parts: Vec<Part>, mine: &str, theirs: &str, name: &str) -> String {
     let is_crlf = [mine, theirs].iter().any(|text| text.contains("\r\n"));
     let ending = if is_crlf { "\r\n" } else { "\n" };
     // The next marker has to start a line.
@@ -51,7 +65,7 @@ pub fn with_conflicts(base: &str, mine: &str, theirs: &str, name: &str) -> Resul
     let size = size_for(mine, theirs);
     let [open, between, close] = ["<", "=", ">"].map(|mark| mark.repeat(size));
     let mut text = String::new();
-    for part in also_or_clash(base, mine, theirs)? {
+    for part in parts {
         match part {
             Part::Agreed { text: agreed } => text.push_str(&agreed),
             Part::Clash { mine, theirs, .. } => {
@@ -63,7 +77,7 @@ pub fn with_conflicts(base: &str, mine: &str, theirs: &str, name: &str) -> Resul
             }
         }
     }
-    Ok(text)
+    text
 }
 
 /// The line of the first thing in `text` that looks like a marker or what is
@@ -181,7 +195,7 @@ pub(super) fn redrawn(old: &str, new: &str, text: &str, name: &str) -> Result<St
     }
     base.extend(old_lines[old_done..].iter().copied());
     mine.extend(all[done..].iter().copied());
-    with_conflicts(&base, &mine, new, name)
+    with_mains(Some(&base), &mine, new, name)
 }
 
 #[cfg(test)]
@@ -204,7 +218,7 @@ mod tests {
     fn a_conflict_is_drawn_again_when_the_other_side_changes() {
         let base = "a\nb\nc\nd\ne\n";
         let old = "a\nB\nc\nD\ne\n";
-        let text = with_conflicts(base, "a\nmine\nc\nours\ne\n", old, "main").unwrap();
+        let text = with_mains(Some(base), "a\nmine\nc\nours\ne\n", old, "main").unwrap();
         let clash = |mine: &str, theirs: &str| {
             format!("<<<<<<< This session\n{mine}\n=======\n{theirs}\n>>>>>>> main\n")
         };

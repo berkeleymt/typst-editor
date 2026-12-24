@@ -2,7 +2,7 @@
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{Path, State},
     routing::post,
 };
 use git2::Repository;
@@ -13,24 +13,17 @@ use uuid::Uuid;
 use super::{
     ApiError,
     amend::{Amend, Amended, Settles, amend},
-    author, bad, clean_path,
-    files::MAX_FILE_BYTES,
-    session,
+    author, clean_path, session,
 };
 use crate::{
     AppState,
     auth::perms::{Access, Write},
-    git::ops::{self, CantRebase, Open, Unresolved},
+    git::ops::{self, CantRebase, Open},
 };
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/w/{workspace}/sessions/{session}/rebase", post(rebase))
-        .route(
-            "/api/w/{workspace}/sessions/{session}/resolve",
-            // As JSON, a text can take twice its size: a line break is two characters.
-            post(resolve).layer(DefaultBodyLimit::max(2 * MAX_FILE_BYTES)),
-        )
         .route("/api/w/{workspace}/sessions/{session}/settle", post(settle))
 }
 
@@ -66,7 +59,21 @@ async fn settle(
     let decide = move |r: &Repository, open: Open| {
         // Someone else may have settled it, which is as good.
         let Some((to, renamed)) = ops::settle(r, open, &file, take_theirs, &author)? else {
-            return Ok(Ok(((), open.into())));
+            let folder = match take_theirs {
+                true => ops::take_folder(r, open, &file)?,
+                false => None,
+            };
+            return Ok(Ok((
+                (),
+                folder.map_or(open.into(), |taken| Amend {
+                    to: taken.open,
+                    renamed: taken.renamed,
+                    settles: vec![Settles {
+                        path: file.clone(),
+                        main_path: taken.main_path,
+                    }],
+                }),
+            )));
         };
         // Main's file goes where a folder of ours is: that is what clashes.
         let is_main = open
@@ -133,72 +140,4 @@ async fn rebase(
         "error": format!("{error} Nothing was changed: {}.", paths.join(", ")),
         "paths": paths,
     })))
-}
-
-#[derive(Deserialize)]
-struct Resolve {
-    path: String,
-    /// The versions the choice was made on, as the conflict was shown with.
-    mine_version: String,
-    theirs_version: String,
-    #[serde(flatten)]
-    keep: ops::Keep,
-}
-
-/// Settles a file changed both in the session and on the default branch.
-async fn resolve(
-    State(state): State<AppState>,
-    access: Access<Write>,
-    Path((_, session_id)): Path<(String, Uuid)>,
-    Json(request): Json<Resolve>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let workspace = &access.workspace;
-    let path = clean_path(&request.path)?;
-    let (session, repo, _) = session(&state, workspace, session_id).await?;
-    let Resolve {
-        keep,
-        mine_version,
-        theirs_version,
-        ..
-    } = request;
-    let decide = move |r: &Repository, open: Open| {
-        let seen = ops::Seen {
-            mine: &mine_version,
-            theirs: &theirs_version,
-        };
-        Ok(match ops::resolve(r, open, &path, keep, seen)? {
-            Ok(resolved) => {
-                let main_path = resolved.main_path;
-                let amend = Amend {
-                    to: resolved.open,
-                    renamed: resolved.renamed,
-                    settles: vec![Settles { path, main_path }],
-                };
-                Ok(((), amend))
-            }
-            Err(why) => Err(why),
-        })
-    };
-    // Whether both sides are still what was seen is asked here already.
-    let resolved = amend(&state, (&session, &repo), &access.user, None, decide).await?;
-    match resolved {
-        Ok(((), amended)) => {
-            let kept = match amended {
-                Amended::Done(done) => done.kept.map(|commit| commit.to_string()),
-                Amended::Unchanged | Amended::Changed(_) => None,
-            };
-            Ok(Json(json!({ "saved": kept })))
-        }
-        // The session view has the new versions to merge again.
-        Err(Unresolved::Stale) => Err(ApiError::Conflict(json!({
-            "error": "the file changed since this was decided, or no longer conflicts; look again",
-            "stale": true,
-        }))),
-        Err(Unresolved::Folder) => Err(bad(
-            "main has a folder with this name; rename the file, or take main's version",
-        )),
-        Err(Unresolved::NotText) => Err(bad(
-            "a deleted file, a link or one that isn't text can only be settled by keeping one side",
-        )),
-    }
 }

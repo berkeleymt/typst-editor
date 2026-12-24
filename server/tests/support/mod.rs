@@ -591,8 +591,14 @@ impl Session<'_> {
     }
 
     /// Rebases, and settles `file` with `mine` as it was before or with `theirs`.
-    /// Gives the answer that says what was saved.
+    /// Gives the answer that says what was saved. Main's folder can only be taken.
     pub async fn resolve(&self, file: &str, keep: &str) -> Answer {
+        let view = self.view().await;
+        let mut conflicts = view["conflicts"].as_array().unwrap().iter();
+        let shown = conflicts.find(|c| c["path"] == file);
+        if shown.is_some_and(|c| c["theirs"]["kind"] == "folder") {
+            return self.settle(file, keep).await;
+        }
         let mine = self.read(file).await;
         let rebased = self.rebase().await.ok();
         if keep == "theirs" {

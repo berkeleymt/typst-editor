@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use super::{
     Documents, Entry, Open, editor_signature, file_at,
-    markers::{first_leftover, with_conflicts},
+    markers::{first_leftover, with_conflicts, with_mains},
     name_after, tree_of, with_entries,
 };
 
@@ -137,7 +137,13 @@ impl Held {
         let Some([base, mine, theirs]) = self.texts(repo) else {
             return Ok(None);
         };
-        with_conflicts(&base, &mine, &theirs, &self.name).map(Some)
+        let text = if self.is_main {
+            let base = self.base.map(|_| &*base);
+            with_mains(base, &mine, &theirs, &self.name)
+        } else {
+            with_conflicts(&base, &mine, &theirs, &self.name)
+        };
+        text.map(Some)
     }
 
     /// What is still to be settled of it where the file is `now`, if anything is.

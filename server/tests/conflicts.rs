@@ -12,18 +12,6 @@ const FILES: &[(&str, &str)] = &[
     ("logo.png", "not really a picture"),
 ];
 
-/// Waits for the conflict on `path` to show a newer version of main's side than `before` did.
-async fn conflict_after(session: &Session<'_>, path: &str, before: &Value) -> Value {
-    let mut found = Value::Null;
-    let reached = support::eventually(async || {
-        found = session.conflict(path).await;
-        found["theirs_version"] != before["theirs_version"]
-    })
-    .await;
-    assert!(reached, "the conflict on {path} never showed the new push");
-    found
-}
-
 /// The whole text of one side of a conflict between two texts.
 fn text_of(conflict: &Value, side: &str) -> String {
     let parts = conflict["parts"].as_array().unwrap().iter();
@@ -161,7 +149,7 @@ async fn merged_text_is_executable_when_main_made_it_so() {
         .await
     );
 
-    let conflict = session.conflict("other.typ").await;
+    session.conflict("other.typ").await;
     merged(&session, "other.typ", "Both.\n").await.ok();
     session.commit("Both").await.ok();
     assert_eq!(remote.read("other.typ").unwrap(), "Both.\n");
@@ -181,7 +169,7 @@ async fn a_moved_script_stays_executable_when_merged_with_a_new_file_on_main() {
     session.rename("other.typ", "deploy.typ").await.ok();
     remote.push("Its own", &[("deploy.typ", "Main's.\n")]);
 
-    let conflict = session.conflict("deploy.typ").await;
+    session.conflict("deploy.typ").await;
     merged(&session, "deploy.typ", "Both.\n").await.ok();
     session.commit("Both").await.ok();
     assert!(remote.is_executable_at(remote.head(), "deploy.typ"));
@@ -196,7 +184,7 @@ async fn a_large_text_can_be_settled() {
     session.write("other.typ", "Ada's.\n").await.ok();
     remote.push("Edit", &[("other.typ", "Main's.\n")]);
 
-    let conflict = session.conflict("other.typ").await;
+    session.conflict("other.typ").await;
     let large = "1,2,3\n".repeat(600_000);
     merged(&session, "other.typ", &large).await.ok();
     session.commit("Large").await.ok();
@@ -730,10 +718,10 @@ async fn a_folder_pushed_where_the_session_has_a_file_is_not_deleted() {
     assert_eq!(found["theirs"], json!({ "kind": "folder" }));
     assert_eq!(found["mine"], json!({ "kind": "text", "text": "Mine.\n" }));
     session.commit("Mine").await.expect(StatusCode::CONFLICT);
-    session
-        .resolve("notes", "mine")
-        .await
-        .expect(StatusCode::BAD_REQUEST);
+    // Neither puts our file in its place, nor ends the conflict.
+    session.rebase().await.ok();
+    session.settle("notes", "current").await.ok();
+    assert_eq!(session.conflict("notes").await["mine"], found["mine"]);
 
     session.rename("notes", "notes.typ").await.ok();
     session.commit("Mine, renamed").await.ok();
@@ -856,12 +844,10 @@ async fn a_file_without_a_conflict_cannot_be_settled() {
     assert_eq!(session.view().await["conflicts"], json!([]));
 
     for file in ["main.typ", "other.typ", "nope.typ"] {
-        for side in ["mine", "theirs"] {
-            let refused = session
-                .resolve(file, side)
-                .await
-                .refused(StatusCode::CONFLICT);
-            assert_eq!(refused["stale"], true, "{side} of {file}");
+        for side in ["current", "theirs"] {
+            let before = session.open_commit().await;
+            session.settle(file, side).await.ok();
+            assert_eq!(session.open_commit().await, before, "{side} of {file}");
         }
     }
     session.commit("Both").await.ok();
@@ -920,12 +906,12 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
     let parts = found["parts"].as_array().unwrap();
     assert_eq!(parts.iter().filter(|p| p["kind"] == "clash").count(), 1);
 
-    session.resolve("a2.typ", "theirs").await.ok();
-    session.resolve("b2.typ", "mine").await.ok();
-    session.resolve("gone2.typ", "mine").await.ok();
+    session.rebase().await.ok();
+    session.settle("a2.typ", "theirs").await.ok();
+    session.write("b2.typ", mine.as_str()).await.ok();
+    session.settle("gone2.typ", "current").await.ok();
     let both = text("Both.");
-    let version = &view["conflicts"][2]["theirs_version"];
-    merged(&session, "c2.typ", &both).await.ok();
+    session.write("c2.typ", both.as_str()).await.ok();
     assert_eq!(session.view().await["conflicts"], json!([]));
 
     // Only one of them: the commit still records both sides. It is chosen by both
@@ -1225,9 +1211,8 @@ async fn a_side_goes_with_the_next_commit_once_its_file_is_discarded() {
     remote.push("Theirs", &[("main.typ", "= Theirs\n")]);
     session.conflict("main.typ").await;
     let kept = session.resolve("main.typ", "mine").await.json();
-    // Nothing was replaced, so there is no saved copy to list.
-    assert_eq!(kept["saved"], Value::Null);
-    assert!(ada.log("docs", "saved", "").await.is_empty());
+    // The markers replaced it.
+    assert!(kept["saved"].is_string());
 
     session.write("new.typ", "New.\n").await.ok();
     session.commit_only("New", &["new.typ"]).await.ok();
