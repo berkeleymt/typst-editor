@@ -1,7 +1,7 @@
 /** A tab comes back as it was left: the cursor, the row at the top and what is folded. */
 import type { Page } from '@playwright/test'
 
-import { expect, test } from './support/fixtures.ts'
+import { canType, expect, test } from './support/fixtures.ts'
 
 const LINES = Array.from({ length: 200 }, (_, i) => `Line ${i + 1}`)
 const LONG = ['= Folded', 'hidden', '= Rest', ...LINES].join('\n')
@@ -204,6 +204,8 @@ test('the changes come back with every cursor when their files load one after th
   await page.goto(`${alice.session.workspacePage}?changes`)
   const lines = page.locator('.cm-line:not(.cm-diff-removed)', { hasText: /needle|found/ })
   await expect(lines).toHaveText(['needle', 'needle'])
+  // Until the files have connected, typing is refused with a message.
+  await expect.poll(() => canType(page)).toBe(true)
   await lines.first().dblclick()
   await page.keyboard.press('ControlOrMeta+Shift+L')
   await page.keyboard.type('found')
@@ -220,7 +222,10 @@ test('the changes come back with every cursor when their files load one after th
   await expect(lines).toHaveText(['found'])
   load()
   await expect(lines).toHaveText(['found', 'found'])
+  await expect.poll(() => canType(page)).toBe(true)
   await page.locator('.cm-content').focus()
+  // The editor puts the browser's own cursor in the text some milliseconds after it gets the focus.
+  await expect.poll(() => page.evaluate(() => getSelection()?.rangeCount)).toBe(1)
   await page.keyboard.type('!')
   await expect(lines).toHaveText(['found!', 'found!'])
 })
