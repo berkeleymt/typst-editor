@@ -1,12 +1,14 @@
 /** Vim keys where several files are one text. */
-import { expect, LOADING, type Person, saying, test, withoutNames } from './support/fixtures.ts'
+import { canType, expect, LOADING, type Person, saying, test, withoutNames } from './support/fixtures.ts'
 
 async function openChanges({ page, session }: Person, files: Record<string, string>) {
   for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
   const [first] = Object.keys(files)
   await page.goto(`${new URL(page.url()).pathname}?file=${first}&changes=${first}`)
-  for (const path of Object.keys(files)) await expect(page.getByRole('link', { name: `Edit file ${path}` })).toBeVisible()
+  // The others can be too far down to be there.
+  await expect(page.getByRole('link', { name: `Edit file ${first}` })).toBeVisible()
   await expect(page.getByText('Loading…')).toHaveCount(0)
+  await expect.poll(() => canType(page)).toBe(true)
 }
 const line = ({ page }: Person, text: string) => page.locator('.cm-line:not(.cm-diff-removed)').filter({ hasText: saying(text) })
 const active = ({ page }: Person) => page.locator('.cm-activeLine')
