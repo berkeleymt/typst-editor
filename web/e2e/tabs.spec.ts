@@ -258,6 +258,7 @@ test('a renamed file keeps its tab, and takes over the tab of a file it replaces
 test('the first file in a commit is as close to its header as the others', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B' }, 'Alice')
   const { page } = alice
+  await alice.open('a.typ')
   await openCommit(alice, 'Change a.typ, b.typ')
   const gapBelow = async (path: string, words: string) => {
     const header = await page.locator('.cm-diff-header').filter({ hasText: path }).boundingBox()
