@@ -447,6 +447,25 @@ test(']c and [c go through the changes of a file, with a count and with an opera
   await expect.poll(() => alice.savedText('main.typ')).toBe('One\nTwo!\nFive!\nSix\n')
 })
 
+test('an operator with ]c or ]d does nothing where there is no change or error to go to', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '😀 Hello\nTwo\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.content.locator('.cm-line').first().click()
+  await page.keyboard.type('ggd]cd]dv]c')
+  await expect(page.getByText('VISUAL')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('c]c')
+  await expect(page.getByText('NORMAL')).toBeVisible()
+  await expect(alice.content.locator('.cm-line').first()).toHaveText('😀 Hello')
+  // On the only change there is.
+  await page.keyboard.type('jA!')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('0d]cggA!')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('😀 Hello!\nTwo!\n')
+})
+
 test(']d and [d go through the errors of a file and say what is wrong', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Doors\n' }, 'Alice')
   const { page } = alice
@@ -472,7 +491,12 @@ test(']d and [d go through the errors of a file and say what is wrong', async ({
   await isOnLine(4)
   await page.keyboard.type('gg2]d')
   await isOnLine(4)
-  await page.keyboard.type('v[d')
+  await page.keyboard.type('gg]d')
+  await isOnLine(2)
+  // Right after it.
+  await page.keyboard.type('l[d')
+  await isOnLine(2)
+  await page.keyboard.type(']dv[d')
   await isOnLine(2)
   await expect(page.getByText('VISUAL')).toBeVisible()
 })

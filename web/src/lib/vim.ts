@@ -104,14 +104,19 @@ Vim.defineMotion('moveToLineOrEdgeOfDocument', (cm: CodeMirror, _head: unknown, 
 export function defineJump(keys: string, command: Command) {
   Vim.defineMotion(keys, (cm: CodeMirror, head: { line: number; ch: number }, { repeat }: MotionArgs) => {
     const view = cm.cm6
-    let at = cm.indexFromPos(head)
+    const { selection } = view.state
+    const start = cm.indexFromPos(head)
+    let at = start
     for (let i = 0; i < repeat; i++) {
       // A command can select what it finds, or start from the end of what visual mode has selected.
       view.dispatch({ selection: { anchor: at } })
       if (!command(view)) break
       at = view.state.selection.main.from
     }
-    return cm.posFromIndex(at)
+    if (at !== start) return cm.posFromIndex(at)
+    // Without a place to go, an operator before it does nothing.
+    view.dispatch({ selection })
+    return undefined
   })
   Vim.mapCommand(keys, 'motion', keys, { toJumplist: true }, {})
 }
