@@ -18,14 +18,14 @@ export type FileContent<Now extends LiveText | FrozenText = LiveText | FrozenTex
   | { kind: 'deleted'; before: FrozenText }
   /** `id` is of the text there is, for coming back to the file. */
   | { kind: 'note'; note: string; id?: FrozenText['id'] }
-  /** Only its header is shown. */
-  | { kind: 'closed'; id: FrozenText['id'] }
 
 export type BufferFile<Now extends LiveText | FrozenText = LiveText | FrozenText> = FileContent<Now> & {
   path: string
   /** Where it was, if it moved. */
   from?: string | null
   counts?: { added: number; removed: number } | null
+  /** What happened to it, if `counts` don't say so. */
+  status?: 'Added' | 'Changed' | 'Deleted' | 'Resolved a conflict'
   canEdit?: boolean
   /** More of it is still to come. */
   isLoading?: boolean
@@ -46,7 +46,7 @@ export type Source = { text: string; parts: Parts }
 
 /** What the file has at this moment: an empty text when it was deleted, and nothing when only a note is there. */
 export function sourceOf(file: BufferFile): Source | undefined {
-  if (file.kind === 'note' || file.kind === 'closed') return undefined
+  if (file.kind === 'note') return undefined
   return file.kind === 'deleted' ? { text: '', parts: 'all' } : { text: file.now.text.toString(), parts: partsOf(file.now) }
 }
 
@@ -54,7 +54,8 @@ export function sourceOf(file: BufferFile): Source | undefined {
 export type Gap = { length: number; lines: number; before: number }
 
 export type BufferLine = {
-  kind: 'same' | 'added' | 'removed' | 'note' | 'closed'
+  /** `file` is all there is of a closed file: its path. */
+  kind: 'same' | 'added' | 'removed' | 'note' | 'file'
   text: string
   number?: number
   /** Where the changed words are in `text`. */
@@ -99,8 +100,6 @@ function linesIn(lines: BufferLine[], parts: Exclude<Parts, 'all'>): BufferLine[
 
 function allLinesOf(file: BufferFile, source: string): BufferLine[] {
   if (file.kind === 'note') return [{ kind: 'note', text: file.note, words: [] }]
-  // Every file has a line of its own, for where it starts.
-  if (file.kind === 'closed') return [{ kind: 'closed', text: '', words: [] }]
   if (file.kind === 'same') return source.split('\n').map((text, i) => ({ kind: 'same', text, number: i + 1, words: [] }))
   const lines: BufferLine[] = []
   let run: DiffRow[] = []

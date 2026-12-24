@@ -117,8 +117,8 @@ test('zt, H and folding keep to what is below the header and in the file', async
   await page.keyboard.type('30Gzt')
   await expect.poll(async () => {
     const [text, area] = [await line(alice, 'a29').boundingBox(), await page.locator('.cm-scroller').last().boundingBox()]
-    // As far down as the header that stays at the top is high.
-    return Math.abs((text?.y ?? 0) - (area?.y ?? 0) - 28)
+    // As far down as the row that stays at the top is high, which is as high as a line.
+    return Math.abs((text?.y ?? 0) - (area?.y ?? 0) - (text?.height ?? 0))
   }).toBeLessThan(4)
   await page.keyboard.type('5jH')
   await expect(active(alice)).toHaveText('a29')

@@ -130,7 +130,7 @@ export function Pieces() {
         </Row>
         <Panel>
           <div {...stylex.props(styles.editor)}>
-            {doc && <DiffBuffer label="Sample text" files={sample} user={you} language={noLanguage} vimKeys={vim} onEdit={() => {}} onVimMode={setMode} />}
+            {doc && <DiffBuffer isOneFile label="Sample text" files={sample} user={you} language={noLanguage} vimKeys={vim} onEdit={() => {}} onVimMode={setMode} />}
           </div>
           <StatusBar>
             {vim && <VimMode mode={mode} />}

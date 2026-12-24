@@ -198,6 +198,8 @@ test('text that a restore replaced is in the history', async ({ startSession }) 
   await openHistory(alice)
   await look(page, 'Saved copy of main.typ')
   await expect(shown(page)).toContainText('Before Alice replaced it')
+  // That would open the file as it is now.
+  await expect(shown(page).getByRole('link', { name: /^Open file/ })).toHaveCount(0)
   await expect(shown(page)).toContainText("Bob's draft.")
   // It is no version of the workspace, which stays as it is now.
   await expect(page.getByRole('link', { name: 'Open current file' })).toHaveCount(0)
@@ -269,7 +271,7 @@ test('other branches are in the graph, to look at', async ({ startSession, serve
 
   await look(page, 'Change chapters/rooms.typ')
   await expect(shown(page)).toContainText('Forty rooms.')
-  await expect(shown(page).getByRole('button', { name: /Restore|Undo|More actions for/ })).toHaveCount(0)
+  await expect(shown(page).getByRole('button', { name: /Restore|Revert|Undo|More actions for/ })).toHaveCount(0)
 })
 
 test("a file moved out of a folder is among the folder's uncommitted edits", async ({ startSession }) => {
@@ -369,7 +371,7 @@ test('a file is restored from the history, and what it replaced is kept', async 
   const { page } = alice
   await openHistory(alice)
   await look(page, 'Change main.typ, chapters/rooms.typ')
-  await expect(shown(page).getByRole('button', { name: 'Undo change main.typ' })).toBeEnabled()
+  await expect(shown(page).getByRole('button', { name: 'Revert main.typ' })).toBeEnabled()
 
   // Someone edits the file while this version is being looked at.
   await bob.replace('main.typ', "Bob's draft.\n")
@@ -409,7 +411,7 @@ test('one change of a commit, or all it did to a file, is undone and later edits
   await expect.poll(() => alice.savedText('main.typ')).toBe(rules('No phones or watches.', 'No food.\n\n', 'Be early.'))
   await expect(page.getByText('Undid the change to main.typ')).toBeVisible()
 
-  await shown(page).getByRole('button', { name: 'Undo change main.typ' }).click()
+  await shown(page).getByRole('button', { name: 'Revert main.typ' }).click()
   await expect.poll(() => alice.savedText('main.typ')).toBe(rules('No phones.', 'No food.\n\n', 'Be early.'))
 
   await expect(page.getByText('Commit to add it to main.').last()).toBeVisible()
@@ -581,7 +583,7 @@ test('someone who can only view is not offered to restore', async ({ startSessio
   await openHistory(bob)
   await look(page, 'Change main.typ, chapters/rooms.typ')
   await expect(shown(page)).toContainText('Doors open at 8.')
-  await expect(shown(page).getByRole('button', { name: /Restore|Undo|More actions for/ })).toHaveCount(0)
+  await expect(shown(page).getByRole('button', { name: /Restore|Revert|Undo|More actions for/ })).toHaveCount(0)
 })
 
 test("the clock above a file opens the file's history", async ({ startSession }) => {
@@ -630,7 +632,7 @@ test("others' edits are not replaced unasked when what was there can't be read",
   await page.route('**/open-commit', (route) => route.fulfill({ status: 500, json: { error: 'Broken' } }))
   await openHistory(alice)
   await look(page, 'Change main.typ, chapters/rooms.typ')
-  await expect(shown(page).getByRole('button', { name: 'Undo change main.typ' })).toBeEnabled()
+  await expect(shown(page).getByRole('button', { name: 'Revert main.typ' })).toBeEnabled()
   await restoreFile(page, 'main.typ')
   await expect(page.getByRole('alertdialog', { name: 'Replace newer edits?' })).toContainText('main.typ changed since you opened this version, with edits by Bob')
   expect(await alice.savedText('main.typ')).toBe("Bob's draft.\n")
@@ -644,7 +646,7 @@ test('restoring one file still warns about newer edits to the others', async ({ 
   const { page } = alice
   await openHistory(alice)
   await look(page, 'Change main.typ, chapters/rooms.typ')
-  await expect(shown(page).getByRole('button', { name: 'Undo change main.typ' })).toBeEnabled()
+  await expect(shown(page).getByRole('button', { name: 'Revert main.typ' })).toBeEnabled()
   await bob.replace('chapters/rooms.typ', "Bob's rooms.\n")
 
   await restoreFile(page, 'main.typ')
@@ -742,10 +744,12 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await expect(shown(page).locator('header').first()).toContainText('1 changed file+')
   await expect(shown(page).locator('header').first()).not.toContainText('Settled-conflict')
   await expect(shown(page).getByRole('button', { name: 'Restore file main.typ' })).toBeEnabled()
-  await shown(page).getByRole('button', { name: 'chapters/rooms.typ Resolved a conflict' }).click()
+  await shown(page).getByRole('button', { name: 'chapters/rooms.typ', exact: true }).click()
   const ours = shown(page).getByRole('group', { name: 'Alice' }).last()
   await expect(ours).toBeVisible()
   await expect(shown(page).getByRole('button', { name: 'Restore file chapters/rooms.typ' })).toHaveCount(0)
+  await expect(shown(page).getByRole('link', { name: 'Open file main.typ' })).toHaveCount(1)
+  await expect(shown(page).getByRole('link', { name: 'Open file chapters/rooms.typ' })).toHaveCount(0)
   await ours.getByRole('button', { name: 'Restore this' }).click()
   await confirmRestore(page)
   await expect(page.getByText('Restored rooms.typ')).toBeVisible()

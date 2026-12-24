@@ -410,6 +410,41 @@ test("replacing all of a file's text neither drops nor adds a line break at its 
   expect(await alice.savedText('b.typ')).toBe('new\n')
 })
 
+test('typing in several files changes none of them until all have connected', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'a.typ': 'Old\n', 'b.typ': 'Old\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  await page.routeWebSocket(/\/live\?/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage(async (message) => {
+      if (message.toString().includes('b.typ')) await released
+      server.send(message)
+    })
+  })
+  await openChanges(alice, { 'a.typ': 'New\n', 'b.typ': 'New\n' }, { isOffline: true })
+  await line(page, 'New').first().click()
+  await page.keyboard.press('End')
+  // The first file has connected.
+  await expect(async () => {
+    await page.keyboard.type('!')
+    await expect(line(page, 'New!')).toHaveCount(1, { timeout: 500 })
+  }).toPass()
+  await page.keyboard.press('Backspace')
+  await line(page, 'New').first().dblclick()
+  await page.keyboard.press('ControlOrMeta+Shift+L')
+  await page.keyboard.press('x')
+  await expect(page.getByText('Still connecting. Try again in a moment')).toBeVisible()
+  expect(await shown(page)).toEqual(['-Old', '+New', '-Old', '+New'])
+
+  release()
+  await expect(async () => {
+    await page.keyboard.press('x')
+    expect(await shown(page)).toEqual(['-Old', '+x', '-Old', '+x'])
+  }).toPass()
+})
+
 test('typing before the file has connected says so', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'a.typ': 'Old\n' }, 'Alice')
   const { page } = alice
@@ -730,7 +765,7 @@ test("undoing a commit's change while someone types in the changes keeps their t
   await bob.page.goto(bob.session.workspacePage)
   await bob.page.getByRole('button', { name: /, history$/ }).click()
   await bob.page.getByRole('row', { name: 'Ban watches' }).click()
-  await bob.page.getByRole('article').getByRole('button', { name: 'Undo change a.typ' }).click()
+  await bob.page.getByRole('article').getByRole('button', { name: 'Revert a.typ' }).click()
   await expect(line(alice.page, 'No phones.')).toBeVisible()
   expect(await alice.savedText('a.typ')).toBe(notes('No phones.', 'Be early. Please.'))
 

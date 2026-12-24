@@ -60,7 +60,7 @@ export function CommittedSource({ workspace, commit, path, blob, editor, ...opti
   )
 
   if (text === null) return <NotText path={path} />
-  return files && <DiffBuffer {...options} autoFocus label={path} handle={editor} files={files} />
+  return files && <DiffBuffer {...options} isOneFile autoFocus label={path} handle={editor} files={files} />
 }
 
 /** Your name and color, for beside your cursor in other people's editors. */
@@ -133,7 +133,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, on
 
   if (state === 'gone') return <NotText path={path} />
   if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
-  return files && <DiffBuffer key={document} {...options} autoFocus label={path} handle={editor} files={files} user={user} language={language} original={original ?? null} onEdit={onEdit} />
+  return files && <DiffBuffer key={document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} original={original ?? null} onEdit={onEdit} />
 }
 
 /** A file of the session, open for as long as the component is there. */

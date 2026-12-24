@@ -59,17 +59,21 @@ test('an iPad, which says it is a Mac, keeps a place to type for its keyboard', 
   await expect(content).toHaveAttribute('contenteditable', 'true')
 })
 
-test('read only text shows the cursor only with vim keys on', async ({ openWorkspace }) => {
+test('read only text shows a steady cursor, and a block with vim keys on', async ({ openWorkspace }) => {
   const [alice] = await openWorkspace({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
   const { page } = alice
   await page.goto(alice.session.page('main.typ'))
   await page.locator('.cm-line').nth(1).click()
-  const shownCursors = page.locator('.cm-cursor, .cm-fat-cursor').filter({ visible: true })
+  /** A line, which has no width of its own and so never counts as visible. */
+  const isSteady = async () => {
+    await expect(page.locator('.cm-cursor-primary')).toHaveCSS('display', 'block')
+    await expect(page.locator('.cm-cursorLayer:not(.cm-vimCursorLayer)')).toHaveCSS('animation-name', 'none')
+  }
   const colorOf = (line: number) =>
     page.locator('.cm-diff-numbers .cm-gutterElement').filter({ hasText: String(line), visible: true }).evaluate((number) => getComputedStyle(number).color)
   await expect(page.locator('.cm-activeLineGutter').filter({ hasText: '2' })).toBeVisible()
-  await expect(shownCursors).toHaveCount(0)
-  expect(await colorOf(2)).toBe(await colorOf(1))
+  await isSteady()
+  expect(await colorOf(2)).not.toBe(await colorOf(1))
 
   await alice.toggleVim()
   await page.locator('.cm-line').nth(1).click()
@@ -85,8 +89,10 @@ test('read only text shows the cursor only with vim keys on', async ({ openWorks
   expect(await alice.text()).toBe('one\ntwo\nthree')
 
   await alice.toggleVim()
-  await expect(shownCursors).toHaveCount(0)
-  expect(await colorOf(2)).toBe(await colorOf(1))
+  await page.locator('.cm-line').nth(1).click()
+  await expect(block).toHaveCount(0)
+  await isSteady()
+  expect(await colorOf(2)).not.toBe(await colorOf(1))
 })
 
 test(':e opens files, and alone asks which', async ({ startSession }) => {

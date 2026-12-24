@@ -1,6 +1,7 @@
 import { indentWithTab } from '@codemirror/commands'
-import { codeFolding, foldGutter, unfoldEffect } from '@codemirror/language'
+import { codeFolding, foldable, foldGutter, unfoldEffect } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
+import { search, SearchQuery, setSearchQuery } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { type Command, Decoration, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLineGutter, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
@@ -11,7 +12,7 @@ import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
 
-import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
+import { changesIn, closedIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
 import { compareWith } from '@/lib/changes'
 import { colleagues, type User } from '@/lib/colleagues'
 import { commandOf } from '@/lib/cursors'
@@ -19,25 +20,27 @@ import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@
 import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { type FileMark, fileMarks, offsetOf, type Place, popupsInside, showMarks } from '@/lib/marks'
-import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
+import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, isInClosed, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
 import { lineEndingInText, typstSyntax } from '@/lib/typst-syntax'
-import { type FileAt, fileAt, typstFolding } from '@/lib/typst-folding'
+import { type FileAt, fileAt, fileFolds, typstFolding } from '@/lib/typst-folding'
 import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
-import { foldLeft, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
+import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
 import { numbering } from '@/lib/vim'
 import { IconButton } from './button'
 import { changeGutter } from './change-gutter'
 import { codeColors, codeTheme } from './code-theme'
 import { Undo } from './icons'
+import { ClosedFileDetails, type FileLink, OpenFileRow } from './file-row'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { color, font, radius, text } from './tokens.stylex'
 
-const HEADER = 30
-/** How much of the top a file's header covers. */
-const headerHeight = Facet.define<number, number>({ combine: ([height]) => height ?? 0 })
+/** Set for a tab that lists files, where the row of the file at the top stays in sight. */
+const isList = Facet.define<boolean, boolean>({ combine: ([is]) => !!is })
+/** How much of the top a file's row covers. */
+const topHeight = (editor: EditorView) => (editor.state.facet(isList) ? editor.defaultLineHeight : 0)
 const GAP = 22
 /** How many more lines a gap shows on each side at a time. */
 const MORE = 10
@@ -46,16 +49,8 @@ const styles = stylex.create({
   root: { position: 'relative', height: '100%', minHeight: 0, overflow: 'hidden' },
   editor: { height: '100%' },
   stuck: { position: 'absolute', insetInline: 0, top: 0, zIndex: 5, overflow: 'hidden' },
+  edge: { borderBottomWidth: 1, borderColor: color.line },
   covered: { visibility: 'hidden' },
-  header: {
-    display: 'flex',
-    alignItems: 'center',
-    height: HEADER,
-    paddingInline: 12,
-    backgroundColor: color.strip,
-    fontFamily: font.ui,
-    fontSize: text.body,
-  },
 })
 
 class NumberMarker extends GutterMarker {
@@ -83,21 +78,18 @@ class RowClass extends GutterMarker {
 }
 const rowClasses = { added: new RowClass('cm-diff-added'), removed: new RowClass('cm-diff-removed') }
 
-/** Where React draws a file's header; the same element for as long as the file is there. */
-class HeaderWidget extends WidgetType {
+/** Where React draws a file's row, or what comes after its path when it is closed; the same element for as long as the file is there. */
+class RowWidget extends WidgetType {
   readonly dom: HTMLElement
   constructor(dom: HTMLElement) {
     super()
     this.dom = dom
   }
-  eq(other: HeaderWidget) {
+  eq(other: RowWidget) {
     return other.dom === this.dom
   }
   toDOM() {
     return this.dom
-  }
-  get estimatedHeight() {
-    return HEADER
   }
   ignoreEvent() {
     return true
@@ -147,7 +139,7 @@ const lineLooks = {
   added: Decoration.line({ class: 'cm-diff-added' }),
   removed: Decoration.line({ class: 'cm-diff-removed' }),
   note: Decoration.line({ class: 'cm-diff-note' }),
-  closed: Decoration.line({ class: 'cm-diff-closed' }),
+  file: Decoration.line({ class: 'cm-diff-file' }),
 }
 const word = Decoration.mark({ class: 'cm-diff-word' })
 
@@ -199,6 +191,8 @@ function looksOnScreen({ state, visibleRanges }: EditorView) {
   return Decoration.set(all, true)
 }
 
+/** Lines that aren't of any file's text. */
+const notText = new Set<BufferLine['kind'] | undefined>(['note', 'file'])
 const match = Decoration.mark({ class: 'cm-diff-match' })
 
 /** Marks what `find` finds in each line on screen. */
@@ -209,7 +203,7 @@ const marking = (find: (line: string) => { from: number; to: number }[]) => {
     for (const { from, to } of visibleRanges) {
       for (let pos = from; pos <= to; ) {
         const line = state.doc.lineAt(pos)
-        if (line.from > last && state.field(rows).get(line.from)?.kind !== 'note') for (const { from, to } of find(line.text)) builder.add(line.from + from, line.from + to, match)
+        if (line.from > last && !notText.has(state.field(rows).get(line.from)?.kind)) for (const { from, to } of find(line.text)) builder.add(line.from + from, line.from + to, match)
         last = line.from
         pos = line.to + 1
       }
@@ -256,12 +250,13 @@ class GapWidget extends WidgetType {
   }
 }
 
-/** Draws the files with their headers. */
-const drawing = (headerOf: (path: string) => HTMLElement, showMore: (path: string, gap: number) => void) =>
+/** Draws the files with their rows. */
+const drawing = (rowOf: (path: string, isClosed?: boolean) => HTMLElement, showMore: (path: string, gap: number) => void) =>
   EditorView.decorations.compute([sectionsIn], (state) => {
     const all: Range<Decoration>[] = []
     for (const section of state.field(sectionsIn)) {
-      all.push(Decoration.widget({ widget: new HeaderWidget(headerOf(section.file.path)), block: true, side: -2 }).range(section.from))
+      const widget = new RowWidget(rowOf(section.file.path, section.isClosed))
+      all.push(section.isClosed ? Decoration.widget({ widget, side: 1 }).range(endOf(section)) : Decoration.widget({ widget, block: true, side: -2 }).range(section.from))
       for (const { index, pos, isBelow } of gapsOf(section)) all.push(Decoration.widget({ widget: new GapWidget(section.file.path, index, showMore), block: true, side: isBelow ? 1 : -1 }).range(pos))
       let pos = section.from
       for (const { kind, text } of section.lines) {
@@ -344,9 +339,17 @@ const openAtTop = Prec.highest(
       const cm = getCM(view)
       const state = cm?.state.vim
       if (event.key !== 'O' || event.ctrlKey || event.metaKey || !cm || !state || state.insertMode || state.visualMode) return false
-      if (state.inputState.operator || state.inputState.keyBuffer.length > 0) return false
-      const { from } = view.state.doc.lineAt(view.state.selection.main.head)
+      const { from, to } = view.state.doc.lineAt(view.state.selection.main.head)
       const sections = view.state.field(sectionsIn)
+      const { inputState } = state
+      if (!inputState.operator && /^\d*$/.test(inputState.keyBuffer.join('')) && isInClosed(view.state, from, to)) {
+        inputState.keyBuffer = []
+        inputState.prefixRepeat = []
+        // Refused, saying why.
+        view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
+        return true
+      }
+      if (inputState.operator || inputState.keyBuffer.length > 0) return false
       if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
       view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
       Vim.handleKey(cm, 'i', 'user')
@@ -355,11 +358,55 @@ const openAtTop = Prec.highest(
   }),
 )
 
-/** For a tab that lists files. */
-const listLook = EditorView.theme({ '.cm-content': { paddingBlock: '0 40vh' } })
+/** Enter or a click opens the closed file the cursor is on. Enter on the vim side is a motion, so this comes first. */
+const closedRows = (open: (view: EditorView) => boolean) =>
+  Prec.highest(
+    EditorView.domEventHandlers({
+      keydown(event, view) {
+        const vim = getCM(view)?.state.vim
+        const isCommand = vim?.visualMode || vim?.inputState.operator || vim?.inputState.keyBuffer.length
+        if (event.key !== 'Enter' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || isCommand) return false
+        return open(view)
+      },
+      click(event, view) {
+        const { target } = event
+        if (!(target instanceof Element) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.detail > 1) return false
+        const line = target.closest('.cm-diff-file')
+        if (!line || target.closest('.cm-diff-actions') || !view.state.selection.main.empty) return false
+        return view.state.doc.lineAt(view.posAtDOM(line)).from === view.state.doc.lineAt(view.state.selection.main.head).from && open(view)
+      },
+    }),
+  )
+
+/** Finding leaves out the paths of closed files, as it does those of open ones. */
+const findInText: Extension = [
+  search(),
+  EditorState.transactionExtender.of(({ effects }) => {
+    const query = effects.findLast((effect) => effect.is(setSearchQuery))?.value
+    if (!query) return null
+    const inText = new SearchQuery({ ...query, test: (_, state, from, to) => !isInClosed(state, from, to) })
+    // The Vim extension marks its own queries, and stops highlighting at one without the mark.
+    return { effects: setSearchQuery.of(Object.assign(inText, 'forVim' in query && { forVim: query.forVim })) }
+  }),
+]
+
+/** Folds from beside the text, taking the cursor out of what is folded first, as a fold opens around a cursor that is put in it. */
+const foldArrows = foldGutter({
+  domEventHandlers: {
+    click(view, { from, to }) {
+      const range = foldable(view.state, from, to)
+      const { head } = view.state.selection.main
+      if (range && head > range.from && head <= range.to) view.dispatch({ selection: { anchor: from } })
+      return false
+    },
+  },
+})
+
+/** For a tab that lists files. There is enough below for the last file's row to stay at the top when the file is closed from there. */
+const listLook = EditorView.theme({ '.cm-content': { paddingBlock: '0 var(--below)' } })
 
 const look = EditorView.theme({
-  // Headers go edge to edge, over the line numbers.
+  // Rows of files go edge to edge, over the line numbers.
   // A whole number of stripes to a line, so they run on evenly from one removed line to the next.
   '.cm-content, .cm-gutters': { lineHeight: 'round(1.65em, 2px)' },
   '.cm-gutters': { zIndex: '1' },
@@ -383,23 +430,27 @@ const look = EditorView.theme({
   '.cm-diff-match': { backgroundColor: color.warnSoft, borderRadius: '2px' },
   '.cm-diff-gap:hover': { color: color.ink },
   '.cm-diff-numbers .cm-gutterElement': { minWidth: '40px', paddingInline: '8px 10px', textAlign: 'right' },
-  '.cm-gutterElement.cm-diff-added': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
-  '.cm-gutterElement.cm-diff-removed': { backgroundColor: color.diffDeletedNumber, color: color.diffDeleted },
-  '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)': { position: 'relative' },
+  '.cm-gutterElement.cm-diff-added': { backgroundImage: `linear-gradient(${color.diffAddedNumber}, ${color.diffAddedNumber})`, color: color.diffAdded },
+  '.cm-gutterElement.cm-diff-removed': { backgroundImage: `linear-gradient(${color.diffDeletedNumber}, ${color.diffDeletedNumber})`, color: color.diffDeleted },
+  '.cm-diff-numbers .cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)': { position: 'relative' },
   '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)::before': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '6px' },
-  '.cm-gutterElement.cm-diff-added::before': { backgroundColor: color.diffAdded },
+  '.cm-diff-numbers .cm-gutterElement.cm-diff-added::before': { backgroundColor: color.diffAdded },
   // Striped, as in the gutter of the editor.
-  '.cm-gutterElement.cm-diff-removed::before': { backgroundImage: `linear-gradient(0deg, transparent 50%, ${color.diffDeleted} 50%)`, backgroundSize: '2px 2px' },
-  '.cm-line.cm-diff-added': { backgroundColor: color.diffAddedLine },
-  '.cm-line.cm-diff-removed': { backgroundColor: color.diffDeletedLine },
+  '.cm-diff-numbers .cm-gutterElement.cm-diff-removed::before': { backgroundImage: `linear-gradient(0deg, transparent 50%, ${color.diffDeleted} 50%)`, backgroundSize: '2px 2px' },
+  // Drawn over the color of the line the cursor is in.
+  '.cm-line.cm-diff-added': { backgroundImage: `linear-gradient(${color.diffAddedLine}, ${color.diffAddedLine})` },
+  '.cm-line.cm-diff-removed': { backgroundImage: `linear-gradient(${color.diffDeletedLine}, ${color.diffDeletedLine})` },
   '.cm-diff-added .cm-diff-word': { backgroundColor: color.diffAddedWord },
   '.cm-diff-removed .cm-diff-word': { backgroundColor: color.diffDeletedWord },
   '.cm-line.cm-diff-note': { color: color.ink3, fontFamily: font.ui },
-  '.cm-line.cm-diff-closed': { height: '0', overflow: 'hidden' },
+  '.cm-line.cm-diff-file': { position: 'relative', fontWeight: '600', cursor: 'pointer' },
+  '.cm-diff-file:not(.cm-activeLine):hover, .cm-diff-row:hover': { backgroundImage: `linear-gradient(${color.hover}, ${color.hover})` },
+  '.cm-diff-actions': { opacity: '0' },
+  ':is(.cm-diff-row, .cm-diff-file):hover .cm-diff-actions, .cm-diff-file.cm-activeLine .cm-diff-actions, .cm-diff-actions:focus-within': { opacity: '1' },
   '.cm-line:has(> .cm-diff-undo)': { position: 'relative' },
   '.cm-diff-undo': { position: 'absolute', top: '0', right: '6px', display: 'flex', borderRadius: radius.inner, backgroundColor: color.panel, opacity: '0' },
   '.cm-diff-pointed .cm-diff-undo, .cm-diff-undo:focus-within': { opacity: '1' },
-  '@media (hover: none)': { '.cm-diff-undo': { opacity: '1' } },
+  '@media (hover: none)': { '.cm-diff-undo, .cm-diff-actions': { opacity: '1' } },
   '.cm-foldPlaceholder': { margin: '0', padding: '0 6px', fontFamily: font.ui, fontSize: text.small, cursor: 'pointer' },
 })
 
@@ -564,26 +615,31 @@ const numbers = gutter({
   initialSpacer: () => new NumberMarker(999, 'same'),
 })
 
-function viewOf(editor: EditorView): View | null {
+/** What is folded in an open file, to fold it again. */
+function foldsLeftIn(state: EditorState, section: Section): Left['folds'] {
+  const text = foldedTextIn(section)
+  if (!text) return []
+  const sections = state.field(sectionsIn)
+  return [{ text: text.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }]
+}
+
+/** `waiting` is what to fold in files that are closed. */
+function viewOf(editor: EditorView, waiting: Left['folds']): View | null {
   const { state } = editor
   const sections = state.field(sectionsIn)
   if (sections.length === 0) return null
   const { scrollTop } = editor.scrollDOM
   const first = editor.lineBlockAtHeight(scrollTop)
-  const row = rowAtTop(editor, state.facet(headerHeight))
+  const row = rowAtTop(editor, topHeight(editor))
   // A file's first line can have more rows, which are places in its text.
-  const isAbove = sections.some(({ from }) => from === first.from) && row <= first.from
+  const isAbove = sections.some(({ from, isClosed }) => from === first.from && (isClosed || row <= first.from))
   return {
     kind: 'left',
     ...selectionsLeft(state, (pos, side) => pointAt(sections, pos, side)),
     top: pointAt(sections, isAbove ? first.from : row),
     above: isAbove ? scrollTop - first.top : undefined,
-    folds: sections.flatMap((section) => {
-      const text = foldedTextIn(section)
-      if (!text) return []
-      return { text: text.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
-    }),
-    files: sections.map(({ file }) => ({ path: file.path, isClosed: file.kind === 'closed' })),
+    folds: [...sections.flatMap((section) => foldsLeftIn(state, section)), ...waiting],
+    files: sections.map(({ file, isClosed }) => ({ path: file.path, isClosed: !!isClosed })),
   }
 }
 
@@ -598,8 +654,12 @@ type Props = {
   /** Where vim's Ctrl+O goes, and what it calls this. Leave out to keep it in here. */
   jumps?: { list: Jumps; key: string }
   onVimMode?: (mode: string) => void
-  /** For a tab that lists files. The one file of another tab has no header, and what changed in it is marked beside it. */
-  header?: (file: BufferFile) => ReactNode
+  /** The files that are closed at first. A new object closes them again. Leave out to have them as they were left. */
+  closedAtFirst?: ReadonlySet<string>
+  /** Buttons in a file's row. */
+  actions?: (file: BufferFile) => ReactNode
+  /** Reads a file that is open; draws nothing itself. */
+  read?: (path: string) => ReactNode
   /** What the one file is compared with; null until it is known. */
   original?: string | null
   /** Puts the cursor here in the one file and scrolls to it; a new object each time, even for the same place. */
@@ -608,7 +668,7 @@ type Props = {
   onCursor?: (place: Place) => void
   /** Takes the focus once it is there. */
   autoFocus?: boolean
-  /** Shown between a file's header and its text. */
+  /** Shown between an open file's row and its text. */
   below?: (file: BufferFile) => ReactNode
   /** Asks for this many more lines on both sides of a gap in a file, counted from 0 for the one above its first excerpt. */
   onShowMore?: (path: string, gap: number, lines: number) => void
@@ -618,6 +678,17 @@ type Props = {
   marks?: FileMark[]
   handle?: Ref<DiffBufferHandle>
 } & (
+  | {
+      /** Shows one file, all of it, so the text here is that file's. It has no row and can't be closed, and what changed in it is marked beside it. */
+      isOneFile: true
+      linkTo?: undefined
+    }
+  | {
+      isOneFile?: false
+      /** Opens a file by itself, if there is one. */
+      linkTo: (file: BufferFile) => FileLink | null
+    }
+) & (
   | {
       files: BufferFile[]
       readOnly?: undefined
@@ -662,8 +733,9 @@ export type DiffBufferHandle = {
   replaceAll: (insert: string) => number
 }
 
-/** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false, files, jump, savedView, vimKeys = false, relativeNumbers = false, jumps, readOnly, onUndo, user, language, onEdit, onVimMode, header, below, onShowMore, find, marks, handle }: Props) {
+/** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. A closed file is one line of it. */
+export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor, autoFocus = false, files, jump, savedView, vimKeys = false, relativeNumbers = false, jumps, readOnly, onUndo, user, language, onEdit, onVimMode, closedAtFirst, linkTo, actions, read: reader, below, onShowMore, find, marks, handle }: Props) {
+  const root = useRef<HTMLDivElement>(null)
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
@@ -672,25 +744,38 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
   const [comparing] = useState(() => new Compartment())
   const [reading] = useState(() => new Compartment())
   const [writing] = useState(() => new Compartment())
-  /** It is one file, all of it, so the text here is that file's. */
-  const isOneFile = header === undefined
   const [headers] = useState(() => new Map<string, HTMLElement>())
   const [stuck, setStuck] = useState<{ path: string; shift: number } | null>(null)
   const isHeld = useRef(false)
-  /** How it was left, and the texts that have their folds back. */
-  const back = useRef<{ view: Left; came: Set<string>; isPlaced: boolean } | null>(null)
-  const isAllHere = files.every(({ isLoading }) => !isLoading)
+  /** How it was left. */
+  const back = useRef<{ view: Left; isPlaced: boolean } | null>(null)
+  /** What to fold in texts that aren't there: those of closed files, and those still to come. */
+  const waiting = useRef<Left['folds']>([])
+  const without = (paths: ReadonlySet<string>, path: string | undefined) => (path !== undefined && paths.has(path) ? new Set([...paths].filter((other) => other !== path)) : paths)
+  const [closed, setClosed] = useState((): ReadonlySet<string> => {
+    const left = savedView?.view()
+    const wasClosed = left?.kind === 'left' ? left.files?.filter(({ isClosed }) => isClosed).map(({ path }) => path) : []
+    return without(closedAtFirst ?? new Set(wasClosed), jump?.path)
+  })
+  const [asked, setAsked] = useState({ closedAtFirst, jump })
+  if (asked.closedAtFirst !== closedAtFirst || asked.jump !== jump) {
+    setAsked({ closedAtFirst, jump })
+    setClosed((old) => without((asked.closedAtFirst !== closedAtFirst && closedAtFirst) || old, jump && asked.jump !== jump ? jump.path : undefined))
+  }
+  /** Files opened with all else unfolded, whose texts are still to come. */
+  const unfolding = useRef(new Set<string>())
+  const isAllHere = files.every(({ isLoading, path }) => !isLoading || closed.has(path))
 
-  function headerOf(path: string) {
-    let dom = headers.get(path)
+  function rowOf(path: string, isClosed = false) {
+    const key = `${isClosed ? 'closed' : 'open'} ${path}`
+    let dom = headers.get(key)
     if (!dom) {
-      dom = document.createElement('div')
-      dom.className = 'cm-diff-header'
-      headers.set(path, dom)
+      dom = document.createElement(isClosed ? 'span' : 'div')
+      dom.className = isClosed ? 'cm-diff-info' : 'cm-diff-header'
+      headers.set(key, dom)
     }
     return dom
   }
-  for (const { path } of files) headerOf(path)
 
   const [undo] = useState(() => new UndoAcross(() => (view.current ? liveTexts(view.current.state) : [])))
 
@@ -714,8 +799,10 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     replaceAll: (insert) => {
       const editor = view.current
       if (!editor || !find) return 0
-      const canChange = editor.state.field(sectionsIn).filter(({ file }) => file.canEdit)
-      const changes = [...rowsOf(canChange)].flatMap(([start, { kind, text }]) => (kind === 'note' ? [] : find(text).map(({ from, to }) => ({ from: start + from, to: start + to, insert }))))
+      const fixed = files.filter(({ path, canEdit }) => closed.has(path) && !canEdit)
+      if (closed.size > fixed.length) fold(new Set(fixed.map(({ path }) => path)))
+      const canChange = editor.state.field(sectionsIn).filter(({ file, isClosed }) => file.canEdit && !isClosed)
+      const changes = [...rowsOf(canChange)].flatMap(([start, { kind, text }]) => (notText.has(kind) ? [] : find(text).map(({ from, to }) => ({ from: start + from, to: start + to, insert }))))
       // What is typed just before or after is a step of its own.
       undo.stopCapturing()
       if (changes.length > 0) editor.dispatch({ changes, userEvent: 'input.replace.all' })
@@ -724,7 +811,58 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     },
   }))
 
-  /** Keeps the header of the file at the top in sight, until the next one pushes it out. */
+  function draw(editor: EditorView, next: ReadonlySet<string>) {
+    const closing = editor.state.field(sectionsIn).filter(({ file, isClosed }) => !isClosed && next.has(file.path))
+    waiting.current.push(...closing.flatMap((section) => foldsLeftIn(editor.state, section)))
+    editor.dispatch(showFiles(editor.state, files, next))
+  }
+
+  /** Closes just these files. The row of the one at `path` stays where it is, or comes into sight. */
+  function fold(next: ReadonlySet<string>, path?: string) {
+    const editor = view.current
+    if (!editor) return
+    letGo()
+    for (const closing of next) unfolding.current.delete(closing)
+    const topOf = () => {
+      const section = editor.state.field(sectionsIn).find(({ file }) => file.path === path)
+      return section ? editor.lineBlockAt(section.from).top : 0
+    }
+    const under = Math.max(topOf() - editor.scrollDOM.scrollTop, 0)
+    draw(editor, next)
+    setClosed(next)
+    restore(editor)
+    if (path !== undefined) editor.scrollDOM.scrollTop = topOf() - under
+    stick(editor)
+  }
+
+  /** Closes or opens a file from its row, with the cursor then on it or at the start of its text. */
+  function toggle(path: string) {
+    const editor = view.current
+    const section = editor?.state.field(sectionsIn).find(({ file }) => file.path === path)
+    if (!editor || !section) return
+    editor.dispatch({ selection: { anchor: section.from }, userEvent: 'select' })
+    fold(section.isClosed ? without(closed, path) : new Set(closed).add(path), path)
+    editor.focus()
+  }
+
+  const sectionAtCursor = ({ state }: EditorView) => state.field(sectionsIn).findLast(({ from }) => from <= state.selection.main.head)
+  const foldFiles = useEffectEvent((what: 'open' | 'close' | 'openAll' | 'closeAll' | 'show', editor: EditorView): boolean => {
+    const at = sectionAtCursor(editor)
+    if (!at) return false
+    const { file, isClosed } = at
+    if (what === 'show') linkTo?.(file)?.follow()
+    else if (what === 'openAll') {
+      waiting.current = []
+      fold(new Set(), file.path)
+      unfolding.current = new Set(files.filter(({ isLoading }) => isLoading).map(({ path }) => path))
+    }
+    else if (what === 'closeAll') fold(new Set(files.map(({ path }) => path)), file.path)
+    else if (!isClosed !== (what === 'close')) return false
+    else toggle(file.path)
+    return true
+  })
+
+  /** Keeps the row of the open file at the top in sight, until the next one pushes it out. */
   function stick(editor: EditorView) {
     if (isOneFile) return
     const sections = editor.state.field(sectionsIn)
@@ -732,9 +870,11 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     const { from } = editor.lineBlockAtHeight(top)
     const at = sections.findLastIndex((s) => s.from <= from)
     if (at < 0) return setStuck(null)
+    if (sections[at].isClosed || editor.lineBlockAt(sections[at].from).top >= top) return setStuck(null)
     const next = sections[at + 1]
-    const room = next ? editor.lineBlockAt(next.from).top - top : HEADER
-    const shift = Math.min(0, Math.round(room) - HEADER)
+    const height = editor.defaultLineHeight
+    const room = next ? editor.lineBlockAt(next.from).top - top : height
+    const shift = Math.min(0, Math.round(room - height))
     const { path } = sections[at].file
     setStuck((old) => (old?.path === path && old.shift === shift ? old : { path, shift }))
   }
@@ -742,36 +882,35 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
 
   /** Scrolls to the row that was at the top. */
   function goBack(editor: EditorView) {
-    const header = editor.state.facet(headerHeight)
     const sections = editor.state.field(sectionsIn)
     const top = back.current && posOf(sections, back.current.view.top)
     if (top === null) return
     if (sections.some(({ from }) => from === top)) {
       const block = editor.lineBlockAt(top)
+      const covered = sections.some(({ from, isClosed }) => isClosed && from === top) ? 0 : topHeight(editor)
       // What is above the text can still be loading, and grow.
-      editor.scrollDOM.scrollTop = block.top + Math.min(back.current?.view.above ?? 0, Math.max(0, block.height - header))
+      editor.scrollDOM.scrollTop = block.top + Math.min(back.current?.view.above ?? 0, Math.max(0, block.height - covered))
       return
     }
     const now = editor.coordsAtPos(top)?.top
-    if (now !== undefined && Math.abs(now - editor.scrollDOM.getBoundingClientRect().top - header) < 2) return
+    if (now !== undefined && Math.abs(now - editor.scrollDOM.getBoundingClientRect().top - topHeight(editor)) < 2) return
     editor.dispatch({ effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 0 }) })
   }
 
   /** Puts back what can be, now that more files are there. */
   function restore(editor: EditorView) {
     const left = back.current
-    if (!left) return
     const sections = editor.state.field(sectionsIn)
-    const came = sections.filter((section) => {
-      const text = JSON.stringify(foldedTextIn(section)?.id)
-      if (!text || left.came.has(text)) return false
-      left.came.add(text)
-      return true
-    })
-    const selection = left.isPlaced || !isHeld.current ? null : selectionOf(left.view, (point) => posOf(sections, point))
+    const isFor = (section: Section, { text }: Left['folds'][number]) => {
+      const shown = foldedTextIn(section)
+      return !!shown && isSameText(text, shown.id)
+    }
+    const came = sections.filter((section) => waiting.current.some((folds) => isFor(section, folds)))
+    const selection = !left || left.isPlaced || !isHeld.current ? null : selectionOf(left.view, (point) => posOf(sections, point))
     // Files that are still loading can have more of it.
-    if (selection && isAllHere) left.isPlaced = true
-    const effects = foldAsLeft(editor.state, left.view, came, selection ?? undefined)
+    if (left && selection && isAllHere) left.isPlaced = true
+    const effects = foldAsLeft(editor.state, waiting.current, came, selection ?? undefined)
+    waiting.current = waiting.current.filter((folds) => !came.some((section) => isFor(section, folds)))
     if (selection || effects.length > 0) editor.dispatch({ selection: selection ?? undefined, effects })
   }
 
@@ -801,7 +940,11 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     const spec = showChanged(view.current.state, event.target, isUndo, vimKeys, editsOf(event.delta))
     if (spec) view.current.dispatch(spec)
     const file = isUndo && files.find((f) => liveTextOf(f) === event.target)
-    if (file) onEdit?.([file.path])
+    if (!file) return
+    // One undo can open several files before the next render.
+    const now = closedIn(view.current.state.field(sectionsIn))
+    if (now.has(file.path)) fold(without(now, file.path))
+    onEdit?.([file.path])
   })
   useEffect(() => {
     const texts = files.flatMap((file) => liveTextOf(file) ?? [])
@@ -820,23 +963,41 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     openAtTop,
     reading.of(readOnly === undefined ? [] : readOnlyText(readOnly)),
     undoing.of([]),
-    isOneFile ? [] : [headerHeight.of(HEADER), EditorView.scrollMargins.of(() => ({ top: HEADER }))],
+    isList.of(!isOneFile),
+    EditorView.scrollMargins.of((editor) => ({ top: topHeight(editor) })),
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
     sharedUndo(undo),
     cursorSteps(undo, cursorPlaces),
     numbersShown,
     typstFolding,
+    isOneFile
+      ? []
+      : [
+          fileFolds.of({
+            open: (editor) => foldFiles('open', editor),
+            close: (editor) => foldFiles('close', editor),
+            openAll: () => view.current && foldFiles('openAll', view.current),
+            closeAll: () => view.current && foldFiles('closeAll', view.current),
+            show: (editor) => foldFiles('show', editor),
+          }),
+          closedRows((editor) => foldFiles('open', editor)),
+        ],
     counting.of(isRelative.of(relativeNumbers)),
     sectionsIn,
     rows,
-    isOneFile ? oneFile(files[0].path) : [drawing(headerOf, (path, gap) => showMore(path, gap)), coloring, typstData, fileAt.of(typstAt)],
+    isOneFile ? oneFile(files[0].path) : [drawing(rowOf, (path, gap) => showMore(path, gap)), coloring, typstData, fileAt.of(typstAt)],
     find ? marking(find) : [],
     editing,
     hints,
+    // Before the search keys, one of which is Ctrl+G too.
     keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }]),
     editorSetup,
-    isOneFile ? [changeGutter, comparing.of(compareWith(original ?? null)), numbers, highlightActiveLineGutter(), foldGutter()] : [numbers, folding, listLook],
+    isOneFile ? [changeGutter, comparing.of(compareWith(original ?? null))] : [],
+    numbers,
+    highlightActiveLineGutter(),
+    foldArrows,
+    isOneFile ? [] : [findInText, folding, listLook],
     showMatches,
     keymap.of([indentWithTab]),
     EditorView.lineWrapping,
@@ -853,8 +1014,9 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
       if (update.docChanged) queueMicrotask(() => settled(update.view))
       if (update.selectionSet || update.docChanged) cursorMoved(update.state)
       if (!update.geometryChanged) return
-      const { dom } = update.view
-      dom.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
+      const { dom, scrollDOM, defaultLineHeight } = update.view
+      root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - defaultLineHeight, 0)}px`)
+      root.current?.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
       queueMicrotask(() => {
         if (view.current !== update.view) return
         jumped(update.view)
@@ -916,10 +1078,11 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
   }, [canUndo, undoing])
 
   // Until everything is there it isn't as it was left, unless the person already moved.
-  const read = useEffectEvent(() => (view.current && (isAllHere || !isHeld.current) ? viewOf(view.current) : null))
+  const read = useEffectEvent(() => (view.current && (isAllHere || !isHeld.current) ? viewOf(view.current, waiting.current) : null))
   const start = useEffectEvent(() => {
     const left = savedView?.view()
-    back.current = left?.kind === 'left' ? { view: left, came: new Set(), isPlaced: !!jump } : null
+    back.current = left?.kind === 'left' ? { view: left, isPlaced: !!jump } : null
+    waiting.current = left?.kind === 'left' ? [...left.folds] : []
     isHeld.current = true
     return savedView?.follow(() => read())
   })
@@ -927,18 +1090,17 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
   useLayoutEffect(() => start(), [savedView])
 
   const show = useEffectEvent((editor: EditorView) => {
-    const isOpen = editor.state.field(sectionsIn).some(({ file }) => file.path === stuck?.path && file.kind !== 'closed')
-    editor.dispatch(showFiles(editor.state, files))
+    draw(editor, closed)
     restore(editor)
+    const came = editor.state.field(sectionsIn).filter(({ source, file }) => source && unfolding.current.delete(file.path))
+    const folds = came.flatMap((section) => foldsIn(editor.state, section.from, endOf(section)))
+    if (folds.length > 0) editor.dispatch({ effects: folds.map((range) => unfoldEffect.of(range)) })
     reveal(editor)
-    const top = editor.state.field(sectionsIn).find(({ file }) => file.path === stuck?.path)
-    // Closed from the header that was kept in sight.
-    if (isOpen && top?.file.kind === 'closed') editor.scrollDOM.scrollTop = editor.lineBlockAt(top.from).top
     stick(editor)
   })
   useEffect(() => {
     if (view.current) show(view.current)
-  }, [files])
+  }, [files, closed])
 
   // Once the files are there, as places in them move with every change to the text.
   const placeAtStart = useEffectEvent((editor: EditorView) => {
@@ -970,35 +1132,42 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     if (back.current) back.current.isPlaced = true
     if (view.current) jumped(view.current)
   }, [jump])
-  // What is below a header can grow at any time, as when an image loads.
+  // What is below a file's row can grow at any time, as when an image loads.
   useEffect(() => {
     const observer = new ResizeObserver(() => view.current?.requestMeasure())
-    for (const { path } of files) observer.observe(headers.get(path)!)
+    for (const [, dom] of headers) observer.observe(dom)
     return () => observer.disconnect()
-  }, [files, headers])
+  }, [files, closed, headers])
   // Files above may still be loading; stay at the file until the person moves.
-  const letGo = () => {
+  function letGo() {
     isHeld.current = false
   }
 
   const top = stuck && files.find((f) => f.path === stuck.path)
-  const row = (file: BufferFile) => <div {...stylex.props(styles.header)}>{header?.(file)}</div>
+  const rowProps = (file: BufferFile) => ({ file, onToggle: () => toggle(file.path), link: linkTo?.(file) ?? null, actions: actions?.(file) })
   return (
-    <div onWheel={letGo} onTouchMove={letGo} onPointerDown={letGo} onKeyDown={letGo} {...stylex.props(styles.root)}>
+    <div ref={root} onWheel={letGo} onTouchMove={letGo} onPointerDown={letGo} onKeyDown={letGo} {...stylex.props(styles.root)}>
       <div ref={parent} {...stylex.props(styles.editor)} />
       {top && (
-        <div inert={stuck.shift < 0} style={{ transform: `translateY(${stuck.shift}px)` }} {...stylex.props(styles.stuck)}>
-          {row(top)}
+        <div inert={stuck.shift < 0} style={{ transform: `translateY(${stuck.shift}px)` }} {...stylex.props(styles.stuck, styles.edge)}>
+          <OpenFileRow {...rowProps(top)} />
         </div>
       )}
       {!isOneFile && files.map((file) =>
-        createPortal(
-          <>
-            <div {...stylex.props(file === top && styles.covered)}>{row(file)}</div>
-            {below?.(file)}
-          </>,
-          headers.get(file.path)!,
-          file.path,
+        closed.has(file.path) ? (
+          createPortal(<ClosedFileDetails {...rowProps(file)} />, rowOf(file.path, true), `closed ${file.path}`)
+        ) : (
+          createPortal(
+            <>
+              {reader?.(file.path)}
+              <div {...stylex.props(file === top && styles.covered)}>
+                <OpenFileRow {...rowProps(file)} />
+              </div>
+              {below?.(file)}
+            </>,
+            rowOf(file.path),
+            file.path,
+          )
         ),
       )}
     </div>

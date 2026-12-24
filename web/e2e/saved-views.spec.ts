@@ -1,7 +1,7 @@
 /** A tab comes back as it was left: the cursor, the row at the top and what is folded. */
 import type { Page } from '@playwright/test'
 
-import { expect, test } from './support/fixtures.ts'
+import { canType, expect, test } from './support/fixtures.ts'
 
 const LINES = Array.from({ length: 200 }, (_, i) => `Line ${i + 1}`)
 const LONG = ['= Folded', 'hidden', '= Rest', ...LINES].join('\n')
@@ -204,6 +204,8 @@ test('the changes come back with every cursor when their files load one after th
   await page.goto(`${alice.session.workspacePage}?changes`)
   const lines = page.locator('.cm-line:not(.cm-diff-removed)', { hasText: /needle|found/ })
   await expect(lines).toHaveText(['needle', 'needle'])
+  // Until the files have connected, typing is refused with a message.
+  await expect.poll(() => canType(page)).toBe(true)
   await lines.first().dblclick()
   await page.keyboard.press('ControlOrMeta+Shift+L')
   await page.keyboard.type('found')
@@ -220,7 +222,10 @@ test('the changes come back with every cursor when their files load one after th
   await expect(lines).toHaveText(['found'])
   load()
   await expect(lines).toHaveText(['found', 'found'])
+  await expect.poll(() => canType(page)).toBe(true)
   await page.locator('.cm-content').focus()
+  // The editor puts the browser's own cursor in the text some milliseconds after it gets the focus.
+  await expect.poll(() => page.evaluate(() => getSelection()?.rangeCount)).toBe(1)
   await page.keyboard.type('!')
   await expect(lines).toHaveText(['found!', 'found!'])
 })
@@ -257,7 +262,7 @@ test("a commit's changes come back as they were left, also after a reload", asyn
   await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
   await expect(folds(page)).toHaveCount(4)
 
-  const toggle = (name: string) => page.getByRole('article').getByRole('button', { name, expanded: name === 'a.typ' })
+  const toggle = (name: string) => page.getByRole('article').getByRole('button', { name, exact: true, expanded: name === 'a.typ' })
   await toggle('a.typ').first().click()
   await expect(folds(page)).toHaveCount(2)
   await folds(page).first().click()
@@ -277,7 +282,7 @@ test("a commit's changes come back as they were left, also after a reload", asyn
   await page.reload()
   await isAsLeft()
   await page.locator('.cm-scroller').first().evaluate((scroller) => scroller.scrollTo(0, 0))
-  await expect(page.getByRole('article').getByRole('heading', { name: 'a.typ' }).getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByRole('article').getByRole('button', { name: 'a.typ', exact: true })).toHaveAttribute('aria-expanded', 'false')
 })
 
 test("a commit opened from a file's history keeps that file first after a reload", async ({ startSession }) => {
@@ -289,7 +294,7 @@ test("a commit opened from a file's history keeps that file first after a reload
   await alice.open('b.typ')
   await page.getByRole('button', { name: 'File history' }).click()
   await page.getByRole('row', { name: 'Change two files' }).click()
-  const header = (path: string) => page.getByRole('article').getByRole('heading', { level: 3 }).getByRole('button', { name: path })
+  const header = (path: string) => page.getByRole('article').getByRole('button', { name: path, exact: true })
   const isAsLeft = async () => {
     // Nothing is saved before the text is there.
     await expect(editor(page)).toContainText('B, more')

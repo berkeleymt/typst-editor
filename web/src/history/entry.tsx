@@ -14,12 +14,12 @@ import { ImageDiff } from '@/ui/image-diff'
 import { Menu } from '@/ui/menu'
 import { shared } from '@/ui/styles'
 import { color, text } from '@/ui/tokens.stylex'
-import { LineCounts } from '@/workspace/line-counts'
-import { FileHeader } from './file-header'
+import { LineCounts } from '@/ui/line-counts'
+import { FileActions, statusOf, useIsThere } from './file-actions'
 import { personOf } from './person'
 import { useRestore } from './restore'
 import { SettledConflict } from './settled-conflict'
-import { type FinishedFile, sidesOf, useFileAt } from './use-file-at'
+import { type FinishedFile, useFileAt } from './use-file-at'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
@@ -53,12 +53,15 @@ type Props = {
   relativeNumbers: boolean
   onVimMode: (mode: string) => void
   onShowFile: (path: string) => void
+  /** Opens a file by itself, as it was then. */
+  onOpen: (path: string) => void
+  hrefOf: (path: string) => string
   /** Opens the list of uncommitted changes, with a file behind it if there is one. */
   onOpenChanges: (path?: string) => void
 }
 
 /** What one commit changed, or one saved text, as one text to read. */
-export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpenChanges }: Props) {
+export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpen, hrefOf, onOpenChanges }: Props) {
   const { restore: put, undo: takeBack, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
@@ -71,33 +74,34 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
   const atFirst = () => {
     const files = aboutFirst(filesOf(entry), isAbout)
     const about = files.filter(isAbout)
-    return { files, open: new Set((about.length > 0 ? about : files).slice(0, OPEN_AT_FIRST).map(({ path }) => path)), jump: isAsked && about.length > 0 ? { path: about[0].path } : undefined }
+    const open = new Set((about.length > 0 ? about : files).slice(0, OPEN_AT_FIRST))
+    return { files, closed: new Set(files.filter((file) => !open.has(file)).map(({ path }) => path)), jump: isAsked && about.length > 0 ? { path: about[0].path } : undefined }
   }
-  const [{ files, open, jump }, setList] = useState(() => {
+  const [{ files, closed, jump }, setList] = useState(() => {
     const view = savedView.view()
     const left = view.kind === 'left' && !isAsked ? view.files : undefined
     if (!left) return atFirst()
     const place = new Map(left.map(({ path }, i) => [path, i]))
     const files = [...filesOf(entry)].sort((a, b) => (place.get(a.path) ?? left.length) - (place.get(b.path) ?? left.length))
-    return { files, open: new Set(left.filter(({ isClosed }) => !isClosed).map(({ path }) => path)), jump: undefined }
+    return { files, closed: undefined, jump: undefined }
   })
   const [lastOpenedFor, setLastOpenedFor] = useState(openedFor)
   if (openedFor !== lastOpenedFor) {
     setLastOpenedFor(openedFor)
     if (isAsked) setList(atFirst())
   }
-  const toggle = (path: string) => setList(({ open, ...list }) => ({ ...list, open: open.has(path) ? new Set([...open].filter((other) => other !== path)) : new Set(open).add(path) }))
+  const fileAt = (path: string) => files.find((file) => file.path === path)!
+  const isThere = useIsThere(slug, entry, files)
 
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   const shown = useMemo(
     () =>
       files.map((file): FinishedFile => {
         const { path } = file
-        const { before, now } = sidesOf(entry, file)
-        if (!open.has(path)) return { path, kind: 'closed', id: (now ?? before)! }
-        return loaded.get(path) ?? { path, kind: 'note', note: 'Loading…', isLoading: true }
+        const about = { from: file.kind === 'renamed' ? file.from : undefined, counts: entry.kind === 'commit' ? entry.lines[path] : undefined, status: statusOf(entry, file) }
+        return { ...(loaded.get(path) ?? { path, kind: 'note', note: 'Loading…', isLoading: true }), ...about }
       }),
-    [entry, files, open, loaded],
+    [entry, files, loaded],
   )
   const conflict = entry.kind === 'commit' ? entry.resolved : null
   return (
@@ -138,7 +142,6 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
           {entry.kind === 'commit' && <LineCounts {...totalLines(Object.values(entry.lines))} />}
         </div>
       </header>
-      {files.map((file) => open.has(file.path) && <LoadedFile key={file.path} slug={slug} entry={entry} file={file} onLoaded={setLoaded} />)}
       <div {...stylex.props(styles.files)}>
         {files.length === 0 ? (
           <p {...stylex.props(styles.none)}>This commit changed no files.</p>
@@ -153,13 +156,13 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
             relativeNumbers={relativeNumbers}
             onVimMode={onVimMode}
             onUndo={undo && !isRestoring ? ({ path, lines }) => undo({ path, commit: entry.id, change: lines }) : undefined}
-            header={({ path }) => {
-              const file = files.find((f) => f.path === path)!
-              return <FileHeader slug={slug} entry={entry} file={file} isOpen={open.has(path)} onToggle={() => toggle(path)} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />
-            }}
+            closedAtFirst={closed}
+            read={(path) => <LoadedFile slug={slug} entry={entry} file={fileAt(path)} onLoaded={setLoaded} />}
+            linkTo={({ path }) => (entry.kind === 'saved' || !isThere(fileAt(path)) ? null : { label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })}
+            actions={({ path }) => <FileActions entry={entry} file={fileAt(path)} isThere={isThere(fileAt(path))} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
             below={({ path, images }) => (
               <>
-                {conflict?.paths.includes(path) && open.has(path) && <SettledConflict slug={slug} conflict={conflict} path={path} onRestore={restore} isRestoring={isRestoring} />}
+                {conflict?.paths.includes(path) && <SettledConflict slug={slug} conflict={conflict} path={path} onRestore={restore} isRestoring={isRestoring} />}
                 {images && <ImageDiff path={path} {...images} />}
               </>
             )}

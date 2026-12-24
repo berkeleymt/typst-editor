@@ -28,6 +28,19 @@ function fileOf(state: EditorState, { from }: Line) {
   return find ? find(state, from) : wholeText(state)
 }
 
+/** Opens and closes whole files in an editor that shows several, where a file is a fold around all of its sections. */
+export type FileFolds = {
+  /** Opens the closed file the cursor is on; false if it isn't on one. */
+  open: (view: EditorView) => boolean
+  /** Closes the file the cursor is in; false if there is none that is open. */
+  close: (view: EditorView) => boolean
+  openAll: () => void
+  closeAll: () => void
+  /** Shows the file the cursor is in by itself. */
+  show: (view: EditorView) => void
+}
+export const fileFolds = Facet.define<FileFolds, FileFolds | undefined>({ combine: ([folds]) => folds })
+
 /** Where the section under a heading ends: before the next heading that isn't inside it. Null if the line is no heading. */
 function sectionEnd(state: EditorState, heading: Line): number | null {
   const level = headingLevel(state, heading)
@@ -102,10 +115,24 @@ function foldAround(view: EditorView): boolean {
   return false
 }
 
-const toggleAround = (view: EditorView) => unfoldCode(view) || foldAround(view)
+const filesOf = ({ state }: EditorView) => state.facet(fileFolds)
+const open = (view: EditorView) => filesOf(view)?.open(view) || unfoldCode(view)
+const close = (view: EditorView) => foldAround(view) || filesOf(view)?.close(view)
 
-// Vim's fold keys, which the vim extension leaves out.
-for (const [keys, command] of Object.entries({ za: toggleAround, zc: foldAround, zo: unfoldCode, zM: foldAll, zR: unfoldAll })) {
+const commands = {
+  za: (view: EditorView) => open(view) || close(view),
+  zc: close,
+  zo: open,
+  zM: (view: EditorView) => (filesOf(view) ? filesOf(view)!.closeAll() : foldAll(view)),
+  zR: (view: EditorView) => {
+    filesOf(view)?.openAll()
+    unfoldAll(view)
+  },
+  gf: (view: EditorView) => filesOf(view)?.show(view),
+}
+
+// Vim's keys for folds and files, which the vim extension leaves out.
+for (const [keys, command] of Object.entries(commands)) {
   Vim.defineAction(keys, (cm: CodeMirror) => void command(cm.cm6))
   Vim.mapCommand(keys, 'action', keys, {}, { context: 'normal' })
 }

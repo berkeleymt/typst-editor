@@ -851,6 +851,8 @@ function Workspace({ slug }: { slug: string }) {
         relativeNumbers={relative}
         onVimMode={setVimMode}
         onShowFile={(path) => showHistory({ kind: 'file', path })}
+        onOpen={(path) => follow(fileIn(commit, path))}
+        hrefOf={hrefOfFile}
         onOpenChanges={openUncommitted}
       />
     )
