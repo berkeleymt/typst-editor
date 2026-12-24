@@ -54,7 +54,7 @@ import { filesWithErrors, marksOf, type Problem } from '@/preview/problems'
 import { People } from '@/ui/avatar'
 import { Button, IconButton, IconLink, IconToggle, LinkButton } from '@/ui/button'
 import { Switch } from '@/ui/choice'
-import type { EditorHandle } from '@/ui/code-editor'
+import type { DiffBufferHandle } from '@/ui/diff-buffer'
 import { ConfirmDialog } from '@/ui/dialog'
 import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
@@ -566,7 +566,7 @@ function Workspace({ slug }: { slug: string }) {
   // The document that images can be put in.
   const typing = sessionId && file && shown === file && isSourceShown && file.endsWith('.typ') ? file : null
   const openSource = useRef<LiveSourceHandle>(null)
-  const editor = useRef<EditorHandle>(null)
+  const editor = useRef<DiffBufferHandle>(null)
   function insertImages(paths: string[], into: string) {
     if (openSource.current?.path === into) openSource.current.insertImages(paths)
     else toast({ tone: 'bad', title: `Open ${into} to insert the image` })
@@ -720,7 +720,7 @@ function Workspace({ slug }: { slug: string }) {
   const tabJumps = useMemo(() => address && { list: jumps, key: jumpKey(address) }, [jumps, address]) ?? undefined
   const editorOptions = {
     marks,
-    jumps,
+    jumps: tabJumps,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: isSameAddress(goTo?.address ?? null, address) ? goTo?.place : null,

@@ -113,19 +113,6 @@ export class UndoAcross {
   }
 }
 
-/** Where several cursors were, in terms that hold while others edit. */
-type Cursors = { text: Y.Text; ranges: { anchor: Y.RelativePosition; head: Y.RelativePosition }[]; mainIndex: number }
-
-function cursorsIn(text: Y.Text, { ranges, mainIndex }: EditorSelection): Cursors {
-  const at = (pos: number) => Y.createRelativePositionFromTypeIndex(text, pos)
-  return { text, ranges: ranges.map(({ anchor, head }) => ({ anchor: at(anchor), head: at(head) })), mainIndex }
-}
-
-function selectionFrom({ text, ranges, mainIndex }: Cursors): EditorSelection {
-  const at = (pos: Y.RelativePosition) => Y.createAbsolutePositionFromRelativePosition(pos, text.doc!)?.index ?? 0
-  return EditorSelection.create(ranges.map(({ anchor, head }) => EditorSelection.range(at(anchor), at(head))), mainIndex)
-}
-
 /** Where vim's commands leave cursors: on a character, with nothing selected. */
 function onCharacters({ doc }: EditorState, { ranges, mainIndex }: EditorSelection): EditorSelection {
   return EditorSelection.create(
@@ -141,64 +128,36 @@ function onCharacters({ doc }: EditorState, { ranges, mainIndex }: EditorSelecti
 type Keeper<T> = {
   save: (state: EditorState, selection: EditorSelection) => T
   find: (state: EditorState, saved: T) => EditorSelection | null
-  /** Calls `added` with each new step until what it returns is called. */
-  listen: (added: (item: Item) => void) => () => void
-  /** Whether the shared text doesn't have the last change yet. */
-  isBefore: (state: EditorState) => boolean
 }
 
-/** Remembers with each undo step where several cursors were before it. `key` is what editors that can read each other's have in common. */
-function cursorsWith<T>(key: object, { save, find, listen, isBefore }: Keeper<T>) {
+/** Under this in an undo step. */
+const CURSORS = 'cursors'
+
+/** Remembers with each undo step where several cursors were before it. */
+export function cursorSteps<T>(undo: UndoAcross, { save, find }: Keeper<T>) {
   return ViewPlugin.define((view) => {
     let before: T | undefined
     // A single one is put back without this.
     const several = (state: EditorState, selection: EditorSelection) => (selection.ranges.length > 1 ? save(state, selection) : undefined)
-    const stop = listen(({ meta }) => {
+    undo.added = ({ meta }) => {
       // More typing in the same step doesn't move where it began.
-      if (!meta.has(key)) meta.set(key, before)
-    })
+      if (!meta.has(CURSORS)) meta.set(CURSORS, before)
+    }
     remembering.set(view, {
       remember: () => (before = several(view.state, getCM(view)?.virtualSelection ?? view.state.selection)),
-      cursorsBefore: ({ meta }) => (meta.get(key) ? find(view.state, meta.get(key) as T) : null),
+      cursorsBefore: ({ meta }) => (meta.get(CURSORS) ? find(view.state, meta.get(CURSORS) as T) : null),
     })
     return {
       update({ docChanged, startState }) {
-        if (!isBefore(startState)) return
         // Vim goes through several cursors by selecting each alone, which isn't where they were.
         const isOneOfMany = startState.selection.ranges.length === 1 && getCM(view)?.virtualSelection
         if (docChanged ? !isOneOfMany : startState.selection.ranges.length > 1) before = several(startState, startState.selection)
       },
-      destroy: stop,
+      destroy: () => void (undo.added = () => {}),
     }
   })
 }
 const remembering = new WeakMap<EditorView, { remember: () => void; cursorsBefore: (item: Item) => EditorSelection | null }>()
-
-/** For an editor that holds just `text`. */
-export const cursorSteps = (text: Y.Text) =>
-  cursorsWith<Cursors>(cursorSteps, {
-    save: (_, selection) => cursorsIn(text, selection),
-    find: (_, cursors) => selectionFrom(cursors),
-    listen: (added) => {
-      const manager = undoManagerFor(text)
-      const onAdded = ({ stackItem }: { stackItem: Item }) => added(stackItem)
-      manager.on('stack-item-added', onAdded)
-      return () => manager.off('stack-item-added', onAdded)
-    },
-    // This comes before the binding to Yjs.
-    isBefore: (state) => text.length === state.doc.length,
-  })
-
-/** For one that shows several texts. */
-export const cursorStepsAcross = <T,>(undo: UndoAcross, places: Pick<Keeper<T>, 'save' | 'find'>) =>
-  cursorsWith<T>(cursorStepsAcross, {
-    ...places,
-    listen: (added) => {
-      undo.added = added
-      return () => void (undo.added = () => {})
-    },
-    isBefore: () => true,
-  })
 
 /** Undoes or redoes one step. Returns where several cursors were put, if they were. */
 function step(view: EditorView, direction: 'undo' | 'redo') {

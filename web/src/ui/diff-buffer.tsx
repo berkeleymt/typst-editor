@@ -25,15 +25,14 @@ import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
 import { lineEndingInText, typstSyntax } from '@/lib/typst-syntax'
 import { fileEnd, typstFolding } from '@/lib/typst-folding'
-import { cursorStepsAcross, sharedUndo, UndoAcross } from '@/lib/undo'
+import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
 import { numbering } from '@/lib/vim'
 import { IconButton } from './button'
 import { changeGutter } from './change-gutter'
-import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
 import { Undo } from './icons'
-import { keyRepeat } from './key-repeat'
+import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { color, font, radius, text } from './tokens.stylex'
 
 const HEADER = 30
@@ -621,6 +620,17 @@ type Props = {
     }
 )
 
+/** Reports vim's mode. Call when vim keys are turned on or off. */
+function watchVim(editor: EditorView, onMode: (mode: string) => void) {
+  const cm = getCM(editor)
+  watchKeyRepeat(editor)
+  if (!cm) return
+  onMode('normal')
+  cm.on('vim-mode-change', ({ mode, subMode }: { mode: string; subMode?: string }) =>
+    onMode(subMode === 'linewise' ? 'visual line' : subMode === 'blockwise' ? 'visual block' : mode),
+  )
+}
+
 const writingWith = (user: User | undefined, language: Extension | undefined): Extension => [language ?? [], user ? colleagues(user) : []]
 
 export type DiffBufferHandle = {
@@ -789,7 +799,7 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
     sharedUndo(undo),
-    cursorStepsAcross(undo, cursorPlaces),
+    cursorSteps(undo, cursorPlaces),
     numbersShown,
     fileEnd.of(typstEnd),
     typstFolding,
@@ -916,9 +926,13 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     if (jumpedTo !== undefined) goToPlace(editor, jumpedTo)
     cursorMoved(editor.state)
   })
-  useEffect(() => view.current && placeAtStart(view.current), [])
+  useEffect(() => {
+    if (view.current) placeAtStart(view.current)
+  }, [])
   const isWritten = readOnly === undefined
-  useEffect(() => view.current && takeFocus(view.current), [isWritten])
+  useEffect(() => {
+    if (view.current) takeFocus(view.current)
+  }, [isWritten])
   useEffect(() => {
     const editor = view.current
     if (!editor || !goTo) return
