@@ -96,9 +96,9 @@ async fn main_changing_the_lines_again_updates_its_side() {
     session.conflict("main.typ").await;
     rebase(&session).await.ok();
 
-    // Typed in one conflict, with the other settled.
+    // Typed in one conflict, with the other settled. A divider is not a broken marker.
     let now = text(
-        &clash("One, mine, longer.", "One, theirs."),
+        &clash("One, mine, longer.\n===", "One, theirs."),
         "Two, mine.",
         "Three.",
     );
