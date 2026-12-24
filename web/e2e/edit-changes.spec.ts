@@ -710,7 +710,7 @@ test("undoing a commit's change while someone types in the changes keeps their t
   await bob.page.goto(bob.session.workspacePage)
   await bob.page.getByRole('button', { name: /, history$/ }).click()
   await bob.page.getByRole('row', { name: 'Ban watches' }).click()
-  await bob.page.getByRole('article').getByRole('button', { name: 'Undo change a.typ' }).click()
+  await bob.page.getByRole('article').getByRole('button', { name: 'Revert a.typ' }).click()
   await expect(line(alice.page, 'No phones.')).toBeVisible()
   expect(await alice.savedText('a.typ')).toBe(notes('No phones.', 'Be early. Please.'))
 

@@ -39,7 +39,7 @@ export function FileActions({ slug, entry, file, onShowFile, onRestore, onUndo, 
   const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
   const isOnlyMoved = file.kind === 'renamed' && lines?.added === 0 && lines.removed === 0
   const undo = onUndo && entry.kind === 'commit' && !isSettled && !isOnlyMoved ? () => onUndo({ path: file.path, commit: entry.id, wasAdded: file.kind === 'added' }) : undefined
-  const undoLabel = file.kind === 'deleted' ? 'Restore file' : 'Undo change'
+  const revertLabel = file.kind === 'deleted' ? 'Restore file' : 'Revert'
   const restore = onRestore && isThere ? () => onRestore({ path: file.path, commit: entry.id }) : undefined
   return (
     <>
@@ -47,8 +47,8 @@ export function FileActions({ slug, entry, file, onShowFile, onRestore, onUndo, 
         <History size={14} />
       </IconButton>
       {undo && (
-        <PushButton size="xs" aria-label={`${undoLabel} ${file.path}`} isDisabled={isRestoring} onPress={undo}>
-          {undoLabel}
+        <PushButton size="xs" aria-label={`${revertLabel} ${file.path}`} isDisabled={isRestoring} onPress={undo}>
+          {revertLabel}
         </PushButton>
       )}
       {restore && !undo && (
