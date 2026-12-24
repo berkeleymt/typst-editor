@@ -167,9 +167,13 @@ test('Ctrl+O goes back to the changes and to search results from a definition', 
   await alice.open('a.typ')
   await openChanges(alice, { 'a.typ': 'a1\n', 'b.typ': '#import "lib.typ": *\n#far\nb3\n' })
   const goThere = async () => {
+    const there = page.locator('.cm-activeLine').getByText('#let far = 2')
     await expect(async () => {
-      await line(alice, '#far').click()
-      await page.keyboard.type('0lgd')
+      // While tinymist loads, an earlier try can still get there.
+      if (await there.isHidden()) {
+        await line(alice, '#far').click({ timeout: 3_000 })
+        await page.keyboard.type('0lgd')
+      }
       await expect(active(alice)).toHaveText('#let far = 2', { timeout: 3_000 })
     }).toPass(LOADING)
   }
