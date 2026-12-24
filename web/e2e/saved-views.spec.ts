@@ -257,7 +257,7 @@ test("a commit's changes come back as they were left, also after a reload", asyn
   await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
   await expect(folds(page)).toHaveCount(4)
 
-  const toggle = (name: string) => page.getByRole('article').getByRole('button', { name, expanded: name === 'a.typ' })
+  const toggle = (name: string) => page.getByRole('article').getByRole('button', { name, exact: true, expanded: name === 'a.typ' })
   await toggle('a.typ').first().click()
   await expect(folds(page)).toHaveCount(2)
   await folds(page).first().click()
@@ -277,7 +277,7 @@ test("a commit's changes come back as they were left, also after a reload", asyn
   await page.reload()
   await isAsLeft()
   await page.locator('.cm-scroller').first().evaluate((scroller) => scroller.scrollTo(0, 0))
-  await expect(page.getByRole('article').getByRole('heading', { name: 'a.typ' }).getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByRole('article').getByRole('button', { name: 'a.typ', exact: true })).toHaveAttribute('aria-expanded', 'false')
 })
 
 test("a commit opened from a file's history keeps that file first after a reload", async ({ startSession }) => {
@@ -289,7 +289,7 @@ test("a commit opened from a file's history keeps that file first after a reload
   await alice.open('b.typ')
   await page.getByRole('button', { name: 'File history' }).click()
   await page.getByRole('row', { name: 'Change two files' }).click()
-  const header = (path: string) => page.getByRole('article').getByRole('heading', { level: 3 }).getByRole('button', { name: path })
+  const header = (path: string) => page.getByRole('article').getByRole('button', { name: path, exact: true })
   const isAsLeft = async () => {
     // Nothing is saved before the text is there.
     await expect(editor(page)).toContainText('B, more')

@@ -8,6 +8,8 @@ export type Section = {
   file: BufferFile
   lines: BufferLine[]
   from: number
+  /** Only its path is shown, in a line of its own. */
+  isClosed?: boolean
   /** The file's text now, which the lines that aren't removed show; not there when a note is shown instead. */
   source?: Source
   /** Something was typed in it, and its lines aren't compared again yet. */
@@ -130,20 +132,27 @@ export function isSameFile(a: BufferFile, b: BufferFile) {
 }
 
 /** The files one after another, with what `sourceNow` says each has. Those that are the same in `old` keep the lines they have there, as comparing takes a while. */
-export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow = sourceOf): Section[] {
+export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow = sourceOf, closed: ReadonlySet<string> = new Set()): Section[] {
   const known = new Map(old.map((section) => [section.file.path, section]))
   const sections: Section[] = []
   let from = 0
   for (const file of files) {
     const before = known.get(file.path)
-    const source = sourceNow(file)
-    const isSame = before && !before.isTyped && isSameFile(before.file, file) && isSameSource(before.source, source) && isSameKind(before.file, file)
-    const section = { file, lines: isSame ? before.lines : linesOf(file, source), from, source }
+    const isClosed = closed.has(file.path)
+    const source = isClosed ? undefined : sourceNow(file)
+    const isSame = before && !before.isTyped && !before.isClosed && !isClosed && isSameFile(before.file, file) && isSameSource(before.source, source) && isSameKind(before.file, file)
+    const lines = isClosed ? [closedLine(file)] : isSame ? before.lines : linesOf(file, source)
+    const section = { file, lines, from, source, isClosed }
     sections.push(section)
     from = endOf(section) + 1
   }
   return sections
 }
+
+const closedLine = ({ path }: BufferFile): BufferLine => ({ kind: 'file', text: path.replaceAll('\n', ' '), words: [] })
+
+/** The paths of the files that are closed. */
+export const closedIn = (sections: Section[]): ReadonlySet<string> => new Set(sections.filter(({ isClosed }) => isClosed).map(({ file }) => file.path))
 
 export const isSameSource = (a: Source | undefined, b: Source | undefined) => a?.text === b?.text && areSameParts(a?.parts ?? 'all', b?.parts ?? 'all')
 
@@ -489,4 +498,4 @@ function changesOf(section: Section): ShownChange[] {
 
 /** The changes with any line in a part of the buffer. */
 export const changesIn = (sections: Section[], from: number, to: number) =>
-  sectionsBetween(sections, from, to).filter(({ file }) => 'now' in file).flatMap((section) => changesOf(section).filter((change) => change.from <= to && change.to >= from))
+  sectionsBetween(sections, from, to).filter(({ file, isClosed }) => 'now' in file && !isClosed).flatMap((section) => changesOf(section).filter((change) => change.from <= to && change.to >= from))

@@ -8,8 +8,8 @@ import { foldOfSection } from './typst-folding'
 /** Which text a place is in: a document that is still edited, the contents of a file, or the file at a commit. The last two never change. */
 export type TextId = { document: string } | { path: string; blob: string } | { path: string; commit: string }
 
-/** A place in a text. One in a document stays at the same characters whatever is typed around it. */
-export type Point = { document: string; at: unknown } | { path: string; blob: string; at: number } | { path: string; commit: string; at: number }
+/** A place in a text, or the line of a closed file. One in a document stays at the same characters whatever is typed around it. */
+export type Point = { closed: string } | { document: string; at: unknown } | { path: string; blob: string; at: number } | { path: string; commit: string; at: number }
 /** What is typed right at an end of a fold later is between these two. */
 type End = { inside: Point; outside: Point }
 type Fold = { from: End; to: End }
@@ -39,7 +39,7 @@ export function pointIn({ id, text }: ShownText, at: number, side = 0): Point {
   return { ...id, at }
 }
 
-export function isSameText(a: TextId, b: TextId) {
+export function isSameText(a: TextId, b: TextId | Point) {
   if ('document' in a) return 'document' in b && a.document === b.document
   if ('blob' in a) return 'blob' in b && a.path === b.path && a.blob === b.blob
   return 'commit' in b && a.path === b.path && a.commit === b.commit
@@ -47,7 +47,7 @@ export function isSameText(a: TextId, b: TextId) {
 
 /** Null when it is in another text than the one shown now. */
 export function offsetIn({ id, text }: ShownText, point: Point): number | null {
-  if (!isSameText(id, point)) return null
+  if ('closed' in point || !isSameText(id, point)) return null
   if (!('document' in point)) return point.at
   if (typeof text === 'string') return null
   const found = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(point.at), text.doc!)

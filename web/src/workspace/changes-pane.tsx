@@ -1,4 +1,3 @@
-import * as stylex from '@stylexjs/stylex'
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
 
 import type * as Y from 'yjs'
@@ -11,18 +10,11 @@ import type { FileMark } from '@/lib/marks'
 import type { SavedView } from '@/lib/tabs'
 import { inTreeOrder } from '@/lib/tree'
 import { typstLanguages } from '@/lsp/client'
-import { LinkButton } from '@/ui/button'
 import { DiffBuffer } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
 import { ImageDiff } from '@/ui/image-diff'
-import { shared } from '@/ui/styles'
-import { LineCounts } from './line-counts'
 import { useKeptOpen, useLiveFile, useUser } from './source'
 import { uncommittedPaths, useFileChange } from './use-file-change'
-
-const styles = stylex.create({
-  title: { display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0, fontWeight: 500 },
-})
 
 /** The file last asked for. A new object brings it back after scrolling away, unless the tab itself was opened, which is then as it was left. */
 export type Jump = { path: string; isTab?: boolean }
@@ -107,19 +99,7 @@ export function ChangesPane({ slug, session, socket, jump, savedView, marks, vim
           edit(paths)
         }}
         onVimMode={onVimMode}
-        header={({ path, from, counts, canEdit }) => (
-          <>
-            <span {...stylex.props(styles.title)}>
-              <span {...stylex.props(shared.truncate)}>{from ? `${from} → ${path}` : path}</span>
-              {counts && <LineCounts {...counts} />}
-            </span>
-            {canEdit && (
-              <LinkButton size="sm" variant="ghost" aria-label={`Edit file ${path}`} href={hrefOf(path)} onFollow={() => onOpen(path)}>
-                Edit file
-              </LinkButton>
-            )}
-          </>
-        )}
+        linkTo={({ path, canEdit }) => (canEdit ? { label: 'Edit file', href: hrefOf(path), follow: () => onOpen(path) } : null)}
         below={({ path, images }) => images && <ImageDiff path={path} {...images} />}
       />
     </>
@@ -159,11 +139,12 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
   const document = state === 'ready' ? file?.document?.id : null
   const { base_commit } = session
   const kind = change?.kind
+  const status: BufferFile['status'] = kind === 'added' ? 'Added' : kind === 'deleted' ? 'Deleted' : undefined
   const blob = session.files.find((f) => f.path === path)?.blob
 
   const read = useCallback((): BufferFile => {
     const id = { path: from ?? path, commit: base_commit }
-    const file = { path, from, counts, canEdit }
+    const file = { path, from, counts, canEdit, status }
     const noted = (note: string): BufferFile => ({ ...file, kind: 'note', note, id })
     if (message) return noted(`Couldn't load this file: ${message}`)
     if (from && isUnchanged && !isKept) return noted('Moved without other changes.')
@@ -180,7 +161,7 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
     // Until it is connected, the text saved last is there to read.
     const now = isLoading ? { id: { path, blob: blob ?? '' }, text: after, excerpts: 'all' as const } : { id: { document }, text: live, awareness, excerpts: 'all' as const }
     return kind === 'added' ? { ...file, kind, now, isLoading } : { ...file, kind: 'changed', before: old, now, isLoading }
-  }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live, document, awareness, kind, blob, base_commit])
+  }, [path, from, counts, canEdit, status, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live, document, awareness, kind, blob, base_commit])
 
   useEffect(() => onLoaded((old) => new Map(old).set(path, read())), [onLoaded, path, read])
   return null

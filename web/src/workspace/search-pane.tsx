@@ -15,12 +15,11 @@ import type { FileMark } from '@/lib/marks'
 import type { SavedView } from '@/lib/tabs'
 import { isSameText } from '@/lib/view'
 import { typstLanguages } from '@/lsp/client'
-import { Button, IconButton, IconToggle, LinkButton } from '@/ui/button'
+import { Button, IconButton, IconToggle } from '@/ui/button'
 import { DiffBuffer, type DiffBufferHandle } from '@/ui/diff-buffer'
 import { EmptyState, Spinner } from '@/ui/feedback'
 import { SearchField, TextField } from '@/ui/field'
 import { CaseSensitive, Refresh, Search, WholeWord } from '@/ui/icons'
-import { shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
 import { color, text } from '@/ui/tokens.stylex'
 import { useKeptOpen, useLiveFile, useUser } from './source'
@@ -32,7 +31,6 @@ const styles = stylex.create({
   count: { flexShrink: 0, paddingInline: 8, color: color.ink3, fontSize: text.small, fontVariantNumeric: 'tabular-nums' },
   results: { flexGrow: 1, minHeight: 0 },
   more: { display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, height: 40, paddingInline: 12, borderTopWidth: 1, borderColor: color.line, color: color.ink2 },
-  title: { flexGrow: 1, minWidth: 0, fontWeight: 500 },
   loading: { display: 'grid', placeItems: 'center', height: '100%', color: color.ink3 },
 })
 
@@ -207,14 +205,7 @@ const widen = (change: Change, files: BufferFile[]) => (path: string, gap: numbe
   change((old) => ({ ...old, files: old.files.map((file) => (file.path === path && file.shown ? { ...file, shown: { ...file.shown, part: { id, excerpts } as typeof more } } : file)) }))
 }
 
-const headerWith = (hrefOf: Props['hrefOf'], onOpen: Props['onOpen']) => ({ path }: BufferFile) => (
-  <>
-    <span {...stylex.props(styles.title, shared.truncate)}>{path}</span>
-    <LinkButton size="sm" variant="ghost" aria-label={`Open file ${path}`} href={hrefOf(path)} onFollow={() => onOpen(path)}>
-      Open file
-    </LinkButton>
-  </>
-)
+const linkWith = (hrefOf: Props['hrefOf'], onOpen: Props['onOpen']) => ({ path }: BufferFile) => ({ label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })
 
 function LiveResults({ slug, session, files, words, socket, change, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved, replacing }: ResultsProps & { session: SessionView; socket: SessionSocket; replacing?: string }) {
   const user = useUser()
@@ -272,7 +263,7 @@ function LiveResults({ slug, session, files, words, socket, change, savedView, m
         }}
         onVimMode={onVimMode}
         onShowMore={widen(change, shown)}
-        header={headerWith(hrefOf, onOpen)}
+        linkTo={linkWith(hrefOf, onOpen)}
       />
     </>
   )
@@ -304,7 +295,7 @@ function ReadResults({ slug, files, words, commit, change, savedView, marks, vim
       {files.map((file) => (
         <ReadMatches key={file.path} at={commitUrl(slug, commit)} id={{ path: file.path, commit }} file={file} words={words} change={change} onLoaded={onLoaded} />
       ))}
-      <DiffBuffer label="Search results" files={shown} savedView={savedView} marks={marks} vimKeys={vimKeys} relativeNumbers={relativeNumbers} jumps={jumps} find={find} readOnly={readOnly} onVimMode={onVimMode} onShowMore={widen(change, shown)} header={headerWith(hrefOf, onOpen)} />
+      <DiffBuffer label="Search results" files={shown} savedView={savedView} marks={marks} vimKeys={vimKeys} relativeNumbers={relativeNumbers} jumps={jumps} find={find} readOnly={readOnly} onVimMode={onVimMode} onShowMore={widen(change, shown)} linkTo={linkWith(hrefOf, onOpen)} />
     </>
   )
 }

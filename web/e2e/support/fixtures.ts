@@ -25,7 +25,7 @@ async function ok(answer: Promise<APIResponse>): Promise<APIResponse> {
 export const canType = (page: Page) =>
   page.locator('.cm-content').evaluate((dom) => {
     const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
-    const lines = [...dom.querySelectorAll('.cm-line:not(.cm-diff-removed, .cm-diff-note)')]
+    const lines = [...dom.querySelectorAll('.cm-line:not(.cm-diff-removed, .cm-diff-note, .cm-diff-file)')]
     return lines.every((line) => view.state.update({ changes: { from: view.posAtDOM(line), insert: 'x' } }).docChanged)
   })
 

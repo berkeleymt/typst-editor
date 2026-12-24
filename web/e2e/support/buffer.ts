@@ -23,7 +23,7 @@ export function part<T extends LiveText | FrozenText>(text: T, ...parts: [first:
   return showing(text, parts.map(([first, last]) => ({ from: startOf(first), to: startOf(last) })))!
 }
 
-const signs = { same: ' ', added: '+', removed: '-', note: '', closed: '' }
+const signs = { same: ' ', added: '+', removed: '-', note: '', file: '' }
 
 /** The multibuffer's state with shared texts, put together as its component does but without a page. */
 export class Buffer {

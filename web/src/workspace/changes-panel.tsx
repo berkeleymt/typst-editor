@@ -22,7 +22,7 @@ import { PaneHeader } from '@/ui/pane'
 import { cls, shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
 import { color, motion, radius, text } from '@/ui/tokens.stylex'
-import { LineCounts } from './line-counts'
+import { LineCounts } from '@/ui/line-counts'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({

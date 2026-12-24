@@ -32,12 +32,8 @@ function bubble(words: string) {
   return dom
 }
 
-// Vim's keys move the cursor even in text that can't change, so with them on it shows.
-const look = EditorView.theme({
-  '.cm-scroller:not(.cm-vimMode) .cm-cursorLayer': { display: 'none' },
-  '.cm-content': { caretColor: 'transparent' },
-  '.cm-scroller:not(.cm-vimMode) :is(.cm-activeLine, .cm-activeLineGutter)': { backgroundColor: 'transparent', color: 'inherit' },
-})
+// A cursor that doesn't blink is one to move, not to type at.
+const look = EditorView.theme({ '.cm-cursorLayer': { animation: 'none !important' } })
 
 /** Needed for `sayAtCursor`. */
 export const hints: Extension = [
@@ -60,7 +56,7 @@ export const hints: Extension = [
 
 const startsInsert = new Set(['i', 'I', 'a', 'A', 'o', 'O'])
 
-/** Text to read: no cursor unless vim keys are on, and trying to change it says `words` where you are. */
+/** Text to read: the cursor doesn't blink, and trying to change it says `words` where you are. */
 export function readOnlyText(words: string): Extension {
   const tell = (view: EditorView) => {
     view.dispatch({ effects: [sayAtCursor(words), EditorView.scrollIntoView(view.state.selection.main.head)] })
