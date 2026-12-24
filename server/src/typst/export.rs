@@ -716,7 +716,7 @@ impl World for SessionWorld<'_> {
         let bytes = self.file(id)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
         let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
-        Ok(Source::new(id, text.to_owned()))
+        Ok(Source::new(id, ops::mine_only(text)))
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {

@@ -521,7 +521,7 @@ fn with_shared_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<Vec<u8>> {
 
 /// Merges three versions of a text line by line into `(base, ours)`. Lines that
 /// clash stay as they are in each; all other lines of `main` are in both.
-pub fn merge_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+fn merge_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     let base = &with_shared_lines(base, main, ours)?;
     #[derive(Clone, Copy, PartialEq)]
     enum By {

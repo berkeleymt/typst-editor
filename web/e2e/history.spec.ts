@@ -197,6 +197,8 @@ test('text that a restore replaced is in the history', async ({ startSession }) 
   await openHistory(alice)
   await look(page, 'Saved copy of main.typ')
   await expect(shown(page)).toContainText('Before Alice replaced it')
+  // That would open the file as it is now.
+  await expect(shown(page).getByRole('link', { name: /^Open file/ })).toHaveCount(0)
   await expect(shown(page)).toContainText("Bob's draft.")
   // It is no version of the workspace, which stays as it is now.
   await expect(page.getByRole('link', { name: 'Back to now' })).toHaveCount(0)
@@ -394,35 +396,14 @@ test('one change of a commit, or all it did to a file, is undone and later edits
   await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('main.typ')
   await page.keyboard.press('Escape')
   await look(page, 'Shorten the rules')
-
-  // An edit in the same place isn't thrown away, but is to be settled.
-  await bob.replace('main.typ', rules('No phones at all.', '', 'Be early.'))
-  await changes.first().click()
-  await expect(page.getByRole('dialog', { name: 'main.typ was edited since that commit' })).toBeVisible()
-  expect(await alice.savedText('main.typ')).toBe(rules('No phones at all.', '', 'Be early.'))
 })
 
-const guide = (phones: string, food: string, last: string) => `= Rules\n\n${phones}\n\nBring a pencil.\n\n${food}\n\nBring water.\n\n${last}\n`
+const guide = (phones: string, food: string, last: string) => `= Rules\n\n${phones}\n\nBring a pencil.\n\n${food}\n\n${last}\n`
+const conflict = (mine: string, theirs: string) => `<<<<<<< This session\n${mine}\n=======\n${theirs}\n>>>>>>> Before “Tighten the rules”`
 const GUIDE = { 'main.typ': guide('No phones.', 'No food.', 'Be on time.') }
 const STRICTER = guide('No phones or watches.', 'No food or drinks.', 'Be on time.')
 
-test('a revert that later edits are clear of leaves nothing to settle', async ({ startSession }) => {
-  const [alice, bob] = await startSession(GUIDE, 'Alice', 'Bob')
-  await alice.replace('main.typ', STRICTER)
-  await alice.commit('Tighten the rules')
-  await bob.replace('main.typ', guide('No phones or watches.', 'No food or drinks.', 'Be early.'))
-
-  const { page } = alice
-  await openHistory(alice)
-  await look(page, 'Tighten the rules')
-  await shown(page).getByRole('button', { name: 'Revert main.typ' }).click()
-  await expect(page.getByText('Undid the change to main.typ')).toBeVisible()
-  expect(await alice.savedText('main.typ')).toBe(guide('No phones.', 'No food.', 'Be early.'))
-  await page.getByRole('button', { name: 'Open Changes' }).click()
-  await expect(page.getByRole('button', { name: /^Resolve/ })).toHaveCount(0)
-})
-
-test('a revert that partly clashes takes back the rest, and what clashes is settled', async ({ startSession, server }, info) => {
+test('a revert that partly clashes takes back the rest, and leaves a conflict in the text', async ({ startSession, server }, info) => {
   const [alice, bob] = await startSession(GUIDE, 'Alice', 'Bob')
   await alice.replace('main.typ', STRICTER)
   await alice.commit('Tighten the rules')
@@ -432,58 +413,57 @@ test('a revert that partly clashes takes back the rest, and what clashes is sett
   await openHistory(alice)
   await look(page, 'Tighten the rules')
   await shown(page).getByRole('button', { name: 'Revert main.typ' }).click()
-  const dialog = page.getByRole('dialog', { name: 'main.typ was edited since that commit' })
-  await expect(dialog).toBeVisible()
-  expect(await alice.savedText('main.typ')).toBe(guide('No phones at all.', 'No food.', 'Be early.'))
-  // Bob has it to settle as well.
-  await bob.open('main.typ')
-  await expect(bob.page.getByText('Reverting “Tighten the rules” clashes with later edits to main.typ.')).toBeVisible()
+  await expect(page.getByText('main.typ has a conflict to fix')).toBeVisible()
+  await expect.poll(() => alice.savedText('main.typ')).toBe(guide(conflict('No phones at all.', 'No phones.'), 'No food.', 'Be early.'))
 
-  const clash = dialog.getByRole('group', { name: 'Conflict 1 of 1' })
-  await expect(clash.getByRole('textbox', { name: "This session's version" })).toHaveText('No phones at all.')
-  const before = clash.getByRole('region', { name: 'Before the commit' })
-  await expect(before.getByRole('textbox', { name: 'The earlier version' })).toHaveText('No phones.')
-  await expect(before).toContainText('Tighten the rules')
+  await page.getByRole('button', { name: 'Open it' }).click()
+  const mine = page.getByRole('group', { name: 'Conflict, this session' })
+  const other = page.getByRole('group', { name: 'Conflict, other version' })
+  await expect(mine.getByRole('button', { name: 'Keep both' })).toBeVisible()
+  await expect(page.getByText('main.typ has a conflict. Fix it before committing.')).toBeVisible()
+  // The preview has this session's side, and no error.
+  await expect(page.getByText(/error/i)).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('revert-conflict.png') })
-  await before.getByRole('button', { name: 'Use this' }).click()
-  await dialog.getByRole('button', { name: 'Settle this file' }).click()
-  await expect(dialog).toHaveCount(0)
 
+  // The colleague has it too, and settles it for both.
+  await bob.open('main.typ')
+  await bob.page.getByRole('group', { name: 'Conflict, other version' }).getByRole('button', { name: 'Use this' }).click()
+  await expect(other).toHaveCount(0)
   const settled = guide('No phones.', 'No food.', 'Be early.')
   await expect.poll(() => alice.savedText('main.typ')).toBe(settled)
   await alice.commit('Loosen the rules')
   expect(server.read(alice.session.repo, 'main.typ')).toBe(settled)
 })
 
-test('a revert that clashes everywhere leaves the file as it is until it is settled', async ({ startSession }) => {
+test('a revert that clashes everywhere can be settled with either button or by typing', async ({ startSession }) => {
   const [alice] = await startSession(GUIDE, 'Alice')
   await alice.replace('main.typ', STRICTER)
   await alice.commit('Tighten the rules')
-  const later = guide('No phones at all.', 'No food at all.', 'Be on time.')
-  await alice.replace('main.typ', later)
+  await alice.replace('main.typ', guide('No phones at all.', 'No food at all.', 'Be on time.'))
   await alice.commit('Forbid them')
 
   const { page } = alice
   await openHistory(alice)
   await look(page, 'Tighten the rules')
   await shown(page).getByRole('button', { name: 'Revert main.typ' }).click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByRole('group', { name: 'Conflict 2 of 2' })).toBeVisible()
+  await expect(page.getByText('main.typ has a conflict to fix')).toBeVisible()
 
-  // It waits in the list of changes, and can't be committed.
-  await dialog.getByRole('button', { name: 'Later' }).click()
-  await expect(dialog).toHaveCount(0)
-  expect(await alice.savedText('main.typ')).toBe(later)
+  // It can't be committed, and the list of changes leads to it.
   await page.getByRole('button', { name: '1 uncommitted change' }).click()
   const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
-  await expect(panel).toContainText('main.typ')
+  await expect(panel).toContainText('main.typ has a conflict.')
+  await expect(panel.getByRole('button', { name: /^Commit/ })).toHaveCount(0)
   await panel.getByRole('button', { name: 'Resolve conflict' }).click()
 
-  await dialog.getByRole('button', { name: "Use all of this session's" }).click()
-  await dialog.getByRole('button', { name: 'Settle this file' }).click()
-  await expect(dialog).toHaveCount(0)
-  expect(await alice.savedText('main.typ')).toBe(later)
-  await expect(page.getByRole('button', { name: /uncommitted change/ })).toHaveCount(0)
+  const mine = page.getByRole('group', { name: 'Conflict, this session' })
+  await expect(mine).toHaveCount(2)
+  await mine.first().getByRole('button', { name: 'Keep both' }).click()
+  await expect(mine).toHaveCount(1)
+  await expect.poll(() => alice.savedText('main.typ')).toBe(guide('No phones at all.\nNo phones.', conflict('No food at all.', 'No food.'), 'Be on time.'))
+  await alice.replace('main.typ', guide('No phones.', 'Bring your own food.', 'Be on time.'))
+  await expect(mine).toHaveCount(0)
+  await expect(page.getByText('main.typ has a conflict.')).toHaveCount(0)
+  await alice.commit('Allow food')
 })
 
 test('a deleted file is restored from the commit that deleted it', async ({ startSession }) => {

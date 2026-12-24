@@ -39,8 +39,6 @@ export class ApiError extends Error {
     conflicts?: string[]
     /** Why a restore was refused: these files aren't what the person saw any more. `edited_by` can be why. */
     changed?: { path: string; edited_by: string[] }[]
-    /** The lines to undo a change in were edited since. */
-    overlaps?: boolean
     /** With `changed`: what the file is called now. */
     path?: string
   } | null

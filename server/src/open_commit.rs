@@ -117,7 +117,6 @@ async fn replace_with(
         .run(move |r| {
             let named_now = |(_, path): &(Uuid, String)| ops::name_after(&renamed, path);
             let with_document = had.iter().filter_map(named_now).collect();
-            let to = to.following(r, from, &renamed)?;
             let (open, moved) = to.onto(r, to.main, &with_document)?;
             ops::Open::read(r, open.id)?;
             if open != from {

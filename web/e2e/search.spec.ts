@@ -364,11 +364,13 @@ test('replacing leaves files that can only be read, and says so', async ({ start
   await search(alice, 'badger')
   await expect(count(page)).toHaveText('2 matches in 2 files')
   await expect.poll(async () => (await lines(page)).toSorted()).toEqual(['', 'badger', 'badger,café'])
+  await page.getByRole('button', { name: 'b.csv', exact: true, expanded: true }).click()
   await page.getByRole('textbox', { name: 'Replace with' }).fill('otter')
   await page.getByRole('button', { name: 'Replace all' }).click()
   await expect(page.getByText('Replaced 1 match', { exact: true })).toBeVisible()
   await expect(page.getByText("Not in b.csv, which can't be changed here.")).toBeVisible()
   await expect.poll(() => bob.savedText('a.typ')).toBe('otter')
+  await page.getByRole('button', { name: 'b.csv', exact: true, expanded: false }).click()
   await expect.poll(async () => (await lines(page)).toSorted()).toEqual(['', 'badger,café', 'otter'])
 })
 

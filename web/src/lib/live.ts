@@ -64,7 +64,7 @@ export type SessionNotice =
       by: { id: string; name: string }
       /** The commit that has the content from before; null if there was none. */
       saved: string | null
-      /** For `undone`: later edits are in the same place, which is to be settled. */
+      /** For `undone`: it clashed with later edits, so the file has a conflict now. */
       conflict?: boolean
       /** When it arrived here, in milliseconds since the epoch. */
       at: number

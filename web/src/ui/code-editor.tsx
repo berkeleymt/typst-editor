@@ -14,6 +14,7 @@ import { compareWith } from '../lib/changes'
 import { typstFolding } from '../lib/typst-folding'
 import { lineEndingInText, typstSyntax } from '../lib/typst-syntax'
 import { changeGutter } from './change-gutter'
+import { conflicts } from './conflicts'
 import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from '../lib/read-only'
@@ -159,6 +160,7 @@ export function CodeEditor({ handle, text, path = '', saved, jumps, awareness, r
         // Before the line numbers, so it is left of them. There with nothing to compare too,
         // so the text doesn't move when Edit is pressed.
         changeGutter,
+        conflicts,
         comparison.current.of(comparedAtStart()),
         numbers.current.of(isRelative.current ? fromCursor : []),
         lineNumbers(),

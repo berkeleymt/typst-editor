@@ -75,25 +75,7 @@ type Props = {
   onClose: () => void
 }
 
-/** What the conflicts are, as a sentence. */
-export function whatClashes(conflicts: ConflictView[], branch: string): string {
-  const [{ path, reverts }] = conflicts
-  const reverted = conflicts.filter((c) => c.reverts).length
-  if (conflicts.length === 1) return reverts ? `Reverting “${reverts.summary}” clashes with later edits to ${path.split('/').at(-1)}.` : `${path.split('/').at(-1)} was also changed on ${branch}.`
-  if (reverted === 0) return `${conflicts.length} files were also changed on ${branch}.`
-  if (reverted === conflicts.length) return `Later edits to ${conflicts.length} files clash with what is being reverted.`
-  return `${conflicts.length} files have conflicts.`
-}
-
-/** What the session's version is up against. */
-type Other = { title: string; by?: string; version: string; useAll: string }
-
-const otherIn = ({ reverts }: ConflictView, branch: string): Other =>
-  reverts
-    ? { title: 'Before the commit', by: reverts.summary, version: 'The earlier version', useAll: 'Revert all of them' }
-    : { title: `On ${branch}`, version: `${branch}'s version`, useAll: `Use all of ${branch}'s` }
-
-/** Settles files changed both here and on the default branch, or here since a commit that is being reverted. Keep it mounted while closed, so that choices aren't lost. */
+/** Settles files changed both here and on the default branch. Keep it mounted while closed, so that choices aren't lost. */
 export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClose }: Props) {
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState<string>()
@@ -128,8 +110,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
 
   if (!isOpen || !conflict) return null
 
-  const { path, reverts } = conflict
-  const other = otherIn(conflict, branch)
+  const { path } = conflict
   const parts = files.get(path)?.parts ?? []
   // A file can be called `constructor`, which every object has.
   const draftIn = (all: Record<string, Draft>): Draft => (Object.hasOwn(all, path) ? all[path] : { choices: {} })
@@ -175,7 +156,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
                   Use all of this session's
                 </Button>
                 <Button size="sm" onPress={() => choose(clashes.map((c) => c.key), { pick: 'theirs' })}>
-                  {other.useAll}
+                  Use all of {branch}'s
                 </Button>
               </>
             )}
@@ -189,7 +170,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
                 clash={part}
                 number={clashes.indexOf(part) + 1}
                 count={clashes.length}
-                other={other}
+                branch={branch}
                 by={by}
                 choice={choices[part.key] ?? {}}
                 onChoose={(choice) => choose([part.key], choice)}
@@ -198,7 +179,7 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
           )}
         </>
       ) : (
-        <WholeSides path={path} theirsPath={conflict.theirs_path} mine={conflict.mine} theirs={conflict.theirs} branch={branch} other={other} by={by} picked={whole} onPick={(whole) => setDrafts((all) => ({ ...all, [path]: { whole, of: versions } }))} />
+        <WholeSides path={path} theirsPath={conflict.theirs_path} mine={conflict.mine} theirs={conflict.theirs} branch={branch} by={by} picked={whole} onPick={(whole) => setDrafts((all) => ({ ...all, [path]: { whole, of: versions } }))} />
       )}
     </div>
   )
@@ -208,16 +189,8 @@ export function ResolveDialog({ slug, session, branch, conflicts, isOpen, onClos
       size="xl"
       isOpen={isOpen}
       onOpenChange={(isOpen) => !isOpen && onClose()}
-      title={
-        conflicts.length > 1
-          ? conflicts.some((c) => c.reverts) ? `${conflicts.length} files have conflicts` : `${conflicts.length} files changed in both places`
-          : reverts ? `${path} was edited since that commit` : `${path} changed in both places`
-      }
-      description={
-        reverts
-          ? `Reverting “${reverts.summary}” clashes with later edits. What doesn't clash is reverted already.`
-          : `Changed in this session and on ${branch}. Nothing changes until you settle the file.`
-      }
+      title={conflicts.length === 1 ? `${path} changed in both places` : `${conflicts.length} files changed in both places`}
+      description={`Changed in this session and on ${branch}. Nothing changes until you settle the file.`}
       footer={
         <>
           <span {...stylex.props(styles.progress)}>{clashes.length > 0 && `${picked} of ${clashes.length} picked`}</span>
@@ -263,13 +236,13 @@ type ClashProps = {
   clash: Clash
   number: number
   count: number
-  other: Other
+  branch: string
   by: string
   choice: Choice
   onChoose: (choice: Choice) => void
 }
 
-function ClashSides({ clash, number, count, other, by, choice, onChoose }: ClashProps) {
+function ClashSides({ clash, number, count, branch, by, choice, onChoose }: ClashProps) {
   const mine = choice.mine ?? shownText(clash.mine)
   const theirs = choice.theirs ?? shownText(clash.theirs)
   const { pick } = choice
@@ -287,8 +260,8 @@ function ClashSides({ clash, number, count, other, by, choice, onChoose }: Clash
             Keep both
           </Button>
         </div>
-        <Side title={other.title} by={other.by} isEditable {...side('theirs')}>
-          <ClashText label={other.version} initial={theirs} against={mine} onChange={(theirs) => onChoose({ theirs })} />
+        <Side title={`On ${branch}`} isEditable {...side('theirs')}>
+          <ClashText label={`${branch}'s version`} initial={theirs} against={mine} onChange={(theirs) => onChoose({ theirs })} />
         </Side>
       </div>
       {result !== undefined && (
@@ -301,12 +274,12 @@ function ClashSides({ clash, number, count, other, by, choice, onChoose }: Clash
   )
 }
 
-type WholeProps = { path: string; theirsPath: string | null; mine: SideContent; theirs: SideContent; branch: string; other: Other; by: string; picked?: Whole; onPick: (side: Whole) => void }
+type WholeProps = { path: string; theirsPath: string | null; mine: SideContent; theirs: SideContent; branch: string; by: string; picked?: Whole; onPick: (side: Whole) => void }
 
 const notShown = { deleted: 'Deleted.', folder: 'A folder with this name.', binary: "Not a text file, so it can't be shown here." }
 
 /** For what can't be put together from text: a deleted file, a folder, a link, an image. */
-function WholeSides({ path, theirsPath, mine, theirs, branch, other, by, picked, onPick }: WholeProps) {
+function WholeSides({ path, theirsPath, mine, theirs, branch, by, picked, onPick }: WholeProps) {
   const about = (side: SideContent, label: string) =>
     side.kind === 'text' ? (
       <div {...stylex.props(styles.tall)}>
@@ -332,8 +305,8 @@ function WholeSides({ path, theirsPath, mine, theirs, branch, other, by, picked,
           {about(mine, "This session's version")}
         </Side>
         <div />
-        <Side title={other.title} by={other.by} {...side('theirs')}>
-          {about(theirs, other.version)}
+        <Side title={`On ${branch}`} {...side('theirs')}>
+          {about(theirs, `${branch}'s version`)}
         </Side>
       </div>
     </>

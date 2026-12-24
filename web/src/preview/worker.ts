@@ -4,6 +4,7 @@
  * (synchronously, which a worker may do) and kept until their blob id
  * changes; open files come from the editor's live text instead.
  */
+import { mineOnly } from '../lib/conflict-markers'
 import type { FsAccessModel, PackageRegistry, PackageResolveContext, PackageSpec } from '@myriaddreamin/typst.ts/internal.types'
 import initCompiler from '@myriaddreamin/typst-ts-web-compiler'
 import { createTypstCompiler, createTypstFontBuilder, type TypstCompiler } from '@myriaddreamin/typst.ts/compiler'
@@ -51,9 +52,13 @@ class WorkspaceFiles implements FsAccessModel {
     if (cached?.blob === blob) return cached.data
     const { data } = fetchSync(`${filesUrl}/${encodePath(path.slice(1))}`)
     // Typst remembers what it read; ask for it to be read again after a failure.
-    if (data) cache.set(path, { blob, data })
-    else this.missing.add(path)
-    return data
+    if (!data) {
+      this.missing.add(path)
+      return undefined
+    }
+    const file = { blob, data: forTypst(path, data) }
+    cache.set(path, file)
+    return file.data
   }
 }
 
@@ -69,6 +74,14 @@ class Packages implements PackageRegistry {
 const files = new WorkspaceFiles()
 const drawer = new PageDrawer()
 let compiler: TypstCompiler | undefined
+/** What Typst is to read for this file. */
+function forTypst(path: string, data: Uint8Array): Uint8Array {
+  if (!path.endsWith('.typ')) return data
+  const text = new TextDecoder().decode(data)
+  const mine = mineOnly(text)
+  return mine === text ? data : new TextEncoder().encode(mine)
+}
+
 /** What the editor has for each open or lately open file. */
 const live = new Map<string, string>()
 /** Files closed since, with the blob saved at that time. */
@@ -78,7 +91,7 @@ const closed = new Map<string, string>()
 function changed(path: string) {
   const text = live.get(path)
   if (text === undefined) compiler?.unmapShadow(`/${path}`)
-  else compiler?.addSource(`/${path}`, text)
+  else compiler?.addSource(`/${path}`, mineOnly(text))
 }
 
 function setTree(next: typeof tree, nextUrl: string) {
@@ -118,7 +131,7 @@ async function updateFonts() {
       const blob = tree.get(path)!
       if (cache.get(`/${path}`)?.blob === blob) return
       const data = await fetchBlob(`${filesUrl}/${encodePath(path)}`, blob).catch(() => null)
-      if (data) cache.set(`/${path}`, { blob, data })
+      if (data) cache.set(`/${path}`, { blob, data: forTypst(path, data) })
     }),
   )
   let complete = true
@@ -297,7 +310,7 @@ async function loadFilesOf(main: string) {
       const data = response?.status === 200 && (await response.arrayBuffer().catch(() => null))
       // Typst tries again itself, and says what is wrong.
       if (!data) return
-      file = { blob, data: new Uint8Array(data) }
+      file = { blob, data: forTypst(path, new Uint8Array(data)) }
       cache.set(`/${path}`, file)
     }
     if (!path.endsWith('.typ')) return

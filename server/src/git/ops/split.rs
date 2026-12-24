@@ -11,7 +11,7 @@ use super::{
     Author, Documents, Entry, Open, Settled, Trees, changed_files, editor_signature, file_at,
     is_inside,
     settled::{joined, settled_with},
-    signature, with_entries, with_trailers,
+    signature, unsettled, with_entries, with_trailers,
 };
 
 /// Changes chosen out of an open commit. There is none with a conflict in it,
@@ -42,12 +42,14 @@ impl<'r> Split<'r> {
             .clashes(repo)?
             .into_iter()
             .partition(|clash| clash.paths().any(touches));
-        let reverts = open.reverts(repo)?.into_iter().map(|revert| revert.path);
-        let (reverts_in_the_way, reverts): (Vec<_>, Vec<_>) = reverts.partition(|p| touches(p));
-        if !in_the_way.is_empty() || !reverts_in_the_way.is_empty() {
+        if !in_the_way.is_empty() {
             let paths = in_the_way.iter().map(|clash| clash.path().to_owned());
-            let paths: BTreeSet<String> = paths.chain(reverts_in_the_way).collect();
-            return Ok(Err(paths.into_iter().collect()));
+            return Ok(Err(paths.collect()));
+        }
+        let unsettled = unsettled(repo, open)?.into_iter().map(|file| file.path);
+        let unsettled: Vec<String> = unsettled.filter(|path| touches(path)).collect();
+        if !unsettled.is_empty() {
+            return Ok(Err(unsettled));
         }
         let changed = changed_files(repo, open.base, open.id)?.into_iter();
         let (chosen, left): (Vec<_>, Vec<_>) = changed
@@ -59,7 +61,6 @@ impl<'r> Split<'r> {
             left: left
                 .into_iter()
                 .chain(clashing.map(str::to_owned))
-                .chain(reverts)
                 .collect(),
             chosen: chosen
                 .into_iter()

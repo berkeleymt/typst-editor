@@ -83,7 +83,7 @@ import { useOpenTabs } from '@/workspace/open-tabs'
 import { useVersion } from '@/workspace/use-version'
 import { SearchPane } from '@/workspace/search-pane'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
-import { ResolveDialog, whatClashes } from '@/workspace/resolve-dialog'
+import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
@@ -502,11 +502,6 @@ function Workspace({ slug }: { slug: string }) {
     switchTo(true)
     go(path ? fileIn('now', path) : atNow(), { committing: true })
   }
-  /** What a revert left to settle, over the commit it is of. */
-  function openConflict() {
-    switchTo(true)
-    setIsResolving(true)
-  }
   const edit = useMutation({
     mutationFn: async () => {
       const { id } = await startSession(slug)
@@ -649,10 +644,11 @@ function Workspace({ slug }: { slug: string }) {
   const pdf = at && compiled ? pdfUrl(at, compiled) : undefined
 
   const conflicts = useMemo(() => joined?.conflicts ?? [], [joined])
+  const unsettled = joined?.unsettled ?? []
   const changes = useMemo(() => {
     const kinds = new Map<string, ChangeKind>()
     for (const { path, kind } of joined?.changes ?? []) kinds.set(path, kind)
-    for (const { path } of joined?.conflicts ?? []) kinds.set(path, 'conflict')
+    for (const { path } of [...(joined?.conflicts ?? []), ...(joined?.unsettled ?? [])]) kinds.set(path, 'conflict')
     return kinds
   }, [joined])
   const renames = useMemo(
@@ -667,7 +663,13 @@ function Workspace({ slug }: { slug: string }) {
   const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
   const changedCount = changes.size
   /** Nothing can be committed before a conflict is settled. */
-  const isStuck = conflicts.length > 0 && changedCount === conflicts.length
+  const clashCount = new Set([...conflicts, ...unsettled].map(({ path }) => path)).size
+  const isStuck = clashCount > 0 && changedCount === clashCount
+  function resolve() {
+    setIsCommitOpen(false)
+    if (conflicts.length > 0) setIsResolving(true)
+    else if (unsettled.length > 0) openAt({ ...unsettled[0], column: 1 }, 'now')
+  }
 
   function openByName(name: string) {
     const path = findByName((files ?? []).map((f) => f.path), name, file)
@@ -689,7 +691,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !joinedId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: joinedId !== null, run: startCommit },
     { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: joinedId !== null, run: () => setIsCommitOpen(!isCommitOpen) },
-    { id: 'resolve', title: 'Resolve conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
+    { id: 'resolve', title: 'Resolve conflicts', enabled: clashCount > 0, run: resolve },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory({ kind: 'file', path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory({ kind: 'all' }) },
     { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
@@ -857,7 +859,7 @@ function Workspace({ slug }: { slug: string }) {
         onOpen={(path) => follow(fileIn(commit, path))}
         hrefOf={hrefOfFile}
         onOpenChanges={openUncommitted}
-        onResolve={openConflict}
+        onOpenConflict={(path, line) => openAt({ path, line, column: 1 }, 'now')}
         action={backLink}
       />
     )
@@ -957,10 +959,7 @@ function Workspace({ slug }: { slug: string }) {
               selected={isUncommittedOpen ? jump.path : null}
               onSelect={showChanges}
               hrefOf={hrefOfChanges}
-              onResolve={() => {
-                setIsCommitOpen(false)
-                setIsResolving(true)
-              }}
+              onResolve={resolve}
               onCommitted={() => {
                 close(changesOf('now'))
                 if (!isUncommittedOpen) setIsCommitOpen(false)
@@ -973,9 +972,9 @@ function Workspace({ slug }: { slug: string }) {
               hrefAt={(path, line) => hrefTo(fileIn('now', path), line ? { line, column: 1 } : {})}
             />
             {isStuck && (
-              <Button variant="primary" size="sm" onPress={() => setIsResolving(true)}>
+              <Button variant="primary" size="sm" onPress={resolve}>
                 <TriangleAlert size={14} />
-                Resolve {conflicts.length === 1 ? 'conflict' : 'conflicts'}
+                Resolve {clashCount === 1 ? 'conflict' : 'conflicts'}
               </Button>
             )}
           </>
@@ -1107,7 +1106,22 @@ function Workspace({ slug }: { slug: string }) {
                   )
                 }
               >
-                {whatClashes(conflicts, branch)} Resolve {conflicts.length === 1 ? 'it' : 'them'} before committing.
+                {conflicts.length === 1 ? `${nameOf(conflicts[0].path)} was` : `${conflicts.length} files were`} also changed on {branch}. Resolve{' '}
+                {conflicts.length === 1 ? 'it' : 'them'} before committing.
+              </Banner>
+            )}
+            {conflicts.length === 0 && unsettled.length > 0 && !browsed && (
+              <Banner
+                tone="warn"
+                action={
+                  !isStuck && (
+                    <Button size="sm" onPress={resolve}>
+                      Resolve
+                    </Button>
+                  )
+                }
+              >
+                {unsettled.length === 1 ? `${nameOf(unsettled[0].path)} has a conflict` : `${unsettled.length} files have conflicts`}. Fix {unsettled.length === 1 ? 'it' : 'them'} before committing.
               </Banner>
             )}
             <div {...stylex.props(styles.source)}>
@@ -1191,7 +1205,7 @@ function Workspace({ slug }: { slug: string }) {
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
       {joined && <DraftAhead slug={slug} session={joined} />}
       {joinedId && (
-        <ResolveDialog key={joinedId} slug={slug} session={joinedId} branch={branch} conflicts={conflicts} isOpen={isResolving && !!joined} onClose={() => setIsResolving(false)} />
+        <ResolveDialog key={joinedId} slug={slug} session={joinedId} branch={branch} conflicts={conflicts} isOpen={isResolving} onClose={() => setIsResolving(false)} />
       )}
       <ConfirmDialog
         isOpen={deleting !== null}

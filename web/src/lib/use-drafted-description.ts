@@ -45,7 +45,7 @@ export function useDraftedDescription({ slug, session, paths }: Drafted): { text
 
 /** Has the draft for all changed files ready before the changes are opened. */
 export function DraftAhead({ slug, session }: Omit<Drafted, 'paths'>) {
-  const clashing = new Set(session.conflicts.map((c) => c.path))
+  const clashing = new Set([...session.conflicts, ...session.unsettled].map((c) => c.path))
   useDraftedDescription({ slug, session, paths: uncommittedPaths(session).filter((path) => !clashing.has(path)) })
   return null
 }

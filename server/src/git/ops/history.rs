@@ -8,7 +8,7 @@ use anyhow::Result;
 use git2::{Oid, Repository};
 use serde::Serialize;
 
-use super::reverts::{self, Revert};
+use super::markers::with_conflicts;
 use super::settled::Kept;
 use super::{
     ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER,
@@ -461,9 +461,10 @@ pub struct ChangedLines {
 pub enum Undone {
     /// The file without the change; `None` if there is no file without it.
     To(Option<Entry>),
-    /// Some of what the commit changed was edited since. The file is `now`,
-    /// without the rest of the change.
-    Clashes { now: Option<Entry>, revert: Revert },
+    /// The same, with a conflict where what the commit changed was edited since.
+    Clashes(Entry),
+    /// It was edited since, and has no lines to put a conflict in.
+    Overlaps,
 }
 
 /// The file `path` at `tip` without what `commit` changed in it, or without
@@ -496,42 +497,30 @@ pub fn undo(
     }
     let mode = |entry: Option<Entry>| entry.map(|(_, mode)| mode);
     let (mode_before, mode_after, mode_now) = (mode(before), mode(after), mode(now));
-    let text = |entry: Option<Entry>| reverts::text(repo, entry?);
-    let clashes = |base, before, now| Undone::Clashes {
-        now,
-        revert: Revert {
-            path: path.to_owned(),
-            commit: commit.id(),
-            base,
-            before,
-        },
+    // What a link says is not text to merge with a file's.
+    let is_link = |(_, mode): &Entry| *mode == i32::from(git2::FileMode::Link);
+    let text = |entry: Option<Entry>| {
+        let entry = entry.filter(|entry| !is_link(entry))?;
+        let content = repo.find_blob(entry.0).ok()?.content().to_vec();
+        let text = String::from_utf8(content).ok()?;
+        (!text.contains('\0')).then_some(text)
     };
-    let (Some(before_text), Some(after_text)) = (text(before), text(after)) else {
-        return Ok(Some(clashes(after, before, now)));
+    let (Some(before), Some(after), Some(now)) = (text(before), text(after), text(now)) else {
+        return Ok(Some(Undone::Overlaps));
     };
     let without = match change {
-        Some(change) => match put_lines_back(&before_text, &after_text, change) {
+        Some(change) => match put_lines_back(&before, &after, change) {
             Some(text) => text,
             None => return Ok(None),
         },
-        None => before_text,
+        None => before,
     };
-    let undone = match text(now) {
-        Some(now) => parts::also(&after_text, &now, &without)?,
-        None => None,
-    };
-    let Some(undone) = undone else {
-        let mode = if change.is_some() {
-            mode_after
-        } else {
-            mode_before
-        };
-        let before = Some(repo.blob(without.as_bytes())?).zip(mode);
-        return Ok(Some(match reverts::merged(repo, after, before, now)? {
-            Some((base, now)) if Some(base) == before => Undone::To(Some(now)),
-            Some((base, now)) => clashes(Some(base), before, Some(now)),
-            None => clashes(after, before, now),
-        }));
+    let (undone, clashes) = match parts::also(&after, &now, &without)? {
+        Some(undone) => (undone, false),
+        None => {
+            let name = format!("Before “{}”", commit.summary()?.unwrap_or_default());
+            (with_conflicts(&after, &now, &without, &name)?, true)
+        }
     };
     let mut entry = content_entry(repo, tip, path, undone.as_bytes())?;
     if let (None, Some(mode)) = (change, mode_before)
@@ -539,7 +528,11 @@ pub fn undo(
     {
         entry.1 = mode;
     }
-    Ok(Some(Undone::To(Some(entry))))
+    Ok(Some(if clashes {
+        Undone::Clashes(entry)
+    } else {
+        Undone::To(Some(entry))
+    }))
 }
 
 /// `after` with one change taken back; `None` if there are no such lines.

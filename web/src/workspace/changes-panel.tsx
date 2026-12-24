@@ -86,7 +86,7 @@ type Props = {
 
 /** The session's uncommitted files, and which of them the next commit takes. */
 export function picksOf(session: SessionView, renames: ReadonlyMap<string, string>, { left, leftBehind }: CommitForm) {
-  const clashing = new Set(session.conflicts.map((c) => c.path))
+  const clashing = new Set([...session.conflicts, ...session.unsettled].map((c) => c.path))
   const paths = uncommittedPaths(session)
   const allowed = paths.filter((path) => !clashing.has(path))
   const deleted = new Set(session.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
@@ -231,7 +231,11 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
       </div>
       {clashing.size > 0 && (
         <Banner tone="warn" action={allowed.length > 0 && <Button size="sm" onPress={onResolve}>Resolve</Button>}>
-          {clashing.size === 1 ? `${nameOf([...clashing][0])} was` : `${clashing.size} files were`} also changed on {branch}.
+          {session.unsettled.length === 0
+            ? `${clashing.size === 1 ? `${nameOf([...clashing][0])} was` : `${clashing.size} files were`} also changed on ${branch}.`
+            : clashing.size === 1
+              ? `${nameOf([...clashing][0])} has a conflict.`
+              : `${clashing.size} files have conflicts.`}
         </Banner>
       )}
       <div ref={formRef} {...stylex.props(styles.form)}>
@@ -252,7 +256,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
         {commit.error && (
           <ErrorText>
             {conflicts
-              ? `Nothing was committed. These have a conflict to resolve first: ${conflicts.join(', ')}.`
+              ? `Nothing was committed. Resolve conflicts first in ${conflicts.join(', ')}.`
               : `Couldn't commit: ${commit.error.message}`}
           </ErrorText>
         )}

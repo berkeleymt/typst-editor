@@ -72,7 +72,8 @@ function Arrow({ file, isOpen, isInLine, onToggle }: Pick<Props, 'file' | 'isOpe
   return (
     <button
       type="button"
-      tabIndex={-1}
+      // A closed file opens with Enter on its line.
+      tabIndex={isInLine ? -1 : 0}
       aria-label={file.path}
       aria-expanded={isOpen}
       onClick={(event) => {

@@ -2,23 +2,23 @@
 
 mod history;
 mod likeness;
+mod markers;
 mod onto;
 mod open;
 mod remote;
 mod replaced;
-mod reverts;
 mod search;
 mod settled;
 mod split;
 mod uses;
 
 pub use history::*;
+pub use markers::{Unsettled, mine_only, unsettled};
 pub use onto::{Document, Documents, is_inside, name_after, then};
 pub use open::*;
 pub use remote::*;
 use replaced::unquoted;
 pub use replaced::*;
-pub use reverts::Revert;
 pub use search::*;
 pub use settled::{OurSide, Settled, keep_settled};
 pub use split::Split;
@@ -399,18 +399,6 @@ pub fn put_back(
     files: &[(String, Option<Entry>)],
     author: &Author,
 ) -> Result<Open> {
-    let is_put = |path: &str| files.iter().any(|(put, _)| put == path);
-    let open = open.retain_reverts(repo, |path| !is_put(path))?;
-    with_file_entries(repo, open, files, author)
-}
-
-/// The same, but what is still to be reverted in the files stays so.
-pub fn with_file_entries(
-    repo: &Repository,
-    open: Open,
-    files: &[(String, Option<Entry>)],
-    author: &Author,
-) -> Result<Open> {
     let files = with_entries(repo, tree_of(repo, open.id)?, files)?;
     open.amended(repo, &files, author)
 }
@@ -607,19 +595,9 @@ pub struct Conflict {
     pub mine_version: String,
     /// The same for the default branch.
     pub theirs_version: String,
-    /// The commit whose change to the file is being reverted, if the conflict
-    /// is with that. `theirs` is the file from before it then.
-    pub reverts: Option<Reverted>,
     #[serde(flatten)]
     #[ts(flatten)]
     pub between: Between,
-}
-
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export)]
-pub struct Reverted {
-    pub commit: String,
-    pub summary: String,
 }
 
 /// How the two sides of a conflict can be settled.
@@ -653,9 +631,7 @@ pub enum Side {
     Deleted,
 }
 
-/// The files that main changed as well, in a way that doesn't merge, and those
-/// with a revert that clashes with later edits. A file with both is listed for
-/// the first only, until that is settled.
+/// The files that main changed as well, in a way that doesn't merge.
 pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
     let trees = Trees::read(repo, open)?;
     let side = |tree: &git2::Tree, path: &str| -> Result<Side> {
@@ -665,9 +641,15 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
         if is_folder(tree, path) {
             return Ok(Side::Folder);
         }
-        Ok(blob_side(repo, id))
+        let Ok(blob) = repo.find_blob(id) else {
+            return Ok(Side::Binary);
+        };
+        Ok(match String::from_utf8(blob.content().to_vec()) {
+            Ok(text) => Side::Text { text },
+            Err(_) => Side::Binary,
+        })
     };
-    let mut conflicts = trees
+    trees
         .clashes(repo)?
         .into_iter()
         .map(|clash| {
@@ -701,80 +683,9 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
                 theirs_version: trees.theirs_version(&clash),
                 path: clash.path().to_owned(),
                 theirs_path: theirs_path.map(str::to_owned),
-                reverts: None,
             })
         })
-        .collect::<Result<Vec<_>>>()?;
-    for revert in open.reverts(repo)? {
-        if !conflicts.iter().any(|c| c.path == revert.path) {
-            conflicts.push(revert_conflict(repo, &trees, revert)?);
-        }
-    }
-    conflicts.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(conflicts)
-}
-
-fn blob_side(repo: &Repository, id: Oid) -> Side {
-    let text = repo.find_blob(id).ok();
-    let text = text.and_then(|blob| String::from_utf8(blob.content().to_vec()).ok());
-    text.map_or(Side::Binary, |text| Side::Text { text })
-}
-
-fn revert_conflict(repo: &Repository, trees: &Trees, revert: Revert) -> Result<Conflict> {
-    let now = file_at(&trees.ours, &revert.path);
-    let text = |entry: Option<Entry>| reverts::text(repo, entry?);
-    let between = match (text(revert.base), text(now), text(revert.before)) {
-        (Some(base), Some(mine), Some(theirs)) => Between::Texts {
-            parts: parts(Some(&base), &mine, &theirs)?,
-        },
-        _ => {
-            let side = |entry: Option<Entry>| match entry {
-                Some((id, _)) => blob_side(repo, id),
-                None => Side::Deleted,
-            };
-            Between::Sides {
-                mine: side(now),
-                theirs: side(revert.before),
-            }
-        }
-    };
-    let commit = repo.find_commit(revert.commit)?;
-    Ok(Conflict {
-        between,
-        mine_version: mine_version(now),
-        theirs_version: revert_version(&revert),
-        path: revert.path,
-        theirs_path: None,
-        reverts: Some(Reverted {
-            commit: commit.id().to_string(),
-            summary: commit.summary()?.unwrap_or_default().to_owned(),
-        }),
-    })
-}
-
-/// `theirs_version` of the conflict that a revert is.
-fn revert_version(revert: &Revert) -> String {
-    format!("{} before {}", mine_version(revert.before), revert.commit)
-}
-
-/// `changed` with the files that have an unsettled revert and are otherwise unchanged.
-pub fn with_reverts(
-    repo: &Repository,
-    open: Open,
-    mut changed: Vec<ChangedFile>,
-) -> Result<Vec<ChangedFile>> {
-    for Revert { path, .. } in open.reverts(repo)? {
-        if changed.iter().any(|file| file.path == path) {
-            continue;
-        }
-        let kind = match file_entry(repo, open.id, &path)? {
-            Some(_) => ChangeKind::Modified,
-            None => ChangeKind::Deleted,
-        };
-        changed.push(ChangedFile { path, kind });
-    }
-    changed.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(changed)
+        .collect()
 }
 
 /// What the default branch renamed the file to, if the session gave it another name.
@@ -855,15 +766,8 @@ pub struct Resolved {
     pub open: Open,
     /// Our file's new name if it took main's.
     pub renamed: Documents,
-    pub with: With,
-}
-
-/// What a settled conflict was with.
-pub enum With {
-    /// Main, which calls the file this; `None` if it deleted it.
-    Main(Option<String>),
-    /// The file from before a commit that was reverted.
-    Revert,
+    /// What main calls the file; `None` if it deleted it.
+    pub main_path: Option<String>,
 }
 
 /// Why a conflict isn't settled.
@@ -875,8 +779,6 @@ pub enum Unresolved {
     NotText,
     /// The default branch has a folder where the session's file is.
     Folder,
-    /// Bringing the file back would remove others, made since.
-    InTheWay,
 }
 
 /// The versions of a conflicting file a choice was made looking at.
@@ -902,7 +804,7 @@ pub fn resolve(
     // the other's changes that merge cleanly.
     let mut clashes = trees.clashes(repo)?.into_iter();
     let Some(clash) = clashes.find(|clash| clash.path() == path) else {
-        return resolve_revert(repo, open, path, keep, seen);
+        return Ok(Err(Unresolved::Stale));
     };
     if seen.mine != trees.mine_version(&clash) || seen.theirs != trees.theirs_version(&clash) {
         return Ok(Err(Unresolved::Stale));
@@ -978,57 +880,9 @@ pub fn resolve(
     };
     let main = repo.find_commit(open.main)?;
     Ok(Ok(Resolved {
-        open: Open::on(repo, &main, &base, &ours, open.reverts)?,
+        open: Open::on(repo, &main, &base, &ours)?,
         renamed,
-        with: With::Main(main_at.map(str::to_owned)),
-    }))
-}
-
-/// The same for a revert that waits at `path`.
-fn resolve_revert(
-    repo: &Repository,
-    open: Open,
-    path: &str,
-    keep: Keep,
-    seen: Seen,
-) -> Result<std::result::Result<Resolved, Unresolved>> {
-    let mut reverts = open.reverts(repo)?.into_iter();
-    let Some(revert) = reverts.find(|revert| revert.path == path) else {
-        return Ok(Err(Unresolved::Stale));
-    };
-    let now = file_entry(repo, open.id, path)?;
-    if seen.mine != mine_version(now) || seen.theirs != revert_version(&revert) {
-        return Ok(Err(Unresolved::Stale));
-    }
-    let settled = match keep {
-        Keep::Mine => now,
-        Keep::Theirs => {
-            let in_the_way = in_the_way(repo, open.id, path)?;
-            if in_the_way.iter().any(|(other, _)| other != path) {
-                return Ok(Err(Unresolved::InTheWay));
-            }
-            revert.before
-        }
-        Keep::Merged { text } => {
-            let Some((_, now)) = reverts::merged(repo, revert.base, revert.before, now)? else {
-                return Ok(Err(Unresolved::NotText));
-            };
-            Some((repo.blob(text.as_bytes())?, now.1))
-        }
-    };
-    let files = with_entry(repo, &tree_of(repo, open.id)?, path, settled)?;
-    let open = open.retain_reverts(repo, |other| other != path)?;
-    let main = repo.find_commit(open.main)?;
-    Ok(Ok(Resolved {
-        open: Open::on(
-            repo,
-            &main,
-            &tree_of(repo, open.base)?,
-            &files,
-            open.reverts,
-        )?,
-        renamed: Documents::new(),
-        with: With::Revert,
+        main_path: main_at.map(str::to_owned),
     }))
 }
 
