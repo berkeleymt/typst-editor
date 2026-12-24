@@ -653,6 +653,20 @@ test('O and o on a closed file leave the file above as it is, with typing refuse
   expect(await alice.savedText('c.typ')).toBe(FILES['c.typ'])
 })
 
+test('a selection into the next file leaves its bar as it is', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await views['uncommitted changes'](alice)
+  const name = row(page, 'b.typ').getByText('b.typ')
+  await line(page, 'Walrus a1').click()
+  const before = await name.screenshot()
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowDown')
+  await expect(active(page)).toContainText('b2')
+  expect(await name.screenshot()).toEqual(before)
+})
+
 test('a macro that plays O on a closed file leaves the file above as it is', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
   const { page } = alice
@@ -762,6 +776,17 @@ test('no command that is used on or across a closed file changes the text beside
       await expect(active(page)).toContainText('third')
     }
   }
+  // Enter opens the file from insert mode too, also in a macro.
+  for (const each of ['qqi<Enter>q', '@q']) {
+    await line(page, 'second').click()
+    await page.keyboard.type('j')
+    for (const key of each.match(/<Enter>|./g)!) await (key === '<Enter>' ? page.keyboard.press('Enter') : page.keyboard.type(key))
+    await expect(closed(page)).toHaveCount(0)
+    await line(page, 'shut').click()
+    await page.keyboard.type('zc')
+    await expect(closed(page)).toHaveCount(1)
+  }
+  await expect.poll(shown).toBe(before)
   // Nor is its register used for what comes next.
   await line(page, 'second').click()
   await page.keyboard.type('yyj"adw')

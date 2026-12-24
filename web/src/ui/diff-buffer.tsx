@@ -401,8 +401,12 @@ const closedRows = (open: (view: EditorView) => boolean) => [
     const isTextObject = key.length === 1 && /^\d*[ia]$/.test(keys) && !!(input?.operator || vim?.visualMode)
     if (keys && !hasCount && !isTextObject) return false
     const openFile = () => {
-      if (!cm || !vim || vim.insertMode) return open(view)
-      for (const key of 'zo') Vim.handleKey(cm, key, 'mapping')
+      if (!cm || !vim) return open(view)
+      // Vim would take the text that comes for what was typed.
+      const { insertMode } = vim
+      if (insertMode) Vim.handleKey(cm, '<Esc>', 'user')
+      // For a macro to have it, as the key itself is only put there outside insert mode.
+      for (const key of 'zo') Vim.handleKey(cm, key, insertMode ? 'user' : 'mapping')
       return true
     }
     if (key === 'Enter' && !input?.operator) return !vim?.visualMode && !hasCount && openFile()
