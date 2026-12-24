@@ -728,7 +728,7 @@ function Workspace({ slug }: { slug: string }) {
     onVimMode: setVimMode,
   }
 
-  const whyReadOnly = browsed ? 'This is an older version, so it can only be read' : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'
+  const whyReadOnly = browsed ? "Commits can't be edited" : canEdit ? 'Press Edit to make changes' : 'You can only view this workspace'
   function source() {
     if (!file || !savedView) {
       return (
