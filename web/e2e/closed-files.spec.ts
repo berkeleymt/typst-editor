@@ -117,6 +117,14 @@ test('a closed file is not changed by typing, and opens to replace or undo in it
   await expect(closed(page)).toHaveCount(1)
   await page.keyboard.type('x')
   await expect(page.getByText('Open this file to change it')).toBeVisible()
+  // Its path isn't found.
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.keyboard.type('b')
+  await expect(page.locator('.cm-searchMatch')).toHaveCount(0)
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('Walrus')
+  await expect(page.locator('.cm-searchMatch')).toHaveCount(2)
+  await page.keyboard.press('Escape')
   await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(() => alice.savedText('b.typ')).toBe(FILES['b.typ'])
   await expect(closed(page)).toHaveCount(0)
@@ -157,8 +165,40 @@ test('a commit shows a steady cursor without vim keys, and added lines stay gree
   // Any part of a row opens it, and headings fold from beside them.
   await closed(page).getByRole('img', { name: /added/ }).click()
   await expect(closed(page)).toHaveCount(0)
+  await line(page, 'b2').click()
   await page.locator('.cm-foldGutter span[title="Fold line"]').click()
   await expect(line(page, 'b2')).toHaveCount(0)
+  await expect(active(page)).toContainText('Walrus b1')
+
+  // It is still folded after another tab was shown.
+  await page.getByRole('link', { name: 'Open file c.typ' }).click()
+  await expect(page.getByRole('tab', { name: 'c.typ', selected: true })).toBeVisible()
+  await page.getByRole('tab', { name: 'Change three files' }).click()
+  await expect(line(page, 'Walrus b1')).toBeVisible()
+  await expect(line(page, 'b2')).toHaveCount(0)
+
+  // An open file closes with the keyboard too.
+  await page.getByRole('button', { name: 'c.typ', exact: true, expanded: true }).last().focus()
+  await page.keyboard.press('Enter')
+  await expect(closed(page)).toHaveText(/c\.typ/)
+})
+
+test('zR also unfolds the files it loads', async ({ startSession }) => {
+  const text = (last: string) => [...Array.from({ length: 40 }, (_, i) => `line ${i + 1}`), last].join('\n')
+  const [alice] = await startSession({ 'a.typ': 'one', 'b.typ': text('old') }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await alice.replace('a.typ', 'two')
+  await alice.replace('b.typ', text('new'))
+  await alice.commit('Change both files')
+  await page.getByRole('button', { name: 'File history' }).click()
+  await page.getByRole('row', { name: 'Change both files' }).click()
+  await expect(closed(page)).toHaveText(/b\.typ/)
+  await line(page, 'two').click()
+  await page.keyboard.type('zR')
+  await expect(closed(page)).toHaveCount(0)
+  await expect(line(page, 'line 20')).toBeVisible()
 })
 
 test('the last file, closed from the row that stays at the top, stays there, and is as high as a line', async ({ startSession }) => {

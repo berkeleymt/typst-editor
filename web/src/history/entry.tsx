@@ -145,7 +145,7 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
             onUndo={undo && !isRestoring ? ({ path, lines }) => undo({ path, commit: entry.id, change: lines }) : undefined}
             closedAtFirst={closed}
             read={(path) => <LoadedFile slug={slug} entry={entry} file={fileAt(path)} onLoaded={setLoaded} />}
-            linkTo={({ path }) => (fileAt(path).kind === 'deleted' ? null : { label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })}
+            linkTo={({ path }) => (entry.kind === 'saved' || fileAt(path).kind === 'deleted' ? null : { label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })}
             actions={({ path }) => <FileActions slug={slug} entry={entry} file={fileAt(path)} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
             below={({ path, images }) => (
               <>

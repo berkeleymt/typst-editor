@@ -197,6 +197,8 @@ test('text that a restore replaced is in the history', async ({ startSession }) 
   await openHistory(alice)
   await look(page, 'Saved copy of main.typ')
   await expect(shown(page)).toContainText('Before Alice replaced it')
+  // That would open the file as it is now.
+  await expect(shown(page).getByRole('link', { name: /^Open file/ })).toHaveCount(0)
   await expect(shown(page)).toContainText("Bob's draft.")
   // It is no version of the workspace, which stays as it is now.
   await expect(page.getByRole('link', { name: 'Back to now' })).toHaveCount(0)

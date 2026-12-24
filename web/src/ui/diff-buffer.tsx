@@ -1,6 +1,7 @@
 import { indentWithTab } from '@codemirror/commands'
-import { codeFolding, foldGutter, unfoldEffect } from '@codemirror/language'
+import { codeFolding, foldable, foldGutter, unfoldEffect } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
+import { search, SearchQuery, setSearchQuery } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { type Command, Decoration, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLineGutter, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
@@ -364,6 +365,28 @@ const closedRows = (open: (view: EditorView) => boolean) =>
     }),
   )
 
+/** Finding leaves out the paths of closed files, as it does those of open ones. */
+const isInText = (state: EditorState, at: number) => !state.field(sectionsIn).findLast(({ from }) => from <= at)?.isClosed
+const findInText: Extension = [
+  search(),
+  EditorState.transactionExtender.of(({ effects }) => {
+    const query = effects.findLast((effect) => effect.is(setSearchQuery))?.value
+    return query ? { effects: setSearchQuery.of(new SearchQuery({ ...query, test: (_, state, from) => isInText(state, from) })) } : null
+  }),
+]
+
+/** Folds from beside the text, taking the cursor out of what is folded first, as a fold opens around a cursor that is put in it. */
+const foldArrows = foldGutter({
+  domEventHandlers: {
+    click(view, { from, to }) {
+      const range = foldable(view.state, from, to)
+      const { head } = view.state.selection.main
+      if (range && head > range.from && head <= range.to) view.dispatch({ selection: { anchor: from } })
+      return false
+    },
+  },
+})
+
 const look = EditorView.theme({
   // Enough for the last file's row to stay at the top when the file is closed from there.
   '.cm-content': { paddingBlock: '0 var(--below)' },
@@ -662,6 +685,8 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     setAsked({ closedAtFirst, jump })
     setClosed((old) => without((asked.closedAtFirst !== closedAtFirst && closedAtFirst) || old, jump && asked.jump !== jump ? jump.path : undefined))
   }
+  /** Files opened with all else unfolded, whose texts are still to come. */
+  const unfolding = useRef(new Set<string>())
   const isAllHere = files.every(({ isLoading, path }) => !isLoading || closed.has(path))
 
   function rowOf(path: string, isClosed = false) {
@@ -681,8 +706,9 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     replaceAll: (insert) => {
       const editor = view.current
       if (!editor || !find) return 0
-      if (closed.size > 0) fold(new Set())
-      const canChange = editor.state.field(sectionsIn).filter(({ file }) => file.canEdit)
+      const fixed = files.filter(({ path, canEdit }) => closed.has(path) && !canEdit)
+      if (closed.size > fixed.length) fold(new Set(fixed.map(({ path }) => path)))
+      const canChange = editor.state.field(sectionsIn).filter(({ file, isClosed }) => file.canEdit && !isClosed)
       const changes = [...rowsOf(canChange)].flatMap(([start, { kind, text }]) => (notText.has(kind) ? [] : find(text).map(({ from, to }) => ({ from: start + from, to: start + to, insert }))))
       // What is typed just before or after is a step of its own.
       undo.stopCapturing()
@@ -697,6 +723,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     const editor = view.current
     if (!editor) return
     letGo()
+    for (const closing of next) unfolding.current.delete(closing)
     const topOf = () => {
       const section = editor.state.field(sectionsIn).find(({ file }) => file.path === path)
       return section ? editor.lineBlockAt(section.from).top : 0
@@ -725,7 +752,10 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     if (!at) return false
     const { file, isClosed } = at
     if (what === 'show') linkTo(file)?.follow()
-    else if (what === 'openAll') fold(new Set(), file.path)
+    else if (what === 'openAll') {
+      fold(new Set(), file.path)
+      unfolding.current = new Set(files.filter(({ isLoading }) => isLoading).map(({ path }) => path))
+    }
     else if (what === 'closeAll') fold(new Set(files.map(({ path }) => path)), file.path)
     else if (!isClosed !== (what === 'close')) return false
     else toggle(file.path)
@@ -856,7 +886,8 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     editorSetup,
     numbers,
     highlightActiveLineGutter(),
-    foldGutter(),
+    foldArrows,
+    findInText,
     folding,
     showMatches,
     keymap.of([indentWithTab]),
@@ -932,6 +963,9 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
   const show = useEffectEvent((editor: EditorView) => {
     editor.dispatch(showFiles(editor.state, files, closed))
     restore(editor)
+    const came = editor.state.field(sectionsIn).filter(({ source, file }) => source && unfolding.current.delete(file.path))
+    const folds = came.flatMap((section) => foldsIn(editor.state, section.from, endOf(section)))
+    if (folds.length > 0) editor.dispatch({ effects: folds.map((range) => unfoldEffect.of(range)) })
     reveal(editor)
     stick(editor)
   })
