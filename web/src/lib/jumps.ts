@@ -1,10 +1,13 @@
 import { type EditorState, Facet, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
-/** `path` can also be the key of a tab that shows several files. */
-type Jump = { path: string; offset: number }
-/** `version` is the commit whose files these are, if they aren't the current ones. `shown` is the one on screen. */
-type Files = { version?: string; shown?: string; has: (path: string) => boolean; open: (path: string) => void }
+/** `path` can also be the key of a tab that shows several files. `tab` is the id of the one it was in, which may be closed by now. */
+type Jump = { path: string; offset: number; tab?: string }
+/**
+ * `version` is the commit whose files these are, if they aren't the current ones. `shown` is the one on screen.
+ * `open` uses that tab if it is still open, and gives the id of the one that it used.
+ */
+type Files = { version?: string; shown?: string; has: (path: string) => boolean; isOpen: (tab: string | undefined) => boolean; open: (path: string, tab: string | undefined) => string | undefined }
 
 const MOST = 100
 
@@ -16,18 +19,19 @@ export class Jumps {
   /** The place gone back to; the end of the list when at none of them. */
   private index = 0
   private path = ''
+  private tab: string | undefined
   private isTab = false
   private view: EditorView | undefined
   /** The place in another file that is being opened. */
   private next: Jump | null = null
-  private files: Files = { has: () => false, open: () => {} }
+  private files: Files = { has: () => false, isOpen: () => false, open: () => undefined }
   /** The lists of the versions not shown now, and where the cursor was in each. */
   private others = new Map<string | undefined, { list: Jump[]; index: number; left?: Jump }>()
 
   /** Which files there are, and how to open one. Each version has jumps of its own. Comes before `follow` when both change. */
   update(files: Files) {
     if (files.version !== this.files.version) {
-      const left = this.view && { path: this.path, offset: this.view.state.selection.main.head }
+      const left = this.view && { path: this.path, tab: this.tab, offset: this.view.state.selection.main.head }
       this.others.set(this.files.version, { list: this.list, index: this.index, left })
       const back = this.others.get(files.version)
       this.others.delete(files.version)
@@ -40,21 +44,22 @@ export class Jumps {
     this.files = files
   }
 
-  /** Where the cursor starts in a new editor for `path`, if a jump opened it. */
-  startIn(path: string, length: number) {
+  /** Where the cursor starts in a new editor for `path` in `tab`, if a jump opened it. */
+  startIn(path: string, tab: string | undefined, length: number) {
     // The file being left can get an editor once more, when the source was hidden.
-    if (this.next?.path !== path) return undefined
+    if (this.next?.path !== path || this.next.tab !== tab) return undefined
     const { offset } = this.next
     this.next = null
     return Math.min(offset, length)
   }
 
   /** `view` is where jumps are made from now on. With `isTab` it goes back by itself to how it was left. Says whether a jump opened it. */
-  follow(view: EditorView, path: string, isTab = false) {
-    const isJump = isTab && this.next?.path === path
+  follow(view: EditorView, path: string, tab: string | undefined, isTab = false) {
+    const isJump = isTab && this.next?.path === path && this.next.tab === tab
     if (isJump) this.next = null
     this.view = view
     this.path = path
+    this.tab = tab
     this.isTab = isTab
     return isJump
   }
@@ -67,21 +72,26 @@ export class Jumps {
   }
 
   private put(offset: number, replaces: (old: number) => boolean) {
-    this.push({ path: this.path, offset }, replaces)
+    this.push({ path: this.path, tab: this.tab, offset }, replaces)
   }
 
   private push(place: Jump, replaces: (old: number) => boolean) {
-    this.list = this.list.filter((jump) => jump.path !== place.path || !replaces(jump.offset))
+    this.list = this.list.filter((jump) => !this.isIn(jump, place.path, place.tab) || !replaces(jump.offset))
     this.list.push(place)
     this.list = this.list.slice(-MOST)
     this.index = this.list.length
   }
 
-  /** `path` is about to be shown instead of the open file. */
-  leaveFor(path: string | undefined) {
+  /** Two tabs with the same file have places of their own. Those of a closed tab are in whichever has the file. */
+  private isIn(jump: Jump, path: string, tab: string | undefined) {
+    return jump.path === path && (jump.tab === tab || !this.files.isOpen(jump.tab))
+  }
+
+  /** `path` is about to be shown instead of the open file, in `tab` unless it gets a new one. */
+  leaveFor(path: string | undefined, tab: string | undefined) {
     if (this.next && this.next.path === path) return
     this.next = null
-    if (!this.view || path === this.path) return
+    if (!this.view || (path === this.path && tab === this.tab)) return
     const { head } = this.view.state.selection.main
     // Its files can be others when it comes back, so only how it was left is a place to go to.
     if (this.isTab) this.put(head, () => true)
@@ -97,7 +107,7 @@ export class Jumps {
       this.index--
     }
     const jump = this.step(by)
-    if (jump?.path === this.path) return Math.min(jump.offset, state.doc.length)
+    if (jump && this.isIn(jump, this.path, this.tab)) return Math.min(jump.offset, state.doc.length)
     if (jump) this.open(jump)
   }
 
@@ -125,13 +135,14 @@ export class Jumps {
   }
 
   private open(jump: Jump) {
-    this.next = jump
-    this.files.open(jump.path)
+    this.next = { ...jump }
+    const tab = this.files.open(jump.path, jump.tab)
+    if (this.next) this.next.tab = tab
   }
 
   /** The last place jumped from in the open file. */
   last(state: EditorState) {
-    const jump = this.list.slice(0, this.index).findLast((jump) => jump.path === this.path)
+    const jump = this.list.slice(0, this.index).findLast((jump) => this.isIn(jump, this.path, this.tab))
     return jump && Math.min(jump.offset, state.doc.length)
   }
 

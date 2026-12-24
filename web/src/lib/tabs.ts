@@ -1,49 +1,54 @@
 import { type Address, isSameAddress } from './address'
 import type { View } from './view'
 
-export type Tab = { address: Address; view: View }
+/** `id` is its own for as long as it is open, so that two tabs can show the same. */
+export type Tab = { id: string; address: Address; view: View }
 
 /** Where an editor starts, and what it tells how it is left. */
 export type SavedView = {
+  tab: string
   view: () => View
   /** `read` gives null while there is nothing to save yet. Call what is returned just before the editor goes. */
   follow: (read: () => View | null) => () => void
 }
 
-const opened = (address: Address): Tab => ({ address, view: { kind: 'new' } })
+/** Works on pages without https too, unlike `crypto.randomUUID`. */
+const newId = () => Array.from(crypto.getRandomValues(new Uint32Array(2)), (part) => part.toString(36)).join('')
+const opened = (address: Address, id = newId()): Tab => ({ id, address, view: { kind: 'new' } })
 
-/** Every open tab, each showing something else. */
+/** Every open tab, and which one is showing. */
 export type Tabs = {
   kept: Tab[]
   /** The one that whatever is opened next takes the place of. It comes after the others. */
   passing: Tab | null
+  /** Null when nothing is open. */
+  active: string | null
 }
 
 const storageKey = (workspace: string) => `typst-editor:tab-list:${workspace}`
 
-export const allTabs = ({ kept, passing }: Tabs) => (passing ? [...kept, passing] : kept)
-
-const isAt = (address: Address) => (tab: Tab | null) => !!tab && isSameAddress(tab.address, address)
-
-function keeping(tabs: Tabs, address: Address): Tabs {
-  if (tabs.kept.some(isAt(address))) return tabs
-  const isPassing = isAt(address)(tabs.passing)
-  return { kept: [...tabs.kept, isPassing && tabs.passing ? tabs.passing : opened(address)], passing: isPassing ? null : tabs.passing }
+/** Tabs saved before they had ids get one. */
+function stored(workspace: string): Tabs {
+  const { kept = [], passing = null, active = null }: Partial<Tabs> = JSON.parse(sessionStorage.getItem(storageKey(workspace)) ?? '{}')
+  return { kept: kept.map((tab) => ({ ...tab, id: tab.id ?? newId() })), passing: passing && { ...passing, id: passing.id ?? newId() }, active }
 }
 
-/** The tabs of one workspace, kept for this browser tab so that they are still there after a reload. The page's address says which one is showing. */
+export const allTabs = ({ kept, passing }: Pick<Tabs, 'kept' | 'passing'>) => (passing ? [...kept, passing] : kept)
+export const activeTab = (tabs: Tabs) => allTabs(tabs).find(({ id }) => id === tabs.active) ?? null
+/** Also false for a tab whose file has a new name since. */
+export const isSameTab = (a: Tab | null, b: Tab | null) => a?.id === b?.id && isSameAddress(a?.address ?? null, b?.address ?? null)
+
+/** The tabs of one workspace, which decide what is shown. Kept for this browser tab, so that they are still there after a reload. */
 export class TabList {
   private tabs: Tabs
   private readonly workspace: string
   private listeners = new Set<() => void>()
-  /** The tab on screen, and how it is now. */
-  private shown: { address: Address; read: () => View | null } | null = null
+  /** The tab whose editor is on screen, and how it is now. */
+  private shown: { id: string; read: () => View | null } | null = null
 
-  /** What the page's address shows on arriving gets a tab that stays. */
-  constructor(workspace: string, shown: Address | null) {
+  constructor(workspace: string) {
     this.workspace = workspace
-    this.tabs = JSON.parse(sessionStorage.getItem(storageKey(workspace)) ?? 'null') ?? { kept: [], passing: null }
-    if (shown && !allTabs(this.tabs).some(isAt(shown))) this.set(keeping(this.tabs, shown))
+    this.tabs = stored(workspace)
   }
 
   get = () => this.tabs
@@ -59,37 +64,94 @@ export class TabList {
     this.listeners.forEach((listener) => listener())
   }
 
-  /** Has a tab for it, in the passing one's place if it is new. */
-  open(address: Address) {
-    if (!allTabs(this.tabs).some(isAt(address))) this.set({ ...this.tabs, passing: opened(address) })
+  get active() {
+    return activeTab(this.tabs)
   }
 
-  /** Has a tab for it that stays. */
-  openToStay(address: Address) {
-    this.set(keeping(this.tabs, address))
+  /** The tab that shows `address`: the active one if that does. */
+  find(address: Address): Tab | null {
+    const { active } = this
+    if (active && isSameAddress(active.address, address)) return active
+    return allTabs(this.tabs).find((tab) => isSameAddress(tab.address, address)) ?? null
   }
 
-  /** Lets its tab stay, if it has one. */
-  keep(address: Address) {
-    if (isAt(address)(this.tabs.passing)) this.set(keeping(this.tabs, address))
+  select(id: string | null) {
+    if (id !== this.tabs.active) this.set({ ...this.tabs, active: id })
+    return this.active
   }
 
-  /** Answers with what takes its place on screen. */
-  close(address: Address): Address | null {
-    const before = allTabs(this.tabs)
-    const index = before.findIndex(isAt(address))
-    const left = before.filter((_, i) => i !== index)
+  /** Shows it in its tab, or in the passing one's place if it has none. */
+  open(address: Address, id?: string) {
+    const found = this.find(address)
+    if (found) return this.select(found.id)
+    const passing = opened(address, id)
+    this.set({ ...this.tabs, passing, active: passing.id })
+    return passing
+  }
+
+  /** Has a tab for it that stays, without showing it. */
+  hold(address: Address) {
+    const found = this.find(address)
+    if (found) this.keep(found.id)
+    else this.set({ ...this.tabs, kept: [...this.tabs.kept, opened(address)] })
+  }
+
+  /** Shows it in one more tab. The active tab's twin starts where that one is, and is beside it. */
+  openAnother(address: Address) {
+    this.save()
+    const { active } = this
+    const isTwin = !!active && isSameAddress(active.address, address)
+    if (isTwin) this.keep(active.id)
+    const tab = isTwin ? { ...opened(address), view: active.view } : opened(address)
+    const { kept } = this.tabs
+    const at = isTwin ? kept.findIndex(({ id }) => id === active.id) + 1 : kept.length
+    this.set({ ...this.tabs, kept: kept.toSpliced(at, 0, tab), active: tab.id })
+    return tab
+  }
+
+  /** Shows what a step of the browser's history was about, or a link. `id` is the tab it was in, if it is one of ours. */
+  visit(id: string | undefined, address: Address | null) {
+    if (id !== undefined && allTabs(this.tabs).some((tab) => tab.id === id)) return this.select(id)
+    return address ? this.open(address, id) : this.select(null)
+  }
+
+  /** The same for what the page was opened at. If that needs a new tab, it is one that stays, and the passing one is left alone. */
+  arrive(id: string | undefined, address: Address) {
+    if (allTabs(this.tabs).some((tab) => tab.id === id) || this.find(address)) return void this.visit(id, address)
+    const tab = opened(address, id)
+    this.set({ ...this.tabs, kept: [...this.tabs.kept, tab], active: tab.id })
+  }
+
+  /** Lets it stay. */
+  keep(id: string) {
     const { kept, passing } = this.tabs
-    this.set({ kept: kept.filter((tab) => left.includes(tab)), passing: passing && left.includes(passing) ? passing : null })
-    return left[Math.min(Math.max(index, 0), left.length - 1)]?.address ?? null
+    if (passing?.id === id) this.set({ ...this.tabs, kept: [...kept, passing], passing: null })
   }
 
-  /** How the tab for `address` was left. */
-  savedView(address: Address): SavedView {
+  /** What is shown once these are closed. */
+  without(ids: string[]): Tab | null {
+    const before = allTabs(this.tabs)
+    const left = before.filter(({ id }) => !ids.includes(id))
+    const { active } = this
+    if (!active || !ids.includes(active.id)) return active
+    const index = before.slice(0, before.indexOf(active)).filter((tab) => left.includes(tab)).length
+    return left[Math.min(index, left.length - 1)] ?? null
+  }
+
+  close(ids: string[]) {
+    const next = this.without(ids)
+    const { kept, passing } = this.tabs
+    this.set({ kept: kept.filter(({ id }) => !ids.includes(id)), passing: passing && ids.includes(passing.id) ? null : passing, active: next?.id ?? null })
+    return next
+  }
+
+  /** How a tab was left. */
+  savedView(id: string): SavedView {
     return {
-      view: () => allTabs(this.tabs).find(isAt(address))?.view ?? { kind: 'new' },
+      tab: id,
+      view: () => allTabs(this.tabs).find((tab) => tab.id === id)?.view ?? { kind: 'new' },
       follow: (read) => {
-        const shown = { address, read }
+        const shown = { id, read }
         this.shown = shown
         window.addEventListener('pagehide', this.save)
         return () => {
@@ -105,25 +167,30 @@ export class TabList {
   private save = () => {
     const view = this.shown?.read()
     if (!this.shown || !view) return
-    const isShown = isAt(this.shown.address)
-    const saved = (tab: Tab) => (isShown(tab) ? { ...tab, view } : tab)
+    const { id } = this.shown
+    const saved = (tab: Tab) => (tab.id === id ? { ...tab, view } : tab)
     const { kept, passing } = this.tabs
-    this.set({ kept: kept.map(saved), passing: passing && saved(passing) })
+    this.set({ ...this.tabs, kept: kept.map(saved), passing: passing && saved(passing) })
   }
 
   /** Files have new names: `now` gives each its new one. All at once, so that two can swap theirs. */
   moved(now: (path: string) => string) {
     // The editor may go before it hears of the new name.
     this.save()
-    if (this.shown) this.shown.address = movedAddress(this.shown.address, now)
     const before = allTabs(this.tabs)
     const after = new Map(before.map((tab) => [tab, movedTab(tab, now)]))
     const arrived = [...after].flatMap(([tab, next]) => (tab === next ? [] : [next]))
     if (arrived.length === 0) return
     // A file that moves to where another one was open takes over from it.
-    const stays = (tab: Tab) => after.get(tab) !== tab || !arrived.some(isAt(tab.address))
+    const successorOf = (tab: Tab) => (after.get(tab) === tab ? arrived.find(({ address }) => isSameAddress(address, tab.address)) : undefined)
+    const stays = (tab: Tab) => !successorOf(tab)
     const { kept, passing } = this.tabs
-    this.set({ kept: kept.filter(stays).map((tab) => after.get(tab)!), passing: passing && stays(passing) ? after.get(passing)! : null })
+    const { active } = this
+    this.set({
+      kept: kept.filter(stays).map((tab) => after.get(tab)!),
+      passing: passing && stays(passing) ? after.get(passing)! : null,
+      active: active && (successorOf(active) ?? active).id,
+    })
   }
 }
 

@@ -704,7 +704,7 @@ type Props = {
   vimKeys?: boolean
   relativeNumbers?: boolean
   /** Where vim's Ctrl+O goes, and what it calls this. Leave out to keep it in here. */
-  jumps?: { list: Jumps; key: string }
+  jumps?: { list: Jumps; key: string; tab?: string }
   onVimMode?: (mode: string) => void
   /** The files that are closed at first. A new object closes them again. Leave out to have them as they were left. */
   closedAtFirst?: ReadonlySet<string>
@@ -1102,7 +1102,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     editor.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }), userEvent: 'select' })
   })
 
-  const jumpsAtStart = useEffectEvent(() => jumps ?? { list: new Jumps(), key: '' })
+  const jumpsAtStart = useEffectEvent(() => jumps ?? { list: new Jumps(), key: '', tab: undefined })
   useEffect(() => {
     const { list } = jumpsAtStart()
     const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [list.extension, extensions()] }) })
@@ -1170,9 +1170,9 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
 
   // Once the files are there, as places in them move with every change to the text.
   const placeAtStart = useEffectEvent((editor: EditorView) => {
-    const { list, key } = jumpsAtStart()
-    const jumpedTo = isOneFile ? list.startIn(key, editor.state.doc.length) : undefined
-    if (list.follow(editor, key, !isOneFile)) editor.focus()
+    const { list, key, tab } = jumpsAtStart()
+    const jumpedTo = isOneFile ? list.startIn(key, tab, editor.state.doc.length) : undefined
+    if (list.follow(editor, key, tab, !isOneFile)) editor.focus()
     if (jumpedTo !== undefined) goToPlace(editor, jumpedTo)
     cursorMoved(editor.state)
   })

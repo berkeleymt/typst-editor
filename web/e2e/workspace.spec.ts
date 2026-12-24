@@ -481,9 +481,9 @@ test('links from before addresses had the repository and the file in them still 
   await page.goto(`${old}?file=main.typ&changes=all`)
   await expect(page).toHaveURL(`${session.workspacePage}?changes`)
 
-  // Without a file, the last one shown.
+  // Without a file, the tab that was open last.
   await page.goto(old)
-  await expect(page).toHaveURL(session.page(file))
+  await expect(page).toHaveURL(`${session.workspacePage}?changes`)
   const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
   await page.goto(`${old}/history?path=main.typ&entry=${entries[0].id}`)
   await expect(page).toHaveURL(`${session.workspacePage}?changes&commit=${entries[0].id}`)
