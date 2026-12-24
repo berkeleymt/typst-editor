@@ -810,10 +810,10 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     find ? marking(find) : [],
     editing,
     hints,
+    keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }, indentWithTab]),
     editorSetup,
     isOneFile ? [changeGutter, comparing.of(compareWith(original ?? null)), numbers, highlightActiveLineGutter(), foldGutter()] : [numbers, folding, listLook],
     showMatches,
-    keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,
@@ -854,9 +854,8 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
 
   const jumpsAtStart = useEffectEvent(() => jumps ?? { list: new Jumps(), key: '' })
   useEffect(() => {
-    const { list, key } = jumpsAtStart()
+    const { list } = jumpsAtStart()
     const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [list.extension, extensions()] }) })
-    if (list.follow(editor, key, !isOneFile)) editor.focus()
     view.current = editor
     const onScroll = () => scrolled(editor)
     editor.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
@@ -919,10 +918,11 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     if (view.current) show(view.current)
   }, [files])
 
-  // Once the file is there.
+  // Once the files are there, as places in them move with every change to the text.
   const placeAtStart = useEffectEvent((editor: EditorView) => {
     const { list, key } = jumpsAtStart()
     const jumpedTo = isOneFile ? list.startIn(key, editor.state.doc.length) : undefined
+    if (list.follow(editor, key, !isOneFile)) editor.focus()
     if (jumpedTo !== undefined) goToPlace(editor, jumpedTo)
     cursorMoved(editor.state)
   })
