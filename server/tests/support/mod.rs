@@ -579,19 +579,31 @@ impl Session<'_> {
         self.post("commit", body).await
     }
 
-    /// Settles `file` by keeping one side as it is now.
+    /// Puts main's side of every conflict into the files.
+    pub async fn rebase(&self) -> Answer {
+        self.post("rebase", json!({})).await
+    }
+
+    /// Ends the conflict in `file` with it as it is, or with the version it clashes with.
+    pub async fn settle(&self, file: &str, keep: &str) -> Answer {
+        let body = json!({ "path": file, "keep": keep });
+        self.post("settle", body).await
+    }
+
+    /// Rebases, and settles `file` with `mine` as it was before or with `theirs`.
+    /// Gives the answer that says what was saved.
     pub async fn resolve(&self, file: &str, keep: &str) -> Answer {
-        let view = self.view().await;
-        let mut conflicts = view["conflicts"].as_array().unwrap().iter();
-        let shown = conflicts.find(|c| c["path"] == file);
-        let version = |side: &str| shown.map_or(json!("none"), |c| c[side].clone());
-        let body = json!({
-            "path": file,
-            "keep": keep,
-            "mine_version": version("mine_version"),
-            "theirs_version": version("theirs_version"),
-        });
-        self.post("resolve", body).await
+        let mine = self.read(file).await;
+        let rebased = self.rebase().await.ok();
+        if keep == "theirs" {
+            return self.settle(file, "theirs").await;
+        }
+        let now = self.read(file).await;
+        if mine.status.is_success() && now.body != mine.body {
+            self.write(file, mine.body.to_vec()).await.ok();
+        }
+        self.settle(file, "current").await.ok();
+        rebased
     }
 
     /// The names of the files changed since the last commit.

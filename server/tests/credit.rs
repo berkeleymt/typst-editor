@@ -136,16 +136,11 @@ async fn settling_a_conflict_credits_whoever_wrote_the_result() {
 
     session.write("a.typ", "Ada's.\n").await.ok();
     remote.push("Outside", &[("a.typ", "Main's.\n")]);
-    let found = session.conflict("a.typ").await;
+    session.conflict("a.typ").await;
 
-    let merged = json!({
-        "path": "a.typ",
-        "keep": "merged",
-        "text": "Ada's and main's, by Grace.\n",
-        "theirs_version": found["theirs_version"],
-        "mine_version": found["mine_version"],
-    });
-    graces.post("resolve", merged).await.ok();
+    graces.rebase().await.ok();
+    let merged = "Ada's and main's, by Grace.\n";
+    graces.write("a.typ", merged).await.ok();
     session.commit("Settled").await.ok();
 
     let head = &remote.log()[0];
