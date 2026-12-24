@@ -119,17 +119,6 @@ pub(super) fn has_marker(versions: &[String], name: &str, text: &str) -> bool {
     })
 }
 
-/// Whether `text` has such a line outside its complete conflicts, so that what
-/// is whose can't be told. Inside one it is what somebody typed.
-pub(super) fn is_broken(versions: &[String], name: &str, text: &str) -> bool {
-    let all: Vec<&str> = text.split('\n').collect();
-    let mut outside = all.clone();
-    for [mine, _, end] in blocks(&all) {
-        outside[mine..=end].fill("");
-    }
-    first_leftover(versions, name, &outside.join("\n")).is_some()
-}
-
 /// Which lines are the markers of each complete conflict.
 fn blocks(lines: &[&str]) -> Vec<[usize; 3]> {
     let mut blocks = Vec::new();
