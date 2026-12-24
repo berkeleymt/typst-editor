@@ -322,3 +322,20 @@ test('O on a closed file leaves the file above as it is', async ({ startSession 
   await expect.poll(() => alice.savedText('a.typ')).toBe(`${FILES['a.typ']}!`)
   expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
 })
+
+test('undoing in several closed files opens each of them', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await views['uncommitted changes'](alice)
+  await line(page, 'a2').click()
+  await page.keyboard.type(':%s/Walrus/Otter/')
+  await page.keyboard.press('Enter')
+  for (const path of Object.keys(FILES)) await expect.poll(() => alice.savedText(path)).toContain('Otter')
+  await page.keyboard.type('zM')
+  await expect(closed(page)).toHaveCount(3)
+  await page.keyboard.type('u')
+  await expect(closed(page)).toHaveCount(0)
+  for (const [path, text] of Object.entries(FILES)) await expect.poll(() => alice.savedText(path)).toBe(text)
+})

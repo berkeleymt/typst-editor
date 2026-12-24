@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
 
-import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
+import { changesIn, closedIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
 import { compareWith } from '@/lib/changes'
 import { colleagues, type User } from '@/lib/colleagues'
 import { commandOf } from '@/lib/cursors'
@@ -941,7 +941,9 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     if (spec) view.current.dispatch(spec)
     const file = isUndo && files.find((f) => liveTextOf(f) === event.target)
     if (!file) return
-    if (closed.has(file.path)) fold(without(closed, file.path))
+    // One undo can open several files before the next render.
+    const now = closedIn(view.current.state.field(sectionsIn))
+    if (now.has(file.path)) fold(without(now, file.path))
     onEdit?.([file.path])
   })
   useEffect(() => {
