@@ -410,6 +410,7 @@ test('a conflict can only be settled from the results when all of it is shown', 
   const conflict = (mine: string) => `<<<<<<< This session\n${mine}\n=======\nA badger\n>>>>>>> Before\n`
   const [alice] = await startSession({ 'a.typ': 'Text\n', 'b.typ': 'Text\n' }, 'Alice')
   const { page } = alice
+  await alice.open('a.typ')
   await alice.replace('a.typ', conflict(`A badger\n${long}\nA badger`))
   await alice.replace('b.typ', conflict('No badger'))
   await search(alice, 'badger')

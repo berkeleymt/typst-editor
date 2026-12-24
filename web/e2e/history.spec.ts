@@ -420,7 +420,7 @@ test('a revert that partly clashes takes back the rest, and leaves a conflict in
   const mine = page.getByRole('group', { name: 'Conflict, this session' })
   const other = page.getByRole('group', { name: 'Conflict, other version' })
   await expect(mine.getByRole('button', { name: 'Keep both' })).toBeVisible()
-  await expect(page.getByText('main.typ has a conflict. Fix it before committing.')).toBeVisible()
+  await expect(page.getByText('main.typ has a conflict. Choose a version in the text, or edit it and take the markers out.')).toBeVisible()
   // The preview has this session's side, and no error.
   await expect(page.getByText(/error/i)).toHaveCount(0)
   await page.screenshot({ path: info.outputPath('revert-conflict.png') })
@@ -433,6 +433,44 @@ test('a revert that partly clashes takes back the rest, and leaves a conflict in
   await expect.poll(() => alice.savedText('main.typ')).toBe(settled)
   await alice.commit('Loosen the rules')
   expect(server.read(alice.session.repo, 'main.typ')).toBe(settled)
+})
+
+test('a conflict with a broken marker lasts until it is marked as resolved', async ({ startSession }) => {
+  const [alice] = await startSession(GUIDE, 'Alice')
+  await alice.replace('main.typ', STRICTER)
+  await alice.commit('Tighten the rules')
+  await alice.replace('main.typ', guide('No phones at all.', 'No food or drinks.', 'Be on time.'))
+
+  const { page } = alice
+  await openHistory(alice)
+  await look(page, 'Tighten the rules')
+  await shown(page).getByRole('button', { name: 'Revert main.typ' }).click()
+  await page.getByRole('button', { name: 'Open it' }).click()
+  const broken = guide(conflict('No phones at all.', 'No phones.').replace('<<<<<<< This', '<<< This'), 'No food.', 'Be on time.')
+  await alice.replace('main.typ', broken)
+  await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(0)
+  await expect.poll(() => alice.savedText('main.typ')).toBe(broken)
+  await expect(page.getByText('main.typ has a conflict.')).toBeVisible()
+  await page.getByRole('button', { name: 'Mark as resolved' }).click()
+  await expect(page.getByText('main.typ has a conflict.')).toHaveCount(0)
+  expect(await alice.savedText('main.typ')).toBe(broken)
+})
+
+test('a revert of an added file that was edited since asks which version to keep', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Text' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.replace('new.typ', 'New.')
+  await alice.commit('Add a file')
+  await alice.replace('new.typ', 'New, edited.')
+  await openHistory(alice)
+  await look(page, 'Add a file')
+  await shown(page).getByRole('button', { name: 'Revert new.typ' }).click()
+  await page.getByRole('button', { name: 'Open it' }).click()
+  await expect(page.getByRole('button', { name: "Keep this session's" })).toBeVisible()
+  await page.getByRole('button', { name: 'Delete it' }).click()
+  await expect.poll(() => alice.savedText('new.typ')).toBeNull()
+  await expect(page.getByText('new.typ has a conflict')).toHaveCount(0)
 })
 
 test('a revert that clashes everywhere can be settled with either button or by typing', async ({ startSession }) => {
