@@ -196,10 +196,15 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     const insert = inserted.toString()
     let left = insert
     const edits: { path: string; edit: Edit }[] = []
+    const { doc } = tr.startState
+    const [first] = excerptsIn(sections, from, to)
+    // Emptying lines leaves one to type in, which has to be above a closed file that stays between them.
+    const isLeavingLine = !insert && from === doc.lineAt(from).from && to === doc.lineAt(to).to && sections.some((s) => s.isClosed && s.from > from && s.from <= to)
     for (const excerpt of isBetween && isReplacingAll ? [] : excerptsIn(sections, from, to)) {
       const { file } = excerpt.section
       const { path } = file
-      const whole = editIn(excerpt, from, to, left, excerpt.to === tr.startState.doc.length, tr.isUserEvent('input.replace'))
+      const end = !isLeavingLine ? to : excerpt.from === first.from ? Math.min(to, excerpt.to) : to + 1
+      const whole = editIn(excerpt, from, end, left, excerpt.to === tr.startState.doc.length, tr.isUserEvent('input.replace'))
       if (!liveTextOf(file)) {
         if (whole && file.canEdit) connecting = excerpt.section
         continue

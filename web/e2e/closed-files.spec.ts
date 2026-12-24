@@ -467,3 +467,45 @@ test('macros, finding and shift clicks go by what a closed file shows', async ({
   await page.keyboard.press('Enter')
   await expect(page.locator('.cm-searchMatch-selected')).toHaveText('x')
 })
+
+test('changing lines across a closed file leaves the cursor in the text above it', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'first\nsecond\n', 'b.typ': 'shut\n', 'c.typ': 'third\nfourth\n' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await line(page, 'shut').click()
+  await page.keyboard.type('zc')
+
+  const isBack = async () => {
+    for (const [path, text] of Object.entries(files)) await expect.poll(() => alice.savedText(path)).toBe(text)
+  }
+  // What is typed in one file is a step after the change in both.
+  const cases = [
+    { keys: 'Vjjc', c: 'fourth\n', undo: 'uu' },
+    { keys: 'Vjc', c: files['c.typ'], undo: 'u' },
+    { keys: 'Vjjjc', c: '', undo: 'uu' },
+  ]
+  for (const { keys, c, undo } of cases) {
+    await line(page, 'second').click()
+    await page.keyboard.type(`${keys}new`)
+    await expect.poll(() => alice.savedText('a.typ')).toBe('first\nnew\n')
+    await expect.poll(() => alice.savedText('c.typ')).toBe(c)
+    expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
+    await page.keyboard.press('Escape')
+    await page.keyboard.type(undo)
+    await isBack()
+  }
+
+  await alice.toggleVim()
+  await line(page, 'second').click()
+  await page.keyboard.press('Home')
+  for (const key of ['ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${key}`)
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('new')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('first\nnew\n')
+  await expect.poll(() => alice.savedText('c.typ')).toBe('fourth\n')
+  expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
+})

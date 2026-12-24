@@ -193,3 +193,13 @@ Vim.defineAction('goToDefinition', (cm: CodeMirror) => {
   if (!goToDefinition(cm.cm6)) vimProblem(cm, 'Definitions can be opened only in Typst files that are being edited')
 })
 Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
+
+type ChangeArgs = { linewise?: boolean; fullLine?: boolean }
+type Operators = { change: (cm: CodeMirror, args: ChangeArgs, ranges: unknown[]) => void }
+
+// The extension's own `c` takes the line break after selected lines too, so typing went into the line below.
+Vim.defineOperator('changeSelected', function (this: Operators, cm: CodeMirror, args: ChangeArgs, ranges: unknown[]) {
+  return this.change(cm, { ...args, fullLine: args.linewise && !cm.state.vim?.visualBlock }, ranges)
+} as Parameters<typeof Vim.defineOperator>[1])
+Vim.mapCommand('c', 'operator', 'changeSelected', {}, { context: 'visual' })
+for (const keys of ['C', 'S']) Vim.mapCommand(keys, 'operator', 'changeSelected', { linewise: true }, { context: 'visual' })
