@@ -56,9 +56,9 @@ async function openAt(alice: Person, summary: string, file: string) {
 }
 
 /** Pushes files from outside and waits until the server has fetched them. */
-async function pushAndSync(server: Server, { page, session }: Person, ...pushes: Record<string, string | null>[]) {
-  for (const files of pushes) server.push(session.repo, files)
-  const newest = `Change ${Object.keys(pushes.at(-1)!).join(', ')}`
+async function pushAndSync(server: Server, { page, session }: Person, ...commits: Record<string, string | null>[]) {
+  server.push(session.repo, ...commits)
+  const newest = `Change ${Object.keys(commits.at(-1)!).join(', ')}`
   await expect
     .poll(async () => (await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()).entries[0].summary)
     .toBe(newest)
