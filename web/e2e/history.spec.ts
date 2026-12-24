@@ -656,7 +656,7 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await versions(page).waitFor()
   await look(page, 'Settle both')
   await expect(shown(page).getByRole('button', { name: 'Restore file main.typ' })).toBeEnabled()
-  await shown(page).getByRole('button', { name: 'chapters/rooms.typ Resolved a conflict' }).click()
+  await shown(page).getByRole('button', { name: 'chapters/rooms.typ', exact: true }).click()
   const ours = shown(page).getByRole('group', { name: 'Alice' }).last()
   await expect(ours).toBeVisible()
   await expect(shown(page).getByRole('button', { name: 'Restore file chapters/rooms.typ' })).toHaveCount(0)
