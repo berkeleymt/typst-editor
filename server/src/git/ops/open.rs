@@ -123,6 +123,13 @@ impl Open {
 
     /// The conflicts that its files show, at most one for each file.
     pub fn held(self, repo: &Repository) -> Result<Vec<Held>> {
+        let mut held = self.all_held(repo)?;
+        held.retain(|held| !held.is_settled);
+        Ok(held)
+    }
+
+    /// Those and the ones that an undo can bring back.
+    pub(super) fn all_held(self, repo: &Repository) -> Result<Vec<Held>> {
         held::read(repo, self.held)
     }
 
@@ -139,7 +146,7 @@ impl Open {
 
     /// The same with this conflict too, in place of another in that file.
     pub fn with_held(self, repo: &Repository, held: Held) -> Result<Self> {
-        let mut all = self.without_held(repo, &held.path)?.held(repo)?;
+        let mut all = self.without_held(repo, &held.path)?.all_held(repo)?;
         all.push(held);
         all.sort_by(|a, b| a.path.cmp(&b.path));
         self.holding(repo, &all)
@@ -147,7 +154,7 @@ impl Open {
 
     /// The same without the conflict in the file `path`, whatever that says.
     pub fn without_held(self, repo: &Repository, path: &str) -> Result<Self> {
-        let mut held = self.held(repo)?;
+        let mut held = self.all_held(repo)?;
         held.retain(|held| held.path != path);
         self.holding(repo, &held)
     }
@@ -158,7 +165,7 @@ impl Open {
         if self.held != before.held {
             return Ok(self);
         }
-        self.holding(repo, &held::renamed(self.held(repo)?, renamed))
+        self.holding(repo, &held::renamed(self.all_held(repo)?, renamed))
     }
 }
 
@@ -188,7 +195,7 @@ impl Open {
     ) -> Result<(Self, Documents)> {
         let main_commit = repo.find_commit(main)?;
         let main_tree = main_commit.tree()?;
-        let held = self.held(repo)?;
+        let held = self.all_held(repo)?;
         let is_same = |base: &Tree, ours: &Tree, held: &[Held]| -> Result<bool> {
             Ok(main == self.main
                 && held::write(repo, held)? == self.held
@@ -197,7 +204,7 @@ impl Open {
         };
         // Usual while people type, and there is nothing to merge then.
         if base.id() == main_tree.id() {
-            let held = held::unsettled(repo, held, ours);
+            let held = held::updated(repo, held, ours);
             let open = if is_same(base, ours, &held)? {
                 self
             } else {
@@ -233,7 +240,7 @@ impl Open {
             with_entries(repo, main_tree.clone(), &differ)
         };
         let (base, ours) = (write(&moved.base)?, write(&moved.ours)?);
-        let held = held::unsettled(repo, held::renamed(held, &moved.documents), &ours);
+        let held = held::updated(repo, held::renamed(held, &moved.documents), &ours);
         let open = if is_same(&base, &ours, &held)? {
             self
         } else {

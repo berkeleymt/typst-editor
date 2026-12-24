@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use super::{
     Documents, Entry, Open, editor_signature, file_at,
-    markers::{first_leftover, with_conflicts},
+    markers::{first_leftover, has_marker, with_conflicts},
     name_after, tree_of, with_entries,
 };
 
@@ -30,12 +30,16 @@ pub struct Held {
     /// The session's, from before the conflict was put into the file.
     pub mine: Option<Entry>,
     pub theirs: Option<Entry>,
+    /// Its markers were taken out. It is kept for when an undo brings them back.
+    pub is_settled: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Line {
     path: String,
     name: String,
+    #[serde(default)]
+    is_settled: bool,
 }
 
 /// The conflicts kept in `commit`.
@@ -53,8 +57,11 @@ pub(super) fn read(repo: &Repository, commit: Option<Oid>) -> Result<Vec<Held>> 
     let lines = commit.message()?.lines().skip(2).enumerate();
     lines
         .map(|(i, line)| {
-            let Line { path, name } =
-                serde_json::from_str(line).context("a conflict without a file")?;
+            let Line {
+                path,
+                name,
+                is_settled,
+            } = serde_json::from_str(line).context("a conflict without a file")?;
             let side = |side: &str| file_at(&tree, &format!("{i}/{side}"));
             Ok(Held {
                 path,
@@ -62,6 +69,7 @@ pub(super) fn read(repo: &Repository, commit: Option<Oid>) -> Result<Vec<Held>> 
                 base: side("base"),
                 mine: side("mine"),
                 theirs: side("theirs"),
+                is_settled,
             })
         })
         .collect()
@@ -75,8 +83,12 @@ pub(super) fn write(repo: &Repository, held: &[Held]) -> Result<Option<Oid>> {
     let mut message = format!("{HELD}\n\n");
     let mut files = Vec::new();
     for (i, held) in held.iter().enumerate() {
-        let (path, name) = (held.path.clone(), held.name.clone());
-        message.push_str(&serde_json::to_string(&Line { path, name })?);
+        let line = Line {
+            path: held.path.clone(),
+            name: held.name.clone(),
+            is_settled: held.is_settled,
+        };
+        message.push_str(&serde_json::to_string(&line)?);
         message.push('\n');
         for (side, entry) in [
             ("base", held.base),
@@ -132,11 +144,27 @@ impl Held {
     }
 }
 
-/// The conflicts among `held` that aren't settled with these files.
-pub(super) fn unsettled(repo: &Repository, held: Vec<Held>, ours: &Tree) -> Vec<Held> {
-    let mut held = held;
-    held.retain(|held| held.left(repo, file_at(ours, &held.path)).is_some());
-    held
+/// `held` as they are with these files. A choice that was made goes, as no undo
+/// takes that back.
+pub(super) fn updated(repo: &Repository, held: Vec<Held>, ours: &Tree) -> Vec<Held> {
+    let update = |held: Held| {
+        let now = file_at(ours, &held.path);
+        let is_settled = match held.texts(repo) {
+            Some(versions) if held.is_settled => {
+                !has_marker(&versions, &held.name, &text(repo, now?)?)
+            }
+            Some(_) => {
+                now?;
+                held.left(repo, now).is_none()
+            }
+            None => {
+                held.left(repo, now)?;
+                false
+            }
+        };
+        Some(Held { is_settled, ..held })
+    };
+    held.into_iter().filter_map(update).collect()
 }
 
 /// What is left to do about a conflict.

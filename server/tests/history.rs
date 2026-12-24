@@ -1050,6 +1050,26 @@ async fn undoing_a_file_undoes_its_executable_bit_beside_later_edits() {
     assert_eq!(remote.read("run.sh").unwrap(), "echo hi\necho bye\n");
 }
 
+#[tokio::test]
+async fn undoing_a_file_undoes_its_executable_bit_where_the_text_clashes() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("run.sh", "echo hi\n")]).await;
+    let old = remote.head();
+    remote.push("Edit", &[("run.sh", "echo hey\n")]);
+    let script = remote.make_executable("Script", "run.sh");
+    remote.commit_tree_of("Back", old);
+    let commit = remote.commit_tree_of("Both", script).to_string();
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("run.sh", "echo hello\n").await.ok();
+    let body = json!({ "path": "run.sh", "commit": commit, "undo": true });
+    let done = session.post("restore", body).await.json();
+    assert_eq!(done["conflict"]["kind"], "markers");
+    session.write("run.sh", "echo hello, hi\n").await.ok();
+    session.commit("Not a script").await.ok();
+    assert!(!remote.is_executable_at(remote.head(), "run.sh"));
+}
+
 /// Main takes the session's image but not its executable bit, then goes back.
 #[tokio::test]
 async fn a_reverted_image_stays_reverted_when_main_also_changed_its_mode() {

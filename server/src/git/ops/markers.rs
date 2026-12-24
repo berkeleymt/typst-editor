@@ -72,21 +72,36 @@ pub(super) fn first_leftover(versions: &[String], name: &str, text: &str) -> Opt
     let name = name.replace(char::is_control, " ");
     let is_leftover = |line: &str| {
         let line = line.trim();
-        let starts = |mark: &str| line.starts_with(mark);
+        // Fewer marks than this can be a quote in a quote, unless the start of the name follows.
+        let is_cut = |mark: char, name: &str| {
+            let rest = line.trim_start_matches(mark);
+            let (size, rest) = (line.len() - rest.len(), rest.trim());
+            size >= 4
+                || (size > 0 && rest.ends_with(name.trim()))
+                || (size > 1 && !rest.is_empty() && name.starts_with(rest))
+        };
         let is_between = line.len() > 2 && line.chars().all(|c| c == '=');
-        let is_name = line.ends_with(MINE) || line.ends_with(name.trim());
-        starts("<<")
-            || starts(">>")
-            || is_between
-            || (is_name && (starts("<") || starts(">")))
-            || line == MINE
-            || line == name.trim()
+        is_cut('<', MINE) || is_cut('>', &name) || is_between || line == MINE || line == name.trim()
     };
     let known = |line: &str| versions.iter().any(|text| text.lines().any(|l| l == line));
     let at = text
         .lines()
         .position(|line| is_leftover(line) && !known(line))?;
     Some(at + 1)
+}
+
+/// Whether `text` has a whole marker line of a conflict with `name` that no
+/// version of the file has.
+pub(super) fn has_marker(versions: &[String], name: &str, text: &str) -> bool {
+    let name = name.replace(char::is_control, " ");
+    let known = |line: &str| versions.iter().any(|text| text.lines().any(|l| l == line));
+    text.lines().any(|line| {
+        let is = |mark: char, name: &str| {
+            let size = run(line, mark);
+            size >= SIZE && line[size..].trim() == name.trim()
+        };
+        (is('<', MINE) || is('>', &name)) && !known(line)
+    })
 }
 
 /// The text for Typst, with this session's side of each conflict. In Typst code
@@ -155,6 +170,8 @@ mod tests {
             "==",
             "<label>",
             "In This session",
+            ">> Conclusion",
+            ">>",
             "",
         ] {
             assert_eq!(left(&format!("B\n{line}\nx\n")), None, "{line}");

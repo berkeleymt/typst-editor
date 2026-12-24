@@ -926,7 +926,7 @@ pub fn resolve(
     };
     let main = repo.find_commit(open.main)?;
     Ok(Ok(Resolved {
-        open: Open::on(repo, &main, &base, &ours, &open.held(repo)?)?,
+        open: Open::on(repo, &main, &base, &ours, &open.all_held(repo)?)?,
         renamed,
         main_path: main_at.map(str::to_owned),
     }))

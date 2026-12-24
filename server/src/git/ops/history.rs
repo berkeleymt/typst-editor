@@ -502,6 +502,7 @@ pub fn undo(
             base: after,
             mine: now,
             theirs,
+            is_settled: false,
         }))
     };
     let text = |entry: Option<Entry>| held::text(repo, entry?);
