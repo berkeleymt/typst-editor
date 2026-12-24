@@ -495,6 +495,25 @@ test('a version from before a rename goes into the file under its new name', asy
   expect(server.read(alice.session.repo, 'final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
 })
 
+test('a version from before a rename leaves alone a new file with the old name', async ({ startSession }) => {
+  const [alice] = await startSession({ 'draft.typ': 'Bring a pencil.\nBring an eraser.\n' }, 'Alice')
+  const { page, session } = alice
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.commit('Rename the draft')
+  await alice.replace('final.typ', 'Bring a pen.\nBring an eraser.\n')
+  await alice.replace('draft.typ', 'Something else.\n')
+  await alice.commit('Start another draft')
+
+  await page.goto(`${session.page('draft.typ')}?commit=${entries[0].id}`)
+  await expect(alice.content).toContainText('Bring a pencil.')
+  await page.getByRole('button', { name: 'Restore file' }).click()
+  await confirmRestore(page)
+  await expect(page.getByText('Restored final.typ')).toBeVisible()
+  await expect.poll(() => alice.savedText('final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
+  expect(await alice.savedText('draft.typ')).toBe('Something else.\n')
+})
+
 test('a file that became a folder can be restored', async ({ startSession, server }) => {
   const [alice] = await startSession({ notes: 'A file.\n' }, 'Alice')
   await alice.remove('notes')

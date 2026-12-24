@@ -108,7 +108,7 @@ export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (
       // If that couldn't be read, all that differs from the version counts as newer, so nothing is replaced unasked.
       const seen = isAware ? undefined : (restored.get(file) ?? opened.data ?? target.commit)
       if (target.path) {
-        const { path, open_commit } = await restoreFile(slug, id, { path: target.path, into, of: target.of ? { commit: entry, path: target.of } : undefined, commit: target.commit, seen })
+        const { path, open_commit } = await restoreFile(slug, id, { path: target.path, into, of: { commit: entry, path: file }, commit: target.commit, seen })
         if (open_commit) setRestored((before) => new Map(before).set(file, open_commit))
         return path
       }
