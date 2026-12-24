@@ -1,6 +1,7 @@
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldKeymap, unfoldEffect } from '@codemirror/language'
+import { nextDiagnostic } from '@codemirror/lint'
 import { highlightSelectionMatches } from '@codemirror/search'
 import { Compartment, EditorState, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { type Command, Decoration, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
@@ -18,6 +19,7 @@ import { commandOf, matchKeymap } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@/lib/diff-buffer'
 import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
+import { type FileMark, fileMarks, popupsInside, showMarks } from '@/lib/marks'
 import { editing, foldAsLeft, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, textIn, type Typed, typed, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
@@ -455,6 +457,15 @@ const goToLine: Command = (view) => {
   return true
 }
 
+/** Like CodeMirror's own, which leaves a fold closed when the mark ends where the fold does. */
+const nextMark: Command = (view) => {
+  if (!nextDiagnostic(view)) return false
+  const { from, to } = view.state.selection.main
+  const folds = foldsIn(view.state, from, to).filter((fold) => fold.from < to && fold.to > from)
+  if (folds.length > 0) view.dispatch({ effects: [...folds.map((fold) => unfoldEffect.of(fold)), EditorView.scrollIntoView(to)] })
+  return true
+}
+
 const numbers = gutter({
   class: 'cm-diff-numbers',
   lineMarker(view, { from }) {
@@ -503,6 +514,8 @@ type Props = {
   onShowMore?: (path: string, gap: number, lines: number) => void
   /** Finds what to mark in a line. */
   find?: (line: string) => { from: number; to: number }[]
+  /** Underlined, with their messages on hover. */
+  marks?: FileMark[]
   handle?: Ref<DiffBufferHandle>
 } & (
   | {
@@ -531,7 +544,7 @@ export type DiffBufferHandle = {
 }
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, user, onEdit, onVimMode, header, below, onShowMore, find, handle }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, user, onEdit, onVimMode, header, below, onShowMore, find, marks, handle }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
@@ -681,11 +694,13 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorState.allowMultipleSelections.of(true),
-    keymap.of([{ key: 'Ctrl-g', run: goToLine }, ...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, indentWithTab]),
+    keymap.of([{ key: 'Ctrl-g', run: goToLine }, ...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, { key: 'F8', run: nextMark }, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,
+    popupsInside,
     look,
+    fileMarks,
     EditorView.domEventObservers({ compositionend: (_, editor) => void setTimeout(() => settled(editor), 100) }),
     EditorView.updateListener.of((update) => {
       for (const { effects } of update.transactions) for (const effect of effects) if (effect.is(typed)) typedIn(update.view, effect.value)
@@ -754,6 +769,8 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
   useEffect(() => {
     if (view.current) show(view.current)
   }, [files])
+
+  useEffect(() => view.current?.dispatch(showMarks(marks ?? [])), [marks])
 
   useEffect(() => {
     if (!jump) return

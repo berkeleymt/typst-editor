@@ -50,7 +50,7 @@ import { documentsAmong, usersOf } from '@/lib/uses'
 import { updateLanguage } from '@/lsp/client'
 import { IMAGE } from '@/lsp/files'
 import { Preview } from '@/preview/preview'
-import { filesWithErrors, marksIn, type Problem } from '@/preview/problems'
+import { filesWithErrors, marksOf, type Problem } from '@/preview/problems'
 import { People } from '@/ui/avatar'
 import { Button, IconButton, IconLink, IconToggle, LinkButton } from '@/ui/button'
 import { Switch } from '@/ui/choice'
@@ -709,7 +709,8 @@ function Workspace({ slug }: { slug: string }) {
   if (joinedId && workspace.role === 'admin') moreEntries.push('separator')
   if (workspace.role === 'admin') moreEntries.push({ label: 'Workspace settings…', icon: <Settings size={14} />, run: () => setIsShowingSettings(true) })
 
-  const marks = useMemo(() => marksIn(problems, file), [problems, file])
+  const allMarks = useMemo(() => marksOf(problems), [problems])
+  const marks = useMemo(() => allMarks.filter(({ path }) => path === file), [allMarks, file])
   const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
 
   const savedView = useMemo(() => address && list.savedView(address), [list, address])
@@ -778,6 +779,7 @@ function Workspace({ slug }: { slug: string }) {
         socket={sessionId ? socket : null}
         readOnly={whyReadOnly}
         savedView={savedView!}
+        marks={allMarks}
         vimKeys={vim}
         onVimMode={setVimMode}
         onSearch={(next) => open(searchOf(commit, next))}
@@ -808,6 +810,7 @@ function Workspace({ slug }: { slug: string }) {
             socket={socket}
             jump={jump}
             savedView={savedView!}
+            marks={allMarks}
             vimKeys={vim}
             onVimMode={setVimMode}
             onEdit={() => list.keep(changesOf('now'))}

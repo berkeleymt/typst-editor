@@ -6,6 +6,7 @@ import type * as Y from 'yjs'
 import type { SessionView } from '@/lib/api'
 import { type BufferFile, liveTextOf } from '@/lib/diff-buffer'
 import type { SessionSocket } from '@/lib/live'
+import type { FileMark } from '@/lib/marks'
 import type { SavedView } from '@/lib/tabs'
 import { inTreeOrder } from '@/lib/tree'
 import { LinkButton } from '@/ui/button'
@@ -30,6 +31,8 @@ type Props = {
   socket: SessionSocket
   jump: Jump
   savedView: SavedView
+  /** What is wrong in any file. */
+  marks: FileMark[]
   vimKeys: boolean
   onVimMode: (mode: string) => void
   /** This person changed something here. */
@@ -46,7 +49,7 @@ type Props = {
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, socket, jump, savedView, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
+export function ChangesPane({ slug, session, socket, jump, savedView, marks, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
   const user = useUser()
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   // The files edited here, the last one at the end. They stay until the next commit even without changes, so that none goes away while someone types in it or can still undo.
@@ -88,6 +91,7 @@ export function ChangesPane({ slug, session, socket, jump, savedView, vimKeys, o
         files={files}
         jump={jump.isTab ? undefined : jump}
         savedView={savedView}
+        marks={marks}
         user={user}
         vimKeys={vimKeys}
         onEdit={(paths) => {

@@ -14,7 +14,7 @@ import { expect, test } from '@playwright/test'
 import fc from 'fast-check'
 import * as Y from 'yjs'
 
-import { applyEdits, changesIn, editBetween, excerptsIn, gapsOf, rangesOf, removedAt, type Section, sectionsBetween, sectionsOf, shownLines, textOf, wholeCharacters, wholeEdits } from '../src/lib/buffer-edit.ts'
+import { applyEdits, changesIn, editBetween, excerptsIn, gapsOf, rangeOf, rangesOf, removedAt, type Section, sectionsBetween, sectionsOf, shownLines, textOf, wholeCharacters, wholeEdits } from '../src/lib/buffer-edit.ts'
 import { type BufferFile, type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
 import { colleaguesIn, cursorIn } from '../src/lib/colleagues.ts'
 import { around, partsOf, showAlso, showing, showMore, showMoreIn } from '../src/lib/excerpts.ts'
@@ -360,13 +360,12 @@ test.describe('places and selections', () => {
   test('map_excerpt_ranges', () => {
     const now = live(numbered(9).join('\n'))
     const buffer = new Buffer([same(part(now, [2, 3], [7, 8]))])
-    const whole = (from: number, to: number) => {
-      const ranges = rangesOf(buffer.sections, path, from, to)
-      return ranges.length === 1 ? ranges[0] : null
-    }
+    const whole = (from: number, to: number) => rangeOf(buffer.sections, path, from, to)
     expect(whole(8, 12)).toEqual({ from: 1, to: 5 })
     expect(buffer.placeAt(1)).toEqual({ path, offset: 8 })
     expect(whole(8, 45)).toBeNull()
+    // Only its end is shown.
+    expect(whole(2, 12)).toBeNull()
   })
 
   test('diff_boundary_anchors', () => {
