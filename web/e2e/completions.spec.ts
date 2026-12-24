@@ -48,6 +48,29 @@ for (const path of ['my lib/s t.typ', '中/x.typ', 'a#b/c.typ', '100%/x.typ', 'a
   })
 }
 
+test('a file named like the encoded name of another is not taken for it', async ({ startSession }) => {
+  const [alice] = await startSession(
+    {
+      'main.typ': '#import "a%23b.typ": *\n#import "a#b.typ": *\n\n#zebra-one\n#zebra-two\n#zeb',
+      'a%23b.typ': '#let zebra-one = 1\n',
+      'a#b.typ': '#let zebra-two = 2\n',
+    },
+    'Alice',
+  )
+  const { page } = alice
+  await alice.open('main.typ')
+  await complete(alice, 6)
+  await expect(option(alice, 'zebra-one')).toBeVisible(LOADING)
+  await expect(option(alice, 'zebra-two')).toBeVisible()
+  await page.keyboard.press('Escape')
+  for (const [line, name] of [[3, 'zebra-one'], [4, 'zebra-two']] as const) {
+    await page.locator('.cm-line').nth(line).getByText(name).click()
+    await page.keyboard.press('F12')
+    await expect(page.locator('.cm-activeLine')).toContainText(`#let ${name}`)
+    await alice.switchTo('main.typ')
+  }
+})
+
 test('a file whose path has to be encoded is explained, opened and kept up to date', async ({ startSession }) => {
   const path = 'my 中/a#b 100%/s t.typ'
   const [alice, bob] = await startSession(

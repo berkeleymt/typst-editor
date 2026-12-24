@@ -64,7 +64,7 @@ function fromTinymist(uri: string) {
       return encoded
     }
   })
-  if (workspaceFiles.has(path.slice(ROOT.length))) return path
+  if (workspaceFiles.has(path.slice(ROOT.length)) && writtenByTinymist(path) === uri) return path
   // A name can itself have something like `%20` in it.
   const literal = [...workspaceFiles].find((file) => file.includes('%') && writtenByTinymist(ROOT + file) === uri)
   return literal === undefined ? path : ROOT + literal
