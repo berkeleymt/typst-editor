@@ -145,20 +145,22 @@ export class Server {
     this.push(repo, files)
   }
 
-  /** Pushes these files to the repository from outside the editor; `null` deletes one. */
-  push(repo: string, files: Record<string, string | Buffer | null>) {
+  /** Pushes a commit for each of these sets of files to the repository from outside the editor; `null` deletes a file. */
+  push(repo: string, ...commits: Record<string, string | Buffer | null>[]) {
     const work = this.workTree(repo)
     if (git(work, 'ls-remote', 'origin', 'main').length > 0) git(work, 'pull', '-q', 'origin', 'main')
-    for (const [path, content] of Object.entries(files)) {
-      if (content === null) {
-        rmSync(join(work, path))
-        continue
+    for (const files of commits) {
+      for (const [path, content] of Object.entries(files)) {
+        if (content === null) {
+          rmSync(join(work, path))
+          continue
+        }
+        mkdirSync(dirname(join(work, path)), { recursive: true })
+        writeFileSync(join(work, path), content)
       }
-      mkdirSync(dirname(join(work, path)), { recursive: true })
-      writeFileSync(join(work, path), content)
+      git(work, 'add', '-A')
+      git(work, 'commit', '-q', '-m', `Change ${Object.keys(files).join(', ')}`)
     }
-    git(work, 'add', '-A')
-    git(work, 'commit', '-q', '-m', `Change ${Object.keys(files).join(', ')}`)
     git(work, 'push', '-q', 'origin', 'main')
   }
 

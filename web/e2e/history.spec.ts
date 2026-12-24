@@ -56,9 +56,9 @@ async function openAt(alice: Person, summary: string, file: string) {
 }
 
 /** Pushes files from outside and waits until the server has fetched them. */
-async function pushAndSync(server: Server, { page, session }: Person, ...pushes: Record<string, string | null>[]) {
-  for (const files of pushes) server.push(session.repo, files)
-  const newest = `Change ${Object.keys(pushes.at(-1)!).join(', ')}`
+async function pushAndSync(server: Server, { page, session }: Person, ...commits: Record<string, string | null>[]) {
+  server.push(session.repo, ...commits)
+  const newest = `Change ${Object.keys(commits.at(-1)!).join(', ')}`
   await expect
     .poll(async () => (await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()).entries[0].summary)
     .toBe(newest)
@@ -497,6 +497,43 @@ test('a version from before a rename goes into the file under its new name', asy
   expect(server.read(alice.session.repo, 'final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
 })
 
+test('a version from before a rename leaves alone a new file with the old name', async ({ startSession }) => {
+  const [alice] = await startSession({ 'draft.typ': 'Bring a pencil.\nBring an eraser.\n' }, 'Alice')
+  const { page, session } = alice
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.commit('Rename the draft')
+  await alice.replace('final.typ', 'Bring a pen.\nBring an eraser.\n')
+  await alice.replace('draft.typ', 'Something else.\n')
+  await alice.commit('Start another draft')
+
+  await page.goto(`${session.page('draft.typ')}?commit=${entries[0].id}`)
+  await expect(alice.content).toContainText('Bring a pencil.')
+  await page.getByRole('button', { name: 'Restore file' }).click()
+  await confirmRestore(page)
+  await expect(page.getByText('Restored final.typ')).toBeVisible()
+  await expect.poll(() => alice.savedText('final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
+  expect(await alice.savedText('draft.typ')).toBe('Something else.\n')
+})
+
+test('a saved copy goes back into the file it is of, not one that had its name before', async ({ startSession }) => {
+  const [alice] = await startSession({ 'draft.typ': 'Bring a pencil.\nBring an eraser.\n' }, 'Alice')
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.commit('Rename the draft')
+  await alice.replace('draft.typ', 'Another draft.\n')
+  await alice.discard('draft.typ')
+  await alice.replace('draft.typ', 'A third draft.\n')
+
+  const { page } = alice
+  await openHistory(alice)
+  await look(page, 'Saved copy of draft.typ')
+  await shown(page).getByRole('button', { name: 'Restore file' }).click()
+  await confirmRestore(page)
+  await expect(page.getByText('Restored draft.typ')).toBeVisible()
+  await expect.poll(() => alice.savedText('draft.typ')).toBe('Another draft.\n')
+  expect(await alice.savedText('final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
+})
+
 test('a file that became a folder can be restored', async ({ startSession, server }) => {
   const [alice] = await startSession({ notes: 'A file.\n' }, 'Alice')
   await alice.remove('notes')
@@ -514,6 +551,29 @@ test('a file that became a folder can be restored', async ({ startSession, serve
   await alice.commit('One file again')
   expect(server.list(alice.session.repo)).toEqual(['notes'])
   expect(server.read(alice.session.repo, 'notes')).toBe('A file.\n')
+})
+
+test('a file open at an older version is restored from there', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
+  await alice.commit('Open the doors earlier')
+  const { page } = alice
+  await openHistory(alice)
+  await openAt(alice, 'Change main.typ, chapters/rooms.typ', 'main.typ')
+  await expect(alice.content).toContainText('Doors open at 8.')
+  await page.getByRole('button', { name: 'Restore file' }).click()
+  await confirmRestore(page)
+  await expect(page.getByText('Restored main.typ')).toBeVisible()
+  await expect.poll(() => alice.savedText('main.typ')).toBe(FILES['main.typ'])
+  await page.getByRole('link', { name: 'Open current file' }).click()
+  await expect(alice.content).toContainText('Doors open at 8.')
+
+  server.setOthersRole(alice.session.workspace, 'view')
+  await openHistory(bob)
+  await openAt(bob, 'Open the doors earlier', 'main.typ')
+  await expect(bob.content).toContainText('Doors open at 7.')
+  await expect(bob.page.getByRole('link', { name: 'Open current file' })).toBeVisible()
+  await expect(bob.page.getByRole('button', { name: 'Restore file' })).toHaveCount(0)
 })
 
 test('someone who can only view is not offered to restore', async ({ startSession, server }) => {
