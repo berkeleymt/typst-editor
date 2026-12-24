@@ -142,5 +142,5 @@ export function UsedBy({ users, onOpen, hrefOf }: { users: { path: string; throu
   )
 }
 
-/** Vim's mode, as `CodeEditor` reports it. */
+/** Vim's mode, as `DiffBuffer` reports it. */
 export const VimMode = ({ mode }: { mode: string }) => <StatusItem>{mode.toUpperCase()}</StatusItem>
