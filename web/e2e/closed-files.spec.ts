@@ -490,3 +490,22 @@ test('changing lines across a closed file leaves the cursor in the text above it
   await expect.poll(() => alice.savedText('c.typ')).toBe('fourth\n')
   expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
 })
+
+test('deleting across a closed file leaves an empty last line that is not selected', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'first\nsecond\n', 'b.typ': 'shut\n', 'c.typ': 'third\n\n' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await line(page, 'shut').click()
+  await page.keyboard.type('zc')
+  await alice.toggleVim()
+  await line(page, 'second').click()
+  await page.keyboard.press('Home')
+  for (const key of ['ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${key}`)
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => alice.savedText('c.typ')).toBe('\n')
+  expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
+})

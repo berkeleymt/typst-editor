@@ -202,12 +202,19 @@ Vim.defineAction('goToDefinition', (cm: CodeMirror) => {
 })
 Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
 
-type ChangeArgs = { linewise?: boolean; fullLine?: boolean }
-type Operators = { change: (cm: CodeMirror, args: ChangeArgs, ranges: unknown[]) => void }
+type ChangeArgs = { linewise?: boolean; fullLine?: boolean; registerName?: string }
+type Selected = { anchor: { line: number; ch: number }; head: { line: number; ch: number } }
+type Operators = { change: (cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) => void }
 
 // The extension's own `c` takes the line break after selected lines too, so typing went into the line below.
-Vim.defineOperator('changeSelected', function (this: Operators, cm: CodeMirror, args: ChangeArgs, ranges: unknown[]) {
-  return this.change(cm, { ...args, fullLine: args.linewise && !cm.state.vim?.visualBlock }, ranges)
+Vim.defineOperator('changeSelected', function (this: Operators, cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) {
+  if (!args.linewise || cm.state.vim?.visualBlock) return this.change(cm, args, ranges)
+  const [{ anchor, head }] = ranges
+  // Its own way of leaving that line break keeps the text without it, which loses an empty last line.
+  const text = cm.getRange(anchor, { line: head.line - 1, ch: Infinity })
+  Vim.getRegisterController().pushText(args.registerName, 'change', `${text}\n`, true)
+  return this.change(cm, { ...args, fullLine: true, registerName: '_' }, ranges)
 } as Parameters<typeof Vim.defineOperator>[1])
 Vim.mapCommand('c', 'operator', 'changeSelected', {}, { context: 'visual' })
-for (const keys of ['C', 'S']) Vim.mapCommand(keys, 'operator', 'changeSelected', { linewise: true }, { context: 'visual' })
+Vim.mapCommand('C', 'operator', 'changeSelected', { linewise: true }, { context: 'visual' })
+Vim.mapCommand('S', 'operator', 'changeSelected', { linewise: true }, { context: 'visual', exitVisualBlock: true })
