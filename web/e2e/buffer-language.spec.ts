@@ -73,7 +73,7 @@ test('names complete, are explained and open where they are defined, in each fil
   // One that isn't shown here opens by itself.
   await page.locator('.cm-line', { hasText: '#far' }).getByText('far').click()
   await page.keyboard.press('F12')
-  await expect(page.getByRole('textbox', { name: 'other.typ' }).or(page.locator('.cm-line').filter({ hasText: '#let far = 2' }))).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'other.typ' })).toContainText('#let far = 2')
   await expect(page.getByRole('textbox', { name: 'Uncommitted changes' })).toHaveCount(0)
 })
 

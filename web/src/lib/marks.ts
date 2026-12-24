@@ -18,7 +18,7 @@ export function offsetOf(doc: Text, { line, column }: Place) {
   return Math.min(from + column - 1, to)
 }
 
-export function toDiagnostic(doc: Text, { severity, message, endLine, endColumn, ...start }: Mark): Diagnostic {
+function toDiagnostic(doc: Text, { severity, message, endLine, endColumn, ...start }: Mark): Diagnostic {
   let from = offsetOf(doc, start)
   let to = Math.max(from, offsetOf(doc, { line: endLine, column: endColumn }))
   if (from === to) {

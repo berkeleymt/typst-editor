@@ -70,7 +70,7 @@ test('read only text shows a steady cursor, and a block with vim keys on', async
     await expect(page.locator('.cm-cursorLayer:not(.cm-vimCursorLayer)')).toHaveCSS('animation-name', 'none')
   }
   const colorOf = (line: number) =>
-    page.locator('.cm-lineNumbers .cm-gutterElement').filter({ hasText: String(line), visible: true }).evaluate((number) => getComputedStyle(number).color)
+    page.locator('.cm-diff-numbers .cm-gutterElement').filter({ hasText: String(line), visible: true }).evaluate((number) => getComputedStyle(number).color)
   await expect(page.locator('.cm-activeLineGutter').filter({ hasText: '2' })).toBeVisible()
   await isSteady()
   expect(await colorOf(2)).not.toBe(await colorOf(1))
