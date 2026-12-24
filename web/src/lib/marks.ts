@@ -1,11 +1,13 @@
 /** What is wrong with a text, underlined in it. */
-import { type Diagnostic, forEachDiagnostic, setDiagnostics } from '@codemirror/lint'
+import { unfoldEffect } from '@codemirror/language'
+import { type Diagnostic, forEachDiagnostic, nextDiagnostic, previousDiagnostic, setDiagnostics } from '@codemirror/lint'
 import { type EditorState, type Extension, StateEffect, StateField, Text } from '@codemirror/state'
-import { EditorView, tooltips } from '@codemirror/view'
+import { type Command, EditorView, tooltips } from '@codemirror/view'
 
 import { rangeOf, type Section, shownLines } from './buffer-edit'
-import { sectionsIn, textIn } from './multibuffer'
+import { foldsIn, sectionsIn, textIn } from './multibuffer'
 import { isSameText, offsetIn, type Point, pointIn, type ShownText } from './view'
+import { defineJump } from './vim'
 
 export type Place = { line: number; column: number }
 /** Something wrong with a stretch of the text. */
@@ -27,6 +29,28 @@ export function toDiagnostic(doc: Text, { severity, message, endLine, endColumn,
   }
   return { from, to, severity, message }
 }
+
+/** Like CodeMirror's own, which leaves a fold closed when the mark ends where the fold does. */
+const goToMark = (go: Command): Command => (view) => {
+  if (!go(view)) return false
+  const { from, to } = view.state.selection.main
+  const folds = foldsIn(view.state, from, to).filter((fold) => fold.from < to && fold.to > from)
+  if (folds.length > 0) view.dispatch({ effects: [...folds.map((fold) => unfoldEffect.of(fold)), EditorView.scrollIntoView(to)] })
+  return true
+}
+export const nextMark = goToMark(nextDiagnostic)
+
+defineJump(']d', (view) => {
+  const { head } = view.state.selection.main
+  let end = head
+  // The next one after the cursor can be the one it is in.
+  forEachDiagnostic(view.state, (_, from, to) => {
+    if (from <= head && head < to) end = Math.max(end, to)
+  })
+  if (end > head) view.dispatch({ selection: { anchor: end } })
+  return nextMark(view)
+})
+defineJump('[d', goToMark(previousDiagnostic))
 
 /** Popups stay between the editor's left and right edges, so they don't cover the panels beside it. */
 export const popupsInside: Extension = [
