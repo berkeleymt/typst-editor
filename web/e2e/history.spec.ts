@@ -514,6 +514,24 @@ test('a version from before a rename leaves alone a new file with the old name',
   expect(await alice.savedText('draft.typ')).toBe('Something else.\n')
 })
 
+test('a saved copy goes back into the file it is of, not one that had its name before', async ({ startSession }) => {
+  const [alice] = await startSession({ 'draft.typ': 'Bring a pencil.\nBring an eraser.\n' }, 'Alice')
+  await alice.rename('draft.typ', 'final.typ')
+  await alice.commit('Rename the draft')
+  await alice.replace('draft.typ', 'Another draft.\n')
+  await alice.discard('draft.typ')
+  await alice.replace('draft.typ', 'A third draft.\n')
+
+  const { page } = alice
+  await openHistory(alice)
+  await look(page, 'Saved copy of draft.typ')
+  await shown(page).getByRole('button', { name: 'Restore file' }).click()
+  await confirmRestore(page)
+  await expect(page.getByText('Restored draft.typ')).toBeVisible()
+  await expect.poll(() => alice.savedText('draft.typ')).toBe('Another draft.\n')
+  expect(await alice.savedText('final.typ')).toBe('Bring a pencil.\nBring an eraser.\n')
+})
+
 test('a file that became a folder can be restored', async ({ startSession, server }) => {
   const [alice] = await startSession({ notes: 'A file.\n' }, 'Alice')
   await alice.remove('notes')
