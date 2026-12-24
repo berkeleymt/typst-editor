@@ -104,3 +104,34 @@ test('names complete in search results, with what was typed in a line that is no
   await page.keyboard.type(' #zebra-n')
   await expect(options).toContainText('zebra-new')
 })
+
+test('file names complete below a removed line, and definitions are found after another emoji', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '#image(\n  "old.png",\n)\n', 'b.typ': 'x\n', 'new.png': 'x' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': '#image(\n  "ne",\n)\n', 'b.typ': `${'Row of words\n'.repeat(100)}😀 #let value = 1\n#value\n` })
+  await line(alice, '  "ne",').click()
+  await page.keyboard.press('End')
+  for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('w')
+  await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('new.png')
+  await page.keyboard.press('Escape')
+
+  const defined = page.locator('.cm-line').filter({ hasText: '#let' })
+  const goThere = async () => {
+    await expect(async () => {
+      await line(alice, '#value').click()
+      await page.keyboard.press('F12')
+      await expect(page.locator('.cm-activeLine')).toContainText('#let', { timeout: 5_000 })
+    }).toPass(LOADING)
+    await page.keyboard.insertText('_')
+  }
+  await goThere()
+  await expect(defined).toHaveText('😀 #let _value = 1')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.insertText('😁')
+  await goThere()
+  await expect(defined).toHaveText('😁 #let _value = 1')
+})

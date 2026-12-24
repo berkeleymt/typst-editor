@@ -15,7 +15,7 @@ import { ChangeSet, EditorState, type Extension, Text } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 
 import { filesUrl } from '@/lib/api'
-import { editBetween } from '@/lib/buffer-edit'
+import { editBetween, wholeCharacters } from '@/lib/buffer-edit'
 import { fileUri } from '@/typst/files'
 
 import { typstCode, typstSyntax } from '../lib/typst-syntax'
@@ -23,7 +23,7 @@ import { goToDefinition } from '../lib/vim'
 import { sanitizedPages } from '../preview/sanitize'
 import { previewStarted } from '../preview/starting'
 import { bufferLanguage, type OpenText, type Texts } from './buffer'
-import { completeFiles } from './files'
+import { completeFiles, type TextBefore } from './files'
 import { hoverDocs } from './hover'
 import { signatures } from './signature'
 import type { Closed, Refresh, Setup } from './worker'
@@ -63,7 +63,8 @@ let current: Server | null = null
 /** What the server doesn't know yet of a file. */
 function unsentIn({ by, doc }: SessionWorkspace['files'][number]) {
   if (by instanceof EditorView) return LSPPlugin.get(by)?.unsyncedChanges
-  const { at, remove, insert } = editBetween(doc.toString(), by.now())
+  const old = doc.toString()
+  const { at, remove, insert } = wholeCharacters(old, editBetween(old, by.now()))
   return ChangeSet.of({ from: at, to: at + remove, insert }, doc.length)
 }
 
@@ -208,12 +209,12 @@ export function typstLanguage(workspace: string, session: string, path: string):
   return [server.client.plugin(uriOf(path), 'typst'), EditorState.languageData.of(() => files)]
 }
 
-const completionsFor = (server: Server, path: string) => ({ autocomplete: completeFiles(path, () => [...server.files.keys()]) })
+const completionsFor = (server: Server, path: string, before?: TextBefore) => ({ autocomplete: completeFiles(path, () => [...server.files.keys()], before) })
 
 /** The same for an editor that shows several files of a session. */
 export function typstLanguages(workspace: string, session: string): Extension {
   const server = serverFor(workspace, session)
-  return bufferLanguage(server.client, server.client.workspace as SessionWorkspace, (path) => completionsFor(server, path))
+  return bufferLanguage(server.client, server.client.workspace as SessionWorkspace, (path, before) => completionsFor(server, path, before))
 }
 
 /**

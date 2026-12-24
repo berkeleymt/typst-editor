@@ -16,7 +16,7 @@ import * as Y from 'yjs'
 
 import { applyEdits, changesIn, editBetween, excerptsIn, gapsOf, rangeOf, rangesOf, removedAt, type Section, sectionsBetween, sectionsOf, shownLines, textOf, wholeCharacters, wholeEdits } from '../src/lib/buffer-edit.ts'
 import { type BufferFile, type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
-import { colleaguesIn } from '../src/lib/colleagues.ts'
+import { colleaguesIn, cursorIn } from '../src/lib/colleagues.ts'
 import { around, partsOf, showAlso, showing, showMore, showMoreIn } from '../src/lib/excerpts.ts'
 import { matchesIn } from '../src/lib/matches.ts'
 import { foldsIn, posOf } from '../src/lib/multibuffer.ts'
@@ -771,6 +771,26 @@ test.describe("colleagues' cursors", () => {
     expect(seenIn(buffer)).toEqual([['Dan', 3, 'th'], ['Bob', buffer.startOf(numbered(9)[6])], ['Cat', null]])
     buffer.show([shown])
     expect(seenIn(buffer).map(([name]) => name)).toEqual(['Bob', 'Cat'])
+  })
+
+  test('a cursor that is not one is left out', () => {
+    const a = live('one')
+    for (const cursor of [5, {}, { anchor: null, head: 'x' }]) a.awareness.states.set(1000 + a.awareness.states.size, { cursor, user: null })
+    join(a, 'Bob', 2)
+    expect(seenIn(new Buffer([same(a)]))).toEqual([['Bob', 2]])
+  })
+
+  test('what others see selected stops at lines left out', () => {
+    const a = live(numbered(9).join('\n'))
+    const buffer = new Buffer([same(part(a, [2, 3], [7, 8]))])
+    const [second, eighth] = [buffer.startOf(numbered(9)[1]), buffer.startOf(numbered(9)[7])]
+    const sent = (anchor: number, head: number) => {
+      const { cursor } = cursorIn(buffer.sections, { anchor, head })!
+      const [from, to] = [cursor.anchor, cursor.head].map((place) => Y.createAbsolutePositionFromRelativePosition(place, a.text.doc!)!.index)
+      return a.text.toString().slice(Math.min(from, to), Math.max(from, to))
+    }
+    expect(sent(second, eighth)).toBe(`${numbered(9)[6]}\n`)
+    expect(sent(eighth, second)).toBe(numbered(9).slice(1, 3).join('\n'))
   })
 })
 

@@ -10,6 +10,7 @@ import { EditorView } from '@codemirror/view'
 import { moverBetween, placeAt, rangesOf, type Section } from '@/lib/buffer-edit'
 import { liveTextOf } from '@/lib/diff-buffer'
 import { sectionsIn } from '@/lib/multibuffer'
+import type { TextBefore } from './files'
 import { offsetAt, positionAt, type Range } from './positions'
 
 const BUFFER = 'buffer:'
@@ -161,8 +162,14 @@ function clientFor(client: LSPClient, texts: Texts) {
   return { client: Object.assign(Object.create(client) as LSPClient, own), leaving }
 }
 
+/** The file's own text, without the removed lines that are shown in it. */
+const textBefore: TextBefore = (state, pos) => {
+  const asked = askedAt(state.field(sectionsIn), pos)
+  return asked ? asked.source.slice(0, asked.offset) : ''
+}
+
 /** `dataFor` gives what else a file at this path completes with. */
-export function bufferLanguage(server: LSPClient, texts: Texts, dataFor: (path: string) => Record<string, unknown>): Extension {
+export function bufferLanguage(server: LSPClient, texts: Texts, dataFor: (path: string, before: TextBefore) => Record<string, unknown>): Extension {
   const { client, leaving } = clientFor(server, texts)
   const data = new Map<string, Record<string, unknown>[]>()
   return [
@@ -172,7 +179,7 @@ export function bufferLanguage(server: LSPClient, texts: Texts, dataFor: (path: 
     EditorState.languageData.of((state, pos) => {
       const path = askedAt(state.field(sectionsIn), pos)?.path
       if (path === undefined) return []
-      if (!data.has(path)) data.set(path, [dataFor(path)])
+      if (!data.has(path)) data.set(path, [dataFor(path, textBefore)])
       return data.get(path)!
     }),
   ]

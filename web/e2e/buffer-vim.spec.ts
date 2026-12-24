@@ -71,7 +71,7 @@ test('zt, H and folding keep to what is below the header and in the file', async
   await page.keyboard.type('30Gzt')
   await expect.poll(async () => {
     const [text, area] = [await line(alice, 'a29').boundingBox(), await page.locator('.cm-scroller').last().boundingBox()]
-    return Math.round(text!.y - area!.y)
+    return Math.round((text?.y ?? 0) - (area?.y ?? 0))
   }).toBe(30)
   await page.keyboard.type('5jH')
   await expect(active(alice)).toHaveText('a29')
@@ -89,7 +89,7 @@ test('undo puts back several cursors, and "." leaves out what a colleague typed'
   await alice.useVim()
   await alice.open('a.typ')
   await openChanges(alice, { 'a.typ': 'one\n', 'b.typ': 'two\nlast\n' })
-  const saved = async () => (await alice.savedText('a.typ')) + (await alice.savedText('b.typ'))
+  const saved = async () => `${await alice.savedText('a.typ')}${await alice.savedText('b.typ')}`
   await line(alice, 'one').click()
   for (const key of ['0', 'Control+Alt+ArrowDown', 'x']) await page.keyboard.press(key)
   await expect.poll(saved).toBe('ne\nwo\nlast\n')
