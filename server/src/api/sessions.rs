@@ -88,10 +88,11 @@ struct SessionView {
     /// The default branch's commit that the changes are on, as last merged in.
     main_commit: String,
     files: Vec<TreeEntry>,
-    /// What committing would change on the default branch.
+    /// What committing would change on the default branch, and files that a
+    /// revert to settle is in.
     changes: Vec<ChangedFile>,
-    /// Files also changed on the default branch that don't merge; they block
-    /// committing them.
+    /// Files also changed on the default branch that don't merge, or edited
+    /// since what is being reverted in them; they block committing them.
     conflicts: Vec<ConflictView>,
 }
 
@@ -123,10 +124,11 @@ async fn show_session(
             let open = ops::Open::read(r, open)?;
             let ops::Open { base, id: tip, .. } = open;
             let renames = ops::renames(r, base, tip)?;
+            let changes = ops::with_renames(ops::changed_files(r, base, tip)?, &renames);
             Ok((
                 open,
                 ops::list_files(r, tip)?,
-                ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
+                ops::with_reverts(r, open, changes)?,
                 ops::conflicts(r, open)?,
             ))
         })

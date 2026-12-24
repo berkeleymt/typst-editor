@@ -252,7 +252,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
         {commit.error && (
           <ErrorText>
             {conflicts
-              ? `Nothing was committed. Also changed on ${branch}, in ways that don't combine: ${conflicts.join(', ')}.`
+              ? `Nothing was committed. These have a conflict to resolve first: ${conflicts.join(', ')}.`
               : `Couldn't commit: ${commit.error.message}`}
           </ErrorText>
         )}

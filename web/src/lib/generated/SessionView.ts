@@ -13,11 +13,12 @@ base_commit: string,
  */
 main_commit: string, files: Array<TreeEntry>, 
 /**
- * What committing would change on the default branch.
+ * What committing would change on the default branch, and files that a
+ * revert to settle is in.
  */
 changes: Array<ChangedFile>, 
 /**
- * Files also changed on the default branch that don't merge; they block
- * committing them.
+ * Files also changed on the default branch that don't merge, or edited
+ * since what is being reverted in them; they block committing them.
  */
 conflicts: Array<ConflictView>, id: string, title: string, created_by_name: string | null, created_at: string, last_activity_at: string, };

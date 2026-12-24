@@ -83,7 +83,7 @@ import { useOpenTabs } from '@/workspace/open-tabs'
 import { useVersion } from '@/workspace/use-version'
 import { SearchPane } from '@/workspace/search-pane'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
-import { ResolveDialog } from '@/workspace/resolve-dialog'
+import { ResolveDialog, whatClashes } from '@/workspace/resolve-dialog'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
 const styles = stylex.create({
@@ -502,6 +502,11 @@ function Workspace({ slug }: { slug: string }) {
     switchTo(true)
     go(path ? fileIn('now', path) : atNow(), { committing: true })
   }
+  /** What a revert left to settle, over the commit it is of. */
+  function openConflict() {
+    switchTo(true)
+    setIsResolving(true)
+  }
   const edit = useMutation({
     mutationFn: async () => {
       const { id } = await startSession(slug)
@@ -852,6 +857,7 @@ function Workspace({ slug }: { slug: string }) {
         onOpen={(path) => follow(fileIn(commit, path))}
         hrefOf={hrefOfFile}
         onOpenChanges={openUncommitted}
+        onResolve={openConflict}
         action={backLink}
       />
     )
@@ -1101,8 +1107,7 @@ function Workspace({ slug }: { slug: string }) {
                   )
                 }
               >
-                {conflicts.length === 1 ? `${nameOf(conflicts[0].path)} was` : `${conflicts.length} files were`} also changed on {branch}. Resolve{' '}
-                {conflicts.length === 1 ? 'it' : 'them'} before committing.
+                {whatClashes(conflicts, branch)} Resolve {conflicts.length === 1 ? 'it' : 'them'} before committing.
               </Banner>
             )}
             <div {...stylex.props(styles.source)}>
@@ -1186,7 +1191,7 @@ function Workspace({ slug }: { slug: string }) {
       <WorkspaceSettings workspace={workspace} isOpen={isShowingSettings} onOpenChange={setIsShowingSettings} />
       {joined && <DraftAhead slug={slug} session={joined} />}
       {joinedId && (
-        <ResolveDialog key={joinedId} slug={slug} session={joinedId} branch={branch} conflicts={conflicts} isOpen={isResolving} onClose={() => setIsResolving(false)} />
+        <ResolveDialog key={joinedId} slug={slug} session={joinedId} branch={branch} conflicts={conflicts} isOpen={isResolving && !!joined} onClose={() => setIsResolving(false)} />
       )}
       <ConfirmDialog
         isOpen={deleting !== null}

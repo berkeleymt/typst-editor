@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 
-import { ApiError, startSession, workspaceQuery } from '@/lib/api'
+import { ApiError, sessionQuery, startSession, workspaceQuery } from '@/lib/api'
 import type { ChangedLines } from '@/lib/diff-rows'
 import { restoreFile, restoreWorkspace, seenQuery, undoInFile } from '@/lib/history'
 import { ConfirmDialog } from '@/ui/dialog'
@@ -36,6 +36,8 @@ type Props = {
   entry: string
   /** Opens the list of uncommitted changes, with the file behind it if there is one. */
   onOpenChanges: (path?: string) => void
+  /** Opens the conflict that a revert left. */
+  onResolve: () => void
 }
 
 function question(target: Target, newer?: Newer) {
@@ -58,7 +60,7 @@ function question(target: Target, newer?: Newer) {
  * Puts versions back into the workspace's session, as uncommitted changes.
  * `restore` and `undo` are missing for people who can only view.
  */
-export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (target: Target) => void; undo?: (what: Undo) => void; isRestoring: boolean; dialog: ReactNode } {
+export function useRestore({ slug, entry, onOpenChanges, onResolve }: Props): { restore?: (target: Target) => void; undo?: (what: Undo) => void; isRestoring: boolean; dialog: ReactNode } {
   const queryClient = useQueryClient()
   const { data: workspace } = useQuery(workspaceQuery(slug))
   // What the files were when this version was opened, which later edits are told by.
@@ -73,6 +75,8 @@ export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (
     setAsking(true)
   }
 
+  const readAgain = () => Promise.all(['log', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
+
   const done = async (title: string, file?: string) => {
     toast({
       tone: 'ok',
@@ -80,24 +84,25 @@ export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (
       detail: 'Commit to add it to main.',
       action: { label: 'Open Changes', run: () => onOpenChanges(file) },
     })
-    await Promise.all(['log', 'workspace', 'session'].map((key) => queryClient.invalidateQueries({ queryKey: [key, slug] })))
+    await readAgain()
   }
 
   const undo = useMutation({
     mutationFn: async ({ path, commit, change }: Undo) => {
       const { id } = await startSession(slug)
-      return undoInFile(slug, id, { path, commit, change })
+      const undone = await undoInFile(slug, id, { path, commit, change })
+      // Read before it can be opened, as without a conflict there is nothing to settle.
+      if (undone.conflict) await queryClient.fetchQuery({ ...sessionQuery(slug, id), staleTime: 0 })
+      return undone
     },
-    onSuccess: async ({ path, changed }, { wasAdded }) => {
-      if (changed) await done(`Undid the change to ${nameOf(path)}`, wasAdded ? undefined : path)
+    onSuccess: async ({ path, changed, conflict }, { wasAdded }) => {
+      if (conflict) {
+        onResolve()
+        await readAgain()
+      } else if (changed) await done(`Undid the change to ${nameOf(path)}`, wasAdded ? undefined : path)
       else toast({ tone: 'ok', title: `Already undone in ${nameOf(path)}` })
     },
-    onError: (error, { path }) => {
-      const overlaps = error instanceof ApiError && error.body?.overlaps
-      const file = (error instanceof ApiError && error.body?.path) || path
-      const detail = overlaps ? `${nameOf(file)} was edited in the same place later. Nothing was changed.` : error.message
-      toast({ tone: 'bad', title: "Couldn't undo this change", detail })
-    },
+    onError: (error) => toast({ tone: 'bad', title: "Couldn't revert this change", detail: error.message }),
   })
 
   const run = useMutation({

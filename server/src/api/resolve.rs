@@ -41,7 +41,8 @@ struct Resolve {
     keep: ops::Keep,
 }
 
-/// Settles a file changed both in the session and on the default branch.
+/// Settles a file changed both in the session and on the default branch, or one
+/// with a revert that clashes with later edits.
 async fn resolve(
     State(state): State<AppState>,
     access: Access<Write>,
@@ -64,11 +65,14 @@ async fn resolve(
         };
         Ok(match ops::resolve(r, open, &path, keep, seen)? {
             Ok(resolved) => {
-                let main_path = resolved.main_path;
+                let settles = match resolved.with {
+                    ops::With::Main(main_path) => Some(Settles { path, main_path }),
+                    ops::With::Revert => None,
+                };
                 let amend = Amend {
                     to: resolved.open,
                     renamed: resolved.renamed,
-                    settles: Some(Settles { path, main_path }),
+                    settles,
                 };
                 Ok(((), amend))
             }
@@ -92,6 +96,9 @@ async fn resolve(
         }))),
         Err(Unresolved::Folder) => Err(bad(
             "main has a folder with this name; rename the file, or take main's version",
+        )),
+        Err(Unresolved::InTheWay) => Err(bad(
+            "newer files are where this one was; move them, or keep the session's version",
         )),
         Err(Unresolved::NotText) => Err(bad(
             "a deleted file, a link or one that isn't text can only be settled by keeping one side",

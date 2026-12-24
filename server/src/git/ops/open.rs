@@ -9,17 +9,21 @@
 //! what clashes is as it was before main changed it. So the conflicts are where
 //! the base differs from main (see `onto`).
 //! Changing a file replaces the open commit, never what it is based on.
+//!
+//! While a revert clashes with later edits, the open commit has a second parent
+//! that says so (see `reverts`).
 
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
-use git2::{Commit, Oid, Repository, Tree};
+use git2::{Commit, Oid, Repository, Signature, Tree};
 use uuid::Uuid;
 
 use super::{
     Author, Documents, Entry, delete_ref, editor_signature,
     likeness::{Files, files_in},
     onto::move_onto,
+    reverts::{self, Revert},
     set_ref, signature, tree_of, with_entries,
 };
 
@@ -36,6 +40,8 @@ pub struct Open {
     pub main: Oid,
     pub base: Oid,
     pub id: Oid,
+    /// The commit that keeps its unsettled reverts, if it has any.
+    pub(super) reverts: Option<Oid>,
 }
 
 impl Open {
@@ -47,11 +53,20 @@ impl Open {
             Ok(commit.parent_id(0)?)
         };
         let read = || {
-            let base = only_parent(id)?;
+            let open = repo.find_commit(id)?;
+            ensure!((1..=2).contains(&open.parent_count()), "{id} has no base");
+            let base = open.parent_id(0)?;
+            let reverts = open.parent_ids().nth(1);
+            reverts::read(repo, reverts)?;
             ensure!(is_base(&repo.find_commit(base)?)?, "{base} isn't a base");
             let main = only_parent(base)?;
             ensure!(!is_base(&repo.find_commit(main)?)?, "{main} is a base");
-            Ok(Self { main, base, id })
+            Ok(Self {
+                main,
+                base,
+                id,
+                reverts,
+            })
         };
         read().with_context(|| format!("{id} isn't a session's open commit"))
     }
@@ -60,7 +75,7 @@ impl Open {
     pub fn new(repo: &Repository, main: Oid) -> Result<Self> {
         let main = repo.find_commit(main)?;
         let tree = main.tree()?;
-        Self::on(repo, &main, &tree, &tree)
+        Self::on(repo, &main, &tree, &tree, None)
     }
 
     /// The open commit with `files`, on a new base on `main` with `base_files`.
@@ -69,14 +84,31 @@ impl Open {
         main: &Commit,
         base_files: &Tree,
         files: &Tree,
+        reverts: Option<Oid>,
     ) -> Result<Self> {
         let sig = editor_signature()?;
         let base = repo.commit(None, &sig, &sig, BASE, base_files, &[main])?;
-        let id = repo.commit(None, &sig, &sig, OPEN, files, &[&repo.find_commit(base)?])?;
+        Self::over(repo, main.id(), base, files, &sig, reverts)
+    }
+
+    fn over(
+        repo: &Repository,
+        main: Oid,
+        base: Oid,
+        files: &Tree,
+        sig: &Signature,
+        reverts: Option<Oid>,
+    ) -> Result<Self> {
+        let parents = [Some(base), reverts].into_iter().flatten();
+        let parents = parents.map(|id| repo.find_commit(id));
+        let parents = parents.collect::<std::result::Result<Vec<_>, _>>()?;
+        let parents: Vec<&Commit> = parents.iter().collect();
+        let id = repo.commit(None, sig, sig, OPEN, files, &parents)?;
         Ok(Self {
-            main: main.id(),
+            main,
             base,
             id,
+            reverts,
         })
     }
 
@@ -86,9 +118,47 @@ impl Open {
             return Ok(self);
         }
         let sig = signature(author)?;
-        let base = repo.find_commit(self.base)?;
-        let id = repo.commit(None, &sig, &sig, OPEN, files, &[&base])?;
-        Ok(Self { id, ..self })
+        Self::over(repo, self.main, self.base, files, &sig, self.reverts)
+    }
+
+    /// The reverts that wait to be settled, at most one for each file.
+    pub fn reverts(self, repo: &Repository) -> Result<Vec<Revert>> {
+        reverts::read(repo, self.reverts)
+    }
+
+    /// The same with these reverts waiting instead.
+    fn with_reverts(self, repo: &Repository, reverts: &[Revert]) -> Result<Self> {
+        let reverts = reverts::write(repo, reverts)?;
+        if reverts == self.reverts {
+            return Ok(self);
+        }
+        let open = repo.find_commit(self.id)?;
+        let (files, sig) = (open.tree()?, open.author());
+        Self::over(repo, self.main, self.base, &files, &sig, reverts)
+    }
+
+    /// The same with one more revert waiting.
+    pub fn with_revert(self, repo: &Repository, revert: Revert) -> Result<Self> {
+        let mut reverts = self.reverts(repo)?;
+        reverts.push(revert);
+        self.with_reverts(repo, &reverts)
+    }
+
+    /// The same without the reverts in the files that aren't to `stay`.
+    pub fn retain_reverts(self, repo: &Repository, stay: impl Fn(&str) -> bool) -> Result<Self> {
+        let mut reverts = self.reverts(repo)?;
+        reverts.retain(|revert| stay(&revert.path));
+        self.with_reverts(repo, &reverts)
+    }
+
+    /// The same once files that it has under other names were `renamed` from those of `before`.
+    pub fn following(self, repo: &Repository, before: Self, renamed: &Documents) -> Result<Self> {
+        // Otherwise what changed them has taken care of that.
+        if self.reverts != before.reverts {
+            return Ok(self);
+        }
+        let reverts = reverts::renamed(self.reverts(repo)?, renamed);
+        self.with_reverts(repo, &reverts)
     }
 }
 
@@ -118,27 +188,34 @@ impl Open {
     ) -> Result<(Self, Documents)> {
         let main_commit = repo.find_commit(main)?;
         let main_tree = main_commit.tree()?;
-        let is_same = |base: &Tree, ours: &Tree| -> Result<bool> {
+        let reverts = self.reverts(repo)?;
+        let is_same = |base: &Tree, ours: &Tree, reverts: Option<Oid>| -> Result<bool> {
             Ok(main == self.main
+                && reverts == self.reverts
                 && base.id() == tree_of(repo, self.base)?.id()
                 && ours.id() == tree_of(repo, self.id)?.id())
         };
         // Usual while people type, and there is nothing to merge then.
         if base.id() == main_tree.id() {
-            let open = if is_same(base, ours)? {
+            let (reverts, ours) = reverts::settle(repo, reverts, ours.clone())?;
+            let reverts = reverts::write(repo, &reverts)?;
+            let open = if is_same(base, &ours, reverts)? {
                 self
             } else {
-                Self::on(repo, &main_commit, base, ours)?
+                Self::on(repo, &main_commit, base, &ours, reverts)?
             };
             return Ok((open, Documents::new()));
         }
         let main_files = files_in(repo, &main_tree)?;
+        // Also what became of the names of files that wait for a revert.
+        let mut followed = documents.clone();
+        followed.extend(reverts.iter().map(|revert| revert.path.clone()));
         let moved = move_onto(
             repo,
             &files_in(repo, base)?,
             &main_files,
             &files_in(repo, ours)?,
-            documents,
+            &followed,
         )?;
         // Written as what differs from main, so that what `files_in` leaves out
         // is as on main.
@@ -154,10 +231,13 @@ impl Open {
             with_entries(repo, main_tree.clone(), &differ)
         };
         let (base, ours) = (write(&moved.base)?, write(&moved.ours)?);
-        let open = if is_same(&base, &ours)? {
+        let reverts = reverts::renamed(reverts, &moved.documents);
+        let (reverts, ours) = reverts::settle(repo, reverts, ours)?;
+        let reverts = reverts::write(repo, &reverts)?;
+        let open = if is_same(&base, &ours, reverts)? {
             self
         } else {
-            Self::on(repo, &main_commit, &base, &ours)?
+            Self::on(repo, &main_commit, &base, &ours, reverts)?
         };
         Ok((open, moved.documents))
     }
@@ -225,5 +305,5 @@ pub fn from_autosaves(repo: &Repository, autosaves: &str, recorded: Oid) -> Resu
     while is_base(&main)? {
         main = main.parent(0)?;
     }
-    Open::on(repo, &main, &base.tree()?, &newest.tree()?)
+    Open::on(repo, &main, &base.tree()?, &newest.tree()?, None)
 }

@@ -54,13 +54,15 @@ type Props = {
   hrefOf: (path: string) => string
   /** Opens the list of uncommitted changes, with a file behind it if there is one. */
   onOpenChanges: (path?: string) => void
+  /** Opens the conflict that a revert left. */
+  onResolve: () => void
   /** Goes at the end of its header. */
   action?: ReactNode
 }
 
 /** What one commit changed, or one saved text, as one text to read. */
-export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpen, hrefOf, onOpenChanges, action }: Props) {
-  const { restore: put, undo: takeBack, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges })
+export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpen, hrefOf, onOpenChanges, onResolve, action }: Props) {
+  const { restore: put, undo: takeBack, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges, onResolve })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
   const restore = isAside ? undefined : put

@@ -91,7 +91,8 @@ struct Restore {
     /// there is replaced.
     seen: Option<String>,
     /// Take back only what `commit` changed in the file, and keep what was
-    /// edited since. `path` is its name in that commit.
+    /// edited since; where both are the same lines, that is a conflict to
+    /// settle. `path` is its name in that commit.
     #[serde(default)]
     undo: bool,
     /// With `undo`: only this one of its changes.
@@ -101,8 +102,8 @@ struct Restore {
 /// Why nothing was restored.
 enum Refused {
     NoSuchVersion,
-    /// What was to be undone in this file has been edited since.
-    Overlaps(String),
+    /// This would be a second revert to settle in this file.
+    Unsettled(String),
     /// Bringing this file back would remove others, made since.
     InTheWay(String),
 }
@@ -203,12 +204,20 @@ async fn restore(
                 name_here(r, &branch, tip, &moves, at, name, is_old)?
             }
         };
+        let is_unsettled = open.reverts(r)?.iter().any(|revert| revert.path == file);
+        let mut clash = None;
         let version = if !undo {
             entry_at(r, &branch, &sessions, tip, commit, &path, &file, &moves)?.map(Some)
         } else if in_history(r, ops::branch_head(r, &branch)?, commit) {
             match ops::undo(r, commit, &path, change, tip, &file)? {
                 Some(ops::Undone::To(version)) => Some(version),
-                Some(ops::Undone::Overlaps) => return Ok(Err(Refused::Overlaps(file))),
+                Some(ops::Undone::Clashes { .. }) if is_unsettled => {
+                    return Ok(Err(Refused::Unsettled(file)));
+                }
+                Some(ops::Undone::Clashes { now, revert }) => {
+                    clash = Some(revert);
+                    Some(now)
+                }
                 None => None,
             }
         } else {
@@ -217,8 +226,9 @@ async fn restore(
         let Some(version) = version else {
             return Ok(Err(Refused::NoSuchVersion));
         };
-        if ops::file_entry(r, tip, &file)? == version {
-            return Ok(Ok((file, open.into())));
+        let is_there = ops::file_entry(r, tip, &file)? == version;
+        if is_there && clash.is_none() && (undo || !is_unsettled) {
+            return Ok(Ok(((file, false), open.into())));
         }
         if undo
             && ops::in_the_way(r, tip, &file)?
@@ -227,18 +237,34 @@ async fn restore(
         {
             return Ok(Err(Refused::InTheWay(file)));
         }
-        let to = ops::put_back(r, open, &[(file.clone(), version)], &author)?;
-        Ok(Ok((file, to.into())))
+        let files = [(file.clone(), version)];
+        let to = if undo {
+            ops::with_file_entries(r, open, &files, &author)?
+        } else {
+            ops::put_back(r, open, &files, &author)?
+        };
+        let clashes = clash.is_some();
+        let to = match clash {
+            Some(revert) => to.with_revert(r, revert)?,
+            None => to,
+        };
+        Ok(Ok(((file, clashes), to.into())))
     };
-    let (path, amended) = match amend(&state, (&session, &repo), &access.user, seen, decide).await?
+    let ((path, clashes), amended) = match amend(
+        &state,
+        (&session, &repo),
+        &access.user,
+        seen,
+        decide,
+    )
+    .await?
     {
         Ok(restored) => restored,
         Err(Refused::NoSuchVersion) => return Err(ApiError::NotFound),
-        Err(Refused::Overlaps(path)) => {
+        Err(Refused::Unsettled(path)) => {
             return Err(ApiError::Conflict(json!({
-                "error": "these lines have been edited since that commit",
+                "error": format!("{path} has another revert to settle first. Nothing was changed."),
                 "path": path,
-                "overlaps": true,
             })));
         }
         Err(Refused::InTheWay(path)) => {
@@ -256,15 +282,16 @@ async fn restore(
                 "path": path,
                 "by": { "id": access.user.id, "name": access.user.name },
                 "saved": kept,
+                "conflict": clashes,
             });
             state.collab.notify(session.id, notice.to_string()).await;
             let open = done.open.to_string();
             Ok(Json(
-                json!({ "path": path, "saved": kept, "changed": true, "open_commit": open }),
+                json!({ "path": path, "saved": kept, "changed": true, "conflict": clashes, "open_commit": open }),
             ))
         }
         Amended::Unchanged => Ok(Json(
-            json!({ "path": path, "saved": null, "changed": false }),
+            json!({ "path": path, "saved": null, "changed": false, "conflict": false }),
         )),
         Amended::Changed(changed) => Err(ApiError::Conflict(json!({
             "error": "this file has changed since you opened that version",
@@ -301,7 +328,8 @@ async fn discard_file(
     let file = path.clone();
     let decide = move |r: &Repository, open: Open| {
         let changed = ops::changed_files(r, open.base, open.id)?;
-        if !changed.iter().any(|f| f.path == file) {
+        let is_reverted = open.reverts(r)?.iter().any(|revert| revert.path == file);
+        if !is_reverted && !changed.iter().any(|f| f.path == file) {
             return Ok(Err(NotAChange));
         }
         let renames = ops::renames(r, open.base, open.id)?;
@@ -375,6 +403,7 @@ async fn restore_all(
             files.push((file.path, then));
         }
         let to = ops::put_back(r, open, &files, &author)?;
+        let to = to.retain_reverts(r, |_| false)?;
         Ok(Ok::<_, Infallible>(((), to.into())))
     };
     let Ok(((), amended)) = amend(&state, (&session, &repo), &access.user, seen, decide).await?;
