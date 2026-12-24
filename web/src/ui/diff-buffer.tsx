@@ -340,6 +340,8 @@ function openAtTop(view: EditorView, key: string): boolean {
   if (!inputState.operator && /^\d*$/.test(inputState.keyBuffer.join('')) && isInClosed(view.state, from, to)) {
     inputState.keyBuffer = []
     inputState.prefixRepeat = []
+    // For one cursor, as below: Vim would put any others on the lines after this one.
+    view.dispatch({ selection: { anchor: from } })
     // Refused, saying why.
     view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
     // As after `o`, what is typed next is tried here.

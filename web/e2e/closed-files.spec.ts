@@ -521,10 +521,23 @@ test('O and o on a closed file leave the file above as it is, with typing refuse
     await expect(page.getByText('NORMAL')).toBeVisible()
     await expect(active(page)).toContainText('b.typ')
   }
+  // Also with a cursor in the text above, where the next file has none.
+  await line(page, 'a2').click()
+  await page.keyboard.press('ControlOrMeta+Alt+ArrowDown')
+  await expect(page.locator('.cm-activeLine')).toHaveCount(2)
+  await page.locator('.cm-content').evaluate((dom) => {
+    const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+    const { selection } = view.state
+    view.dispatch({ selection: (selection.constructor as typeof import('@codemirror/state').EditorSelection).create(selection.ranges, 1) })
+  })
+  await page.keyboard.type('Onew')
+  await page.keyboard.press('Escape')
+  await expect(active(page)).toContainText('b.typ')
   // Saved after anything the keys above did.
   await page.keyboard.type('kA!')
   await expect.poll(() => alice.savedText('a.typ')).toBe(`${FILES['a.typ']}!`)
   expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
+  expect(await alice.savedText('c.typ')).toBe(FILES['c.typ'])
 })
 
 test('a macro that plays O on a closed file leaves the file above as it is', async ({ startSession }) => {
