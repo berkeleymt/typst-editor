@@ -19,7 +19,7 @@ import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@
 import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { type FileMark, fileMarks, popupsInside, showMarks } from '@/lib/marks'
-import { editing, editsOf, foldAsLeft, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, textIn, typstData } from '@/lib/multibuffer'
+import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
@@ -611,7 +611,7 @@ function viewOf(editor: EditorView): View | null {
     top: pointAt(sections, isAbove ? first.from : row),
     above: isAbove ? scrollTop - first.top : undefined,
     folds: sections.flatMap((section) => {
-      const text = textIn(section)
+      const text = foldedTextIn(section)
       if (!text) return []
       return { text: text.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
     }),
@@ -816,7 +816,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     if (!left) return
     const sections = editor.state.field(sectionsIn)
     const came = sections.filter((section) => {
-      const text = JSON.stringify(textIn(section)?.id)
+      const text = JSON.stringify(foldedTextIn(section)?.id)
       if (!text || left.came.has(text)) return false
       left.came.add(text)
       return true
