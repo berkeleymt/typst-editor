@@ -5,14 +5,13 @@
  */
 import {
   LSPClient,
-  LSPPlugin,
   serverCompletion,
   type Transport,
   Workspace,
   type WorkspaceFile,
 } from '@codemirror/lsp-client'
-import { ChangeSet, EditorState, type Extension, Text } from '@codemirror/state'
-import { EditorView, keymap } from '@codemirror/view'
+import { ChangeSet, type Extension, Text } from '@codemirror/state'
+import { keymap } from '@codemirror/view'
 
 import { filesUrl, type SourcePlace } from '@/lib/api'
 import { editBetween, wholeCharacters } from '@/lib/buffer-edit'
@@ -62,15 +61,14 @@ let current: Server | null = null
 
 /** What the server doesn't know yet of a file. */
 function unsentIn({ by, doc }: SessionWorkspace['files'][number]) {
-  if (by instanceof EditorView) return LSPPlugin.get(by)?.unsyncedChanges
   const old = doc.toString()
   const { at, remove, insert } = wholeCharacters(old, editBetween(old, by.now()))
   return ChangeSet.of({ from: at, to: at + remove, insert }, doc.length)
 }
 
-/** The files open in editors, and those asked about in one that shows several. */
+/** The files that are typed in or asked about in an editor. */
 class SessionWorkspace extends Workspace implements Texts {
-  files: (WorkspaceFile & { by: EditorView | OpenText })[] = []
+  files: (WorkspaceFile & { by: OpenText })[] = []
   private versions = new Map<string, number>()
 
   private nextVersion(uri: string) {
@@ -82,45 +80,34 @@ class SessionWorkspace extends Workspace implements Texts {
   syncFiles() {
     return this.files.flatMap((file) => {
       const changes = unsentIn(file)
-      if (!changes || changes.empty) return []
+      if (changes.empty) return []
       const update = { changes, file, prevDoc: file.doc }
       file.doc = changes.apply(file.doc)
       file.version = this.nextVersion(file.uri)
-      if (file.by instanceof EditorView) LSPPlugin.get(file.by)?.clear()
       return [update]
     })
   }
 
-  private open(uri: string, languageId: string, doc: Text, by: EditorView | OpenText) {
-    const file = { uri, languageId, version: this.nextVersion(uri), doc, by, getView: () => (by instanceof EditorView ? by : null) }
+  // An editor is one text of several files, so it isn't one that the server knows. See `bufferLanguage`.
+  openFile() {}
+  closeFile() {}
+
+  openText(path: string, text: OpenText) {
+    if (this.fileAt(path)) return
+    const uri = uriOf(path)
+    const file = { uri, languageId: 'typst', version: this.nextVersion(uri), doc: Text.of(text.now().split('\n')), by: text, getView: () => null }
     this.files.push(file)
     this.client.didOpen(file)
   }
 
-  private close(by: EditorView | OpenText, text: string) {
-    const file = this.files.find((file) => file.by === by)
+  closeText(text: OpenText) {
+    const file = this.files.find((file) => file.by === text)
     if (!file) return
     const { uri } = file
     // What was typed may not be saved yet, and tinymist forgets the open text once it is closed.
-    if (current?.client === this.client && current.files.has(pathOf(uri))) current.send({ closed: { uri, text } })
+    if (current?.client === this.client && current.files.has(pathOf(uri))) current.send({ closed: { uri, text: text.last() } })
     this.files = this.files.filter((other) => other !== file)
     this.client.didClose(uri)
-  }
-
-  openFile(uri: string, languageId: string, view: EditorView) {
-    this.open(uri, languageId, view.state.doc, view)
-  }
-
-  closeFile(_uri: string, view: EditorView) {
-    this.close(view, view.state.doc.toString())
-  }
-
-  openText(path: string, text: OpenText) {
-    if (!this.fileAt(path)) this.open(uriOf(path), 'typst', Text.of(text.now().split('\n')), text)
-  }
-
-  closeText(text: OpenText) {
-    this.close(text, text.last())
   }
 
   fileAt(path: string) {
@@ -185,22 +172,15 @@ function serverFor(workspace: string, session: string): Server {
   return current
 }
 
-/** The editor extension for one Typst file of a session. */
-export function typstLanguage(workspace: string, session: string, path: string): Extension {
-  const server = serverFor(workspace, session)
-  const files = [completionsFor(server, path)]
-  return [definitionsIn(server), server.client.plugin(uriOf(path), 'typst'), EditorState.languageData.of(() => files)]
-}
-
 /** Definitions inside packages have no file to show. */
 const definitionsIn = (server: Server) =>
   openDefinition.of((uri, { line, character }) => {
     if (uri.startsWith(ROOT)) server.open({ path: pathOf(uri), line: line + 1, column: character + 1 })
   })
 
-const completionsFor = (server: Server, path: string, before?: TextBefore) => ({ autocomplete: completeFiles(path, () => [...server.files.keys()], before) })
+const completionsFor = (server: Server, path: string, before: TextBefore) => ({ autocomplete: completeFiles(path, () => [...server.files.keys()], before) })
 
-/** The same for an editor that shows several files of a session. */
+/** The extension for an editor of a session's files. */
 export function typstLanguages(workspace: string, session: string): Extension {
   const server = serverFor(workspace, session)
   return [definitionsIn(server), bufferLanguage(server.client, server.client.workspace as SessionWorkspace, (path, before) => completionsFor(server, path, before))]

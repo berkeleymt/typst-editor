@@ -94,7 +94,7 @@ test("undo still works after a look at the file's history", async ({ startSessio
   await alice.page.getByRole('button', { name: 'File history' }).click()
   const commit = alice.page.getByRole('row', { name: 'Change main.typ, other.typ' })
   await commit.click()
-  await alice.page.getByRole('link', { name: 'Back to now' }).click()
+  await alice.page.getByRole('tab', { name: /^main.typ/ }).click()
   await alice.goToEndOf(2)
   await alice.undo()
   await expectText([alice], 'main.typ', FILES['main.typ'])

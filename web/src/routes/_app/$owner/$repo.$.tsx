@@ -1,4 +1,3 @@
-import { gotoLine } from '@codemirror/search'
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect, useNavigate, useRouter } from '@tanstack/react-router'
@@ -55,7 +54,7 @@ import { filesWithErrors, marksOf, type Problem } from '@/preview/problems'
 import { People } from '@/ui/avatar'
 import { Button, IconButton, IconLink, IconToggle, LinkButton } from '@/ui/button'
 import { Switch } from '@/ui/choice'
-import type { EditorHandle } from '@/ui/code-editor'
+import { type DiffBufferHandle, goToLine } from '@/ui/diff-buffer'
 import { ConfirmDialog } from '@/ui/dialog'
 import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
@@ -375,6 +374,8 @@ function Workspace({ slug }: { slug: string }) {
   function backToNow() {
     go(atNow())
   }
+  /** The open old file as it is now, unless it is gone. */
+  const currentFile = browsed && address?.show.kind === 'file' && isNow(address.show.path) ? fileIn('now', address.show.path) : null
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
@@ -567,7 +568,7 @@ function Workspace({ slug }: { slug: string }) {
   // The document that images can be put in.
   const typing = sessionId && file && shown === file && isSourceShown && file.endsWith('.typ') ? file : null
   const openSource = useRef<LiveSourceHandle>(null)
-  const editor = useRef<EditorHandle>(null)
+  const editor = useRef<DiffBufferHandle>(null)
   function insertImages(paths: string[], into: string) {
     if (openSource.current?.path === into) openSource.current.insertImages(paths)
     else toast({ tone: 'bad', title: `Open ${into} to insert the image` })
@@ -719,7 +720,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'resolve', title: resolveLabel, enabled: clashCount > 0, run: resolve },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory({ kind: 'file', path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory({ kind: 'all' }) },
-    { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
+    { id: 'now', title: 'Open current file', enabled: !!currentFile, run: () => go(currentFile) },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !isCommitOpen && palette !== 'files' && palette !== 'text', run: () => void showInPreview() },
     { id: 'preview', title: isPreviewShown ? 'Hide the preview' : 'Show the preview', shortcut: 'mod+alt+b', enabled: hasPages, run: togglePreview },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!pdf, run: () => void window.open(pdf, '_blank', 'noreferrer') },
@@ -729,7 +730,7 @@ function Workspace({ slug }: { slug: string }) {
     // Away from macOS, Ctrl+- makes the page smaller.
     { id: 'back', title: 'Go back to where you were', shortcut: isMac ? 'ctrl+-' : 'mod+alt+-', run: () => jumps.go(-1) },
     { id: 'forward', title: 'Go forward again', shortcut: isMac ? 'ctrl+shift+-' : 'mod+alt+shift+-', run: () => jumps.go(1) },
-    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(gotoLine) },
+    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(goToLine) },
     { id: 'change', title: 'Show or hide the change at the cursor', shortcut: "mod+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleChangeAtCursor) },
     { id: 'every-change', title: 'Show or hide every change in this file', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },
     { id: 'next-change', title: 'Go to the next change', shortcut: 'mod+f8', enabled: areChangesMarked, run: () => editor.current?.run(nextChange) },
@@ -752,7 +753,7 @@ function Workspace({ slug }: { slug: string }) {
   const tabJumps = useMemo(() => address && { list: jumps, key: jumpKey(address) }, [jumps, address]) ?? undefined
   const editorOptions = {
     marks,
-    jumps,
+    jumps: tabJumps,
     vimKeys: vim,
     relativeNumbers: relative,
     goTo: isSameAddress(goTo?.address ?? null, address) ? goTo?.place : null,
@@ -830,9 +831,9 @@ function Workspace({ slug }: { slug: string }) {
     )
   }
 
-  const backLink = browsed && (
-    <LinkButton size="sm" href={hrefTo(atNow())} onFollow={backToNow}>
-      Back to now
+  const currentLink = currentFile && (
+    <LinkButton size="sm" href={hrefTo(currentFile)} onFollow={() => go(currentFile)}>
+      Open current file
     </LinkButton>
   )
 
@@ -868,7 +869,7 @@ function Workspace({ slug }: { slug: string }) {
         )
       )
     }
-    if (unknown) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit" action={backLink}>{unknown.message}</EmptyState>
+    if (unknown) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{unknown.message}</EmptyState>
     if (!entry) return <Loading />
     return (
       <Entry
@@ -885,7 +886,6 @@ function Workspace({ slug }: { slug: string }) {
         hrefOf={hrefOfFile}
         onOpenChanges={openUncommitted}
         onOpenConflict={openConflict}
-        action={backLink}
       />
     )
   }
@@ -895,7 +895,7 @@ function Workspace({ slug }: { slug: string }) {
     // The row of the commit is part of its changes.
     if (show?.kind === 'changes') return { header: null, body: changesPane() }
     const header = browsed && (
-      <Banner action={backLink}>
+      <Banner action={currentLink}>
         {browsed.slice(0, 7)}
         {entry && `, ${entry.summary}`}
       </Banner>
@@ -1028,7 +1028,7 @@ function Workspace({ slug }: { slug: string }) {
   if (isRefusal(refused)) return <NoAccess slug={slug} />
   if (missing) {
     return (
-      <EmptyState icon={<History size={20} />} title="Couldn't open that version" action={<LinkButton href={hrefTo(atNow())} onFollow={backToNow}>Back to now</LinkButton>}>
+      <EmptyState icon={<History size={20} />} title="Couldn't open that version" action={<LinkButton href={hrefTo(atNow())} onFollow={backToNow}>Open current files</LinkButton>}>
         {missing.message}
       </EmptyState>
     )

@@ -88,6 +88,7 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await openList(page)
   await expect(version(page, 'Add a room').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
   await version(page, 'Add a room').click()
+  await expect(shown(page)).toHaveAccessibleName('Add a room')
   await expect(shown(page).getByRole('img', { name: '1 added, 1 removed' })).toBeVisible()
   await expect(shown(page).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
   await expect(shown(page)).toContainText('Fifteen rooms.')
@@ -201,7 +202,7 @@ test('text that a restore replaced is in the history', async ({ startSession }) 
   await expect(shown(page).getByRole('link', { name: /^Open file/ })).toHaveCount(0)
   await expect(shown(page)).toContainText("Bob's draft.")
   // It is no version of the workspace, which stays as it is now.
-  await expect(page.getByRole('link', { name: 'Back to now' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Open current file' })).toHaveCount(0)
   await expect(alice.fileRow('main.typ')).toBeVisible()
 })
 
@@ -271,7 +272,6 @@ test('other branches are in the graph, to look at', async ({ startSession, serve
   await look(page, 'Change chapters/rooms.typ')
   await expect(shown(page)).toContainText('Forty rooms.')
   await expect(shown(page).getByRole('button', { name: /Restore|Revert|Undo|More actions for/ })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
 })
 
 test("a file moved out of a folder is among the folder's uncommitted edits", async ({ startSession }) => {
@@ -320,6 +320,29 @@ test('a link to an old saved copy opens it', async ({ startSession, server }) =>
   await expect(version(page, 'Change 51.typ')).toBeVisible()
   await expect(version(page, 'Saved copy of main.typ')).toHaveCount(0)
   await expect(shown(page)).toContainText("Bob's draft.")
+})
+
+test("a commit's header has its whole message, and who, when and how much below it", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  const message = `Say when the doors open, ${'and where to wait, '.repeat(12)}and who to ask`
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\nAsk Bob.\n')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  const body = 'Bob asked for this.\n\nThe rooms:\n- North\n- South'
+  await alice.commit(`${message}\n\n${body}`)
+  await openList(page)
+  await version(page, message).click()
+
+  const header = page.getByRole('article', { name: message }).locator('header').first()
+  const title = header.getByRole('heading', { name: message })
+  expect(await title.evaluate((dom) => dom.scrollWidth <= dom.clientWidth && dom.scrollHeight <= dom.clientHeight)).toBe(true)
+  expect(await header.getByRole('paragraph').innerText()).toBe(body)
+  const about = header.locator('> div').last()
+  await expect(about).toHaveText(/Alice, Today at \d+:\d\d [AP]M[0-9a-f]{7}2 changed files\+3−2$/)
+  const [top, below, more] = await Promise.all([title, about, header.getByRole('button', { name: 'More actions' })].map(async (part) => (await part.boundingBox())!))
+  expect(top.height).toBeGreaterThan(40)
+  expect(below.y).toBeGreaterThanOrEqual(top.y + top.height)
+  expect(more.y).toBeLessThan(top.y + 20)
 })
 
 test('older versions load as the list is scrolled', async ({ startSession, server }) => {
@@ -762,6 +785,9 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await page.getByRole('button', { name: 'File history' }).click()
   await versions(page).waitFor()
   await look(page, 'Settle both')
+  // The other file is as it was on main.
+  await expect(shown(page).locator('header').first()).toContainText('1 changed file+')
+  await expect(shown(page).locator('header').first()).not.toContainText('Settled-conflict')
   await expect(shown(page).getByRole('button', { name: 'Restore file main.typ' })).toBeEnabled()
   await shown(page).getByRole('button', { name: 'chapters/rooms.typ', exact: true }).click()
   const ours = shown(page).getByRole('group', { name: 'Alice' }).last()
@@ -799,7 +825,7 @@ test('the whole workspace is shown at the commit of the open tab, with its previ
   // It is only this person's view, and it survives a reload.
   await page.reload()
   await expect(editor).toHaveText('Sixteen badgers.')
-  await page.getByRole('link', { name: 'Back to now' }).click()
+  await page.getByRole('link', { name: 'Open current file' }).click()
   await expect(editor).toHaveText('Forty otters.')
   await expect(preview).toContainText('otters', { timeout: 60_000 })
   await editor.click()
@@ -867,7 +893,8 @@ test("an old file that doesn't compile doesn't show another file's pages", async
 test('an older version can be chosen and read in a short window', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
-  await alice.commit('Add the doors')
+  const message = `Add the doors ${'and where to wait, '.repeat(40)}and who to ask`
+  await alice.commit(message)
   await alice.replace('main.typ', '= Handbook\n\nDoors open at 8.\n')
   await alice.commit('Open later')
 
@@ -875,8 +902,8 @@ test('an older version can be chosen and read in a short window', async ({ start
   await page.setViewportSize({ width: 1100, height: 270 })
   await openHistory(alice)
   await expect(version(page, 'Open later')).toBeInViewport({ ratio: 1 })
-  await look(page, 'Add the doors')
-  await expect(shown(page).getByRole('heading', { name: 'Add the doors' })).toBeVisible()
+  await look(page, message)
+  await expect(shown(page).getByRole('heading', { name: message })).toBeVisible()
   await shown(page).getByText('Doors open at 7.').scrollIntoViewIfNeeded()
   await expect(shown(page).getByText('Doors open at 7.')).toBeInViewport({ ratio: 1 })
 })
@@ -890,7 +917,7 @@ test('an address from before the history moved into the editor still works', asy
   await page.goto(`/w/${alice.session.workspace}/history?entry=${id}`)
   await expect(shown(page)).toHaveAccessibleName('Change main.typ, chapters/rooms.typ')
   await page.goto(`/w/${alice.session.workspace}/history/${id}?file=chapters/rooms.typ`)
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open current file' })).toBeVisible()
   await expect(alice.content).toHaveText('Fifteen rooms.')
 })
 
@@ -920,7 +947,7 @@ test('Ctrl+O in an old version finds a file that was renamed since', async ({ st
   await alice.open('one.typ')
   await openList(page)
   await openAt(alice, 'Change one.typ, two.typ', 'one.typ')
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open current file' })).toBeVisible()
   await expect(alice.content).toHaveText('one')
   await alice.content.click()
   await page.keyboard.type(':e two.typ')
@@ -954,8 +981,8 @@ test('an old version and the current files each have places of their own for Ctr
   await go('two.typ', 'two')
   await openList(page)
   await openAt(alice, 'Change one.typ, two.typ', 'two.typ')
-  const backToNow = page.getByRole('link', { name: 'Back to now' })
-  await expect(backToNow).toBeVisible()
+  const openCurrent = page.getByRole('link', { name: 'Open current file' })
+  await expect(openCurrent).toBeVisible()
   await alice.content.click()
   await page.keyboard.press('Control+o')
   await expect(alice.content).toHaveText('two')
@@ -963,10 +990,10 @@ test('an old version and the current files each have places of their own for Ctr
   await go('one.typ', 'one')
   await page.keyboard.press('Control+o')
   await expect(alice.content).toHaveText('two')
-  await expect(backToNow).toBeVisible()
+  await expect(openCurrent).toBeVisible()
 
-  await backToNow.click()
-  await expect(backToNow).toHaveCount(0)
+  await openCurrent.click()
+  await expect(openCurrent).toHaveCount(0)
   await alice.content.click()
   await page.keyboard.press('Control+o')
   await expect(alice.content).toHaveText('one')
@@ -994,10 +1021,10 @@ for (const editing of [true, false]) {
 
     await openList(page)
     await openAt(alice, 'Change one.typ, two.typ, three.typ', 'three.typ')
-    const backToNow = page.getByRole('link', { name: 'Back to now' })
+    const openCurrent = page.getByRole('link', { name: 'Open current file' })
     await expect(alice.content).toHaveText('three')
-    await backToNow.click()
-    await expect(backToNow).toHaveCount(0)
+    await openCurrent.click()
+    await expect(openCurrent).toHaveCount(0)
     await expect(alice.content).toHaveText('three')
 
     await alice.content.click()
@@ -1007,3 +1034,28 @@ for (const editing of [true, false]) {
     await expect(alice.content).toHaveText('three')
   })
 }
+
+test("a commit that isn't there says so without asking again", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page, session } = alice
+  const missing = '0'.repeat(40)
+  let asked = 0
+  page.on('request', (request) => void (request.url().endsWith(`/history/${missing}/files`) && asked++))
+  await page.goto(`${session.page('main.typ')}?commit=${missing}`)
+  await expect(page.getByText("Couldn't open that version")).toBeVisible()
+  expect(asked).toBe(1)
+})
+
+test('an older version still opens when the connection drops while it loads', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page, session } = alice
+  const { commit } = await (await page.context().request.get(`${session.api.replace(/\/sessions\/.*/, '')}/main`)).json()
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
+  await alice.commit('Open earlier')
+  let asked = 0
+  // The first is before the page shows, and nothing asks again for that one.
+  await page.route(`**/history/${commit}/files`, (route) => (++asked <= 2 ? route.abort('connectionfailed') : route.continue()))
+  await page.goto(`${session.page('main.typ')}?commit=${commit}`)
+  await expect(page.locator('.cm-content').first()).toContainText('Doors open at 8.')
+  expect(asked).toBe(3)
+})
