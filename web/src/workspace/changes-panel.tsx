@@ -77,6 +77,8 @@ type Props = {
   /** The address of a file's changes. */
   hrefOf: (path: string) => string
   onResolve: () => void
+  /** What settling the conflicts starts with. */
+  resolveLabel: string
   onCommitted: () => void
   /** Nothing was committed yet, since that would break files not listed so far. The list may have been closed since. */
   onHeld: () => void
@@ -138,7 +140,7 @@ export function ChangesMenu({ count, isOpen, onOpenChange, ...panel }: Props & {
 }
 
 /** The files you tick go to the default branch as one commit. */
-function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, onCommitted, onHeld, onOpenAt, hrefAt }: Props) {
+function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, resolveLabel, onCommitted, onHeld, onOpenAt, hrefAt }: Props) {
   const queryClient = useQueryClient()
   const { typed } = form
   const tick = (paths: string[], isTicked: boolean) =>
@@ -230,7 +232,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
         />
       </div>
       {clashing.size > 0 && (
-        <Banner tone="warn" action={allowed.length > 0 && <Button size="sm" onPress={onResolve}>Resolve</Button>}>
+        <Banner tone="warn" action={allowed.length > 0 && <Button size="sm" onPress={onResolve}>{resolveLabel}</Button>}>
           {session.unsettled.length === 0
             ? `${clashing.size === 1 ? `${nameOf([...clashing][0])} was` : `${clashing.size} files were`} also changed on ${branch}.`
             : clashing.size === 1
@@ -272,7 +274,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
           </Button>
         ) : (
           <Button variant="primary" onPress={onResolve}>
-            Resolve {clashing.size === 1 ? 'conflict' : 'conflicts'}
+            {resolveLabel}
           </Button>
         )}
       </div>

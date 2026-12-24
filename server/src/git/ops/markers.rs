@@ -3,7 +3,8 @@
 
 use anyhow::Result;
 
-use crate::git::parts::{Part, also_or_clash};
+use super::line_hunks;
+use crate::git::parts::{Part, also_or_clash, parts};
 
 /// What the session's side is called.
 const MINE: &str = "This session";
@@ -39,6 +40,20 @@ fn size_for(mine: &str, theirs: &str) -> usize {
 /// `mine` with the changes from `base` to `theirs`. Where they clash, both
 /// versions are in it, that of `theirs` with a name.
 pub fn with_conflicts(base: &str, mine: &str, theirs: &str, name: &str) -> Result<String> {
+    Ok(marked(
+        also_or_clash(base, mine, theirs)?,
+        mine,
+        theirs,
+        name,
+    ))
+}
+
+/// The same, where changes that touch clash too, as when main's come in.
+pub fn with_mains(base: Option<&str>, mine: &str, theirs: &str, name: &str) -> Result<String> {
+    Ok(marked(parts(base, mine, theirs)?, mine, theirs, name))
+}
+
+fn marked(parts: Vec<Part>, mine: &str, theirs: &str, name: &str) -> String {
     let is_crlf = [mine, theirs].iter().any(|text| text.contains("\r\n"));
     let ending = if is_crlf { "\r\n" } else { "\n" };
     // The next marker has to start a line.
@@ -50,7 +65,7 @@ pub fn with_conflicts(base: &str, mine: &str, theirs: &str, name: &str) -> Resul
     let size = size_for(mine, theirs);
     let [open, between, close] = ["<", "=", ">"].map(|mark| mark.repeat(size));
     let mut text = String::new();
-    for part in also_or_clash(base, mine, theirs)? {
+    for part in parts {
         match part {
             Part::Agreed { text: agreed } => text.push_str(&agreed),
             Part::Clash { mine, theirs, .. } => {
@@ -62,7 +77,7 @@ pub fn with_conflicts(base: &str, mine: &str, theirs: &str, name: &str) -> Resul
             }
         }
     }
-    Ok(text)
+    text
 }
 
 /// The line of the first thing in `text` that looks like a marker or what is
@@ -104,15 +119,12 @@ pub(super) fn has_marker(versions: &[String], name: &str, text: &str) -> bool {
     })
 }
 
-/// The text for Typst, with this session's side of each conflict. In Typst code
-/// the rest of one is comments, so that every line keeps its number.
-pub fn mine_only(text: &str, is_code: bool) -> String {
-    let mut lines: Vec<Option<&str>> = text.split('\n').map(Some).collect();
-    let instead = is_code.then_some("//");
+/// Which lines are the markers of each complete conflict.
+fn blocks(lines: &[&str]) -> Vec<[usize; 3]> {
+    let mut blocks = Vec::new();
     // The open conflict: how long its markers are, and where they are.
     let mut open: Option<(usize, usize, Option<usize>)> = None;
-    for at in 0..lines.len() {
-        let line = lines[at].unwrap_or_default();
+    for (at, line) in lines.iter().enumerate() {
         let start = run(line, '<');
         if start >= open.map_or(SIZE, |(size, ..)| size) {
             open = Some((start, at, None));
@@ -120,16 +132,102 @@ pub fn mine_only(text: &str, is_code: bool) -> String {
             if between.is_none() && run(line, '=') == size {
                 open = Some((size, mine, Some(at)));
             } else if run(line, '>') == size {
-                if let Some(between) = between {
-                    lines[mine] = instead;
-                    lines[between..=at].fill(instead);
-                }
+                blocks.extend(between.map(|between| [mine, between, at]));
                 open = None;
             }
         }
     }
+    blocks
+}
+
+/// The text for Typst, with this session's side of each conflict. In Typst code
+/// the rest of one is comments, so that every line keeps its number.
+pub fn mine_only(text: &str, is_code: bool) -> String {
+    let all: Vec<&str> = text.split('\n').collect();
+    let mut lines: Vec<Option<&str>> = all.iter().copied().map(Some).collect();
+    let instead = is_code.then_some("//");
+    for [mine, between, end] in blocks(&all) {
+        lines[mine] = instead;
+        lines[between..=end].fill(instead);
+    }
     let lines: Vec<&str> = lines.into_iter().flatten().collect();
     lines.join("\n")
+}
+
+/// `text`, whose complete conflicts are with `old`, with those and the changes
+/// since then to `new`. This session's sides stay, and what was typed on the
+/// other side of one goes to it.
+pub(super) fn redrawn(old: &str, new: &str, text: &str, name: &str) -> Result<String> {
+    let (base, mine) = taken_out(old, text)?;
+    with_mains(Some(&base), &mine, new, name)
+}
+
+/// The two sides to put `text` together from again, whose complete conflicts are
+/// with `old`: that, and this session's, with what was typed on the other side.
+pub(super) fn taken_out(old: &str, text: &str) -> Result<(String, String)> {
+    // Not a line of any version, so what is in its place clashes.
+    const CLASH: &str = "\0\n";
+    let all: Vec<&str> = text.split_inclusive('\n').collect();
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let blocks = blocks(&all);
+    let mut theirs: Vec<&str> = Vec::new();
+    let mut sides = Vec::new();
+    let mut done = 0;
+    for [start, between, end] in &blocks {
+        theirs.extend(&all[done..*start]);
+        let from = theirs.len();
+        theirs.extend(&all[between + 1..*end]);
+        sides.push(from..theirs.len());
+        done = end + 1;
+    }
+    theirs.extend(&all[done..]);
+    // Saving writes every line ending alike, which is nothing anyone typed.
+    let plain = |text: &str| text.replace("\r\n", "\n");
+    let hunks = line_hunks(plain(old).as_bytes(), plain(&theirs.concat()).as_bytes())?;
+    // Where lines of `theirs` are in `old`.
+    let place = |side: &std::ops::Range<usize>| {
+        let at = |line: usize, is_end: bool| {
+            let mut old_at = line;
+            for (was, is) in &hunks {
+                if is.end < line || (is.end == line && !(is_end && is.start < line)) {
+                    old_at = was.end + (line - is.end);
+                } else if is.start < line {
+                    return if is_end { was.end } else { was.start };
+                } else {
+                    break;
+                }
+            }
+            old_at
+        };
+        let from = at(side.start, false);
+        from..at(side.end, true).max(from)
+    };
+    let (mut base, mut mine) = (String::new(), String::new());
+    let (mut old_done, mut done) = (0, 0);
+    for ([start, between, end], side) in blocks.iter().zip(&sides) {
+        let was = place(side);
+        let was = was.start.max(old_done)..was.end.max(old_done);
+        base.extend(old_lines[old_done..was.start].iter().copied());
+        base.push_str(CLASH);
+        mine.extend(all[done..*start].iter().copied());
+        mine.extend(all[start + 1..*between].iter().copied());
+        let typed = theirs[side.clone()].concat();
+        let unedited = old_lines[was.clone()].concat();
+        // The marker after it may have needed a line ending.
+        let is_closed = !unedited.is_empty() && !unedited.ends_with('\n');
+        let is_same = match plain(&typed).strip_prefix(&plain(&unedited)) {
+            Some("") => true,
+            Some(more) => is_closed && more == "\n",
+            None => false,
+        };
+        if !is_same {
+            mine.push_str(&typed);
+        }
+        (old_done, done) = (was.end, end + 1);
+    }
+    base.extend(old_lines[old_done..].iter().copied());
+    mine.extend(all[done..].iter().copied());
+    Ok((base, mine))
 }
 
 #[cfg(test)]
@@ -146,6 +244,51 @@ mod tests {
         // One that someone is halfway through settling is left as it is.
         let half = "<<<<<<< This session\nB\n";
         assert_eq!(mine_only(half, true), half);
+    }
+
+    #[test]
+    fn a_conflict_is_drawn_again_when_the_other_side_changes() {
+        let base = "a\nb\nc\nd\ne\n";
+        let old = "a\nB\nc\nD\ne\n";
+        let text = with_mains(Some(base), "a\nmine\nc\nours\ne\n", old, "main").unwrap();
+        let clash = |mine: &str, theirs: &str| {
+            format!("<<<<<<< This session\n{mine}\n=======\n{theirs}\n>>>>>>> main\n")
+        };
+        let (first, second) = (clash("mine", "B"), clash("ours", "D"));
+        assert_eq!(text, format!("a\n{first}c\n{second}e\n"));
+        let again = |text: &str, new: &str| redrawn(old, new, text, "main").unwrap();
+        assert_eq!(again(&text, old), text);
+        let new = "a\nB2\nc\nD\ne\n";
+        let changed = format!("a\n{}c\n{second}e\n", clash("mine", "B2"));
+        assert_eq!(again(&text, new), changed);
+        assert_eq!(redrawn(new, new, &changed, "main").unwrap(), changed);
+        // One that was settled stays so, unless main changes its lines.
+        let settled = format!("a\nmine\nc\n{second}e\n");
+        assert_eq!(
+            again(&settled, "a\nB\nc\nD2\ne\n"),
+            format!("a\nmine\nc\n{}e\n", clash("ours", "D2"))
+        );
+        assert_eq!(again(&settled, new), changed);
+        // What was typed in main's side is not lost.
+        let typed = text.replace("\nB\n", "\nB, typed\n");
+        assert_eq!(
+            again(&typed, new),
+            format!("a\n{}c\n{second}e\n", clash("mine\nB, typed", "B2"))
+        );
+        // A save that writes main's line endings differently types nothing.
+        let saved = text.replace('\n', "\r\n");
+        let (_, mine) = taken_out(old, &saved).unwrap();
+        assert_eq!(mine, "a\r\nmine\r\nc\r\nours\r\ne\r\n");
+        // Main's side is what is here, or main dropped its lines.
+        assert_eq!(
+            again(&text, "a\nmine\nc\nD\ne\n"),
+            format!("a\nmine\nc\n{second}e\n")
+        );
+        let gone = "<<<<<<< This session\nmine\n=======\n>>>>>>> main\n";
+        assert_eq!(
+            again(&text, "a\nc\nD\ne\n"),
+            format!("a\n{gone}c\n{second}e\n")
+        );
     }
 
     #[test]

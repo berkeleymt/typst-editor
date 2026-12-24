@@ -13,8 +13,7 @@ use std::{
 use cases::{CASES, Case, HELPERS, START, Step};
 use futures_util::{StreamExt, stream};
 use git2::{ObjectType, Oid, Repository, TreeWalkMode, TreeWalkResult};
-use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use support::{App, Person, Remote, Session, eventually, names};
 
@@ -467,17 +466,15 @@ async fn a_name_that_main_changes_again_has_to_be_picked_again() {
     sides.session.rename("a.typ", "a2.typ").await.ok();
     sides.change_main("git mv a.typ a3.typ").await;
     let shown = sides.session.conflict("a2.typ").await;
+    assert_eq!(shown["theirs_path"], "a3.typ");
+    sides.session.rebase().await.ok();
     sides.change_main("git mv a3.typ a4.typ").await;
-    let answer = json!({
-        "path": "a2.typ",
-        "keep": "theirs",
-        "mine_version": shown["mine_version"],
-        "theirs_version": shown["theirs_version"],
-    });
-    let refused = sides.session.post("resolve", answer).await;
-    assert_eq!(refused.refused(StatusCode::CONFLICT)["stale"], true);
     let now = sides.session.conflict("a2.typ").await;
     assert_eq!(now["theirs_path"], "a4.typ");
+    sides.session.rebase().await.ok();
+    sides.session.settle("a2.typ", "theirs").await.ok();
+    let files = sides.session.files().await;
+    assert!(files.contains(&"a4.typ".to_owned()), "{files:?}");
 }
 
 /// Main puts a file where the session has a folder with a changed file: the

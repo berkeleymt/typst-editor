@@ -869,8 +869,8 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
   await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
   server.push(alice.session.repo, { 'main.typ': '= Handbook\n\nDoors open at 9.\n', 'chapters/rooms.typ': null })
-  await alice.settle('main.typ', 'mine')
   await alice.settle('chapters/rooms.typ', 'theirs')
+  await alice.settle('main.typ', 'mine')
   await alice.commit('Settle both')
 
   const { page } = alice

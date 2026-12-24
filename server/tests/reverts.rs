@@ -69,7 +69,7 @@ async fn a_partly_clashing_revert_takes_back_the_rest() {
     live.shows("main.typ", &partly).await;
     assert_eq!(
         session.view().await["unsettled"],
-        json!([{ "path": "main.typ", "name": "Before “Edit both”", "kind": "markers", "line": 1 }])
+        json!([{ "path": "main.typ", "name": "Before “Edit both”", "is_main": false, "theirs_path": null, "kind": "markers", "line": 1 }])
     );
     // What was there is in the history.
     let saved = ada.saved_file("docs", done["saved"].as_str().unwrap(), "main.typ");
@@ -278,7 +278,7 @@ async fn reverting_an_added_or_deleted_file() {
 
     session.remove("main.typ").await.ok();
     let done = revert(&session, "main.typ", commit).await.json();
-    assert_eq!(done["conflict"]["mine_deleted"], true);
+    assert_eq!(done["conflict"]["mine"], "deleted");
     assert_eq!(unsettled(&session).await, ["main.typ"]);
     settle(&session, "main.typ", "theirs").await.ok();
     session.saved("main.typ", &old).await;

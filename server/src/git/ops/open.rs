@@ -240,7 +240,8 @@ impl Open {
             with_entries(repo, main_tree.clone(), &differ)
         };
         let (base, ours) = (write(&moved.base)?, write(&moved.ours)?);
-        let held = held::updated(repo, held::renamed(held, &moved.documents), &ours);
+        let held = held::named_alike(held::renamed(held, &moved.documents), &main_tree);
+        let held = held::updated(repo, held, &ours);
         let open = if is_same(&base, &ours, &held)? {
             self
         } else {

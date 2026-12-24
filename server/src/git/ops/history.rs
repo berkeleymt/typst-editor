@@ -499,6 +499,8 @@ pub fn undo(
         Ok(Undone::Clashes(Held {
             path: path.to_owned(),
             name: format!("Before “{}”", commit.summary()?.unwrap_or_default()),
+            is_main: false,
+            theirs_path: None,
             base: after,
             mine: now,
             theirs,

@@ -3,7 +3,7 @@ import type { Part } from "./Part";
 import type { Side } from "./Side";
 
 /**
- * How the two sides of a conflict can be settled.
+ * How the two sides of a conflict can be put together.
  */
 export type Between = { "kind": "texts", 
 /**

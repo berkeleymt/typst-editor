@@ -22,8 +22,8 @@ pub struct Amend {
     pub to: Open,
     /// Files that `to` has under another name.
     pub renamed: Documents,
-    /// The conflict that this settles, if it does.
-    pub settles: Option<Settles>,
+    /// The conflicts with main whose session side this replaces.
+    pub settles: Vec<Settles>,
 }
 
 impl From<Open> for Amend {
@@ -31,7 +31,7 @@ impl From<Open> for Amend {
         Self {
             to,
             renamed: Documents::new(),
-            settles: None,
+            settles: Vec::new(),
         }
     }
 }
@@ -127,10 +127,10 @@ where
                 }
             }
             let mut edited_by = Vec::new();
-            if let Some(settles) = &amend.settles {
+            for settles in &amend.settles {
                 let files = std::slice::from_ref(&settles.path);
                 let authors = db::authors_of(&db, session, Some(files)).await?;
-                edited_by.extend(authors.into_iter().map(|(_, name, _)| name));
+                edited_by.push(authors.into_iter().map(|(_, name, _)| name).collect());
             }
             // Before anything is kept, and not after the files are replaced: failing
             // there would leave the old text in open documents.
@@ -171,16 +171,19 @@ fn keep(
     session: Uuid,
     open: Open,
     amend: Amend,
-    edited_by: Vec<String>,
+    edited_by: Vec<Vec<String>>,
     by: ops::By,
 ) -> Result<(Option<Oid>, Vec<String>)> {
     let name_now = |path: &str| ops::name_after(&amend.renamed, path).unwrap_or(path.to_owned());
-    if let Some(settles) = amend.settles {
+    let (mut settled, mut all_replaced) = (None, Vec::new());
+    let mut done = std::collections::BTreeSet::new();
+    for (settles, edited_by) in amend.settles.into_iter().zip(edited_by) {
         // What the session had: its file, or every file in its folder. Taking
         // main's side can give it main's name.
         let had = ops::files_at(r, open.id, &settles.path)?;
         let (mut files, mut replaced, mut replaced_now) = (Vec::new(), Vec::new(), Vec::new());
         for (path, entry) in had {
+            done.insert(path.clone());
             let now = name_now(&path);
             if ops::file_entry(r, amend.to.id, &now)? != Some(entry) {
                 replaced.push(path);
@@ -196,10 +199,16 @@ fn keep(
             edited_by,
         };
         let kept = ops::keep_settled(r, session, side, &replaced_now, by, None)?;
-        return Ok(((!replaced.is_empty()).then_some(kept), replaced));
+        if !replaced.is_empty() {
+            settled = Some(kept);
+            all_replaced.append(&mut replaced);
+        }
     }
     let mut had: Vec<(String, Entry)> = Vec::new();
     for file in ops::changed_files(r, open.id, amend.to.id)? {
+        if done.contains(&file.path) {
+            continue;
+        }
         let entry = ops::file_entry(r, open.id, &file.path)?;
         had.extend(entry.map(|entry| (file.path, entry)));
     }
@@ -214,7 +223,8 @@ fn keep(
         }
     }
     let kept = ops::keep_replaced(r, session, open, had, by)?;
-    Ok((kept, replaced))
+    all_replaced.extend(replaced);
+    Ok((settled.or(kept), all_replaced))
 }
 
 /// Which of these files are something else in the open commit than in `seen`,
