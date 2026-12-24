@@ -116,8 +116,12 @@ pub(super) fn renamed(held: Vec<Held>, names: &Documents) -> Vec<Held> {
 }
 
 impl Held {
-    /// All three versions, if each is a text, which markers can show.
+    /// All three versions, if each is a text, which markers can show. An SVG is
+    /// only shown as an image.
     fn texts(&self, repo: &Repository) -> Option<[String; 3]> {
+        if self.path.to_ascii_lowercase().ends_with(".svg") {
+            return None;
+        }
         let text = |entry: Option<Entry>| text(repo, entry?);
         Some([text(self.base)?, text(self.mine)?, text(self.theirs)?])
     }

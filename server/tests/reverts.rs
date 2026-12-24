@@ -279,3 +279,19 @@ async fn restoring_what_the_file_already_is_ends_its_conflict() {
         assert_eq!(unsettled(&session).await, [""; 0]);
     }
 }
+
+/// There is no editor for one to take markers out in.
+#[tokio::test]
+async fn a_clash_in_an_svg_is_settled_by_choosing() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("a.svg", "<svg id='1'/>\n")]).await;
+    let commit = remote.push("Two", &[("a.svg", "<svg id='2'/>\n")]);
+    remote.push("Three", &[("a.svg", "<svg id='3'/>\n")]);
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let done = revert(&session, "a.svg", commit).await.json();
+    assert_eq!(done["conflict"]["kind"], "choice");
+    session.saved("a.svg", "<svg id='3'/>\n").await;
+    settle(&session, "a.svg", "theirs").await.ok();
+    session.saved("a.svg", "<svg id='1'/>\n").await;
+}
