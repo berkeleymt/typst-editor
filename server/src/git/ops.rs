@@ -557,16 +557,20 @@ pub fn with_trailers(message: &str, trailers: &[String]) -> String {
     if trailers.is_empty() {
         return message.to_owned();
     }
-    let is_trailer = |line: &str| {
+    let ends_in_trailers = message
+        .rsplit_once("\n\n")
+        .is_some_and(|(_, last)| are_trailers(last));
+    let gap = if ends_in_trailers { "\n" } else { "\n\n" };
+    format!("{message}{gap}{}", trailers.join("\n"))
+}
+
+/// Whether every line of a message's last paragraph is a trailer, `Key: value`.
+fn are_trailers(paragraph: &str) -> bool {
+    paragraph.lines().all(|line| {
         line.split_once(": ").is_some_and(|(key, _)| {
             !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         })
-    };
-    let ends_in_trailers = message
-        .rsplit_once("\n\n")
-        .is_some_and(|(_, last)| last.lines().all(is_trailer));
-    let gap = if ends_in_trailers { "\n" } else { "\n\n" };
-    format!("{message}{gap}{}", trailers.join("\n"))
+    })
 }
 
 /// Marks a merge commit as settling a conflict in a file: `Settled-conflict: <path>`.

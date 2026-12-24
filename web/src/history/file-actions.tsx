@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQueries } from '@tanstack/react-query'
 
 import type { ChangedFile } from '@/lib/api'
 import type { BufferFile } from '@/lib/diff-buffer'
@@ -19,10 +19,22 @@ export function statusOf(entry: LogEntry, file: ChangedFile): BufferFile['status
   return file.kind === 'modified' && !entry.lines[file.path] ? 'Changed' : undefined
 }
 
+/** Whether a file is there after an entry. Git doesn't say so when settling a conflict kept it deleted. */
+export function useIsThere(slug: string, entry: LogEntry, files: ChangedFile[]): (file: ChangedFile) => boolean {
+  const settled = files.filter((file) => isSettledIn(entry, file))
+  const results = useQueries({ queries: settled.map(({ path }) => contentQuery(slug, entry.id, path)) })
+  return (file) => {
+    const at = settled.findIndex(({ path }) => path === file.path)
+    if (at === -1) return file.kind !== 'deleted'
+    const kind = results[at].data?.kind
+    return kind === 'text' || kind === 'binary'
+  }
+}
+
 type Props = {
-  slug: string
   entry: LogEntry
   file: ChangedFile
+  isThere: boolean
   onShowFile: (path: string) => void
   /** Missing for people who can only view. */
   onRestore?: (target: Target) => void
@@ -31,11 +43,8 @@ type Props = {
 }
 
 /** What can be done with a file of an entry. */
-export function FileActions({ slug, entry, file, onShowFile, onRestore, onUndo, isRestoring }: Props) {
+export function FileActions({ entry, file, isThere, onShowFile, onRestore, onUndo, isRestoring }: Props) {
   const isSettled = isSettledIn(entry, file)
-  // Git doesn't say so when settling a conflict kept the file deleted.
-  const result = useQuery({ ...contentQuery(slug, entry.id, file.path), enabled: isSettled })
-  const isThere = isSettled ? result.data?.kind === 'text' || result.data?.kind === 'binary' : file.kind !== 'deleted'
   const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
   const isOnlyMoved = file.kind === 'renamed' && lines?.added === 0 && lines.removed === 0
   const undo = onUndo && entry.kind === 'commit' && !isSettled && !isOnlyMoved ? () => onUndo({ path: file.path, commit: entry.id, wasAdded: file.kind === 'added' }) : undefined

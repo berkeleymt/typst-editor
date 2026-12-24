@@ -5,6 +5,7 @@ import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
 import { goToDefinition } from '../lsp/definition'
 import { jumpsOf } from './jumps'
+import { isInClosed } from './multibuffer'
 import { rowAtTop } from './view'
 
 const PROBLEM = /^(\w*Error:|Invalid |No |Not |Unknown |Argument |Regular Expression missing|Substitutions should)/
@@ -28,7 +29,14 @@ const { getSearchCursor, openNotification } = CodeMirror.prototype
 CodeMirror.prototype.getSearchCursor = function (query, pos) {
   replaced.delete(this)
   const cursor = getSearchCursor.call(this, query, pos)
-  const { replace } = cursor
+  const { find, replace } = cursor
+  cursor.find = (back) => {
+    for (;;) {
+      const match = find.call(cursor, back)
+      const [from, to] = [cursor.from(), cursor.to()]
+      if (!match || !from || !to || !isInClosed(this.cm6.state, this.indexFromPos(from), this.indexFromPos(to))) return match
+    }
+  }
   cursor.replace = (text) => {
     const done: Replaced = replaced.get(this) ?? { times: 0, lines: 0 }
     replaced.set(this, done)

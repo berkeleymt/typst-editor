@@ -748,6 +748,8 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   const ours = shown(page).getByRole('group', { name: 'Alice' }).last()
   await expect(ours).toBeVisible()
   await expect(shown(page).getByRole('button', { name: 'Restore file chapters/rooms.typ' })).toHaveCount(0)
+  await expect(shown(page).getByRole('link', { name: 'Open file main.typ' })).toHaveCount(1)
+  await expect(shown(page).getByRole('link', { name: 'Open file chapters/rooms.typ' })).toHaveCount(0)
   await ours.getByRole('button', { name: 'Restore this' }).click()
   await confirmRestore(page)
   await expect(page.getByText('Restored rooms.typ')).toBeVisible()

@@ -58,6 +58,10 @@ for (const [name, show] of Object.entries(views)) {
     await expect(active(page)).toContainText('b.typ')
     await press('zo')
     await expect(active(page)).toContainText('Walrus b1')
+    // The section in it is still folded.
+    await expect(line(page, 'b2')).toHaveCount(0)
+    await press('zo')
+    await expect(line(page, 'b2')).toBeVisible()
     // An open file's row is no line.
     await press('k')
     await expect(active(page)).toContainText('a2')
@@ -140,6 +144,72 @@ test('a closed file is not changed by typing, and opens to replace or undo in it
   await page.getByRole('textbox', { name: 'Replace with' }).fill('Seal')
   await page.getByRole('button', { name: 'Replace all' }).click()
   for (const path of Object.keys(FILES)) await expect.poll(() => alice.savedText(path)).toContain('Seal')
+})
+
+test('finding goes past closed files, also over several lines and with vim keys', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await views['uncommitted changes'](alice)
+  const matches = page.locator('.cm-searchMatch')
+  await line(page, 'Walrus b1').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.keyboard.type('a2\\n= Walrus')
+  await expect(matches).not.toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
+  await expect(closed(page)).toHaveCount(1)
+  const text = await closed(page).evaluate((dom) => {
+    const { view } = (dom.closest('.cm-content') as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
+    return view.state.doc.lineAt(view.posAtDOM(dom)).text
+  })
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('a2')
+  await expect(matches).toHaveCount(1)
+  await page.keyboard.type(`\\n${text}`)
+  await expect(matches).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  expect(text).toMatch(/^\S+$/)
+  await alice.toggleVim()
+  await line(page, 'Walrus a1').click()
+  await page.keyboard.type('/^\\S*$')
+  await page.keyboard.press('Enter')
+  await expect(active(page)).toHaveText('a2')
+  await page.keyboard.type('n')
+  await expect(active(page)).toHaveText('c2')
+  await page.keyboard.type('N')
+  await expect(active(page)).toHaveText('a2')
+  await page.keyboard.type(':%s/^\\S*$/x/')
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('2 substitutions on 2 lines')).toBeVisible()
+  await expect.poll(() => alice.savedText('c.typ')).toBe('Walrus c1\nx')
+  expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
+})
+
+test('a closed file at the top is there again when the tab is', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await alice.fileRow('a.typ').dblclick()
+  await views['a commit'](alice)
+  await line(page, 'b2').click()
+  await page.keyboard.type('zczczM')
+  await expect(closed(page)).toHaveCount(3)
+  const fromTop = async () => (await row(page, 'b.typ').boundingBox())!.y - (await page.locator('.cm-scroller').first().boundingBox())!.y
+  await page.locator('.cm-scroller').first().evaluate((dom) => dom.scrollTo(0, dom.querySelectorAll('.cm-diff-file')[1].getBoundingClientRect().top - dom.getBoundingClientRect().top))
+  await expect.poll(fromTop).toBeCloseTo(0, 0)
+  await page.getByRole('tab', { name: 'a.typ' }).click()
+  await expect(closed(page)).toHaveCount(0)
+  await page.getByRole('tab', { name: /Change three files/ }).click()
+  await expect(closed(page)).toHaveCount(3)
+  await expect.poll(fromTop).toBeCloseTo(0, 0)
+  // Also the section that was folded in it.
+  await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
+  await expect(line(page, 'Walrus b1')).toBeVisible()
+  await expect(line(page, 'b2')).toHaveCount(0)
 })
 
 test('a commit shows a steady cursor without vim keys, and added lines stay green under it', async ({ startSession }) => {

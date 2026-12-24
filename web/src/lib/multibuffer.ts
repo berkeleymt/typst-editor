@@ -338,6 +338,10 @@ export const textIn = ({ file, isClosed }: Section): ShownText | null => ('now' 
 /** The text whose sections fold: the old one if the file was deleted. */
 export const foldedTextIn = (section: Section): ShownText | null => (section.file.kind === 'deleted' && !section.isClosed ? section.file.before : textIn(section))
 
+/** Whether any of a range is the line of a closed file, which is not part of any text. */
+export const isInClosed = (state: EditorState, from: number, to: number) =>
+  !!state.field(sectionsIn, false)?.some((section) => section.isClosed && from <= endOf(section) && Math.max(to, from + 1) > section.from)
+
 /** Its text before the changes, or the one that isn't shown. */
 const oldTextIn = ({ file }: Section) => ('before' in file ? file.before.id : 'id' in file ? file.id : undefined)
 
@@ -367,7 +371,7 @@ export function posOf(sections: Section[], point: Point): number | null {
 }
 
 /** Folds what was folded in files that just came, and opens the rest of them. `selection` is where the cursors go. */
-export function foldAsLeft(state: EditorState, view: Left, came: Section[], selection = state.selection): StateEffect<Fold>[] {
+export function foldAsLeft(state: EditorState, folds: Left['folds'], came: Section[], selection = state.selection): StateEffect<Fold>[] {
   const sections = state.field(sectionsIn)
   /** As when others type while it is open: a section stays folded whole, unless that hides the cursor. */
   const underHeading = (shown: ShownText, section: Section, ends: Point[]) => {
@@ -383,7 +387,7 @@ export function foldAsLeft(state: EditorState, view: Left, came: Section[], sele
   }
   return came.flatMap((section) => {
     const shown = foldedTextIn(section)
-    const left = shown && view.folds.find(({ text }) => isSameText(text, shown.id))
+    const left = shown && folds.find(({ text }) => isSameText(text, shown.id))
     if (!left) return []
     const source = section.file.kind === 'deleted' ? section.file.before.text : (section.source?.text ?? '')
     const headings: StateEffect<Fold>[] = []
