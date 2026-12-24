@@ -9,6 +9,7 @@ import type { SessionSocket } from '@/lib/live'
 import type { FileMark } from '@/lib/marks'
 import type { SavedView } from '@/lib/tabs'
 import { inTreeOrder } from '@/lib/tree'
+import { typstLanguages } from '@/lsp/client'
 import { LinkButton } from '@/ui/button'
 import { DiffBuffer } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
@@ -51,6 +52,7 @@ type Loaded = Map<string, BufferFile>
 /** Everything that isn't committed, as one text in the editor's place. */
 export function ChangesPane({ slug, session, socket, jump, savedView, marks, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
   const user = useUser()
+  const [language] = useState(() => typstLanguages(slug, session.id))
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   // The files edited here, the last one at the end. They stay until the next commit even without changes, so that none goes away while someone types in it or can still undo.
   const [edited, setEdited] = useState<{ paths: string[]; base: string }>({ paths: [], base: '' })
@@ -93,6 +95,7 @@ export function ChangesPane({ slug, session, socket, jump, savedView, marks, vim
         savedView={savedView}
         marks={marks}
         user={user}
+        language={language}
         vimKeys={vimKeys}
         onEdit={(paths) => {
           onEdit()

@@ -11,16 +11,18 @@ import {
   Workspace,
   type WorkspaceFile,
 } from '@codemirror/lsp-client'
-import { EditorState, type Extension } from '@codemirror/state'
-import { type EditorView, keymap } from '@codemirror/view'
+import { ChangeSet, EditorState, type Extension, Text } from '@codemirror/state'
+import { EditorView, keymap } from '@codemirror/view'
 
 import { filesUrl } from '@/lib/api'
+import { editBetween } from '@/lib/buffer-edit'
 import { fileUri } from '@/typst/files'
 
 import { typstCode, typstSyntax } from '../lib/typst-syntax'
 import { goToDefinition } from '../lib/vim'
 import { sanitizedPages } from '../preview/sanitize'
 import { previewStarted } from '../preview/starting'
+import { bufferLanguage, type OpenText, type Texts } from './buffer'
 import { completeFiles } from './files'
 import { hoverDocs } from './hover'
 import { signatures } from './signature'
@@ -58,9 +60,16 @@ type Server = {
 }
 let current: Server | null = null
 
-/** The files open in editors. Going to a definition in another one opens it. */
-class SessionWorkspace extends Workspace {
-  files: (WorkspaceFile & { view: EditorView })[] = []
+/** What the server doesn't know yet of a file. */
+function unsentIn({ by, doc }: SessionWorkspace['files'][number]) {
+  if (by instanceof EditorView) return LSPPlugin.get(by)?.unsyncedChanges
+  const { at, remove, insert } = editBetween(doc.toString(), by.now())
+  return ChangeSet.of({ from: at, to: at + remove, insert }, doc.length)
+}
+
+/** The files open in editors, and those asked about in one that shows several. Going to a definition in another one opens it. */
+class SessionWorkspace extends Workspace implements Texts {
+  files: (WorkspaceFile & { by: EditorView | OpenText })[] = []
   private versions = new Map<string, number>()
   private waiting = new Map<string, (view: EditorView) => void>()
 
@@ -72,46 +81,70 @@ class SessionWorkspace extends Workspace {
 
   syncFiles() {
     return this.files.flatMap((file) => {
-      const plugin = LSPPlugin.get(file.view)
-      if (!plugin || plugin.unsyncedChanges.empty) return []
-      const update = { changes: plugin.unsyncedChanges, file, prevDoc: file.doc }
-      file.doc = file.view.state.doc
+      const changes = unsentIn(file)
+      if (!changes || changes.empty) return []
+      const update = { changes, file, prevDoc: file.doc }
+      file.doc = changes.apply(file.doc)
       file.version = this.nextVersion(file.uri)
-      plugin.clear()
+      if (file.by instanceof EditorView) LSPPlugin.get(file.by)?.clear()
       return [update]
     })
   }
 
-  openFile(uri: string, languageId: string, view: EditorView) {
-    const file = { uri, languageId, version: this.nextVersion(uri), doc: view.state.doc, view, getView: () => view }
+  private open(uri: string, languageId: string, doc: Text, by: EditorView | OpenText) {
+    const file = { uri, languageId, version: this.nextVersion(uri), doc, by, getView: () => (by instanceof EditorView ? by : null) }
     this.files.push(file)
     this.client.didOpen(file)
-    this.waiting.get(uri)?.(view)
   }
 
-  closeFile(uri: string, view: EditorView) {
-    if (!this.files.some((file) => file.view === view)) return
+  private close(by: EditorView | OpenText, text: string) {
+    const file = this.files.find((file) => file.by === by)
+    if (!file) return
+    const { uri } = file
     // What was typed may not be saved yet, and tinymist forgets the open text once it is closed.
-    if (current?.client === this.client && current.files.has(pathOf(uri))) {
-      current.send({ closed: { uri, text: view.state.doc.toString() } })
-    }
-    this.files = this.files.filter((file) => file.view !== view)
+    if (current?.client === this.client && current.files.has(pathOf(uri))) current.send({ closed: { uri, text } })
+    this.files = this.files.filter((other) => other !== file)
     this.client.didClose(uri)
   }
 
+  openFile(uri: string, languageId: string, view: EditorView) {
+    this.open(uri, languageId, view.state.doc, view)
+    this.waiting.get(uri)?.(view)
+  }
+
+  closeFile(_uri: string, view: EditorView) {
+    this.close(view, view.state.doc.toString())
+  }
+
+  openText(path: string, text: OpenText) {
+    if (!this.fileAt(path)) this.open(uriOf(path), 'typst', Text.of(text.now().split('\n')), text)
+  }
+
+  closeText(text: OpenText) {
+    this.close(text, text.last())
+  }
+
+  fileAt(path: string) {
+    return this.getFile(uriOf(path))
+  }
+
+  pathOf(uri: string) {
+    return uri.startsWith(ROOT) ? pathOf(uri) : null
+  }
+
   async displayFile(uri: string) {
-    const file = this.files.find((file) => file.uri === uri)
-    if (file) return file.view
+    const view = this.getFile(uri)?.getView()
+    if (view) return view
     // Definitions inside packages have no file to show.
     if (!uri.startsWith(ROOT) || !current) return null
     const { open } = current
-    const view = await new Promise<EditorView | null>((resolve) => {
+    const opened = await new Promise<EditorView | null>((resolve) => {
       this.waiting.set(uri, resolve)
       setTimeout(() => resolve(null), 10_000)
       open(pathOf(uri))
     })
     this.waiting.delete(uri)
-    return view
+    return opened
   }
 }
 
@@ -171,8 +204,16 @@ function serverFor(workspace: string, session: string): Server {
 /** The editor extension for one Typst file of a session. */
 export function typstLanguage(workspace: string, session: string, path: string): Extension {
   const server = serverFor(workspace, session)
-  const files = [{ autocomplete: completeFiles(path, () => [...server.files.keys()]) }]
+  const files = [completionsFor(server, path)]
   return [server.client.plugin(uriOf(path), 'typst'), EditorState.languageData.of(() => files)]
+}
+
+const completionsFor = (server: Server, path: string) => ({ autocomplete: completeFiles(path, () => [...server.files.keys()]) })
+
+/** The same for an editor that shows several files of a session. */
+export function typstLanguages(workspace: string, session: string): Extension {
+  const server = serverFor(workspace, session)
+  return bufferLanguage(server.client, server.client.workspace as SessionWorkspace, (path) => completionsFor(server, path))
 }
 
 /**

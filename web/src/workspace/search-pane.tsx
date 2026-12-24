@@ -13,6 +13,7 @@ import { matchesIn } from '@/lib/matches'
 import type { FileMark } from '@/lib/marks'
 import type { SavedView } from '@/lib/tabs'
 import { isSameText } from '@/lib/view'
+import { typstLanguages } from '@/lsp/client'
 import { Button, IconButton, IconToggle, LinkButton } from '@/ui/button'
 import { DiffBuffer, type DiffBufferHandle } from '@/ui/diff-buffer'
 import { EmptyState, Spinner } from '@/ui/feedback'
@@ -214,6 +215,7 @@ const headerWith = (hrefOf: Props['hrefOf'], onOpen: Props['onOpen']) => ({ path
 
 function LiveResults({ slug, session, files, words, socket, change, savedView, marks, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved, replacing }: ResultsProps & { session: SessionView; socket: SessionSocket; replacing?: string }) {
   const user = useUser()
+  const [language] = useState(() => typstLanguages(slug, session.id))
   const { shown, onLoaded } = useLoaded<LiveText | FrozenText>(files)
   const buffer = useRef<DiffBufferHandle>(null)
   /** The editor has every match, apart from those in files that can't be shown. */
@@ -256,6 +258,7 @@ function LiveResults({ slug, session, files, words, socket, change, savedView, m
         savedView={savedView}
         marks={marks}
         user={user}
+        language={language}
         vimKeys={vimKeys}
         find={find}
         onEdit={(paths) => {
