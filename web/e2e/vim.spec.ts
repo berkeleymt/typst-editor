@@ -422,6 +422,65 @@ test('the block cursor is as wide on a space as on a letter', async ({ startSess
   expect(await widthOf()).toBeCloseTo(width, 1)
 })
 
+test('c on selected lines leaves one to type in', async ({ startSession }) => {
+  const text = 'one\ntwo\nthree\nfour\n'
+  const [alice] = await startSession({ 'a.typ': text }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const cases = [
+    { from: 'two', keys: 'Vjcnew', after: 'one\nnew\nfour\n' },
+    { from: 'three', keys: 'Vkcnew', after: 'one\nnew\nfour\n' },
+    { from: 'two', keys: 'VSnew', after: 'one\nnew\nthree\nfour\n' },
+    { from: 'two', keys: 'vCnew', after: 'one\nnew\nthree\nfour\n' },
+    { from: 'two', keys: '0vlcn', after: 'one\nno\nthree\nfour\n' },
+  ]
+  for (const { from, keys, after } of cases) {
+    await page.locator('.cm-line').getByText(from, { exact: true }).click()
+    await page.keyboard.type(keys)
+    await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+    await page.keyboard.press('Escape')
+    await page.keyboard.type('u')
+    await expect.poll(() => alice.savedText('a.typ')).toBe(text)
+  }
+
+  // The dot repeats it, and what was there can be put elsewhere.
+  await page.locator('.cm-line').getByText('one', { exact: true }).click()
+  await page.keyboard.type('Vcnew')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jj.')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\nfour\n')
+  await page.keyboard.type('jp')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\nfour\nthree\n')
+})
+
+test('changing lines keeps an empty one to put elsewhere, and S takes the whole lines of a block', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'two\n\nfour\n', 'b.typ': 'abcde\nfghij\nk\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await page.locator('.cm-line').getByText('two', { exact: true }).click()
+  await page.keyboard.type('Vjcnew')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jp')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\nfour\ntwo\n\n')
+
+  await alice.open('b.typ')
+  for (const [key, after] of [
+    ['S', 'new\nk\n'],
+    ['C', 'anew\nfnew\nk\n'],
+  ]) {
+    await page.locator('.cm-line').getByText('abcde', { exact: true }).click()
+    await page.keyboard.type('0l')
+    await page.keyboard.press('Control+v')
+    await page.keyboard.type(`jl${key}new`)
+    await expect.poll(() => alice.savedText('b.typ')).toBe(after)
+    await page.keyboard.press('Escape')
+    await page.keyboard.type('u')
+    await expect.poll(() => alice.savedText('b.typ')).toBe('abcde\nfghij\nk\n')
+  }
+})
+
 test(']c and [c go through the changes of a file, with a count and with an operator', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\nSix\n' }, 'Alice')
   const { page } = alice
