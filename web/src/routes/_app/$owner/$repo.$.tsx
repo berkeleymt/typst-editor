@@ -1,4 +1,3 @@
-import { gotoLine } from '@codemirror/search'
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect, useNavigate, useRouter } from '@tanstack/react-router'
@@ -54,7 +53,7 @@ import { filesWithErrors, marksOf, type Problem } from '@/preview/problems'
 import { People } from '@/ui/avatar'
 import { Button, IconButton, IconLink, IconToggle, LinkButton } from '@/ui/button'
 import { Switch } from '@/ui/choice'
-import type { DiffBufferHandle } from '@/ui/diff-buffer'
+import { type DiffBufferHandle, goToLine } from '@/ui/diff-buffer'
 import { ConfirmDialog } from '@/ui/dialog'
 import { Banner, EmptyState, Spinner } from '@/ui/feedback'
 import { FileTabs } from '@/ui/file-tabs'
@@ -697,7 +696,7 @@ function Workspace({ slug }: { slug: string }) {
     // Away from macOS, Ctrl+- makes the page smaller.
     { id: 'back', title: 'Go back to where you were', shortcut: isMac ? 'ctrl+-' : 'mod+alt+-', run: () => jumps.go(-1) },
     { id: 'forward', title: 'Go forward again', shortcut: isMac ? 'ctrl+shift+-' : 'mod+alt+shift+-', run: () => jumps.go(1) },
-    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(gotoLine) },
+    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(goToLine) },
     { id: 'change', title: 'Show or hide the change at the cursor', shortcut: "mod+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleChangeAtCursor) },
     { id: 'every-change', title: 'Show or hide every change in this file', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },
     { id: 'next-change', title: 'Go to the next change', shortcut: 'mod+f8', enabled: areChangesMarked, run: () => editor.current?.run(nextChange) },

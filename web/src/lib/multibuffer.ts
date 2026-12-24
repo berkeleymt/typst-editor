@@ -91,26 +91,18 @@ function trimmed(doc: Text, { from, to, insert }: Change): Change {
   return { from: from + at, to: from + at + remove, insert: next }
 }
 
-/** The same change made at `place`, if it can be: which of two equal lines is new can't be told from the text. */
-function changeAt(doc: Text, change: Change, place: number): Change {
-  const { from, to, insert } = change
-  if (place >= from || (to > from && insert)) return change
-  const between = doc.sliceString(place, from)
-  const all = between + (insert || doc.sliceString(from, to))
-  return all.endsWith(between) ? { from: place, to: place + to - from, insert: all.slice(0, insert.length) } : change
-}
-
 /** Whether a section is folded under its heading, and not a run of unchanged lines. */
 const isUnderHeading = ({ doc }: EditorState, { from }: Fold) => from > doc.lineAt(from).from
 
-/** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes; `isEnd` is for the end of selected whole lines. `changedAt` is where the only change is, if that is known. */
-function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, sourceNow = sourceOf, changedAt = null as number | null } = {}): TransactionSpec {
+/** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes; `isEnd` is for the end of selected whole lines. `edit` is what was done to the text, if that is known: which of two equal lines is new can't be told by comparing. */
+function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, sourceNow = sourceOf, edit = null as Change | null } = {}): TransactionSpec {
   const old = state.field(sectionsIn)
   // Only the shared text knows where the ends of its excerpts are after typing.
   const isGuess = ({ source }: Section) => sourceNow !== sourceOf && source !== undefined && source.parts !== 'all'
   const next = sectionsOf(files, old, sourceNow).map((section) => (isGuess(section) ? { ...section, isTyped: true } : section))
-  const trims = lineChanges(old, next).map((change) => trimmed(state.doc, change))
-  const changes = ChangeSet.of(trims.length === 1 && changedAt !== null ? changeAt(state.doc, trims[0], changedAt) : trims, state.doc.length)
+  const compared = ChangeSet.of(lineChanges(old, next).map((change) => trimmed(state.doc, change)), state.doc.length)
+  const edited = edit && ChangeSet.of(edit, state.doc.length)
+  const changes = edited?.newLength === compared.newLength && edited.apply(state.doc).eq(compared.apply(state.doc)) ? edited : compared
 
   // Those under headings go along with the text by themselves.
   const runs = foldsIn(state, 0, state.doc.length).filter((fold) => !isUnderHeading(state, fold))
@@ -453,8 +445,9 @@ export function showChanged(state: EditorState, text: Y.Text, isUndo: boolean, i
   const isMoved = isUndo && section.source.text !== now.text
   const isKnown = applyEdits(section.source.text, edits) === now.text
   const move = isMoved ? () => place : follow(sections, files, isKnown ? [[section.file.path, moverThrough(section.source.text, edits)]] : [])
-  const changedAt = isKnown && edits.length === 1 ? positionOf(sections, { path: section.file.path, offset: edits[0].at }) : null
-  return { ...redraw(state, files, move, { selection: isMoved ? EditorSelection.single(0) : undefined, changedAt }), scrollIntoView: isMoved }
+  const from = isKnown && edits.length === 1 ? positionOf(sections, { path: section.file.path, offset: edits[0].at }) : null
+  const edit = from === null || from + edits[0].remove > state.doc.length ? null : { from, to: from + edits[0].remove, insert: edits[0].insert }
+  return { ...redraw(state, files, move, { selection: isMoved ? EditorSelection.single(0) : undefined, edit }), scrollIntoView: isMoved }
 }
 
 export const liveTexts = (state: EditorState) => state.field(sectionsIn).flatMap(({ file }) => liveTextOf(file) ?? [])

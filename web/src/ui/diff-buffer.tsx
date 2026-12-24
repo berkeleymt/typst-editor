@@ -790,6 +790,10 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     }
   }, [files])
 
+  const cursorMoved = useEffectEvent(({ doc, selection }: EditorState) => {
+    const { number, from } = doc.lineAt(selection.main.head)
+    onCursor?.({ line: number, column: selection.main.head - from + 1 })
+  })
   const showMore = useEffectEvent((path: string, gap: number) => onShowMore?.(path, gap, MORE))
   const extensions = useEffectEvent((): Extension => [
     openAtTop,
@@ -838,10 +842,6 @@ export function DiffBuffer({ label, original, goTo, onCursor, autoFocus = false,
     writing.of(writingWith(user, language)),
   ])
 
-  const cursorMoved = useEffectEvent(({ doc, selection }: EditorState) => {
-    const { number, from } = doc.lineAt(selection.main.head)
-    onCursor?.({ line: number, column: selection.main.head - from + 1 })
-  })
   /** Unless the person is typing in a field elsewhere, as when a file takes a while to open. */
   const takeFocus = useEffectEvent((editor: EditorView) => {
     if (autoFocus && !document.activeElement?.matches('input:not([type=checkbox]), textarea')) editor.focus()
