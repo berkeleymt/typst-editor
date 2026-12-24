@@ -75,14 +75,17 @@ async fn settle(
                 }),
             )));
         };
-        // Main's file goes where a folder of ours is: that is what clashes.
-        let is_main = open
-            .held(r)?
-            .iter()
-            .any(|held| held.path == file && held.is_main);
-        let in_the_way = ops::in_the_way(r, open.id, &file)?;
-        if take_theirs && !is_main && in_the_way.iter().any(|(other, _)| *other != file) {
-            return Ok(Err(()));
+        // Under our name for it, main's file goes where a folder of ours is: that is what clashes.
+        let held = open.held(r)?.into_iter().find(|held| held.path == file);
+        let to_name = held.and_then(|held| match held.theirs_path {
+            Some(name) => Some(name),
+            None => (!held.is_main).then_some(held.path),
+        });
+        if let Some(name) = to_name.filter(|_| take_theirs) {
+            let in_the_way = ops::in_the_way(r, open.id, &name)?;
+            if in_the_way.iter().any(|(other, _)| *other != file) {
+                return Ok(Err(name));
+            }
         }
         let mut amend = Amend::from(to);
         amend.renamed = renamed;
@@ -91,8 +94,8 @@ async fn settle(
     match amend(&state, (&session, &repo), &access.user, None, decide).await? {
         Ok(((), Amended::Done(done))) => Ok(Json(json!({ "saved": done.kept(&path) }))),
         Ok(_) => Ok(Json(json!({ "saved": null }))),
-        Err(()) => Err(ApiError::Conflict(json!({
-            "error": format!("Newer files are where {path} was. Nothing was changed."),
+        Err(name) => Err(ApiError::Conflict(json!({
+            "error": format!("There are other files at {name}. Nothing was changed."),
         }))),
     }
 }

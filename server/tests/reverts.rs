@@ -190,6 +190,38 @@ async fn discarding_or_restoring_the_file_ends_its_conflict() {
     }
 }
 
+/// An undo in the editor brings back the text as it was.
+#[tokio::test]
+async fn markers_that_come_back_are_a_conflict_again() {
+    let app = App::start().await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("main.typ", &old)]).await;
+    let commit = edit(&remote);
+    let later = text("One, later.", "Two, edited.", "Three.");
+    remote.push("Later", &[("main.typ", &later)]);
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    revert(&session, "main.typ", commit).await.ok();
+    let marked = text(&clash("One, later.", "One."), "Two.", "Three.");
+    session.saved("main.typ", &marked).await;
+
+    let quoted = text("One, later.", "Two.", ">> Three.");
+    session.write("main.typ", &*quoted).await.ok();
+    assert_eq!(unsettled(&session).await, [""; 0]);
+    session.write("main.typ", &*marked).await.ok();
+    assert_eq!(unsettled(&session).await, ["main.typ"]);
+    session
+        .commit("Too early")
+        .await
+        .refused(StatusCode::CONFLICT);
+
+    settle(&session, "main.typ", "current").await.ok();
+    session.write("main.typ", &*quoted).await.ok();
+    session.write("main.typ", &*marked).await.ok();
+    assert_eq!(unsettled(&session).await, [""; 0]);
+    session.commit("As it is").await.ok();
+}
+
 /// Markers can't show these, so the file stays as it is until a version is chosen.
 #[tokio::test]
 async fn reverting_an_added_or_deleted_file() {
@@ -225,4 +257,41 @@ async fn reverting_an_added_or_deleted_file() {
     settle(&session, "main.typ", "theirs").await.ok();
     session.saved("main.typ", &old).await;
     assert_eq!(unsettled(&session).await, [""; 0]);
+}
+
+/// Its file is as in that version already, but which one it is was still to be chosen.
+#[tokio::test]
+async fn restoring_what_the_file_already_is_ends_its_conflict() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("main.typ", "Main.\n")]).await;
+    let added = remote.push("Add", &[("new.typ", "New.\n")]);
+    let main = remote.push("More", &[("new.typ", "New.\nMore.\n")]);
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let commit = main.to_string();
+    for (how, body) in [
+        ("restore", json!({ "path": "new.typ", "commit": commit })),
+        ("restore-all", json!({ "commit": commit })),
+    ] {
+        revert(&session, "new.typ", added).await.ok();
+        assert_eq!(unsettled(&session).await, ["new.typ"]);
+        session.post(how, body).await.ok();
+        assert_eq!(unsettled(&session).await, [""; 0]);
+    }
+}
+
+/// There is no editor for one to take markers out in.
+#[tokio::test]
+async fn a_clash_in_an_svg_is_settled_by_choosing() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("a.svg", "<svg id='1'/>\n")]).await;
+    let commit = remote.push("Two", &[("a.svg", "<svg id='2'/>\n")]);
+    remote.push("Three", &[("a.svg", "<svg id='3'/>\n")]);
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let done = revert(&session, "a.svg", commit).await.json();
+    assert_eq!(done["conflict"]["kind"], "choice");
+    session.saved("a.svg", "<svg id='3'/>\n").await;
+    settle(&session, "a.svg", "theirs").await.ok();
+    session.saved("a.svg", "<svg id='1'/>\n").await;
 }

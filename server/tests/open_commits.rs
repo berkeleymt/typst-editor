@@ -43,7 +43,11 @@ async fn open_commit(app: &App, session: Uuid) -> (Repository, Oid) {
     assert_eq!(refs(&repo), HashMap::from([(kept, open)]));
     {
         let commit = repo.find_commit(open).unwrap();
-        assert_eq!(commit.parent_count(), 1);
+        // The second keeps the conflicts, also settled ones, that the files had.
+        assert!(commit.parent_count() <= 2);
+        if let Ok(conflicts) = commit.parent(1) {
+            assert_eq!(conflicts.summary().unwrap(), Some("Conflicts"));
+        }
         let base = commit.parent(0).unwrap();
         assert_eq!(base.summary().unwrap(), Some("Session base"));
         assert_eq!(base.parent_count(), 1);

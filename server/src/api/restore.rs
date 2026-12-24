@@ -215,7 +215,16 @@ async fn restore(
                 }
                 Some(ops::Undone::Clashes(held)) => {
                     let version = match held.marked(r)? {
-                        Some(text) => Some(ops::content_entry(r, tip, &file, text.as_bytes())?),
+                        Some(text) => {
+                            let (id, mode) = ops::content_entry(r, tip, &file, text.as_bytes())?;
+                            // The reverted commit may have changed whether it can run.
+                            let modes = [held.mine, held.base, held.theirs];
+                            let mode = match modes.map(|entry| entry.map(|(_, mode)| mode)) {
+                                [Some(mine), Some(base), Some(theirs)] if mine == base => theirs,
+                                _ => mode,
+                            };
+                            Some((id, mode))
+                        }
                         None => held.mine,
                     };
                     clash = Some(held);
@@ -229,7 +238,9 @@ async fn restore(
         let Some(version) = version else {
             return Ok(Err(Refused::NoSuchVersion));
         };
-        if clash.is_none() && ops::file_entry(r, tip, &file)? == version {
+        // Restoring the file ends its conflict, also where that changes nothing else.
+        let ends = !undo && open.held(r)?.iter().any(|held| held.path == file);
+        if clash.is_none() && !ends && ops::file_entry(r, tip, &file)? == version {
             return Ok(Ok(((file, None), open.into())));
         }
         if undo
@@ -395,7 +406,10 @@ async fn restore_all(
             let then = ops::file_entry(r, commit, &file.path)?;
             files.push((file.path, then));
         }
-        let to = ops::put_back(r, open, &files, &author)?;
+        let mut to = ops::put_back(r, open, &files, &author)?;
+        for held in to.held(r)? {
+            to = to.without_held(r, &held.path)?;
+        }
         Ok(Ok::<_, Infallible>(((), to.into())))
     };
     let Ok(((), amended)) = amend(&state, (&session, &repo), &access.user, seen, decide).await?;

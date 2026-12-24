@@ -213,3 +213,106 @@ async fn a_reverts_conflict_is_settled_before_one_with_main() {
     let marked = text(&clash("One, mine.", "One, again."), "Two.", "Three.");
     session.saved("main.typ", &marked).await;
 }
+
+#[tokio::test]
+async fn a_name_is_only_taken_if_it_is_free_and_keeps_later_edits() {
+    let app = App::start().await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("draft.typ", &old)]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("draft.typ", "mine.typ").await.ok();
+    remote.rename("draft.typ", "theirs.typ", &old);
+    session.conflict("mine.typ").await;
+    rebase(&session).await.ok();
+    let edited = text("One, edited.", "Two.", "Three.");
+    session.write("mine.typ", &*edited).await.ok();
+    session.write("theirs.typ", "New.\n").await.ok();
+    let refused = settle(&session, "mine.typ", "theirs").await;
+    refused.refused(StatusCode::CONFLICT);
+    session.saved("theirs.typ", "New.\n").await;
+    session.remove("theirs.typ").await.ok();
+    settle(&session, "mine.typ", "theirs").await.ok();
+    assert_eq!(session.files().await, ["theirs.typ"]);
+    session.saved("theirs.typ", &edited).await;
+}
+
+#[tokio::test]
+async fn names_no_longer_clash_once_main_has_ours() {
+    let app = App::start().await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("draft.typ", &old)]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("draft.typ", "mine.typ").await.ok();
+    remote.rename("draft.typ", "theirs.typ", &old);
+    session.conflict("mine.typ").await;
+    rebase(&session).await.ok();
+    let main = remote.rename("theirs.typ", "mine.typ", &old).to_string();
+    let followed = async || session.view().await["main_commit"] == main;
+    assert!(support::eventually(followed).await);
+    assert_eq!(listed(&session, "conflicts").await, NONE);
+    assert_eq!(listed(&session, "unsettled").await, NONE);
+    assert_eq!(session.files().await, ["mine.typ"]);
+}
+
+#[tokio::test]
+async fn what_was_typed_on_mains_side_stays_when_main_deletes_the_file() {
+    let app = App::start().await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("main.typ", &old)]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mine = text("One, mine.", "Two.", "Three.");
+    session.write("main.typ", &*mine).await.ok();
+    let theirs = text("One, theirs.", "Two.", "Three.");
+    remote.push("Theirs", &[("main.typ", &theirs)]);
+    session.conflict("main.typ").await;
+    rebase(&session).await.ok();
+    let typed = clash("One, mine.", "One, theirs, typed.");
+    let typed = text(&typed, "Two.", "Three.");
+    session.write("main.typ", &*typed).await.ok();
+    remote.delete("Gone", "main.typ");
+    session.conflict("main.typ").await;
+    rebase(&session).await.ok();
+    let both = text("One, mine.\nOne, theirs, typed.", "Two.", "Three.");
+    session.saved("main.typ", &both).await;
+    assert_eq!(session.view().await["unsettled"][0]["kind"], "choice");
+}
+
+#[tokio::test]
+async fn spaces_typed_on_mains_side_stay() {
+    let app = App::start().await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("a.md", &old)]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mine = text("One, mine.", "Two.", "Three.");
+    session.write("a.md", &*mine).await.ok();
+    let push = |one: &str| remote.push("Theirs", &[("a.md", &text(one, "Two.", "Three."))]);
+    push("One, theirs.");
+    session.conflict("a.md").await;
+    rebase(&session).await.ok();
+    let typed = text(&clash("One, mine.", "One, theirs.  "), "Two.", "Three.");
+    session.write("a.md", &*typed).await.ok();
+    push("One, again.");
+    session.conflict("a.md").await;
+    rebase(&session).await.ok();
+    let now = clash("One, mine.\nOne, theirs.  ", "One, again.");
+    session.saved("a.md", &text(&now, "Two.", "Three.")).await;
+}
+
+/// There is no editor for one to take markers out in.
+#[tokio::test]
+async fn a_clash_in_an_svg_is_settled_by_choosing() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("a.svg", "<svg id='1'/>\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("a.svg", "<svg id='2'/>\n").await.ok();
+    remote.push("Three", &[("a.svg", "<svg id='3'/>\n")]);
+    session.conflict("a.svg").await;
+    rebase(&session).await.ok();
+    assert_eq!(session.view().await["unsettled"][0]["kind"], "choice");
+    session.saved("a.svg", "<svg id='2'/>\n").await;
+}
