@@ -125,3 +125,31 @@ test('a closed file is not changed by typing, and opens to replace or undo in it
   await page.getByRole('button', { name: 'Replace all' }).click()
   for (const path of Object.keys(FILES)) await expect.poll(() => alice.savedText(path)).toContain('Seal')
 })
+
+test('a commit shows a steady cursor without vim keys, and added lines stay green under it', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await views['a commit'](alice)
+  const green = () => line(page, 'a2').evaluate((dom) => getComputedStyle(dom).backgroundImage)
+  const before = await green()
+  expect(before).toContain('gradient')
+  await line(page, 'a2').click()
+  await expect(active(page)).toHaveText('a2')
+  expect(await green()).toBe(before)
+  await expect(page.locator('.cm-cursor-primary')).toBeVisible()
+  expect(await page.locator('.cm-cursorLayer').first().evaluate((dom) => getComputedStyle(dom).animationName)).toBe('none')
+
+  // Below everything is the end of the last file, or its row if it is closed.
+  const below = async () => {
+    const area = (await page.locator('.cm-scroller').last().boundingBox())!
+    await page.mouse.click(area.x + area.width / 2, area.y + area.height - 60)
+  }
+  await below()
+  await expect(active(page)).toHaveText('c2')
+  await row(page, 'c.typ').click({ position: { x: 90, y: 8 } })
+  await line(page, 'a2').click()
+  await below()
+  await expect(active(page)).toContainText('c.typ')
+  await expect(closed(page)).toHaveCount(1)
+})

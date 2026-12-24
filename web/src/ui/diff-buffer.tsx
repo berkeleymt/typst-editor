@@ -844,11 +844,13 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     editing,
     hints,
     typstData,
+    // Before the search keys, one of which is Ctrl+G too.
+    keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }]),
     editorSetup,
     numbers,
     folding,
     showMatches,
-    keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }, indentWithTab]),
+    keymap.of([indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     // The earlier of two themes wins.
