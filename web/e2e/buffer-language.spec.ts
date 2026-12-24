@@ -1,5 +1,5 @@
 /** Completions, documentation and definitions where several files are one text: the changes and search results. */
-import { withoutNames, expect, LOADING, test, type Person } from './support/fixtures.ts'
+import { canType, withoutNames, expect, LOADING, test, type Person } from './support/fixtures.ts'
 
 const LIB = '#let zebra-one = 1\n/// Greets someone.\n#let greet(name, loud: false) = [Hello #name]\n'
 const FILES = { 'a.typ': '#import "lib.typ": *\nFirst\n', 'b.txt': 'Notes\n', 'c.typ': '#import "lib.typ": *\n#greet("Ann")\nThird\n', 'lib.typ': '#let old = 1\n' }
@@ -10,6 +10,7 @@ async function openChanges({ page, session }: Person, files: Record<string, stri
   await page.goto(`${new URL(page.url()).pathname}?file=${first}&changes=${first}`)
   for (const path of Object.keys(files)) await expect(page.getByRole('link', { name: `Edit file ${path}` })).toBeVisible()
   await expect(page.getByText('Loading…')).toHaveCount(0)
+  await expect.poll(() => canType(page)).toBe(true)
 }
 const line = ({ page }: Person, text: string) => page.locator('.cm-line').getByText(text, { exact: true })
 const shown = async ({ page }: Person) => (await page.locator('.cm-line').allTextContents()).map(withoutNames)
