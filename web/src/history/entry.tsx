@@ -15,7 +15,7 @@ import { Menu } from '@/ui/menu'
 import { shared } from '@/ui/styles'
 import { color, text } from '@/ui/tokens.stylex'
 import { LineCounts } from '@/ui/line-counts'
-import { FileActions, statusOf } from './file-actions'
+import { FileActions, statusOf, useIsThere } from './file-actions'
 import { personOf } from './person'
 import { useRestore } from './restore'
 import { SettledConflict } from './settled-conflict'
@@ -91,6 +91,7 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
     if (isAsked) setList(atFirst())
   }
   const fileAt = (path: string) => files.find((file) => file.path === path)!
+  const isThere = useIsThere(slug, entry, files)
 
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   const shown = useMemo(
@@ -157,8 +158,8 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
             onUndo={undo && !isRestoring ? ({ path, lines }) => undo({ path, commit: entry.id, change: lines }) : undefined}
             closedAtFirst={closed}
             read={(path) => <LoadedFile slug={slug} entry={entry} file={fileAt(path)} onLoaded={setLoaded} />}
-            linkTo={({ path }) => (entry.kind === 'saved' || fileAt(path).kind === 'deleted' ? null : { label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })}
-            actions={({ path }) => <FileActions slug={slug} entry={entry} file={fileAt(path)} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
+            linkTo={({ path }) => (entry.kind === 'saved' || !isThere(fileAt(path)) ? null : { label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })}
+            actions={({ path }) => <FileActions entry={entry} file={fileAt(path)} isThere={isThere(fileAt(path))} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
             below={({ path, images }) => (
               <>
                 {conflict?.paths.includes(path) && <SettledConflict slug={slug} conflict={conflict} path={path} onRestore={restore} isRestoring={isRestoring} />}
