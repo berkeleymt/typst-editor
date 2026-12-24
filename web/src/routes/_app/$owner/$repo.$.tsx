@@ -350,8 +350,8 @@ function Workspace({ slug }: { slug: string }) {
     open(changesOf('now'))
     setJump({ path })
   }
+  /** Also while only conflicts are left: what settles them is there too. */
   function startCommit() {
-    if (isStuck) return setIsResolving(true)
     setIsCommitOpen(true)
   }
   const setIsCommitOpen = (isOpen: boolean) => {

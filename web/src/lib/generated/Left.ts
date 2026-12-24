@@ -3,4 +3,4 @@
 /**
  * What is left to do about a conflict.
  */
-export type Left = { "kind": "markers", line: number, } | { "kind": "choice", mine_deleted: boolean, theirs_deleted: boolean, };
+export type Left = { "kind": "markers", line: number, } | { "kind": "choice", mine_deleted: boolean, theirs_deleted: boolean, } | { "kind": "name" };

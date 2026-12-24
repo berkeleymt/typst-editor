@@ -7,4 +7,8 @@ export type Unsettled = { path: string,
 /**
  * What the version is that clashes with the session's.
  */
-name: string, } & ({ "kind": "markers", line: number, } | { "kind": "choice", mine_deleted: boolean, theirs_deleted: boolean, });
+name: string, is_main: boolean, 
+/**
+ * What that calls the file, if the names clash.
+ */
+theirs_path: string | null, } & ({ "kind": "markers", line: number, } | { "kind": "choice", mine_deleted: boolean, theirs_deleted: boolean, } | { "kind": "name" });
