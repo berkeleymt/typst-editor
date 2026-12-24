@@ -161,7 +161,7 @@ test('finding goes past closed files, also over several lines and with vim keys'
   await expect(closed(page)).toHaveCount(1)
   const text = await closed(page).evaluate((dom) => {
     const { view } = (dom.closest('.cm-content') as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
-    return view.state.doc.lineAt(view.posAtDOM(dom)).text
+    return view.state.doc.line(3).text
   })
   await page.keyboard.press('ControlOrMeta+f')
   await page.keyboard.press('ControlOrMeta+a')
