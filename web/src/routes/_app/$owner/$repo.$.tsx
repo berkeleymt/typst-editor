@@ -674,9 +674,12 @@ function Workspace({ slug }: { slug: string }) {
     else if (unsettled.length > 0) openConflict(unsettled[0])
   }
   function openConflict(conflict: Unsettled) {
-    // There is nothing to open of a deleted file.
-    if (conflict.kind === 'choice' && conflict.mine_deleted) return openUncommitted()
     switchTo(true)
+    // There is nothing to open of a deleted file: its bar is there whatever is open of the files as they are now.
+    if (conflict.kind === 'choice' && conflict.mine_deleted) {
+      if (browsed) go(atNow())
+      return
+    }
     openAt({ path: conflict.path, line: conflict.kind === 'markers' ? conflict.line : 1, column: 1 }, 'now')
   }
   // A deleted file has no tab to show its conflict in.
