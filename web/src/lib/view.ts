@@ -1,9 +1,6 @@
-import { foldedRanges, foldEffect } from '@codemirror/language'
-import { EditorSelection, type EditorState, type SelectionRange, type TransactionSpec } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { EditorSelection, type EditorState, type SelectionRange } from '@codemirror/state'
+import type { EditorView } from '@codemirror/view'
 import * as Y from 'yjs'
-
-import { foldOfSection } from './typst-folding'
 
 /** Which text a place is in: a document that is still edited, the contents of a file, or the file at a commit. The last two never change. */
 export type TextId = { document: string } | { path: string; blob: string } | { path: string; commit: string }
@@ -79,42 +76,4 @@ export function selectionOf({ cursor, others }: Left, posOf: (point: Point) => n
 export function rowAtTop(editor: EditorView, under = 0) {
   const { left, top } = editor.scrollDOM.getBoundingClientRect()
   return editor.posAtCoords({ x: Math.max(left, editor.contentDOM.getBoundingClientRect().left) + 1, y: top + under + 1 }, false)
-}
-
-export function readView(editor: EditorView, shown: ShownText): View {
-  const { state } = editor
-  const pointAt = (pos: number, side?: number) => pointIn(shown, pos, side)
-  const folds: Fold[] = []
-  foldedRanges(state).between(0, state.doc.length, (from, to) => void folds.push(foldLeft(from, to, pointAt)))
-  return {
-    kind: 'left',
-    ...selectionsLeft(state, pointAt),
-    top: pointAt(editor.scrollDOM.scrollTop === 0 ? 0 : rowAtTop(editor)),
-    folds: [{ text: shown.id, folds }],
-  }
-}
-
-/** What puts an editor that shows `shown` back as it was, or null if there is nothing to go back to. */
-export function restoring(state: EditorState, shown: ShownText, view: View): (TransactionSpec & { scrollTo?: ReturnType<typeof EditorView.scrollIntoView> }) | null {
-  if (view.kind === 'new') return null
-  const posOf = (point: Point) => {
-    const at = offsetIn(shown, point)
-    return at === null ? null : Math.min(at, state.doc.length)
-  }
-  const selection = selectionOf(view, posOf)
-  if (!selection) return null
-  const top = posOf(view.top)
-  return {
-    selection,
-    effects: view.folds.flatMap(({ folds }) =>
-      folds.flatMap((fold) => {
-        const [from, to, heading, grownTo] = [fold.from.inside, fold.to.inside, fold.from.outside, fold.to.outside].map(posOf)
-        if (from === null || to === null || heading === null || grownTo === null || from >= to) return []
-        // As when others type while it is open: a section stays folded whole, unless that hides the cursor.
-        const next = foldOfSection(state, heading, selection.ranges.some(({ head }) => head === to) ? to : grownTo) ?? { from, to }
-        return next.from < next.to ? [foldEffect.of(next)] : []
-      }),
-    ),
-    scrollTo: top ? EditorView.scrollIntoView(top, { y: 'start', yMargin: 0 }) : undefined,
-  }
 }

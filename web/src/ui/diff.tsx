@@ -120,16 +120,14 @@ export function Diff({ before, after, isConflict = false }: Props) {
 }
 
 /** A text with conflicts in it as its two versions side by side. */
-export function Conflicts({ text, onKeep }: { text: string; /** Leave out where it can only be read. */ onKeep?: (line: number, keep: Keep) => void }) {
+export function Conflicts({ text, onKeep }: { text: string; onKeep: (line: number, keep: Keep) => void }) {
   const rows = useMemo(() => conflictRows(text), [text])
   const head = (side: 'mine' | 'theirs', name: string, line: number) => (
     <div {...stylex.props(styles.side, side === 'mine' ? styles.added : styles.theirs, side === 'theirs' && styles.divided)}>
       <span {...stylex.props(styles.sideName)}>{name}</span>
-      {onKeep && (
-        <span role="group" aria-label={side === 'mine' ? 'Conflict, this session' : 'Conflict, other version'} {...stylex.props(styles.sideButtons)}>
-          <KeepButtons side={side} onKeep={(keep) => onKeep(line, keep)} />
-        </span>
-      )}
+      <span role="group" aria-label={side === 'mine' ? 'Conflict, this session' : 'Conflict, other version'} {...stylex.props(styles.sideButtons)}>
+        <KeepButtons side={side} onKeep={(keep) => onKeep(line, keep)} />
+      </span>
     </div>
   )
   return (

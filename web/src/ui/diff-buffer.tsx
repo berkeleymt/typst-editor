@@ -13,30 +13,35 @@ import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
 
 import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
+import { compareWith } from '@/lib/changes'
 import { colleagues, type User } from '@/lib/colleagues'
 import { commandOf } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@/lib/diff-buffer'
 import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
-import { type FileMark, fileMarks, popupsInside, showMarks } from '@/lib/marks'
+import { type FileMark, fileMarks, offsetOf, type Place, popupsInside, showMarks } from '@/lib/marks'
 import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
-import { typstSyntax } from '@/lib/typst-syntax'
+import { lineEndingInText, typstSyntax } from '@/lib/typst-syntax'
 import { type FileAt, fileAt, fileFolds, typstFolding } from '@/lib/typst-folding'
-import { cursorStepsAcross, sharedUndo, UndoAcross } from '@/lib/undo'
+import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
 import { numbering } from '@/lib/vim'
 import { IconButton } from './button'
-import { watchVim } from './code-editor'
-import { conflicts } from './conflicts'
+import { changeGutter } from './change-gutter'
+import { conflicts, type Keep, settleAt } from './conflicts'
 import { codeColors, codeTheme } from './code-theme'
 import { Undo } from './icons'
 import { ClosedFileDetails, type FileLink, OpenFileRow } from './file-row'
-import { keyRepeat } from './key-repeat'
+import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { color, font, radius, text } from './tokens.stylex'
 
+/** Set for a tab that lists files, where the row of the file at the top stays in sight. */
+const isList = Facet.define<boolean, boolean>({ combine: ([is]) => !!is })
+/** How much of the top a file's row covers. */
+const topHeight = (editor: EditorView) => (editor.state.facet(isList) ? editor.defaultLineHeight : 0)
 const GAP = 22
 /** How many more lines a gap shows on each side at a time. */
 const MORE = 10
@@ -391,9 +396,10 @@ const foldArrows = foldGutter({
   },
 })
 
+/** For a tab that lists files. There is enough below for the last file's row to stay at the top when the file is closed from there. */
+const listLook = EditorView.theme({ '.cm-content': { paddingBlock: '0 var(--below)' } })
+
 const look = EditorView.theme({
-  // Enough for the last file's row to stay at the top when the file is closed from there.
-  '.cm-content': { paddingBlock: '0 var(--below)' },
   // Rows of files go edge to edge, over the line numbers.
   // A whole number of stripes to a line, so they run on evenly from one removed line to the next.
   '.cm-content, .cm-gutters': { lineHeight: 'round(1.65em, 2px)' },
@@ -441,6 +447,9 @@ const look = EditorView.theme({
   '@media (hover: none)': { '.cm-diff-undo, .cm-diff-actions': { opacity: '1' } },
   '.cm-foldPlaceholder': { margin: '0', padding: '0 6px', fontFamily: font.ui, fontSize: text.small, cursor: 'pointer' },
 })
+
+/** The text here is all of one file's, so what CodeMirror knows of a text is right for it. */
+const oneFile = (path: string): Extension => (path.endsWith('.typ') ? typstSyntax : fileAt.of(() => null))
 
 /** Several cursors as places in the files' texts. */
 const cursorPlaces = {
@@ -530,8 +539,8 @@ const numbersShown = numbering.of({
   },
 })
 
-/** By the numbers shown, which are those of the file the cursor is in. */
-const goToLine: Command = (view) => {
+/** By the numbers shown, which are those of the file the cursor is in. Also takes `+3`, `12:5` and `50%`. */
+export const goToLine: Command = (view) => {
   const open = getDialog(view, 'cm-goto-line')?.dom.querySelector('input')
   if (open) {
     open.select()
@@ -549,18 +558,22 @@ const goToLine: Command = (view) => {
     submitLabel: view.state.phrase('go'),
   })
   void result.then((form) => {
-    const asked = /^([+-]?)(\d+)$/.exec(form ? new FormData(form).get('line')!.toString().trim() : '')
+    const typed = form ? new FormData(form).get('line')!.toString().trim() : ''
+    const asked = typed && /^([+-]?)(\d*)(?::(\d+))?(%?)$/.exec(typed)
     const { doc, selection } = view.state
     const here = doc.lineAt(selection.main.head).from
     const section = view.state.field(sectionsIn).findLast(({ from }) => from <= here)
     const lines = section ? numberedRows(section) : []
     if (!asked || lines.length === 0) view.dispatch({ effects: close })
     else {
-      const [, sign, count] = asked
+      const [, sign, count, column, percent] = asked
+      const isFromHere = sign !== '' || count === ''
       // From a removed line, the lines around it count.
-      const first = sign === '-' ? (lines.find(({ from }) => from >= here)?.number ?? lines.at(-1)!.number + 1) : sign ? (lines.findLast(({ from }) => from <= here)?.number ?? 0) : 0
-      const number = first + Number(count) * (sign === '-' ? -1 : 1)
-      const anchor = lineStart(view.state, number)
+      const first = sign === '-' ? (lines.find(({ from }) => from >= here)?.number ?? lines.at(-1)!.number + 1) : isFromHere ? (lines.findLast(({ from }) => from <= here)?.number ?? 0) : 0
+      const total = Math.max(lines.at(-1)!.number, section?.source?.text.split('\n').length ?? 0)
+      const offset = Number(count) * (sign === '-' ? -1 : 1)
+      const start = lineStart(view.state, percent ? Math.round(first + (total * offset) / 100) : first + offset)
+      const anchor = Math.min(start + Math.max(0, Number(column ?? 1) - 1), doc.lineAt(start).to)
       const unfold = foldsIn(view.state, anchor, anchor).map((fold) => unfoldEffect.of(fold))
       view.dispatch({ effects: [close, ...unfold, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })
     }
@@ -602,7 +615,7 @@ function viewOf(editor: EditorView): View | null {
   if (sections.length === 0) return null
   const { scrollTop } = editor.scrollDOM
   const first = editor.lineBlockAtHeight(scrollTop)
-  const row = rowAtTop(editor, editor.defaultLineHeight)
+  const row = rowAtTop(editor, topHeight(editor))
   // A file's first line can have more rows, which are places in its text.
   const isAbove = sections.some(({ from }) => from === first.from) && row <= first.from
   return {
@@ -632,12 +645,18 @@ type Props = {
   onVimMode?: (mode: string) => void
   /** The files that are closed at first. A new object closes them again. Leave out to have them as they were left. */
   closedAtFirst?: ReadonlySet<string>
-  /** Opens a file by itself, if there is one. */
-  linkTo: (file: BufferFile) => FileLink | null
   /** Buttons in a file's row. */
   actions?: (file: BufferFile) => ReactNode
   /** Reads a file that is open; draws nothing itself. */
   read?: (path: string) => ReactNode
+  /** What the one file is compared with; null until it is known. */
+  original?: string | null
+  /** Puts the cursor here in the one file and scrolls to it; a new object each time, even for the same place. */
+  goTo?: Place | null
+  /** Where the cursor is in the one file. */
+  onCursor?: (place: Place) => void
+  /** Takes the focus once it is there. */
+  autoFocus?: boolean
   /** Shown between an open file's row and its text. */
   below?: (file: BufferFile) => ReactNode
   /** Asks for this many more lines on both sides of a gap in a file, counted from 0 for the one above its first excerpt. */
@@ -648,6 +667,17 @@ type Props = {
   marks?: FileMark[]
   handle?: Ref<DiffBufferHandle>
 } & (
+  | {
+      /** Shows one file, all of it, so the text here is that file's. It has no row and can't be closed, and what changed in it is marked beside it. */
+      isOneFile: true
+      linkTo?: undefined
+    }
+  | {
+      isOneFile?: false
+      /** Opens a file by itself, if there is one. */
+      linkTo: (file: BufferFile) => FileLink | null
+    }
+) & (
   | {
       files: BufferFile[]
       readOnly?: undefined
@@ -671,19 +701,40 @@ type Props = {
     }
 )
 
+/** Reports vim's mode. Call when vim keys are turned on or off. */
+function watchVim(editor: EditorView, onMode: (mode: string) => void) {
+  const cm = getCM(editor)
+  watchKeyRepeat(editor)
+  if (!cm) return
+  onMode('normal')
+  cm.on('vim-mode-change', ({ mode, subMode }: { mode: string; subMode?: string }) =>
+    onMode(subMode === 'linewise' ? 'visual line' : subMode === 'blockwise' ? 'visual block' : mode),
+  )
+}
+
+const writingWith = (user: User | undefined, language: Extension | undefined): Extension => [language ?? [], user ? colleagues(user) : []]
+
 export type DiffBufferHandle = {
+  run: (command: Command) => void
+  /** Puts Typst markup on a line of its own: the cursor's if that is blank, else a new one below it and any code around it. */
+  insertLine: (line: string) => void
+  /** Settles the conflict that starts on this line. */
+  settle: (line: number, keep: Keep) => void
   /** Puts this in place of all that `find` finds, as one step to undo. Says how many there were. */
   replaceAll: (insert: string) => number
 }
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. A closed file is one line of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, relativeNumbers = false, jumps, readOnly, onUndo, user, language, onEdit, onVimMode, closedAtFirst, linkTo, actions, read: reader, below, onShowMore, find, marks, handle }: Props) {
+export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor, autoFocus = false, files, jump, savedView, vimKeys = false, relativeNumbers = false, jumps, readOnly, onUndo, user, language, onEdit, onVimMode, closedAtFirst, linkTo, actions, read: reader, below, onShowMore, find, marks, handle }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
   const [undoing] = useState(() => new Compartment())
   const [counting] = useState(() => new Compartment())
+  const [comparing] = useState(() => new Compartment())
+  const [reading] = useState(() => new Compartment())
+  const [writing] = useState(() => new Compartment())
   const [headers] = useState(() => new Map<string, HTMLElement>())
   const [stuck, setStuck] = useState<{ path: string; shift: number } | null>(null)
   const isHeld = useRef(false)
@@ -718,6 +769,23 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
   const [undo] = useState(() => new UndoAcross(() => (view.current ? liveTexts(view.current.state) : [])))
 
   useImperativeHandle(handle, () => ({
+    run: (command) => {
+      const editor = view.current
+      if (!editor) return
+      // First, as a command can put the focus somewhere else.
+      editor.focus()
+      command(editor)
+    },
+    settle: (line, keep) => view.current && settleAt(view.current, line, keep),
+    insertLine: (added) => {
+      const editor = view.current
+      if (!editor) return
+      const { doc, selection } = editor.state
+      const line = lineEndingInText(doc, doc.lineAt(selection.main.head).number)
+      const insert = line.text.trim() ? `\n${added}` : added
+      editor.dispatch({ changes: { from: line.to, insert }, selection: { anchor: line.to + insert.length }, scrollIntoView: true })
+      editor.focus()
+    },
     replaceAll: (insert) => {
       const editor = view.current
       if (!editor || !find) return 0
@@ -766,7 +834,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     const at = sectionAtCursor(editor)
     if (!at) return false
     const { file, isClosed } = at
-    if (what === 'show') linkTo(file)?.follow()
+    if (what === 'show') linkTo?.(file)?.follow()
     else if (what === 'openAll') {
       fold(new Set(), file.path)
       unfolding.current = new Set(files.filter(({ isLoading }) => isLoading).map(({ path }) => path))
@@ -779,6 +847,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
 
   /** Keeps the row of the open file at the top in sight, until the next one pushes it out. */
   function stick(editor: EditorView) {
+    if (isOneFile) return
     const sections = editor.state.field(sectionsIn)
     const top = editor.scrollDOM.scrollTop
     const { from } = editor.lineBlockAtHeight(top)
@@ -802,11 +871,11 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     if (sections.some(({ from }) => from === top)) {
       const block = editor.lineBlockAt(top)
       // What is above the text can still be loading, and grow.
-      editor.scrollDOM.scrollTop = block.top + Math.min(back.current?.view.above ?? 0, Math.max(0, block.height - editor.defaultLineHeight))
+      editor.scrollDOM.scrollTop = block.top + Math.min(back.current?.view.above ?? 0, Math.max(0, block.height - topHeight(editor)))
       return
     }
     const now = editor.coordsAtPos(top)?.top
-    if (now !== undefined && Math.abs(now - editor.scrollDOM.getBoundingClientRect().top - editor.defaultLineHeight) < 2) return
+    if (now !== undefined && Math.abs(now - editor.scrollDOM.getBoundingClientRect().top - topHeight(editor)) < 2) return
     editor.dispatch({ effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 0 }) })
   }
 
@@ -866,44 +935,50 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     }
   }, [files])
 
+  const cursorMoved = useEffectEvent(({ doc, selection }: EditorState) => {
+    const { number, from } = doc.lineAt(selection.main.head)
+    onCursor?.({ line: number, column: selection.main.head - from + 1 })
+  })
   const showMore = useEffectEvent((path: string, gap: number) => onShowMore?.(path, gap, MORE))
   const extensions = useEffectEvent((): Extension => [
     openAtTop,
-    readOnly === undefined ? [] : readOnlyText(readOnly),
+    reading.of(readOnly === undefined ? [] : readOnlyText(readOnly)),
     undoing.of([]),
-    EditorView.scrollMargins.of((editor) => ({ top: editor.defaultLineHeight })),
+    isList.of(!isOneFile),
+    EditorView.scrollMargins.of((editor) => ({ top: topHeight(editor) })),
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
     sharedUndo(undo),
-    cursorStepsAcross(undo, cursorPlaces),
+    cursorSteps(undo, cursorPlaces),
     numbersShown,
-    fileAt.of(typstAt),
     typstFolding,
-    fileFolds.of({
-      open: (editor) => foldFiles('open', editor),
-      close: (editor) => foldFiles('close', editor),
-      openAll: () => view.current && foldFiles('openAll', view.current),
-      closeAll: () => view.current && foldFiles('closeAll', view.current),
-      show: (editor) => foldFiles('show', editor),
-    }),
-    closedRows((editor) => foldFiles('open', editor)),
+    isOneFile
+      ? []
+      : [
+          fileFolds.of({
+            open: (editor) => foldFiles('open', editor),
+            close: (editor) => foldFiles('close', editor),
+            openAll: () => view.current && foldFiles('openAll', view.current),
+            closeAll: () => view.current && foldFiles('closeAll', view.current),
+            show: (editor) => foldFiles('show', editor),
+          }),
+          closedRows((editor) => foldFiles('open', editor)),
+        ],
     counting.of(isRelative.of(relativeNumbers)),
     sectionsIn,
     rows,
-    drawing(rowOf, (path, gap) => showMore(path, gap)),
-    coloring,
+    isOneFile ? oneFile(files[0].path) : [drawing(rowOf, (path, gap) => showMore(path, gap)), coloring, typstData, fileAt.of(typstAt)],
     find ? marking(find) : [],
     editing,
     hints,
-    typstData,
     // Before the search keys, one of which is Ctrl+G too.
     keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }]),
     editorSetup,
+    isOneFile ? [changeGutter, comparing.of(compareWith(original ?? null))] : [],
     numbers,
     highlightActiveLineGutter(),
     foldArrows,
-    findInText,
-    folding,
+    isOneFile ? [] : [findInText, folding, listLook],
     showMatches,
     conflicts,
     keymap.of([indentWithTab]),
@@ -914,12 +989,12 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     codeTheme,
     popupsInside,
     fileMarks,
-    language ?? [],
     EditorView.domEventObservers({ compositionend: (_, editor) => void setTimeout(() => settled(editor), 100) }),
     EditorView.updateListener.of((update) => {
       for (const { effects } of update.transactions) for (const effect of effects) if (effect.is(typed)) typedIn(update.view, effect.value)
       // Vim goes on to move the cursor by the lines as it left them, so not before it is done.
       if (update.docChanged) queueMicrotask(() => settled(update.view))
+      if (update.selectionSet || update.docChanged) cursorMoved(update.state)
       if (!update.geometryChanged) return
       const { dom, scrollDOM, defaultLineHeight } = update.view
       root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - defaultLineHeight, 0)}px`)
@@ -930,14 +1005,23 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
         scrolled(update.view)
       })
     }),
-    user ? colleagues(user) : [],
+    writing.of(writingWith(user, language)),
   ])
+
+  /** Unless the person is typing in a field elsewhere, as when a file takes a while to open. */
+  const takeFocus = useEffectEvent((editor: EditorView) => {
+    if (autoFocus && !document.activeElement?.matches('input:not([type=checkbox]), textarea')) editor.focus()
+  })
+  const goToPlace = useEffectEvent((editor: EditorView, anchor: number) => {
+    isHeld.current = false
+    if (back.current) back.current.isPlaced = true
+    editor.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }), userEvent: 'select' })
+  })
 
   const jumpsAtStart = useEffectEvent(() => jumps ?? { list: new Jumps(), key: '' })
   useEffect(() => {
-    const { list, key } = jumpsAtStart()
+    const { list } = jumpsAtStart()
     const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [list.extension, extensions()] }) })
-    if (list.follow(editor, key, true)) editor.focus()
     view.current = editor
     const onScroll = () => scrolled(editor)
     editor.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
@@ -958,6 +1042,16 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
   useEffect(() => {
     view.current?.dispatch({ effects: counting.reconfigure(isRelative.of(relativeNumbers)) })
   }, [relativeNumbers, counting])
+
+  const isStarted = useRef(false)
+  useEffect(() => {
+    if (!isStarted.current) return void (isStarted.current = true)
+    view.current?.dispatch({ effects: [reading.reconfigure(readOnly === undefined ? [] : readOnlyText(readOnly)), writing.reconfigure(writingWith(user, language))] })
+  }, [readOnly, user, language, reading, writing])
+
+  useEffect(() => {
+    if (isOneFile) view.current?.dispatch({ effects: comparing.reconfigure(compareWith(original ?? null)) })
+  }, [isOneFile, original, comparing])
 
   const undoChange = useEffectEvent((change: ShownChange) => onUndo?.(change))
   const canUndo = !!onUndo
@@ -989,6 +1083,28 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     if (view.current) show(view.current)
   }, [files, closed])
 
+  // Once the files are there, as places in them move with every change to the text.
+  const placeAtStart = useEffectEvent((editor: EditorView) => {
+    const { list, key } = jumpsAtStart()
+    const jumpedTo = isOneFile ? list.startIn(key, editor.state.doc.length) : undefined
+    if (list.follow(editor, key, !isOneFile)) editor.focus()
+    if (jumpedTo !== undefined) goToPlace(editor, jumpedTo)
+    cursorMoved(editor.state)
+  })
+  useEffect(() => {
+    if (view.current) placeAtStart(view.current)
+  }, [])
+  const isWritten = readOnly === undefined
+  useEffect(() => {
+    if (view.current) takeFocus(view.current)
+  }, [isWritten])
+  useEffect(() => {
+    const editor = view.current
+    if (!editor || !goTo) return
+    goToPlace(editor, offsetOf(editor.state.doc, goTo))
+    takeFocus(editor)
+  }, [goTo])
+
   useEffect(() => view.current?.dispatch(showMarks(marks ?? [])), [marks])
 
   useEffect(() => {
@@ -1009,7 +1125,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
   }
 
   const top = stuck && files.find((f) => f.path === stuck.path)
-  const rowProps = (file: BufferFile) => ({ file, onToggle: () => toggle(file.path), link: linkTo(file), actions: actions?.(file) })
+  const rowProps = (file: BufferFile) => ({ file, onToggle: () => toggle(file.path), link: linkTo?.(file) ?? null, actions: actions?.(file) })
   return (
     <div ref={root} onWheel={letGo} onTouchMove={letGo} onPointerDown={letGo} onKeyDown={letGo} {...stylex.props(styles.root)}>
       <div ref={parent} {...stylex.props(styles.editor)} />
@@ -1018,7 +1134,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
           <OpenFileRow {...rowProps(top)} />
         </div>
       )}
-      {files.map((file) =>
+      {!isOneFile && files.map((file) =>
         closed.has(file.path) ? (
           createPortal(<ClosedFileDetails {...rowProps(file)} />, rowOf(file.path, true), `closed ${file.path}`)
         ) : (

@@ -5,7 +5,7 @@ import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, In
 
 import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
-import { type HistoryAbout, type LogEntry, logQuery } from '@/lib/history'
+import { type HistoryAbout, type LogEntry, logQuery, totalLines } from '@/lib/history'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
 import { Button, IconButton } from '@/ui/button'
@@ -79,8 +79,6 @@ function useDescription(slug: string, { session, form }: WorkingCopy) {
 
 type LogCommit = Extract<LogEntry, { kind: 'commit' }>
 
-const sum = (counts: number[]) => counts.reduce((total, n) => total + n, 0)
-
 const firstLine = (text: string | null) => text?.trim().split('\n')[0] ?? ''
 
 function WorkingTitle({ slug, working }: { slug: string; working: WorkingCopy }) {
@@ -153,7 +151,7 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
     // A commit that moves the file away can put another one in its place.
     const shown = name ? [files.find((file) => file.path === name) ?? files.find((file) => file.kind === 'renamed' && file.from === name)] : files.filter((file) => isAbout(file.path) || (file.kind === 'renamed' && isAbout(file.from)))
     const counts = shown.flatMap((file) => (file && lines[file.path]) ?? [])
-    return { added: sum(counts.map((count) => count.added)), removed: sum(counts.map((count) => count.removed)) }
+    return totalLines(counts)
   }
   const top = working && !q && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap((c) => (c.kind === 'renamed' ? c.from : []))].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
