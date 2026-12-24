@@ -59,6 +59,21 @@ test('uncommitted changes open a conflict side by side, and broken markers are s
   await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(1)
   await alice.replace('main.typ', lines([2, '<<<<<<< This session\nfrom here\npushed\n>>>>>>> main']))
   await expect(page.getByText('The conflict markers are broken')).toBeVisible()
+
+  // Also where another one is whole, or only the line between the versions is left.
+  const whole = '<<<<<<< This session\nmine\n=======\ntheirs\n>>>>>>> main'
+  await alice.replace('main.typ', lines([18, whole]))
+  await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(1)
+  await alice.replace('main.typ', lines([2, '<<<<<<< This session\nfrom here\npushed\n>>>>>>> main'], [18, whole]))
+  await expect(page.getByText('The conflict markers are broken')).toBeVisible()
+  await alice.replace('main.typ', lines([2, 'from here\n=======\npushed']))
+  await expect(page.getByText('The conflict markers are broken')).toBeVisible()
+
+  // Going to a line shows the text.
+  await page.keyboard.press('Control+g')
+  await expect(alice.content).toBeVisible()
+  await expect(page.locator('.cm-goto-line').getByRole('textbox')).toBeFocused()
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Mark as resolved' }).click()
   await expect(alice.content).toBeVisible()
 })

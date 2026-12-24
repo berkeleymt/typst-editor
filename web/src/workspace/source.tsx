@@ -5,7 +5,7 @@ import type * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
 import type { User } from '../lib/colleagues'
-import { conflictsIn } from '../lib/conflict-markers'
+import { hasBrokenMarkers } from '../lib/conflict-rows'
 import { type BufferFile, type FrozenText, unixLines } from '../lib/diff-buffer'
 import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
@@ -167,7 +167,7 @@ function SideBySide({ text, onKeep }: { text: Y.Text; onKeep: (line: number, kee
     [text],
   )
   const now = useSyncExternalStore(subscribe, () => text.toString())
-  const isBroken = useMemo(() => /^(<{4,}|>{4,})/m.test(now) && conflictsIn(now.split('\n')).length === 0, [now])
+  const isBroken = useMemo(() => hasBrokenMarkers(now), [now])
   if (isBroken)
     return (
       <EmptyState icon={<FileText size={20} />} title="The conflict markers are broken">

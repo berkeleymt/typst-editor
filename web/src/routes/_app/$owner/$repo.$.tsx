@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect, useNavigate, useRouter } from '@tanstack/react-router'
 import { type ComponentProps, type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import type * as Y from 'yjs'
 
 import {
@@ -626,6 +627,7 @@ function Workspace({ slug }: { slug: string }) {
     if (found) openAt(found)
   }
   function openAt(place: SourcePlace, at = commit) {
+    setSideBySide(null)
     if (view === 'read') setView('split')
     const next = fileIn(at, place.path)
     if (at === commit) jumps.leaveFor(place.path)
@@ -737,7 +739,7 @@ function Workspace({ slug }: { slug: string }) {
     // Away from macOS, Ctrl+- makes the page smaller.
     { id: 'back', title: 'Go back to where you were', shortcut: isMac ? 'ctrl+-' : 'mod+alt+-', run: () => jumps.go(-1) },
     { id: 'forward', title: 'Go forward again', shortcut: isMac ? 'ctrl+shift+-' : 'mod+alt+shift+-', run: () => jumps.go(1) },
-    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(goToLine) },
+    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => (flushSync(() => setSideBySide(null)), editor.current?.run(goToLine)) },
     { id: 'change', title: 'Show or hide the change at the cursor', shortcut: "mod+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleChangeAtCursor) },
     { id: 'every-change', title: 'Show or hide every change in this file', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },
     { id: 'next-change', title: 'Go to the next change', shortcut: 'mod+f8', enabled: areChangesMarked, run: () => editor.current?.run(nextChange) },
@@ -1153,8 +1155,8 @@ function Workspace({ slug }: { slug: string }) {
                 conflict={conflict}
                 isSideBySide={isSideBySide && conflict.path === file}
                 onSideBySide={(isOn) => {
-                  setSideBySide(isOn ? conflict.path : null)
                   if (isOn && conflict.path !== file) openConflict(conflict)
+                  setSideBySide(isOn ? conflict.path : null)
                 }}
               />
             ))}
