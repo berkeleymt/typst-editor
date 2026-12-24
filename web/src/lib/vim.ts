@@ -1,10 +1,11 @@
 /** What the vim extension leaves out or words badly: `gd`, and its messages, which it all shows in red. */
 import { type EditorState, Facet } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { type Command, EditorView } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
 import { goToDefinition } from '../lsp/definition'
 import { jumpsOf } from './jumps'
+import { isInClosed } from './multibuffer'
 import { rowAtTop } from './view'
 
 const PROBLEM = /^(\w*Error:|Invalid |No |Not |Unknown |Argument |Regular Expression missing|Substitutions should)/
@@ -28,7 +29,14 @@ const { getSearchCursor, openNotification } = CodeMirror.prototype
 CodeMirror.prototype.getSearchCursor = function (query, pos) {
   replaced.delete(this)
   const cursor = getSearchCursor.call(this, query, pos)
-  const { replace } = cursor
+  const { find, replace } = cursor
+  cursor.find = (back) => {
+    for (;;) {
+      const match = find.call(cursor, back)
+      const [from, to] = [cursor.from(), cursor.to()]
+      if (!match || !from || !to || !isInClosed(this.cm6.state, this.indexFromPos(from), this.indexFromPos(to))) return match
+    }
+  }
   cursor.replace = (text) => {
     const done: Replaced = replaced.get(this) ?? { times: 0, lines: 0 }
     replaced.set(this, done)
@@ -99,6 +107,29 @@ Vim.defineMotion('moveToLineOrEdgeOfDocument', (cm: CodeMirror, _head: unknown, 
   // `:5` comes here too, but not into the jump list, and its line was found already.
   return firstWordOf(cm, (toJumplist ? lineOf(cm.cm6, repeat) : Math.min(Math.max(repeat, 1), cm.lineCount())) - 1)
 })
+
+/** Makes keys go where a command puts the cursor, with a count, in visual mode and after an operator too. */
+export function defineJump(keys: string, command: Command) {
+  Vim.defineMotion(keys, (cm: CodeMirror, head: { line: number; ch: number }, { repeat }: MotionArgs, vim, { operator }) => {
+    const view = cm.cm6
+    const { selection } = view.state
+    const start = cm.indexFromPos(head)
+    let at = start
+    for (let i = 0; i < repeat; i++) {
+      // Not from the end of what visual mode has selected.
+      view.dispatch({ selection: { anchor: at } })
+      if (!command(view)) break
+      at = view.state.selection.main.head
+    }
+    if (at !== start) return cm.posFromIndex(at)
+    // Without a place to go, an operator before it does nothing.
+    view.dispatch({ selection })
+    // It was kept to repeat already, and "." could find a place to go from elsewhere.
+    if (operator && !Vim.getVimGlobalState_().macroModeState.isPlaying) vim.lastEditInputState = undefined
+    return undefined
+  })
+  Vim.mapCommand(keys, 'motion', keys, { toJumplist: true }, {})
+}
 
 /** How much of the top is covered, as by a header. */
 const coveredAt = (view: EditorView) => Math.max(0, ...view.state.facet(EditorView.scrollMargins).map((margins) => margins(view)?.top ?? 0))

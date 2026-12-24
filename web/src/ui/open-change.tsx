@@ -9,6 +9,7 @@ import { type Change, changeAt, changes, leftOf, original, revert } from '../lib
 import { changedWords, type Span } from '../lib/diff-rows'
 import { typstSyntax } from '../lib/typst-syntax'
 import { asOwnStep } from '../lib/undo'
+import { defineJump } from '../lib/vim'
 import { IconButton } from './button'
 import { codeColors } from './code-theme'
 import { Undo, X } from './icons'
@@ -150,7 +151,7 @@ export function toggleAllChanges(view: EditorView) {
 const goToChange = (by: 1 | -1) => (view: EditorView) => {
   const { doc, selection } = view.state
   const here = doc.lineAt(selection.main.head).number
-  const lines = view.state.field(changes).map(({ line }) => Math.min(line, doc.lines))
+  const lines = (view.state.field(changes, false) ?? []).map(({ line }) => Math.min(line, doc.lines))
   const line = by > 0 ? (lines.find((line) => line > here) ?? lines[0]) : (lines.findLast((line) => line < here) ?? lines.at(-1))
   if (line === undefined) return false
   const at = doc.line(line).from
@@ -159,6 +160,8 @@ const goToChange = (by: 1 | -1) => (view: EditorView) => {
 }
 export const nextChange = goToChange(1)
 export const previousChange = goToChange(-1)
+defineJump(']c', nextChange)
+defineJump('[c', previousChange)
 
 /** The change that these buttons or original lines are of. */
 const shownAt = (view: EditorView, dom: Element) => view.state.field(field).shown.find(({ at }) => at === view.posAtDOM(dom))?.change

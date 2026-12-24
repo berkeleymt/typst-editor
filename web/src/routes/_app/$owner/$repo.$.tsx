@@ -29,6 +29,7 @@ import {
   writeFile,
 } from '@/lib/api'
 import { Entry, type OpenedFor } from '@/history/entry'
+import { RestoreOpenFile } from '@/history/restore'
 import { HistoryMenu } from '@/history/history-menu'
 import { Loading } from '@/history/notes'
 import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, searchOf, type Show, type Words, writeAddress } from '@/lib/address'
@@ -884,7 +885,16 @@ function Workspace({ slug }: { slug: string }) {
     // The row of the commit is part of its changes.
     if (show?.kind === 'changes') return { header: null, body: changesPane() }
     const header = browsed && (
-      <Banner action={currentLink}>
+      <Banner
+        action={
+          <>
+            {show?.kind === 'file' && entry?.kind === 'commit' && !entry.aside && (
+              <RestoreOpenFile key={`${browsed} ${show.path}`} slug={slug} entry={browsed} path={show.path} isDisabled={!exists} onOpenChanges={openUncommitted} onOpenConflict={openConflict} />
+            )}
+            {currentLink}
+          </>
+        }
+      >
         {browsed.slice(0, 7)}
         {entry && `, ${entry.summary}`}
       </Banner>
