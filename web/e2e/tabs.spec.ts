@@ -83,12 +83,17 @@ test("the files, search and preview are those of the open tab's commit", async (
 
   await openCommit(alice, 'Change main.typ, old.typ')
   await expect(preview).toContainText('badgers', LOADING)
-  await expect(page.getByRole('status').filter({ hasText: 'Change main.typ, old.typ' })).toBeVisible()
+  // One header says which commit it is, of the changes and of a file.
+  const bar = page.getByRole('status').filter({ hasText: 'Change main.typ, old.typ' })
+  await expect(page.getByRole('article').getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(bar).toHaveCount(0)
   // Committing is still about what isn't committed now.
   await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
   await alice.fileRow('old.typ').click()
   await expect(editor(page)).toHaveText('Walrus')
   await expect(tabs(page)).toHaveText([/main\.typ/, /old\.typ [0-9a-f]{7}/])
+  await expect(bar).toBeVisible()
+  await expect(backToNow(page)).toHaveCount(1)
   await page.getByRole('button', { name: 'Search files and text' }).click()
   await page.keyboard.type('badgers')
   await page.getByRole('menuitem', { name: /Sixteen badgers/ }).click()
@@ -248,4 +253,30 @@ test('a renamed file keeps its tab, and takes over the tab of a file it replaces
   await expect(tabs(page)).toHaveText([/b\.typ/, /c\.typ/])
   await tabs(page).first().click()
   await expect(editor(page)).toHaveText('A')
+})
+
+test('the first file in a commit is as close to its header as the others', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openCommit(alice, 'Change a.typ, b.typ')
+  const gapBelow = async (path: string, words: string) => {
+    const header = await page.locator('.cm-diff-header').filter({ hasText: path }).boundingBox()
+    const line = await page.locator('.cm-line').getByText(words, { exact: true }).boundingBox()
+    return line!.y - header!.y - header!.height
+  }
+  await expect(page.locator('.cm-line').getByText('B', { exact: true })).toBeVisible()
+  expect(await gapBelow('a.typ', 'A')).toBeCloseTo(await gapBelow('b.typ', 'B'), 1)
+})
+
+test("a commit's buttons are all in sight in a narrow pane", async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openCommit(alice, 'Change a.typ')
+  await page.setViewportSize({ width: 960, height: 800 })
+  const article = page.getByRole('article')
+  await expect.poll(async () => (await article.boundingBox())!.width).toBeLessThan(200)
+  await expect(article.getByRole('link', { name: 'Back to now' })).toBeInViewport({ ratio: 1 })
+  await expect(article.getByRole('button', { name: 'More actions' }).first()).toBeInViewport({ ratio: 1 })
 })
