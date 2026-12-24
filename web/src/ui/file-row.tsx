@@ -87,6 +87,7 @@ export function FileRow({ file, isOpen, onToggle, onSelectTo, link, linkKeys, ac
         aria-label={path}
         aria-expanded={isOpen}
         onClick={(event) => {
+          if (event.shiftKey) return
           event.stopPropagation()
           onToggle()
         }}

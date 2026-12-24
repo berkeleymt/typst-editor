@@ -9,7 +9,7 @@ import { compareLines } from './compare-lines'
 import { type BufferFile, type BufferLine, liveTextOf, type Source, sourceOf } from './diff-buffer'
 import { partsAfter } from './excerpts'
 import { sayAtCursor } from './read-only'
-import { isRedrawn, type Typed, typed } from './redrawn'
+import { isChangingLines, isRedrawn, type Typed, typed } from './redrawn'
 import { foldOfSection } from './typst-folding'
 import { typstTokens } from './typst-syntax'
 import type { UndoAcross } from './undo'
@@ -199,7 +199,9 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     const { doc } = tr.startState
     const [first] = excerptsIn(sections, from, to)
     // Emptying lines leaves one to type in, which has to be above a closed file that stays between them.
-    const isLeavingLine = !insert && from === doc.lineAt(from).from && to === doc.lineAt(to).to && sections.some((s) => s.isClosed && s.from > from && s.from <= to)
+    // Up to the start of an empty line, that line isn't selected.
+    const isToLineEnd = to === doc.lineAt(to).to && (tr.annotation(isChangingLines) || to > doc.lineAt(to).from)
+    const isLeavingLine = !insert && from === doc.lineAt(from).from && isToLineEnd && sections.some((s) => s.isClosed && s.from > from && s.from <= to)
     for (const excerpt of isBetween && isReplacingAll ? [] : excerptsIn(sections, from, to)) {
       const { file } = excerpt.section
       const { path } = file
@@ -346,6 +348,20 @@ export const foldedTextIn = (section: Section): ShownText | null => (section.fil
 /** Whether any of a range is the line of a closed file, which is not part of any text. */
 export const isInClosed = (state: EditorState, from: number, to: number) =>
   !!state.field(sectionsIn, false)?.some((section) => section.isClosed && from <= endOf(section) && Math.max(to, from + 1) > section.from)
+
+/** The text of a range as it is copied, without the lines of closed files. */
+export function copiedText(state: EditorState, from: number, to: number): string {
+  let text = ''
+  let at = from
+  for (const section of state.field(sectionsIn, false) ?? []) {
+    const end = endOf(section)
+    if (!section.isClosed || to <= section.from || end < from) continue
+    // The last line goes with the line break above it.
+    text += state.sliceDoc(at, to <= end ? Math.max(section.from - 1, at) : Math.max(section.from, at))
+    at = Math.min(end + 1, to)
+  }
+  return text + state.sliceDoc(at, to)
+}
 
 /** Its text before the changes, or the one that isn't shown. */
 const oldTextIn = ({ file }: Section) => ('before' in file ? file.before.id : 'id' in file ? file.id : undefined)

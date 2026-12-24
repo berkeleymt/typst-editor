@@ -20,7 +20,7 @@ import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@
 import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { type FileMark, fileMarks, offsetOf, type Place, popupsInside, showMarks } from '@/lib/marks'
-import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, isInClosed, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
+import { copiedText, editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, isInClosed, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
@@ -28,7 +28,7 @@ import { lineEndingInText, typstSyntax } from '@/lib/typst-syntax'
 import { type FileAt, fileAt, fileFolds, typstFolding } from '@/lib/typst-folding'
 import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
-import { numbering } from '@/lib/vim'
+import { beforeVim, numbering } from '@/lib/vim'
 import { IconButton } from './button'
 import { changeGutter } from './change-gutter'
 import { codeColors, codeTheme } from './code-theme'
@@ -330,30 +330,38 @@ const undoButtons = (undo: (change: ShownChange) => void): Extension => [
 ]
 
 /** Vim opens a line above by going to the end of the one before, which at the top of an excerpt is in another one. */
-const openAtTop = Prec.highest(
-  EditorView.domEventHandlers({
-    keydown(event, view) {
-      const cm = getCM(view)
-      const state = cm?.state.vim
-      if (event.key !== 'O' || event.ctrlKey || event.metaKey || !cm || !state || state.insertMode || state.visualMode) return false
-      const { from, to } = view.state.doc.lineAt(view.state.selection.main.head)
-      const sections = view.state.field(sectionsIn)
-      const { inputState } = state
-      if (!inputState.operator && /^\d*$/.test(inputState.keyBuffer.join('')) && isInClosed(view.state, from, to)) {
-        inputState.keyBuffer = []
-        inputState.prefixRepeat = []
-        // Refused, saying why.
-        view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
-        return true
-      }
-      if (inputState.operator || inputState.keyBuffer.length > 0) return false
-      if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
-      view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
-      Vim.handleKey(cm, 'i', 'user')
-      return true
-    },
-  }),
-)
+function openAtTop(view: EditorView, key: string): boolean {
+  const cm = getCM(view)
+  const state = cm?.state.vim
+  if (key !== 'O' || !cm || !state || state.insertMode || state.visualMode) return false
+  const { from, to } = view.state.doc.lineAt(view.state.selection.main.head)
+  const sections = view.state.field(sectionsIn)
+  const { inputState } = state
+  if (!inputState.operator && /^\d*$/.test(inputState.keyBuffer.join('')) && isInClosed(view.state, from, to)) {
+    inputState.keyBuffer = []
+    inputState.prefixRepeat = []
+    // Refused, saying why.
+    view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
+    // What a macro types next would go in the wrong place if it weren't tried here.
+    if (Vim.getVimGlobalState_().macroModeState.isPlaying) Vim.handleKey(cm, 'i', 'user')
+    return true
+  }
+  if (inputState.operator || inputState.keyBuffer.length > 0) return false
+  if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
+  view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
+  Vim.handleKey(cm, 'i', 'user')
+  return true
+}
+
+/** For keys that are typed, and for those that a macro plays. */
+const takeKeys = (take: (view: EditorView, key: string) => boolean) => [
+  beforeVim.of(take),
+  Prec.highest(
+    EditorView.domEventHandlers({
+      keydown: (event, view) => !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !(event.shiftKey && event.key.length > 1) && take(view, event.key),
+    }),
+  ),
+]
 
 const isClosedAt = (state: EditorState, at: number) => !!state.field(sectionsIn).findLast(({ from }) => from <= at)?.isClosed
 const isOnClosed = (state: EditorState) => isClosedAt(state, state.selection.main.head)
@@ -373,36 +381,37 @@ const closedRows = (open: (view: EditorView) => boolean) => [
     const isSelected = ({ from }: Section) => state.selection.ranges.some((range) => range.from <= from && range.to > from)
     return Decoration.set(state.field(sectionsIn).flatMap((section) => (section.isClosed && isSelected(section) ? selectedFile.range(section.from) : [])))
   }),
-  Prec.highest(
-    EditorView.domEventHandlers({
-      keydown(event, view) {
-        if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || !isOnClosed(view.state)) return false
-        if (event.shiftKey && event.key.length > 1) return false
-        const cm = getCM(view)
-        const vim = cm?.state.vim
-        const input = vim?.inputState
-        const keys = input?.keyBuffer.join('') ?? ''
-        const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
-        if (input?.operator || (keys && !hasCount)) return false
-        // Through Vim's own keys, for a macro to have it.
-        const openFile = () => {
-          if (!cm || !vim || vim.insertMode) return open(view)
-          for (const key of 'zo') Vim.handleKey(cm, key, 'user')
-          return true
-        }
-        if (event.key === 'Enter') return !event.shiftKey && !vim?.visualMode && !hasCount && openFile()
-        if (!vim || !input || vim.insertMode) {
-          if (event.key === 'ArrowLeft') return cursorLineUp(view)
-          return event.key === 'ArrowRight' && cursorLineDown(view)
-        }
-        if (!sideways.has(event.key) || (event.key === '0' && hasCount)) return false
-        input.keyBuffer = []
-        input.prefixRepeat = []
-        if (!vim.visualMode && (event.key === 'l' || event.key === 'ArrowRight')) openFile()
-        return true
-      },
-    }),
-  ),
+  EditorView.clipboardOutputFilter.of((text, state) => {
+    if (!state.field(sectionsIn).some(({ isClosed }) => isClosed)) return text
+    const { ranges } = state.selection
+    if (ranges.every(({ empty }) => empty)) return isOnClosed(state) ? '' : text
+    return ranges.flatMap(({ from, to, empty }) => (empty ? [] : [copiedText(state, from, to)])).join(state.lineBreak)
+  }),
+  takeKeys((view, key) => {
+    if (!isOnClosed(view.state)) return false
+    const cm = getCM(view)
+    const vim = cm?.state.vim
+    const input = vim?.inputState
+    const keys = input?.keyBuffer.join('') ?? ''
+    const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
+    if (input?.operator || (keys && !hasCount)) return false
+    // Through Vim's own keys, for a macro to have it.
+    const openFile = () => {
+      if (!cm || !vim || vim.insertMode) return open(view)
+      for (const key of 'zo') Vim.handleKey(cm, key, 'user')
+      return true
+    }
+    if (key === 'Enter') return !vim?.visualMode && !hasCount && openFile()
+    if (!vim || !input || vim.insertMode) {
+      if (key === 'ArrowLeft') return cursorLineUp(view)
+      return key === 'ArrowRight' && cursorLineDown(view)
+    }
+    if (!sideways.has(key) || (key === '0' && hasCount)) return false
+    input.keyBuffer = []
+    input.prefixRepeat = []
+    if (!vim.visualMode && (key === 'l' || key === 'ArrowRight')) openFile()
+    return true
+  }),
 ]
 
 /** Finding leaves out the characters that closed files are. */
@@ -1007,7 +1016,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
   })
   const showMore = useEffectEvent((path: string, gap: number) => onShowMore?.(path, gap, MORE))
   const extensions = useEffectEvent((): Extension => [
-    openAtTop,
+    takeKeys(openAtTop),
     reading.of(readOnly === undefined ? [] : readOnlyText(readOnly)),
     undoing.of([]),
     isList.of(!isOneFile),
