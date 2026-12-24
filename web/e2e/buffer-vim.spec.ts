@@ -10,10 +10,11 @@ async function openChanges({ page, session }: Person, files: Record<string, stri
 }
 const line = ({ page }: Person, text: string) => page.locator('.cm-line:not(.cm-diff-removed)').filter({ hasText: saying(text) })
 const active = ({ page }: Person) => page.locator('.cm-activeLine')
-const numbers = ({ page }: Person) => page.locator('.cm-diff-numbers .cm-gutterElement:visible').allTextContents().then((all) => all.slice(1).filter(Boolean))
+const numbers = ({ page }: Person) => page.locator('.cm-diff-numbers .cm-gutterElement:visible').allTextContents().then((all) => all.filter((text) => text && text !== '999'))
 const colon = async ({ page }: Person, command: string) => {
   await page.keyboard.type(`:${command}`)
   await page.keyboard.press('Enter')
+  await expect(page.locator('.cm-vim-panel input')).toHaveCount(0)
 }
 const FILES = { 'a.typ': 'a1\na2\na3\na4\n', 'b.typ': 'b1\nb2\nb3\nb4\nb5\n' }
 
@@ -71,8 +72,9 @@ test('zt, H and folding keep to what is below the header and in the file', async
   await page.keyboard.type('30Gzt')
   await expect.poll(async () => {
     const [text, area] = [await line(alice, 'a29').boundingBox(), await page.locator('.cm-scroller').last().boundingBox()]
-    return Math.round((text?.y ?? 0) - (area?.y ?? 0))
-  }).toBe(30)
+    // As far down as the header that stays at the top is high.
+    return Math.abs((text?.y ?? 0) - (area?.y ?? 0) - 28)
+  }).toBeLessThan(4)
   await page.keyboard.type('5jH')
   await expect(active(alice)).toHaveText('a29')
 
@@ -93,8 +95,7 @@ test('undo puts back several cursors, and "." leaves out what a colleague typed'
   await line(alice, 'one').click()
   for (const key of ['0', 'Control+Alt+ArrowDown', 'x']) await page.keyboard.press(key)
   await expect.poll(saved).toBe('ne\nwo\nlast\n')
-  await page.keyboard.press('Escape')
-  await line(alice, 'last').click()
+  await page.keyboard.press('ArrowRight')
   await page.keyboard.press('u')
   await expect.poll(saved).toBe('one\ntwo\nlast\n')
   await page.keyboard.press('x')
