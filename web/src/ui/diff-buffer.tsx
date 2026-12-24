@@ -763,9 +763,10 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
+    // The earlier of two themes wins.
+    look,
     codeTheme,
     popupsInside,
-    look,
     fileMarks,
     language ?? [],
     EditorView.domEventObservers({ compositionend: (_, editor) => void setTimeout(() => settled(editor), 100) }),
