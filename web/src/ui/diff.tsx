@@ -1,10 +1,12 @@
 import * as stylex from '@stylexjs/stylex'
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, type ReactNode, useMemo, useState } from 'react'
 import { Button } from 'react-aria-components'
 
 import { UnfoldVertical } from './icons'
+import { type ConflictRow, conflictRows } from '../lib/conflict-rows'
 import { type DiffRow, diffRows, type Line } from '../lib/diff-rows'
 import { cls, shared } from './styles'
+import { KeepButtons, type Keep } from './conflicts'
 import { color, font, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
@@ -22,6 +24,11 @@ const styles = stylex.create({
   removedWord: { backgroundColor: color.badSoft, borderRadius: radius.inner, boxShadow: `0 0 0 1px ${color.badSoft}` },
   open: { backgroundColor: color.warnSoft },
   openWord: { backgroundColor: color.warnSoft, borderRadius: radius.inner, boxShadow: `0 0 0 1px ${color.warnSoft}` },
+  theirs: { backgroundColor: color.accentSoft },
+  theirsWord: { backgroundColor: color.accentSoft, borderRadius: radius.inner, boxShadow: `0 0 0 1px ${color.accentSoft}` },
+  side: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, minHeight: 28, paddingLeft: 56, paddingRight: 12, color: color.ink3 },
+  sideName: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginRight: 12 },
+  sideButtons: { display: 'inline-flex', gap: 8, flexShrink: 0, fontFamily: font.ui },
   addedSign: { color: color.ok },
   removedSign: { color: color.bad },
   fold: {
@@ -40,7 +47,7 @@ const styles = stylex.create({
   foldHovered: { color: color.ink, backgroundColor: color.pressed },
 })
 
-type Tone = 'plain' | 'added' | 'removed' | 'open'
+type Tone = 'plain' | 'added' | 'removed' | 'open' | 'mine' | 'theirs'
 
 const tones = {
   plain: { sign: '', line: null, word: null, mark: null },
@@ -48,6 +55,8 @@ const tones = {
   removed: { sign: '−', line: styles.removed, word: styles.removedWord, mark: styles.removedSign },
   // The sides of a conflict: neither is the old one, so they look alike.
   open: { sign: '', line: styles.open, word: styles.openWord, mark: null },
+  mine: { sign: '', line: styles.added, word: styles.addedWord, mark: null },
+  theirs: { sign: '', line: styles.theirs, word: styles.theirsWord, mark: null },
 }
 
 function CodeLine({ line, tone, divided }: { line?: Line; tone: Tone; divided?: boolean }) {
@@ -81,12 +90,12 @@ function Fold({ count, onOpen }: { count: number; onOpen: () => void }) {
 }
 
 const CONTEXT = 3
-type Block = { start: number; rows: DiffRow[]; folded: boolean }
+type Block<Row> = { start: number; rows: Row[]; folded: boolean }
 
 /** Cuts the rows into changes with some lines around them, and the long unchanged runs between. */
-function cutBlocks(rows: DiffRow[]): Block[] {
+function cutBlocks<Row extends DiffRow>(rows: Row[]): Block<Row>[] {
   const near = rows.map((_, i) => rows.slice(Math.max(0, i - CONTEXT), i + CONTEXT + 1).some((r) => !r.same))
-  const found: Block[] = []
+  const found: Block<Row>[] = []
   rows.forEach((row, i) => {
     const last = found.at(-1)
     if (last && last.folded === !near[i]) last.rows.push(row)
@@ -105,7 +114,42 @@ type Props = {
 
 /** The two versions side by side. */
 export function Diff({ before, after, isConflict = false }: Props) {
-  const found = useMemo(() => cutBlocks(diffRows(before, after)), [before, after])
+  const rows = useMemo(() => diffRows(before, after), [before, after])
+  const [mine, theirs] = isConflict ? (['open', 'open'] as const) : (['removed', 'added'] as const)
+  return <Columns rows={rows}>{(row) => <Sides row={row} mine={mine} theirs={theirs} />}</Columns>
+}
+
+/** A text with conflicts in it as its two versions side by side. */
+export function Conflicts({ text, onKeep }: { text: string; /** Leave out where it can only be read. */ onKeep?: (line: number, keep: Keep) => void }) {
+  const rows = useMemo(() => conflictRows(text), [text])
+  const head = (side: 'mine' | 'theirs', name: string, line: number) => (
+    <div {...stylex.props(styles.side, side === 'mine' ? styles.added : styles.theirs, side === 'theirs' && styles.divided)}>
+      <span {...stylex.props(styles.sideName)}>{name}</span>
+      {onKeep && (
+        <span role="group" aria-label={side === 'mine' ? 'Conflict, this session' : 'Conflict, other version'} {...stylex.props(styles.sideButtons)}>
+          <KeepButtons side={side} onKeep={(keep) => onKeep(line, keep)} />
+        </span>
+      )}
+    </div>
+  )
+  return (
+    <Columns<ConflictRow> rows={rows}>
+      {(row) =>
+        row.starts ? (
+          <>
+            {head('mine', row.starts.mine, row.starts.line)}
+            {head('theirs', row.starts.theirs, row.starts.line)}
+          </>
+        ) : (
+          <Sides row={row} mine="mine" theirs="theirs" />
+        )
+      }
+    </Columns>
+  )
+}
+
+function Columns<Row extends DiffRow>({ rows, children }: { rows: Row[]; children: (row: Row) => ReactNode }) {
+  const found = useMemo(() => cutBlocks(rows), [rows])
   const [opened, setOpened] = useState<Set<number>>(new Set())
 
   return (
@@ -115,7 +159,11 @@ export function Diff({ before, after, isConflict = false }: Props) {
           block.folded && !opened.has(block.start) ? (
             <Fold key={block.start} count={block.rows.length} onOpen={() => setOpened(new Set(opened).add(block.start))} />
           ) : (
-            <Fragment key={block.start}>{splitRows(block, isConflict)}</Fragment>
+            <Fragment key={block.start}>
+              {block.rows.map((row, i) => (
+                <Fragment key={block.start + i}>{children(row)}</Fragment>
+              ))}
+            </Fragment>
           ),
         )}
       </div>
@@ -135,11 +183,11 @@ export function PlainText({ text }: { text: string }) {
   )
 }
 
-function splitRows({ rows, start }: Block, isConflict: boolean) {
-  return rows.map((row, i) => (
-    <Fragment key={start + i}>
-      <CodeLine line={row.before} tone={row.same ? 'plain' : isConflict ? 'open' : 'removed'} />
-      <CodeLine line={row.after} tone={row.same ? 'plain' : isConflict ? 'open' : 'added'} divided />
-    </Fragment>
-  ))
+function Sides({ row, mine, theirs }: { row: DiffRow; mine: Tone; theirs: Tone }) {
+  return (
+    <>
+      <CodeLine line={row.before} tone={row.same ? 'plain' : mine} />
+      <CodeLine line={row.after} tone={row.same ? 'plain' : theirs} divided />
+    </>
+  )
 }

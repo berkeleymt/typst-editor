@@ -14,7 +14,7 @@ import { compareWith } from '../lib/changes'
 import { typstFolding } from '../lib/typst-folding'
 import { lineEndingInText, typstSyntax } from '../lib/typst-syntax'
 import { changeGutter } from './change-gutter'
-import { conflicts } from './conflicts'
+import { conflicts, type Keep, settleAt } from './conflicts'
 import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from '../lib/read-only'
@@ -31,6 +31,8 @@ export type EditorHandle = {
   run: (command: Command) => void
   /** Puts Typst markup on a line of its own: the cursor's if that is blank, else a new one below it and any code around it. */
   insertLine: (line: string) => void
+  /** Settles the conflict that starts on this line. */
+  settle: (line: number, keep: Keep) => void
 }
 
 type Props = {
@@ -110,6 +112,7 @@ export function CodeEditor({ handle, text, path = '', saved, jumps, awareness, r
       editor.focus()
       command(editor)
     },
+    settle: (line, keep) => view.current && settleAt(view.current, line, keep),
     insertLine: (added) => {
       const editor = view.current
       if (!editor) return

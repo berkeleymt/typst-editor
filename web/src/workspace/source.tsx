@@ -1,11 +1,12 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { type ComponentProps, type Ref, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
+import { type ComponentProps, type Ref, type RefObject, useCallback, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
 import type { User } from '../lib/colleagues'
+import { conflictsIn } from '../lib/conflict-markers'
 import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
 import type { LiveFile, SessionSocket } from '../lib/live'
@@ -15,6 +16,8 @@ import { useResource } from '../lib/use-resource'
 import { typstLanguage } from '../lsp/client'
 import { relative } from '../lsp/files'
 import { CodeEditor, type EditorHandle } from '../ui/code-editor'
+import type { Keep } from '../ui/conflicts'
+import { Conflicts } from '../ui/diff'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
 import { personColor } from '../ui/person'
@@ -22,6 +25,9 @@ import { shared } from '../ui/styles'
 import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
+  live: { position: 'relative', height: '100%' },
+  fill: { position: 'absolute', inset: 0 },
+  hidden: { visibility: 'hidden' },
   imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.strip },
   image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', outline: `1px solid ${color.lineStrong}` },
 })
@@ -86,6 +92,8 @@ export type LiveSourceHandle = {
 }
 
 type LiveProps = EditorOptions & {
+  /** Show the versions in conflict beside each other instead of the text. */
+  isSideBySide: boolean
   handle?: Ref<LiveSourceHandle>
   socket: SessionSocket
   path: string
@@ -98,7 +106,7 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, savedView, editor, ...options }: LiveProps) {
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, savedView, editor, isSideBySide, ...options }: LiveProps) {
   useImperativeHandle(
     handle,
     () => ({
@@ -143,7 +151,42 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, sa
 
   if (state === 'gone') return <NotText path={path} />
   if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
-  return text && awareness && document && <CodeEditor {...options} saved={{ by: savedView, id: { document } }} handle={editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return (
+    text &&
+    awareness &&
+    document && (
+      <div {...stylex.props(styles.live)}>
+        {/* Kept, as picking a side is an edit there, and to come back to it as it was. */}
+        <div {...stylex.props(styles.fill, isSideBySide && styles.hidden)}>
+          <CodeEditor {...options} saved={{ by: savedView, id: { document } }} handle={editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+        </div>
+        {isSideBySide && (
+          <div {...stylex.props(styles.fill)}>
+            <SideBySide text={text} onKeep={options.readOnly ? undefined : (line, keep) => editor.current?.settle(line, keep)} />
+          </div>
+        )}
+      </div>
+    )
+  )
+}
+
+function SideBySide({ text, onKeep }: { text: Y.Text; onKeep?: (line: number, keep: Keep) => void }) {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      text.observe(changed)
+      return () => text.unobserve(changed)
+    },
+    [text],
+  )
+  const now = useSyncExternalStore(subscribe, () => text.toString())
+  const isBroken = useMemo(() => /^(<{4,}|>{4,})/m.test(now) && conflictsIn(now.split('\n')).length === 0, [now])
+  if (isBroken)
+    return (
+      <EmptyState icon={<FileText size={20} />} title="The conflict markers are broken">
+        Go back to the text to fix them, or mark the conflict as resolved.
+      </EmptyState>
+    )
+  return <Conflicts text={now} onKeep={onKeep} />
 }
 
 /** A file of the session, open for as long as the component is there. */

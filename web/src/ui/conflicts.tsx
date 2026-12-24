@@ -18,7 +18,7 @@ const styles = stylex.create({
   theirsHovered: { backgroundColor: color.accentSoft },
 })
 
-type Keep = 'mine' | 'theirs' | 'both'
+export type Keep = 'mine' | 'theirs' | 'both'
 /** The lines of a conflict in the editor, each with what it is. */
 type Conflict = { line: number; is: 'open' | 'mine' | 'between' | 'theirs' | 'close' }[]
 
@@ -55,6 +55,28 @@ function settle(view: EditorView, conflict: Conflict, keep: Keep) {
   asOwnStep(view, () => view.dispatch({ changes, userEvent: 'conflict' }))
 }
 
+/** Settles the conflict that has one of its outer markers on `line`. */
+export function settleAt(view: EditorView, line: number, keep: Keep) {
+  const conflict = conflictsOf(view.state).find((found) => found[0].line === line || found.at(-1)!.line === line)
+  if (conflict) settle(view, conflict, keep)
+}
+
+/** What settles a conflict, on one of its sides. */
+export function KeepButtons({ side, onKeep }: { side: 'mine' | 'theirs'; onKeep: (keep: Keep) => void }) {
+  const [look, hovered] = side === 'mine' ? [styles.mine, styles.mineHovered] : [styles.theirs, styles.theirsHovered]
+  const button = (label: string, keep: Keep) => (
+    <Button onPress={() => onKeep(keep)} className={(s) => cls(styles.button, look, (s.isHovered || s.isPressed) && hovered, s.isFocusVisible && shared.focus)}>
+      {label}
+    </Button>
+  )
+  return (
+    <>
+      {button('Use this', side)}
+      {side === 'mine' && button('Keep both', 'both')}
+    </>
+  )
+}
+
 const roots = new WeakMap<HTMLElement, Root>()
 
 /** The buttons at the end of a marker's line. */
@@ -74,26 +96,14 @@ class Buttons extends WidgetType {
     dom.className = 'cm-conflictButtons'
     dom.setAttribute('role', 'group')
     dom.setAttribute('aria-label', this.side === 'mine' ? 'Conflict, this session' : 'Conflict, other version')
-    const then = (keep: Keep) => () => {
+    const then = (keep: Keep) => {
       const { number } = view.state.doc.lineAt(view.posAtDOM(dom))
-      const conflict = conflictsOf(view.state).find((found) => found.at(this.side === 'mine' ? 0 : -1)!.line === number)
-      if (conflict) settle(view, conflict, keep)
+      settleAt(view, number, keep)
       view.focus()
     }
     const root = createRoot(dom)
     roots.set(dom, root)
-    const [look, hovered] = this.side === 'mine' ? [styles.mine, styles.mineHovered] : [styles.theirs, styles.theirsHovered]
-    const button = (label: string, keep: Keep) => (
-      <Button onPress={then(keep)} className={(s) => cls(styles.button, look, (s.isHovered || s.isPressed) && hovered, s.isFocusVisible && shared.focus)}>
-        {label}
-      </Button>
-    )
-    root.render(
-      <>
-        {button('Use this', this.side)}
-        {this.side === 'mine' && button('Keep both', 'both')}
-      </>,
-    )
+    root.render(<KeepButtons side={this.side} onKeep={then} />)
     return dom
   }
 
