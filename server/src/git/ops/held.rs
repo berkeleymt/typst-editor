@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use super::{
     Documents, Entry, Open, editor_signature, file_at, is_folder,
-    markers::{first_leftover, with_conflicts, with_mains},
+    markers::{first_leftover, has_marker, with_conflicts, with_mains},
     name_after, tree_of, with_entries,
 };
 
@@ -34,14 +34,19 @@ pub struct Held {
     /// The session's, from before the conflict was put into the file.
     pub mine: Option<Entry>,
     pub theirs: Option<Entry>,
+    /// Its markers were taken out. It is kept for when an undo brings them back.
+    pub is_settled: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Line {
     path: String,
     name: String,
+    #[serde(default)]
     is_main: bool,
     theirs_path: Option<String>,
+    #[serde(default)]
+    is_settled: bool,
 }
 
 /// The conflicts kept in `commit`.
@@ -69,6 +74,7 @@ pub(super) fn read(repo: &Repository, commit: Option<Oid>) -> Result<Vec<Held>> 
                 base: side("base"),
                 mine: side("mine"),
                 theirs: side("theirs"),
+                is_settled: line.is_settled,
             })
         })
         .collect()
@@ -87,6 +93,7 @@ pub(super) fn write(repo: &Repository, held: &[Held]) -> Result<Option<Oid>> {
             name: held.name.clone(),
             is_main: held.is_main,
             theirs_path: held.theirs_path.clone(),
+            is_settled: held.is_settled,
         };
         message.push_str(&serde_json::to_string(&line)?);
         message.push('\n');
@@ -115,10 +122,34 @@ pub(super) fn renamed(held: Vec<Held>, names: &Documents) -> Vec<Held> {
         .collect()
 }
 
+/// `held` without the names that main, whose files are these, no longer has for
+/// them, as it calls them what the session does.
+pub(super) fn named_alike(held: Vec<Held>, main: &Tree) -> Vec<Held> {
+    let is_alike = |held: &Held| {
+        let theirs = held.theirs_path.as_ref().filter(|_| held.is_main);
+        theirs.is_some_and(|theirs| {
+            file_at(main, theirs).is_none() && file_at(main, &held.path).is_some()
+        })
+    };
+    held.into_iter()
+        .filter_map(|held| match is_alike(&held) {
+            true if held.is_about_name() => None,
+            true => Some(Held {
+                theirs_path: None,
+                ..held
+            }),
+            false => Some(held),
+        })
+        .collect()
+}
+
 impl Held {
     /// All three versions, if each is a text, which markers can show. Of a file
-    /// that both sides added everything clashes.
+    /// that both sides added everything clashes. An SVG is only shown as an image.
     pub(super) fn texts(&self, repo: &Repository) -> Option<[String; 3]> {
+        if self.path.to_ascii_lowercase().ends_with(".svg") {
+            return None;
+        }
         let (mine, theirs) = (text(repo, self.mine?)?, text(repo, self.theirs?)?);
         let base = self
             .base
@@ -127,7 +158,7 @@ impl Held {
     }
 
     /// Whether the two versions only have another name.
-    fn is_about_name(&self) -> bool {
+    pub(super) fn is_about_name(&self) -> bool {
         let id = |entry: Option<Entry>| entry.map(|(id, _)| id);
         self.theirs_path.is_some() && id(self.mine) == id(self.theirs)
     }
@@ -169,11 +200,27 @@ impl Held {
     }
 }
 
-/// The conflicts among `held` that aren't settled with these files.
-pub(super) fn unsettled(repo: &Repository, held: Vec<Held>, ours: &Tree) -> Vec<Held> {
-    let mut held = held;
-    held.retain(|held| held.left(repo, ours).is_some());
-    held
+/// `held` as they are with these files. A choice that was made goes, as no undo
+/// takes that back.
+pub(super) fn updated(repo: &Repository, held: Vec<Held>, ours: &Tree) -> Vec<Held> {
+    let update = |held: Held| {
+        let now = file_at(ours, &held.path);
+        let is_settled = match held.texts(repo).filter(|_| !held.is_about_name()) {
+            Some(versions) if held.is_settled => {
+                !has_marker(&versions, &held.name, &text(repo, now?)?)
+            }
+            Some(_) => {
+                now?;
+                held.left(repo, ours).is_none()
+            }
+            None => {
+                held.left(repo, ours)?;
+                false
+            }
+        };
+        Some(Held { is_settled, ..held })
+    };
+    held.into_iter().filter_map(update).collect()
 }
 
 /// What is left to do about a conflict.

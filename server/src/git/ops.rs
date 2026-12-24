@@ -772,8 +772,13 @@ pub fn settle(
         return Ok(Some((open.without_held(repo, path)?, renamed)));
     }
     let mut files = vec![(held.path.clone(), held.theirs)];
+    // Only the name clashes then, so what the file says by now stays.
+    let theirs = match held.is_about_name() {
+        true => file_entry(repo, open.id, &held.path)?,
+        false => held.theirs,
+    };
     if let Some(to) = held.theirs_path.filter(|to| *to != held.path) {
-        files = vec![(held.path.clone(), None), (to.clone(), held.theirs)];
+        files = vec![(held.path.clone(), None), (to.clone(), theirs)];
         renamed.insert(held.path, Document::MovedTo(to));
     }
     Ok(Some((put_back(repo, open, &files, author)?, renamed)))
@@ -803,7 +808,7 @@ pub fn rebase(
     main_name: &str,
 ) -> Result<std::result::Result<Rebased, CantRebase>> {
     let trees = Trees::read(repo, open)?;
-    let mut all_held = open.held(repo)?;
+    let mut all_held = open.all_held(repo)?;
     let (mut base, mut ours) = (trees.base.clone(), trees.ours.clone());
     let (mut renamed, mut put_in) = (Documents::new(), Vec::new());
     let (mut broken, mut other) = (Vec::new(), Vec::new());
@@ -816,7 +821,9 @@ pub fn rebase(
         let theirs = main_at.and_then(|path| file_at(&trees.main, path));
         let mut mine = ours_at.and_then(|path| file_at(&trees.ours, path));
         let had = all_held.iter().position(|held| held.path == path);
-        let had = had.map(|at| all_held.remove(at));
+        let had = had
+            .map(|at| all_held.remove(at))
+            .filter(|held| !held.is_settled);
         let held = match had {
             Some(had) if !had.is_main => {
                 other.push(path);
@@ -833,16 +840,21 @@ pub fn rebase(
                         continue;
                     }
                     let mode = mine.map_or(FileMode::Blob.into(), |(_, mode)| mode);
-                    mine = Some((repo.blob(without.as_bytes())?, mode));
                     let was = clash.base.as_deref();
                     let was = was.and_then(|path| file_at(&trees.base, path));
-                    text = match (was.map(|was| held::text(repo, was)), theirs) {
-                        (Some(Some(was)), Some(theirs)) => match held::text(repo, theirs) {
-                            Some(new) => Some(markers::redrawn(&was, &new, &now, main_name)?),
-                            None => None,
-                        },
-                        _ => None,
-                    };
+                    let was = was.and_then(|was| held::text(repo, was));
+                    let new = theirs.and_then(|theirs| held::text(repo, theirs));
+                    let mut session = without;
+                    if let Some(was) = was {
+                        match new {
+                            Some(new) => {
+                                text = Some(markers::redrawn(&was, &new, &now, main_name)?);
+                            }
+                            // Nothing to put what was typed on main's side beside.
+                            None => session = markers::taken_out(&was, &now)?.1,
+                        }
+                    }
+                    mine = Some((repo.blob(session.as_bytes())?, mode));
                 }
                 let theirs_path = theirs_path(&clash).map(str::to_owned);
                 (
@@ -865,6 +877,7 @@ pub fn rebase(
                     base: was.and_then(|path| file_at(&trees.base, path)),
                     mine,
                     theirs,
+                    is_settled: false,
                 };
                 let text = held.marked(repo)?;
                 put_in.push((path.clone(), main_at.map(str::to_owned)));
@@ -904,7 +917,7 @@ pub fn rebase(
         return Ok(Err(CantRebase::Other(other)));
     }
     all_held.sort_by(|a, b| a.path.cmp(&b.path));
-    let held = held::unsettled(repo, all_held, &ours);
+    let held = held::updated(repo, all_held, &ours);
     let main = repo.find_commit(open.main)?;
     Ok(Ok(Rebased {
         open: Open::on(repo, &main, &base, &ours, &held)?,
@@ -942,7 +955,7 @@ pub fn take_folder(repo: &Repository, open: Open, path: &str) -> Result<Option<R
     let ours = with_mains(trees.ours.clone(), clash.ours())?;
     let main = repo.find_commit(open.main)?;
     Ok(Some(Resolved {
-        open: Open::on(repo, &main, &base, &ours, &open.held(repo)?)?,
+        open: Open::on(repo, &main, &base, &ours, &open.all_held(repo)?)?,
         renamed: Documents::new(),
         main_path: Some(main_at),
     }))
