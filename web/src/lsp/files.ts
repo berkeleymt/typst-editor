@@ -1,5 +1,6 @@
 /** Completes the workspace's file names inside strings like `image("…")`; tinymist can't list files in a browser. */
 import { type Completion, type CompletionContext, type CompletionResult, insertCompletionText, pickedCompletion } from '@codemirror/autocomplete'
+import type { EditorState } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 
 export const IMAGE = /\.(png|jpe?g|gif|webp|svg|pdf)$/i
@@ -33,15 +34,20 @@ function replaceString(view: EditorView, completion: Completion, from: number, t
   })
 }
 
-export function completeFiles(path: string, files: () => string[]) {
+export type TextBefore = (state: EditorState, pos: number) => string
+const textBefore: TextBefore = (state, pos) => state.sliceDoc(0, pos)
+
+/** `before` gives the text of the file up to a position. */
+export function completeFiles(path: string, files: () => string[], before: TextBefore = textBefore) {
   return (context: CompletionContext): CompletionResult | null => {
     const { state, pos } = context
-    const typed = /"([^"]*)$/.exec(state.sliceDoc(state.doc.lineAt(pos).from, pos))?.[1]
+    const text = before(state, pos)
+    const typed = /"([^"\n]*)$/.exec(text.slice(text.lastIndexOf('\n') + 1))?.[1]
     if (typed === undefined || typed.startsWith('@')) return null
     const from = pos - typed.length
     // The call may start on a line above.
-    const before = state.sliceDoc(Math.max(0, from - 200), from - 1)
-    const wanted = PLACES.find(([place]) => place.test(before))?.[1]
+    const call = text.slice(0, -typed.length - 1).slice(-200)
+    const wanted = PLACES.find(([place]) => place.test(call))?.[1]
     if (!wanted) return null
     const fromRoot = typed.startsWith('/')
     const folder = path.split('/').slice(0, -1)

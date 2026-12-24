@@ -111,9 +111,11 @@ function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isE
     return (h - a) * (head - anchor) < 0 ? EditorSelection.cursor(h) : EditorSelection.range(a, h)
   })
   const { head } = ranges[selection.mainIndex]
+  const moved = EditorSelection.create(ranges, selection.mainIndex)
   return {
     changes,
-    selection: EditorSelection.create(ranges, selection.mainIndex),
+    // Setting it closes completions, so not when it stays where it is.
+    selection: moved.eq(state.selection.map(changes)) ? undefined : moved,
     effects: [
       setSections.of(next),
       ...folded.filter((f) => !isIn(folds, f)).map((f) => unfoldEffect.of(f)),

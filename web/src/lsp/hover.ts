@@ -4,12 +4,12 @@
  * with its type, which the signature already says.
  */
 import { LSPPlugin } from '@codemirror/lsp-client'
-import type { Text } from '@codemirror/state'
 import { type EditorView, hoverTooltip, type Tooltip } from '@codemirror/view'
 import { marked, type Token } from 'marked'
 
-type Position = { line: number; character: number }
-type Hover = { contents: string; range?: { start: Position; end: Position } }
+import { offsetAt, type Range } from './positions'
+
+type Hover = { contents: string; range?: Range }
 type Docs = { signature: string | null; about: string; parameters: { name: string; about: string }[]; links: string }
 
 const isCode = (token: Token | undefined, lang: string) => token?.type === 'code' && token.lang === lang
@@ -89,11 +89,6 @@ function render(plugin: LSPPlugin, { signature, about, parameters, links }: Docs
   return dom
 }
 
-function offset(doc: Text, { line, character }: Position) {
-  const { from, to } = doc.line(Math.min(line + 1, doc.lines))
-  return Math.min(from + character, to)
-}
-
 async function docsAt(view: EditorView, pos: number): Promise<Tooltip | null> {
   // On something shown between the lines, the position is that of the code after it.
   if (view.contentDOM.querySelector(':scope > [contenteditable=false]:hover')) return null
@@ -109,8 +104,8 @@ async function docsAt(view: EditorView, pos: number): Promise<Tooltip | null> {
   if (!docs.signature && !docs.about && !docs.links && docs.parameters.length === 0) return null
   const { doc } = view.state
   return {
-    pos: hover.range ? offset(doc, hover.range.start) : pos,
-    end: hover.range ? offset(doc, hover.range.end) : pos,
+    pos: hover.range ? offsetAt(doc, hover.range.start) : pos,
+    end: hover.range ? offsetAt(doc, hover.range.end) : pos,
     above: true,
     create: () => ({ dom: render(plugin, docs) }),
   }

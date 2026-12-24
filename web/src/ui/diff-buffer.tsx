@@ -26,6 +26,7 @@ import type { SavedView } from '@/lib/tabs'
 import { typstSyntax } from '@/lib/typst-syntax'
 import { sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, type Left, rowAtTop, selectionOf, selectionsLeft, type View } from '@/lib/view'
+import { definitionJumps } from '@/lib/vim'
 import { IconButton } from './button'
 import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
@@ -524,6 +525,8 @@ type Props = {
       onUndo?: undefined
       /** How others see your cursor. */
       user: User
+      /** What helps to write in these files. */
+      language: Extension
       /** Someone here changed these files. */
       onEdit: (paths: string[]) => void
     }
@@ -534,6 +537,7 @@ type Props = {
       /** Offers to take back single changes. */
       onUndo?: (change: ShownChange) => void
       user?: undefined
+      language?: undefined
       onEdit?: undefined
     }
 )
@@ -544,7 +548,7 @@ export type DiffBufferHandle = {
 }
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, user, onEdit, onVimMode, header, below, onShowMore, find, marks, handle }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, user, language, onEdit, onVimMode, header, below, onShowMore, find, marks, handle }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
@@ -701,6 +705,8 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     popupsInside,
     look,
     fileMarks,
+    language ?? [],
+    definitionJumps,
     EditorView.domEventObservers({ compositionend: (_, editor) => void setTimeout(() => settled(editor), 100) }),
     EditorView.updateListener.of((update) => {
       for (const { effects } of update.transactions) for (const effect of effects) if (effect.is(typed)) typedIn(update.view, effect.value)
