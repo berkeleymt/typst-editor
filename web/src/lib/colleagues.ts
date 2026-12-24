@@ -20,34 +20,51 @@ export type Colleague = { user: User; head: number | null; isForward: boolean; s
 const nobody: User = { name: 'Someone', color: 'gray', colorLight: 'lightgray' }
 
 function offsetIn({ text }: LiveText, place: Y.RelativePosition) {
-  const found = Y.createAbsolutePositionFromRelativePosition(place, text.doc!)
-  return found?.type === text ? found.index : null
+  try {
+    const found = Y.createAbsolutePositionFromRelativePosition(place, text.doc!)
+    return found?.type === text ? found.index : null
+  } catch {
+    // Their browser can send anything.
+    return null
+  }
+}
+
+/** Their colors go into a style, so only ones that are nothing but a color count. */
+function userFrom(sent: Partial<User>): User {
+  const color = (key: 'color' | 'colorLight') => (CSS.supports('color', String(sent[key])) ? String(sent[key]) : nobody[key])
+  return { name: String(sent.name ?? nobody.name), color: color('color'), colorLight: color('colorLight') }
 }
 
 export function colleaguesIn(sections: Section[]): Colleague[] {
   return sections.flatMap(({ file }) => {
     const now = liveOf(file)
     if (!now) return []
-    return [...(now.awareness.getStates() as Map<number, Presence>)].flatMap(([client, { user = nobody, cursor }]) => {
+    return [...(now.awareness.getStates() as Map<number, Presence>)].flatMap(([client, { user, cursor }]) => {
       if (client === now.awareness.clientID || !cursor) return []
       const [anchor, head] = [offsetIn(now, cursor.anchor), offsetIn(now, cursor.head)]
       if (anchor === null || head === null) return []
       const selected = anchor === head ? [] : rangesOf(sections, file.path, Math.min(anchor, head), Math.max(anchor, head))
-      return { user, head: rangesOf(sections, file.path, head, head)[0]?.from ?? null, isForward: head > anchor, selected }
+      return { user: user ?? nobody, head: rangesOf(sections, file.path, head, head)[0]?.from ?? null, isForward: head > anchor, selected }
     })
   })
 }
 
-/** Your cursor in the file it is in, and as much of what is selected as is in that file too; null where nothing can be typed. */
+/** Your cursor in the file it is in, and as much of what is selected as is shown around it with no lines left out; null where nothing can be typed. */
 export function cursorIn(sections: Section[], { anchor, head }: { anchor: number; head: number }): { now: LiveText; cursor: Cursor } | null {
   const section = sections.findLast(({ from }) => from <= head)
   const now = section && liveOf(section.file)
   const place = now && placeAt(sections, head)
   if (!place) return null
   const pos = Math.min(Math.max(anchor, section.from), endOf(section))
-  const lines = shownLines(section, 'now')
+  const shown = shownLines(section, 'now')
+  const around = shown.findIndex(({ at, length }) => at <= place.offset && place.offset <= at + length)
+  const isApart = (i: number) => shown[i - 1].at + shown[i - 1].length + 1 !== shown[i].at
+  let [first, end] = [around, around + 1]
+  while (first > 0 && !isApart(first)) first--
+  while (end < shown.length && !isApart(end)) end++
+  const lines = shown.slice(first, end)
   // In a removed line, the selection starts at the one after it.
-  const line = pos < head ? lines.find(({ from, length }) => from + length >= pos)! : lines.findLast(({ from }) => from <= pos)!
+  const line = pos < head ? (lines.find(({ from, length }) => from + length >= pos) ?? lines.at(-1)!) : (lines.findLast(({ from }) => from <= pos) ?? lines[0])
   const at = (offset: number) => Y.createRelativePositionFromTypeIndex(now.text, offset)
   return { now, cursor: { anchor: at(line.at + Math.min(Math.max(pos - line.from, 0), line.length)), head: at(place.offset) } }
 }
@@ -81,7 +98,8 @@ class Caret extends WidgetType {
 
 function drawn({ state }: EditorView): DecorationSet {
   const all: Range<Decoration>[] = []
-  for (const { user, head, isForward, selected } of colleaguesIn(state.field(sectionsIn))) {
+  for (const { user: sent, head, isForward, selected } of colleaguesIn(state.field(sectionsIn))) {
+    const user = userFrom(sent)
     const attributes = { style: `background-color: ${user.colorLight}` }
     for (const { from, to } of selected) {
       const last = state.doc.lineAt(to).number
@@ -137,6 +155,8 @@ class Colleagues {
   /** Shows others where your cursor is, and that it isn't where it was. */
   show(user: User) {
     const { state, hasFocus, dom } = this.view
+    // Its file isn't shown here anymore.
+    if (this.shownIn && !this.followed.has(this.shownIn)) this.hide()
     if (!hasFocus || !dom.ownerDocument.hasFocus()) return
     const found = cursorIn(state.field(sectionsIn), state.selection.main)
     const awareness = found?.now.awareness ?? null
