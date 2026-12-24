@@ -50,7 +50,17 @@ defineJump(']d', (view) => {
   if (end > head) view.dispatch({ selection: { anchor: end } })
   return nextMark(view)
 })
-defineJump('[d', goToMark(previousDiagnostic))
+const previousMark = goToMark(previousDiagnostic)
+defineJump('[d', (view) => {
+  const { head } = view.state.selection.main
+  let isPastEnd = false
+  // One that ends right before the cursor is left out otherwise.
+  forEachDiagnostic(view.state, (_, from, to) => {
+    if (from < head && to === head) isPastEnd = true
+  })
+  if (isPastEnd && head < view.state.doc.length) view.dispatch({ selection: { anchor: head + 1 } })
+  return previousMark(view)
+})
 
 /** Popups stay between the editor's left and right edges, so they don't cover the panels beside it. */
 export const popupsInside: Extension = [
