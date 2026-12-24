@@ -1,11 +1,12 @@
+import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
 import { diffRows, type DiffRow, type Line } from './diff-rows'
 import { type Parts, partsOf, type Shown } from './excerpts'
 import type { TextId } from './view'
 
-/** A text that can be typed in, shared with everyone who has it open. */
-export type LiveText = { id: { document: string }; text: Y.Text }
+/** A text that can be typed in, shared with everyone who has it open. `awareness` has their cursors in it. */
+export type LiveText = { id: { document: string }; text: Y.Text; awareness: Awareness }
 /** A text that never changes. */
 export type FrozenText = { id: Exclude<TextId, { document: string }>; text: string }
 
@@ -34,7 +35,8 @@ export type BufferFile<Now extends LiveText | FrozenText = LiveText | FrozenText
 
 const isLive = (text: LiveText | FrozenText): text is LiveText => typeof text.text !== 'string'
 
-export const liveTextOf = (file: BufferFile): Y.Text | null => ('now' in file && isLive(file.now) ? file.now.text : null)
+export const liveOf = (file: BufferFile): LiveText | null => ('now' in file && isLive(file.now) ? file.now : null)
+export const liveTextOf = (file: BufferFile): Y.Text | null => liveOf(file)?.text ?? null
 
 /** A file's text at a moment, and which parts of it are shown. */
 export type Source = { text: string; parts: Parts }

@@ -1,4 +1,5 @@
 import { EditorState, type TransactionSpec } from '@codemirror/state'
+import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
 import { endOf, gapsOf, placeAt, positionOf } from '../../src/lib/buffer-edit.ts'
@@ -10,7 +11,7 @@ import { UndoAcross } from '../../src/lib/undo.ts'
 export function live(text: string, doc = new Y.Doc()): Shown<LiveText> {
   const shared = doc.getText('content')
   if (text) shared.insert(0, text)
-  return { id: { document: doc.guid }, text: shared, excerpts: 'all' }
+  return { id: { document: doc.guid }, text: shared, awareness: new Awareness(doc), excerpts: 'all' }
 }
 export const frozen = (text: string, path = 'a.txt'): Shown<FrozenText> => ({ id: { path, commit: 'old' }, text, excerpts: 'all' })
 

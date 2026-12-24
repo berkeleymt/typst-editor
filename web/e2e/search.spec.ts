@@ -1,13 +1,13 @@
 /** The tab with every place that has some words. */
 import type { Page } from '@playwright/test'
 
-import { expect, type Person, test } from './support/fixtures.ts'
+import { expect, type Person, saying, test, withoutNames } from './support/fixtures.ts'
 
 const results = (page: Page) => page.getByRole('textbox', { name: 'Search results' })
 const words = (page: Page) => page.getByRole('search').getByRole('searchbox')
 const count = (page: Page) => page.getByRole('search').getByRole('status')
 const openTab = (page: Page) => page.getByRole('tab', { selected: true })
-const lines = (page: Page) => page.locator('.cm-line').allTextContents()
+const lines = async (page: Page) => (await page.locator('.cm-line').allTextContents()).map(withoutNames)
 const matches = (page: Page) => page.locator('.cm-diff-match')
 const more = (page: Page) => page.getByRole('button', { name: 'Show more lines' })
 const fileLinks = (page: Page) => page.getByRole('link', { name: /^Open file / }).evaluateAll((all) => [...new Set(all.map((link) => link.getAttribute('aria-label')!.replace('Open file ', '')))])
@@ -27,7 +27,7 @@ async function search({ page }: Person, text: string) {
 const numbered = (count: number, at: Record<number, string>) => Array.from({ length: count }, (_, i) => at[i + 1] ?? `Line ${i + 1}`).join('\n')
 
 async function clickLine(page: Page, text: string) {
-  await page.locator('.cm-line').getByText(text, { exact: true }).click()
+  await page.locator('.cm-line').filter({ hasText: saying(text) }).click()
 }
 
 test('results show every match with the lines around it, and more on request', async ({ startSession }) => {
@@ -82,6 +82,8 @@ test('text that was only just typed is found, and typing in the results reaches 
   await expect.poll(() => lines(page)).toEqual(['First walrus and more', 'Second of Bob', ''])
   await expect(page.getByRole('tab')).toHaveCount(2)
 
+  // What comes this much later is a step of its own to undo.
+  await page.waitForTimeout(600)
   // The list stays while the last match goes, until it is made again.
   await page.locator('.cm-line').first().dblclick({ position: { x: 5, y: 8 } })
   await page.keyboard.press('Home')
@@ -368,4 +370,35 @@ test('replacing leaves files that can only be read, and says so', async ({ start
   await expect(page.getByText("Not in b.csv, which can't be changed here.")).toBeVisible()
   await expect.poll(() => bob.savedText('a.typ')).toBe('otter')
   await expect.poll(async () => (await lines(page)).toSorted()).toEqual(['', 'badger,café', 'otter'])
+})
+
+test("a colleague's cursor shows in the results while its line does", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'a.typ': numbered(20, { 5: 'A badger' }), 'b.typ': 'badger', 'c.typ': 'Nothing' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('c.typ')
+  await search(alice, 'badger')
+  const names = page.locator('.cm-ySelectionInfo')
+  await bob.open('a.typ')
+  await bob.goToEndOf(15)
+  await bob.type('!')
+  await expect.poll(() => alice.savedText('a.typ')).toContain('Line 15!')
+  await expect(names).toHaveCount(0)
+  await more(page).last().click()
+  await expect(page.locator('.cm-line').filter({ hasText: 'Line 15!' }).locator('.cm-ySelectionInfo')).toHaveText('Bob')
+  await bob.switchTo('b.typ')
+  await bob.goToEndOf(1)
+  await expect(page.locator('.cm-line').filter({ hasText: /^badger/ }).locator('.cm-ySelectionInfo')).toHaveText('Bob')
+  await expect(names).toHaveCount(1)
+
+  await clickLine(page, 'A badger')
+  await bob.switchTo('a.typ')
+  await expect(bob.page.locator('.cm-ySelectionInfo')).toHaveText('Alice')
+  // It goes with the file once that has no match.
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+End')
+  await page.keyboard.type('None')
+  await expect.poll(() => bob.savedText('a.typ')).toContain('None')
+  await page.getByRole('button', { name: 'Search again' }).click()
+  await expect.poll(() => fileLinks(page)).toEqual(['b.typ'])
+  await expect(bob.page.locator('.cm-ySelectionInfo')).toHaveCount(0)
 })

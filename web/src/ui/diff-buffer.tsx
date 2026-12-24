@@ -13,6 +13,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
 
 import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
+import { colleagues, type User } from '@/lib/colleagues'
 import { commandOf, matchKeymap } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@/lib/diff-buffer'
 import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
@@ -508,6 +509,8 @@ type Props = {
       files: BufferFile[]
       readOnly?: undefined
       onUndo?: undefined
+      /** How others see your cursor. */
+      user: User
       /** Someone here changed these files. */
       onEdit: (paths: string[]) => void
     }
@@ -517,6 +520,7 @@ type Props = {
       readOnly: string
       /** Offers to take back single changes. */
       onUndo?: (change: ShownChange) => void
+      user?: undefined
       onEdit?: undefined
     }
 )
@@ -527,7 +531,7 @@ export type DiffBufferHandle = {
 }
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, onEdit, onVimMode, header, below, onShowMore, find, handle }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, user, onEdit, onVimMode, header, below, onShowMore, find, handle }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
@@ -696,6 +700,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
         scrolled(update.view)
       })
     }),
+    user ? colleagues(user) : [],
   ])
 
   useEffect(() => {

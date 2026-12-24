@@ -5,6 +5,7 @@ import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
+import type { User } from '../lib/colleagues'
 import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
 import type { LiveFile, SessionSocket } from '../lib/live'
@@ -69,6 +70,15 @@ export function CommittedSource({ workspace, commit, path, blob, savedView, edit
   return shared && <CodeEditor {...options} saved={{ by: savedView, id: shared.id }} handle={editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
 }
 
+/** Your name and color, for beside your cursor in other people's editors. */
+export function useUser(): User {
+  const { data: me } = useSuspenseQuery(meQuery)
+  return useMemo(() => {
+    const own = personColor(me?.id ?? '')
+    return { name: me?.name ?? 'Someone', color: own, colorLight: `color-mix(in oklab, ${own} 25%, transparent)` }
+  }, [me])
+}
+
 export type LiveSourceHandle = {
   path: string
   /** Writes an `#image(…)` for each path below the cursor's line. */
@@ -101,7 +111,6 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, sa
     }),
     [path, editor],
   )
-  const { data: me } = useSuspenseQuery(meQuery)
   const { data: original } = useQuery({
     ...baseFileQuery(socket.workspace, socket.sessionId, base.commit, base.path),
     // Until the new one is here, so the marks don't blink.
@@ -118,11 +127,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, sa
   const awareness = state === 'ready' ? file?.awareness : null
   const document = state === 'ready' ? file?.document?.id : null
 
-  // Your name and color beside your cursor in other people's editors.
-  const user = useMemo(() => {
-    const own = personColor(me?.id ?? '')
-    return { name: me?.name ?? 'Someone', color: own, colorLight: `color-mix(in oklab, ${own} 25%, transparent)` }
-  }, [me])
+  const user = useUser()
   useEffect(() => {
     if (!awareness) return
     awareness.setLocalState({ user })

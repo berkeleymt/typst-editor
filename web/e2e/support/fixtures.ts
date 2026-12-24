@@ -475,3 +475,12 @@ export async function tick(changes: Locator, path: string) {
   await box.locator('xpath=ancestor::label').click()
   await expect(box).toBeChecked({ checked: !wasOn })
 }
+
+/** What a line says, without the names at colleagues' cursors in it. */
+export const withoutNames = (text: string) => text.replace(/\u2060+[^\u2060]+\u2060+/g, '')
+
+/** Matches a line that says this, whoever's cursor is at either end of it. */
+export function saying(text: string) {
+  const name = '(\\u2060+[^\\u2060]+\\u2060+)?'
+  return new RegExp(`^${name}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${name}$`)
+}

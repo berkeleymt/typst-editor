@@ -14,7 +14,7 @@ import { EmptyState } from '@/ui/feedback'
 import { ImageDiff } from '@/ui/image-diff'
 import { shared } from '@/ui/styles'
 import { LineCounts } from './line-counts'
-import { useKeptOpen, useLiveFile } from './source'
+import { useKeptOpen, useLiveFile, useUser } from './source'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({
@@ -47,6 +47,7 @@ type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
 export function ChangesPane({ slug, session, socket, jump, savedView, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
+  const user = useUser()
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   // The files edited here, the last one at the end. They stay until the next commit even without changes, so that none goes away while someone types in it or can still undo.
   const [edited, setEdited] = useState<{ paths: string[]; base: string }>({ paths: [], base: '' })
@@ -87,6 +88,7 @@ export function ChangesPane({ slug, session, socket, jump, savedView, vimKeys, o
         files={files}
         jump={jump.isTab ? undefined : jump}
         savedView={savedView}
+        user={user}
         vimKeys={vimKeys}
         onEdit={(paths) => {
           onEdit()
@@ -141,6 +143,7 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
   const canType = canEdit && !images && !isBinary && before !== undefined && after !== undefined
   const { file, state } = useLiveFile(socket, canType ? path : null, ignore)
   const live = state === 'ready' ? file?.text : null
+  const awareness = state === 'ready' ? file?.awareness : null
   const document = state === 'ready' ? file?.document?.id : null
   const { base_commit } = session
   const kind = change?.kind
@@ -161,11 +164,11 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
     if (!counts && !isKept) return noted('Too much changed in this file to show here.')
     const old = { id, text: before }
     if (kind === 'deleted') return { ...file, kind, before: old }
-    const isLoading = !live || !document
+    const isLoading = !live || !document || !awareness
     // Until it is connected, the text saved last is there to read.
-    const now = isLoading ? { id: { path, blob: blob ?? '' }, text: after, excerpts: 'all' as const } : { id: { document }, text: live, excerpts: 'all' as const }
+    const now = isLoading ? { id: { path, blob: blob ?? '' }, text: after, excerpts: 'all' as const } : { id: { document }, text: live, awareness, excerpts: 'all' as const }
     return kind === 'added' ? { ...file, kind, now, isLoading } : { ...file, kind: 'changed', before: old, now, isLoading }
-  }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live, document, kind, blob, base_commit])
+  }, [path, from, counts, canEdit, images, isUnchanged, isBinary, message, before, after, isSameButEndings, isKept, live, document, awareness, kind, blob, base_commit])
 
   useEffect(() => onLoaded((old) => new Map(old).set(path, read())), [onLoaded, path, read])
   return null

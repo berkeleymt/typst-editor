@@ -1,12 +1,14 @@
 /** Typing right in the "Uncommitted changes" tab. */
 import type { Page } from '@playwright/test'
 
-import { canType, expect, type Person, test } from './support/fixtures.ts'
+import { canType, expect, type Person, saying, test, withoutNames } from './support/fixtures.ts'
 
-const shown = (page: Page) =>
-  page.locator('.cm-line').evaluateAll((lines) =>
+const shown = async (page: Page) => {
+  const all = await page.locator('.cm-line').evaluateAll((lines) =>
     lines.map((line) => `${line.classList.contains('cm-diff-added') ? '+' : line.classList.contains('cm-diff-removed') ? '-' : ' '}${line.textContent}`),
   )
+  return all.map(withoutNames)
+}
 
 /** Opens the changes with these texts saved over the committed ones. */
 async function openChanges({ page, session }: Person, files: Record<string, string>, { isOffline = false } = {}) {
@@ -22,7 +24,7 @@ async function openChanges({ page, session }: Person, files: Record<string, stri
   return buffer
 }
 
-const line = (page: Page, text: string, kind = 'added') => page.locator(`.cm-line.cm-diff-${kind}`).getByText(text, { exact: true })
+const line = (page: Page, text: string, kind = 'added') => page.locator(`.cm-line.cm-diff-${kind}`).filter({ hasText: saying(text) })
 
 for (const keys of ['normal', 'vim']) {
   test(`typing in the changes edits each file, with ${keys} keys`, async ({ startSession }) => {
@@ -34,7 +36,7 @@ for (const keys of ['normal', 'vim']) {
     await bob.open('b.typ')
 
     const typeAtEnd = async (text: string, more: string) => {
-      await page.locator('.cm-line:not(.cm-diff-removed)').getByText(text, { exact: true }).click()
+      await page.locator('.cm-line:not(.cm-diff-removed)').filter({ hasText: saying(text) }).click()
       await page.keyboard.press('End')
       if (keys === 'vim') await page.keyboard.press('a')
       // All at once, as undo takes typing back in parts if it paused on the way.
@@ -46,7 +48,7 @@ for (const keys of ['normal', 'vim']) {
     await typeAtEnd('Beta new', ' too')
     await expect.poll(() => alice.savedText('a.typ')).toBe('One\nTwo new\nThree more\n')
     await expect.poll(() => alice.savedText('b.typ')).toBe('Beta new too\n')
-    await expect(bob.page.locator('.cm-content')).toContainText('Beta new too')
+    await expect.poll(() => bob.text()).toBe('Beta new too\n')
 
     // The last edit first, whichever file it was in.
     const press = (key: string, vimKey: string) => page.keyboard.press(keys === 'vim' ? vimKey : key)
@@ -154,6 +156,48 @@ test("a colleague's typing moves neither the cursor nor what is folded", async (
   await page.keyboard.type(' edited')
   await expect(line(page, 'Row 12 edited')).toBeVisible()
   await expect(fold).toHaveCount(0)
+})
+
+test("colleagues' cursors show in the changes, and yours to them", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'a.typ': 'One\nTwo\n', 'b.typ': 'Beta\n' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'One\nTwo new\n', 'b.typ': 'Beta new\n' })
+  const names = (person: Person) => person.page.locator('.cm-ySelectionInfo')
+  await bob.open('b.typ')
+  await bob.goToEndOf(1)
+  await expect(names(alice)).toHaveText('Bob')
+  await expect(names(bob)).toHaveCount(0)
+  const lineOf = (text: string) => page.locator('.cm-line.cm-diff-added').filter({ hasText: text })
+  await expect(lineOf('Beta new').locator('.cm-ySelectionInfo')).toHaveText('Bob')
+  await bob.page.keyboard.press('Shift+Home')
+  await expect(page.locator('.cm-ySelection')).toHaveText('Beta new')
+  // Only in the file it is in, right after what was typed.
+  await line(page, 'Beta new').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('!')
+  await expect(names(bob)).toHaveText('Alice')
+  await expect(bob.page.locator('.cm-line').first()).toHaveText(/^Beta new!\u2060+Alice/)
+  await line(page, 'Two new').click()
+  await expect(names(bob)).toHaveCount(0)
+  await bob.switchTo('a.typ')
+  await expect(names(bob)).toHaveText('Alice')
+  // In a file's first line, the name isn't under the header.
+  await bob.goToEndOf(1)
+  await expect(names(alice)).toHaveText('Bob')
+  const header = await page.locator('.cm-diff-header').first().boundingBox()
+  expect((await names(alice).boundingBox())!.y).toBeGreaterThanOrEqual(header!.y + header!.height)
+  // The part of a selection across files that is in the one with the cursor.
+  await page.keyboard.press('ControlOrMeta+Home')
+  await page.keyboard.press('ControlOrMeta+Shift+End')
+  await expect(names(bob)).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.press('ControlOrMeta+Shift+Home')
+  await expect(names(bob)).toHaveText('Alice')
+  await expect(bob.page.locator('.cm-ySelection, .cm-yLineSelection')).toHaveText(['One', 'Two new'])
+
+  await alice.switchTo('b.typ')
+  await expect(names(bob)).toHaveCount(0)
 })
 
 const around = (first: string, last: string) => `${first}\n${Array.from({ length: 30 }, (_, i) => `Row ${i}`).join('\n')}\n${last}`

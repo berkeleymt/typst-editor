@@ -45,13 +45,12 @@ export function partsOf(shown: Shown<LiveText> | Shown<FrozenText>): Parts {
 
 /** The text with these parts of it shown; null if there are none. */
 export function showing<T extends LiveText | FrozenText>(text: T, parts: Parts): Shown<T> | null {
-  const { id, text: content } = text
-  if (parts === 'all') return { id, text: content, excerpts: 'all' } as Shown<T>
-  const [first, ...rest] = joined(content.toString(), parts)
+  if (parts === 'all') return { ...text, excerpts: 'all' } as Shown<T>
+  const [first, ...rest] = joined(text.text.toString(), parts)
   if (!first) return null
   // What is typed at either end is shown too.
   const range = ({ from, to }: FrozenRange) => (isLive(text) ? { from: Y.createRelativePositionFromTypeIndex(text.text, from, -1), to: Y.createRelativePositionFromTypeIndex(text.text, to) } : { from, to })
-  return { id, text: content, excerpts: [range(first), ...rest.map(range)] } as unknown as Shown<T>
+  return { ...text, excerpts: [range(first), ...rest.map(range)] } as unknown as Shown<T>
 }
 
 /** A stretch with this many more lines above and below it. */
