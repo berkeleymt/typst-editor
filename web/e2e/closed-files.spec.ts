@@ -570,6 +570,20 @@ test('a closed file has no part in what . repeats, or in how a selection across 
   // Typed in the open file, so this is what is repeated.
   await expect.poll(() => alice.savedText('a.typ')).toMatch(/\?\?/)
 
+  // Opening it from there isn't something to repeat either.
+  await line(page, 'a2').click()
+  await page.keyboard.type('A!')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jo')
+  await page.keyboard.press('Enter')
+  await expect(closed(page)).toHaveCount(0)
+  await expect(page.getByText('NORMAL')).toBeVisible()
+  await page.keyboard.type('k.')
+  await expect.poll(() => alice.savedText('a.typ')).toMatch(/!!$/)
+  expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
+  await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
+  await expect(closed(page)).toHaveCount(1)
+
   await page.keyboard.type('gg0')
   await page.keyboard.press('Control+v')
   await page.keyboard.type('jI#')
