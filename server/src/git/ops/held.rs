@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use super::{
     Documents, Entry, Open, editor_signature, file_at, is_folder,
-    markers::{first_leftover, has_marker, with_conflicts, with_mains},
+    markers::{first_leftover, has_marker, is_broken, with_conflicts, with_mains},
     name_after, tree_of, with_entries,
 };
 
@@ -185,8 +185,10 @@ impl Held {
             return is_left.then_some(Left::Name);
         }
         if let Some(versions) = self.texts(repo) {
-            let line = first_leftover(&versions, &self.name, &text(repo, now?)?)?;
-            return Some(Left::Markers { line });
+            let now = text(repo, now?)?;
+            let line = first_leftover(&versions, &self.name, &now)?;
+            let is_broken = is_broken(&versions, &self.name, &now);
+            return Some(Left::Markers { line, is_broken });
         }
         let is_settled = now == self.theirs || (now.is_none() && self.mine.is_some());
         (!is_settled).then_some(Left::Choice {
@@ -229,7 +231,8 @@ pub(super) fn updated(repo: &Repository, held: Vec<Held>, ours: &Tree) -> Vec<He
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Left {
     /// To take the markers out of the text. The first is on `line`, counting from 1.
-    Markers { line: usize },
+    /// If it `is_broken`, there are some that aren't of a whole conflict.
+    Markers { line: usize, is_broken: bool },
     /// To choose one version of what isn't text, or was deleted.
     Choice { mine: Mine, theirs_deleted: bool },
     /// To choose the name.

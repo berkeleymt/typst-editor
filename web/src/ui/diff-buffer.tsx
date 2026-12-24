@@ -31,7 +31,7 @@ import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, sel
 import { beforeVim, numbering, recordKey } from '@/lib/vim'
 import { IconButton } from './button'
 import { changeGutter } from './change-gutter'
-import { conflicts } from './conflicts'
+import { conflicts, type Keep, settleAt } from './conflicts'
 import { codeColors, codeTheme } from './code-theme'
 import { Undo } from './icons'
 import { type FileLink, FileRow, ROW_SPACE } from './file-row'
@@ -785,6 +785,8 @@ export type DiffBufferHandle = {
   run: (command: Command) => void
   /** Puts Typst markup on a line of its own: the cursor's if that is blank, else a new one below it and any code around it. */
   insertLine: (line: string) => void
+  /** Settles the conflict that starts on this line. */
+  settle: (line: number, keep: Keep) => void
   /** Puts this in place of all that `find` finds, as one step to undo. Says how many there were. */
   replaceAll: (insert: string) => number
 }
@@ -843,6 +845,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
       editor.focus()
       command(editor)
     },
+    settle: (line, keep) => view.current && settleAt(view.current, line, keep),
     insertLine: (added) => {
       const editor = view.current
       if (!editor) return

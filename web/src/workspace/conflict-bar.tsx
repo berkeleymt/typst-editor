@@ -7,7 +7,7 @@ import { Button } from '@/ui/button'
 import { Banner } from '@/ui/feedback'
 import { toast } from '@/ui/toast'
 
-type Props = { slug: string; session: string; conflict: Unsettled }
+type Props = { slug: string; session: string; conflict: Unsettled; isSideBySide: boolean; onSideBySide: (isSideBySide: boolean) => void }
 
 const KEEP = { file: "Keep this session's", folder: 'Keep the folder', deleted: 'Keep it deleted' }
 const HAS = { file: 'has one version', folder: 'has a folder there', deleted: 'deleted it' }
@@ -24,7 +24,7 @@ function useSettle(slug: string, session: string, path: string) {
 }
 
 /** What is left to do about the conflict in a file, with what settles it other than editing its text. */
-export function ConflictBar({ slug, session, conflict }: Props) {
+export function ConflictBar({ slug, session, conflict, isSideBySide, onSideBySide }: Props) {
   const settle = useSettle(slug, session, conflict.path)
   const button = (label: string, keep: 'current' | 'theirs') => (
     <Button size="sm" isDisabled={settle.isPending} onPress={() => settle.mutate(keep)}>
@@ -34,8 +34,18 @@ export function ConflictBar({ slug, session, conflict }: Props) {
   const name = nameOf(conflict.path)
   if (conflict.kind === 'markers')
     return (
-      <Banner tone="warn" action={button('Mark as resolved', 'current')}>
-        {name} has a conflict{conflict.theirs_path && `, and ${conflict.name} calls it ${conflict.theirs_path}`}. Choose a version in the text, or edit it and take the markers out.
+      <Banner
+        tone="warn"
+        action={
+          <>
+            <Button size="sm" onPress={() => onSideBySide(!isSideBySide)}>
+              {isSideBySide ? 'Back to text' : 'Side by side'}
+            </Button>
+            {button('Mark as resolved', 'current')}
+          </>
+        }
+      >
+        {name} has a conflict{conflict.theirs_path && `, and ${conflict.name} calls it ${conflict.theirs_path}`}. {isSideBySide ? 'Choose a version of each part.' : 'Choose a version in the text, or edit it and take the markers out.'}
       </Banner>
     )
   if (conflict.kind === 'name')

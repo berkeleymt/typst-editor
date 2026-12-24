@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { type ComponentProps, type Ref, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
+import { type ComponentProps, type Ref, type RefObject, useCallback, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
@@ -14,6 +14,8 @@ import type { SavedView } from '../lib/tabs'
 import { useResource } from '../lib/use-resource'
 import { typstLanguages } from '../lsp/client'
 import { relative } from '../lsp/files'
+import type { Keep } from '../ui/conflicts'
+import { Conflicts } from '../ui/diff'
 import { DiffBuffer, type DiffBufferHandle } from '../ui/diff-buffer'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
@@ -22,6 +24,9 @@ import { shared } from '../ui/styles'
 import { color } from '../ui/tokens.stylex'
 
 const styles = stylex.create({
+  live: { position: 'relative', height: '100%' },
+  fill: { position: 'absolute', inset: 0 },
+  hidden: { visibility: 'hidden' },
   imagePane: { display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', padding: 24, backgroundColor: color.strip },
   image: { maxWidth: 'min(100%, 480px)', maxHeight: 'min(100%, 480px)', outline: `1px solid ${color.lineStrong}` },
 })
@@ -79,6 +84,9 @@ export type LiveSourceHandle = {
 }
 
 type LiveProps = EditorOptions & {
+  /** Show the versions in conflict beside each other instead of the text. */
+  /** Shows the conflicts in the text beside each other, or that their markers are broken. */
+  sideBySide: 'whole' | 'broken' | null
   handle?: Ref<LiveSourceHandle>
   socket: SessionSocket
   path: string
@@ -93,7 +101,7 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, onEdit, editor, ...options }: LiveProps) {
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, onEdit, editor, sideBySide, ...options }: LiveProps) {
   useImperativeHandle(
     handle,
     () => ({
@@ -133,7 +141,39 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, on
 
   if (state === 'gone') return <NotText path={path} />
   if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
-  return files && <DiffBuffer key={document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} original={original ?? null} onEdit={onEdit} />
+  return (
+    files && (
+      <div {...stylex.props(styles.live)}>
+        {/* Kept, as picking a side is an edit there, and to come back to it as it was. */}
+        <div {...stylex.props(styles.fill, sideBySide && styles.hidden)}>
+          <DiffBuffer key={document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} original={original ?? null} onEdit={onEdit} />
+        </div>
+        {sideBySide && text && (
+          <div {...stylex.props(styles.fill)}>
+            <SideBySide text={text} isBroken={sideBySide === 'broken'} onKeep={(line, keep) => editor.current?.settle(line, keep)} />
+          </div>
+        )}
+      </div>
+    )
+  )
+}
+
+function SideBySide({ text, isBroken, onKeep }: { text: Y.Text; isBroken: boolean; onKeep: (line: number, keep: Keep) => void }) {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      text.observe(changed)
+      return () => text.unobserve(changed)
+    },
+    [text],
+  )
+  const now = useSyncExternalStore(subscribe, () => text.toString())
+  if (isBroken)
+    return (
+      <EmptyState icon={<FileText size={20} />} title="The conflict markers are broken">
+        Go back to the text to fix them, or mark the conflict as resolved.
+      </EmptyState>
+    )
+  return <Conflicts text={now} onKeep={onKeep} />
 }
 
 /** A file of the session, open for as long as the component is there. */

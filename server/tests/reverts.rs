@@ -69,7 +69,7 @@ async fn a_partly_clashing_revert_takes_back_the_rest() {
     live.shows("main.typ", &partly).await;
     assert_eq!(
         session.view().await["unsettled"],
-        json!([{ "path": "main.typ", "name": "Before “Edit both”", "is_main": false, "theirs_path": null, "kind": "markers", "line": 1 }])
+        json!([{ "path": "main.typ", "name": "Before “Edit both”", "is_main": false, "theirs_path": null, "kind": "markers", "line": 1, "is_broken": false }])
     );
     // What was there is in the history.
     let saved = ada.saved_file("docs", done["saved"].as_str().unwrap(), "main.typ");

@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect, useNavigate, useRouter } from '@tanstack/react-router'
 import { type ComponentProps, type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import type * as Y from 'yjs'
 
 import {
@@ -285,6 +286,8 @@ function Workspace({ slug }: { slug: string }) {
   }
   // Kept here, so that closing the list doesn't lose what was typed.
   const [commitForm, setCommitForm] = useState<CommitForm>(emptyForm)
+  /** The file whose conflicts are shown beside each other. */
+  const [sideBySide, setSideBySide] = useState<string | null>(null)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
   // Git keeps no empty folders, so one is only here until it has a file.
@@ -625,6 +628,7 @@ function Workspace({ slug }: { slug: string }) {
     if (found) openAt(found)
   }
   function openAt(place: SourcePlace, at = commit) {
+    setSideBySide(null)
     if (view === 'read') setView('split')
     const next = fileIn(at, place.path)
     if (at === commit) jumps.leaveFor(place.path)
@@ -702,6 +706,9 @@ function Workspace({ slug }: { slug: string }) {
   // A deleted file has no tab to show its conflict in.
   const shownConflicts = unsettled.filter((conflict) => isUncommittedOpen || conflict.path === file || (conflict.kind === 'choice' && conflict.mine !== 'file'))
 
+  const compared = sideBySide === file && !isUncommittedOpen ? unsettled.find((conflict) => conflict.path === file) : undefined
+  const shownBeside = compared?.kind !== 'markers' ? null : compared.is_broken ? 'broken' : 'whole'
+
   function openByName(name: string) {
     const path = findByName((files ?? []).map((f) => f.path), name, file)
     if (!path) return `No file named ${name}`
@@ -735,7 +742,7 @@ function Workspace({ slug }: { slug: string }) {
     // Away from macOS, Ctrl+- makes the page smaller.
     { id: 'back', title: 'Go back to where you were', shortcut: isMac ? 'ctrl+-' : 'mod+alt+-', run: () => jumps.go(-1) },
     { id: 'forward', title: 'Go forward again', shortcut: isMac ? 'ctrl+shift+-' : 'mod+alt+shift+-', run: () => jumps.go(1) },
-    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => editor.current?.run(goToLine) },
+    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => (flushSync(() => setSideBySide(null)), editor.current?.run(goToLine)) },
     { id: 'change', title: 'Show or hide the change at the cursor', shortcut: "mod+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleChangeAtCursor) },
     { id: 'every-change', title: 'Show or hide every change in this file', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },
     { id: 'next-change', title: 'Go to the next change', shortcut: 'mod+f8', enabled: areChangesMarked, run: () => editor.current?.run(nextChange) },
@@ -793,6 +800,7 @@ function Workspace({ slug }: { slug: string }) {
           savedView={savedView}
           editor={editor}
           handle={openSource}
+          sideBySide={shownBeside}
           socket={socket}
           path={file}
           base={{ commit: version.session.base_commit, path: renames.get(file) ?? file }}
@@ -1151,7 +1159,19 @@ function Workspace({ slug }: { slug: string }) {
               </Banner>
             )}
             {joinedId && !browsed && inFoldersPlace.map(({ path }) => <FolderBar key={path} slug={slug} session={joinedId} branch={branch} path={path} />)}
-            {sessionId && !browsed && shownConflicts.map((conflict) => <ConflictBar key={conflict.path} slug={slug} session={sessionId} conflict={conflict} />)}
+            {sessionId && !browsed && shownConflicts.map((conflict) => (
+              <ConflictBar
+                key={conflict.path}
+                slug={slug}
+                session={sessionId}
+                conflict={conflict}
+                isSideBySide={!!shownBeside && conflict.path === file}
+                onSideBySide={(isOn) => {
+                  if (isOn && conflict.path !== file) openConflict(conflict)
+                  setSideBySide(isOn ? conflict.path : null)
+                }}
+              />
+            ))}
             {conflicts.length === 0 && unsettled.length > 0 && shownConflicts.length === 0 && !browsed && (
               <Banner
                 tone="warn"

@@ -4,4 +4,4 @@ import type { Mine } from "./Mine";
 /**
  * What is left to do about a conflict.
  */
-export type Left = { "kind": "markers", line: number, } | { "kind": "choice", mine: Mine, theirs_deleted: boolean, } | { "kind": "name" };
+export type Left = { "kind": "markers", line: number, is_broken: boolean, } | { "kind": "choice", mine: Mine, theirs_deleted: boolean, } | { "kind": "name" };
