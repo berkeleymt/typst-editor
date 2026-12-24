@@ -5,9 +5,11 @@ import { Decoration, type DecorationSet, EditorView, gutterLineClass, GutterMark
 import { highlightTree } from '@lezer/highlight'
 import { createRoot, type Root } from 'react-dom/client'
 
+import { changeStarts } from '../lib/buffer-edit'
 import { type Change, changeAt, changes, leftOf, original, revert } from '../lib/changes'
 import { changedWords, type Span } from '../lib/diff-rows'
 import { typstSyntax } from '../lib/typst-syntax'
+import { sectionsIn } from '../lib/multibuffer'
 import { asOwnStep } from '../lib/undo'
 import { defineJump } from '../lib/vim'
 import { IconButton } from './button'
@@ -147,11 +149,12 @@ export function toggleAllChanges(view: EditorView) {
   return true
 }
 
-/** Puts the cursor on the closest change after or before its line, going around at the end of the file. */
+/** Puts the cursor on the closest change after or before its line, in any of the files shown, going around at the end. */
 const goToChange = (by: 1 | -1) => (view: EditorView) => {
   const { doc, selection } = view.state
   const here = doc.lineAt(selection.main.head).number
-  const lines = (view.state.field(changes, false) ?? []).map(({ line }) => Math.min(line, doc.lines))
+  const marked = (view.state.field(changes, false) ?? []).map(({ line }) => Math.min(line, doc.lines))
+  const lines = [...marked, ...changeStarts(view.state.field(sectionsIn, false) ?? []).map((start) => doc.lineAt(start).number)]
   const line = by > 0 ? (lines.find((line) => line > here) ?? lines[0]) : (lines.findLast((line) => line < here) ?? lines.at(-1))
   if (line === undefined) return false
   const at = doc.line(line).from
