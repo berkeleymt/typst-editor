@@ -567,6 +567,7 @@ function Workspace({ slug }: { slug: string }) {
     jumps.update({
       version: browsed,
       shown: address ? jumpKey(address) : undefined,
+      tab: active?.id,
       has: (key) => has(key) || allTabs(tabs).some(({ address }) => jumpKey(address) === key),
       isOpen: (id) => allTabs(tabs).some((tab) => tab.id === id),
       open: jumpTo,

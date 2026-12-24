@@ -173,6 +173,22 @@ test('going back to where you were goes to the right one of two tabs with the sa
   await expect(place(page, 40)).toBeVisible()
 })
 
+test('coming back from a commit to the other tab with the same file is a jump too', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': LONG }, 'Alice')
+  const { page } = alice
+  await openTwice(alice)
+  await page.getByRole('button', { name: /, history$/ }).click()
+  await page.getByRole('row', { name: 'Change main.typ' }).click()
+  await expect(page.getByRole('article')).toBeVisible()
+  await tabs(page).nth(1).click()
+  await seesActive(page, 1)
+  await expect(place(page, 250)).toBeVisible()
+
+  await page.keyboard.press('ControlOrMeta+Alt+-')
+  await seesActive(page, 0)
+  await expect(place(page, 40)).toBeVisible()
+})
+
 test(':tabe opens a file in one more tab', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice

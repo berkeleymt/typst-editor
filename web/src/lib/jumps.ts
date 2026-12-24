@@ -4,10 +4,10 @@ import { EditorView } from '@codemirror/view'
 /** `path` can also be the key of a tab that shows several files. `tab` is the id of the one it was in, which may be closed by now. */
 type Jump = { path: string; offset: number; tab?: string }
 /**
- * `version` is the commit whose files these are, if they aren't the current ones. `shown` is the one on screen.
+ * `version` is the commit whose files these are, if they aren't the current ones. `shown` is the one on screen, in the tab with the id `tab`.
  * `open` uses that tab if it is still open, and gives the id of the one that it used.
  */
-type Files = { version?: string; shown?: string; has: (path: string) => boolean; isOpen: (tab: string | undefined) => boolean; open: (path: string, tab: string | undefined) => string | undefined }
+type Files = { version?: string; shown?: string; tab?: string; has: (path: string) => boolean; isOpen: (tab: string | undefined) => boolean; open: (path: string, tab: string | undefined) => string | undefined }
 
 const MOST = 100
 
@@ -30,18 +30,19 @@ export class Jumps {
 
   /** Which files there are, and how to open one. Each version has jumps of its own. Comes before `follow` when both change. */
   update(files: Files) {
-    if (files.version !== this.files.version) {
+    const { version } = this.files
+    this.files = files
+    if (files.version !== version) {
       const left = this.view && { path: this.path, tab: this.tab, offset: this.view.state.selection.main.head }
-      this.others.set(this.files.version, { list: this.list, index: this.index, left })
+      this.others.set(version, { list: this.list, index: this.index, left })
       const back = this.others.get(files.version)
       this.others.delete(files.version)
       this.list = back?.list ?? []
       this.index = back?.index ?? 0
       this.next = null
-      // Coming back to another file than the one left is a jump too.
-      if (back?.left && back.left.path !== files.shown) this.push(back.left, (old) => old === back.left?.offset)
+      // Coming back to another tab than the one left is a jump too.
+      if (back?.left && !this.isIn(back.left, files.shown, files.tab)) this.push(back.left, (old) => old === back.left?.offset)
     }
-    this.files = files
   }
 
   /** Where the cursor starts in a new editor for `path` in `tab`, if a jump opened it. */
@@ -83,7 +84,7 @@ export class Jumps {
   }
 
   /** Two tabs with the same file have places of their own. Those of a closed tab are in whichever has the file. */
-  private isIn(jump: Jump, path: string, tab: string | undefined) {
+  private isIn(jump: Jump, path: string | undefined, tab: string | undefined) {
     return jump.path === path && (jump.tab === tab || !this.files.isOpen(jump.tab))
   }
 
