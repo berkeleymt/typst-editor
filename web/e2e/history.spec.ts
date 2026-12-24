@@ -514,6 +514,29 @@ test('a file that became a folder can be restored', async ({ startSession, serve
   expect(server.read(alice.session.repo, 'notes')).toBe('A file.\n')
 })
 
+test('a file open at an older version is restored from there', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
+  await alice.commit('Open the doors earlier')
+  const { page } = alice
+  await openHistory(alice)
+  await openAt(alice, 'Change main.typ, chapters/rooms.typ', 'main.typ')
+  await expect(alice.content).toContainText('Doors open at 8.')
+  await page.getByRole('button', { name: 'Restore file' }).click()
+  await confirmRestore(page)
+  await expect(page.getByText('Restored main.typ')).toBeVisible()
+  await expect.poll(() => alice.savedText('main.typ')).toBe(FILES['main.typ'])
+  await page.getByRole('link', { name: 'Open current file' }).click()
+  await expect(alice.content).toContainText('Doors open at 8.')
+
+  server.setOthersRole(alice.session.workspace, 'view')
+  await openHistory(bob)
+  await openAt(bob, 'Open the doors earlier', 'main.typ')
+  await expect(bob.content).toContainText('Doors open at 7.')
+  await expect(bob.page.getByRole('link', { name: 'Open current file' })).toBeVisible()
+  await expect(bob.page.getByRole('button', { name: 'Restore file' })).toHaveCount(0)
+})
+
 test('someone who can only view is not offered to restore', async ({ startSession, server }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   server.setOthersRole(alice.session.workspace, 'view')

@@ -4,6 +4,7 @@ import { type ReactNode, useState } from 'react'
 import { ApiError, startSession, workspaceQuery } from '@/lib/api'
 import type { ChangedLines } from '@/lib/diff-rows'
 import { restoreFile, restoreWorkspace, seenQuery, undoInFile } from '@/lib/history'
+import { Button } from '@/ui/button'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
 
@@ -138,4 +139,18 @@ export function useRestore({ slug, entry, onOpenChanges }: Props): { restore?: (
     isRestoring: run.isPending || undo.isPending || opened.isLoading,
     dialog,
   }
+}
+
+/** Puts back a file that is open as it was at the commit `entry`. Nothing for people who can only view. */
+export function RestoreOpenFile({ path, isDisabled, ...props }: Props & { path: string; isDisabled: boolean }) {
+  const { restore, isRestoring, dialog } = useRestore(props)
+  if (!restore) return null
+  return (
+    <>
+      <Button size="sm" isDisabled={isDisabled || isRestoring} onPress={() => restore({ path, commit: props.entry })}>
+        Restore file
+      </Button>
+      {dialog}
+    </>
+  )
 }
