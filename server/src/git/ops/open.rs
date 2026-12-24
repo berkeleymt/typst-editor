@@ -129,7 +129,7 @@ impl Open {
     }
 
     /// Those and the ones that an undo can bring back.
-    pub(super) fn all_held(self, repo: &Repository) -> Result<Vec<Held>> {
+    pub fn all_held(self, repo: &Repository) -> Result<Vec<Held>> {
         held::read(repo, self.held)
     }
 

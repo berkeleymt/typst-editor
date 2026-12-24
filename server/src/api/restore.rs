@@ -252,7 +252,7 @@ async fn restore(
         }
         let to = ops::put_back(r, open, &[(file.clone(), version)], &author)?;
         // One that it had stays, unless the whole file is replaced.
-        let had = open.held(r)?.into_iter().filter(|_| undo);
+        let had = open.all_held(r)?.into_iter().filter(|_| undo);
         let to = match clash.or(had.into_iter().find(|held| held.path == file)) {
             Some(held) => to.with_held(r, held)?,
             None => to,
