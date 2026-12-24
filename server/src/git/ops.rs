@@ -602,13 +602,12 @@ pub struct Conflict {
     pub between: Between,
 }
 
-/// How the two sides of a conflict can be settled.
+/// How the two sides of a conflict can be put together.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Between {
-    /// Both are text: the changes that really clash can be settled one by one
-    /// and sent back as merged text.
+    /// Both are text, so the file can show both versions of what clashes.
     Texts {
         /// The file cut into what merges by itself and what is to be settled.
         parts: Vec<Part>,

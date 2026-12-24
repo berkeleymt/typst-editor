@@ -22,7 +22,6 @@ const styles = stylex.create({
   removedWord: { backgroundColor: color.badSoft, borderRadius: radius.inner, boxShadow: `0 0 0 1px ${color.badSoft}` },
   open: { backgroundColor: color.warnSoft },
   openWord: { backgroundColor: color.warnSoft, borderRadius: radius.inner, boxShadow: `0 0 0 1px ${color.warnSoft}` },
-  dropped: { opacity: 0.45, textDecorationLine: 'line-through' },
   addedSign: { color: color.ok },
   removedSign: { color: color.bad },
   fold: {
@@ -41,19 +40,17 @@ const styles = stylex.create({
   foldHovered: { color: color.ink, backgroundColor: color.pressed },
 })
 
-export type Tone = 'plain' | 'added' | 'removed' | 'open' | 'picked' | 'dropped'
+type Tone = 'plain' | 'added' | 'removed' | 'open'
 
 const tones = {
   plain: { sign: '', line: null, word: null, mark: null },
   added: { sign: '+', line: styles.added, word: styles.addedWord, mark: styles.addedSign },
   removed: { sign: '−', line: styles.removed, word: styles.removedWord, mark: styles.removedSign },
-  // The sides of a conflict: neither is the old one, so they look alike until one is picked.
+  // The sides of a conflict: neither is the old one, so they look alike.
   open: { sign: '', line: styles.open, word: styles.openWord, mark: null },
-  picked: { sign: '✓', line: styles.added, word: styles.addedWord, mark: styles.addedSign },
-  dropped: { sign: '', line: styles.dropped, word: null, mark: null },
 }
 
-export function CodeLine({ line, tone, divided }: { line?: Line; tone: Tone; divided?: boolean }) {
+function CodeLine({ line, tone, divided }: { line?: Line; tone: Tone; divided?: boolean }) {
   const look = tones[tone]
   return (
     <div {...stylex.props(styles.line, divided && styles.divided, line ? look.line : styles.blank)}>
@@ -74,7 +71,7 @@ export function CodeLine({ line, tone, divided }: { line?: Line; tone: Tone; div
   )
 }
 
-export function Fold({ count, onOpen }: { count: number; onOpen: () => void }) {
+function Fold({ count, onOpen }: { count: number; onOpen: () => void }) {
   return (
     <Button onPress={onOpen} className={(s) => cls(styles.fold, s.isHovered && styles.foldHovered, s.isFocusVisible && shared.focusInset)}>
       <UnfoldVertical size={13} />
@@ -84,10 +81,10 @@ export function Fold({ count, onOpen }: { count: number; onOpen: () => void }) {
 }
 
 const CONTEXT = 3
-export type Block = { start: number; rows: DiffRow[]; folded: boolean }
+type Block = { start: number; rows: DiffRow[]; folded: boolean }
 
 /** Cuts the rows into changes with some lines around them, and the long unchanged runs between. */
-export function cutBlocks(rows: DiffRow[]): Block[] {
+function cutBlocks(rows: DiffRow[]): Block[] {
   const near = rows.map((_, i) => rows.slice(Math.max(0, i - CONTEXT), i + CONTEXT + 1).some((r) => !r.same))
   const found: Block[] = []
   rows.forEach((row, i) => {

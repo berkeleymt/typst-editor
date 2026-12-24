@@ -84,5 +84,3 @@ export function changedWords(before: string, after: string): { before: Span[]; a
     after: words.filter((w) => !w.removed).map((w) => ({ text: w.value, changed: !!w.added })),
   }
 }
-
-export type Pick = 'mine' | 'theirs' | 'both'

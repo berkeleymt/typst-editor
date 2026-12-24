@@ -19,10 +19,10 @@ import {
   prepareJumps,
   readFileNow,
   renamePath,
+  rebase,
   request,
   saveSession,
   searchQuery,
-  rebase,
   sessionQuery,
   type SourcePlace,
   startSession,
@@ -685,6 +685,7 @@ function Workspace({ slug }: { slug: string }) {
     setIsCommitOpen(false)
     if (rebasable.length > 0) rebaseNow.mutate()
     else if (unsettled.length > 0) openConflict(unsettled[0])
+    else if (inFoldersPlace.length > 0) openAt({ path: inFoldersPlace[0].path, line: 1, column: 1 }, 'now')
   }
   function openConflict(conflict: Unsettled) {
     switchTo(true)
