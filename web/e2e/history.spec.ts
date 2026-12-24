@@ -200,7 +200,7 @@ test('text that a restore replaced is in the history', async ({ startSession }) 
   await expect(shown(page)).toContainText('Before Alice replaced it')
   await expect(shown(page)).toContainText("Bob's draft.")
   // It is no version of the workspace, which stays as it is now.
-  await expect(page.getByRole('link', { name: 'Back to now' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Open current file' })).toHaveCount(0)
   await expect(alice.fileRow('main.typ')).toBeVisible()
 })
 
@@ -270,7 +270,6 @@ test('other branches are in the graph, to look at', async ({ startSession, serve
   await look(page, 'Change chapters/rooms.typ')
   await expect(shown(page)).toContainText('Forty rooms.')
   await expect(shown(page).getByRole('button', { name: /Restore|Undo|More actions for/ })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
 })
 
 test("a file moved out of a folder is among the folder's uncommitted edits", async ({ startSession }) => {
@@ -336,10 +335,10 @@ test("a commit's header has its whole message, and who, when and how much below 
   expect(await title.evaluate((dom) => dom.scrollWidth <= dom.clientWidth && dom.scrollHeight <= dom.clientHeight)).toBe(true)
   const about = header.locator('> div').last()
   await expect(about).toHaveText(/Alice, Today at \d+:\d\d [AP]M[0-9a-f]{7}2 changed files\+3−2$/)
-  const [top, below, back] = await Promise.all([title, about, header.getByRole('link', { name: 'Back to now' })].map(async (part) => (await part.boundingBox())!))
+  const [top, below, more] = await Promise.all([title, about, header.getByRole('button', { name: 'More actions' })].map(async (part) => (await part.boundingBox())!))
   expect(top.height).toBeGreaterThan(40)
   expect(below.y).toBeGreaterThanOrEqual(top.y + top.height)
-  expect(back.y).toBeLessThan(top.y + 20)
+  expect(more.y).toBeLessThan(top.y + 20)
 })
 
 test('older versions load as the list is scrolled', async ({ startSession, server }) => {
@@ -714,7 +713,7 @@ test('the whole workspace is shown at the commit of the open tab, with its previ
   // It is only this person's view, and it survives a reload.
   await page.reload()
   await expect(editor).toHaveText('Sixteen badgers.')
-  await page.getByRole('link', { name: 'Back to now' }).click()
+  await page.getByRole('link', { name: 'Open current file' }).click()
   await expect(editor).toHaveText('Forty otters.')
   await expect(preview).toContainText('otters', { timeout: 60_000 })
   await editor.click()
@@ -805,7 +804,7 @@ test('an address from before the history moved into the editor still works', asy
   await page.goto(`/w/${alice.session.workspace}/history?entry=${id}`)
   await expect(shown(page)).toHaveAccessibleName('Change main.typ, chapters/rooms.typ')
   await page.goto(`/w/${alice.session.workspace}/history/${id}?file=chapters/rooms.typ`)
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open current file' })).toBeVisible()
   await expect(alice.content).toHaveText('Fifteen rooms.')
 })
 
@@ -835,7 +834,7 @@ test('Ctrl+O in an old version finds a file that was renamed since', async ({ st
   await alice.open('one.typ')
   await openList(page)
   await openAt(alice, 'Change one.typ, two.typ', 'one.typ')
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open current file' })).toBeVisible()
   await expect(alice.content).toHaveText('one')
   await alice.content.click()
   await page.keyboard.type(':e two.typ')
@@ -869,8 +868,8 @@ test('an old version and the current files each have places of their own for Ctr
   await go('two.typ', 'two')
   await openList(page)
   await openAt(alice, 'Change one.typ, two.typ', 'two.typ')
-  const backToNow = page.getByRole('link', { name: 'Back to now' })
-  await expect(backToNow).toBeVisible()
+  const openCurrent = page.getByRole('link', { name: 'Open current file' })
+  await expect(openCurrent).toBeVisible()
   await alice.content.click()
   await page.keyboard.press('Control+o')
   await expect(alice.content).toHaveText('two')
@@ -878,10 +877,10 @@ test('an old version and the current files each have places of their own for Ctr
   await go('one.typ', 'one')
   await page.keyboard.press('Control+o')
   await expect(alice.content).toHaveText('two')
-  await expect(backToNow).toBeVisible()
+  await expect(openCurrent).toBeVisible()
 
-  await backToNow.click()
-  await expect(backToNow).toHaveCount(0)
+  await openCurrent.click()
+  await expect(openCurrent).toHaveCount(0)
   await alice.content.click()
   await page.keyboard.press('Control+o')
   await expect(alice.content).toHaveText('one')
@@ -909,10 +908,10 @@ for (const editing of [true, false]) {
 
     await openList(page)
     await openAt(alice, 'Change one.typ, two.typ, three.typ', 'three.typ')
-    const backToNow = page.getByRole('link', { name: 'Back to now' })
+    const openCurrent = page.getByRole('link', { name: 'Open current file' })
     await expect(alice.content).toHaveText('three')
-    await backToNow.click()
-    await expect(backToNow).toHaveCount(0)
+    await openCurrent.click()
+    await expect(openCurrent).toHaveCount(0)
     await expect(alice.content).toHaveText('three')
 
     await alice.content.click()

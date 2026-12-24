@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useMemo, useState } from 'react'
+import { type Dispatch, type SetStateAction, useEffect, useMemo, useState } from 'react'
 
 import type { ChangedFile } from '@/lib/api'
 import { dayName, shortDayName, timeOfDay } from '@/lib/dates'
@@ -52,12 +52,10 @@ type Props = {
   onShowFile: (path: string) => void
   /** Opens the list of uncommitted changes, with a file behind it if there is one. */
   onOpenChanges: (path?: string) => void
-  /** Goes at the end of its header. */
-  action?: ReactNode
 }
 
 /** What one commit changed, or one saved text, as one text to read. */
-export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpenChanges, action }: Props) {
+export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpenChanges }: Props) {
   const { restore: put, undo: takeBack, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
@@ -105,7 +103,6 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
         <div {...stylex.props(styles.top)}>
           <h2 {...stylex.props(styles.title)}>{entry.summary}</h2>
           <div {...stylex.props(styles.actions)}>
-            {action}
             {entry.kind === 'commit' && restore && (
               <Menu
                 label="More actions"
