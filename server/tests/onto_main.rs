@@ -13,8 +13,7 @@ use std::{
 use cases::{CASES, Case, HELPERS, START, Step};
 use futures_util::{StreamExt, stream};
 use git2::{ObjectType, Oid, Repository, TreeWalkMode, TreeWalkResult};
-use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use support::{App, Person, Remote, Session, eventually, names};
 

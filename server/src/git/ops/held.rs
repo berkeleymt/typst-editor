@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    Documents, Entry, Open, editor_signature, file_at,
+    Documents, Entry, Open, editor_signature, file_at, is_folder,
     markers::{first_leftover, with_conflicts, with_mains},
     name_after, tree_of, with_entries,
 };
@@ -146,8 +146,9 @@ impl Held {
         text.map(Some)
     }
 
-    /// What is still to be settled of it where the file is `now`, if anything is.
-    fn left(&self, repo: &Repository, now: Option<Entry>) -> Option<Left> {
+    /// What is still to be settled of it in these files, if anything is.
+    fn left(&self, repo: &Repository, ours: &Tree) -> Option<Left> {
+        let now = file_at(ours, &self.path);
         if self.is_about_name() {
             let is_left = now.is_some() && self.theirs_path.as_ref() != Some(&self.path);
             return is_left.then_some(Left::Name);
@@ -158,7 +159,11 @@ impl Held {
         }
         let is_settled = now == self.theirs || (now.is_none() && self.mine.is_some());
         (!is_settled).then_some(Left::Choice {
-            mine_deleted: now.is_none(),
+            mine: match now {
+                Some(_) => Mine::File,
+                None if is_folder(ours, &self.path) => Mine::Folder,
+                None => Mine::Deleted,
+            },
             theirs_deleted: self.theirs.is_none(),
         })
     }
@@ -167,7 +172,7 @@ impl Held {
 /// The conflicts among `held` that aren't settled with these files.
 pub(super) fn unsettled(repo: &Repository, held: Vec<Held>, ours: &Tree) -> Vec<Held> {
     let mut held = held;
-    held.retain(|held| held.left(repo, file_at(ours, &held.path)).is_some());
+    held.retain(|held| held.left(repo, ours).is_some());
     held
 }
 
@@ -179,12 +184,19 @@ pub enum Left {
     /// To take the markers out of the text. The first is on `line`, counting from 1.
     Markers { line: usize },
     /// To choose one version of what isn't text, or was deleted.
-    Choice {
-        mine_deleted: bool,
-        theirs_deleted: bool,
-    },
+    Choice { mine: Mine, theirs_deleted: bool },
     /// To choose the name.
     Name,
+}
+
+/// What the session has at the name of a file that is in conflict.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum Mine {
+    File,
+    Folder,
+    Deleted,
 }
 
 /// A file with a conflict to settle.
@@ -208,7 +220,7 @@ pub fn unsettled_files(repo: &Repository, open: Open) -> Result<Vec<Unsettled>> 
     let held = open.held(repo)?.into_iter();
     Ok(held
         .filter_map(|held| {
-            let left = held.left(repo, file_at(&ours, &held.path))?;
+            let left = held.left(repo, &ours)?;
             Some(Unsettled {
                 path: held.path,
                 name: held.name,

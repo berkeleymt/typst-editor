@@ -125,10 +125,11 @@ async fn main_changing_the_lines_again_updates_its_side() {
     session.saved("main.typ", &broken).await;
     rebase(&session).await.ok();
     assert_eq!(listed(&session, "conflicts").await, NONE);
-    // The line that main changed is in the text as it was, so that merges.
-    let merged = broken.replace("One, theirs again.", "One, thrice.");
-    session.saved("main.typ", &merged).await;
-    assert_eq!(listed(&session, "unsettled").await, NONE);
+    // What was marked as resolved is ordinary text, so that can clash too.
+    let text = session.read("main.typ").await.text();
+    assert!(text.contains("One, mine, longer."), "{text}");
+    assert!(text.contains("One, thrice."), "{text}");
+    assert_eq!(listed(&session, "unsettled").await, ["main.typ"]);
 }
 
 /// Markers can't show these, so a version is chosen.

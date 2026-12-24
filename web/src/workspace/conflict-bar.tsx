@@ -9,16 +9,23 @@ import { toast } from '@/ui/toast'
 
 type Props = { slug: string; session: string; conflict: Unsettled }
 
-/** What is left to do about the conflict in a file, with what settles it other than editing its text. */
-export function ConflictBar({ slug, session, conflict }: Props) {
+const KEEP = { file: "Keep this session's", folder: 'Keep the folder', deleted: 'Keep it deleted' }
+const HAS = { file: 'has one version', folder: 'has a folder there', deleted: 'deleted it' }
+
+function useSettle(slug: string, session: string, path: string) {
   const queryClient = useQueryClient()
-  const settle = useMutation({
-    mutationFn: (keep: 'current' | 'theirs') => settleConflict(slug, session, conflict.path, keep),
+  return useMutation({
+    mutationFn: (keep: 'current' | 'theirs') => settleConflict(slug, session, path, keep),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['session', slug] }),
     onError: (error) => {
       toast({ tone: 'bad', title: "Couldn't settle this conflict", detail: error.message })
     },
   })
+}
+
+/** What is left to do about the conflict in a file, with what settles it other than editing its text. */
+export function ConflictBar({ slug, session, conflict }: Props) {
+  const settle = useSettle(slug, session, conflict.path)
   const button = (label: string, keep: 'current' | 'theirs') => (
     <Button size="sm" isDisabled={settle.isPending} onPress={() => settle.mutate(keep)}>
       {label}
@@ -51,12 +58,29 @@ export function ConflictBar({ slug, session, conflict }: Props) {
       tone="warn"
       action={
         <>
-          {button(conflict.mine_deleted ? 'Keep it deleted' : "Keep this session's", 'current')}
+          {button(KEEP[conflict.mine], 'current')}
           {button(conflict.theirs_deleted ? 'Delete it' : conflict.is_main ? `Use ${conflict.name}'s` : 'Use the other', 'theirs')}
         </>
       }
     >
-      {name} has a conflict: this session {conflict.mine_deleted ? 'deleted it' : 'has one version'}, and {other} {conflict.theirs_deleted ? 'has no such file' : 'has another'}.
+      {name} has a conflict: this session {HAS[conflict.mine]}, and {other} {conflict.theirs_deleted ? 'has no such file' : 'has another'}.
+    </Banner>
+  )
+}
+
+/** A file here where main has a folder: only one of them can have the name. */
+export function FolderBar({ slug, session, branch, path }: { slug: string; session: string; branch: string; path: string }) {
+  const settle = useSettle(slug, session, path)
+  return (
+    <Banner
+      tone="warn"
+      action={
+        <Button size="sm" isPending={settle.isPending} onPress={() => settle.mutate('theirs')}>
+          Use {branch}'s folder
+        </Button>
+      }
+    >
+      {branch} has a folder named {nameOf(path)}. Rename the file here to keep both.
     </Banner>
   )
 }

@@ -220,7 +220,7 @@ async fn reverting_an_added_or_deleted_file() {
 
     session.remove("main.typ").await.ok();
     let done = revert(&session, "main.typ", commit).await.json();
-    assert_eq!(done["conflict"]["mine_deleted"], true);
+    assert_eq!(done["conflict"]["mine"], "deleted");
     assert_eq!(unsettled(&session).await, ["main.typ"]);
     settle(&session, "main.typ", "theirs").await.ok();
     session.saved("main.typ", &old).await;

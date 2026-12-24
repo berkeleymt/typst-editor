@@ -597,11 +597,6 @@ pub struct Conflict {
     pub path: String,
     /// What the default branch renamed the file to, if the session gave it another name.
     pub theirs_path: Option<String>,
-    /// Identifies what the session has there, a deletion included, to send
-    /// back when settling so that text typed since isn't overwritten.
-    pub mine_version: String,
-    /// The same for the default branch.
-    pub theirs_version: String,
     #[serde(flatten)]
     #[ts(flatten)]
     pub between: Between,
@@ -686,8 +681,6 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
             };
             Ok(Conflict {
                 between,
-                mine_version: trees.mine_version(&clash),
-                theirs_version: trees.theirs_version(&clash),
                 path: clash.path().to_owned(),
                 theirs_path: theirs_path.map(str::to_owned),
             })
@@ -729,19 +722,6 @@ impl<'r> Trees<'r> {
             &files(&self.main)?,
             &files(&self.ours)?,
         )
-    }
-
-    fn mine_version(&self, clash: &Clash) -> String {
-        mine_version(clash.ours().and_then(|path| entry_at(&self.ours, path)))
-    }
-
-    fn theirs_version(&self, clash: &Clash) -> String {
-        let version = theirs_version(clash.main().and_then(|path| entry_at(&self.main, path)));
-        // Taking main's side takes its name, so another name is another choice.
-        match theirs_path(clash) {
-            Some(path) => format!("{version} {path}"),
-            None => version,
-        }
     }
 }
 
@@ -969,14 +949,6 @@ pub fn take_folder(repo: &Repository, open: Open, path: &str) -> Result<Option<R
     }))
 }
 
-/// The file `path` in `tree`; `None` if that is a folder or a link, or nothing.
-fn plain_file(tree: &git2::Tree, path: &str) -> Option<(Oid, FileMode)> {
-    let entry = tree.get_path(Path::new(path)).ok()?;
-    let is_plain =
-        entry.kind() == Some(ObjectType::Blob) && entry.filemode() != i32::from(FileMode::Link);
-    is_plain.then(|| (entry.id(), file_mode(&entry)))
-}
-
 /// `tree` with `path` holding `entry` (an object id and its file mode), or
 /// nothing. Whatever is in the way goes: a file where a folder of `path` has
 /// to be, a folder where the file has to be. Folders left empty are dropped.
@@ -1045,20 +1017,6 @@ fn with_entries<'r>(
 fn entry_at(tree: &git2::Tree, path: &str) -> Option<Entry> {
     let entry = tree.get_path(Path::new(path)).ok()?;
     Some((entry.id(), entry.filemode()))
-}
-
-/// Identifies what the session has at a path. A file and a link can have the same content.
-fn mine_version(entry: Option<Entry>) -> String {
-    entry.map_or("deleted".to_owned(), |(id, mode)| format!("{id}-{mode:o}"))
-}
-
-/// The same for the default branch. A folder there is one version whatever is
-/// in it: it is taken as it is by then, and taking it drops nothing of it.
-fn theirs_version(entry: Option<Entry>) -> String {
-    match entry {
-        Some((_, mode)) if mode == i32::from(FileMode::Tree) => "folder".to_owned(),
-        _ => mine_version(entry),
-    }
 }
 
 fn is_link(tree: &git2::Tree, path: &str) -> bool {

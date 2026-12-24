@@ -84,7 +84,7 @@ import { useOpenTabs } from '@/workspace/open-tabs'
 import { useVersion } from '@/workspace/use-version'
 import { SearchPane } from '@/workspace/search-pane'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
-import { ConflictBar } from '@/workspace/conflict-bar'
+import { ConflictBar, FolderBar } from '@/workspace/conflict-bar'
 import type { Unsettled } from '@/lib/generated/Unsettled'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
@@ -689,11 +689,11 @@ function Workspace({ slug }: { slug: string }) {
   function openConflict(conflict: Unsettled) {
     switchTo(true)
     // There is nothing to open of a deleted file: its bar is there whatever is open.
-    if (conflict.kind === 'choice' && conflict.mine_deleted) return
+    if (conflict.kind === 'choice' && conflict.mine !== 'file') return
     openAt({ path: conflict.path, line: conflict.kind === 'markers' ? conflict.line : 1, column: 1 }, 'now')
   }
   // A deleted file has no tab to show its conflict in.
-  const shownConflicts = unsettled.filter((conflict) => isUncommittedOpen || conflict.path === file || (conflict.kind === 'choice' && conflict.mine_deleted))
+  const shownConflicts = unsettled.filter((conflict) => isUncommittedOpen || conflict.path === file || (conflict.kind === 'choice' && conflict.mine !== 'file'))
 
   function openByName(name: string) {
     const path = findByName((files ?? []).map((f) => f.path), name, file)
@@ -1135,12 +1135,7 @@ function Workspace({ slug }: { slug: string }) {
                 {rebasable.length === 1 ? '' : `: ${rebasable.map(({ path }) => nameOf(path)).join(', ')}`}. Rebasing shows both versions in the text.
               </Banner>
             )}
-            {!browsed &&
-              inFoldersPlace.map(({ path }) => (
-                <Banner key={path} tone="warn">
-                  {branch} has a folder named {nameOf(path)}. Rename the file here to keep both, or delete it.
-                </Banner>
-              ))}
+            {joinedId && !browsed && inFoldersPlace.map(({ path }) => <FolderBar key={path} slug={slug} session={joinedId} branch={branch} path={path} />)}
             {sessionId && !browsed && shownConflicts.map((conflict) => <ConflictBar key={conflict.path} slug={slug} session={sessionId} conflict={conflict} />)}
             {conflicts.length === 0 && unsettled.length > 0 && shownConflicts.length === 0 && !browsed && (
               <Banner
