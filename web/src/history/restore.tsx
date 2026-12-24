@@ -5,6 +5,7 @@ import { ApiError, startSession, workspaceQuery } from '@/lib/api'
 import type { ChangedLines } from '@/lib/diff-rows'
 import { restoreFile, restoreWorkspace, seenQuery, undoInFile } from '@/lib/history'
 import type { Unsettled } from '@/lib/generated/Unsettled'
+import { Button } from '@/ui/button'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
 
@@ -118,7 +119,7 @@ export function useRestore({ slug, entry, onOpenChanges, onOpenConflict }: Props
       // If that couldn't be read, all that differs from the version counts as newer, so nothing is replaced unasked.
       const seen = isAware ? undefined : (restored.get(file) ?? opened.data ?? target.commit)
       if (target.path) {
-        const { path, open_commit } = await restoreFile(slug, id, { path: target.path, into, of: target.of ? { commit: entry, path: target.of } : undefined, commit: target.commit, seen })
+        const { path, open_commit } = await restoreFile(slug, id, { path: target.path, into, of: { commit: entry, path: file }, commit: target.commit, seen })
         if (open_commit) setRestored((before) => new Map(before).set(file, open_commit))
         return path
       }
@@ -149,4 +150,18 @@ export function useRestore({ slug, entry, onOpenChanges, onOpenConflict }: Props
     isRestoring: run.isPending || undo.isPending || opened.isLoading,
     dialog,
   }
+}
+
+/** Puts back a file that is open as it was at the commit `entry`. Nothing for people who can only view. */
+export function RestoreOpenFile({ path, isDisabled, ...props }: Props & { path: string; isDisabled: boolean }) {
+  const { restore, isRestoring, dialog } = useRestore(props)
+  if (!restore) return null
+  return (
+    <>
+      <Button size="sm" isDisabled={isDisabled || isRestoring} onPress={() => restore({ path, commit: props.entry })}>
+        Restore file
+      </Button>
+      {dialog}
+    </>
+  )
 }

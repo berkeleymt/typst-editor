@@ -198,7 +198,11 @@ async fn restore(
             Some(into) => into,
             None => {
                 let (at, name, is_old) = match of {
-                    Some((at, name)) => (at, name, true),
+                    // A saved copy has the name the file had in the session.
+                    Some((at, name)) => {
+                        let is_old = in_history(r, ops::branch_head(r, &branch)?, at);
+                        (at, name, is_old)
+                    }
                     None => (commit, path.clone(), undo),
                 };
                 name_here(r, &branch, tip, &moves, at, name, is_old)?
