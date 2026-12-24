@@ -342,8 +342,8 @@ function openAtTop(view: EditorView, key: string): boolean {
     inputState.prefixRepeat = []
     // Refused, saying why.
     view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
-    // What a macro types next would go in the wrong place if it weren't tried here.
-    if (Vim.getVimGlobalState_().macroModeState.isPlaying) Vim.handleKey(cm, 'i', 'mapping')
+    // As after `o`, what is typed next is tried here.
+    Vim.handleKey(cm, 'i', 'mapping')
     return true
   }
   if (inputState.operator || inputState.keyBuffer.length > 0) return false
@@ -396,7 +396,7 @@ const closedRows = (open: (view: EditorView) => boolean) => [
     const input = vim?.inputState
     const keys = input?.keyBuffer.join('') ?? ''
     const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
-    const isTextObject = /^\d*[ia]$/.test(keys) && !!(input?.operator || vim?.visualMode)
+    const isTextObject = key.length === 1 && /^\d*[ia]$/.test(keys) && !!(input?.operator || vim?.visualMode)
     if (keys && !hasCount && !isTextObject) return false
     const openFile = () => {
       if (!cm || !vim || vim.insertMode) return open(view)

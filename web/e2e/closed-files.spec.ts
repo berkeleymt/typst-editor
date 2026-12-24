@@ -503,7 +503,7 @@ test('deleting across a closed file leaves an empty last line that is not select
   expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
 })
 
-test('O on a closed file leaves the file above as it is', async ({ startSession }) => {
+test('O and o on a closed file leave the file above as it is, with typing refused', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
   const { page } = alice
   await alice.useVim()
@@ -511,10 +511,13 @@ test('O on a closed file leaves the file above as it is', async ({ startSession 
   await views['uncommitted changes'](alice)
   await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
   await expect(closed(page)).toHaveCount(1)
-  for (const keys of ['O', '2O']) {
+  for (const keys of ['O', '2O', 'o']) {
     await line(page, 'a2').click()
     await page.keyboard.type(`j${keys}`)
     await expect(page.getByText('Open this file to change it')).toBeVisible()
+    await expect(page.getByText('INSERT')).toBeVisible()
+    await page.keyboard.type('new')
+    await page.keyboard.press('Escape')
     await expect(page.getByText('NORMAL')).toBeVisible()
     await expect(active(page)).toContainText('b.typ')
   }
@@ -624,7 +627,7 @@ test('no command that is used on or across a closed file changes the text beside
   for (const [path, text] of Object.entries(files)) expect(await alice.savedText(path)).toBe(text)
 
   // A macro has the keys that did nothing too, and does the same when it is played.
-  for (const keys of ['dwj', '3wj', 'd2wj', 'viwj<Esc>', 'v3wj<Esc>']) {
+  for (const keys of ['dwj', '3wj', 'd2wj', 'viwj<Esc>', 'v3wj<Esc>', 'vi<Esc><Esc>j', 'di<Esc>j', 'Onew<Esc>j', 'onew<Esc>j']) {
     for (const each of [`qq${keys}q`, '@q']) {
       await line(page, 'second').click()
       await page.keyboard.type('j')
