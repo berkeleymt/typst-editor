@@ -1,5 +1,6 @@
 import { cursorLineDown, cursorLineUp, indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldable, foldGutter, unfoldEffect } from '@codemirror/language'
+import { search, SearchQuery, setSearchQuery } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { type Command, Decoration, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLineGutter, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
@@ -342,7 +343,8 @@ const openAtTop = Prec.highest(
   }),
 )
 
-const isOnClosed = (state: EditorState) => !!state.field(sectionsIn).findLast(({ from }) => from <= state.selection.main.head)?.isClosed
+const isClosedAt = (state: EditorState, at: number) => !!state.field(sectionsIn).findLast(({ from }) => from <= at)?.isClosed
+const isOnClosed = (state: EditorState) => isClosedAt(state, state.selection.main.head)
 
 /** Vim's motions within a line. */
 const sideways = new Set(['h', 'l', ' ', 'w', 'W', 'b', 'B', 'e', 'E', '0', '^', '$', '|', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Home', 'End'])
@@ -364,12 +366,19 @@ const closedRows = (open: (view: EditorView) => boolean) => [
       keydown(event, view) {
         if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || !isOnClosed(view.state)) return false
         if (event.shiftKey && event.key.length > 1) return false
-        const vim = getCM(view)?.state.vim
+        const cm = getCM(view)
+        const vim = cm?.state.vim
         const input = vim?.inputState
         const keys = input?.keyBuffer.join('') ?? ''
         const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
         if (input?.operator || (keys && !hasCount)) return false
-        if (event.key === 'Enter') return !vim?.visualMode && open(view)
+        // Through Vim's own keys, for a macro to have it.
+        const openFile = () => {
+          if (!cm || !vim || vim.insertMode) return open(view)
+          for (const key of 'zo') Vim.handleKey(cm, key, 'user')
+          return true
+        }
+        if (event.key === 'Enter') return !event.shiftKey && !vim?.visualMode && !hasCount && openFile()
         if (!vim || !input || vim.insertMode) {
           if (event.key === 'ArrowLeft') return cursorLineUp(view)
           return event.key === 'ArrowRight' && cursorLineDown(view)
@@ -377,11 +386,23 @@ const closedRows = (open: (view: EditorView) => boolean) => [
         if (!sideways.has(event.key) || (event.key === '0' && hasCount)) return false
         input.keyBuffer = []
         input.prefixRepeat = []
-        if (!vim.visualMode && (event.key === 'l' || event.key === 'ArrowRight')) open(view)
+        if (!vim.visualMode && (event.key === 'l' || event.key === 'ArrowRight')) openFile()
         return true
       },
     }),
   ),
+]
+
+/** Finding leaves out the characters that closed files are. */
+const findInText: Extension = [
+  search(),
+  EditorState.transactionExtender.of(({ effects }) => {
+    const query = effects.findLast((effect) => effect.is(setSearchQuery))?.value
+    if (!query) return null
+    const inText = new SearchQuery({ ...query, test: (_, state, from) => !isClosedAt(state, from) })
+    // The Vim extension marks its own queries, and stops highlighting at one without the mark.
+    return { effects: setSearchQuery.of(Object.assign(inText, 'forVim' in query && { forVim: query.forVim })) }
+  }),
 ]
 
 /** Folds from beside the text, taking the cursor out of what is folded first, as a fold opens around a cursor that is put in it. */
@@ -764,6 +785,17 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     editor.focus()
   }
 
+  /** Selects from where the cursor was to a file's row, and all of the row if it is closed. */
+  function selectTo(path: string) {
+    const editor = view.current
+    const section = editor?.state.field(sectionsIn).find(({ file }) => file.path === path)
+    if (!editor || !section) return
+    const { anchor } = editor.state.selection.main
+    const head = section.isClosed && anchor <= section.from ? endOf(section) : section.from
+    editor.dispatch({ selection: { anchor, head }, userEvent: 'select.pointer' })
+    editor.focus()
+  }
+
   const sectionAtCursor = ({ state }: EditorView) => state.field(sectionsIn).findLast(({ from }) => from <= state.selection.main.head)
   const foldFiles = useEffectEvent((what: 'open' | 'close' | 'openAll' | 'closeAll' | 'show', editor: EditorView): boolean => {
     const at = sectionAtCursor(editor)
@@ -905,6 +937,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     numbers,
     highlightActiveLineGutter(),
     foldArrows,
+    findInText,
     folding,
     showMatches,
     keymap.of([indentWithTab]),
@@ -1010,7 +1043,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
   }
 
   const top = stuck && files.find((f) => f.path === stuck.path)
-  const rowProps = (file: BufferFile) => ({ file, onToggle: () => toggle(file.path), link: linkTo(file), linkKeys: vimKeys ? 'g f' : undefined, actions: actions?.(file) })
+  const rowProps = (file: BufferFile) => ({ file, onToggle: () => toggle(file.path), onSelectTo: () => selectTo(file.path), link: linkTo(file), linkKeys: vimKeys ? 'g f' : undefined, actions: actions?.(file) })
   return (
     <div ref={root} onWheel={letGo} onTouchMove={letGo} onPointerDown={letGo} onKeyDown={letGo} {...stylex.props(styles.root)}>
       <div ref={parent} {...stylex.props(styles.editor)} />
