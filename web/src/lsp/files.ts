@@ -35,10 +35,9 @@ function replaceString(view: EditorView, completion: Completion, from: number, t
 }
 
 export type TextBefore = (state: EditorState, pos: number) => string
-const textBefore: TextBefore = (state, pos) => state.sliceDoc(0, pos)
 
 /** `before` gives the text of the file up to a position. */
-export function completeFiles(path: string, files: () => string[], before: TextBefore = textBefore) {
+export function completeFiles(path: string, files: () => string[], before: TextBefore) {
   return (context: CompletionContext): CompletionResult | null => {
     const { state, pos } = context
     const text = before(state, pos)

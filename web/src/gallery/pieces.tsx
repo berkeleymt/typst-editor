@@ -1,17 +1,20 @@
+import type { Extension } from '@codemirror/state'
 import * as stylex from '@stylexjs/stylex'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import type { Command } from '../lib/commands'
+import type { BufferFile } from '../lib/diff-buffer'
 import { movedPath } from '../lib/tree'
 import { useResource } from '../lib/use-resource'
 import { Button } from '../ui/button'
 import { Segmented, Switch } from '../ui/choice'
-import { CodeEditor } from '../ui/code-editor'
 import { Diff } from '../ui/diff'
+import { DiffBuffer } from '../ui/diff-buffer'
 import { FileTabs } from '../ui/file-tabs'
 import { FileTree } from '../ui/file-tree'
 import { Palette } from '../ui/palette'
 import { Pane, ResizeHandle } from '../ui/pane'
+import { personColor } from '../ui/person'
 import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, VimMode } from '../ui/status-bar'
 import { toast } from '../ui/toast'
 import { changes, files, mineText, olderText, people, priya, theo } from './data'
@@ -24,6 +27,9 @@ const styles = stylex.create({
   switch: { width: 120 },
   tall: { height: 420 },
 })
+
+const you = { name: priya.name, color: personColor(priya.id), colorLight: personColor(priya.id) }
+const noLanguage: Extension = []
 
 const commands: Command[] = [
   { id: 'commit', title: 'Commit to main', shortcut: 'mod+s', run: () => toast({ tone: 'ok', title: 'Committed to main' }) },
@@ -47,6 +53,10 @@ export function Pieces() {
     () => sampleDoc(mineText, { person: theo, after: 'pick up' }),
     (doc) => doc.dispose(),
     [],
+  )
+  const sample = useMemo(
+    (): BufferFile[] => (doc ? [{ path: 'handbook/arrival.typ', kind: 'same', canEdit: true, now: { id: { document: 'sample' }, text: doc.text, awareness: doc.awareness, excerpts: 'all' } }] : []),
+    [doc],
   )
 
   return (
@@ -120,7 +130,7 @@ export function Pieces() {
         </Row>
         <Panel>
           <div {...stylex.props(styles.editor)}>
-            {doc && <CodeEditor text={doc.text} awareness={doc.awareness} vimKeys={vim} autoFocus={false} onVimMode={setMode} />}
+            {doc && <DiffBuffer label="Sample text" files={sample} user={you} language={noLanguage} vimKeys={vim} onEdit={() => {}} onVimMode={setMode} />}
           </div>
           <StatusBar>
             {vim && <VimMode mode={mode} />}

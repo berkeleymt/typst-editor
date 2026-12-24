@@ -66,7 +66,7 @@ test('read only text shows the cursor only with vim keys on', async ({ openWorks
   await page.locator('.cm-line').nth(1).click()
   const shownCursors = page.locator('.cm-cursor, .cm-fat-cursor').filter({ visible: true })
   const colorOf = (line: number) =>
-    page.locator('.cm-lineNumbers .cm-gutterElement').filter({ hasText: String(line), visible: true }).evaluate((number) => getComputedStyle(number).color)
+    page.locator('.cm-diff-numbers .cm-gutterElement').filter({ hasText: String(line), visible: true }).evaluate((number) => getComputedStyle(number).color)
   await expect(page.locator('.cm-activeLineGutter').filter({ hasText: '2' })).toBeVisible()
   await expect(shownCursors).toHaveCount(0)
   expect(await colorOf(2)).toBe(await colorOf(1))

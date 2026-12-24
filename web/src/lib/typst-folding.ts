@@ -2,7 +2,6 @@ import { foldAll, foldedRanges, foldEffect, foldService, syntaxTree, unfoldAll, 
 import { EditorState, Facet, type Extension, type Line, type StateEffect } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { type CodeMirror, Vim } from '@replit/codemirror-vim'
-import { ySyncAnnotation } from 'y-codemirror.next'
 
 import { isOnlyRedrawn } from './redrawn'
 
@@ -65,7 +64,7 @@ export function foldOfSection(state: EditorState, at: number, to: number) {
  * hidden, and a new section after it is not.
  */
 const following = EditorState.transactionExtender.of((tr) => {
-  if (!tr.docChanged || !(tr.annotation(ySyncAnnotation) || isOnlyRedrawn(tr))) return null
+  if (!tr.docChanged || !isOnlyRedrawn(tr)) return null
   const effects: StateEffect<unknown>[] = []
   foldedRanges(tr.startState).between(0, tr.startState.doc.length, (start, end) => {
     const from = tr.changes.mapPos(start, 1)
