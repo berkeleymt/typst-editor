@@ -1,6 +1,6 @@
 /** What the vim extension leaves out or words badly: `gd`, and its messages, which it all shows in red. */
 import { type EditorState, Facet } from '@codemirror/state'
-import { EditorView } from '@codemirror/view'
+import { type Command, EditorView } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
 import { goToDefinition } from '../lsp/definition'
@@ -99,6 +99,29 @@ Vim.defineMotion('moveToLineOrEdgeOfDocument', (cm: CodeMirror, _head: unknown, 
   // `:5` comes here too, but not into the jump list, and its line was found already.
   return firstWordOf(cm, (toJumplist ? lineOf(cm.cm6, repeat) : Math.min(Math.max(repeat, 1), cm.lineCount())) - 1)
 })
+
+/** Makes keys go where a command puts the cursor, with a count, in visual mode and after an operator too. */
+export function defineJump(keys: string, command: Command) {
+  Vim.defineMotion(keys, (cm: CodeMirror, head: { line: number; ch: number }, { repeat }: MotionArgs, vim, { operator }) => {
+    const view = cm.cm6
+    const { selection } = view.state
+    const start = cm.indexFromPos(head)
+    let at = start
+    for (let i = 0; i < repeat; i++) {
+      // Not from the end of what visual mode has selected.
+      view.dispatch({ selection: { anchor: at } })
+      if (!command(view)) break
+      at = view.state.selection.main.head
+    }
+    if (at !== start) return cm.posFromIndex(at)
+    // Without a place to go, an operator before it does nothing.
+    view.dispatch({ selection })
+    // It was kept to repeat already, and "." could find a place to go from elsewhere.
+    if (operator && !Vim.getVimGlobalState_().macroModeState.isPlaying) vim.lastEditInputState = undefined
+    return undefined
+  })
+  Vim.mapCommand(keys, 'motion', keys, { toJumplist: true }, {})
+}
 
 /** How much of the top is covered, as by a header. */
 const coveredAt = (view: EditorView) => Math.max(0, ...view.state.facet(EditorView.scrollMargins).map((margins) => margins(view)?.top ?? 0))

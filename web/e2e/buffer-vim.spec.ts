@@ -194,3 +194,39 @@ test('Ctrl+O goes back to the changes and to search results from a definition', 
   await expect(active(alice)).toHaveText('#far')
   await expect(page.getByText('NORMAL', { exact: false }).last()).toBeVisible()
 })
+
+test('in the changes, ]d and [d go through the errors of every file and open the folds they are in', async ({ startSession }) => {
+  const [alice, bob] = await startSession(
+    { 'main.typ': `Top\n${'Row\n'.repeat(30)}#include "other.typ"\nSee @lost\n`, 'other.typ': 'Other\n' },
+    'Alice',
+    'Bob',
+  )
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(1, '!')
+  await bob.open('other.typ')
+  await bob.replaceText('Other\nSee @gone\n')
+  await expect.poll(() => bob.savedText('main.typ')).toContain('Top!')
+  await expect.poll(() => bob.savedText('other.typ')).toContain('gone')
+  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=main.typ`)
+  const folds = page.locator('.cm-foldPlaceholder')
+  await expect(folds).toHaveCount(1)
+  await expect(page.locator('.cm-lintRange-error')).toHaveText('@gone', LOADING)
+  await expect(page.getByText('2 errors', { exact: true })).toBeVisible()
+  await line(alice, 'Top!').click()
+  await page.keyboard.type(']d')
+  await expect(active(alice)).toHaveText('See @lost')
+  await expect(folds).toHaveCount(0)
+  await expect(page.getByText('NORMAL')).toBeVisible()
+  await page.keyboard.type(']d')
+  await expect(active(alice)).toHaveText('See @gone')
+  await page.keyboard.type(']d')
+  await expect(active(alice)).toHaveText('See @lost')
+  await page.keyboard.type('[d')
+  await expect(active(alice)).toHaveText('See @gone')
+  await page.keyboard.type('[d')
+  await expect(active(alice)).toHaveText('See @lost')
+})
