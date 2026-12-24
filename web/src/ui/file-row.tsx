@@ -64,6 +64,7 @@ type Props = {
   file: BufferFile
   isOpen: boolean
   onToggle: () => void
+  onSelectTo: () => void
   link: FileLink | null
   /** Does what `link` does, for the file the cursor is in. */
   linkKeys?: string
@@ -71,13 +72,13 @@ type Props = {
 }
 
 /** Above the text of an open file, or as the line that a closed one is. What can be done with it shows on the row someone is on. */
-export function FileRow({ file, isOpen, onToggle, link, linkKeys, actions }: Props) {
+export function FileRow({ file, isOpen, onToggle, onSelectTo, link, linkKeys, actions }: Props) {
   const { path, from, status, counts } = file
   const folder = parentOf(path)
   // The color of the name says the rest.
   const words = status === 'Resolved a conflict' || !counts ? status : null
   return (
-    <div className={`cm-diff-row ${cls(styles.row, !isOpen && styles.inLine)}`} onClick={onToggle}>
+    <div className={`cm-diff-row ${cls(styles.row, !isOpen && styles.inLine)}`} onMouseDown={(event) => event.shiftKey && event.preventDefault()} onClick={(event) => (event.shiftKey ? onSelectTo() : onToggle())}>
       <span {...stylex.props(styles.bar)} />
       <button
         type="button"
