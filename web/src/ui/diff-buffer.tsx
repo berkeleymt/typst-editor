@@ -371,7 +371,10 @@ const findInText: Extension = [
   search(),
   EditorState.transactionExtender.of(({ effects }) => {
     const query = effects.findLast((effect) => effect.is(setSearchQuery))?.value
-    return query ? { effects: setSearchQuery.of(new SearchQuery({ ...query, test: (_, state, from) => isInText(state, from) })) } : null
+    if (!query) return null
+    const inText = new SearchQuery({ ...query, test: (_, state, from) => isInText(state, from) })
+    // The Vim extension marks its own queries, and stops highlighting at one without the mark.
+    return { effects: setSearchQuery.of(Object.assign(inText, 'forVim' in query && { forVim: query.forVim })) }
   }),
 ]
 

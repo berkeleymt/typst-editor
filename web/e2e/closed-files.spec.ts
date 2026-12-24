@@ -74,6 +74,14 @@ for (const [name, show] of Object.entries(views)) {
     await expect(closed(page)).toHaveCount(0)
     await expect(line(page, 'b2')).toBeVisible()
 
+    await press('/2')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.cm-searchMatch')).toHaveCount(3)
+    await press(':noh')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.cm-searchMatch')).toHaveCount(0)
+    await line(page, 'Walrus c1').click()
+
     await line(page, 'c2').click()
     await press('za')
     await expect(active(page)).toContainText('c.typ')
