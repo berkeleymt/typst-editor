@@ -4,6 +4,7 @@ import { type ReactNode, useState } from 'react'
 import { ApiError, startSession, workspaceQuery } from '@/lib/api'
 import type { ChangedLines } from '@/lib/diff-rows'
 import { restoreFile, restoreWorkspace, seenQuery, undoInFile } from '@/lib/history'
+import type { Unsettled } from '@/lib/generated/Unsettled'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
 
@@ -37,7 +38,7 @@ type Props = {
   /** Opens the list of uncommitted changes, with the file behind it if there is one. */
   onOpenChanges: (path?: string) => void
   /** Opens a file at a conflict in it. */
-  onOpenConflict: (path: string, line: number) => void
+  onOpenConflict: (conflict: Unsettled) => void
 }
 
 function question(target: Target, newer?: Newer) {
@@ -92,14 +93,14 @@ export function useRestore({ slug, entry, onOpenChanges, onOpenConflict }: Props
       const { id } = await startSession(slug)
       return undoInFile(slug, id, { path, commit, change })
     },
-    onSuccess: async ({ path, changed, conflict_line }, { wasAdded }) => {
-      if (conflict_line) {
+    onSuccess: async ({ path, changed, conflict }, { wasAdded }) => {
+      if (conflict) {
         toast({
           tone: 'ok',
           stays: true,
           title: `${nameOf(path)} has a conflict to fix`,
-          detail: 'It was edited in the same place later, so both versions are in the file.',
-          action: { label: 'Open it', run: () => onOpenConflict(path, conflict_line) },
+          detail: conflict.kind === 'markers' ? 'It was edited in the same place later, so both versions are in the file.' : 'It was changed later. Choose which version to keep.',
+          action: { label: 'Open it', run: () => onOpenConflict(conflict) },
         })
         await refresh()
       } else if (changed) await done(`Undid the change to ${nameOf(path)}`, wasAdded ? undefined : path)

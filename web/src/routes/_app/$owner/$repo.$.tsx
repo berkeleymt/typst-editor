@@ -83,6 +83,8 @@ import { useOpenTabs } from '@/workspace/open-tabs'
 import { useVersion } from '@/workspace/use-version'
 import { SearchPane } from '@/workspace/search-pane'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
+import { ConflictBar } from '@/workspace/conflict-bar'
+import type { Unsettled } from '@/lib/generated/Unsettled'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
@@ -668,8 +670,15 @@ function Workspace({ slug }: { slug: string }) {
   function resolve() {
     setIsCommitOpen(false)
     if (conflicts.length > 0) setIsResolving(true)
-    else if (unsettled.length > 0) openAt({ ...unsettled[0], column: 1 }, 'now')
+    else if (unsettled.length > 0) openConflict(unsettled[0])
   }
+  function openConflict(conflict: Unsettled) {
+    switchTo(true)
+    // There is nothing to open of a deleted file: its bar is there whatever is open.
+    if (conflict.kind === 'choice' && conflict.mine_deleted) return
+    openAt({ path: conflict.path, line: conflict.kind === 'markers' ? conflict.line : 1, column: 1 }, 'now')
+  }
+  const shownConflict = unsettled.find(({ path }) => path === file) ?? unsettled.find((conflict) => conflict.kind === 'choice' && conflict.mine_deleted)
 
   function openByName(name: string) {
     const path = findByName((files ?? []).map((f) => f.path), name, file)
@@ -859,10 +868,7 @@ function Workspace({ slug }: { slug: string }) {
         onOpen={(path) => follow(fileIn(commit, path))}
         hrefOf={hrefOfFile}
         onOpenChanges={openUncommitted}
-        onOpenConflict={(path, line) => {
-          switchTo(true)
-          openAt({ path, line, column: 1 }, 'now')
-        }}
+        onOpenConflict={openConflict}
         action={backLink}
       />
     )
@@ -1113,7 +1119,8 @@ function Workspace({ slug }: { slug: string }) {
                 {conflicts.length === 1 ? 'it' : 'them'} before committing.
               </Banner>
             )}
-            {conflicts.length === 0 && unsettled.length > 0 && !browsed && (
+            {shownConflict && sessionId && !browsed && <ConflictBar key={shownConflict.path} slug={slug} session={sessionId} conflict={shownConflict} />}
+            {conflicts.length === 0 && unsettled.length > 0 && !shownConflict && !browsed && (
               <Banner
                 tone="warn"
                 action={

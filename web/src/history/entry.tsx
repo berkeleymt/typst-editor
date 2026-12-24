@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useMemo, useState } from 'react'
 
+import type { Unsettled } from '@/lib/generated/Unsettled'
 import type { ChangedFile } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
 import type { FinishedId } from '@/lib/address'
@@ -54,7 +55,7 @@ type Props = {
   hrefOf: (path: string) => string
   /** Opens the list of uncommitted changes, with a file behind it if there is one. */
   onOpenChanges: (path?: string) => void
-  onOpenConflict: (path: string, line: number) => void
+  onOpenConflict: (conflict: Unsettled) => void
   /** Goes at the end of its header. */
   action?: ReactNode
 }
