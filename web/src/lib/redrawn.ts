@@ -8,5 +8,8 @@ export type Typed = { path: string; edits: Edit[] }
 export const typed = StateEffect.define<Typed[]>()
 
 export const isRedrawn = Annotation.define<boolean>()
+
+/** Lines that are emptied to type in their place, not removed. */
+export const isChangingLines = Annotation.define<boolean>()
 /** Shows what is in the files, and not what was just typed here. */
 export const isOnlyRedrawn = (tr: Transaction) => !!tr.annotation(isRedrawn) && !tr.effects.some((effect) => effect.is(typed))

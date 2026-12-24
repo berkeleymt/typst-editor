@@ -28,7 +28,7 @@ import { lineEndingInText, typstSyntax } from '@/lib/typst-syntax'
 import { type FileAt, fileAt, fileFolds, typstFolding } from '@/lib/typst-folding'
 import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
-import { numbering } from '@/lib/vim'
+import { beforeVim, numbering, recordKey } from '@/lib/vim'
 import { IconButton } from './button'
 import { changeGutter } from './change-gutter'
 import { codeColors, codeTheme } from './code-theme'
@@ -253,7 +253,7 @@ const drawing = (rowOf: (path: string, isClosed?: boolean) => HTMLElement, showM
     const all: Range<Decoration>[] = []
     for (const section of state.field(sectionsIn)) {
       const widget = new RowWidget(rowOf(section.file.path, section.isClosed))
-      all.push(section.isClosed ? Decoration.replace({ widget }).range(section.from, endOf(section)) : Decoration.widget({ widget, block: true, side: -2 }).range(section.from))
+      all.push(section.isClosed ? Decoration.widget({ widget, side: 1 }).range(section.from) : Decoration.widget({ widget, block: true, side: -2 }).range(section.from))
       for (const { index, pos, isBelow } of gapsOf(section)) all.push(Decoration.widget({ widget: new GapWidget(section.file.path, index, showMore), block: true, side: isBelow ? 1 : -1 }).range(pos))
       let pos = section.from
       for (const { kind, text } of section.lines) {
@@ -330,30 +330,48 @@ const undoButtons = (undo: (change: ShownChange) => void): Extension => [
 ]
 
 /** Vim opens a line above by going to the end of the one before, which at the top of an excerpt is in another one. */
-const openAtTop = Prec.highest(
-  EditorView.domEventHandlers({
-    keydown(event, view) {
-      const cm = getCM(view)
-      const state = cm?.state.vim
-      if (event.key !== 'O' || event.ctrlKey || event.metaKey || !cm || !state || state.insertMode || state.visualMode) return false
-      const { from, to } = view.state.doc.lineAt(view.state.selection.main.head)
-      const sections = view.state.field(sectionsIn)
-      const { inputState } = state
-      if (!inputState.operator && /^\d*$/.test(inputState.keyBuffer.join('')) && isInClosed(view.state, from, to)) {
-        inputState.keyBuffer = []
-        inputState.prefixRepeat = []
-        // Refused, saying why.
-        view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
-        return true
-      }
-      if (inputState.operator || inputState.keyBuffer.length > 0) return false
-      if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
-      view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
-      Vim.handleKey(cm, 'i', 'user')
-      return true
-    },
-  }),
-)
+function openAtTop(view: EditorView, key: string): boolean {
+  const cm = getCM(view)
+  const state = cm?.state.vim
+  if (key !== 'O' || !cm || !state || state.insertMode || state.visualMode) return false
+  const { from, to } = view.state.doc.lineAt(view.state.selection.main.head)
+  const sections = view.state.field(sectionsIn)
+  const { inputState } = state
+  if (!inputState.operator && /^\d*$/.test(inputState.keyBuffer.join('')) && isInClosed(view.state, from, to)) {
+    inputState.keyBuffer = []
+    inputState.prefixRepeat = []
+    // For one cursor, as below: Vim would put any others on the lines after this one.
+    view.dispatch({ selection: { anchor: from } })
+    // Refused, saying why.
+    view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
+    // As after `o`, what is typed next is tried here.
+    Vim.handleKey(cm, 'i', 'mapping')
+    return true
+  }
+  if (inputState.operator || inputState.keyBuffer.length > 0) return false
+  if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
+  view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
+  Vim.handleKey(cm, 'i', 'mapping')
+  return true
+}
+
+function takeTyped(take: (view: EditorView, key: string) => boolean, view: EditorView, key: string): boolean {
+  const vim = getCM(view)?.state.vim
+  const isCommand = !!vim && !vim.insertMode
+  const isTaken = take(view, key)
+  if (isTaken && isCommand) recordKey(key)
+  return isTaken
+}
+
+/** For keys that are typed, and for those that a macro plays. */
+const takeKeys = (take: (view: EditorView, key: string) => boolean) => [
+  beforeVim.of(take),
+  Prec.highest(
+    EditorView.domEventHandlers({
+      keydown: (event, view) => !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !(event.shiftKey && event.key.length > 1) && takeTyped(take, view, event.key),
+    }),
+  ),
+]
 
 const isClosedAt = (state: EditorState, at: number) => !!state.field(sectionsIn).findLast(({ from }) => from <= at)?.isClosed
 const isOnClosed = (state: EditorState) => isClosedAt(state, state.selection.main.head)
@@ -370,39 +388,36 @@ const selectedFile = Decoration.line({ class: 'cm-diff-selected' })
 const closedRows = (open: (view: EditorView) => boolean) => [
   EditorView.editorAttributes.compute([sectionsIn, 'selection'], (state): Record<string, string> => (isOnClosed(state) ? { class: 'cm-on-closed-file' } : {})),
   EditorView.decorations.compute([sectionsIn, 'selection'], (state) => {
-    const isSelected = ({ from }: Section) => state.selection.ranges.some((range) => range.from <= from && range.to > from)
+    const isSelected = ({ from }: Section) => state.selection.ranges.some((range) => !range.empty && range.from <= from && range.to >= from)
     return Decoration.set(state.field(sectionsIn).flatMap((section) => (section.isClosed && isSelected(section) ? selectedFile.range(section.from) : [])))
   }),
-  Prec.highest(
-    EditorView.domEventHandlers({
-      keydown(event, view) {
-        if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || !isOnClosed(view.state)) return false
-        if (event.shiftKey && event.key.length > 1) return false
-        const cm = getCM(view)
-        const vim = cm?.state.vim
-        const input = vim?.inputState
-        const keys = input?.keyBuffer.join('') ?? ''
-        const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
-        if (input?.operator || (keys && !hasCount)) return false
-        // Through Vim's own keys, for a macro to have it.
-        const openFile = () => {
-          if (!cm || !vim || vim.insertMode) return open(view)
-          for (const key of 'zo') Vim.handleKey(cm, key, 'user')
-          return true
-        }
-        if (event.key === 'Enter') return !event.shiftKey && !vim?.visualMode && !hasCount && openFile()
-        if (!vim || !input || vim.insertMode) {
-          if (event.key === 'ArrowLeft') return cursorLineUp(view)
-          return event.key === 'ArrowRight' && cursorLineDown(view)
-        }
-        if (!sideways.has(event.key) || (event.key === '0' && hasCount)) return false
-        input.keyBuffer = []
-        input.prefixRepeat = []
-        if (!vim.visualMode && (event.key === 'l' || event.key === 'ArrowRight')) openFile()
-        return true
-      },
-    }),
-  ),
+  takeKeys((view, key) => {
+    if (!isOnClosed(view.state)) return false
+    const cm = getCM(view)
+    const vim = cm?.state.vim
+    const input = vim?.inputState
+    const keys = input?.keyBuffer.join('') ?? ''
+    const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
+    const isTextObject = key.length === 1 && /^\d*[ia]$/.test(keys) && !!(input?.operator || vim?.visualMode)
+    if (keys && !hasCount && !isTextObject) return false
+    const openFile = () => {
+      if (!cm || !vim || vim.insertMode) return open(view)
+      for (const key of 'zo') Vim.handleKey(cm, key, 'mapping')
+      return true
+    }
+    if (key === 'Enter' && !input?.operator) return !vim?.visualMode && !hasCount && openFile()
+    if (!vim || !input || vim.insertMode) {
+      if (key === 'ArrowLeft') return cursorLineUp(view)
+      return key === 'ArrowRight' && cursorLineDown(view)
+    }
+    const isJoining = key === 'J' && !vim.visualMode
+    if ((!sideways.has(key) && !isTextObject && !isJoining) || (key === '0' && hasCount)) return false
+    // Nothing for an operator either, which would take it from the file beside this one.
+    const { operator } = input
+    Object.assign(input, { keyBuffer: [], prefixRepeat: [], motionRepeat: [], operator: null, operatorArgs: null, registerName: undefined })
+    if (!operator && !vim.visualMode && (key === 'l' || key === 'ArrowRight')) openFile()
+    return true
+  }),
 ]
 
 /** Finding leaves out the characters that closed files are. */
@@ -881,14 +896,13 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     editor.focus()
   }
 
-  /** Selects from where the cursor was to a file's row, and all of the row if it is closed. */
+  /** Selects from where the cursor was to a file's row. */
   function selectTo(path: string) {
     const editor = view.current
     const section = editor?.state.field(sectionsIn).find(({ file }) => file.path === path)
     if (!editor || !section) return
     const { anchor } = editor.state.selection.main
-    const head = section.isClosed && anchor <= section.from ? endOf(section) : section.from
-    editor.dispatch({ selection: { anchor, head }, userEvent: 'select.pointer' })
+    editor.dispatch({ selection: { anchor, head: section.from }, userEvent: 'select.pointer' })
     editor.focus()
   }
 
@@ -1007,7 +1021,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
   })
   const showMore = useEffectEvent((path: string, gap: number) => onShowMore?.(path, gap, MORE))
   const extensions = useEffectEvent((): Extension => [
-    openAtTop,
+    takeKeys(openAtTop),
     reading.of(readOnly === undefined ? [] : readOnlyText(readOnly)),
     undoing.of([]),
     isList.of(!isOneFile),
