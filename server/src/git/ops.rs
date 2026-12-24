@@ -838,7 +838,8 @@ pub fn rebase(
                 if let Some(versions) = had.texts(repo)
                     && let Some(now) = mine.and_then(|now| held::text(repo, now))
                 {
-                    if markers::is_broken(&versions, &had.name, &now) {
+                    let without = mine_only(&now, false);
+                    if markers::first_leftover(&versions, &had.name, &without).is_some() {
                         broken.push(path);
                         continue;
                     }
@@ -847,7 +848,7 @@ pub fn rebase(
                     let was = was.and_then(|path| file_at(&trees.base, path));
                     let was = was.and_then(|was| held::text(repo, was));
                     let new = theirs.and_then(|theirs| held::text(repo, theirs));
-                    let mut session = mine_only(&now, false);
+                    let mut session = without;
                     if let Some(was) = was {
                         match new {
                             Some(new) => {
