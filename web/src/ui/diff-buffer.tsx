@@ -1,5 +1,6 @@
 import { cursorLineDown, cursorLineUp, indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldable, foldGutter, unfoldEffect } from '@codemirror/language'
+import { nextDiagnostic } from '@codemirror/lint'
 import { search, SearchQuery, setSearchQuery } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { type Command, Decoration, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLineGutter, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
@@ -17,7 +18,7 @@ import { commandOf } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@/lib/diff-buffer'
 import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
-import { type FileMark, fileMarks, nextMark, popupsInside, showMarks } from '@/lib/marks'
+import { type FileMark, fileMarks, popupsInside, showMarks } from '@/lib/marks'
 import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
@@ -605,6 +606,15 @@ const goToLine: Command = (view) => {
 /** Whether lines are counted from the cursor, for vim's `5j`. */
 const isRelative = Facet.define<boolean, boolean>({ combine: ([is]) => !!is })
 const cursorLine = ({ doc, selection }: EditorState) => doc.lineAt(selection.main.head).number
+
+/** Like CodeMirror's own, which leaves a fold closed when the mark ends where the fold does. */
+const nextMark: Command = (view) => {
+  if (!nextDiagnostic(view)) return false
+  const { from, to } = view.state.selection.main
+  const folds = foldsIn(view.state, from, to).filter((fold) => fold.from < to && fold.to > from)
+  if (folds.length > 0) view.dispatch({ effects: [...folds.map((fold) => unfoldEffect.of(fold)), EditorView.scrollIntoView(to)] })
+  return true
+}
 
 const numbers = gutter({
   class: 'cm-diff-numbers',

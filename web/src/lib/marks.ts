@@ -1,8 +1,8 @@
 /** What is wrong with a text, underlined in it. */
 import { unfoldEffect } from '@codemirror/language'
-import { type Diagnostic, forEachDiagnostic, nextDiagnostic, previousDiagnostic, setDiagnostics } from '@codemirror/lint'
+import { type Diagnostic, forEachDiagnostic, setDiagnostics } from '@codemirror/lint'
 import { type EditorState, type Extension, StateEffect, StateField, Text } from '@codemirror/state'
-import { type Command, EditorView, tooltips } from '@codemirror/view'
+import { activateHover, type Command, EditorView, tooltips } from '@codemirror/view'
 
 import { rangeOf, type Section, shownLines } from './buffer-edit'
 import { foldsIn, sectionsIn, textIn } from './multibuffer'
@@ -30,37 +30,22 @@ export function toDiagnostic(doc: Text, { severity, message, endLine, endColumn,
   return { from, to, severity, message }
 }
 
-/** Like CodeMirror's own, which leaves a fold closed when the mark ends where the fold does. */
-const goToMark = (go: Command): Command => (view) => {
-  if (!go(view)) return false
-  const { from, to } = view.state.selection.main
+/** Goes to the start of the closest mark after or before the cursor, going around at the end, and says what is wrong there. CodeMirror's own command starts from the mark that is selected, but Vim selects none. */
+const goToMark = (by: 1 | -1): Command => (view) => {
+  const { head } = view.state.selection.main
+  const marks: { from: number; to: number }[] = []
+  forEachDiagnostic(view.state, (_, from, to) => marks.push({ from, to }))
+  marks.sort((a, b) => a.from - b.from)
+  const mark = by > 0 ? (marks.find(({ from }) => from > head) ?? marks[0]) : (marks.findLast(({ from }) => from < head) ?? marks.at(-1))
+  if (!mark) return false
+  const { from, to } = mark
   const folds = foldsIn(view.state, from, to).filter((fold) => fold.from < to && fold.to > from)
-  if (folds.length > 0) view.dispatch({ effects: [...folds.map((fold) => unfoldEffect.of(fold)), EditorView.scrollIntoView(to)] })
+  view.dispatch({ selection: { anchor: from }, effects: folds.map((fold) => unfoldEffect.of(fold)), scrollIntoView: true, userEvent: 'select' })
+  activateHover(view, from, 1, { until: (tr) => tr.docChanged || tr.newSelection.main.head < from || tr.newSelection.main.head > to })
   return true
 }
-export const nextMark = goToMark(nextDiagnostic)
-
-defineJump(']d', (view) => {
-  const { head } = view.state.selection.main
-  let end = head
-  // The next one after the cursor can be the one it is in.
-  forEachDiagnostic(view.state, (_, from, to) => {
-    if (from <= head && head < to) end = Math.max(end, to)
-  })
-  if (end > head) view.dispatch({ selection: { anchor: end } })
-  return nextMark(view)
-})
-const previousMark = goToMark(previousDiagnostic)
-defineJump('[d', (view) => {
-  const { head } = view.state.selection.main
-  let isPastEnd = false
-  // One that ends right before the cursor is left out otherwise.
-  forEachDiagnostic(view.state, (_, from, to) => {
-    if (from < head && to === head) isPastEnd = true
-  })
-  if (isPastEnd && head < view.state.doc.length) view.dispatch({ selection: { anchor: head + 1 } })
-  return previousMark(view)
-})
+defineJump(']d', goToMark(1))
+defineJump('[d', goToMark(-1))
 
 /** Popups stay between the editor's left and right edges, so they don't cover the panels beside it. */
 export const popupsInside: Extension = [
