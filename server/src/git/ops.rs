@@ -1,5 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
+mod held;
 mod history;
 mod likeness;
 mod markers;
@@ -12,8 +13,10 @@ mod settled;
 mod split;
 mod uses;
 
+use held::Held;
+pub use held::{Unsettled, unsettled_files};
 pub use history::*;
-pub use markers::{Unsettled, mine_only, unsettled};
+pub use markers::mine_only;
 pub use onto::{Document, Documents, is_inside, name_after, then};
 pub use open::*;
 pub use remote::*;
@@ -392,13 +395,17 @@ pub fn in_the_way(repo: &Repository, commit: Oid, path: &str) -> Result<Vec<(Str
 }
 
 /// The open commit with each file exactly what is given, or deleted. Files and
-/// folders in the way go (see `in_the_way`).
+/// folders in the way go (see `in_the_way`), and so do conflicts in the files.
 pub fn put_back(
     repo: &Repository,
     open: Open,
     files: &[(String, Option<Entry>)],
     author: &Author,
 ) -> Result<Open> {
+    let mut open = open;
+    for (path, _) in files {
+        open = open.without_held(repo, path)?;
+    }
     let files = with_entries(repo, tree_of(repo, open.id)?, files)?;
     open.amended(repo, &files, author)
 }
@@ -748,6 +755,45 @@ pub fn discard(repo: &Repository, open: Open, paths: &[String], author: &Author)
     put_back(repo, open, &before, author)
 }
 
+/// `changed` with the files that have a conflict and are otherwise unchanged.
+pub fn with_unsettled(
+    repo: &Repository,
+    open: Open,
+    mut changed: Vec<ChangedFile>,
+) -> Result<Vec<ChangedFile>> {
+    for Held { path, .. } in open.held(repo)? {
+        if changed.iter().any(|file| file.path == path) {
+            continue;
+        }
+        let kind = match file_entry(repo, open.id, &path)? {
+            Some(_) => ChangeKind::Modified,
+            None => ChangeKind::Deleted,
+        };
+        changed.push(ChangedFile { path, kind });
+    }
+    changed.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(changed)
+}
+
+/// Ends the conflict that the file `path` shows, with the file as it is or with
+/// the version it clashes with. `None` if it has none.
+pub fn settle(
+    repo: &Repository,
+    open: Open,
+    path: &str,
+    take_theirs: bool,
+    author: &Author,
+) -> Result<Option<Open>> {
+    let mut held = open.held(repo)?.into_iter();
+    let Some(held) = held.find(|held| held.path == path) else {
+        return Ok(None);
+    };
+    if !take_theirs {
+        return open.without_held(repo, path).map(Some);
+    }
+    put_back(repo, open, &[(held.path, held.theirs)], author).map(Some)
+}
+
 /// How a conflict is settled.
 #[derive(Debug, Deserialize, ts_rs::TS)]
 #[ts(export)]
@@ -880,7 +926,7 @@ pub fn resolve(
     };
     let main = repo.find_commit(open.main)?;
     Ok(Ok(Resolved {
-        open: Open::on(repo, &main, &base, &ours)?,
+        open: Open::on(repo, &main, &base, &ours, &open.held(repo)?)?,
         renamed,
         main_path: main_at.map(str::to_owned),
     }))

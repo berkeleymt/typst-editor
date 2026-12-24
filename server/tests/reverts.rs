@@ -40,14 +40,14 @@ async fn a_clean_revert_leaves_no_conflict() {
     session.write("main.typ", later).await.ok();
 
     let done = revert(&session, "main.typ", commit).await.json();
-    assert_eq!(done["conflict_line"], json!(null));
+    assert_eq!(done["conflict"], json!(null));
     let reverted = text("One.", "Two.", "Three, later.");
     session.saved("main.typ", &reverted).await;
     assert_eq!(session.view().await["unsettled"], json!([]));
     session.commit("Revert").await.ok();
 }
 
-/// Until its markers are gone the file can't be committed, and others can.
+/// Until it is settled the file can't be committed, and others can.
 #[tokio::test]
 async fn a_partly_clashing_revert_takes_back_the_rest() {
     let app = App::start().await;
@@ -63,13 +63,13 @@ async fn a_partly_clashing_revert_takes_back_the_rest() {
     live.open("main.typ").await;
 
     let done = revert(&session, "main.typ", commit).await.json();
-    assert_eq!(done["conflict_line"], 1);
+    assert_eq!(done["conflict"]["line"], 1);
     let conflict = clash("One, later.", "One.");
     let partly = text(&conflict, "Two.", "Three, later.");
     live.shows("main.typ", &partly).await;
     assert_eq!(
         session.view().await["unsettled"],
-        json!([{ "path": "main.typ", "line": 1 }])
+        json!([{ "path": "main.typ", "name": "Before “Edit both”", "kind": "markers", "line": 1 }])
     );
     // What was there is in the history.
     let saved = ada.saved_file("docs", done["saved"].as_str().unwrap(), "main.typ");
@@ -117,17 +117,112 @@ async fn a_fully_clashing_revert_only_adds_conflicts() {
     assert_eq!(session.changes().await, [""; 0]);
 }
 
-/// These have no lines to put a conflict in.
+async fn settle(session: &Session<'_>, path: &str, keep: &str) -> support::Answer {
+    let body = json!({ "path": path, "keep": keep });
+    session.post("settle", body).await
+}
+
+async fn unsettled(session: &Session<'_>) -> Vec<String> {
+    let view = session.view().await;
+    let files = view["unsettled"].as_array().unwrap().iter();
+    files
+        .map(|file| file["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// It takes more than breaking the markers, a restart or a rename to end one.
 #[tokio::test]
-async fn an_edited_file_that_the_commit_added_is_not_reverted() {
+async fn a_broken_marker_is_still_a_conflict() {
+    let mut app = App::start().await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("main.typ", &old)]).await;
+    let commit = edit(&remote);
+    let later = text("One, later.", "Two, edited.", "Three.");
+    remote.push("Later", &[("main.typ", &later)]);
+    let ada = app.staff("ada").await;
+    let id = ada.start_session("docs").await.id.clone();
+    let session = ada.session("docs", &id);
+    revert(&session, "main.typ", commit).await.ok();
+
+    let broken = text("<<<< This\nOne, later.\nOne.", "Two.", "Three.");
+    session.write("main.typ", &*broken).await.ok();
+    assert_eq!(unsettled(&session).await, ["main.typ"]);
+    session.rename("main.typ", "guide.typ").await.ok();
+    assert_eq!(unsettled(&session).await, ["guide.typ"]);
+    let pushed = text("One, later.", "Two, edited.", "Three, pushed.");
+    remote.push("Three", &[("main.typ", &pushed)]);
+    let broken = broken.replace("Three.", "Three, pushed.");
+    session.saved("guide.typ", &broken).await;
+    app.restart().await;
+    let session = ada.session("docs", &id);
+    assert_eq!(unsettled(&session).await, ["guide.typ"]);
+    session
+        .commit("Too early")
+        .await
+        .refused(StatusCode::CONFLICT);
+
+    settle(&session, "guide.typ", "current").await.ok();
+    assert_eq!(unsettled(&session).await, [""; 0]);
+    session.saved("guide.typ", &broken).await;
+    session.commit("As it is").await.ok();
+}
+
+#[tokio::test]
+async fn discarding_or_restoring_the_file_ends_its_conflict() {
     let app = App::start().await;
-    let remote = app.workspace("docs", &[("main.typ", "Main.\n")]).await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("main.typ", &old)]).await;
+    let commit = edit(&remote);
+    let later = text("One, later.", "Two, later.", "Three.");
+    let main = remote.push("Later", &[("main.typ", &later)]);
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let restore = json!({ "path": "main.typ", "commit": main.to_string() });
+    for (how, body) in [
+        ("discard", json!({ "path": "main.typ" })),
+        ("restore", restore),
+    ] {
+        revert(&session, "main.typ", commit).await.ok();
+        assert_eq!(unsettled(&session).await, ["main.typ"]);
+        session.post(how, body).await.ok();
+        assert_eq!(unsettled(&session).await, [""; 0]);
+        session.saved("main.typ", &later).await;
+    }
+}
+
+/// Markers can't show these, so the file stays as it is until a version is chosen.
+#[tokio::test]
+async fn reverting_an_added_or_deleted_file() {
+    let app = App::start().await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("main.typ", &old)]).await;
+    let commit = edit(&remote);
     let added = remote.push("Add", &[("new.typ", "New.\n")]);
     let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
+
     session.write("new.typ", "New.\nMore.\n").await.ok();
-    revert(&session, "new.typ", added)
+    let done = revert(&session, "new.typ", added).await.json();
+    assert_eq!(done["conflict"]["kind"], "choice");
+    assert_eq!(done["conflict"]["theirs_deleted"], true);
+    session.saved("new.typ", "New.\nMore.\n").await;
+    session
+        .commit("Too early")
         .await
         .refused(StatusCode::CONFLICT);
+    settle(&session, "new.typ", "current").await.ok();
     session.saved("new.typ", "New.\nMore.\n").await;
+    revert(&session, "new.typ", added).await.ok();
+    let done = settle(&session, "new.typ", "theirs").await.json();
+    session.read("new.typ").await.expect(StatusCode::NOT_FOUND);
+    let saved = ada.saved_file("docs", done["saved"].as_str().unwrap(), "new.typ");
+    assert_eq!(saved.await, "New.\nMore.\n");
+
+    session.remove("main.typ").await.ok();
+    let done = revert(&session, "main.typ", commit).await.json();
+    assert_eq!(done["conflict"]["mine_deleted"], true);
+    assert_eq!(unsettled(&session).await, ["main.typ"]);
+    settle(&session, "main.typ", "theirs").await.ok();
+    session.saved("main.typ", &old).await;
+    assert_eq!(unsettled(&session).await, [""; 0]);
 }

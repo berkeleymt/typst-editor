@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{
     ApiError,
     amend::{Amend, Amended, Settles, amend},
-    bad, clean_path,
+    author, bad, clean_path,
     files::MAX_FILE_BYTES,
     session,
 };
@@ -24,11 +24,60 @@ use crate::{
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/w/{workspace}/sessions/{session}/resolve",
-        // As JSON, a text can take twice its size: a line break is two characters.
-        post(resolve).layer(DefaultBodyLimit::max(2 * MAX_FILE_BYTES)),
-    )
+    Router::new()
+        .route(
+            "/api/w/{workspace}/sessions/{session}/resolve",
+            // As JSON, a text can take twice its size: a line break is two characters.
+            post(resolve).layer(DefaultBodyLimit::max(2 * MAX_FILE_BYTES)),
+        )
+        .route("/api/w/{workspace}/sessions/{session}/settle", post(settle))
+}
+
+/// Which version of a file ends the conflict that it shows.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Settle {
+    /// The file as it is now, even with markers in it.
+    Current,
+    /// The one that the session's clashes with.
+    Theirs,
+}
+
+#[derive(Deserialize)]
+struct SettleFile {
+    path: String,
+    keep: Settle,
+}
+
+/// Ends the conflict that a file shows. Taking the markers out of its text does
+/// that as well.
+async fn settle(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+    Json(request): Json<SettleFile>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = clean_path(&request.path)?;
+    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let author = author(&access.user);
+    let take_theirs = matches!(request.keep, Settle::Theirs);
+    let file = path.clone();
+    let decide = move |r: &Repository, open: Open| {
+        // Someone else may have settled it, which is as good.
+        let to = ops::settle(r, open, &file, take_theirs, &author)?;
+        let in_the_way = ops::in_the_way(r, open.id, &file)?;
+        if take_theirs && to.is_some() && in_the_way.iter().any(|(other, _)| *other != file) {
+            return Ok(Err(()));
+        }
+        Ok(Ok(((), to.unwrap_or(open).into())))
+    };
+    match amend(&state, (&session, &repo), &access.user, None, decide).await? {
+        Ok(((), Amended::Done(done))) => Ok(Json(json!({ "saved": done.kept(&path) }))),
+        Ok(_) => Ok(Json(json!({ "saved": null }))),
+        Err(()) => Err(ApiError::Conflict(json!({
+            "error": format!("Newer files are where {path} was. Nothing was changed."),
+        }))),
+    }
 }
 
 #[derive(Deserialize)]

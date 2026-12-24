@@ -93,7 +93,7 @@ struct SessionView {
     /// Files also changed on the default branch that don't merge; they block
     /// committing them.
     conflicts: Vec<ConflictView>,
-    /// Files with a conflict in their text, which block committing them too.
+    /// Files that show a conflict, which block committing them too.
     unsettled: Vec<ops::Unsettled>,
 }
 
@@ -128,9 +128,13 @@ async fn show_session(
             Ok((
                 open,
                 ops::list_files(r, tip)?,
-                ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
+                ops::with_unsettled(
+                    r,
+                    open,
+                    ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
+                )?,
                 ops::conflicts(r, open)?,
-                ops::unsettled(r, open)?,
+                ops::unsettled_files(r, open)?,
             ))
         })
         .await?;
