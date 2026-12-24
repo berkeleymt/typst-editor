@@ -9,7 +9,7 @@ import { compareLines } from './compare-lines'
 import { type BufferFile, type BufferLine, liveTextOf, type Source, sourceOf } from './diff-buffer'
 import { partsAfter } from './excerpts'
 import { sayAtCursor } from './read-only'
-import { isRedrawn, type Typed, typed } from './redrawn'
+import { isChangingLines, isRedrawn, type Typed, typed } from './redrawn'
 import { foldOfSection } from './typst-folding'
 import { typstTokens } from './typst-syntax'
 import type { UndoAcross } from './undo'
@@ -196,17 +196,24 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     const insert = inserted.toString()
     let left = insert
     const edits: { path: string; edit: Edit }[] = []
+    const { doc } = tr.startState
+    const [first] = excerptsIn(sections, from, to)
+    // Emptying lines leaves one to type in, which has to be above a closed file that stays between them.
+    // Up to the start of an empty line, that line isn't selected.
+    const isToLineEnd = to === doc.lineAt(to).to && (tr.annotation(isChangingLines) || to > doc.lineAt(to).from)
+    const isLeavingLine = !insert && from === doc.lineAt(from).from && isToLineEnd && sections.some((s) => s.isClosed && s.from > from && s.from <= to)
     for (const excerpt of isBetween && isReplacingAll ? [] : excerptsIn(sections, from, to)) {
       const { file } = excerpt.section
       const { path } = file
-      const whole = editIn(excerpt, from, to, left, excerpt.to === tr.startState.doc.length, tr.isUserEvent('input.replace'))
+      const end = !isLeavingLine ? to : excerpt.from === first.from ? Math.min(to, excerpt.to) : to + 1
+      const whole = editIn(excerpt, from, end, left, end === to && excerpt.to === doc.length, tr.isUserEvent('input.replace'))
       if (!liveTextOf(file)) {
         if (whole && file.canEdit) connecting = excerpt.section
         continue
       }
       // On both sides of a removed line is the same line break.
       const edit = whole && afterEdit(whole, lastEdits.get(path))
-      if (edit !== whole) isClipped = true
+      if (edit !== whole || isLeavingLine) isClipped = true
       if (!edit) continue
       edits.push({ path, edit })
       lastEdits.set(path, edit)

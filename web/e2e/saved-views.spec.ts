@@ -124,11 +124,11 @@ test('the changes come back as they were left, also after a reload and with what
   await removed.click()
   await page.keyboard.press('Home')
   // A file's header covers the first lines.
-  const top = await topLine(page, 30)
+  const top = await topLine(page, 36)
 
   const isAsLeft = async () => {
     await expect(page.locator('.cm-line.cm-diff-removed.cm-activeLine')).toHaveText('Line 100')
-    await expect.poll(() => topLine(page, 30)).toBe(top)
+    await expect.poll(() => topLine(page, 36)).toBe(top)
     await expect(folds(page)).toHaveCount(1)
   }
   await alice.fileRow('c.typ').click()
@@ -243,11 +243,11 @@ test('a file chosen in the list of changes is only shown first on that visit', a
   await page.mouse.wheel(0, 10)
   await scrollTo(page, 'Line 100')
   // A file's header covers the first lines.
-  const top = await topLine(page, 30)
+  const top = await topLine(page, 36)
   await page.goBack()
   await expect(editor(page)).toHaveText('Other')
   await page.goForward()
-  await expect.poll(() => topLine(page, 30)).toBe(top)
+  await expect.poll(() => topLine(page, 36)).toBe(top)
 })
 
 test("a commit's changes come back as they were left, also after a reload", async ({ startSession }) => {
@@ -267,12 +267,12 @@ test("a commit's changes come back as they were left, also after a reload", asyn
   await expect(folds(page)).toHaveCount(2)
   await folds(page).first().click()
   await scrollTo(page, 'Line 90')
-  const top = await topLine(page, 30)
+  const top = await topLine(page, 36)
   await page.locator('.cm-line.cm-diff-removed').click()
 
   const isAsLeft = async () => {
     await expect(page.locator('.cm-line.cm-diff-removed.cm-activeLine')).toHaveText('Line 100')
-    await expect.poll(() => topLine(page, 30)).toBe(top)
+    await expect.poll(() => topLine(page, 36)).toBe(top)
     await expect(folds(page)).toHaveCount(1)
   }
   await page.getByRole('tab', { name: 'c.typ' }).click()
