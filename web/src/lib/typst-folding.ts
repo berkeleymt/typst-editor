@@ -2,7 +2,8 @@ import { foldAll, foldedRanges, foldEffect, foldService, syntaxTree, unfoldAll, 
 import { EditorState, Facet, type Extension, type Line, type StateEffect } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { type CodeMirror, Vim } from '@replit/codemirror-vim'
-import { ySyncAnnotation } from 'y-codemirror.next'
+
+import { isOnlyRedrawn } from './redrawn'
 
 /** How deep a heading the line is, 1 for `=`; null if it is not a heading. */
 function headingLevel(state: EditorState, line: Line): number | null {
@@ -21,9 +22,10 @@ export const fileEnd = Facet.define<(state: EditorState, at: number) => number |
 /** Where the section under a heading ends: before the next heading that isn't inside it. Null if the line is no heading. */
 function sectionEnd(state: EditorState, heading: Line): number | null {
   const level = headingLevel(state, heading)
+  if (level === null) return null
   const endAt = state.facet(fileEnd)
   const end = endAt ? endAt(state, heading.from) : state.doc.length
-  if (level === null || end === null) return null
+  if (end === null) return null
   for (let n = heading.number + 1; n <= state.doc.lineAt(end).number; n++) {
     const line = state.doc.line(n)
     const next = headingLevel(state, line)
@@ -55,7 +57,7 @@ export function foldOfSection(state: EditorState, at: number, to: number) {
  * hidden, and a new section after it is not.
  */
 const following = EditorState.transactionExtender.of((tr) => {
-  if (!tr.docChanged || !tr.annotation(ySyncAnnotation)) return null
+  if (!tr.docChanged || !isOnlyRedrawn(tr)) return null
   const effects: StateEffect<unknown>[] = []
   foldedRanges(tr.startState).between(0, tr.startState.doc.length, (start, end) => {
     const from = tr.changes.mapPos(start, 1)

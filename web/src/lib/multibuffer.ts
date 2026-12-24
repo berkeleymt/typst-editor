@@ -1,6 +1,6 @@
 /** Many files as one text to read and edit: what an editor's state holds of them, and what a change to it does. */
 import { foldedRanges, foldEffect, unfoldEffect } from '@codemirror/language'
-import { Annotation, ChangeSet, EditorSelection, EditorState, type SelectionRange, StateEffect, StateField, Transaction, type TransactionSpec } from '@codemirror/state'
+import { ChangeSet, EditorSelection, EditorState, type SelectionRange, StateEffect, StateField, type Text, Transaction, type TransactionSpec } from '@codemirror/state'
 import type { DecorationSet } from '@codemirror/view'
 import type * as Y from 'yjs'
 
@@ -9,6 +9,8 @@ import { compareLines } from './compare-lines'
 import { type BufferFile, liveTextOf, type Source, sourceOf } from './diff-buffer'
 import { partsAfter } from './excerpts'
 import { sayAtCursor } from './read-only'
+import { isRedrawn, type Typed, typed } from './redrawn'
+import { foldOfSection } from './typst-folding'
 import { typstTokens } from './typst-syntax'
 import type { UndoAcross } from './undo'
 import { isSameText, type Left, offsetIn, type Point, pointIn, type ShownText } from './view'
@@ -83,9 +85,14 @@ function lineChanges(old: Section[], next: Section[]): Change[] {
   return changes
 }
 
-const isRedrawn = Annotation.define<boolean>()
-/** Shows what is in the files, and not what was just typed here. */
-export const isOnlyRedrawn = (tr: Transaction) => !!tr.annotation(isRedrawn) && !tr.effects.some((effect) => effect.is(typed))
+/** The change without what stays the same at both of its ends, so that places in it are kept. */
+function trimmed(doc: Text, { from, to, insert }: Change): Change {
+  const { at, remove, insert: next } = editBetween(doc.sliceString(from, to), insert)
+  return { from: from + at, to: from + at + remove, insert: next }
+}
+
+/** Whether a section is folded under its heading, and not a run of unchanged lines. */
+const isUnderHeading = ({ doc }: EditorState, { from }: Fold) => from > doc.lineAt(from).from
 
 /** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes; `isEnd` is for the end of selected whole lines. */
 function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, sourceNow = sourceOf } = {}): TransactionSpec {
@@ -93,10 +100,12 @@ function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isE
   // Only the shared text knows where the ends of its excerpts are after typing.
   const isGuess = ({ source }: Section) => sourceNow !== sourceOf && source !== undefined && source.parts !== 'all'
   const next = sectionsOf(files, old, sourceNow).map((section) => (isGuess(section) ? { ...section, isTyped: true } : section))
-  const changes = ChangeSet.of(lineChanges(old, next), state.doc.length)
+  const changes = ChangeSet.of(lineChanges(old, next).map((change) => trimmed(state.doc, change)), state.doc.length)
 
-  const folded = rangesIn(foldedRanges(state).map(changes), 0, changes.newLength)
-  const folds = foldsAfter(old, next, foldsIn(state, 0, state.doc.length))
+  // Those under headings go along with the text by themselves.
+  const runs = foldsIn(state, 0, state.doc.length).filter((fold) => !isUnderHeading(state, fold))
+  const folded = runs.map(({ from, to }) => ({ from: changes.mapPos(from, 1), to: changes.mapPos(to, -1) })).filter(({ from, to }) => from < to)
+  const folds = foldsAfter(old, next, runs)
   const isIn = (some: Fold[], { from, to }: Fold) => some.some((f) => f.from === from && f.to === to)
   const to = (pos: number, other: number) => {
     const at = Math.min(pos, state.doc.length)
@@ -127,9 +136,9 @@ function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isE
   }
 }
 
-/** Follows a place in a file to where it is in the text that file has now. */
-function follow(sections: Section[], files: BufferFile[]) {
-  const movers = new Map<string, (offset: number) => number>()
+/** Follows a place in a file to where it is in the text that file has now. `known` says how places move in some of them. */
+function follow(sections: Section[], files: BufferFile[], known: [path: string, move: (offset: number) => number][] = []) {
+  const movers = new Map(known)
   return (pos: number, isEnd: boolean) => {
     const place = isEnd ? null : placeAt(sections, pos)
     const section = place && sections.find((s) => s.file.path === place.path)
@@ -142,10 +151,6 @@ function follow(sections: Section[], files: BufferFile[]) {
     return { ...place, offset: mover(place.offset) }
   }
 }
-
-/** What was typed, as edits to each file's text, from its end to its start. */
-export type Typed = { path: string; edits: Edit[] }
-export const typed = StateEffect.define<Typed[]>()
 
 /** With more changes at once than this, as in replacing everywhere, the files are compared again right away: drawing each change in place takes longer. */
 const MOST_IN_PLACE = 50
@@ -338,17 +343,33 @@ export function posOf(sections: Section[], point: Point): number | null {
   return null
 }
 
-/** Folds what was folded in files that just came, and opens the rest of them. */
-export function foldAsLeft(state: EditorState, view: Left, came: Section[]): StateEffect<Fold>[] {
+/** Folds what was folded in files that just came, and opens the rest of them. `selection` is where the cursors go. */
+export function foldAsLeft(state: EditorState, view: Left, came: Section[], selection = state.selection): StateEffect<Fold>[] {
+  const sections = state.field(sectionsIn)
+  /** As when others type while it is open: a section stays folded whole, unless that hides the cursor. */
+  const underHeading = (shown: ShownText, { path }: BufferFile, ends: Point[]) => {
+    const [from, to, heading, grownTo] = ends.map((end) => {
+      const offset = offsetIn(shown, end)
+      return offset === null ? null : positionOf(sections, { path, offset })
+    })
+    if (from === null || to === null || heading === null || grownTo === null || from >= to) return []
+    const next = foldOfSection(state, heading, selection.ranges.some(({ head }) => head === to) ? to : grownTo) ?? { from, to }
+    return next.from < next.to ? [foldEffect.of(next)] : []
+  }
   return came.flatMap((section) => {
     const shown = textIn(section)
     const left = shown && view.folds.find(({ text }) => isSameText(text, shown.id))
     if (!left) return []
+    const source = section.source?.text ?? ''
+    const headings: StateEffect<Fold>[] = []
     const parts = left.folds.flatMap(({ from, to }) => {
       const [start, end] = [offsetIn(shown, from.inside), offsetIn(shown, to.inside)]
-      return start !== null && end !== null ? { from: start, to: end } : []
+      if (start === null || end === null) return []
+      if (start === 0 || source[start - 1] === '\n') return { from: start, to: end }
+      headings.push(...underHeading(shown, section.file, [from.inside, to.inside, from.outside, to.outside]))
+      return []
     })
-    return [...foldsIn(state, section.from, endOf(section)).map((fold) => unfoldEffect.of(fold)), ...foldsOver(section, parts).map((fold) => foldEffect.of(fold))]
+    return [...foldsIn(state, section.from, endOf(section)).map((fold) => unfoldEffect.of(fold)), ...foldsOver(section, parts).map((fold) => foldEffect.of(fold)), ...headings]
   })
 }
 
@@ -385,8 +406,30 @@ export function settle(state: EditorState): TransactionSpec | null {
   return sections.some((s) => s.isTyped) ? redraw(state, sections.map((s) => s.file), (pos) => placeAt(sections, pos)) : null
 }
 
-/** Shows what someone else changed in a text, or what was undone in it. Null if that is there already. An undo puts the cursor at the start of what it changed with `isAtStart`, or else at the end. */
-export function showChanged(state: EditorState, text: Y.Text, isUndo: boolean, isAtStart = false): TransactionSpec | null {
+/** How places in a text move with edits that go from its end to its start. The start of a line stays with it when others come above. */
+const moverThrough = (text: string, edits: Edit[]) => (offset: number) =>
+  edits.reduce((at, edit) => {
+    const isAbove = at === edit.at && edit.remove === 0 && edit.insert.endsWith('\n') && (at === 0 || text[at - 1] === '\n')
+    return isAbove ? at + edit.insert.length : moveThrough(at, edit)
+  }, offset)
+
+/** What a shared text says was done to it, as edits from its end to its start. */
+export function editsOf(delta: Y.YTextEvent['delta']): Edit[] {
+  const edits: Edit[] = []
+  let at = 0
+  for (const { retain = 0, insert, delete: remove = 0 } of delta) {
+    at += retain
+    const added = typeof insert === 'string' ? insert : ''
+    const last = edits.at(-1)
+    if (last && last.at + last.remove === at && !retain) Object.assign(last, { remove: last.remove + remove, insert: last.insert + added })
+    else if (added || remove) edits.push({ at, remove, insert: added })
+    at += remove
+  }
+  return edits.reverse()
+}
+
+/** Shows what someone else changed in a text, or what was undone in it. `edits` are what was done, if that is known. Null if that is there already. An undo puts the cursor at the start of what it changed with `isAtStart`, or else at the end. */
+export function showChanged(state: EditorState, text: Y.Text, isUndo: boolean, isAtStart = false, edits: Edit[] = []): TransactionSpec | null {
   const sections = state.field(sectionsIn)
   const section = sections.find(({ file }) => liveTextOf(file) === text)
   const now = section && sourceOf(section.file)
@@ -398,7 +441,7 @@ export function showChanged(state: EditorState, text: Y.Text, isUndo: boolean, i
   const place = { path: section.file.path, offset: isAtStart ? at : at + insert.length }
   // Also when the same text is typed again, which can have other excerpts.
   const isMoved = isUndo && section.source.text !== now.text
-  const move = isMoved ? () => place : follow(sections, files)
+  const move = isMoved ? () => place : follow(sections, files, applyEdits(section.source.text, edits) === now.text ? [[section.file.path, moverThrough(section.source.text, edits)]] : [])
   return { ...redraw(state, files, move, isMoved ? { selection: EditorSelection.single(0) } : {}), scrollIntoView: isMoved }
 }
 

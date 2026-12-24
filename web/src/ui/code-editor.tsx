@@ -1,7 +1,8 @@
 import { indentWithTab } from '@codemirror/commands'
-import { setDiagnostics } from '@codemirror/lint'
+import { foldGutter } from '@codemirror/language'
+import { nextDiagnostic, setDiagnostics } from '@codemirror/lint'
 import { Compartment, EditorState, type Extension, Text } from '@codemirror/state'
-import { type Command, EditorView, keymap, lineNumbers } from '@codemirror/view'
+import { type Command, EditorView, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
 import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef } from 'react'
@@ -22,7 +23,6 @@ import type { SavedView } from '../lib/tabs'
 import { readView, restoring, type TextId } from '../lib/view'
 import { editorSetup } from '../lib/editor-setup'
 import { cursorSteps, sharedUndo, undoManagerFor } from '../lib/undo'
-import { definitionJumps } from '../lib/vim'
 
 const styles = stylex.create({ root: { height: '100%', minHeight: 0, overflow: 'hidden' } })
 
@@ -154,7 +154,6 @@ export function CodeEditor({ handle, text, path = '', saved, jumps, awareness, r
         keys.current.of(vimAtStart()),
         keyRepeat,
         jumps.extension,
-        definitionJumps,
         sharedUndo(undoManagerFor(text)),
         cursorSteps(text),
         // Before the line numbers, so it is left of them. There with nothing to compare too,
@@ -162,8 +161,11 @@ export function CodeEditor({ handle, text, path = '', saved, jumps, awareness, r
         changeGutter,
         comparison.current.of(comparedAtStart()),
         numbers.current.of(isRelative.current ? fromCursor : []),
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        foldGutter(),
         editorSetup,
-        keymap.of([indentWithTab]),
+        keymap.of([{ key: 'F8', run: nextDiagnostic }, indentWithTab]),
         EditorView.lineWrapping,
         typstSyntax,
         typstFolding,

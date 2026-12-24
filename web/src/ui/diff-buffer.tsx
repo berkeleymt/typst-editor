@@ -1,10 +1,8 @@
-import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { indentWithTab } from '@codemirror/commands'
-import { codeFolding, foldKeymap, unfoldEffect } from '@codemirror/language'
+import { codeFolding, unfoldEffect } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
-import { highlightSelectionMatches } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
-import { type Command, Decoration, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
+import { type Command, Decoration, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
@@ -15,19 +13,20 @@ import * as Y from 'yjs'
 
 import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
 import { colleagues, type User } from '@/lib/colleagues'
-import { commandOf, matchKeymap } from '@/lib/cursors'
+import { commandOf } from '@/lib/cursors'
 import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@/lib/diff-buffer'
-import { defaultKeys, escapes, searchKeys } from '@/lib/editor-setup'
+import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { type FileMark, fileMarks, popupsInside, showMarks } from '@/lib/marks'
-import { editing, foldAsLeft, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, textIn, type Typed, typed, typstData } from '@/lib/multibuffer'
+import { editing, editsOf, foldAsLeft, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, textIn, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
+import { type Typed, typed } from '@/lib/redrawn'
 import { typstSyntax } from '@/lib/typst-syntax'
-import { fileEnd } from '@/lib/typst-folding'
+import { fileEnd, typstFolding } from '@/lib/typst-folding'
 import { cursorStepsAcross, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
-import { definitionJumps, numbering } from '@/lib/vim'
+import { numbering } from '@/lib/vim'
 import { IconButton } from './button'
 import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
@@ -695,7 +694,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     const selection = left.isPlaced || !isHeld.current ? null : selectionOf(left.view, (point) => posOf(sections, point))
     // Files that are still loading can have more of it.
     if (selection && isAllHere) left.isPlaced = true
-    const effects = foldAsLeft(editor.state, left.view, came)
+    const effects = foldAsLeft(editor.state, left.view, came, selection ?? undefined)
     if (selection || effects.length > 0) editor.dispatch({ selection: selection ?? undefined, effects })
   }
 
@@ -722,7 +721,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
   const textChanged = useEffectEvent((event: Y.YTextEvent) => {
     if (!view.current) return
     const isUndo = event.transaction.origin instanceof Y.UndoManager
-    const spec = showChanged(view.current.state, event.target, isUndo, vimKeys)
+    const spec = showChanged(view.current.state, event.target, isUndo, vimKeys, editsOf(event.delta))
     if (spec) view.current.dispatch(spec)
     const file = isUndo && files.find((f) => liveTextOf(f) === event.target)
     if (file) onEdit?.([file.path])
@@ -747,6 +746,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     cursorStepsAcross(undo, cursorPlaces),
     numbersShown,
     fileEnd.of(typstEnd),
+    typstFolding,
     counting.of(isRelative.of(relativeNumbers)),
     sectionsIn,
     rows,
@@ -756,16 +756,11 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     editing,
     hints,
     typstData,
-    escapes,
-    closeBrackets(),
+    editorSetup,
     numbers,
     folding,
     showMatches,
-    drawSelection(),
-    highlightActiveLine(),
-    highlightSelectionMatches(),
-    EditorState.allowMultipleSelections.of(true),
-    keymap.of([{ key: 'Ctrl-g', run: goToLine }, ...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, { key: 'F8', run: nextMark }, indentWithTab]),
+    keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,
@@ -773,7 +768,6 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     look,
     fileMarks,
     language ?? [],
-    definitionJumps,
     EditorView.domEventObservers({ compositionend: (_, editor) => void setTimeout(() => settled(editor), 100) }),
     EditorView.updateListener.of((update) => {
       for (const { effects } of update.transactions) for (const effect of effects) if (effect.is(typed)) typedIn(update.view, effect.value)

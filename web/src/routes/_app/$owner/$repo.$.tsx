@@ -475,9 +475,9 @@ function Workspace({ slug }: { slug: string }) {
   const togglePin = () => pin(pinned.length > 0 || !compiled ? [] : [compiled])
 
   // After every render: the server starts only once a Typst file is on screen,
-  // and going to a definition needs the current `show`.
+  // and going to a definition needs the current `openAt`.
   useEffect(() => {
-    if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: (path) => follow(fileIn(commit, path)) })
+    if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: (place) => (address && list.keep(address), openAt(place)) })
   })
 
   function jumpTo(path: string) {

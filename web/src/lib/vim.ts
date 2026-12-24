@@ -1,9 +1,9 @@
 /** What the vim extension leaves out or words badly: `gd`, and its messages, which it all shows in red. */
-import { jumpToDefinition } from '@codemirror/lsp-client'
 import { type EditorState, Facet } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
+import { goToDefinition } from '../lsp/definition'
 import { jumpsOf } from './jumps'
 import { rowAtTop } from './view'
 
@@ -166,21 +166,7 @@ CodeMirror.StringStream = class extends CodeMirror.StringStream {
   }
 } as typeof CodeMirror.StringStream
 
-/** The editor a definition was last asked for in. */
-let askedIn: EditorView | undefined
-
-export function goToDefinition(view: EditorView) {
-  askedIn = view
-  return jumpToDefinition(view)
-}
-
 Vim.defineAction('goToDefinition', (cm: CodeMirror) => {
   if (!goToDefinition(cm.cm6)) vimProblem(cm, 'Definitions can be opened only in Typst files that are being edited')
 })
 Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
-
-/** Lets Ctrl+O go back from a definition in the same file. */
-export const definitionJumps = EditorView.updateListener.of(({ view, startState, transactions }) => {
-  if (view !== askedIn || !transactions.some((transaction) => transaction.isUserEvent('select.definition'))) return
-  startState.facet(jumpsOf)?.add(startState, startState.selection.main.head)
-})
