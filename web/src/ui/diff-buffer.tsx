@@ -27,7 +27,7 @@ import { typstSyntax } from '@/lib/typst-syntax'
 import { fileEnd } from '@/lib/typst-folding'
 import { cursorStepsAcross, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
-import { definitionJumps, lineNumbered } from '@/lib/vim'
+import { definitionJumps, numbering } from '@/lib/vim'
 import { IconButton } from './button'
 import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
@@ -446,13 +446,29 @@ function numberedRows({ lines, from }: Section) {
   return current.length > 0 ? current : rows
 }
 
+/** The lines with a number of the file `pos` is in. */
+function rowsAt(state: EditorState, pos: number) {
+  const section = state.field(sectionsIn).findLast(({ from }) => from <= pos)
+  return section ? numberedRows(section) : []
+}
+
 /** Where the line with this number starts in the file the cursor is in, or the closest one above it that is shown. */
 function lineStart(state: EditorState, number: number): number {
   const { head } = state.selection.main
-  const section = state.field(sectionsIn).findLast(({ from }) => from <= head)
-  const lines = section ? numberedRows(section) : []
+  const lines = rowsAt(state, head)
   return (lines.findLast((line) => line.number <= number) ?? lines[0])?.from ?? head
 }
+
+const numbersShown = numbering.of({
+  start: lineStart,
+  at: (state, pos) => rowsAt(state, pos).findLast(({ from }) => from <= pos)?.number,
+  missing: (state, from, to) => {
+    const shown = new Set(rowsAt(state, state.selection.main.head).map(({ number }) => number))
+    let next = from
+    while (next <= to && shown.has(next)) next++
+    return next <= to ? next : undefined
+  },
+})
 
 /** By the numbers shown, which are those of the file the cursor is in. */
 const goToLine: Command = (view) => {
@@ -729,7 +745,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     keyRepeat,
     sharedUndo(undo),
     cursorStepsAcross(undo, cursorPlaces),
-    lineNumbered.of(lineStart),
+    numbersShown,
     fileEnd.of(typstEnd),
     counting.of(isRelative.of(relativeNumbers)),
     sectionsIn,
@@ -779,7 +795,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
   useEffect(() => {
     const { list, key } = jumpsAtStart()
     const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [list.extension, extensions()] }) })
-    list.follow(editor, key, true)
+    if (list.follow(editor, key, true)) editor.focus()
     view.current = editor
     const onScroll = () => scrolled(editor)
     editor.scrollDOM.addEventListener('scroll', onScroll, { passive: true })

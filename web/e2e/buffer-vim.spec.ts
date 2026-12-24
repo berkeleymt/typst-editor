@@ -47,6 +47,49 @@ test("line numbers in vim commands are those of the cursor's file", async ({ sta
   expect(await alice.savedText('a.typ')).toBe(FILES['a.typ'])
 })
 
+test('commands with line numbers are repeated in the same file, and :g runs on the lines it found', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await openChanges(alice, FILES)
+  await line(alice, 'b1').click()
+  await colon(alice, '2d')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('b1\nb3\nb4\nb5\n')
+  await page.keyboard.type('@:')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('b1\nb4\nb5\n')
+  await colon(alice, '1+1d')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('b1\nb5\n')
+  expect(await alice.savedText('a.typ')).toBe(FILES['a.typ'])
+  await colon(alice, 'g/a[23]/d')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('a1\na4\n')
+  expect(await alice.savedText('b.typ')).toBe('b1\nb5\n')
+})
+
+test('a command for lines that search results leave out changes nothing', async ({ startSession }) => {
+  const rows = Array.from({ length: 40 }, (_, i) => (i === 9 || i === 29 ? `Walrus ${i + 1}` : `Row ${i + 1}`))
+  const text = `${rows.join('\n')}\n`
+  const [alice] = await startSession({ 'a.typ': 'Walrus\n', 'b.typ': text }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await page.keyboard.press('ControlOrMeta+Shift+f')
+  await page.keyboard.type('Walrus')
+  await page.keyboard.press('ControlOrMeta+Enter')
+  await expect(page.locator('.cm-diff-header')).toHaveCount(2)
+  await expect.poll(() => canType(page)).toBe(true)
+  await line(alice, 'Walrus 10').click()
+  for (const [command, missing] of [['1d', 1], ['20d', 20], ['10,30d', 13], ['.,30d', 13], ['99d', 99]] as const) {
+    await colon(alice, command)
+    await expect(page.locator('.cm-vim-message').last()).toHaveText(new RegExp(`Line ${missing} is not shown here`))
+  }
+  await colon(alice, '20')
+  await expect(active(alice)).toHaveText('Row 12')
+  // Only this is changed.
+  await colon(alice, '10d')
+  await expect.poll(() => alice.savedText('b.typ')).toBe(text.replace('Walrus 10\n', ''))
+})
+
 test('line numbers can count from the cursor through all the files', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '' }, 'Alice')
   const { page } = alice
@@ -134,7 +177,6 @@ test('Ctrl+O goes back to the changes and to search results from a definition', 
   await page.keyboard.press('Control+o')
   await expect(page.getByRole('textbox', { name: 'Uncommitted changes' })).toBeVisible()
   await expect(active(alice)).toHaveText('#far')
-  await page.locator('.cm-content').focus()
   await page.keyboard.press('Control+i')
   await expect(active(alice)).toHaveText('#let far = 2')
 

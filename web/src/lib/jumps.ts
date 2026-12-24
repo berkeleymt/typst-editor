@@ -49,12 +49,14 @@ export class Jumps {
     return Math.min(offset, length)
   }
 
-  /** `view` is where jumps are made from now on. With `isTab` it goes back by itself to how it was left. */
+  /** `view` is where jumps are made from now on. With `isTab` it goes back by itself to how it was left. Says whether a jump opened it. */
   follow(view: EditorView, path: string, isTab = false) {
-    if (isTab && this.next?.path === path) this.next = null
+    const isJump = isTab && this.next?.path === path
+    if (isJump) this.next = null
     this.view = view
     this.path = path
     this.isTab = isTab
+    return isJump
   }
 
   /** Remembers a place in the open file as one to go back to. */

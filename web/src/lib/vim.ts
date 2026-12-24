@@ -74,13 +74,21 @@ jumpList.move = (cm, by) => {
   return offset === undefined ? undefined : ({ find: () => cm.posFromIndex(offset) } as ReturnType<typeof jumpList.move>)
 }
 
-/** Where the line with this number starts, in an editor whose line numbers aren't those of its text. */
-export const lineNumbered = Facet.define<(state: EditorState, number: number) => number, ((state: EditorState, number: number) => number) | undefined>({ combine: ([start]) => start })
+/** For an editor whose line numbers aren't those of its text. */
+type Numbering = {
+  /** Where the line with this number starts, or the closest one that is shown. */
+  start: (state: EditorState, number: number) => number
+  /** The number of the line at `pos`. */
+  at: (state: EditorState, pos: number) => number | undefined
+  /** The first of these lines that isn't shown. */
+  missing: (state: EditorState, from: number, to: number) => number | undefined
+}
+export const numbering = Facet.define<Numbering, Numbering | undefined>({ combine: ([numbering]) => numbering })
 
 /** The line in the whole text that `number` stands for. */
 function lineOf({ state }: EditorView, number: number) {
-  const start = state.facet(lineNumbered)
-  return start ? state.doc.lineAt(start(state, number)).number : Math.min(Math.max(number, 1), state.doc.lines)
+  const shown = state.facet(numbering)
+  return shown ? state.doc.lineAt(shown.start(state, number)).number : Math.min(Math.max(number, 1), state.doc.lines)
 }
 
 const firstWordOf = (cm: CodeMirror, line: number) => new CodeMirror.Pos(line, Math.max(cm.getLine(line).search(/\S/), 0))
@@ -106,31 +114,57 @@ Vim.defineAction('scrollToCursor', ({ cm6: view }: CodeMirror, { position }: { p
   view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y, yMargin: 0 }) })
 })
 
-const LINES = /^(:*\s*)(\d+)?([^,\d\sa-zA-Z]*(?:[+-]\d*)*)(?:(,)(\d+)?)?/
+/** The editor a command is running in. */
+let running: CodeMirror | undefined
+/** `:g` runs its command with the line's number in the whole text. */
+let isFromGlobal = false
 
-const { openDialog } = CodeMirror.prototype
+const { operation, getLineNumber } = CodeMirror.prototype
 
-// The numbers in `:5,10d` are read deep inside the extension, and it keeps what was typed for its history.
-CodeMirror.prototype.openDialog = function (template, callback, options) {
-  const isCommand = template instanceof HTMLElement && template.textContent?.startsWith(':')
-  if (!isCommand || !callback || !this.cm6.state.facet(lineNumbered)) return openDialog.call(this, template, callback, options)
-  const inText = (command: string) =>
-    command.replace(LINES, (_, start, from, more, comma, to) => [start, from && lineOf(this.cm6, Number(from)), more, comma, to && lineOf(this.cm6, Number(to))].join(''))
-  const run = (command: string, ...rest: unknown[]) => {
-    const { StringStream } = CodeMirror
-    CodeMirror.StringStream = class extends StringStream {
-      constructor(text: string) {
-        super(text === command ? inText(text) : text)
-      }
-    } as typeof StringStream
-    try {
-      return callback(command, ...rest)
-    } finally {
-      CodeMirror.StringStream = StringStream
-    }
-  }
-  return openDialog.call(this, template, run, options)
+CodeMirror.prototype.getLineNumber = function (handle) {
+  isFromGlobal = true
+  return getLineNumber.call(this, handle)
 }
+
+CodeMirror.prototype.operation = function <T>(run: () => T, force?: boolean) {
+  const outer = running
+  running = isFromGlobal ? undefined : this
+  isFromGlobal = false
+  try {
+    return operation.call(this, run, force) as T
+  } finally {
+    running = outer
+  }
+}
+
+const NUMBER = /^([\d]+)/
+const ONLY_A_LINE = /^:*\d+([+-]\d*)*\s*$/
+
+// The extension reads every command with this, typed or repeated, and shows what is thrown.
+CodeMirror.StringStream = class extends CodeMirror.StringStream {
+  private readonly cm = running
+  private first: number | undefined
+
+  match(pattern: string | RegExp, consume?: boolean, caseInsensitive?: boolean) {
+    const isEnd = this.string.slice(0, this.pos).endsWith(',')
+    const found = super.match(pattern as RegExp, consume, caseInsensitive)
+    const view = this.cm?.cm6
+    const shown = view?.state.facet(numbering)
+    if (!view || !shown || !found || !(pattern instanceof RegExp) || pattern.source !== NUMBER.source) return found
+    let number = Number((found as RegExpMatchArray)[1])
+    // What is added counts lines of the file too.
+    for (let more; (more = super.match(/^([+-])(\d*)/) as RegExpMatchArray | null); ) number += Number(more[1] + (more[2] || 1))
+    if (!ONLY_A_LINE.test(this.string)) {
+      const { state } = view
+      const start = !isEnd ? number : (this.first ?? (/^:*\.,/.test(this.string) ? shown.at(state, state.selection.main.head) : undefined) ?? number)
+      const missing = shown.missing(state, Math.min(start, number), Math.max(start, number))
+      if (missing !== undefined) throw new Error(`Line ${missing} is not shown here`)
+    }
+    this.first = number
+    const line = String(lineOf(view, number))
+    return [line, line] as RegExpMatchArray
+  }
+} as typeof CodeMirror.StringStream
 
 /** The editor a definition was last asked for in. */
 let askedIn: EditorView | undefined
