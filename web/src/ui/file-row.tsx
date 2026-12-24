@@ -27,7 +27,8 @@ const styles = stylex.create({
   arrow: { position: 'absolute', display: 'grid', placeItems: 'center', top: 0, left: 'calc(var(--numbers) - 24px)', zIndex: 2, width: 18, height: '1lh', color: color.ink3 },
   arrowInLine: { left: -24 },
   open: { rotate: '90deg' },
-  details: { display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0, marginInlineStart: 12, fontFamily: font.ui, fontSize: text.small, fontWeight: 400, color: color.ink3 },
+  // Small enough not to make the line of a closed file taller.
+  details: { verticalAlign: 'middle', lineHeight: 1, display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0, marginInlineStart: 12, fontFamily: font.ui, fontSize: text.small, fontWeight: 400, color: color.ink3 },
   Added: { color: color.ok },
   Changed: { color: color.ink3 },
   Deleted: { color: color.bad },
@@ -47,10 +48,10 @@ type Props = {
 }
 
 /** What is known of a file, after its path. `cm-diff-actions` shows them on the row someone is on. */
-function Details({ file: { path, from, status, counts }, link, actions }: Omit<Props, 'isOpen' | 'onToggle'>) {
+function Details({ file: { path, from, status, counts }, link, actions, onPress }: Omit<Props, 'isOpen' | 'onToggle'> & { onPress?: () => void }) {
   return (
     <>
-      <span {...stylex.props(styles.details)}>
+      <span onClick={onPress} {...stylex.props(styles.details)}>
         {from && <span>Renamed from {from}</span>}
         {status && <span {...stylex.props(styles[status])}>{status}</span>}
         {counts && <LineCounts {...counts} />}
@@ -94,7 +95,7 @@ export function OpenFileRow(props: Omit<Props, 'isOpen'>) {
       <span title={file.path} className={cls(styles.name, shared.truncate)}>
         {file.path}
       </span>
-      <Details {...props} />
+      <Details file={file} link={props.link} actions={props.actions} />
     </div>
   )
 }
@@ -104,7 +105,7 @@ export function ClosedFileDetails(props: Omit<Props, 'isOpen'>) {
   return (
     <>
       <Arrow file={props.file} isOpen={false} isInLine onToggle={props.onToggle} />
-      <Details {...props} />
+      <Details {...props} onPress={props.onToggle} />
     </>
   )
 }

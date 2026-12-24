@@ -153,4 +153,33 @@ test('a commit shows a steady cursor without vim keys, and added lines stay gree
   await below()
   await expect(active(page)).toContainText('c.typ')
   await expect(closed(page)).toHaveCount(1)
+
+  // Any part of a row opens it, and headings fold from beside them.
+  await closed(page).getByRole('img', { name: /added/ }).click()
+  await expect(closed(page)).toHaveCount(0)
+  await page.locator('.cm-foldGutter span[title="Fold line"]').click()
+  await expect(line(page, 'b2')).toHaveCount(0)
+})
+
+test('the last file, closed from the row that stays at the top, stays there, and is as high as a line', async ({ startSession }) => {
+  const long = (name: string) => Array.from({ length: 120 }, (_, i) => `${name}${i + 1}`).join('\n')
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '' }, 'Alice')
+  const { page, session } = alice
+  await alice.open('a.typ')
+  for (const [path, name] of [['a.typ', 'a'], ['b.typ', 'b']]) await alice.replace(path, long(name))
+  await alice.commit('Change two files')
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
+  await expect(line(page, 'a10').first()).toBeVisible()
+  const area = page.locator('.cm-scroller').last()
+  await expect(async () => {
+    await area.evaluate((scroller) => scroller.scrollTo(0, 24 * 200))
+    await expect(line(page, 'b80')).toBeVisible({ timeout: 1000 })
+  }).toPass()
+  const { x, y } = (await area.boundingBox())!
+  const height = (await line(page, 'b80').boundingBox())!.height
+  await page.mouse.click(x + 300, y + 10)
+  await expect(closed(page)).toHaveText(/b\.typ/)
+  await expect.poll(async () => (await closed(page).boundingBox())!.y).toBeCloseTo(y, 0)
+  expect((await closed(page).boundingBox())!.height).toBe(height)
 })

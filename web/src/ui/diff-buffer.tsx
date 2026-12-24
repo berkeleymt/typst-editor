@@ -1,8 +1,8 @@
 import { indentWithTab } from '@codemirror/commands'
-import { codeFolding, unfoldEffect } from '@codemirror/language'
+import { codeFolding, foldGutter, unfoldEffect } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
-import { type Command, Decoration, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
+import { type Command, Decoration, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLineGutter, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
@@ -365,7 +365,8 @@ const closedRows = (open: (view: EditorView) => boolean) =>
   )
 
 const look = EditorView.theme({
-  '.cm-content': { paddingBlock: '0 40vh' },
+  // Enough for the last file's row to stay at the top when the file is closed from there.
+  '.cm-content': { paddingBlock: '0 var(--below)' },
   // Rows of files go edge to edge, over the line numbers.
   // A whole number of stripes to a line, so they run on evenly from one removed line to the next.
   '.cm-content, .cm-gutters': { lineHeight: 'round(1.65em, 2px)' },
@@ -390,13 +391,13 @@ const look = EditorView.theme({
   '.cm-diff-match': { backgroundColor: color.warnSoft, borderRadius: '2px' },
   '.cm-diff-gap:hover': { color: color.ink },
   '.cm-diff-numbers .cm-gutterElement': { minWidth: '40px', paddingInline: '8px 10px', textAlign: 'right' },
-  '.cm-gutterElement.cm-diff-added': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
-  '.cm-gutterElement.cm-diff-removed': { backgroundColor: color.diffDeletedNumber, color: color.diffDeleted },
-  '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)': { position: 'relative' },
+  '.cm-gutterElement.cm-diff-added': { backgroundImage: `linear-gradient(${color.diffAddedNumber}, ${color.diffAddedNumber})`, color: color.diffAdded },
+  '.cm-gutterElement.cm-diff-removed': { backgroundImage: `linear-gradient(${color.diffDeletedNumber}, ${color.diffDeletedNumber})`, color: color.diffDeleted },
+  '.cm-diff-numbers .cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)': { position: 'relative' },
   '.cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)::before': { content: '""', position: 'absolute', insetBlock: '0', left: '0', width: '6px' },
-  '.cm-gutterElement.cm-diff-added::before': { backgroundColor: color.diffAdded },
+  '.cm-diff-numbers .cm-gutterElement.cm-diff-added::before': { backgroundColor: color.diffAdded },
   // Striped, as in the gutter of the editor.
-  '.cm-gutterElement.cm-diff-removed::before': { backgroundImage: `linear-gradient(0deg, transparent 50%, ${color.diffDeleted} 50%)`, backgroundSize: '2px 2px' },
+  '.cm-diff-numbers .cm-gutterElement.cm-diff-removed::before': { backgroundImage: `linear-gradient(0deg, transparent 50%, ${color.diffDeleted} 50%)`, backgroundSize: '2px 2px' },
   // Drawn over the color of the line the cursor is in.
   '.cm-line.cm-diff-added': { backgroundImage: `linear-gradient(${color.diffAddedLine}, ${color.diffAddedLine})` },
   '.cm-line.cm-diff-removed': { backgroundImage: `linear-gradient(${color.diffDeletedLine}, ${color.diffDeletedLine})` },
@@ -848,6 +849,8 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }]),
     editorSetup,
     numbers,
+    highlightActiveLineGutter(),
+    foldGutter(),
     folding,
     showMatches,
     keymap.of([indentWithTab]),
@@ -865,7 +868,8 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
       // Vim goes on to move the cursor by the lines as it left them, so not before it is done.
       if (update.docChanged) queueMicrotask(() => settled(update.view))
       if (!update.geometryChanged) return
-      const { dom } = update.view
+      const { dom, scrollDOM, defaultLineHeight } = update.view
+      root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - defaultLineHeight, 0)}px`)
       root.current?.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
       queueMicrotask(() => {
         if (view.current !== update.view) return
