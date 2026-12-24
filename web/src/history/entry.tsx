@@ -2,9 +2,9 @@ import * as stylex from '@stylexjs/stylex'
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useMemo, useState } from 'react'
 
 import type { ChangedFile } from '@/lib/api'
-import { dayName, timeOfDay } from '@/lib/dates'
+import { dayName, shortDayName, timeOfDay } from '@/lib/dates'
 import type { FinishedId } from '@/lib/address'
-import { aboutFirst, filesOf, type LogEntry } from '@/lib/history'
+import { aboutFirst, filesOf, type LogEntry, totalLines } from '@/lib/history'
 import type { SavedView } from '@/lib/tabs'
 import { Avatar } from '@/ui/avatar'
 import { IconButton } from '@/ui/button'
@@ -12,8 +12,9 @@ import { DiffBuffer } from '@/ui/diff-buffer'
 import { MoreHorizontal, Undo } from '@/ui/icons'
 import { ImageDiff } from '@/ui/image-diff'
 import { Menu } from '@/ui/menu'
-import { cls, shared } from '@/ui/styles'
+import { shared } from '@/ui/styles'
 import { color, text } from '@/ui/tokens.stylex'
+import { LineCounts } from '@/workspace/line-counts'
 import { FileHeader } from './file-header'
 import { personOf } from './person'
 import { useRestore } from './restore'
@@ -22,13 +23,13 @@ import { type FinishedFile, sidesOf, useFileAt } from './use-file-at'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
-  // In a narrow pane the buttons go below the words.
-  header: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, minHeight: 38, paddingBlock: 4, flexShrink: 0, paddingInlineStart: 12, paddingInlineEnd: 6, borderBottomWidth: 1, borderColor: color.line },
-  about: { display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, flexShrink: 1, flexBasis: 120, minWidth: 0, overflow: 'hidden' },
-  buttons: { display: 'flex', alignItems: 'center', gap: 8, marginInlineStart: 'auto' },
-  title: { fontWeight: 600 },
-  by: { flexShrink: 3, color: color.ink3, fontSize: text.small },
-  id: { flexShrink: 0, color: color.ink3, fontSize: text.small },
+  header: { display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0, paddingBlock: 8, paddingInlineStart: 12, paddingInlineEnd: 6, borderBottomWidth: 1, borderColor: color.line },
+  // In a narrow pane the buttons go below the message.
+  top: { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: 12, rowGap: 4 },
+  title: { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0, maxHeight: 160, overflowY: 'auto', paddingBlock: 2, fontWeight: 600, overflowWrap: 'anywhere' },
+  actions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, marginInlineStart: 'auto' },
+  about: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 2, color: color.ink3, fontSize: text.small },
+  by: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
   files: { flexGrow: 1, minHeight: 0 },
   none: { padding: 16, color: color.ink3 },
 })
@@ -101,29 +102,37 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
   return (
     <article aria-label={entry.summary} {...stylex.props(styles.root)}>
       <header {...stylex.props(styles.header)}>
-        <div {...stylex.props(styles.about)}>
-          <Avatar person={personOf(entry.author)} size={16} />
-          <h2 title={entry.summary} className={cls(styles.title, shared.truncate)}>
-            {entry.summary}
-          </h2>
-          <span className={cls(styles.by, shared.truncate)}>
-            {entry.kind === 'saved' ? `Before ${entry.author.name} replaced it` : entry.author.name}, {dayName(at)} at {timeOfDay(at)}
-          </span>
-          {entry.kind === 'commit' && <span {...stylex.props(styles.id)}>{entry.id.slice(0, 7)}</span>}
+        <div {...stylex.props(styles.top)}>
+          <h2 {...stylex.props(styles.title)}>{entry.summary}</h2>
+          <div {...stylex.props(styles.actions)}>
+            {action}
+            {entry.kind === 'commit' && restore && (
+              <Menu
+                label="More actions"
+                align="end"
+                entries={[{ label: 'Restore whole workspace…', icon: <Undo size={14} />, disabled: isRestoring, run: () => restore({ commit: entry.id }) }]}
+              >
+                <IconButton label="More actions" size="sm">
+                  <MoreHorizontal size={15} />
+                </IconButton>
+              </Menu>
+            )}
+          </div>
         </div>
-        <div {...stylex.props(styles.buttons)}>
-          {action}
-          {entry.kind === 'commit' && restore && (
-            <Menu
-              label="More actions"
-              align="end"
-              entries={[{ label: 'Restore whole workspace…', icon: <Undo size={14} />, disabled: isRestoring, run: () => restore({ commit: entry.id }) }]}
-            >
-              <IconButton label="More actions" size="sm">
-                <MoreHorizontal size={15} />
-              </IconButton>
-            </Menu>
+        <div {...stylex.props(styles.about)}>
+          <span title={`${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.by)}>
+            <Avatar person={personOf(entry.author)} size={16} />
+            <span {...stylex.props(shared.truncate)}>
+              {entry.kind === 'saved' ? `Before ${entry.author.name} replaced it` : entry.author.name}, {shortDayName(at)} at {timeOfDay(at)}
+            </span>
+          </span>
+          {entry.kind === 'commit' && <span>{entry.id.slice(0, 7)}</span>}
+          {files.length > 0 && (
+            <span>
+              {files.length} changed {files.length === 1 ? 'file' : 'files'}
+            </span>
           )}
+          {entry.kind === 'commit' && <LineCounts {...totalLines(Object.values(entry.lines))} />}
         </div>
       </header>
       {files.map((file) => open.has(file.path) && <LoadedFile key={file.path} slug={slug} entry={entry} file={file} onLoaded={setLoaded} />)}

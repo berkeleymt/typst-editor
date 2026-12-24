@@ -88,6 +88,7 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await openList(page)
   await expect(version(page, 'Add a room').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
   await version(page, 'Add a room').click()
+  await expect(shown(page)).toHaveAccessibleName('Add a room')
   await expect(shown(page).getByRole('img', { name: '1 added, 1 removed' })).toBeVisible()
   await expect(shown(page).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
   await expect(shown(page)).toContainText('Fifteen rooms.')
@@ -318,6 +319,27 @@ test('a link to an old saved copy opens it', async ({ startSession, server }) =>
   await expect(version(page, 'Change 51.typ')).toBeVisible()
   await expect(version(page, 'Saved copy of main.typ')).toHaveCount(0)
   await expect(shown(page)).toContainText("Bob's draft.")
+})
+
+test("a commit's header has its whole message, and who, when and how much below it", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  const message = `Say when the doors open, ${'and where to wait, '.repeat(12)}and who to ask`
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\nAsk Bob.\n')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  await alice.commit(message)
+  await openList(page)
+  await version(page, message).click()
+
+  const header = page.getByRole('article', { name: message }).locator('header').first()
+  const title = header.getByRole('heading', { name: message })
+  expect(await title.evaluate((dom) => dom.scrollWidth <= dom.clientWidth && dom.scrollHeight <= dom.clientHeight)).toBe(true)
+  const about = header.locator('> div').last()
+  await expect(about).toHaveText(/Alice, Today at \d+:\d\d [AP]M[0-9a-f]{7}2 changed files\+3−2$/)
+  const [top, below, back] = await Promise.all([title, about, header.getByRole('link', { name: 'Back to now' })].map(async (part) => (await part.boundingBox())!))
+  expect(top.height).toBeGreaterThan(40)
+  expect(below.y).toBeGreaterThanOrEqual(top.y + top.height)
+  expect(back.y).toBeLessThan(top.y + 20)
 })
 
 test('older versions load as the list is scrolled', async ({ startSession, server }) => {
