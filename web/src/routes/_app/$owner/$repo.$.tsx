@@ -374,6 +374,8 @@ function Workspace({ slug }: { slug: string }) {
   function backToNow() {
     go(atNow())
   }
+  /** The open old file as it is now, unless it is gone. */
+  const currentFile = browsed && address?.show.kind === 'file' && isNow(address.show.path) ? fileIn('now', address.show.path) : null
 
   const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
   const exists = has(file)
@@ -687,7 +689,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'resolve', title: 'Resolve conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory({ kind: 'file', path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory({ kind: 'all' }) },
-    { id: 'now', title: 'Back to now', enabled: !!browsed, run: backToNow },
+    { id: 'now', title: 'Open current file', enabled: !!currentFile, run: () => go(currentFile) },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !isCommitOpen && palette !== 'files' && palette !== 'text', run: () => void showInPreview() },
     { id: 'preview', title: isPreviewShown ? 'Hide the preview' : 'Show the preview', shortcut: 'mod+alt+b', enabled: hasPages, run: togglePreview },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!pdf, run: () => void window.open(pdf, '_blank', 'noreferrer') },
@@ -798,9 +800,9 @@ function Workspace({ slug }: { slug: string }) {
     )
   }
 
-  const backLink = browsed && (
-    <LinkButton size="sm" href={hrefTo(atNow())} onFollow={backToNow}>
-      Back to now
+  const currentLink = currentFile && (
+    <LinkButton size="sm" href={hrefTo(currentFile)} onFollow={() => go(currentFile)}>
+      Open current file
     </LinkButton>
   )
 
@@ -836,7 +838,7 @@ function Workspace({ slug }: { slug: string }) {
         )
       )
     }
-    if (unknown) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit" action={backLink}>{unknown.message}</EmptyState>
+    if (unknown) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{unknown.message}</EmptyState>
     if (!entry) return <Loading />
     return (
       <Entry
@@ -850,7 +852,6 @@ function Workspace({ slug }: { slug: string }) {
         onVimMode={setVimMode}
         onShowFile={(path) => showHistory({ kind: 'file', path })}
         onOpenChanges={openUncommitted}
-        action={backLink}
       />
     )
   }
@@ -860,7 +861,7 @@ function Workspace({ slug }: { slug: string }) {
     // The row of the commit is part of its changes.
     if (show?.kind === 'changes') return { header: null, body: changesPane() }
     const header = browsed && (
-      <Banner action={backLink}>
+      <Banner action={currentLink}>
         {browsed.slice(0, 7)}
         {entry && `, ${entry.summary}`}
       </Banner>
@@ -995,7 +996,7 @@ function Workspace({ slug }: { slug: string }) {
   if (isRefusal(refused)) return <NoAccess slug={slug} />
   if (missing) {
     return (
-      <EmptyState icon={<History size={20} />} title="Couldn't open that version" action={<LinkButton href={hrefTo(atNow())} onFollow={backToNow}>Back to now</LinkButton>}>
+      <EmptyState icon={<History size={20} />} title="Couldn't open that version" action={<LinkButton href={hrefTo(atNow())} onFollow={backToNow}>Open current files</LinkButton>}>
         {missing.message}
       </EmptyState>
     )

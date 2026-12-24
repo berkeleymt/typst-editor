@@ -86,18 +86,18 @@ test('commits, versions and changes open in a new tab', async ({ startSession })
   // Every link there is to the same commit.
   const old = await openInNewTab(opened, file(new Person('Alice', { page: opened, network: alice.network }, alice.session), 'main.typ'))
   await expect(editor(old)).toHaveText('Walrus', LOADING)
-  await old.close()
-  const now = await openInNewTab(opened, opened.getByRole('link', { name: 'Back to now' }))
+  const now = await openInNewTab(old, old.getByRole('link', { name: 'Open current file' }))
   // With Alice's cursor in it, from the page this one came from.
   await expect(editor(now)).toContainText('Otter', LOADING)
   await now.close()
+  await old.close()
   await opened.close()
 
   await page.getByRole('textbox', { name: 'Find a commit' }).or(page.getByRole('searchbox', { name: 'Find a commit' })).press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await expect(commit).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('article', { name: 'Swap the animal' })).toBeVisible()
 })
 
 test('a problem opens at its line, here or in a new tab', async ({ startSession }) => {
