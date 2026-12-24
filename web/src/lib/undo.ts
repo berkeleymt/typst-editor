@@ -1,5 +1,5 @@
 import { EditorSelection, type EditorState, Facet, findClusterBreak, type Extension } from '@codemirror/state'
-import { type EditorView, keymap, ViewPlugin } from '@codemirror/view'
+import { EditorView, keymap, ViewPlugin } from '@codemirror/view'
 import { CodeMirror, getCM } from '@replit/codemirror-vim'
 import * as Y from 'yjs'
 
@@ -133,25 +133,25 @@ type Keeper<T> = {
 /** Under this in an undo step. */
 const CURSORS = 'cursors'
 
-/** Remembers with each undo step where several cursors were before it. */
+/** Remembers with each undo step what was selected before it, or where several cursors were. */
 export function cursorSteps<T>(undo: UndoAcross, { save, find }: Keeper<T>) {
   return ViewPlugin.define((view) => {
     let before: T | undefined
-    // A single one is put back without this.
-    const several = (state: EditorState, selection: EditorSelection) => (selection.ranges.length > 1 ? save(state, selection) : undefined)
+    // A single cursor is put back without this.
+    const saved = (state: EditorState, selection: EditorSelection) => (selection.ranges.length > 1 || !selection.main.empty ? save(state, selection) : undefined)
     undo.added = ({ meta }) => {
       // More typing in the same step doesn't move where it began.
       if (!meta.has(CURSORS)) meta.set(CURSORS, before)
     }
     remembering.set(view, {
-      remember: () => (before = several(view.state, getCM(view)?.virtualSelection ?? view.state.selection)),
+      remember: () => (before = saved(view.state, getCM(view)?.virtualSelection ?? view.state.selection)),
       cursorsBefore: ({ meta }) => (meta.get(CURSORS) ? find(view.state, meta.get(CURSORS) as T) : null),
     })
     return {
       update({ docChanged, startState }) {
         // Vim goes through several cursors by selecting each alone, which isn't where they were.
         const isOneOfMany = startState.selection.ranges.length === 1 && getCM(view)?.virtualSelection
-        if (docChanged ? !isOneOfMany : startState.selection.ranges.length > 1) before = several(startState, startState.selection)
+        if (docChanged ? !isOneOfMany : startState.selection.ranges.length > 1) before = saved(startState, startState.selection)
       },
       destroy: () => void (undo.added = () => {}),
     }
@@ -159,7 +159,7 @@ export function cursorSteps<T>(undo: UndoAcross, { save, find }: Keeper<T>) {
 }
 const remembering = new WeakMap<EditorView, { remember: () => void; cursorsBefore: (item: Item) => EditorSelection | null }>()
 
-/** Undoes or redoes one step. Returns where several cursors were put, if they were. */
+/** Undoes or redoes one step. Returns what it selected or where it put several cursors, if it did. */
 function step(view: EditorView, direction: 'undo' | 'redo') {
   const manager = view.state.facet(undoManager)
   if (!manager) return
@@ -245,6 +245,10 @@ export const sharedUndo = (undo: Undo): Extension => [
     { key: 'Mod-y', mac: 'Mod-Shift-z', run: stepKey('redo'), preventDefault: true },
     { key: 'Mod-Shift-z', run: stepKey('redo'), preventDefault: true },
   ]),
+  // From the browser's own menus.
+  EditorView.domEventHandlers({
+    beforeinput: ({ inputType }, view) => (inputType === 'historyUndo' ? stepKey('undo')(view) : inputType === 'historyRedo' && stepKey('redo')(view)),
+  }),
 ]
 
 // Vim's `u` and Ctrl+R call these, which otherwise reach for CodeMirror's history.

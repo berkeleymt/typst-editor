@@ -494,7 +494,7 @@ const numbersShown = numbering.of({
   },
 })
 
-/** By the numbers shown, which are those of the file the cursor is in. */
+/** By the numbers shown, which are those of the file the cursor is in. Also takes `+3`, `12:5` and `50%`. */
 export const goToLine: Command = (view) => {
   const open = getDialog(view, 'cm-goto-line')?.dom.querySelector('input')
   if (open) {
@@ -513,18 +513,22 @@ export const goToLine: Command = (view) => {
     submitLabel: view.state.phrase('go'),
   })
   void result.then((form) => {
-    const asked = /^([+-]?)(\d+)$/.exec(form ? new FormData(form).get('line')!.toString().trim() : '')
+    const typed = form ? new FormData(form).get('line')!.toString().trim() : ''
+    const asked = typed && /^([+-]?)(\d*)(?::(\d+))?(%?)$/.exec(typed)
     const { doc, selection } = view.state
     const here = doc.lineAt(selection.main.head).from
     const section = view.state.field(sectionsIn).findLast(({ from }) => from <= here)
     const lines = section ? numberedRows(section) : []
     if (!asked || lines.length === 0) view.dispatch({ effects: close })
     else {
-      const [, sign, count] = asked
+      const [, sign, count, column, percent] = asked
+      const isFromHere = sign !== '' || count === ''
       // From a removed line, the lines around it count.
-      const first = sign === '-' ? (lines.find(({ from }) => from >= here)?.number ?? lines.at(-1)!.number + 1) : sign ? (lines.findLast(({ from }) => from <= here)?.number ?? 0) : 0
-      const number = first + Number(count) * (sign === '-' ? -1 : 1)
-      const anchor = lineStart(view.state, number)
+      const first = sign === '-' ? (lines.find(({ from }) => from >= here)?.number ?? lines.at(-1)!.number + 1) : isFromHere ? (lines.findLast(({ from }) => from <= here)?.number ?? 0) : 0
+      const total = Math.max(lines.at(-1)!.number, section?.source?.text.split('\n').length ?? 0)
+      const lineCount = percent ? Math.round((total * Number(count)) / 100) : Number(count)
+      const start = lineStart(view.state, first + lineCount * (sign === '-' ? -1 : 1))
+      const anchor = Math.min(start + Math.max(0, Number(column ?? 1) - 1), doc.lineAt(start).to)
       const unfold = foldsIn(view.state, anchor, anchor).map((fold) => unfoldEffect.of(fold))
       view.dispatch({ effects: [close, ...unfold, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })
     }

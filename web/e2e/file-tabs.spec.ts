@@ -68,3 +68,39 @@ test('what is typed in a file and in the changes is undone in either', async ({ 
   await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(() => alice.savedText('main.typ')).toBe('One\n')
 })
+
+test('undo selects again what was replaced, also from the menus of the browser', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'A draft here\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.content.getByText('A draft here').click()
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowRight')
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.insertText('final')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('A final here\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('A draft here\n')
+  await page.keyboard.insertText('second')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('A second here\n')
+
+  const fromMenu = (inputType: string) => alice.content.evaluate((dom, inputType) => dom.dispatchEvent(new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true })), inputType)
+  await fromMenu('historyUndo')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('A draft here\n')
+  await fromMenu('historyRedo')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('A second here\n')
+})
+
+test('going to a line takes a column, a share of the file and lines from here', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n') }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  const field = page.getByRole('textbox', { name: 'Go to line' })
+  for (const [typed, place] of [['12:5', 'Ln 12, Col 5'], ['50%', 'Ln 10, Col 1'], ['+25%', 'Ln 15, Col 1'], ['-3:99', 'Ln 12, Col 8'], [':2', 'Ln 12, Col 2'], ['0', 'Ln 1, Col 1']]) {
+    await page.keyboard.press('Control+g')
+    await expect(field).toBeFocused()
+    await field.fill(typed)
+    await page.keyboard.press('Enter')
+    await expect(page.getByText(place, { exact: true })).toBeVisible()
+  }
+})
