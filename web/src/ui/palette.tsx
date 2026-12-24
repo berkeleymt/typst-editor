@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { type ReactNode, useContext, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Autocomplete, AutocompleteStateContext, Collection, Dialog, Header, Input, Menu, MenuItem, MenuSection, SearchField } from 'react-aria-components'
+import { Autocomplete, AutocompleteStateContext, Collection, Dialog, Header, Input, Link, Menu, MenuItem, MenuSection, SearchField } from 'react-aria-components'
 
 import { FileIcon, FilePlus, Search } from './icons'
 import type { Command } from '../lib/commands'
@@ -10,7 +10,7 @@ import { nameOf, parentOf } from '../lib/paths'
 import { announceTyping } from '../lib/quiet'
 import { Overlay } from './dialog'
 import { Kbd } from './kbd'
-import { RowLink } from './link'
+import { follow, RowLink } from './link'
 import { cls, shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
 
@@ -30,6 +30,7 @@ const styles = stylex.create({
   none: { padding: 32, textAlign: 'center', color: color.ink3 },
   footer: { display: 'flex', flexShrink: 0, gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
   hint: { display: 'inline-flex', gap: 6 },
+  all: { marginLeft: 'auto', color: { default: color.ink3, ':hover': color.ink } },
 })
 
 /** `section` is the heading the row is listed under. */
@@ -54,6 +55,9 @@ type Props = {
   onType?: (typed: string) => void
   /** Offers to create the typed path when no file has it. */
   onCreateFile?: (path: string) => void
+  /** Shows every match of the typed text in a tab. */
+  onShowAll?: (typed: string) => void
+  hrefOfAll?: (typed: string) => string
   onClose: () => void
 }
 
@@ -71,7 +75,7 @@ export function Palette({ mode, onClose, ...props }: Props) {
   )
 }
 
-function Contents({ start, isOnlyText, files, commands, lines = [], isSearching = false, onOpenFile, hrefOf, onOpenLine, onType, onCreateFile, onClose }: Omit<Props, 'mode'> & { start: string; isOnlyText: boolean }) {
+function Contents({ start, isOnlyText, files, commands, lines = [], isSearching = false, onOpenFile, hrefOf, onOpenLine, onType, onCreateFile, onShowAll, hrefOfAll, onClose }: Omit<Props, 'mode'> & { start: string; isOnlyText: boolean }) {
   const [input, setInput] = useState(start)
   useEffect(announceTyping, [input])
 
@@ -126,6 +130,13 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
     row.run()
   }
 
+  const all = input.startsWith('>') && !isOnlyText ? '' : input.trim()
+  function showAll() {
+    if (!all || !onShowAll) return
+    flushSync(onClose)
+    onShowAll(all)
+  }
+
   return (
     <Autocomplete 
       inputValue={input}
@@ -136,7 +147,7 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
     >
       <SearchField aria-label={label} autoFocus className={cls(styles.search)}>
         <Search size={16} />
-        <PaletteInput placeholder={label} onEnter={() => choose(rows[0]?.id)} onEscape={onClose} />
+        <PaletteInput placeholder={label} onEnter={() => choose(rows[0]?.id)} onAll={showAll} onEscape={onClose} />
       </SearchField>
       <Rows rows={rows} none={isSearching ? 'Searching…' : isOnlyText && input.trim().length < 2 ? 'Type what to look for.' : 'Nothing matches.'} onChoose={choose} />
       <div {...stylex.props(styles.footer)}>
@@ -148,13 +159,18 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
             <Kbd keys=">" /> for commands
           </span>
         )}
+        {all && onShowAll && (
+          <Link href={hrefOfAll?.(all)} onClickCapture={follow(showAll)} className={cls(styles.hint, styles.all)}>
+            <Kbd keys="mod+enter" /> to show every match in a tab
+          </Link>
+        )}
       </div>
     </Autocomplete>
   )
 }
 
 /** Before anything is typed no row has the focus yet; Enter takes the first, which looks chosen. */
-function PaletteInput({ placeholder, onEnter, onEscape }: { placeholder: string; onEnter: () => void; onEscape: () => void }) {
+function PaletteInput({ placeholder, onEnter, onAll, onEscape }: { placeholder: string; onEnter: () => void; onAll: () => void; onEscape: () => void }) {
   const focused = useContext(AutocompleteStateContext)?.focusedNodeId
   return (
     <Input
@@ -166,7 +182,11 @@ function PaletteInput({ placeholder, onEnter, onEscape }: { placeholder: string;
           e.stopPropagation()
           onEscape()
         }
-        if (e.key === 'Enter' && !focused) {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault()
+          e.stopPropagation()
+          onAll()
+        } else if (e.key === 'Enter' && !focused) {
           e.preventDefault()
           e.stopPropagation()
           onEnter()

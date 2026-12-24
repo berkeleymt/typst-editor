@@ -190,6 +190,34 @@ function looksOnScreen({ state, visibleRanges }: EditorView) {
   return Decoration.set(all, true)
 }
 
+const match = Decoration.mark({ class: 'cm-diff-match' })
+
+/** Marks what `find` finds in each line on screen. */
+const marking = (find: (line: string) => { from: number; to: number }[]) => {
+  const matchesOnScreen = ({ state, visibleRanges }: EditorView) => {
+    const builder = new RangeSetBuilder<Decoration>()
+    let last = -1
+    for (const { from, to } of visibleRanges) {
+      for (let pos = from; pos <= to; ) {
+        const line = state.doc.lineAt(pos)
+        if (line.from > last && state.field(rows).get(line.from)?.kind !== 'note') for (const { from, to } of find(line.text)) builder.add(line.from + from, line.from + to, match)
+        last = line.from
+        pos = line.to + 1
+      }
+    }
+    return builder.finish()
+  }
+  return ViewPlugin.define(
+    (view) => ({
+      matches: matchesOnScreen(view),
+      update({ view, docChanged, viewportChanged }: ViewUpdate) {
+        if (docChanged || viewportChanged) this.matches = matchesOnScreen(view)
+      },
+    }),
+    { decorations: ({ matches }) => matches },
+  )
+}
+
 /** Stands where lines aren't shown. */
 class GapWidget extends WidgetType {
   readonly path: string
@@ -341,6 +369,7 @@ const look = EditorView.theme({
     lineHeight: '1',
     cursor: 'pointer',
   },
+  '.cm-diff-match': { backgroundColor: color.warnSoft, borderRadius: '2px' },
   '.cm-diff-gap:hover': { color: color.ink },
   '.cm-diff-numbers .cm-gutterElement': { minWidth: '40px', paddingInline: '8px 10px', textAlign: 'right' },
   '.cm-gutterElement.cm-diff-added': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
@@ -471,6 +500,8 @@ type Props = {
   below?: (file: BufferFile) => ReactNode
   /** Asks for this many more lines on both sides of a gap in a file, counted from 0 for the one above its first excerpt. */
   onShowMore?: (path: string, gap: number, lines: number) => void
+  /** Finds what to mark in a line. */
+  find?: (line: string) => { from: number; to: number }[]
 } & (
   | {
       files: BufferFile[]
@@ -490,7 +521,7 @@ type Props = {
 )
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, onEdit, onVimMode, header, below, onShowMore }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, onEdit, onVimMode, header, below, onShowMore, find }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
@@ -613,6 +644,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     rows,
     drawing(headerOf, (path, gap) => showMore(path, gap)),
     coloring,
+    find ? marking(find) : [],
     editing,
     hints,
     typstData,

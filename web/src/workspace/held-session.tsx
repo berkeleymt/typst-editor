@@ -2,6 +2,7 @@ import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createContext, type ReactNode, use, useEffect, useMemo, useState } from 'react'
 
 import { meQuery, sessionQuery } from '@/lib/api'
+import { moveFound } from '@/lib/found'
 import { SessionSocket } from '@/lib/live'
 import { useResource } from '@/lib/use-resource'
 
@@ -24,7 +25,10 @@ export function HoldSession({ slug, children }: { slug: string; children: ReactN
     () => {
       if (!session || !person) return null
       const socket = SessionSocket.of(slug, session, person)
-      socket.enter(() => void queryClient.invalidateQueries(sessionQuery(slug, session)))
+      socket.enter(
+        () => void queryClient.invalidateQueries(sessionQuery(slug, session)),
+        (now) => moveFound(queryClient, slug, session, now),
+      )
       return socket
     },
     (socket) => socket?.leave(),

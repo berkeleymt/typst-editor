@@ -16,7 +16,8 @@ import * as Y from 'yjs'
 
 import { applyEdits, changesIn, editBetween, excerptsIn, gapsOf, rangesOf, removedAt, type Section, sectionsBetween, sectionsOf, shownLines, textOf, wholeCharacters, wholeEdits } from '../src/lib/buffer-edit.ts'
 import { type BufferFile, type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
-import { around, partsOf, showAlso, showing, showMore } from '../src/lib/excerpts.ts'
+import { around, partsOf, showAlso, showing, showMore, showMoreIn } from '../src/lib/excerpts.ts'
+import { matchesIn } from '../src/lib/matches.ts'
 import { foldsIn, posOf } from '../src/lib/multibuffer.ts'
 import { undoManagerFor } from '../src/lib/undo.ts'
 import { offsetIn, pointIn } from '../src/lib/view.ts'
@@ -175,6 +176,46 @@ test.describe('which lines are shown', () => {
         expect(partsOf(showing(now, parts)!)).toEqual(parts)
       }),
     )
+  })
+
+  const look = { words: 'badger', matchCase: false, wholeWord: false }
+  const found = (now: ReturnType<typeof live>) => showing(now, around(now.text.toString(), matchesIn(now.text.toString(), look)))!
+  const withBadgerAt = (n: number, count = 12) => numbered(count).toSpliced(n - 1, 1, 'A badger').join('\n')
+
+  test('set_anchored_excerpts_for_path', () => {
+    const buffer = new Buffer([same(found(live(withBadgerAt(6))), 'a.txt'), same(found(live(withBadgerAt(1))), 'b.txt')])
+    expect(buffer.excerpts).toEqual(['…', ' line 4', ' line 5', ' A badger', ' line 7', ' line 8', '…', ' A badger', ' line 2', ' line 3', '…'])
+    const marked = buffer.sections.flatMap(({ file, source }) => matchesIn(source!.text, look).flatMap(({ from, to }) => rangesOf(buffer.sections, file.path, from, to)))
+    expect(marked.map(({ from, to }) => buffer.state.doc.sliceString(from, to))).toEqual(['badger', 'badger'])
+  })
+
+  test('every way to write a sigma is the same letter without its case', () => {
+    for (const words of ['λόγος', 'ΛΌΓΟΣ', 'λόγοσ']) expect(matchesIn('ΛΌΓΟΣ λόγος', { ...look, words })).toEqual([{ from: 0, to: 5 }, { from: 6, to: 11 }])
+  })
+
+  test('set_anchored_excerpts_after_edit', () => {
+    const now = live(withBadgerAt(6))
+    now.text.insert(0, 'new\n')
+    expect(alone(found(now)).excerpts).toEqual(['…', ' line 4', ' line 5', ' A badger', ' line 7', ' line 8', '…'])
+    now.text.delete(now.text.toString().indexOf('badger'), 6)
+    expect(showing(now, around(now.text.toString(), matchesIn(now.text.toString(), look)))).toBeNull()
+  })
+
+  test('set_excerpts_for_path_reuses_excerpts_after_edits_shift_anchors', () => {
+    const now = live(withBadgerAt(6))
+    const before = found(now)
+    const buffer = alone(before)
+    now.text.insert(0, 'new\n')
+    const { doc } = buffer.state
+    buffer.show([same(found(now))])
+    expect(partsOf(found(now))).toEqual(partsOf(before))
+    expect(buffer.state.doc.eq(doc)).toBe(true)
+  })
+
+  test('expand_excerpts_with_anchor_for_removed_path', () => {
+    const [a, b] = [same(found(live(withBadgerAt(6))), 'a.txt'), same(found(live(withBadgerAt(6))), 'b.txt')]
+    expect(showMoreIn([b], 'a.txt', 0, 1)).toBeNull()
+    expect(partsOf(showMoreIn([a, b], 'a.txt', 0, 1)!)).not.toEqual(partsOf(found(live(withBadgerAt(6)))))
   })
 
   // Zed drops the excerpts that the new list doesn't touch.
