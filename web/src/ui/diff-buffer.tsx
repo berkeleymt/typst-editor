@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
 
-import { changesIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
+import { changesIn, closedIn, endOf, gapsOf, isEdge, placeAt, type Section, sectionsBetween, type ShownChange, shownLines } from '@/lib/buffer-edit'
 import { compareWith } from '@/lib/changes'
 import { colleagues, type User } from '@/lib/colleagues'
 import { commandOf } from '@/lib/cursors'
@@ -337,9 +337,17 @@ const openAtTop = Prec.highest(
       const cm = getCM(view)
       const state = cm?.state.vim
       if (event.key !== 'O' || event.ctrlKey || event.metaKey || !cm || !state || state.insertMode || state.visualMode) return false
-      if (state.inputState.operator || state.inputState.keyBuffer.length > 0) return false
-      const { from } = view.state.doc.lineAt(view.state.selection.main.head)
+      const { from, to } = view.state.doc.lineAt(view.state.selection.main.head)
       const sections = view.state.field(sectionsIn)
+      const { inputState } = state
+      if (!inputState.operator && /^\d*$/.test(inputState.keyBuffer.join('')) && isInClosed(view.state, from, to)) {
+        inputState.keyBuffer = []
+        inputState.prefixRepeat = []
+        // Refused, saying why.
+        view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
+        return true
+      }
+      if (inputState.operator || inputState.keyBuffer.length > 0) return false
       if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
       view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
       Vim.handleKey(cm, 'i', 'user')
@@ -984,7 +992,9 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     if (spec) view.current.dispatch(spec)
     const file = isUndo && files.find((f) => liveTextOf(f) === event.target)
     if (!file) return
-    if (closed.has(file.path)) fold(without(closed, file.path))
+    // One undo can open several files before the next render.
+    const now = closedIn(view.current.state.field(sectionsIn))
+    if (now.has(file.path)) fold(without(now, file.path))
     onEdit?.([file.path])
   })
   useEffect(() => {
