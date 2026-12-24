@@ -1,3 +1,4 @@
+import type { FileMark } from '@/lib/marks'
 import type { Diagnostic, DiagnosticPlace } from './protocol'
 
 /** An error or warning, as the workspace shows it. */
@@ -12,9 +13,8 @@ export type Problem = {
   trace?: DiagnosticPlace[]
 }
 
-/** What to underline in one file. */
-export const marksIn = (problems: Problem[], file: string | undefined) =>
-  problems.flatMap(({ severity, message, place }) => (place && place.path === file ? [{ ...place, severity, message }] : []))
+/** What to underline, and in which file. */
+export const marksOf = (problems: Problem[]): FileMark[] => problems.flatMap(({ severity, message, place }) => (place ? [{ ...place, severity, message }] : []))
 
 export const filesWithErrors = (problems: Problem[]) =>
   new Set(problems.flatMap(({ severity, place }) => (severity === 'error' && place ? [place.path] : [])))

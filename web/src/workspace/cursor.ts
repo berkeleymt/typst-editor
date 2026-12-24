@@ -1,4 +1,4 @@
-import type { Place } from '../ui/code-editor'
+import type { Place } from '../lib/marks'
 
 /** Where the cursor is, kept out of React state so that moving it redraws only what shows it. */
 export class Cursor {

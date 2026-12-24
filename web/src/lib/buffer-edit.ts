@@ -270,6 +270,14 @@ export function rangesOf(sections: Section[], path: string, from: number, to: nu
   return ranges
 }
 
+/** The one stretch of the buffer that shows all of a stretch of a file, up to the first removed line in it. Null if any of it is left out. */
+export function rangeOf(sections: Section[], path: string, from: number, to: number): { from: number; to: number } | null {
+  const ranges = rangesOf(sections, path, from, to)
+  const [first, last] = [ranges[0], ranges.at(-1)]
+  if (!first || !last || placeAt(sections, first.from)?.offset !== from || placeAt(sections, last.to)?.offset !== to) return null
+  return ranges.length === 1 || excerptsIn(sections, first.from, last.to).length === 1 ? first : null
+}
+
 /** The rows at a stretch, and those on both sides of it up to one of the file's text: thousands of edits at once can't each go through all rows. */
 function rowsAround(rows: Row[], from: number, to: number): Row[] {
   let [start, end] = [0, rows.length]

@@ -125,3 +125,48 @@ test('without any pages, the preview lists the errors, and choosing one opens it
   await expect(person.preview).toContainText('Doors open.')
   await expect(errors).toHaveCount(0)
 })
+
+test('errors are underlined in the changes and in search results, and stay at their words', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': '#include "gate.typ"\n', 'gate.typ': 'Gate\n' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await expect(alice.preview).toContainText('Gate', LOADING)
+  await bob.open('gate.typ')
+  await bob.replaceText(`Gate\n${'Row\n'.repeat(8)}Closes at #late today\n`)
+  await bob.open('main.typ')
+  await bob.replaceText('Hours\n#include "gate.typ"\n')
+
+  await expect.poll(() => bob.savedText('main.typ')).toContain('Hours')
+  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=main.typ`)
+  await expect(page.locator('.cm-diff-header')).toHaveCount(2)
+  const underlined = page.locator('.cm-lintRange-error')
+  await expect(underlined).toHaveText('late', LOADING)
+  await underlined.hover()
+  await expect(page.locator('.cm-tooltip-lint')).toContainText('unknown variable: late')
+  await page.mouse.move(0, 0)
+
+  // Before it, in the same file.
+  await page.locator('.cm-line').getByText('Gate', { exact: true }).click()
+  await page.keyboard.press('Home')
+  await page.keyboard.insertText('North ')
+  await expect(underlined).toHaveText('late')
+  await page.keyboard.press('F8')
+  await page.keyboard.insertText('soon')
+  await expect(page.locator('.cm-line').filter({ hasText: 'Closes at' })).toHaveText('Closes at #soon today')
+  await expect(underlined).toHaveText('soon')
+
+  // In search results only while its line is shown.
+  const search = async (words: string) => {
+    await page.keyboard.press('ControlOrMeta+Shift+f')
+    await page.keyboard.type(words)
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.getByRole('textbox', { name: 'Search results' })).toContainText(words)
+  }
+  await search('Closes')
+  await expect(underlined).toHaveText('soon')
+  await search('North')
+  await expect(underlined).toHaveCount(0)
+  await page.getByRole('button', { name: 'Show more lines' }).click()
+  await expect(underlined).toHaveText('soon')
+})

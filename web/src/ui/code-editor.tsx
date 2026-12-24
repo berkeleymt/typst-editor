@@ -1,7 +1,7 @@
 import { indentWithTab } from '@codemirror/commands'
-import { type Diagnostic, setDiagnostics } from '@codemirror/lint'
+import { setDiagnostics } from '@codemirror/lint'
 import { Compartment, EditorState, type Extension, Text } from '@codemirror/state'
-import { type Command, EditorView, keymap, lineNumbers, tooltips } from '@codemirror/view'
+import { type Command, EditorView, keymap, lineNumbers } from '@codemirror/view'
 import { getCM, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
 import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef } from 'react'
@@ -17,6 +17,7 @@ import { codeTheme } from './code-theme'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { readOnlyText } from '../lib/read-only'
 import { Jumps } from '../lib/jumps'
+import { type Mark, offsetOf, type Place, popupsInside, toDiagnostic } from '../lib/marks'
 import type { SavedView } from '../lib/tabs'
 import { readView, restoring, type TextId } from '../lib/view'
 import { editorSetup } from '../lib/editor-setup'
@@ -24,10 +25,6 @@ import { cursorSteps, sharedUndo, undoManagerFor } from '../lib/undo'
 import { definitionJumps } from '../lib/vim'
 
 const styles = stylex.create({ root: { height: '100%', minHeight: 0, overflow: 'hidden' } })
-
-export type Place = { line: number; column: number }
-/** Something wrong with a stretch of the text. */
-export type Mark = Place & { endLine: number; endColumn: number; severity: 'error' | 'warning'; message: string }
 
 export type EditorHandle = {
   run: (command: Command) => void
@@ -72,37 +69,6 @@ const placeOf = (state: EditorState): Place => {
   const line = state.doc.lineAt(head)
   return { line: line.number, column: head - line.from + 1 }
 }
-
-function offsetOf(doc: Text, { line, column }: Place) {
-  const { from, to } = doc.line(Math.min(Math.max(1, line), doc.lines))
-  return Math.min(from + column - 1, to)
-}
-
-function toDiagnostic(doc: Text, { severity, message, endLine, endColumn, ...start }: Mark): Diagnostic {
-  let from = offsetOf(doc, start)
-  let to = Math.max(from, offsetOf(doc, { line: endLine, column: endColumn }))
-  if (from === to) {
-    // Nothing to underline, as where something is missing: take the character beside it.
-    const line = doc.lineAt(from)
-    if (to < line.to) to++
-    else if (from > line.from) from--
-  }
-  return { from, to, severity, message }
-}
-
-/** Popups stay between the editor's left and right edges, so they don't cover the panels beside it. */
-const popupsInside: Extension = [
-  tooltips({
-    tooltipSpace: (view) => {
-      const { left, right } = view.dom.getBoundingClientRect()
-      return { left, right, top: 0, bottom: window.innerHeight }
-    },
-  }),
-  // For `maxWidth` in the theme: popups are placed in the window, so a percentage would be of that.
-  EditorView.updateListener.of(({ geometryChanged, view }) => {
-    if (geometryChanged) view.dom.style.setProperty('--editor-width', `${view.dom.clientWidth}px`)
-  }),
-]
 
 const fromCursor = lineNumbers({
   formatNumber: (n, state) => {
