@@ -102,7 +102,7 @@ Vim.defineMotion('moveToLineOrEdgeOfDocument', (cm: CodeMirror, _head: unknown, 
 
 /** Makes keys go where a command puts the cursor, with a count, in visual mode and after an operator too. */
 export function defineJump(keys: string, command: Command) {
-  Vim.defineMotion(keys, (cm: CodeMirror, head: { line: number; ch: number }, { repeat }: MotionArgs) => {
+  Vim.defineMotion(keys, (cm: CodeMirror, head: { line: number; ch: number }, { repeat }: MotionArgs, vim, { operator }) => {
     const view = cm.cm6
     const { selection } = view.state
     const start = cm.indexFromPos(head)
@@ -116,6 +116,8 @@ export function defineJump(keys: string, command: Command) {
     if (at !== start) return cm.posFromIndex(at)
     // Without a place to go, an operator before it does nothing.
     view.dispatch({ selection })
+    // It was kept to repeat already, and "." could find a place to go from elsewhere.
+    if (operator && !Vim.getVimGlobalState_().macroModeState.isPlaying) vim.lastEditInputState = undefined
     return undefined
   })
   Vim.mapCommand(keys, 'motion', keys, { toJumplist: true }, {})
