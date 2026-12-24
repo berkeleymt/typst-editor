@@ -109,7 +109,7 @@ export class Person {
   text(): Promise<string> {
     return this.content.evaluate((content) => {
       const copy = content.cloneNode(true) as HTMLElement
-      copy.querySelectorAll('.cm-ySelectionCaret').forEach((caret) => caret.remove())
+      copy.querySelectorAll('.cm-ySelectionCaret, .cm-conflictButtons').forEach((caret) => caret.remove())
       return [...copy.querySelectorAll('.cm-line')].map((line) => line.textContent).join('\n')
     })
   }
@@ -259,13 +259,13 @@ export class Person {
     return (await response.json()).commit
   }
 
-  /** Waits until the file conflicts with main, and keeps one side. */
+  /** Waits until the file conflicts with main, and keeps one side. For several files, main's versions first: rebasing is for all of them. */
   async settle(path: string, keep: 'mine' | 'theirs') {
     const { request } = this.context
     await expect
       .poll(async () => {
         const session = await (await request.get(this.session.api)).json()
-        return session.conflicts.some((conflict: { path: string }) => conflict.path === path)
+        return [...session.conflicts, ...session.unsettled].some((conflict: { path: string }) => conflict.path === path)
       })
       .toBe(true)
     const mine = await request.get(`${this.session.api}/files/${path}`)
