@@ -4,13 +4,18 @@ import { type DiffRow, diffRows, type Line } from './diff-rows'
 /** One row of a text with conflicts, as its two versions. `starts` is above a conflict: what each side is called, and the line it starts on. */
 export type ConflictRow = DiffRow & { starts?: { line: number; mine: string; theirs: string } }
 
+/** What a marker line, counting from 1, calls its side. */
+const nameOn = (lines: string[], line: number) => lines[line - 1].replace(/^\S+ /, '').trimEnd()
+
 /** Whether a text with a conflict to settle has pieces of markers that are not of a whole one. */
 export function hasBrokenMarkers(text: string): boolean {
   const lines = text.split('\n')
   const whole = conflictsIn(lines)
   const rest = lines.filter((_, i) => !whole.some(({ mine, theirs }) => i >= mine - 1 && i < theirs))
-  // Text can have such a line of its own, so it only counts if there is nothing else to settle.
-  return rest.some((line) => /^(<{4,}|>{4,})/.test(line) || (whole.length === 0 && /^={4,}\s*$/.test(line)))
+  if (whole.length === 0) return rest.some((line) => /^(<{4,}|>{4,}|={4,}\s*$)/.test(line))
+  // Text can have lines like these of its own, but not with the names on them.
+  const names = new Set(whole.flatMap(({ mine, theirs }) => [mine, theirs]).map((line) => nameOn(lines, line)))
+  return rest.some((line, i) => /^(<{4,}|>{4,}) /.test(line) && names.has(nameOn(rest, i + 1)))
 }
 
 /** The two versions in a text with conflicts, line by line. The lines are counted in each version. */
@@ -24,10 +29,9 @@ export function conflictRows(text: string): ConflictRow[] {
       rows.push({ same: true, before: { number: mineAt++, spans }, after: { number: theirsAt++, spans } })
     }
   }
-  const nameOn = (line: number) => lines[line - 1].replace(/^\S+ /, '').trimEnd()
   for (const { mine, between, theirs } of conflictsIn(lines)) {
     agree(mine - 1)
-    rows.push({ same: false, starts: { line: mine, mine: nameOn(mine), theirs: nameOn(theirs) } })
+    rows.push({ same: false, starts: { line: mine, mine: nameOn(lines, mine), theirs: nameOn(lines, theirs) } })
     const sides = [lines.slice(mine, between - 1), lines.slice(between, theirs - 1)]
     const from = (line: Line | undefined, start: number) => line && { ...line, number: line.number + start - 1 }
     // Each line ends, so that an empty last one counts.

@@ -62,7 +62,7 @@ test('uncommitted changes open a conflict side by side, and broken markers are s
 
   // Also where another one is whole, or only the line between the versions is left.
   const whole = '<<<<<<< This session\nmine\n=======\ntheirs\n>>>>>>> main'
-  await alice.replace('main.typ', lines([18, whole]))
+  await alice.replace('main.typ', lines([5, '>>>> A quote'], [18, whole]))
   await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(1)
   await alice.replace('main.typ', lines([2, '<<<<<<< This session\nfrom here\npushed\n>>>>>>> main'], [18, whole]))
   await expect(page.getByText('The conflict markers are broken')).toBeVisible()
