@@ -222,6 +222,32 @@ async fn markers_that_come_back_are_a_conflict_again() {
     session.commit("As it is").await.ok();
 }
 
+#[tokio::test]
+async fn markers_that_come_back_after_another_revert_are_a_conflict_again() {
+    let app = App::start().await;
+    let old = text("One.", "Two.", "Three.");
+    let remote = app.workspace("docs", &[("main.typ", &old)]).await;
+    let first = edit(&remote);
+    let later = text("One, later.", "Two, edited.", "Three.");
+    remote.push("Later", &[("main.typ", &later)]);
+    let third = text("One, later.", "Two, edited.", "Three, too.");
+    let second = remote.push("Third", &[("main.typ", &third)]);
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    revert(&session, "main.typ", first).await.ok();
+    let marked = |three: &str| text(&clash("One, later.", "One."), "Two.", three);
+    session.saved("main.typ", &marked("Three, too.")).await;
+
+    let settled = text("One, later.", "Two.", "Three, too.");
+    session.write("main.typ", &*settled).await.ok();
+    revert(&session, "main.typ", second).await.ok();
+    let reverted = text("One, later.", "Two.", "Three.");
+    session.saved("main.typ", &reverted).await;
+    assert_eq!(unsettled(&session).await, [""; 0]);
+    session.write("main.typ", &*marked("Three.")).await.ok();
+    assert_eq!(unsettled(&session).await, ["main.typ"]);
+}
+
 /// Markers can't show these, so the file stays as it is until a version is chosen.
 #[tokio::test]
 async fn reverting_an_added_or_deleted_file() {
