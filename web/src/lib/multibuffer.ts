@@ -356,8 +356,7 @@ export function copiedText(state: EditorState, from: number, to: number): string
   for (const section of state.field(sectionsIn, false) ?? []) {
     const end = endOf(section)
     if (!section.isClosed || to <= section.from || end < from) continue
-    // The last line goes with the line break above it.
-    text += state.sliceDoc(at, to <= end ? Math.max(section.from - 1, at) : Math.max(section.from, at))
+    text += state.sliceDoc(at, Math.max(section.from, at))
     at = Math.min(end + 1, to)
   }
   return text + state.sliceDoc(at, to)

@@ -383,8 +383,13 @@ const closedRows = (open: (view: EditorView) => boolean) => [
   }),
   EditorView.clipboardOutputFilter.of((text, state) => {
     if (!state.field(sectionsIn).some(({ isClosed }) => isClosed)) return text
-    const { ranges } = state.selection
-    if (ranges.every(({ empty }) => empty)) return isOnClosed(state) ? '' : text
+    const { main, ranges } = state.selection
+    if (ranges.every(({ empty }) => empty)) {
+      const lines = new Set(ranges.map(({ head }) => state.doc.lineAt(head).number))
+      return [...lines].map((number) => state.doc.line(number)).flatMap((line) => (isClosedAt(state, line.from) ? [] : [line.text])).join(state.lineBreak)
+    }
+    // Only the main one is dragged.
+    if (text === state.sliceDoc(main.from, main.to)) return copiedText(state, main.from, main.to)
     return ranges.flatMap(({ from, to, empty }) => (empty ? [] : [copiedText(state, from, to)])).join(state.lineBreak)
   }),
   takeKeys((view, key) => {

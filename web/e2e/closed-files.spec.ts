@@ -555,6 +555,36 @@ test('a macro that plays O on a closed file leaves the file above as it is', asy
   await expect(page.getByText('NORMAL')).toBeVisible()
 })
 
+test('copying lines down to a closed file at the end keeps an empty one, and dragging takes one selection', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'one\ntwo\n\n', 'b.typ': 'shut\n' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await line(page, 'shut').click()
+  await page.keyboard.type('zc')
+  await expect(closed(page)).toHaveCount(1)
+  await line(page, 'two').click()
+  await page.keyboard.type('Vjjy')
+  await line(page, 'one').click()
+  await page.keyboard.type('P')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('two\n\none\ntwo\n\n')
+  await page.keyboard.type('u')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(files['a.typ'])
+
+  await alice.toggleVim()
+  await line(page, 'one').dblclick()
+  await line(page, 'two').dblclick({ modifiers: ['ControlOrMeta'] })
+  const dragged = await page.locator('.cm-content').evaluate((dom) => {
+    const dataTransfer = new DataTransfer()
+    dom.dispatchEvent(new DragEvent('dragstart', { dataTransfer, bubbles: true }))
+    return dataTransfer.getData('Text')
+  })
+  expect(dragged).toBe('two')
+})
+
 test('undoing in several closed files opens each of them', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
   const { page } = alice
@@ -614,6 +644,12 @@ test('a closed file has no text to macros, deleting or copying, and its arrow ca
   await expect(closed(page)).toHaveCount(1)
   await expect(page.locator('.cm-diff-selected')).toHaveCount(1)
   await page.keyboard.press('ControlOrMeta+c')
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('one two three\n')
+  await line(page, 'one two three').click()
+  await page.keyboard.press('ControlOrMeta+Alt+ArrowDown')
+  await expect(page.locator('.cm-activeLine')).toHaveCount(2)
+  await page.keyboard.press('ControlOrMeta+x')
+  await expect.poll(() => alice.savedText('a.typ')).not.toContain('one')
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('one two three')
   expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
 })
