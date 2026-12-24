@@ -393,4 +393,12 @@ test("a colleague's cursor shows in the results while its line does", async ({ s
   await clickLine(page, 'A badger')
   await bob.switchTo('a.typ')
   await expect(bob.page.locator('.cm-ySelectionInfo')).toHaveText('Alice')
+  // It goes with the file once that has no match.
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+End')
+  await page.keyboard.type('None')
+  await expect.poll(() => bob.savedText('a.typ')).toContain('None')
+  await page.getByRole('button', { name: 'Search again' }).click()
+  await expect.poll(() => fileLinks(page)).toEqual(['b.typ'])
+  await expect(bob.page.locator('.cm-ySelectionInfo')).toHaveCount(0)
 })
