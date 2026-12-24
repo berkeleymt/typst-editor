@@ -330,7 +330,7 @@ export const showMatches = EditorState.transactionExtender.of((tr) => {
 export const textIn = ({ file, isClosed }: Section): ShownText | null => ('now' in file && !isClosed ? file.now : null)
 
 /** The text whose sections fold: the old one if the file was deleted. */
-export const foldedTextIn = (section: Section): ShownText | null => (section.file.kind === 'deleted' ? section.file.before : textIn(section))
+export const foldedTextIn = (section: Section): ShownText | null => (section.file.kind === 'deleted' && !section.isClosed ? section.file.before : textIn(section))
 
 /** Its text before the changes, or the one that isn't shown. */
 const oldTextIn = ({ file }: Section) => ('before' in file ? file.before.id : 'id' in file ? file.id : undefined)
