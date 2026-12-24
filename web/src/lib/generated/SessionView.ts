@@ -23,6 +23,6 @@ changes: Array<ChangedFile>,
  */
 conflicts: Array<ConflictView>, 
 /**
- * Files with a conflict in their text, which block committing them too.
+ * Files that show a conflict, which block committing them too.
  */
 unsettled: Array<Unsettled>, id: string, title: string, created_by_name: string | null, created_at: string, last_activity_at: string, };

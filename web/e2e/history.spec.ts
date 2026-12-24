@@ -451,6 +451,8 @@ test('a conflict with a broken marker lasts until it is marked as resolved', asy
   await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(0)
   await expect.poll(() => alice.savedText('main.typ')).toBe(broken)
   await expect(page.getByText('main.typ has a conflict.')).toBeVisible()
+  // The uncommitted changes have the same button.
+  await page.goto(`${alice.session.workspacePage}?changes`)
   await page.getByRole('button', { name: 'Mark as resolved' }).click()
   await expect(page.getByText('main.typ has a conflict.')).toHaveCount(0)
   expect(await alice.savedText('main.typ')).toBe(broken)

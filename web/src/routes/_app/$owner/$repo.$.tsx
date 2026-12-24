@@ -678,7 +678,8 @@ function Workspace({ slug }: { slug: string }) {
     if (conflict.kind === 'choice' && conflict.mine_deleted) return
     openAt({ path: conflict.path, line: conflict.kind === 'markers' ? conflict.line : 1, column: 1 }, 'now')
   }
-  const shownConflict = unsettled.find(({ path }) => path === file) ?? unsettled.find((conflict) => conflict.kind === 'choice' && conflict.mine_deleted)
+  // A deleted file has no tab to show its conflict in.
+  const shownConflicts = unsettled.filter((conflict) => isUncommittedOpen || conflict.path === file || (conflict.kind === 'choice' && conflict.mine_deleted))
 
   function openByName(name: string) {
     const path = findByName((files ?? []).map((f) => f.path), name, file)
@@ -1119,8 +1120,8 @@ function Workspace({ slug }: { slug: string }) {
                 {conflicts.length === 1 ? 'it' : 'them'} before committing.
               </Banner>
             )}
-            {shownConflict && sessionId && !browsed && <ConflictBar key={shownConflict.path} slug={slug} session={sessionId} conflict={shownConflict} />}
-            {conflicts.length === 0 && unsettled.length > 0 && !shownConflict && !browsed && (
+            {sessionId && !browsed && shownConflicts.map((conflict) => <ConflictBar key={conflict.path} slug={slug} session={sessionId} conflict={conflict} />)}
+            {conflicts.length === 0 && unsettled.length > 0 && shownConflicts.length === 0 && !browsed && (
               <Banner
                 tone="warn"
                 action={

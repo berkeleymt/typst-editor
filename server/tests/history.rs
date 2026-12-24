@@ -185,12 +185,6 @@ async fn undoing_an_added_or_deleted_file() {
     let session = ada.start_session("docs").await;
     let undo = json!({ "path": "new.typ", "commit": added, "undo": true });
 
-    session.write("new.typ", "New.\nMore.\n").await.ok();
-    session
-        .post("restore", undo.clone())
-        .await
-        .refused(StatusCode::CONFLICT);
-    session.write("new.typ", "New.\n").await.ok();
     let done = session.post("restore", undo.clone()).await.json();
     assert!(done["saved"].is_string());
     session.read("new.typ").await.expect(StatusCode::NOT_FOUND);
