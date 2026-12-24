@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import type * as Y from 'yjs'
 
 import type { Words } from '@/lib/address'
@@ -13,11 +13,12 @@ import { matchesIn } from '@/lib/matches'
 import type { SavedView } from '@/lib/tabs'
 import { isSameText } from '@/lib/view'
 import { Button, IconButton, IconToggle, LinkButton } from '@/ui/button'
-import { DiffBuffer } from '@/ui/diff-buffer'
+import { DiffBuffer, type DiffBufferHandle } from '@/ui/diff-buffer'
 import { EmptyState, Spinner } from '@/ui/feedback'
-import { SearchField } from '@/ui/field'
+import { SearchField, TextField } from '@/ui/field'
 import { CaseSensitive, Refresh, Search, WholeWord } from '@/ui/icons'
 import { shared } from '@/ui/styles'
+import { toast } from '@/ui/toast'
 import { color, text } from '@/ui/tokens.stylex'
 import { useKeptOpen, useLiveFile } from './source'
 import type { Version } from './use-version'
@@ -69,6 +70,10 @@ export function SearchPane(props: Props) {
   const key = JSON.stringify(query.queryKey)
   const change = useCallback((next: (old: Found) => Found) => client.setQueryData(JSON.parse(key) as typeof query.queryKey, (old) => old && next(old)), [client, key])
 
+  /** Looks through the files again first, for matches that were typed since. */
+  const replaceAll = (replacing: string) =>
+    change((old) => ({ replacing, limit: Infinity, files: old.files.map((file) => (file.shown ? { ...file, shown: { ...file.shown, count: 0 } } : file)) }))
+
   const total = found?.files.reduce((sum, { matches }) => sum + matches, 0) ?? 0
   // The first matches, up to the limit. All of a file includes those that were typed since.
   const files: Listed[] = []
@@ -84,7 +89,7 @@ export function SearchPane(props: Props) {
     if (!found) return <div {...stylex.props(styles.loading)}><Spinner size={20} /></div>
     if (found.files.length === 0) return <EmptyState icon={<Search size={20} />} title="No matches">Nothing here has “{words.words}”.</EmptyState>
     if (version.kind === 'reading') return <ReadResults key={key} {...props} words={words} files={files} commit={version.commit} change={change} />
-    return socket && <LiveResults key={key} {...props} words={words} files={files} session={version.session} socket={socket} change={change} />
+    return socket && <LiveResults key={key} {...props} words={words} files={files} session={version.session} socket={socket} change={change} replacing={found.replacing} />
   }
   return (
     <>
@@ -94,6 +99,7 @@ export function SearchPane(props: Props) {
           <Refresh size={14} />
         </IconButton>
       </Bar>
+      {version.kind === 'editing' && <ReplaceBar isDisabled={!found?.files.length} isPending={found?.replacing !== undefined} onReplace={replaceAll} />}
       <div {...stylex.props(styles.results)}>{results()}</div>
       {found && total > found.limit && (
         <div {...stylex.props(styles.more)}>
@@ -124,6 +130,20 @@ function Bar({ words, onSearch, children }: { words: Words; onSearch: (words: Wo
         <WholeWord size={15} />
       </IconToggle>
       {children}
+    </div>
+  )
+}
+
+function ReplaceBar({ onReplace, ...button }: { isDisabled: boolean; isPending: boolean; onReplace: (insert: string) => void }) {
+  const [insert, setInsert] = useState('')
+  return (
+    <div {...stylex.props(styles.bar)}>
+      <div {...stylex.props(styles.words)}>
+        <TextField aria-label="Replace with" placeholder="Replace with" value={insert} onChange={setInsert} />
+      </div>
+      <Button size="sm" {...button} onPress={() => onReplace(insert)}>
+        Replace all
+      </Button>
     </div>
   )
 }
@@ -189,8 +209,26 @@ const headerWith = (hrefOf: Props['hrefOf'], onOpen: Props['onOpen']) => ({ path
   </>
 )
 
-function LiveResults({ slug, session, files, words, socket, change, savedView, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: ResultsProps & { session: SessionView; socket: SessionSocket }) {
+function LiveResults({ slug, session, files, words, socket, change, savedView, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved, replacing }: ResultsProps & { session: SessionView; socket: SessionSocket; replacing?: string }) {
   const { shown, onLoaded } = useLoaded<LiveText | FrozenText>(files)
+  const buffer = useRef<DiffBufferHandle>(null)
+  /** The editor has every match, apart from those in files that can't be shown. */
+  const areAllHere = shown.every((file, i) => {
+    const { shown: part } = files[i]
+    return file.kind === 'note' ? !file.isLoading : file.kind === 'same' && part?.count === Infinity && file.now.excerpts === part.part.excerpts
+  })
+  const stopReplacing = useCallback(() => change((old) => (old.replacing === undefined ? old : { ...old, replacing: undefined })), [change])
+  const replace = useEffectEvent((insert: string) => {
+    stopReplacing()
+    const count = buffer.current?.replaceAll(insert) ?? 0
+    const left = shown.flatMap(({ canEdit, path }) => (canEdit ? [] : path))
+    toast({ tone: left.length > 0 ? 'bad' : 'ok', title: `Replaced ${counted(count, 'match', 'matches')}`, detail: left.length > 0 ? `Not in ${left.join(', ')}, which can't be changed here.` : undefined })
+  })
+  useEffect(() => {
+    if (replacing !== undefined && areAllHere) replace(replacing)
+  }, [replacing, areAllHere])
+  // Another search was opened, or another tab.
+  useEffect(() => stopReplacing, [stopReplacing])
   /** The files edited here, the last one at the end. */
   const [edited, setEdited] = useState<string[]>([])
   const last = shown.find(({ path }) => path === edited.at(-1))
@@ -208,6 +246,7 @@ function LiveResults({ slug, session, files, words, socket, change, savedView, v
         <LiveMatches key={file.path} slug={slug} session={session} file={file} words={words} socket={socket} isEdited={edited.includes(file.path)} change={change} onMoved={onMoved} onLoaded={onLoaded} />
       ))}
       <DiffBuffer
+        handle={buffer}
         label="Search results"
         files={shown}
         savedView={savedView}

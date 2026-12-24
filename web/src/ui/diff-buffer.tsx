@@ -7,7 +7,7 @@ import { type Command, Decoration, drawSelection, EditorView, getDialog, gutter,
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
-import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, type Ref, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import * as Y from 'yjs'
@@ -502,6 +502,7 @@ type Props = {
   onShowMore?: (path: string, gap: number, lines: number) => void
   /** Finds what to mark in a line. */
   find?: (line: string) => { from: number; to: number }[]
+  handle?: Ref<DiffBufferHandle>
 } & (
   | {
       files: BufferFile[]
@@ -520,8 +521,13 @@ type Props = {
     }
 )
 
+export type DiffBufferHandle = {
+  /** Puts this in place of all that `find` finds, as one step to undo. Says how many there were. */
+  replaceAll: (insert: string) => number
+}
+
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, onEdit, onVimMode, header, below, onShowMore, find }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, onEdit, onVimMode, header, below, onShowMore, find, handle }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
@@ -545,6 +551,20 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
   for (const { path } of files) headerOf(path)
 
   const [undo] = useState(() => new UndoAcross(() => (view.current ? liveTexts(view.current.state) : [])))
+
+  useImperativeHandle(handle, () => ({
+    replaceAll: (insert) => {
+      const editor = view.current
+      if (!editor || !find) return 0
+      const canChange = editor.state.field(sectionsIn).filter(({ file }) => file.canEdit)
+      const changes = [...rowsOf(canChange)].flatMap(([start, { kind, text }]) => (kind === 'note' ? [] : find(text).map(({ from, to }) => ({ from: start + from, to: start + to, insert }))))
+      // What is typed just before or after is a step of its own.
+      undo.stopCapturing()
+      if (changes.length > 0) editor.dispatch({ changes, userEvent: 'input.replace.all' })
+      undo.stopCapturing()
+      return changes.length
+    },
+  }))
 
   /** Keeps the header of the file at the top in sight, until the next one pushes it out. */
   function stick(editor: EditorView) {
