@@ -623,6 +623,25 @@ test('no command that is used on or across a closed file changes the text beside
   }
   for (const [path, text] of Object.entries(files)) expect(await alice.savedText(path)).toBe(text)
 
+  // A macro has the keys that did nothing too, and does the same when it is played.
+  for (const keys of ['dwj', '3wj', 'd2wj', 'viwj<Esc>', 'v3wj<Esc>']) {
+    for (const each of [`qq${keys}q`, '@q']) {
+      await line(page, 'second').click()
+      await page.keyboard.type('j')
+      for (const key of each.match(/<Esc>|./g)!) await (key === '<Esc>' ? page.keyboard.press('Escape') : page.keyboard.type(key))
+      expect.soft(await shown(), `${keys} ${each}`).toBe(before)
+      await expect(active(page)).toContainText('third')
+    }
+  }
+  // Nor is its register used for what comes next.
+  await line(page, 'second').click()
+  await page.keyboard.type('yyj"adw')
+  await line(page, 'last').click()
+  await page.keyboard.type('p')
+  await expect.poll(shown).toBe(before.replace('last', 'last\nsecond'))
+  await page.keyboard.type('u')
+  await expect.poll(shown).toBe(before)
+
   // From the lines beside it, what they change stays in their own file.
   const beside = [
     { from: 'second', path: 'c.typ', keys: 'dw d2w diw D J gJ dd x 9x cw >>' },

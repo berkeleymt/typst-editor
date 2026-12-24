@@ -28,7 +28,7 @@ import { lineEndingInText, typstSyntax } from '@/lib/typst-syntax'
 import { type FileAt, fileAt, fileFolds, typstFolding } from '@/lib/typst-folding'
 import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
-import { beforeVim, numbering } from '@/lib/vim'
+import { beforeVim, numbering, recordKey } from '@/lib/vim'
 import { IconButton } from './button'
 import { changeGutter } from './change-gutter'
 import { codeColors, codeTheme } from './code-theme'
@@ -343,14 +343,22 @@ function openAtTop(view: EditorView, key: string): boolean {
     // Refused, saying why.
     view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
     // What a macro types next would go in the wrong place if it weren't tried here.
-    if (Vim.getVimGlobalState_().macroModeState.isPlaying) Vim.handleKey(cm, 'i', 'user')
+    if (Vim.getVimGlobalState_().macroModeState.isPlaying) Vim.handleKey(cm, 'i', 'mapping')
     return true
   }
   if (inputState.operator || inputState.keyBuffer.length > 0) return false
   if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
   view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
-  Vim.handleKey(cm, 'i', 'user')
+  Vim.handleKey(cm, 'i', 'mapping')
   return true
+}
+
+function takeTyped(take: (view: EditorView, key: string) => boolean, view: EditorView, key: string): boolean {
+  const vim = getCM(view)?.state.vim
+  const isCommand = !!vim && !vim.insertMode
+  const isTaken = take(view, key)
+  if (isTaken && isCommand) recordKey(key)
+  return isTaken
 }
 
 /** For keys that are typed, and for those that a macro plays. */
@@ -358,7 +366,7 @@ const takeKeys = (take: (view: EditorView, key: string) => boolean) => [
   beforeVim.of(take),
   Prec.highest(
     EditorView.domEventHandlers({
-      keydown: (event, view) => !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !(event.shiftKey && event.key.length > 1) && take(view, event.key),
+      keydown: (event, view) => !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey && !(event.shiftKey && event.key.length > 1) && takeTyped(take, view, event.key),
     }),
   ),
 ]
@@ -390,10 +398,9 @@ const closedRows = (open: (view: EditorView) => boolean) => [
     const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
     const isTextObject = /^\d*[ia]$/.test(keys) && !!(input?.operator || vim?.visualMode)
     if (keys && !hasCount && !isTextObject) return false
-    // Through Vim's own keys, for a macro to have it.
     const openFile = () => {
       if (!cm || !vim || vim.insertMode) return open(view)
-      for (const key of 'zo') Vim.handleKey(cm, key, 'user')
+      for (const key of 'zo') Vim.handleKey(cm, key, 'mapping')
       return true
     }
     if (key === 'Enter' && !input?.operator) return !vim?.visualMode && !hasCount && openFile()
@@ -405,7 +412,7 @@ const closedRows = (open: (view: EditorView) => boolean) => [
     if ((!sideways.has(key) && !isTextObject && !isJoining) || (key === '0' && hasCount)) return false
     // Nothing for an operator either, which would take it from the file beside this one.
     const { operator } = input
-    Object.assign(input, { keyBuffer: [], prefixRepeat: [], motionRepeat: [], operator: null, operatorArgs: null })
+    Object.assign(input, { keyBuffer: [], prefixRepeat: [], motionRepeat: [], operator: null, operatorArgs: null, registerName: undefined })
     if (!operator && !vim.visualMode && (key === 'l' || key === 'ArrowRight')) openFile()
     return true
   }),

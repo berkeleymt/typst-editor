@@ -54,6 +54,14 @@ CodeMirror.prototype.getSearchCursor = function (query, pos) {
 export const beforeVim = Facet.define<(view: EditorView, key: string) => boolean>()
 
 const keyNames: Record<string, string> = { '<Space>': ' ', '<Left>': 'ArrowLeft', '<Right>': 'ArrowRight', '<BS>': 'Backspace', '<CR>': 'Enter', '<Home>': 'Home', '<End>': 'End' }
+/** Puts a key that was taken before Vim had it in the macro being recorded, for the macro to have all that was typed. */
+export function recordKey(key: string) {
+  const { macroModeState, registerController } = Vim.getVimGlobalState_()
+  if (!macroModeState.isRecording || macroModeState.isPlaying) return
+  const name = Object.keys(keyNames).find((name) => keyNames[name] === key) ?? key
+  registerController.getRegister(macroModeState.latestRegister).pushText(name)
+}
+
 const { handleKey } = Vim
 // A macro plays its keys without keyboard events.
 Vim.handleKey = function (cm, key, origin) {
