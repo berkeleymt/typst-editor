@@ -498,6 +498,38 @@ test('a revert of an added file that was edited since asks which version to keep
   await expect(page.getByText('new.typ has a conflict')).toHaveCount(0)
 })
 
+test('a revert of a file that was deleted since asks for a version of it from the history', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Text', 'gone.typ': 'Old.' }, 'Alice')
+  const { page } = alice
+  await alice.replace('gone.typ', 'New.')
+  await alice.commit('Edit a file')
+  await alice.remove('gone.typ')
+  await openHistory(alice)
+  await look(page, 'Edit a file')
+  await shown(page).getByRole('button', { name: 'Revert gone.typ' }).click()
+  await page.getByRole('button', { name: 'Open it' }).click()
+  await expect(page.getByRole('button', { name: 'Keep it deleted' })).toBeVisible()
+  await expect(page).toHaveURL(/committing=true/)
+})
+
+test('undoing a choice in the editor makes it a conflict again', async ({ startSession }) => {
+  const [alice] = await startSession(GUIDE, 'Alice')
+  await alice.replace('main.typ', STRICTER)
+  await alice.commit('Tighten the rules')
+  await alice.replace('main.typ', guide('No phones at all.', 'No food or drinks.', 'Be on time.'))
+  const { page } = alice
+  await openHistory(alice)
+  await look(page, 'Tighten the rules')
+  await shown(page).getByRole('button', { name: 'Revert main.typ' }).click()
+  await page.getByRole('button', { name: 'Open it' }).click()
+  await page.getByRole('group', { name: 'Conflict, this session' }).getByRole('button', { name: 'Use this' }).click()
+  await expect(page.getByText('main.typ has a conflict.')).toHaveCount(0)
+  await expect.poll(() => alice.savedText('main.typ')).not.toContain('<<<<')
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(page.getByText('main.typ has a conflict.')).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Conflict, this session' })).toBeVisible()
+})
+
 test('a revert that clashes everywhere can be settled with either button or by typing', async ({ startSession }) => {
   const [alice] = await startSession(GUIDE, 'Alice')
   await alice.replace('main.typ', STRICTER)
