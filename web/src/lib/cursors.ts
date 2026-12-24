@@ -5,7 +5,7 @@ import { type Command, EditorView, type KeyBinding, type ViewUpdate } from '@cod
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 import { ySyncAnnotation } from 'y-codemirror.next'
 
-import { isOnlyRedrawn } from './multibuffer'
+import { isOnlyRedrawn } from './redrawn'
 
 /** The word at `pos`, or the punctuation there if there is no word, as in Zed. */
 function wordOrPunctuationAt(state: EditorState, pos: number): SelectionRange | null {
