@@ -379,6 +379,7 @@ test('a file is restored from the history, and what it replaced is kept', async 
   const warning = page.getByRole('alertdialog', { name: 'Replace newer edits?' })
   await expect(warning).toContainText('main.typ changed since you opened this version, with edits by Bob')
   await warning.getByRole('button', { name: 'Cancel' }).click()
+  await expect(warning).toBeHidden()
   expect(await alice.savedText('main.typ')).toBe("Bob's draft.\n")
 
   await restoreFile(page, 'main.typ')
