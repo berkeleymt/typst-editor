@@ -1,9 +1,11 @@
 /** What the vim extension leaves out or words badly: `gd`, and its messages, which it all shows in red. */
 import { jumpToDefinition } from '@codemirror/lsp-client'
+import { type EditorState, Facet } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
 import { jumpsOf } from './jumps'
+import { rowAtTop } from './view'
 
 const PROBLEM = /^(\w*Error:|Invalid |No |Not |Unknown |Argument |Regular Expression missing|Substitutions should)/
 
@@ -71,6 +73,98 @@ jumpList.move = (cm, by) => {
   // Only its place is looked at.
   return offset === undefined ? undefined : ({ find: () => cm.posFromIndex(offset) } as ReturnType<typeof jumpList.move>)
 }
+
+/** For an editor whose line numbers aren't those of its text. */
+type Numbering = {
+  /** Where the line with this number starts, or the closest one that is shown. */
+  start: (state: EditorState, number: number) => number
+  /** The number of the line at `pos`. */
+  at: (state: EditorState, pos: number) => number | undefined
+  /** The first of these lines that isn't shown. */
+  missing: (state: EditorState, from: number, to: number) => number | undefined
+}
+export const numbering = Facet.define<Numbering, Numbering | undefined>({ combine: ([numbering]) => numbering })
+
+/** The line in the whole text that `number` stands for. */
+function lineOf({ state }: EditorView, number: number) {
+  const shown = state.facet(numbering)
+  return shown ? state.doc.lineAt(shown.start(state, number)).number : Math.min(Math.max(number, 1), state.doc.lines)
+}
+
+const firstWordOf = (cm: CodeMirror, line: number) => new CodeMirror.Pos(line, Math.max(cm.getLine(line).search(/\S/), 0))
+
+type MotionArgs = { forward?: boolean; repeat: number; repeatIsExplicit?: boolean; toJumplist?: boolean }
+Vim.defineMotion('moveToLineOrEdgeOfDocument', (cm: CodeMirror, _head: unknown, { forward, repeat, repeatIsExplicit, toJumplist }: MotionArgs) => {
+  if (!repeatIsExplicit) return firstWordOf(cm, forward ? cm.lastLine() : cm.firstLine())
+  // `:5` comes here too, but not into the jump list, and its line was found already.
+  return firstWordOf(cm, (toJumplist ? lineOf(cm.cm6, repeat) : Math.min(Math.max(repeat, 1), cm.lineCount())) - 1)
+})
+
+/** How much of the top is covered, as by a header. */
+const coveredAt = (view: EditorView) => Math.max(0, ...view.state.facet(EditorView.scrollMargins).map((margins) => margins(view)?.top ?? 0))
+
+Vim.defineMotion('moveToTopLine', (cm: CodeMirror, _head: unknown, { repeat }: MotionArgs) => {
+  const { doc } = cm.cm6.state
+  const top = doc.lineAt(rowAtTop(cm.cm6, coveredAt(cm.cm6) + 6)).number
+  return firstWordOf(cm, Math.min(top + repeat - 1, doc.lines) - 1)
+})
+
+Vim.defineAction('scrollToCursor', ({ cm6: view }: CodeMirror, { position }: { position?: string }) => {
+  const y = position === 'top' ? 'start' : position === 'bottom' ? 'end' : 'center'
+  view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y, yMargin: 0 }) })
+})
+
+/** The editor a command is running in. */
+let running: CodeMirror | undefined
+/** `:g` runs its command with the line's number in the whole text. */
+let isFromGlobal = false
+
+const { operation, getLineNumber } = CodeMirror.prototype
+
+CodeMirror.prototype.getLineNumber = function (handle) {
+  isFromGlobal = true
+  return getLineNumber.call(this, handle)
+}
+
+CodeMirror.prototype.operation = function <T>(run: () => T, force?: boolean) {
+  const outer = running
+  running = isFromGlobal ? undefined : this
+  isFromGlobal = false
+  try {
+    return operation.call(this, run, force) as T
+  } finally {
+    running = outer
+  }
+}
+
+const NUMBER = /^([\d]+)/
+const ONLY_A_LINE = /^:*\d+([+-]\d*)*\s*$/
+
+// The extension reads every command with this, typed or repeated, and shows what is thrown.
+CodeMirror.StringStream = class extends CodeMirror.StringStream {
+  private readonly cm = running
+  private first: number | undefined
+
+  match(pattern: string | RegExp, consume?: boolean, caseInsensitive?: boolean) {
+    const isEnd = this.string.slice(0, this.pos).endsWith(',')
+    const found = super.match(pattern as RegExp, consume, caseInsensitive)
+    const view = this.cm?.cm6
+    const shown = view?.state.facet(numbering)
+    if (!view || !shown || !found || !(pattern instanceof RegExp) || pattern.source !== NUMBER.source) return found
+    let number = Number((found as RegExpMatchArray)[1])
+    // What is added counts lines of the file too.
+    for (let more; (more = super.match(/^([+-])(\d*)/) as RegExpMatchArray | null); ) number += Number(more[1] + (more[2] || 1))
+    if (!ONLY_A_LINE.test(this.string)) {
+      const { state } = view
+      const start = !isEnd ? number : (this.first ?? (/^:*\.,/.test(this.string) ? shown.at(state, state.selection.main.head) : undefined) ?? number)
+      const missing = shown.missing(state, Math.min(start, number), Math.max(start, number))
+      if (missing !== undefined) throw new Error(`Line ${missing} is not shown here`)
+    }
+    this.first = number
+    const line = String(lineOf(view, number))
+    return [line, line] as RegExpMatchArray
+  }
+} as typeof CodeMirror.StringStream
 
 /** The editor a definition was last asked for in. */
 let askedIn: EditorView | undefined

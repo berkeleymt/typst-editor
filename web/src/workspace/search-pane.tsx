@@ -10,6 +10,7 @@ import { around, type Shown, showAlso, showing, showMoreIn } from '@/lib/excerpt
 import { type Found, type FoundFile, foundQuery, foundTextQuery, MORE_MATCHES } from '@/lib/found'
 import type { SessionSocket } from '@/lib/live'
 import { matchesIn } from '@/lib/matches'
+import type { Jumps } from '@/lib/jumps'
 import type { FileMark } from '@/lib/marks'
 import type { SavedView } from '@/lib/tabs'
 import { isSameText } from '@/lib/view'
@@ -47,6 +48,8 @@ type Props = {
   /** What is wrong in any file. */
   marks: FileMark[]
   vimKeys: boolean
+  relativeNumbers: boolean
+  jumps?: { list: Jumps; key: string }
   onVimMode: (mode: string) => void
   onSearch: (words: Words) => void
   /** This person changed something here. */
@@ -213,7 +216,7 @@ const headerWith = (hrefOf: Props['hrefOf'], onOpen: Props['onOpen']) => ({ path
   </>
 )
 
-function LiveResults({ slug, session, files, words, socket, change, savedView, marks, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved, replacing }: ResultsProps & { session: SessionView; socket: SessionSocket; replacing?: string }) {
+function LiveResults({ slug, session, files, words, socket, change, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved, replacing }: ResultsProps & { session: SessionView; socket: SessionSocket; replacing?: string }) {
   const user = useUser()
   const [language] = useState(() => typstLanguages(slug, session.id))
   const { shown, onLoaded } = useLoaded<LiveText | FrozenText>(files)
@@ -260,6 +263,8 @@ function LiveResults({ slug, session, files, words, socket, change, savedView, m
         user={user}
         language={language}
         vimKeys={vimKeys}
+        relativeNumbers={relativeNumbers}
+        jumps={jumps}
         find={find}
         onEdit={(paths) => {
           onEdit()
@@ -291,7 +296,7 @@ function LiveMatches({ slug, session, file, words, socket, isEdited, change, onM
   return <ReadMatches {...common} at={sessionUrl(slug, session.id)} id={{ path, blob: session.files.find((f) => f.path === path)?.blob ?? '' }} />
 }
 
-function ReadResults({ slug, files, words, commit, change, savedView, marks, vimKeys, onVimMode, onOpen, hrefOf, readOnly }: ResultsProps & { commit: string }) {
+function ReadResults({ slug, files, words, commit, change, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onOpen, hrefOf, readOnly }: ResultsProps & { commit: string }) {
   const { shown, onLoaded } = useLoaded<FrozenText>(files)
   const find = useCallback((line: string) => matchesIn(line, words), [words])
   return (
@@ -299,7 +304,7 @@ function ReadResults({ slug, files, words, commit, change, savedView, marks, vim
       {files.map((file) => (
         <ReadMatches key={file.path} at={commitUrl(slug, commit)} id={{ path: file.path, commit }} file={file} words={words} change={change} onLoaded={onLoaded} />
       ))}
-      <DiffBuffer label="Search results" files={shown} savedView={savedView} marks={marks} vimKeys={vimKeys} find={find} readOnly={readOnly} onVimMode={onVimMode} onShowMore={widen(change, shown)} header={headerWith(hrefOf, onOpen)} />
+      <DiffBuffer label="Search results" files={shown} savedView={savedView} marks={marks} vimKeys={vimKeys} relativeNumbers={relativeNumbers} jumps={jumps} find={find} readOnly={readOnly} onVimMode={onVimMode} onShowMore={widen(change, shown)} header={headerWith(hrefOf, onOpen)} />
     </>
   )
 }

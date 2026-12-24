@@ -3,7 +3,7 @@ import { indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldKeymap, unfoldEffect } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
 import { highlightSelectionMatches } from '@codemirror/search'
-import { Compartment, EditorState, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { type Command, Decoration, drawSelection, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLine, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
@@ -24,9 +24,10 @@ import { editing, foldAsLeft, foldsIn, liveTexts, pointAt, posOf, save, sections
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { typstSyntax } from '@/lib/typst-syntax'
-import { sharedUndo, UndoAcross } from '@/lib/undo'
-import { foldLeft, type Left, rowAtTop, selectionOf, selectionsLeft, type View } from '@/lib/view'
-import { definitionJumps } from '@/lib/vim'
+import { fileEnd } from '@/lib/typst-folding'
+import { cursorStepsAcross, sharedUndo, UndoAcross } from '@/lib/undo'
+import { foldLeft, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
+import { definitionJumps, numbering } from '@/lib/vim'
 import { IconButton } from './button'
 import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
@@ -56,16 +57,18 @@ const styles = stylex.create({
 })
 
 class NumberMarker extends GutterMarker {
-  readonly line: BufferLine
-  constructor(line: BufferLine) {
+  readonly number: number
+  readonly kind: BufferLine['kind']
+  constructor(number: number, kind: BufferLine['kind']) {
     super()
-    this.line = line
+    this.number = number
+    this.kind = kind
   }
   eq(other: NumberMarker) {
-    return other.line.number === this.line.number && other.line.kind === this.line.kind
+    return other.number === this.number && other.kind === this.kind
   }
   toDOM() {
-    return document.createTextNode(String(this.line.number ?? ''))
+    return document.createTextNode(String(this.number))
   }
 }
 
@@ -396,12 +399,37 @@ const look = EditorView.theme({
   '.cm-foldPlaceholder': { margin: '0', padding: '0 6px', fontFamily: font.ui, fontSize: text.small, cursor: 'pointer' },
 })
 
+/** Several cursors as places in the files' texts. */
+const cursorPlaces = {
+  save: (state: EditorState, { ranges, mainIndex }: EditorSelection) => {
+    const at = (pos: number) => pointAt(state.field(sectionsIn), pos)
+    return { ranges: ranges.map(({ anchor, head }) => ({ anchor: at(anchor), head: at(head) })), mainIndex }
+  },
+  find: (state: EditorState, { ranges, mainIndex }: { ranges: { anchor: Point; head: Point }[]; mainIndex: number }) => {
+    const found = ranges.flatMap(({ anchor, head }, i) => {
+      const [a, h] = [anchor, head].map((point) => posOf(state.field(sectionsIn), point))
+      return a === null || h === null ? [] : [{ range: EditorSelection.range(a, h), isMain: i === mainIndex }]
+    })
+    return found.length > 0 ? EditorSelection.create(found.map(({ range }) => range), Math.max(found.findIndex(({ isMain }) => isMain), 0)) : null
+  },
+}
+
+function typstEnd(state: EditorState, at: number) {
+  const section = state.field(sectionsIn).findLast(({ from }) => from <= at)
+  return section?.source && section.file.path.endsWith('.typ') ? endOf(section) : null
+}
+
 const folding = codeFolding({
-  preparePlaceholder: (state, { from, to }) => state.doc.lineAt(to).number - state.doc.lineAt(from).number + 1,
-  placeholderDOM(_, onclick, count: number) {
+  preparePlaceholder(state, { from, to }) {
+    const [first, last] = [state.doc.lineAt(from), state.doc.lineAt(to)]
+    // Under a heading, which stays in sight.
+    if (from > first.from) return `${last.number - first.number} lines`
+    return `${last.number - first.number + 1} unchanged lines`
+  },
+  placeholderDOM(_, onclick, text: string) {
     const button = document.createElement('button')
     button.className = 'cm-foldPlaceholder'
-    button.textContent = `${count} unchanged lines`
+    button.textContent = text
     button.onclick = onclick
     return button
   },
@@ -417,6 +445,30 @@ function numberedRows({ lines, from }: Section) {
   const current = rows.filter(({ kind }) => kind !== 'removed')
   return current.length > 0 ? current : rows
 }
+
+/** The lines with a number of the file `pos` is in. */
+function rowsAt(state: EditorState, pos: number) {
+  const section = state.field(sectionsIn).findLast(({ from }) => from <= pos)
+  return section ? numberedRows(section) : []
+}
+
+/** Where the line with this number starts in the file the cursor is in, or the closest one above it that is shown. */
+function lineStart(state: EditorState, number: number): number {
+  const { head } = state.selection.main
+  const lines = rowsAt(state, head)
+  return (lines.findLast((line) => line.number <= number) ?? lines[0])?.from ?? head
+}
+
+const numbersShown = numbering.of({
+  start: lineStart,
+  at: (state, pos) => rowsAt(state, pos).findLast(({ from }) => from <= pos)?.number,
+  missing: (state, from, to) => {
+    const shown = new Set(rowsAt(state, state.selection.main.head).map(({ number }) => number))
+    let next = from
+    while (next <= to && shown.has(next)) next++
+    return next <= to ? next : undefined
+  },
+})
 
 /** By the numbers shown, which are those of the file the cursor is in. */
 const goToLine: Command = (view) => {
@@ -448,8 +500,7 @@ const goToLine: Command = (view) => {
       // From a removed line, the lines around it count.
       const first = sign === '-' ? (lines.find(({ from }) => from >= here)?.number ?? lines.at(-1)!.number + 1) : sign ? (lines.findLast(({ from }) => from <= here)?.number ?? 0) : 0
       const number = first + Number(count) * (sign === '-' ? -1 : 1)
-      // The closest one above, if it isn't shown.
-      const { from: anchor } = lines.findLast((line) => line.number <= number) ?? lines[0]
+      const anchor = lineStart(view.state, number)
       const unfold = foldsIn(view.state, anchor, anchor).map((fold) => unfoldEffect.of(fold))
       view.dispatch({ effects: [close, ...unfold, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })
     }
@@ -457,6 +508,10 @@ const goToLine: Command = (view) => {
   })
   return true
 }
+
+/** Whether lines are counted from the cursor, for vim's `5j`. */
+const isRelative = Facet.define<boolean, boolean>({ combine: ([is]) => !!is })
+const cursorLine = ({ doc, selection }: EditorState) => doc.lineAt(selection.main.head).number
 
 /** Like CodeMirror's own, which leaves a fold closed when the mark ends where the fold does. */
 const nextMark: Command = (view) => {
@@ -471,10 +526,14 @@ const numbers = gutter({
   class: 'cm-diff-numbers',
   lineMarker(view, { from }) {
     const line = view.state.field(rows).get(from)
-    return line?.number === undefined ? null : new NumberMarker(line)
+    if (line?.number === undefined) return null
+    const { state } = view
+    const away = state.facet(isRelative) ? Math.abs(state.doc.lineAt(from).number - cursorLine(state)) : 0
+    return new NumberMarker(away || line.number, line.kind)
   },
-  lineMarkerChange: (update) => update.startState.field(rows) !== update.state.field(rows),
-  initialSpacer: () => new NumberMarker({ kind: 'same', text: '', number: 999, words: [] }),
+  lineMarkerChange: ({ startState, state }) =>
+    startState.field(rows) !== state.field(rows) || startState.facet(isRelative) !== state.facet(isRelative) || (state.facet(isRelative) && cursorLine(startState) !== cursorLine(state)),
+  initialSpacer: () => new NumberMarker(999, 'same'),
 })
 
 function viewOf(editor: EditorView): View | null {
@@ -507,6 +566,9 @@ type Props = {
   /** How this was left, which it goes back to unless there is a `jump`. */
   savedView?: SavedView
   vimKeys?: boolean
+  relativeNumbers?: boolean
+  /** Where vim's Ctrl+O goes, and what it calls this. Leave out to keep it in here. */
+  jumps?: { list: Jumps; key: string }
   onVimMode?: (mode: string) => void
   header: (file: BufferFile) => ReactNode
   /** Shown between a file's header and its text. */
@@ -548,11 +610,12 @@ export type DiffBufferHandle = {
 }
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. */
-export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, readOnly, onUndo, user, language, onEdit, onVimMode, header, below, onShowMore, find, marks, handle }: Props) {
+export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, relativeNumbers = false, jumps, readOnly, onUndo, user, language, onEdit, onVimMode, header, below, onShowMore, find, marks, handle }: Props) {
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const [vimMode] = useState(() => new Compartment())
   const [undoing] = useState(() => new Compartment())
+  const [counting] = useState(() => new Compartment())
   const [headers] = useState(() => new Map<string, HTMLElement>())
   const [stuck, setStuck] = useState<{ path: string; shift: number } | null>(null)
   const isHeld = useRef(false)
@@ -681,6 +744,10 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
     sharedUndo(undo),
+    cursorStepsAcross(undo, cursorPlaces),
+    numbersShown,
+    fileEnd.of(typstEnd),
+    counting.of(isRelative.of(relativeNumbers)),
     sectionsIn,
     rows,
     drawing(headerOf, (path, gap) => showMore(path, gap)),
@@ -724,10 +791,11 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     user ? colleagues(user) : [],
   ])
 
+  const jumpsAtStart = useEffectEvent(() => jumps ?? { list: new Jumps(), key: '' })
   useEffect(() => {
-    const jumps = new Jumps()
-    const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [jumps.extension, extensions()] }) })
-    jumps.follow(editor, '')
+    const { list, key } = jumpsAtStart()
+    const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [list.extension, extensions()] }) })
+    if (list.follow(editor, key, true)) editor.focus()
     view.current = editor
     const onScroll = () => scrolled(editor)
     editor.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
@@ -744,6 +812,10 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     if (!!getCM(editor) !== vimKeys) editor.dispatch({ effects: vimMode.reconfigure(vimKeys ? vim() : []) })
     watchVim(editor, (mode) => modeChanged(mode))
   }, [vimKeys, vimMode])
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: counting.reconfigure(isRelative.of(relativeNumbers)) })
+  }, [relativeNumbers, counting])
 
   const undoChange = useEffectEvent((change: ShownChange) => onUndo?.(change))
   const canUndo = !!onUndo
