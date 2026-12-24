@@ -5,7 +5,7 @@ import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
 import { goToDefinition } from '../lsp/definition'
 import { jumpsOf } from './jumps'
-import { copiedText, isInClosed } from './multibuffer'
+import { isInClosed } from './multibuffer'
 import { isChangingLines } from './redrawn'
 import { rowAtTop } from './view'
 
@@ -48,14 +48,6 @@ CodeMirror.prototype.getSearchCursor = function (query, pos) {
     done.lastLine = cursor.to()?.line
   }
   return cursor
-}
-
-CodeMirror.prototype.getRange = function (from, to) {
-  return copiedText(this.cm6.state, this.indexFromPos(from), this.indexFromPos(to))
-}
-CodeMirror.prototype.getSelection = function () {
-  const { state } = this.cm6
-  return state.selection.ranges.map(({ from, to }) => copiedText(state, from, to)).join('\n')
 }
 
 /** Takes a key before Vim does, named as in a keyboard event, and says whether it did. */

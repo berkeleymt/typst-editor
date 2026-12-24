@@ -149,8 +149,8 @@ export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow =
   return sections
 }
 
-/** One character, which its row is drawn as, so that it moves and is selected as one. */
-const closedLine: BufferLine = { kind: 'file', text: '▸', words: [] }
+/** An empty line, so that no command finds text in it to change or copy. */
+const closedLine: BufferLine = { kind: 'file', text: '', words: [] }
 
 /** The paths of the files that are closed. */
 export const closedIn = (sections: Section[]): ReadonlySet<string> => new Set(sections.filter(({ isClosed }) => isClosed).map(({ file }) => file.path))

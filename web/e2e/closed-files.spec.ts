@@ -159,21 +159,14 @@ test('finding goes past closed files, also over several lines and with vim keys'
   await page.keyboard.press('Escape')
   await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
   await expect(closed(page)).toHaveCount(1)
-  const text = await closed(page).evaluate((dom) => {
-    const { view } = (dom.closest('.cm-content') as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
-    return view.state.doc.line(3).text
-  })
   await page.keyboard.press('ControlOrMeta+f')
   await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.type('a2')
   await expect(matches).toHaveCount(1)
-  await page.keyboard.type(`\\n${text}`)
-  // The find field reads what is in it when a key is let go, and the closed file's character has none.
-  await page.keyboard.press('End')
+  await page.keyboard.type('\\n\\n')
   await expect(matches).toHaveCount(0)
   await page.keyboard.press('Escape')
 
-  expect(text).toMatch(/^\S+$/)
   await alice.toggleVim()
   await line(page, 'Walrus a1').click()
   await page.keyboard.type('/^\\S*$')
@@ -602,6 +595,54 @@ test('lines copied with a cursor on a closed file too are pasted one at each cur
   expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
 })
 
+test('no command that is used on or across a closed file changes the text beside it', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'first\nsecond\n', 'b.typ': 'shut\n', 'c.typ': '  third (x)\n\nlast\n' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await line(page, 'shut').click()
+  await page.keyboard.type('zc')
+  await expect(closed(page)).toHaveCount(1)
+  const onIt = 'dw de db dd d$ D x X 5x s S cc cw C J gJ yyp yyP r! ~ g~w guu gUU >> << == diw daw di( dib ylp ytxp ianew ea Vd Vc vd vc vx Vy vyp <C-v>d <C-v>Inew'.split(' ')
+  const shown = () => page.locator('.cm-content').evaluate((dom) => (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile.view.state.doc.toString())
+  const before = await shown()
+  for (const keys of onIt) {
+    await line(page, 'second').click()
+    await page.keyboard.type('j')
+    await expect(active(page)).toContainText('b.typ')
+    for (const key of keys.match(/<C-v>|./g)!) await (key === '<C-v>' ? page.keyboard.press('Control+v') : page.keyboard.type(key))
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    const after = await shown()
+    expect.soft(after, keys).toBe(before)
+    if (after !== before) await page.keyboard.type('uuuu')
+    await expect(closed(page)).toHaveCount(1)
+  }
+  for (const [path, text] of Object.entries(files)) expect(await alice.savedText(path)).toBe(text)
+
+  // From the lines beside it, what they change stays in their own file.
+  const beside = [
+    { from: 'second', path: 'c.typ', keys: 'dw d2w diw D J gJ dd x 9x cw >>' },
+    { from: 'third', path: 'a.typ', keys: '^db 0X diw J dd kJ d0' },
+  ]
+  for (const { from, path, keys } of beside) {
+    const other = path === 'c.typ' ? (await shown()).slice(before.indexOf('  third')) : before.slice(0, before.indexOf('  third'))
+    for (const each of keys.split(' ')) {
+      await line(page, from).click()
+      await page.keyboard.type(each)
+      await page.keyboard.press('Escape')
+      const after = await shown()
+      expect.soft(path === 'c.typ' ? after.endsWith(other) : after.startsWith(other), `${each} from ${from}: ${after}`).toBe(true)
+      if (after !== before) await page.keyboard.type('u')
+      await expect.poll(shown).toBe(before)
+      await expect(closed(page)).toHaveCount(1)
+    }
+  }
+})
+
 test('undoing in several closed files opens each of them', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
   const { page } = alice
@@ -651,7 +692,7 @@ test('a closed file has no text to macros, deleting or copying, and its arrow ca
   await expect.poll(() => alice.savedText('c.typ')).toBe('\nlast\n')
   await line(page, 'last').click()
   await page.keyboard.type('p')
-  await expect.poll(() => alice.savedText('c.typ')).toBe('\nlast\nsecond\nthird line here\n')
+  await expect.poll(() => alice.savedText('c.typ')).toBe('\nlast\nsecond\n\nthird line here\n')
 
   await alice.toggleVim()
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -667,6 +708,6 @@ test('a closed file has no text to macros, deleting or copying, and its arrow ca
   await expect(page.locator('.cm-activeLine')).toHaveCount(2)
   await page.keyboard.press('ControlOrMeta+x')
   await expect.poll(() => alice.savedText('a.typ')).not.toContain('one')
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('one two three')
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('one two three\n')
   expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
 })

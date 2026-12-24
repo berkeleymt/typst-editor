@@ -20,7 +20,7 @@ import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@
 import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { type FileMark, fileMarks, offsetOf, type Place, popupsInside, showMarks } from '@/lib/marks'
-import { copiedText, editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, isInClosed, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
+import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, isInClosed, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
@@ -253,7 +253,7 @@ const drawing = (rowOf: (path: string, isClosed?: boolean) => HTMLElement, showM
     const all: Range<Decoration>[] = []
     for (const section of state.field(sectionsIn)) {
       const widget = new RowWidget(rowOf(section.file.path, section.isClosed))
-      all.push(section.isClosed ? Decoration.replace({ widget }).range(section.from, endOf(section)) : Decoration.widget({ widget, block: true, side: -2 }).range(section.from))
+      all.push(section.isClosed ? Decoration.widget({ widget, side: 1 }).range(section.from) : Decoration.widget({ widget, block: true, side: -2 }).range(section.from))
       for (const { index, pos, isBelow } of gapsOf(section)) all.push(Decoration.widget({ widget: new GapWidget(section.file.path, index, showMore), block: true, side: isBelow ? 1 : -1 }).range(pos))
       let pos = section.from
       for (const { kind, text } of section.lines) {
@@ -366,16 +366,6 @@ const takeKeys = (take: (view: EditorView, key: string) => boolean) => [
 const isClosedAt = (state: EditorState, at: number) => !!state.field(sectionsIn).findLast(({ from }) => from <= at)?.isClosed
 const isOnClosed = (state: EditorState) => isClosedAt(state, state.selection.main.head)
 
-/** Copying takes the line of each cursor, and pasting gives each its own back, so those with nothing to copy go away first. */
-function leaveClosed(_: Event, view: EditorView) {
-  const { main, ranges } = view.state.selection
-  const left = ranges.filter(({ head }) => !isClosedAt(view.state, head))
-  if (left.length > 0 && left.length < ranges.length && ranges.every(({ empty }) => empty)) {
-    view.dispatch({ selection: EditorSelection.create(left, Math.max(left.indexOf(main), 0)) })
-  }
-  return false
-}
-
 /** Vim's motions within a line. */
 const sideways = new Set(['h', 'l', ' ', 'w', 'W', 'b', 'B', 'e', 'E', '0', '^', '$', '|', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Home', 'End'])
 
@@ -388,17 +378,8 @@ const selectedFile = Decoration.line({ class: 'cm-diff-selected' })
 const closedRows = (open: (view: EditorView) => boolean) => [
   EditorView.editorAttributes.compute([sectionsIn, 'selection'], (state): Record<string, string> => (isOnClosed(state) ? { class: 'cm-on-closed-file' } : {})),
   EditorView.decorations.compute([sectionsIn, 'selection'], (state) => {
-    const isSelected = ({ from }: Section) => state.selection.ranges.some((range) => range.from <= from && range.to > from)
+    const isSelected = ({ from }: Section) => state.selection.ranges.some((range) => !range.empty && range.from <= from && range.to >= from)
     return Decoration.set(state.field(sectionsIn).flatMap((section) => (section.isClosed && isSelected(section) ? selectedFile.range(section.from) : [])))
-  }),
-  EditorView.domEventHandlers({ copy: leaveClosed, cut: leaveClosed }),
-  EditorView.clipboardOutputFilter.of((text, state) => {
-    if (!state.field(sectionsIn).some(({ isClosed }) => isClosed)) return text
-    const { main, ranges } = state.selection
-    if (ranges.every(({ empty }) => empty)) return isOnClosed(state) ? '' : text
-    // Only the main one is dragged.
-    if (text === state.sliceDoc(main.from, main.to)) return copiedText(state, main.from, main.to)
-    return ranges.flatMap(({ from, to, empty }) => (empty ? [] : [copiedText(state, from, to)])).join(state.lineBreak)
   }),
   takeKeys((view, key) => {
     if (!isOnClosed(view.state)) return false
@@ -407,22 +388,25 @@ const closedRows = (open: (view: EditorView) => boolean) => [
     const input = vim?.inputState
     const keys = input?.keyBuffer.join('') ?? ''
     const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
-    if (input?.operator || (keys && !hasCount)) return false
+    const isTextObject = /^\d*[ia]$/.test(keys) && !!(input?.operator || vim?.visualMode)
+    if (keys && !hasCount && !isTextObject) return false
     // Through Vim's own keys, for a macro to have it.
     const openFile = () => {
       if (!cm || !vim || vim.insertMode) return open(view)
       for (const key of 'zo') Vim.handleKey(cm, key, 'user')
       return true
     }
-    if (key === 'Enter') return !vim?.visualMode && !hasCount && openFile()
+    if (key === 'Enter' && !input?.operator) return !vim?.visualMode && !hasCount && openFile()
     if (!vim || !input || vim.insertMode) {
       if (key === 'ArrowLeft') return cursorLineUp(view)
       return key === 'ArrowRight' && cursorLineDown(view)
     }
-    if (!sideways.has(key) || (key === '0' && hasCount)) return false
-    input.keyBuffer = []
-    input.prefixRepeat = []
-    if (!vim.visualMode && (key === 'l' || key === 'ArrowRight')) openFile()
+    const isJoining = key === 'J' && !vim.visualMode
+    if ((!sideways.has(key) && !isTextObject && !isJoining) || (key === '0' && hasCount)) return false
+    // Nothing for an operator either, which would take it from the file beside this one.
+    const { operator } = input
+    Object.assign(input, { keyBuffer: [], prefixRepeat: [], motionRepeat: [], operator: null, operatorArgs: null })
+    if (!operator && !vim.visualMode && (key === 'l' || key === 'ArrowRight')) openFile()
     return true
   }),
 ]
@@ -903,14 +887,13 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     editor.focus()
   }
 
-  /** Selects from where the cursor was to a file's row, and all of the row if it is closed. */
+  /** Selects from where the cursor was to a file's row. */
   function selectTo(path: string) {
     const editor = view.current
     const section = editor?.state.field(sectionsIn).find(({ file }) => file.path === path)
     if (!editor || !section) return
     const { anchor } = editor.state.selection.main
-    const head = section.isClosed && anchor <= section.from ? endOf(section) : section.from
-    editor.dispatch({ selection: { anchor, head }, userEvent: 'select.pointer' })
+    editor.dispatch({ selection: { anchor, head: section.from }, userEvent: 'select.pointer' })
     editor.focus()
   }
 

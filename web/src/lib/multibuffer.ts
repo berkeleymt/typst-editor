@@ -213,7 +213,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
       }
       // On both sides of a removed line is the same line break.
       const edit = whole && afterEdit(whole, lastEdits.get(path))
-      if (edit !== whole) isClipped = true
+      if (edit !== whole || isLeavingLine) isClipped = true
       if (!edit) continue
       edits.push({ path, edit })
       lastEdits.set(path, edit)
@@ -348,19 +348,6 @@ export const foldedTextIn = (section: Section): ShownText | null => (section.fil
 /** Whether any of a range is the line of a closed file, which is not part of any text. */
 export const isInClosed = (state: EditorState, from: number, to: number) =>
   !!state.field(sectionsIn, false)?.some((section) => section.isClosed && from <= endOf(section) && Math.max(to, from + 1) > section.from)
-
-/** The text of a range as it is copied, without the lines of closed files. */
-export function copiedText(state: EditorState, from: number, to: number): string {
-  let text = ''
-  let at = from
-  for (const section of state.field(sectionsIn, false) ?? []) {
-    const end = endOf(section)
-    if (!section.isClosed || to <= section.from || end < from) continue
-    text += state.sliceDoc(at, Math.max(section.from, at))
-    at = Math.min(end + 1, to)
-  }
-  return text + state.sliceDoc(at, to)
-}
 
 /** Its text before the changes, or the one that isn't shown. */
 const oldTextIn = ({ file }: Section) => ('before' in file ? file.before.id : 'id' in file ? file.id : undefined)
