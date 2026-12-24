@@ -137,7 +137,8 @@ test('a commit shows a steady cursor without vim keys, and added lines stay gree
   await line(page, 'a2').click()
   await expect(active(page)).toHaveText('a2')
   expect(await green()).toBe(before)
-  await expect(page.locator('.cm-cursor-primary')).toBeVisible()
+  // It has no width of its own, so it never counts as visible.
+  await expect(page.locator('.cm-cursor-primary')).toHaveCSS('display', 'block')
   expect(await page.locator('.cm-cursorLayer').first().evaluate((dom) => getComputedStyle(dom).animationName)).toBe('none')
 
   // Below everything is the end of the last file, or its row if it is closed.
