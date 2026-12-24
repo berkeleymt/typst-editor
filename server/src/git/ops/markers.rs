@@ -181,7 +181,9 @@ pub(super) fn taken_out(old: &str, text: &str) -> Result<(String, String)> {
         done = end + 1;
     }
     theirs.extend(&all[done..]);
-    let hunks = line_hunks(old.as_bytes(), theirs.concat().as_bytes())?;
+    // Saving writes every line ending alike, which is nothing anyone typed.
+    let plain = |text: &str| text.replace("\r\n", "\n");
+    let hunks = line_hunks(plain(old).as_bytes(), plain(&theirs.concat()).as_bytes())?;
     // Where lines of `theirs` are in `old`.
     let place = |side: &std::ops::Range<usize>| {
         let at = |line: usize, is_end: bool| {
@@ -213,9 +215,9 @@ pub(super) fn taken_out(old: &str, text: &str) -> Result<(String, String)> {
         let unedited = old_lines[was.clone()].concat();
         // The marker after it may have needed a line ending.
         let is_closed = !unedited.is_empty() && !unedited.ends_with('\n');
-        let is_same = match typed.strip_prefix(&unedited) {
+        let is_same = match plain(&typed).strip_prefix(&plain(&unedited)) {
             Some("") => true,
-            Some(more) => is_closed && matches!(more, "\n" | "\r\n"),
+            Some(more) => is_closed && more == "\n",
             None => false,
         };
         if !is_same {
@@ -273,6 +275,10 @@ mod tests {
             again(&typed, new),
             format!("a\n{}c\n{second}e\n", clash("mine\nB, typed", "B2"))
         );
+        // A save that writes main's line endings differently types nothing.
+        let saved = text.replace('\n', "\r\n");
+        let (_, mine) = taken_out(old, &saved).unwrap();
+        assert_eq!(mine, "a\r\nmine\r\nc\r\nours\r\ne\r\n");
         // Main's side is what is here, or main dropped its lines.
         assert_eq!(
             again(&text, "a\nmine\nc\nD\ne\n"),
