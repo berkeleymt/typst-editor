@@ -86,6 +86,8 @@ test('text that was only just typed is found, and typing in the results reaches 
   await page.locator('.cm-line').first().dblclick({ position: { x: 5, y: 8 } })
   await page.keyboard.press('Home')
   await page.keyboard.press('Shift+End')
+  // Edits less than half a second apart are undone together.
+  await page.waitForTimeout(700)
   await page.keyboard.insertText('Gone')
   await expect.poll(() => lines(page)).toEqual(['Gone', 'Second of Bob', ''])
   await expect(matches(page)).toHaveCount(0)
