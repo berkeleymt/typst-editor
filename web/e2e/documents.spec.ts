@@ -199,12 +199,12 @@ test('image names complete, from the folder of the file or of the workspace', as
   await cursorBefore(4, 'alt: "Chart")')
   await page.keyboard.type('"')
   await page.keyboard.press('Control+Space')
+  const picked = '#image("../images/diagram.pngalt: "Chart")'
   await expect(async () => {
     // Typing the quote had already opened a list, and CodeMirror ignores a click on it while it asks for the new one.
-    await relative.click({ timeout: 1_000 })
-    await expect(relative).toBeHidden({ timeout: 1_000 })
+    if (!(await person.text()).includes(picked)) await relative.click({ timeout: 1_000 })
+    await expect.poll(() => person.text(), { timeout: 1_000 }).toContain(picked)
   }).toPass()
-  await expect.poll(() => person.text()).toContain('#image("../images/diagram.pngalt: "Chart")')
 })
 
 test('F12 opens definitions here and in other files', async ({ startSession }) => {

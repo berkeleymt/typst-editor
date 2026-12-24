@@ -38,6 +38,9 @@ const isLive = (text: LiveText | FrozenText): text is LiveText => typeof text.te
 export const liveOf = (file: BufferFile): LiveText | null => ('now' in file && isLive(file.now) ? file.now : null)
 export const liveTextOf = (file: BufferFile): Y.Text | null => liveOf(file)?.text ?? null
 
+/** Without carriage returns, which editors and shared texts don't have. */
+export const unixLines = (text: string) => text.replace(/\r\n?/g, '\n')
+
 /** A file's text at a moment, and which parts of it are shown. */
 export type Source = { text: string; parts: Parts }
 

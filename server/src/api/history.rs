@@ -62,6 +62,8 @@ enum LogEntry {
         /// The whole description, for searching.
         #[serde(skip)]
         message: String,
+        /// What the description says after its first paragraph, which is the summary.
+        body: String,
         files: Vec<ChangedFile>,
         /// What the file asked about was called in it, or what it was moved
         /// away from; `null` when not asking about one.
@@ -171,6 +173,7 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         joins: None,
         time: commit.time,
         summary: commit.summary,
+        body: ops::body_of(&commit.message),
         message: commit.message,
         files: commit.files,
         path: commit.path,

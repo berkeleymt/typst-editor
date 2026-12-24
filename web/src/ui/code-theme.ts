@@ -20,7 +20,6 @@ const look = EditorView.theme({
   '.cm-content': { paddingBlock: '4px 40vh', caretColor: color.ink },
   '.cm-line': { paddingInline: '4px 20px' },
   '.cm-gutters': { backgroundColor: 'transparent', color: `color-mix(in oklab, ${color.ink3} 75%, transparent)`, border: 'none' },
-  '.cm-lineNumbers .cm-gutterElement': { paddingInline: '8px 2px', minWidth: '28px' },
   '.cm-activeLineGutter': { backgroundColor: color.currentLine, color: color.ink },
   '.cm-activeLine': { backgroundColor: color.currentLine },
   '.cm-foldGutter .cm-gutterElement > span': { opacity: '0', transition: 'opacity 90ms' },
