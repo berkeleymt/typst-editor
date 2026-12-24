@@ -508,8 +508,8 @@ test('a revert of a file that was deleted since asks for a version of it from th
   await look(page, 'Edit a file')
   await shown(page).getByRole('button', { name: 'Revert gone.typ' }).click()
   await page.getByRole('button', { name: 'Open it' }).click()
-  await expect(page.getByRole('button', { name: 'Keep it deleted' })).toBeVisible()
-  await expect(page).toHaveURL(/committing=true/)
+  await page.getByRole('button', { name: 'Keep it deleted' }).click()
+  await expect(page.getByText('gone.typ has a conflict')).toHaveCount(0)
 })
 
 test('undoing a choice in the editor makes it a conflict again', async ({ startSession }) => {
