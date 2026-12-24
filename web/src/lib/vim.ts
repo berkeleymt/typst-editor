@@ -6,6 +6,7 @@ import { CodeMirror, Vim } from '@replit/codemirror-vim'
 import { goToDefinition } from '../lsp/definition'
 import { jumpsOf } from './jumps'
 import { isInClosed } from './multibuffer'
+import { isChangingLines } from './redrawn'
 import { rowAtTop } from './view'
 
 const PROBLEM = /^(\w*Error:|Invalid |No |Not |Unknown |Argument |Regular Expression missing|Substitutions should)/
@@ -47,6 +48,26 @@ CodeMirror.prototype.getSearchCursor = function (query, pos) {
     done.lastLine = cursor.to()?.line
   }
   return cursor
+}
+
+/** Takes a key before Vim does, named as in a keyboard event, and says whether it did. */
+export const beforeVim = Facet.define<(view: EditorView, key: string) => boolean>()
+
+const keyNames: Record<string, string> = { '<Space>': ' ', '<Left>': 'ArrowLeft', '<Right>': 'ArrowRight', '<BS>': 'Backspace', '<CR>': 'Enter', '<Home>': 'Home', '<End>': 'End' }
+/** Puts a key that was taken before Vim had it in the macro being recorded, for the macro to have all that was typed. */
+export function recordKey(key: string) {
+  const { macroModeState, registerController } = Vim.getVimGlobalState_()
+  if (!macroModeState.isRecording || macroModeState.isPlaying) return
+  const name = Object.keys(keyNames).find((name) => keyNames[name] === key) ?? key
+  registerController.getRegister(macroModeState.latestRegister).pushText(name)
+}
+
+const { handleKey } = Vim
+// A macro plays its keys without keyboard events.
+Vim.handleKey = function (cm, key, origin) {
+  const { cm6 } = cm as CodeMirror
+  if (origin === 'macro' && cm6.state.facet(beforeVim).some((take) => take(cm6, keyNames[key] ?? key))) return true
+  return handleKey.call(this, cm, key, origin)
 }
 
 CodeMirror.prototype.openNotification = function (template, options) {
@@ -202,18 +223,21 @@ Vim.defineAction('goToDefinition', (cm: CodeMirror) => {
 })
 Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
 
-type ChangeArgs = { linewise?: boolean; fullLine?: boolean; registerName?: string }
-type Selected = { anchor: { line: number; ch: number }; head: { line: number; ch: number } }
+type ChangeArgs = { linewise?: boolean; registerName?: string }
+type Pos = { line: number; ch: number }
+type Selected = { anchor: Pos; head: Pos }
 type Operators = { change: (cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) => void }
 
 // The extension's own `c` takes the line break after selected lines too, so typing went into the line below.
 Vim.defineOperator('changeSelected', function (this: Operators, cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) {
   if (!args.linewise || cm.state.vim?.visualBlock) return this.change(cm, args, ranges)
   const [{ anchor, head }] = ranges
-  // Its own way of leaving that line break keeps the text without it, which loses an empty last line.
-  const text = cm.getRange(anchor, { line: head.line - 1, ch: Infinity })
-  Vim.getRegisterController().pushText(args.registerName, 'change', `${text}\n`, true)
-  return this.change(cm, { ...args, fullLine: true, registerName: '_' }, ranges)
+  const end = { line: head.line - 1, ch: Infinity }
+  Vim.getRegisterController().pushText(args.registerName, 'change', `${cm.getRange(anchor, end)}\n`, true)
+  const from = cm.indexFromPos(anchor)
+  cm.cm6.dispatch({ changes: { from, to: cm.indexFromPos(end) }, selection: { anchor: from }, annotations: isChangingLines.of(true), userEvent: 'delete.selection' })
+  // Starts typing there.
+  return this.change(cm, { registerName: '_' }, [{ anchor, head: anchor }])
 } as Parameters<typeof Vim.defineOperator>[1])
 Vim.mapCommand('c', 'operator', 'changeSelected', {}, { context: 'visual' })
 Vim.mapCommand('C', 'operator', 'changeSelected', { linewise: true }, { context: 'visual' })
