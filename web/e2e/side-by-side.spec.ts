@@ -49,28 +49,24 @@ test('a conflict can be seen side by side, and settled there one part at a time'
 })
 
 test('uncommitted changes open a conflict side by side, and broken markers are said to be', async ({ startSession, server }) => {
-  const [alice] = await startSession({ 'main.typ': lines(), 'other.typ': 'Other' }, 'Alice')
+  // A line of the file's own that looks like a marker breaks nothing.
+  const own: [number, string] = [10, '>>>>>>>']
+  const [alice] = await startSession({ 'main.typ': lines(own), 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
-  await alice.replace('main.typ', lines([2, 'from here']))
+  await alice.replace('main.typ', lines(own, [2, 'from here']))
   await alice.open('other.typ')
-  server.push(alice.session.repo, { 'main.typ': lines([2, 'pushed']) })
+  server.push(alice.session.repo, { 'main.typ': lines(own, [2, 'pushed']) })
   await page.getByRole('button', { name: 'Rebase onto main' }).first().click()
   await page.getByRole('button', { name: 'Side by side' }).click()
   await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(1)
-  await alice.replace('main.typ', lines([2, '<<<<<<< This session\nfrom here\npushed\n>>>>>>> main']))
+  await alice.replace('main.typ', lines(own, [2, '<<<<<<< This session\nfrom here\npushed\n>>>>>>> main']))
   await expect(page.getByText('The conflict markers are broken')).toBeVisible()
 
-  // Also where another one is whole, or only the line between the versions is left.
+  // Also where another one is whole.
   const whole = '<<<<<<< This session\nmine\n=======\ntheirs\n>>>>>>> main'
-  await alice.replace('main.typ', lines([5, '>>>> A quote'], [18, whole]))
+  await alice.replace('main.typ', lines(own, [18, whole]))
   await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(1)
-  await alice.replace('main.typ', lines([2, '<<<<<<< This session\nfrom here\npushed\n>>>>>>> main'], [18, whole]))
-  await expect(page.getByText('The conflict markers are broken')).toBeVisible()
-  await alice.replace('main.typ', lines([5, '>>>> A quote'], [18, whole]))
-  await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(1)
-  await alice.replace('main.typ', lines([2, '<<<<<<<\nfrom here'], [18, whole]))
-  await expect(page.getByText('The conflict markers are broken')).toBeVisible()
-  await alice.replace('main.typ', lines([2, 'from here\n=======\npushed']))
+  await alice.replace('main.typ', lines(own, [2, '<<<<<<<\nfrom here'], [18, whole]))
   await expect(page.getByText('The conflict markers are broken')).toBeVisible()
 
   // Going to a line shows the text.

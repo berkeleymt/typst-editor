@@ -5,7 +5,6 @@ import type * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
 import type { User } from '../lib/colleagues'
-import { hasBrokenMarkers } from '../lib/conflict-rows'
 import { type BufferFile, type FrozenText, unixLines } from '../lib/diff-buffer'
 import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
@@ -86,7 +85,8 @@ export type LiveSourceHandle = {
 
 type LiveProps = EditorOptions & {
   /** Show the versions in conflict beside each other instead of the text. */
-  isSideBySide: boolean
+  /** Shows the conflicts in the text beside each other, or that their markers are broken. */
+  sideBySide: 'whole' | 'broken' | null
   handle?: Ref<LiveSourceHandle>
   socket: SessionSocket
   path: string
@@ -101,7 +101,7 @@ type LiveProps = EditorOptions & {
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, onEdit, editor, isSideBySide, ...options }: LiveProps) {
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, onEdit, editor, sideBySide, ...options }: LiveProps) {
   useImperativeHandle(
     handle,
     () => ({
@@ -145,12 +145,12 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, on
     files && (
       <div {...stylex.props(styles.live)}>
         {/* Kept, as picking a side is an edit there, and to come back to it as it was. */}
-        <div {...stylex.props(styles.fill, isSideBySide && styles.hidden)}>
+        <div {...stylex.props(styles.fill, sideBySide && styles.hidden)}>
           <DiffBuffer key={document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} original={original ?? null} onEdit={onEdit} />
         </div>
-        {isSideBySide && text && (
+        {sideBySide && text && (
           <div {...stylex.props(styles.fill)}>
-            <SideBySide text={text} onKeep={(line, keep) => editor.current?.settle(line, keep)} />
+            <SideBySide text={text} isBroken={sideBySide === 'broken'} onKeep={(line, keep) => editor.current?.settle(line, keep)} />
           </div>
         )}
       </div>
@@ -158,7 +158,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, on
   )
 }
 
-function SideBySide({ text, onKeep }: { text: Y.Text; onKeep: (line: number, keep: Keep) => void }) {
+function SideBySide({ text, isBroken, onKeep }: { text: Y.Text; isBroken: boolean; onKeep: (line: number, keep: Keep) => void }) {
   const subscribe = useCallback(
     (changed: () => void) => {
       text.observe(changed)
@@ -167,7 +167,6 @@ function SideBySide({ text, onKeep }: { text: Y.Text; onKeep: (line: number, kee
     [text],
   )
   const now = useSyncExternalStore(subscribe, () => text.toString())
-  const isBroken = useMemo(() => hasBrokenMarkers(now), [now])
   if (isBroken)
     return (
       <EmptyState icon={<FileText size={20} />} title="The conflict markers are broken">

@@ -12,4 +12,4 @@ name: string, is_main: boolean,
 /**
  * What that calls the file, if the names clash.
  */
-theirs_path: string | null, } & ({ "kind": "markers", line: number, } | { "kind": "choice", mine: Mine, theirs_deleted: boolean, } | { "kind": "name" });
+theirs_path: string | null, } & ({ "kind": "markers", line: number, is_broken: boolean, } | { "kind": "choice", mine: Mine, theirs_deleted: boolean, } | { "kind": "name" });

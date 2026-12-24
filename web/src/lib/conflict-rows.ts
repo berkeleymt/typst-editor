@@ -7,21 +7,6 @@ export type ConflictRow = DiffRow & { starts?: { line: number; mine: string; the
 /** What a marker line, counting from 1, calls its side. */
 const nameOn = (lines: string[], line: number) => lines[line - 1].replace(/^\S+ /, '').trimEnd()
 
-const sizeOf = (line: string) => /^(<+|>+)/.exec(line)?.[0].length ?? 0
-
-/** Whether a text with a conflict to settle has pieces of markers that are not of a whole one. */
-export function hasBrokenMarkers(text: string): boolean {
-  const lines = text.split('\n')
-  const whole = conflictsIn(lines)
-  const rest = lines.filter((_, i) => !whole.some(({ mine, theirs }) => i >= mine - 1 && i < theirs))
-  if (whole.length === 0) return rest.some((line) => /^(<{4,}|>{4,}|={4,}\s*$)/.test(line))
-  // Text can have lines like these of its own, but shorter than the markers, and not with the names on them.
-  const markers = whole.flatMap(({ mine, theirs }) => [mine, theirs])
-  const sizes = new Set(markers.map((line) => sizeOf(lines[line - 1])))
-  const names = new Set(markers.map((line) => nameOn(lines, line)))
-  return rest.some((line, i) => sizes.has(sizeOf(line)) || (sizeOf(line) >= 4 && names.has(nameOn(rest, i + 1))))
-}
-
 /** The two versions in a text with conflicts, line by line. The lines are counted in each version. */
 export function conflictRows(text: string): ConflictRow[] {
   const lines = text.replace(/\n$/, '').split('\n')

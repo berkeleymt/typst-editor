@@ -706,7 +706,8 @@ function Workspace({ slug }: { slug: string }) {
   // A deleted file has no tab to show its conflict in.
   const shownConflicts = unsettled.filter((conflict) => isUncommittedOpen || conflict.path === file || (conflict.kind === 'choice' && conflict.mine !== 'file'))
 
-  const isSideBySide = !!file && sideBySide === file && !isUncommittedOpen && unsettled.some((conflict) => conflict.path === file && conflict.kind === 'markers')
+  const compared = sideBySide === file && !isUncommittedOpen ? unsettled.find((conflict) => conflict.path === file) : undefined
+  const shownBeside = compared?.kind !== 'markers' ? null : compared.is_broken ? 'broken' : 'whole'
 
   function openByName(name: string) {
     const path = findByName((files ?? []).map((f) => f.path), name, file)
@@ -799,7 +800,7 @@ function Workspace({ slug }: { slug: string }) {
           savedView={savedView}
           editor={editor}
           handle={openSource}
-          isSideBySide={isSideBySide}
+          sideBySide={shownBeside}
           socket={socket}
           path={file}
           base={{ commit: version.session.base_commit, path: renames.get(file) ?? file }}
@@ -1164,7 +1165,7 @@ function Workspace({ slug }: { slug: string }) {
                 slug={slug}
                 session={sessionId}
                 conflict={conflict}
-                isSideBySide={isSideBySide && conflict.path === file}
+                isSideBySide={!!shownBeside && conflict.path === file}
                 onSideBySide={(isOn) => {
                   if (isOn && conflict.path !== file) openConflict(conflict)
                   setSideBySide(isOn ? conflict.path : null)
