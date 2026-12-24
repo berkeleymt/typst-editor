@@ -323,6 +323,9 @@ export const showMatches = EditorState.transactionExtender.of((tr) => {
 /** The text of a section as it is now, if it has one. */
 export const textIn = ({ file }: Section): ShownText | null => ('now' in file ? file.now : null)
 
+/** The text whose sections fold: the old one if the file was deleted. */
+export const foldedTextIn = (section: Section): ShownText | null => (section.file.kind === 'deleted' ? section.file.before : textIn(section))
+
 /** Its text before the changes, or the one that isn't shown. */
 const oldTextIn = ({ file }: Section) => ('before' in file ? file.before.id : 'id' in file ? file.id : undefined)
 
@@ -353,26 +356,28 @@ export function posOf(sections: Section[], point: Point): number | null {
 export function foldAsLeft(state: EditorState, view: Left, came: Section[], selection = state.selection): StateEffect<Fold>[] {
   const sections = state.field(sectionsIn)
   /** As when others type while it is open: a section stays folded whole, unless that hides the cursor. */
-  const underHeading = (shown: ShownText, { path }: BufferFile, ends: Point[]) => {
+  const underHeading = (shown: ShownText, section: Section, ends: Point[]) => {
+    const { path, kind } = section.file
     const [from, to, heading, grownTo] = ends.map((end) => {
       const offset = offsetIn(shown, end)
-      return offset === null ? null : positionOf(sections, { path, offset })
+      if (offset === null) return null
+      return kind === 'deleted' ? removedPosition(section, offset) : positionOf(sections, { path, offset })
     })
     if (from === null || to === null || heading === null || grownTo === null || from >= to) return []
     const next = foldOfSection(state, heading, selection.ranges.some(({ head }) => head === to) ? to : grownTo) ?? { from, to }
     return next.from < next.to ? [foldEffect.of(next)] : []
   }
   return came.flatMap((section) => {
-    const shown = textIn(section)
+    const shown = foldedTextIn(section)
     const left = shown && view.folds.find(({ text }) => isSameText(text, shown.id))
     if (!left) return []
-    const source = section.source?.text ?? ''
+    const source = section.file.kind === 'deleted' ? section.file.before.text : (section.source?.text ?? '')
     const headings: StateEffect<Fold>[] = []
     const parts = left.folds.flatMap(({ from, to }) => {
       const [start, end] = [offsetIn(shown, from.inside), offsetIn(shown, to.inside)]
       if (start === null || end === null) return []
       if (start === 0 || source[start - 1] === '\n') return { from: start, to: end }
-      headings.push(...underHeading(shown, section.file, [from.inside, to.inside, from.outside, to.outside]))
+      headings.push(...underHeading(shown, section, [from.inside, to.inside, from.outside, to.outside]))
       return []
     })
     return [...foldsIn(state, section.from, endOf(section)).map((fold) => unfoldEffect.of(fold)), ...foldsOver(section, parts).map((fold) => foldEffect.of(fold)), ...headings]
