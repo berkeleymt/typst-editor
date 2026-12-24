@@ -188,6 +188,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   const isReplacingAll = tr.isUserEvent('input.replace.all')
   let isBetweenExcerpts = false
   let isClipped = false
+  let connecting: Section | undefined
   tr.changes.iterChanges((from, to, start, end, inserted) => {
     // The line break before the first line of an excerpt only keeps it apart from the one above.
     const isBetween = to === from + 1 && isEdge(sections, to)
@@ -197,9 +198,12 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     const edits: { path: string; edit: Edit }[] = []
     for (const excerpt of isBetween && isReplacingAll ? [] : excerptsIn(sections, from, to)) {
       const { file } = excerpt.section
-      if (!liveTextOf(file)) continue
       const { path } = file
       const whole = editIn(excerpt, from, to, left, excerpt.to === tr.startState.doc.length, tr.isUserEvent('input.replace'))
+      if (!liveTextOf(file)) {
+        if (whole && file.canEdit) connecting = excerpt.section
+        continue
+      }
       // On both sides of a removed line is the same line break.
       const edit = whole && afterEdit(whole, lastEdits.get(path))
       if (edit !== whole) isClipped = true
@@ -211,6 +215,8 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     changes.push({ from, to, insert, start, end, edits: left ? [] : edits })
   }, true)
   if (isBetweenExcerpts) return []
+  // All of it or nothing, as people don't see which files have connected.
+  if (connecting && !isReplacingAll) return { effects: sayAtCursor(whyNot(connecting)) }
   if (tr.isUserEvent('move.line')) {
     // It would trade places with a line of the excerpt beside it.
     const isAcross = (starts: number[]) => changes.some(({ from, to }) => starts.some((start) => from < start && start <= to))
