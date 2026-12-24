@@ -274,6 +274,13 @@ test('a section of a deleted file folds', async ({ startSession }) => {
   await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1)
   await expect(page.locator('.cm-line', { hasText: 'Body' })).toHaveCount(0)
   await expect(line(page, 'More', 'removed')).toBeVisible()
+
+  await alice.fileRow('a.typ').click()
+  await expect(alice.content).toHaveText('A')
+  await page.getByRole('tab', { name: /changes/i }).click()
+  await expect(line(page, 'More', 'removed')).toBeVisible()
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1)
+  await expect(page.locator('.cm-line', { hasText: 'Body' })).toHaveCount(0)
 })
 
 test('the cursor in an empty file stays at its start when text comes in', async ({ startSession }) => {
