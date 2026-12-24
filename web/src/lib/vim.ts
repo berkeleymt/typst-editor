@@ -108,10 +108,10 @@ export function defineJump(keys: string, command: Command) {
     const start = cm.indexFromPos(head)
     let at = start
     for (let i = 0; i < repeat; i++) {
-      // A command can select what it finds, or start from the end of what visual mode has selected.
+      // Not from the end of what visual mode has selected.
       view.dispatch({ selection: { anchor: at } })
       if (!command(view)) break
-      at = view.state.selection.main.from
+      at = view.state.selection.main.head
     }
     if (at !== start) return cm.posFromIndex(at)
     // Without a place to go, an operator before it does nothing.

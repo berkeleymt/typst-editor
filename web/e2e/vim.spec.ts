@@ -500,3 +500,20 @@ test(']d and [d go through the errors of a file and say what is wrong', async ({
   await isOnLine(2)
   await expect(page.getByText('VISUAL')).toBeVisible()
 })
+
+test('[d goes to where errors that overlap start', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Doors\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Doors', LOADING)
+  await alice.content.click()
+  await page.keyboard.press('i')
+  // Both `2` and `2x` are marked.
+  await alice.replaceText('#(-2x) Doors\n')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.cm-lintRange-error').first()).toBeVisible(LOADING)
+  await alice.content.locator('.cm-line').first().click()
+  await page.keyboard.type('0f)[d')
+  await expect(page.getByText('Ln 1, Col 4', { exact: true })).toBeVisible()
+})
