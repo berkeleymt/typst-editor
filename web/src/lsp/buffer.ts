@@ -6,6 +6,7 @@
 import type { LSPClient, WorkspaceFile } from '@codemirror/lsp-client'
 import { EditorState, type Extension, Text } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
+import type * as Y from 'yjs'
 
 import { moverBetween, placeAt, rangesOf, type Section } from '@/lib/buffer-edit'
 import { liveTextOf } from '@/lib/diff-buffer'
@@ -28,7 +29,6 @@ export type Texts = {
   openText: (path: string, text: OpenText) => void
   closeText: (text: OpenText) => void
   fileAt: (path: string) => WorkspaceFile | null
-  displayFile: (uri: string) => Promise<EditorView | null>
   /** Null outside the session. */
   pathOf: (uri: string) => string | null
 }
@@ -92,17 +92,20 @@ function clientFor(client: LSPClient, texts: Texts) {
     open.delete(path)
   }
 
+  function openOnce(path: string, text: Y.Text) {
+    if (open.has(path)) return
+    const own = { of: text, now: () => textAt(sectionsNow(), path) ?? text.toString(), last: () => text.toString() }
+    open.set(path, own)
+    texts.openText(path, own)
+  }
+
   async function request(method: string, params: { position: Range['start'] }) {
     const { doc } = view.state
     const sections = sectionsNow()
     const asked = askedAt(sections, offsetAt(doc, params.position))
     if (!asked) return null
     const { path, offset, text, source } = asked
-    if (!open.has(path)) {
-      const own = { of: text, now: () => textAt(sectionsNow(), path) ?? text.toString(), last: () => text.toString() }
-      open.set(path, own)
-      texts.openText(path, own)
-    }
+    openOnce(path, text)
     client.sync()
     const { uri } = texts.fileAt(path)!
     const file = Text.of(source.split('\n'))
@@ -149,17 +152,20 @@ function clientFor(client: LSPClient, texts: Texts) {
       getFile: () => null,
       openFile: (_uri: string, _language: string, opened: EditorView) => void (view = opened),
       closeFile: () => [...open.keys()].forEach(close),
-      displayFile: (uri: string) => texts.displayFile(uri),
     },
   }
-  /** Lets go of the files that left the buffer, which can be saved by others. */
-  const leaving = EditorView.updateListener.of(({ state, startState }) => {
+  /** Has the server follow the files that are typed in, for what other files say about them, and lets go of those that left the buffer, which can be saved by others. */
+  const following = EditorView.updateListener.of(({ state, startState }) => {
     const sections = state.field(sectionsIn)
-    if (open.size === 0 || sections === startState.field(sectionsIn)) return
+    if (sections === startState.field(sectionsIn)) return
+    for (const { file, isTyped } of sections) {
+      const text = isTyped && file.path.endsWith('.typ') && liveTextOf(file)
+      if (text) openOnce(file.path, text)
+    }
     const shown = new Set(sections.map(({ file }) => liveTextOf(file)))
     for (const [path, { of }] of open) if (!shown.has(of as never) || !sections.some(({ file }) => file.path === path)) close(path)
   })
-  return { client: Object.assign(Object.create(client) as LSPClient, own), leaving }
+  return { client: Object.assign(Object.create(client) as LSPClient, own), following }
 }
 
 /** The file's own text, without the removed lines that are shown in it. */
@@ -170,11 +176,11 @@ const textBefore: TextBefore = (state, pos) => {
 
 /** `dataFor` gives what else a file at this path completes with. */
 export function bufferLanguage(server: LSPClient, texts: Texts, dataFor: (path: string, before: TextBefore) => Record<string, unknown>): Extension {
-  const { client, leaving } = clientFor(server, texts)
+  const { client, following } = clientFor(server, texts)
   const data = new Map<string, Record<string, unknown>[]>()
   return [
     client.plugin(BUFFER, 'typst'),
-    leaving,
+    following,
     // The same object each time, as completions are known by where they come from.
     EditorState.languageData.of((state, pos) => {
       const path = askedAt(state.field(sectionsIn), pos)?.path
