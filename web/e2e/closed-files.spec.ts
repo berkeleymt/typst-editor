@@ -585,6 +585,23 @@ test('copying lines down to a closed file at the end keeps an empty one, and dra
   expect(dragged).toBe('two')
 })
 
+test('lines copied with a cursor on a closed file too are pasted one at each cursor', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await views['uncommitted changes'](alice)
+  await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
+  await expect(closed(page)).toHaveCount(1)
+  await line(page, 'Walrus a1').click()
+  await page.keyboard.press('ControlOrMeta+Alt+ArrowDown')
+  await page.keyboard.press('ControlOrMeta+Alt+ArrowDown')
+  await expect(page.locator('.cm-activeLine')).toHaveCount(3)
+  await page.keyboard.press('ControlOrMeta+c')
+  await page.keyboard.press('ControlOrMeta+v')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('Walrus a1\nWalrus a1\na2\na2')
+  expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
+})
+
 test('undoing in several closed files opens each of them', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
   const { page } = alice

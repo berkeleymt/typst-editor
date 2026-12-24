@@ -366,6 +366,16 @@ const takeKeys = (take: (view: EditorView, key: string) => boolean) => [
 const isClosedAt = (state: EditorState, at: number) => !!state.field(sectionsIn).findLast(({ from }) => from <= at)?.isClosed
 const isOnClosed = (state: EditorState) => isClosedAt(state, state.selection.main.head)
 
+/** Copying takes the line of each cursor, and pasting gives each its own back, so those with nothing to copy go away first. */
+function leaveClosed(_: Event, view: EditorView) {
+  const { main, ranges } = view.state.selection
+  const left = ranges.filter(({ head }) => !isClosedAt(view.state, head))
+  if (left.length > 0 && left.length < ranges.length && ranges.every(({ empty }) => empty)) {
+    view.dispatch({ selection: EditorSelection.create(left, Math.max(left.indexOf(main), 0)) })
+  }
+  return false
+}
+
 /** Vim's motions within a line. */
 const sideways = new Set(['h', 'l', ' ', 'w', 'W', 'b', 'B', 'e', 'E', '0', '^', '$', '|', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Home', 'End'])
 
@@ -381,13 +391,11 @@ const closedRows = (open: (view: EditorView) => boolean) => [
     const isSelected = ({ from }: Section) => state.selection.ranges.some((range) => range.from <= from && range.to > from)
     return Decoration.set(state.field(sectionsIn).flatMap((section) => (section.isClosed && isSelected(section) ? selectedFile.range(section.from) : [])))
   }),
+  EditorView.domEventHandlers({ copy: leaveClosed, cut: leaveClosed }),
   EditorView.clipboardOutputFilter.of((text, state) => {
     if (!state.field(sectionsIn).some(({ isClosed }) => isClosed)) return text
     const { main, ranges } = state.selection
-    if (ranges.every(({ empty }) => empty)) {
-      const lines = new Set(ranges.map(({ head }) => state.doc.lineAt(head).number))
-      return [...lines].map((number) => state.doc.line(number)).flatMap((line) => (isClosedAt(state, line.from) ? [] : [line.text])).join(state.lineBreak)
-    }
+    if (ranges.every(({ empty }) => empty)) return isOnClosed(state) ? '' : text
     // Only the main one is dragged.
     if (text === state.sliceDoc(main.from, main.to)) return copiedText(state, main.from, main.to)
     return ranges.flatMap(({ from, to, empty }) => (empty ? [] : [copiedText(state, from, to)])).join(state.lineBreak)
