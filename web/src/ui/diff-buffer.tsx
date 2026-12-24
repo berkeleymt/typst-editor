@@ -457,6 +457,15 @@ const goToLine: Command = (view) => {
   return true
 }
 
+/** Like CodeMirror's own, which leaves a fold closed when the mark ends where the fold does. */
+const nextMark: Command = (view) => {
+  if (!nextDiagnostic(view)) return false
+  const { from, to } = view.state.selection.main
+  const folds = foldsIn(view.state, from, to).filter((fold) => fold.from < to && fold.to > from)
+  if (folds.length > 0) view.dispatch({ effects: [...folds.map((fold) => unfoldEffect.of(fold)), EditorView.scrollIntoView(to)] })
+  return true
+}
+
 const numbers = gutter({
   class: 'cm-diff-numbers',
   lineMarker(view, { from }) {
@@ -685,7 +694,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rea
     highlightActiveLine(),
     highlightSelectionMatches(),
     EditorState.allowMultipleSelections.of(true),
-    keymap.of([{ key: 'Ctrl-g', run: goToLine }, ...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, { key: 'F8', run: nextDiagnostic }, indentWithTab]),
+    keymap.of([{ key: 'Ctrl-g', run: goToLine }, ...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, { key: 'F8', run: nextMark }, indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),
     codeTheme,

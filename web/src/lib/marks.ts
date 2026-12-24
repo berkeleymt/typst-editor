@@ -3,7 +3,7 @@ import { type Diagnostic, forEachDiagnostic, setDiagnostics } from '@codemirror/
 import { type EditorState, type Extension, StateEffect, StateField, Text } from '@codemirror/state'
 import { EditorView, tooltips } from '@codemirror/view'
 
-import { rangeOf, type Section } from './buffer-edit'
+import { rangeOf, type Section, shownLines } from './buffer-edit'
 import { sectionsIn, textIn } from './multibuffer'
 import { isSameText, offsetIn, type Point, pointIn, type ShownText } from './view'
 
@@ -79,14 +79,24 @@ const marksIn = StateField.define<Marks>({
   },
 })
 
+/** The end of what can be shown up to `end`: the last line shows no newline after it. */
+function shownEnd(section: Section, end: number) {
+  const source = section.source?.text ?? ''
+  if (end !== source.length || !source.endsWith('\n')) return end
+  const last = shownLines(section, 'now').at(-1)
+  return last && last.at + last.length === end - 1 ? end - 1 : end
+}
+
 /** Each mark that is shown whole, in one piece of its file. */
 function shownMarks(state: EditorState): Diagnostic[] {
   const sections = state.field(sectionsIn)
-  const texts = new Map(sections.map((section) => [section.file.path, textIn(section)]))
+  const byPath = new Map(sections.map((section) => [section.file.path, section]))
   return [...state.field(marksIn).anchored.values()].flatMap(({ mark, from, to }) => {
-    const text = texts.get(mark.path)
+    const section = byPath.get(mark.path)
+    const text = section && textIn(section)
     const [start, end] = text ? [offsetIn(text, from), offsetIn(text, to)] : [null, null]
-    const range = start !== null && end !== null && start < end && rangeOf(sections, mark.path, start, end)
+    const last = section && end !== null ? shownEnd(section, end) : null
+    const range = start !== null && last !== null && start < last && rangeOf(sections, mark.path, start, last)
     return range ? { ...range, severity: mark.severity, message: mark.message } : []
   })
 }

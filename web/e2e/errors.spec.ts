@@ -170,3 +170,27 @@ test('errors are underlined in the changes and in search results, and stay at th
   await page.getByRole('button', { name: 'Show more lines' }).click()
   await expect(underlined).toHaveText('soon')
 })
+
+test('in the changes, F8 opens the fold an error is at the end of, and one up to the end of the file is underlined', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': `Top\n${'Row\n'.repeat(30)}Closes at #missing\n`, 'other.typ': 'Other\n' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await bob.open('main.typ')
+  await bob.typeAtEndOf(1, '!')
+  await expect.poll(() => bob.savedText('main.typ')).toContain('Top!')
+  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=main.typ`)
+  const underlined = page.locator('.cm-lintRange-error')
+  const top = page.locator('.cm-line:not(.cm-diff-removed)').filter({ hasText: 'Top!' })
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1)
+  await expect(page.getByText('unknown variable: missing').first()).toBeVisible(LOADING)
+  await expect(underlined).toHaveCount(0)
+  await top.click()
+  await page.keyboard.press('F8')
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(0)
+  await expect(underlined).toHaveText('missing')
+  await expect(underlined).toBeInViewport()
+
+  await bob.replaceText('`example\n')
+  await expect(underlined).toHaveText('`example', LOADING)
+})
