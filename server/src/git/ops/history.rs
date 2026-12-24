@@ -752,6 +752,32 @@ pub fn changed_since(
     Ok(changed)
 }
 
+/// What a commit's message says after its first paragraph, without the lines
+/// at its end that are there for programs.
+pub fn body_of(message: &str) -> String {
+    const FOR_PROGRAMS: [&str; 7] = [
+        SETTLED_TRAILER,
+        MAIN_PATH_TRAILER,
+        EDITED_BY_TRAILER,
+        OURS_PATH_TRAILER,
+        OURS_TRAILER,
+        "Co-authored-by: ",
+        "Signed-off-by: ",
+    ];
+    let message = message.replace("\r\n", "\n");
+    let mut lines: Vec<&str> = message
+        .trim()
+        .lines()
+        .skip_while(|line| !line.trim().is_empty())
+        .collect();
+    while lines.last().is_some_and(|line| {
+        line.trim().is_empty() || FOR_PROGRAMS.iter().any(|start| line.starts_with(start))
+    }) {
+        lines.pop();
+    }
+    lines.join("\n").trim_matches('\n').to_owned()
+}
+
 /// The names of everyone a commit is by.
 fn people(commit: &git2::Commit) -> Result<Vec<String>> {
     let author = String::from_utf8_lossy(commit.author().name_bytes()).into_owned();
@@ -810,6 +836,21 @@ mod tests {
         assert_eq!(count(b"a\n", b"a\n"), Some((0, 0)));
         assert_eq!(count(b"a\n", b"\xff\xfe"), None);
         assert_eq!(count(b"a\0", b"a\n"), None);
+    }
+
+    #[test]
+    fn a_body_is_what_people_wrote_below_the_summary() {
+        let body = "Bob asked.\n\n- North\n- South";
+        assert_eq!(body_of("Move the rooms\nagain"), "");
+        assert_eq!(body_of(&format!("Move the rooms\n\n{body}\n")), body);
+        let settled = [format!("{SETTLED_TRAILER}main.typ")];
+        let message = with_trailers(&format!("Move the rooms\n\n{body}"), &settled);
+        assert_eq!(body_of(&message), body);
+        assert_eq!(body_of(&with_trailers("Move the rooms", &settled)), "");
+        assert_eq!(
+            body_of("Move\r\n\r\nNote: bring chairs\r\n"),
+            "Note: bring chairs"
+        );
     }
 
     #[test]

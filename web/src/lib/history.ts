@@ -5,6 +5,7 @@ import { encodePath } from '@/typst/files'
 import type { ChangedLines } from './diff-rows'
 import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, main, openCommit, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
+import type { LineCount } from './generated/LineCount'
 import type { LogAuthor } from './generated/LogAuthor'
 import type { LogEntry } from './generated/LogEntry'
 import type { LogPage } from './generated/LogPage'
@@ -119,6 +120,8 @@ export function filesOf(entry: LogEntry): ChangedFile[] {
   const unchanged = entry.resolved.paths.filter((path) => !changed.has(path))
   return [...unchanged.map((path): ChangedFile => ({ path, kind: 'modified' })), ...entry.files]
 }
+
+export const totalLines = (counts: LineCount[]): LineCount => counts.reduce((total, { added, removed }) => ({ added: total.added + added, removed: total.removed + removed }), { added: 0, removed: 0 })
 
 /** Puts the files that `isAbout` picks first, keeping the order otherwise. */
 export const aboutFirst = (files: ChangedFile[], isAbout: (file: ChangedFile) => boolean) => [
