@@ -859,7 +859,10 @@ function Workspace({ slug }: { slug: string }) {
         onOpen={(path) => follow(fileIn(commit, path))}
         hrefOf={hrefOfFile}
         onOpenChanges={openUncommitted}
-        onOpenConflict={(path, line) => openAt({ path, line, column: 1 }, 'now')}
+        onOpenConflict={(path, line) => {
+          switchTo(true)
+          openAt({ path, line, column: 1 }, 'now')
+        }}
         action={backLink}
       />
     )

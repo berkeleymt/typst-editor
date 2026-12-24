@@ -404,3 +404,21 @@ test("a colleague's cursor shows in the results while its line does", async ({ s
   await expect.poll(() => fileLinks(page)).toEqual(['b.typ'])
   await expect(bob.page.locator('.cm-ySelectionInfo')).toHaveCount(0)
 })
+
+test('a conflict can only be settled from the results when all of it is shown', async ({ startSession }) => {
+  const long = Array.from({ length: 30 }, (_, i) => `Line ${i + 1}`).join('\n')
+  const conflict = (mine: string) => `<<<<<<< This session\n${mine}\n=======\nA badger\n>>>>>>> Before\n`
+  const [alice] = await startSession({ 'a.typ': 'Text\n', 'b.typ': 'Text\n' }, 'Alice')
+  const { page } = alice
+  await alice.replace('a.typ', conflict(`A badger\n${long}\nA badger`))
+  await alice.replace('b.typ', conflict('No badger'))
+  await search(alice, 'badger')
+
+  const other = page.getByRole('group', { name: 'Conflict, other version' })
+  await expect(more(page).first()).toBeVisible()
+  await expect(other).toHaveCount(1)
+  await other.getByRole('button', { name: 'Use this' }).click()
+  await expect(other).toHaveCount(0)
+  await expect.poll(() => alice.savedText('b.typ')).toBe('A badger\n')
+  expect(await alice.savedText('a.typ')).toBe(conflict(`A badger\n${long}\nA badger`))
+})

@@ -2,23 +2,46 @@ import { type EditorState, type Extension, type Range, StateField } from '@codem
 import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
 
-import { conflictsOf, type Marked } from '../lib/conflict-markers'
+import { conflictsIn } from '../lib/conflict-markers'
+import { sectionsIn } from '../lib/multibuffer'
 import { asOwnStep } from '../lib/undo'
 import { Button } from './button'
 import { color, font } from './tokens.stylex'
 
 type Keep = 'mine' | 'theirs' | 'both'
+/** The lines of a conflict in the editor, each with what it is. */
+type Conflict = { line: number; is: 'open' | 'mine' | 'between' | 'theirs' | 'close' }[]
+
+/** Where only parts of files are shown, a conflict has to be there in full: what is kept or not has to be in sight. */
+function conflictsOf(state: EditorState): Conflict[] {
+  const { doc } = state
+  const sections = state.field(sectionsIn, false)
+  if (!sections) return named([...doc.iterLines()].map((text, i) => ({ line: i + 1, text })))
+  return sections.flatMap(({ from, lines }) => {
+    const parts: { line: number; text: string }[][] = [[]]
+    let line = doc.lineAt(from).number
+    for (const { kind, text, gap } of lines) {
+      if (gap) parts.push([])
+      if (kind === 'same' || kind === 'added') parts.at(-1)!.push({ line, text })
+      line++
+    }
+    return parts.flatMap(named)
+  })
+}
+
+const named = (lines: { line: number; text: string }[]): Conflict[] =>
+  conflictsIn(lines.map(({ text }) => text)).map(({ mine, between, theirs }) =>
+    lines.slice(mine - 1, theirs).map(({ line }, i) => {
+      const at = mine + i
+      return { line, is: at === mine ? 'open' : at === between ? 'between' : at === theirs ? 'close' : at < between ? 'mine' : 'theirs' }
+    }),
+  )
 
 /** Takes the markers of a conflict away, and the lines that aren't kept. */
-function settle(view: EditorView, { mine, between, theirs }: Marked, keep: Keep) {
+function settle(view: EditorView, conflict: Conflict, keep: Keep) {
   const { doc } = view.state
-  const start = (line: number) => (line > doc.lines ? doc.length : doc.line(line).from)
-  const changes =
-    keep === 'mine'
-      ? [{ from: start(mine), to: start(mine + 1) }, { from: start(between), to: start(theirs + 1) }]
-      : keep === 'theirs'
-        ? [{ from: start(mine), to: start(between + 1) }, { from: start(theirs), to: start(theirs + 1) }]
-        : [mine, between, theirs].map((line) => ({ from: start(line), to: start(line + 1) }))
+  const gone = conflict.filter(({ is }) => (is === 'mine' || is === 'theirs' ? keep !== 'both' && keep !== is : true))
+  const changes = gone.map(({ line }) => ({ from: doc.line(line).from, to: line < doc.lines ? doc.line(line + 1).from : doc.length }))
   asOwnStep(view, () => view.dispatch({ changes, userEvent: 'conflict' }))
 }
 
@@ -43,7 +66,7 @@ class Buttons extends WidgetType {
     dom.setAttribute('aria-label', this.side === 'mine' ? 'Conflict, this session' : 'Conflict, other version')
     const then = (keep: Keep) => () => {
       const { number } = view.state.doc.lineAt(view.posAtDOM(dom))
-      const conflict = conflictsOf(view.state.doc).find((found) => found[this.side] === number)
+      const conflict = conflictsOf(view.state).find((found) => found.at(this.side === 'mine' ? 0 : -1)!.line === number)
       if (conflict) settle(view, conflict, keep)
       view.focus()
     }
@@ -75,25 +98,33 @@ class Buttons extends WidgetType {
 }
 
 const line = (name: string) => Decoration.line({ class: name })
-const mark = { mine: line('cm-conflictMarker cm-conflictMine'), between: line('cm-conflictMarker'), theirs: line('cm-conflictMarker cm-conflictTheirs') }
-const side = { mine: line('cm-conflictMine'), theirs: line('cm-conflictTheirs') }
+const looks = {
+  open: line('cm-conflictMarker cm-conflictMine'),
+  mine: line('cm-conflictMine'),
+  between: line('cm-conflictMarker'),
+  theirs: line('cm-conflictTheirs'),
+  close: line('cm-conflictMarker cm-conflictTheirs'),
+}
 const buttons = { mine: Decoration.widget({ widget: new Buttons('mine'), side: 1 }), theirs: Decoration.widget({ widget: new Buttons('theirs'), side: 1 }) }
 
-function drawn({ doc, readOnly }: EditorState): DecorationSet {
+function drawn(state: EditorState): DecorationSet {
+  const { doc, readOnly } = state
   const all: Range<Decoration>[] = []
-  for (const { mine, between, theirs } of conflictsOf(doc)) {
-    for (let at = mine; at <= theirs; at++) {
-      const look = at === mine ? mark.mine : at === between ? mark.between : at === theirs ? mark.theirs : at < between ? side.mine : side.theirs
-      all.push(look.range(doc.line(at).from))
+  for (const conflict of conflictsOf(state)) {
+    for (const { line, is } of conflict) {
+      const { from, to } = doc.line(line)
+      all.push(looks[is].range(from))
+      if (!readOnly && is === 'open') all.push(buttons.mine.range(to))
+      if (!readOnly && is === 'close') all.push(buttons.theirs.range(to))
     }
-    if (!readOnly) all.push(buttons.mine.range(doc.line(mine).to), buttons.theirs.range(doc.line(theirs).to))
   }
   return Decoration.set(all, true)
 }
 
+const isSame = (a: EditorState, b: EditorState) => a.doc === b.doc && a.readOnly === b.readOnly && a.field(sectionsIn, false) === b.field(sectionsIn, false)
 const field = StateField.define<DecorationSet>({
   create: drawn,
-  update: (found, tr) => (tr.docChanged || tr.startState.readOnly !== tr.state.readOnly ? drawn(tr.state) : found),
+  update: (found, tr) => (isSame(tr.startState, tr.state) ? found : drawn(tr.state)),
   provide: (self) => EditorView.decorations.from(self),
 })
 

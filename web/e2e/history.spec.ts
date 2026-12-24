@@ -443,10 +443,14 @@ test('a revert that clashes everywhere can be settled with either button or by t
   await alice.commit('Forbid them')
 
   const { page } = alice
+  await alice.chooseFromMore('Stop editing')
   await openHistory(alice)
   await look(page, 'Tighten the rules')
   await shown(page).getByRole('button', { name: 'Revert main.typ' }).click()
-  await expect(page.getByText('main.typ has a conflict to fix')).toBeVisible()
+  // Opening it starts editing.
+  await page.getByRole('button', { name: 'Open it' }).click()
+  const mine = page.getByRole('group', { name: 'Conflict, this session' })
+  await expect(mine).toHaveCount(2)
 
   // It can't be committed, and the list of changes leads to it.
   await page.getByRole('button', { name: '1 uncommitted change' }).click()
@@ -455,7 +459,6 @@ test('a revert that clashes everywhere can be settled with either button or by t
   await expect(panel.getByRole('button', { name: /^Commit/ })).toHaveCount(0)
   await panel.getByRole('button', { name: 'Resolve conflict' }).click()
 
-  const mine = page.getByRole('group', { name: 'Conflict, this session' })
   await expect(mine).toHaveCount(2)
   await mine.first().getByRole('button', { name: 'Keep both' }).click()
   await expect(mine).toHaveCount(1)
