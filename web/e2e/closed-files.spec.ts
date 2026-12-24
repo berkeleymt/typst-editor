@@ -540,6 +540,32 @@ test('O and o on a closed file leave the file above as it is, with typing refuse
   expect(await alice.savedText('c.typ')).toBe(FILES['c.typ'])
 })
 
+test('a closed file has no part in what . repeats, or in how a selection across it looks', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await views['uncommitted changes'](alice)
+  await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
+  await expect(closed(page)).toHaveCount(1)
+  let text = FILES['a.typ']
+  for (const keys of ['O', 'o', 'i', 'dd', 'x']) {
+    await line(page, 'a2').click()
+    await page.keyboard.type('A!')
+    await page.keyboard.press('Escape')
+    await page.keyboard.type(`j${keys}`)
+    await page.keyboard.press('Escape')
+    await expect(active(page)).toContainText('b.typ')
+    await page.keyboard.type('k.')
+    text += '!!'
+    await expect.poll(() => alice.savedText('a.typ')).toBe(text)
+  }
+  expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
+  await line(page, 'a2').click()
+  await page.keyboard.type('Vjj')
+  await expect(page.locator('.cm-diff-header .cm-diff-row').last()).toHaveCSS('user-select', 'none')
+})
+
 test('a macro that plays O on a closed file leaves the file above as it is', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
   const { page } = alice
