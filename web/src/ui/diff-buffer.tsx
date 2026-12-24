@@ -526,8 +526,8 @@ export const goToLine: Command = (view) => {
       // From a removed line, the lines around it count.
       const first = sign === '-' ? (lines.find(({ from }) => from >= here)?.number ?? lines.at(-1)!.number + 1) : isFromHere ? (lines.findLast(({ from }) => from <= here)?.number ?? 0) : 0
       const total = Math.max(lines.at(-1)!.number, section?.source?.text.split('\n').length ?? 0)
-      const lineCount = percent ? Math.round((total * Number(count)) / 100) : Number(count)
-      const start = lineStart(view.state, first + lineCount * (sign === '-' ? -1 : 1))
+      const offset = Number(count) * (sign === '-' ? -1 : 1)
+      const start = lineStart(view.state, percent ? Math.round(first + (total * offset) / 100) : first + offset)
       const anchor = Math.min(start + Math.max(0, Number(column ?? 1) - 1), doc.lineAt(start).to)
       const unfold = foldsIn(view.state, anchor, anchor).map((fold) => unfoldEffect.of(fold))
       view.dispatch({ effects: [close, ...unfold, EditorView.scrollIntoView(anchor, { y: 'center' })], selection: { anchor }, userEvent: 'select' })

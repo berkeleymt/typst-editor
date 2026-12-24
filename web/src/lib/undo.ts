@@ -137,6 +137,7 @@ const CURSORS = 'cursors'
 export function cursorSteps<T>(undo: UndoAcross, { save, find }: Keeper<T>) {
   return ViewPlugin.define((view) => {
     let before: T | undefined
+    let isStepping = false
     // A single cursor is put back without this.
     const saved = (state: EditorState, selection: EditorSelection) => (selection.ranges.length > 1 || !selection.main.empty ? save(state, selection) : undefined)
     undo.added = ({ meta }) => {
@@ -144,11 +145,21 @@ export function cursorSteps<T>(undo: UndoAcross, { save, find }: Keeper<T>) {
       if (!meta.has(CURSORS)) meta.set(CURSORS, before)
     }
     remembering.set(view, {
-      remember: () => (before = saved(view.state, getCM(view)?.virtualSelection ?? view.state.selection)),
+      during: (change) => {
+        before = saved(view.state, getCM(view)?.virtualSelection ?? view.state.selection)
+        isStepping = true
+        try {
+          return change()
+        } finally {
+          isStepping = false
+        }
+      },
       cursorsBefore: ({ meta }) => (meta.get(CURSORS) ? find(view.state, meta.get(CURSORS) as T) : null),
     })
     return {
       update({ docChanged, startState }) {
+        // An undo is drawn when the text has changed already, so the old places aren't to be found in it.
+        if (isStepping) return
         // Vim goes through several cursors by selecting each alone, which isn't where they were.
         const isOneOfMany = startState.selection.ranges.length === 1 && getCM(view)?.virtualSelection
         if (docChanged ? !isOneOfMany : startState.selection.ranges.length > 1) before = saved(startState, startState.selection)
@@ -157,15 +168,15 @@ export function cursorSteps<T>(undo: UndoAcross, { save, find }: Keeper<T>) {
     }
   })
 }
-const remembering = new WeakMap<EditorView, { remember: () => void; cursorsBefore: (item: Item) => EditorSelection | null }>()
+const remembering = new WeakMap<EditorView, { during: <R>(change: () => R) => R; cursorsBefore: (item: Item) => EditorSelection | null }>()
 
 /** Undoes or redoes one step. Returns what it selected or where it put several cursors, if it did. */
 function step(view: EditorView, direction: 'undo' | 'redo') {
   const manager = view.state.facet(undoManager)
   if (!manager) return
   const cursors = remembering.get(view)
-  cursors?.remember()
-  const undone = manager[direction]() as Item | null | undefined
+  const change = () => manager[direction]() as Item | null | undefined
+  const undone = cursors ? cursors.during(change) : change()
   const restored = undone && cursors?.cursorsBefore(undone)
   if (!restored) return
   const vim = getCM(view)?.state.vim

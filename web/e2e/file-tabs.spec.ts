@@ -89,14 +89,26 @@ test('undo selects again what was replaced, also from the menus of the browser',
   await expect.poll(() => alice.savedText('main.typ')).toBe('A draft here\n')
   await fromMenu('historyRedo')
   await expect.poll(() => alice.savedText('main.typ')).toBe('A second here\n')
+  await fromMenu('historyUndo')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('A draft here\n')
+
+  // Something shorter, and there and back before typing.
+  await page.keyboard.insertText('X')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('A X here\n')
+  for (const [key, text] of [['z', 'A draft here\n'], ['Shift+Z', 'A X here\n'], ['z', 'A draft here\n']]) {
+    await page.keyboard.press(`ControlOrMeta+${key}`)
+    await expect.poll(() => alice.savedText('main.typ')).toBe(text)
+  }
+  await page.keyboard.insertText('last')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('A last here\n')
 })
 
 test('going to a line takes a column, a share of the file and lines from here', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join('\n') }, 'Alice')
+  const [alice] = await startSession({ 'main.typ': Array.from({ length: 50 }, (_, i) => `Line ${i + 1}`).join('\n') }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
   const field = page.getByRole('textbox', { name: 'Go to line' })
-  for (const [typed, place] of [['12:5', 'Ln 12, Col 5'], ['50%', 'Ln 10, Col 1'], ['+25%', 'Ln 15, Col 1'], ['-3:99', 'Ln 12, Col 8'], [':2', 'Ln 12, Col 2'], ['0', 'Ln 1, Col 1']]) {
+  for (const [typed, place] of [['12:5', 'Ln 12, Col 5'], ['50%', 'Ln 25, Col 1'], ['+25%', 'Ln 38, Col 1'], ['-25%', 'Ln 26, Col 1'], ['-3:99', 'Ln 23, Col 8'], [':2', 'Ln 23, Col 2'], ['0', 'Ln 1, Col 1']]) {
     await page.keyboard.press('Control+g')
     await expect(field).toBeFocused()
     await field.fill(typed)
