@@ -394,6 +394,24 @@ for (const [name, show] of Object.entries(changed)) {
   })
 }
 
+test(']c passes a closed file that was changed back', async ({ startSession }) => {
+  const [alice] = await startSession(BEFORE, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await changed['uncommitted changes'](alice)
+  await line(page, 'Walrus b2!').click()
+  await page.keyboard.type('$x')
+  await expect.poll(() => alice.savedText('b.typ')).toBe(BEFORE['b.typ'])
+  await page.keyboard.type('zc')
+  await expect(closed(page)).toHaveCount(1)
+  await expect(active(page)).toContainText('b.typ')
+  await page.keyboard.type('gg3]c')
+  await expect(active(page)).toHaveText('c3')
+  await page.keyboard.type('[c')
+  await expect(active(page)).toHaveText('a4')
+})
+
 test(']c does nothing in search results, also on a closed file', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
   const { page } = alice
