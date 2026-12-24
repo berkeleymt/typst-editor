@@ -29,7 +29,7 @@ type Props = {
   marks: FileMark[]
   vimKeys: boolean
   relativeNumbers: boolean
-  jumps?: { list: Jumps; key: string }
+  jumps?: { list: Jumps; key: string; tab?: string }
   onVimMode: (mode: string) => void
   /** This person changed something here. */
   onEdit: () => void

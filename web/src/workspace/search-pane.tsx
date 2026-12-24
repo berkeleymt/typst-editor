@@ -47,7 +47,7 @@ type Props = {
   marks: FileMark[]
   vimKeys: boolean
   relativeNumbers: boolean
-  jumps?: { list: Jumps; key: string }
+  jumps?: { list: Jumps; key: string; tab?: string }
   onVimMode: (mode: string) => void
   onSearch: (words: Words) => void
   /** This person changed something here. */
@@ -93,8 +93,8 @@ export function SearchPane(props: Props) {
     if (error) return <EmptyState icon={<Search size={20} />} title="Couldn't search" action={<Button onPress={() => void refetch()}>Try again</Button>}>{error.message}</EmptyState>
     if (!found) return <div {...stylex.props(styles.loading)}><Spinner size={20} /></div>
     if (found.files.length === 0) return <EmptyState icon={<Search size={20} />} title="No matches">Nothing here has “{words.words}”.</EmptyState>
-    if (version.kind === 'reading') return <ReadResults key={key} {...props} words={words} files={files} commit={version.commit} change={change} />
-    return socket && <LiveResults key={key} {...props} words={words} files={files} session={version.session} socket={socket} change={change} replacing={found.replacing} />
+    if (version.kind === 'reading') return <ReadResults key={`${props.savedView.tab} ${key}`} {...props} words={words} files={files} commit={version.commit} change={change} />
+    return socket && <LiveResults key={`${props.savedView.tab} ${key}`} {...props} words={words} files={files} session={version.session} socket={socket} change={change} replacing={found.replacing} />
   }
   return (
     <>
