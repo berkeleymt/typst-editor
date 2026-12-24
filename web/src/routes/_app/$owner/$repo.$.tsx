@@ -2,7 +2,7 @@ import { gotoLine } from '@codemirror/search'
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect, useNavigate, useRouter } from '@tanstack/react-router'
-import { type ComponentProps, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import {
@@ -32,7 +32,7 @@ import {
 import { Entry, type OpenedFor } from '@/history/entry'
 import { HistoryMenu } from '@/history/history-menu'
 import { Loading } from '@/history/notes'
-import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, searchOf, type Words, writeAddress } from '@/lib/address'
+import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, searchOf, type Show, type Words, writeAddress } from '@/lib/address'
 import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { searchAgain } from '@/lib/found'
@@ -798,6 +798,12 @@ function Workspace({ slug }: { slug: string }) {
     )
   }
 
+  const backLink = browsed && (
+    <LinkButton size="sm" href={hrefTo(atNow())} onFollow={backToNow}>
+      Back to now
+    </LinkButton>
+  )
+
   function changesPane() {
     if (!openCommit) {
       if (!sessionId) {
@@ -830,7 +836,7 @@ function Workspace({ slug }: { slug: string }) {
         )
       )
     }
-    if (unknown) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{unknown.message}</EmptyState>
+    if (unknown) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit" action={backLink}>{unknown.message}</EmptyState>
     if (!entry) return <Loading />
     return (
       <Entry
@@ -844,9 +850,24 @@ function Workspace({ slug }: { slug: string }) {
         onVimMode={setVimMode}
         onShowFile={(path) => showHistory({ kind: 'file', path })}
         onOpenChanges={openUncommitted}
+        action={backLink}
       />
     )
   }
+
+  /** The selected tab, with the one header that says which commit it is of. */
+  function tabOf(show: Show | undefined): { header: ReactNode; body: ReactNode } {
+    // The row of the commit is part of its changes.
+    if (show?.kind === 'changes') return { header: null, body: changesPane() }
+    const header = browsed && (
+      <Banner action={backLink}>
+        {browsed.slice(0, 7)}
+        {entry && `, ${entry.summary}`}
+      </Banner>
+    )
+    return { header, body: show?.kind === 'search' ? searchPane(show) : source() }
+  }
+  const tab = tabOf(address?.show)
 
   const bar = (
     <>
@@ -1065,18 +1086,7 @@ function Workspace({ slug }: { slug: string }) {
               </div>
             </div>
             {file && !browsed && <LeftoverTexts leftovers={unsendable.filter(({ path }) => path === file)} />}
-            {browsed && (
-              <Banner
-                action={
-                  <LinkButton size="sm" href={hrefTo(atNow())} onFollow={backToNow}>
-                    Back to now
-                  </LinkButton>
-                }
-              >
-                {browsed.slice(0, 7)}
-                {entry && `, ${entry.summary}`}
-              </Banner>
-            )}
+            {tab.header}
             {conflicts.length > 0 && !browsed && (
               <Banner
                 tone="warn"
@@ -1094,7 +1104,7 @@ function Workspace({ slug }: { slug: string }) {
               </Banner>
             )}
             <div {...stylex.props(styles.source)}>
-              {areChangesOpen ? changesPane() : address?.show.kind === 'search' ? searchPane(address.show) : source()}
+              {tab.body}
             </div>
           </Pane>
         )}
