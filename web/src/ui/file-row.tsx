@@ -30,6 +30,8 @@ const styles = stylex.create({
     lineHeight: 'round(1.65em, 2px)',
     whiteSpace: 'nowrap',
     cursor: 'pointer',
+    // A selection of the text around it isn't one of its name.
+    userSelect: 'none',
     '--actions': { default: 'var(--current, 0)', ':hover': '1' },
     '--bar': { default: `var(--picked, ${color.currentLine})`, ':hover': `var(--picked, ${color.hover})` },
   },
