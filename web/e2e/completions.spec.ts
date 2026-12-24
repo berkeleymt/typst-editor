@@ -35,10 +35,9 @@ test('names from every import complete right after opening the file', async ({ s
   }
 })
 
-// tinymist's WebAssembly build doesn't decode the paths in the addresses it is given,
-// so a file whose address has to be encoded is never the one it asked for.
-for (const path of ['my lib/s t.typ', '中/x.typ', 'a#b/c.typ', '100%/x.typ']) {
-  test.fail(`names complete from ${path}`, async ({ startSession }) => {
+// Their addresses have to be encoded, which tinymist's WebAssembly build doesn't do.
+for (const path of ['my lib/s t.typ', '中/x.typ', 'a#b/c.typ', '100%/x.typ', 'a%20b.typ']) {
+  test(`names complete from ${path}`, async ({ startSession }) => {
     const files = { 'main.typ': `#import "plain.typ": *\n#import "${path}": *\n\n#zeb`, 'plain.typ': '#let zebra-one = 1\n', [path]: '#let zebra-two = 2\n' }
     const [alice] = await startSession(files, 'Alice')
     await alice.open('main.typ')
@@ -48,6 +47,43 @@ for (const path of ['my lib/s t.typ', '中/x.typ', 'a#b/c.typ', '100%/x.typ']) {
     await expectSoon(alice, 'zebra-two', 3_000)
   })
 }
+
+test('a file whose path has to be encoded is explained, opened and kept up to date', async ({ startSession }) => {
+  const path = 'my 中/a#b 100%/s t.typ'
+  const [alice, bob] = await startSession(
+    {
+      'main.typ': `#import "${path}": *\n\n#zebra-two()\n#zeb`,
+      [path]: '#import "n é.typ": zebra-near\n/// Has two stripes.\n#let zebra-two() = zebra-near\n',
+      'my 中/a#b 100%/n é.typ': '// Near\n#let zebra-near = 1\n',
+    },
+    'Alice',
+    'Bob',
+  )
+  const { page } = alice
+  const cursorLine = page.locator('.cm-activeLine')
+  await alice.open('main.typ')
+  await complete(alice, 4)
+  await expect(option(alice, 'zebra-two')).toBeVisible(LOADING)
+  await page.keyboard.press('Escape')
+
+  await page.locator('.cm-line').nth(2).getByText('zebra-two').hover()
+  await expect(page.locator('.cm-docs')).toContainText('Has two stripes.')
+  await page.mouse.move(0, 0)
+
+  await page.locator('.cm-line').nth(2).getByText('zebra-two').click()
+  await page.keyboard.press('F12')
+  await expect(cursorLine).toContainText('#let zebra-two')
+  await alice.typeAtEndOf(3, '\n#let zebra-three = 3')
+  await page.locator('.cm-line').nth(2).getByText('zebra-near').click()
+  await page.keyboard.press('F12')
+  await expect(cursorLine).toContainText('#let zebra-near')
+
+  await alice.switchTo('main.typ')
+  await complete(alice, 4)
+  await expect(option(alice, 'zebra-three')).toBeVisible()
+  await bob.replace(path.split('/').map(encodeURIComponent).join('/'), '#let zebra-four = 4\n')
+  await expectSoon(alice, 'zebra-four')
+})
 
 test('a name added to an imported file completes after switching back', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': '#import "lib/style.typ": *\n\n#zeb', 'lib/style.typ': '#let zebra-one = 1\n' }, 'Alice')
