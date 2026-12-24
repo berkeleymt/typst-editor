@@ -12,8 +12,8 @@ use super::held::{self, Held};
 use super::settled::Kept;
 use super::{
     ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER,
-    OURS_TRAILER, Open, Replaced, SETTLED_TRAILER, content_entry, entry_at, file_at, file_entry,
-    is_inside, list_files, tree_of, unquoted,
+    OURS_TRAILER, Open, Replaced, SETTLED_TRAILER, are_trailers, content_entry, entry_at, file_at,
+    file_entry, is_inside, list_files, tree_of, unquoted,
 };
 use crate::git::parts;
 
@@ -768,17 +768,21 @@ pub fn body_of(message: &str) -> String {
         "Signed-off-by: ",
     ];
     let message = message.replace("\r\n", "\n");
-    let mut lines: Vec<&str> = message
-        .trim()
-        .lines()
-        .skip_while(|line| !line.trim().is_empty())
-        .collect();
-    while lines.last().is_some_and(|line| {
-        line.trim().is_empty() || FOR_PROGRAMS.iter().any(|start| line.starts_with(start))
-    }) {
-        lines.pop();
+    let Some((_, body)) = message.trim().split_once("\n\n") else {
+        return String::new();
+    };
+    let body = body.trim_matches('\n');
+    let (text, last) = body.rsplit_once("\n\n").unwrap_or(("", body));
+    if !are_trailers(last) {
+        return body.to_owned();
     }
-    lines.join("\n").trim_matches('\n').to_owned()
+    let kept: Vec<&str> = last
+        .lines()
+        .filter(|line| !FOR_PROGRAMS.iter().any(|start| line.starts_with(start)))
+        .collect();
+    format!("{text}\n\n{}", kept.join("\n"))
+        .trim_matches('\n')
+        .to_owned()
 }
 
 /// The names of everyone a commit is by.
@@ -853,6 +857,14 @@ mod tests {
         assert_eq!(
             body_of("Move\r\n\r\nNote: bring chairs\r\n"),
             "Note: bring chairs"
+        );
+        let example = "To credit Bob, end with:\nCo-authored-by: Bob <bob@example.com>";
+        assert_eq!(body_of(&format!("Say how\n\n{example}")), example);
+        let message = with_trailers(&format!("Say how\n\n{example}"), &settled);
+        assert_eq!(body_of(&message), example);
+        assert_eq!(
+            body_of("Move\n\nCo-authored-by: Bob <b@c.d>\nReviewed-by: Al"),
+            "Reviewed-by: Al"
         );
     }
 

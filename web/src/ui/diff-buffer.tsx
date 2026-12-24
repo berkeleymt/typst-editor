@@ -20,14 +20,14 @@ import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@
 import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { type FileMark, fileMarks, offsetOf, type Place, popupsInside, showMarks } from '@/lib/marks'
-import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
+import { editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, isInClosed, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
 import { lineEndingInText, typstSyntax } from '@/lib/typst-syntax'
 import { type FileAt, fileAt, fileFolds, typstFolding } from '@/lib/typst-folding'
 import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
-import { foldLeft, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
+import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
 import { numbering } from '@/lib/vim'
 import { IconButton } from './button'
 import { changeGutter } from './change-gutter'
@@ -372,13 +372,12 @@ const closedRows = (open: (view: EditorView) => boolean) =>
   )
 
 /** Finding leaves out the paths of closed files, as it does those of open ones. */
-const isInText = (state: EditorState, at: number) => !state.field(sectionsIn).findLast(({ from }) => from <= at)?.isClosed
 const findInText: Extension = [
   search(),
   EditorState.transactionExtender.of(({ effects }) => {
     const query = effects.findLast((effect) => effect.is(setSearchQuery))?.value
     if (!query) return null
-    const inText = new SearchQuery({ ...query, test: (_, state, from) => isInText(state, from) })
+    const inText = new SearchQuery({ ...query, test: (_, state, from, to) => !isInClosed(state, from, to) })
     // The Vim extension marks its own queries, and stops highlighting at one without the mark.
     return { effects: setSearchQuery.of(Object.assign(inText, 'forVim' in query && { forVim: query.forVim })) }
   }),
@@ -609,7 +608,16 @@ const numbers = gutter({
   initialSpacer: () => new NumberMarker(999, 'same'),
 })
 
-function viewOf(editor: EditorView): View | null {
+/** What is folded in an open file, to fold it again. */
+function foldsLeftIn(state: EditorState, section: Section): Left['folds'] {
+  const text = foldedTextIn(section)
+  if (!text) return []
+  const sections = state.field(sectionsIn)
+  return [{ text: text.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }]
+}
+
+/** `waiting` is what to fold in files that are closed. */
+function viewOf(editor: EditorView, waiting: Left['folds']): View | null {
   const { state } = editor
   const sections = state.field(sectionsIn)
   if (sections.length === 0) return null
@@ -617,17 +625,13 @@ function viewOf(editor: EditorView): View | null {
   const first = editor.lineBlockAtHeight(scrollTop)
   const row = rowAtTop(editor, topHeight(editor))
   // A file's first line can have more rows, which are places in its text.
-  const isAbove = sections.some(({ from }) => from === first.from) && row <= first.from
+  const isAbove = sections.some(({ from, isClosed }) => from === first.from && (isClosed || row <= first.from))
   return {
     kind: 'left',
     ...selectionsLeft(state, (pos, side) => pointAt(sections, pos, side)),
     top: pointAt(sections, isAbove ? first.from : row),
     above: isAbove ? scrollTop - first.top : undefined,
-    folds: sections.flatMap((section) => {
-      const text = foldedTextIn(section)
-      if (!text) return []
-      return { text: text.id, folds: foldsIn(state, section.from, endOf(section)).map(({ from, to }) => foldLeft(from, to, (pos, side) => pointAt(sections, pos, side))) }
-    }),
+    folds: [...sections.flatMap((section) => foldsLeftIn(state, section)), ...waiting],
     files: sections.map(({ file, isClosed }) => ({ path: file.path, isClosed: !!isClosed })),
   }
 }
@@ -738,8 +742,10 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
   const [headers] = useState(() => new Map<string, HTMLElement>())
   const [stuck, setStuck] = useState<{ path: string; shift: number } | null>(null)
   const isHeld = useRef(false)
-  /** How it was left, and the texts that have their folds back. */
-  const back = useRef<{ view: Left; came: Set<string>; isPlaced: boolean } | null>(null)
+  /** How it was left. */
+  const back = useRef<{ view: Left; isPlaced: boolean } | null>(null)
+  /** What to fold in texts that aren't there: those of closed files, and those still to come. */
+  const waiting = useRef<Left['folds']>([])
   const without = (paths: ReadonlySet<string>, path: string | undefined) => (path !== undefined && paths.has(path) ? new Set([...paths].filter((other) => other !== path)) : paths)
   const [closed, setClosed] = useState((): ReadonlySet<string> => {
     const left = savedView?.view()
@@ -801,6 +807,12 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     },
   }))
 
+  function draw(editor: EditorView, next: ReadonlySet<string>) {
+    const closing = editor.state.field(sectionsIn).filter(({ file, isClosed }) => !isClosed && next.has(file.path))
+    waiting.current.push(...closing.flatMap((section) => foldsLeftIn(editor.state, section)))
+    editor.dispatch(showFiles(editor.state, files, next))
+  }
+
   /** Closes just these files. The row of the one at `path` stays where it is, or comes into sight. */
   function fold(next: ReadonlySet<string>, path?: string) {
     const editor = view.current
@@ -812,7 +824,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
       return section ? editor.lineBlockAt(section.from).top : 0
     }
     const under = Math.max(topOf() - editor.scrollDOM.scrollTop, 0)
-    editor.dispatch(showFiles(editor.state, files, next))
+    draw(editor, next)
     setClosed(next)
     restore(editor)
     if (path !== undefined) editor.scrollDOM.scrollTop = topOf() - under
@@ -836,6 +848,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     const { file, isClosed } = at
     if (what === 'show') linkTo?.(file)?.follow()
     else if (what === 'openAll') {
+      waiting.current = []
       fold(new Set(), file.path)
       unfolding.current = new Set(files.filter(({ isLoading }) => isLoading).map(({ path }) => path))
     }
@@ -870,8 +883,9 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     if (top === null) return
     if (sections.some(({ from }) => from === top)) {
       const block = editor.lineBlockAt(top)
+      const covered = sections.some(({ from, isClosed }) => isClosed && from === top) ? 0 : topHeight(editor)
       // What is above the text can still be loading, and grow.
-      editor.scrollDOM.scrollTop = block.top + Math.min(back.current?.view.above ?? 0, Math.max(0, block.height - topHeight(editor)))
+      editor.scrollDOM.scrollTop = block.top + Math.min(back.current?.view.above ?? 0, Math.max(0, block.height - covered))
       return
     }
     const now = editor.coordsAtPos(top)?.top
@@ -882,18 +896,17 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
   /** Puts back what can be, now that more files are there. */
   function restore(editor: EditorView) {
     const left = back.current
-    if (!left) return
     const sections = editor.state.field(sectionsIn)
-    const came = sections.filter((section) => {
-      const text = JSON.stringify(foldedTextIn(section)?.id)
-      if (!text || left.came.has(text)) return false
-      left.came.add(text)
-      return true
-    })
-    const selection = left.isPlaced || !isHeld.current ? null : selectionOf(left.view, (point) => posOf(sections, point))
+    const isFor = (section: Section, { text }: Left['folds'][number]) => {
+      const shown = foldedTextIn(section)
+      return !!shown && isSameText(text, shown.id)
+    }
+    const came = sections.filter((section) => waiting.current.some((folds) => isFor(section, folds)))
+    const selection = !left || left.isPlaced || !isHeld.current ? null : selectionOf(left.view, (point) => posOf(sections, point))
     // Files that are still loading can have more of it.
-    if (selection && isAllHere) left.isPlaced = true
-    const effects = foldAsLeft(editor.state, left.view, came, selection ?? undefined)
+    if (left && selection && isAllHere) left.isPlaced = true
+    const effects = foldAsLeft(editor.state, waiting.current, came, selection ?? undefined)
+    waiting.current = waiting.current.filter((folds) => !came.some((section) => isFor(section, folds)))
     if (selection || effects.length > 0) editor.dispatch({ selection: selection ?? undefined, effects })
   }
 
@@ -1060,10 +1073,11 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
   }, [canUndo, undoing])
 
   // Until everything is there it isn't as it was left, unless the person already moved.
-  const read = useEffectEvent(() => (view.current && (isAllHere || !isHeld.current) ? viewOf(view.current) : null))
+  const read = useEffectEvent(() => (view.current && (isAllHere || !isHeld.current) ? viewOf(view.current, waiting.current) : null))
   const start = useEffectEvent(() => {
     const left = savedView?.view()
-    back.current = left?.kind === 'left' ? { view: left, came: new Set(), isPlaced: !!jump } : null
+    back.current = left?.kind === 'left' ? { view: left, isPlaced: !!jump } : null
+    waiting.current = left?.kind === 'left' ? [...left.folds] : []
     isHeld.current = true
     return savedView?.follow(() => read())
   })
@@ -1071,7 +1085,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
   useLayoutEffect(() => start(), [savedView])
 
   const show = useEffectEvent((editor: EditorView) => {
-    editor.dispatch(showFiles(editor.state, files, closed))
+    draw(editor, closed)
     restore(editor)
     const came = editor.state.field(sectionsIn).filter(({ source, file }) => source && unfolding.current.delete(file.path))
     const folds = came.flatMap((section) => foldsIn(editor.state, section.from, endOf(section)))
