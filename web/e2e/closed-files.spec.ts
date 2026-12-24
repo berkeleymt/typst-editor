@@ -581,3 +581,64 @@ test('changing lines across a closed file leaves the cursor in the text above it
   await expect.poll(() => alice.savedText('c.typ')).toBe('fourth\n')
   expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
 })
+
+test('deleting across a closed file leaves an empty last line that is not selected', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'first\nsecond\n', 'b.typ': 'shut\n', 'c.typ': 'third\n\n' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await line(page, 'shut').click()
+  await page.keyboard.type('zc')
+  await alice.toggleVim()
+  await line(page, 'second').click()
+  await page.keyboard.press('Home')
+  for (const key of ['ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${key}`)
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => alice.savedText('c.typ')).toBe('\n')
+  expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
+})
+
+test('O on a closed file leaves the file above as it is', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await views['uncommitted changes'](alice)
+  await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
+  await expect(closed(page)).toHaveCount(1)
+  for (const keys of ['O', '2O']) {
+    await line(page, 'a2').click()
+    await page.keyboard.type(`j${keys}`)
+    await expect(page.getByText('Open this file to change it')).toBeVisible()
+    await expect(page.getByText('NORMAL')).toBeVisible()
+    await expect(active(page)).toContainText('b.typ')
+  }
+  // Saved after anything the keys above did.
+  await page.keyboard.type('kA!')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(`${FILES['a.typ']}!`)
+  expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
+})
+
+test('undoing in several closed files opens each of them', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await views['uncommitted changes'](alice)
+  await line(page, 'a2').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.keyboard.type('Walrus')
+  await page.getByRole('textbox', { name: 'Replace', exact: true }).fill('Otter')
+  await page.getByRole('button', { name: 'replace all' }).click()
+  for (const path of Object.keys(FILES)) await expect.poll(() => alice.savedText(path)).toContain('Otter')
+  await page.keyboard.press('Escape')
+  await alice.toggleVim()
+  await line(page, 'a2').click()
+  await page.keyboard.type('zM')
+  await expect(closed(page)).toHaveCount(3)
+  await page.keyboard.type('u')
+  await expect(closed(page)).toHaveCount(0)
+  for (const [path, text] of Object.entries(FILES)) await expect.poll(() => alice.savedText(path)).toBe(text)
+})

@@ -204,7 +204,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
       const { file } = excerpt.section
       const { path } = file
       const end = !isLeavingLine ? to : excerpt.from === first.from ? Math.min(to, excerpt.to) : to + 1
-      const whole = editIn(excerpt, from, end, left, excerpt.to === tr.startState.doc.length, tr.isUserEvent('input.replace'))
+      const whole = editIn(excerpt, from, end, left, end === to && excerpt.to === doc.length, tr.isUserEvent('input.replace'))
       if (!liveTextOf(file)) {
         if (whole && file.canEdit) connecting = excerpt.section
         continue

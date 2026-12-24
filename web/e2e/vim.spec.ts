@@ -454,6 +454,33 @@ test('c on selected lines leaves one to type in', async ({ startSession }) => {
   await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\nfour\nthree\n')
 })
 
+test('changing lines keeps an empty one to put elsewhere, and S takes the whole lines of a block', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'two\n\nfour\n', 'b.typ': 'abcde\nfghij\nk\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await page.locator('.cm-line').getByText('two', { exact: true }).click()
+  await page.keyboard.type('Vjcnew')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jp')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\nfour\ntwo\n\n')
+
+  await alice.open('b.typ')
+  for (const [key, after] of [
+    ['S', 'new\nk\n'],
+    ['C', 'anew\nfnew\nk\n'],
+  ]) {
+    await page.locator('.cm-line').getByText('abcde', { exact: true }).click()
+    await page.keyboard.type('0l')
+    await page.keyboard.press('Control+v')
+    await page.keyboard.type(`jl${key}new`)
+    await expect.poll(() => alice.savedText('b.typ')).toBe(after)
+    await page.keyboard.press('Escape')
+    await page.keyboard.type('u')
+    await expect.poll(() => alice.savedText('b.typ')).toBe('abcde\nfghij\nk\n')
+  }
+})
+
 test(']c and [c go through the changes of a file, with a count and with an operator', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\nSix\n' }, 'Alice')
   const { page } = alice
