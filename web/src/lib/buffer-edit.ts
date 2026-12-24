@@ -500,3 +500,21 @@ function changesOf(section: Section): ShownChange[] {
 /** The changes with any line in a part of the buffer. */
 export const changesIn = (sections: Section[], from: number, to: number) =>
   sectionsBetween(sections, from, to).filter(({ file, isClosed }) => 'now' in file && !isClosed).flatMap((section) => changesOf(section).filter((change) => change.from <= to && change.to >= from))
+
+/** Where each run of changed lines starts. A closed file that changed is one, and so is a note about one. */
+export const changeStarts = (sections: Section[]) =>
+  sections.flatMap(({ file, lines, from, isClosed }) => {
+    if (isClosed || file.kind === 'note') {
+      // Search results have notes too, which say nothing of the file.
+      const isChanged = file.kind === 'note' ? !!(file.id || file.status || file.counts || file.from) : file.kind !== 'same'
+      return isChanged ? [from] : []
+    }
+    const isChanged = (line?: BufferLine) => line?.kind === 'added' || line?.kind === 'removed'
+    const starts: number[] = []
+    let pos = from
+    lines.forEach((line, i) => {
+      if (isChanged(line) && (line.gap || !isChanged(lines[i - 1]))) starts.push(pos)
+      pos += line.text.length + 1
+    })
+    return starts
+  })
