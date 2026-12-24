@@ -27,13 +27,14 @@ export function conflictsIn(lines: Iterable<string>): Marked[] {
 
 export const conflictsOf = (doc: Text) => conflictsIn(doc.iterLines())
 
-/** The text for Typst, with this session's side of each conflict. The rest of one is comments, so that every line keeps its number. */
-export function mineOnly(text: string): string {
+/** The text for Typst, with this session's side of each conflict. In Typst code the rest of one is comments, so that every line keeps its number. */
+export function mineOnly(text: string, isCode: boolean): string {
   if (!text.includes(MINE)) return text
-  const lines = text.split('\n')
-  for (const { mine, between, theirs } of conflictsIn(lines)) {
-    lines[mine - 1] = '//'
-    lines.fill('//', between - 1, theirs)
+  const lines: (string | null)[] = text.split('\n')
+  const instead = isCode ? '//' : null
+  for (const { mine, between, theirs } of conflictsIn(text.split('\n'))) {
+    lines[mine - 1] = instead
+    lines.fill(instead, between - 1, theirs)
   }
-  return lines.join('\n')
+  return lines.filter((line) => line !== null).join('\n')
 }

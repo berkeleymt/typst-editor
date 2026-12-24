@@ -640,7 +640,7 @@ impl SessionWorld<'_> {
         let repo = self.repo.lock().unwrap();
         ops::read_file(&repo, self.commit, path.to_str().ok_or_else(not_found)?)
             .map_err(|e| FileError::Other(Some(e.to_string().into())))?
-            .map(Bytes::new)
+            .map(|data| Bytes::new(one_side(path, data)))
             .ok_or_else(not_found)
     }
 
@@ -699,6 +699,15 @@ impl SessionWorld<'_> {
     }
 }
 
+/// A file for Typst, which knows no conflicts.
+fn one_side(path: &Path, data: Vec<u8>) -> Vec<u8> {
+    let is_code = path.extension().is_some_and(|extension| extension == "typ");
+    match String::from_utf8(data) {
+        Ok(text) => ops::mine_only(&text, is_code).into_bytes(),
+        Err(not_text) => not_text.into_bytes(),
+    }
+}
+
 impl World for SessionWorld<'_> {
     fn library(&self) -> &LazyHash<Library> {
         library()
@@ -716,7 +725,7 @@ impl World for SessionWorld<'_> {
         let bytes = self.file(id)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
         let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
-        Ok(Source::new(id, ops::mine_only(text)))
+        Ok(Source::new(id, text.to_owned()))
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {

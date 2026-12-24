@@ -7,7 +7,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use super::{Open, changed_files, read_file, renames};
-use crate::git::parts::{Part, parts};
+use crate::git::parts::{Part, also_or_clash};
 
 /// The start of the first and the last line of a conflict.
 const MINE: &str = "<<<<<<< ";
@@ -26,7 +26,7 @@ pub fn with_conflicts(base: &str, mine: &str, theirs: &str, name: &str) -> Resul
     };
     let name = name.replace(char::is_control, " ");
     let mut text = String::new();
-    for part in parts(Some(base), mine, theirs)? {
+    for part in also_or_clash(base, mine, theirs)? {
         match part {
             Part::Agreed { text: agreed } => text.push_str(&agreed),
             Part::Clash { mine, theirs, .. } => {
@@ -42,7 +42,7 @@ pub fn with_conflicts(base: &str, mine: &str, theirs: &str, name: &str) -> Resul
 }
 
 fn is_marker(line: &str) -> bool {
-    line.starts_with(MINE) || line.starts_with(THEIRS)
+    line.starts_with(MINE) || line.starts_with(THEIRS) || line.trim_end() == BETWEEN
 }
 
 /// The line of the first marker in `text` that isn't in `base`: a text about
@@ -86,22 +86,31 @@ pub fn unsettled(repo: &Repository, open: Open) -> Result<Vec<Unsettled>> {
     Ok(found)
 }
 
-/// The text for Typst, with this session's side of each conflict. The rest of
-/// one is comments, so that every line keeps its number.
-pub fn mine_only(text: &str) -> String {
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    let mut at = 0;
-    while let Some(start) = (at..lines.len()).find(|i| lines[*i].starts_with(MINE)) {
-        let is_next = |i: &usize| lines[*i].starts_with(MINE);
-        let end = (start + 1..lines.len()).find(|i| is_next(i) || lines[*i].starts_with(THEIRS));
-        let Some(end) = end else { break };
-        let between = (start..end).find(|i| lines[*i].trim_end() == BETWEEN);
-        at = end;
-        if let Some(between) = between.filter(|_| !is_next(&end)) {
-            lines[start] = "//";
-            lines[between..=end].fill("//");
+/// The text for Typst, with this session's side of each conflict. In Typst code
+/// the rest of one is comments, so that every line keeps its number.
+pub fn mine_only(text: &str, is_code: bool) -> String {
+    if !text.contains(MINE) {
+        return text.to_owned();
+    }
+    let mut lines: Vec<Option<&str>> = text.split('\n').map(Some).collect();
+    let instead = is_code.then_some("//");
+    let mut mine = None;
+    let mut between = None;
+    for at in 0..lines.len() {
+        let line = lines[at].unwrap_or_default();
+        if line.starts_with(MINE) {
+            (mine, between) = (Some(at), None);
+        } else if mine.is_some() && between.is_none() && line.trim_end() == BETWEEN {
+            between = Some(at);
+        } else if line.starts_with(THEIRS) {
+            if let (Some(mine), Some(between)) = (mine, between) {
+                lines[mine] = instead;
+                lines[between..=at].fill(instead);
+            }
+            (mine, between) = (None, None);
         }
     }
+    let lines: Vec<&str> = lines.into_iter().flatten().collect();
     lines.join("\n")
 }
 
@@ -116,10 +125,12 @@ mod tests {
         assert_eq!(text, format!("a\n{clash}c\nD"));
         assert_eq!(first_marker("a\n", &text), Some(2));
         assert_eq!(first_marker(&text, &text), None);
-        assert_eq!(mine_only(&text), "a\n//\nB\n//\n//\n//\nc\nD");
+        assert_eq!(mine_only(&text, true), "a\n//\nB\n//\n//\n//\nc\nD");
+        assert_eq!(mine_only(&text, false), "a\nB\nc\nD");
+        assert_eq!(first_marker("", "=======\n"), Some(1));
         // One that someone is halfway through settling is left as it is.
         let half = "<<<<<<< This session\nB\n";
-        assert_eq!(mine_only(half), half);
+        assert_eq!(mine_only(half, true), half);
         assert_eq!(first_marker("", half), Some(1));
     }
 }

@@ -98,7 +98,7 @@ export function useRestore({ slug, entry, onOpenChanges, onOpenConflict }: Props
           tone: 'ok',
           stays: true,
           title: `${nameOf(path)} has a conflict to fix`,
-          detail: 'It was edited in the same place later. Everything else was undone.',
+          detail: 'It was edited in the same place later, so both versions are in the file.',
           action: { label: 'Open it', run: () => onOpenConflict(path, conflict_line) },
         })
         await refresh()

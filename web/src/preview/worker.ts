@@ -76,9 +76,13 @@ const drawer = new PageDrawer()
 let compiler: TypstCompiler | undefined
 /** What Typst is to read for this file. */
 function forTypst(path: string, data: Uint8Array): Uint8Array {
-  if (!path.endsWith('.typ')) return data
-  const text = new TextDecoder().decode(data)
-  const mine = mineOnly(text)
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
+  } catch {
+    return data
+  }
+  const mine = mineOnly(text, path.endsWith('.typ'))
   return mine === text ? data : new TextEncoder().encode(mine)
 }
 
@@ -91,7 +95,7 @@ const closed = new Map<string, string>()
 function changed(path: string) {
   const text = live.get(path)
   if (text === undefined) compiler?.unmapShadow(`/${path}`)
-  else compiler?.addSource(`/${path}`, mineOnly(text))
+  else compiler?.addSource(`/${path}`, mineOnly(text, path.endsWith('.typ')))
 }
 
 function setTree(next: typeof tree, nextUrl: string) {
