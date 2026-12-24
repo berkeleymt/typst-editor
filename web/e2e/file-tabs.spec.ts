@@ -34,13 +34,13 @@ test('a file at an old commit can be read and copied from, and not changed', asy
 
   await text.getByText('Old two').click()
   await page.keyboard.type('x')
-  await expect(page.getByText('This is an older version, so it can only be read')).toBeVisible()
+  await expect(page.getByText("Commits can't be edited")).toBeVisible()
   for (const key of ['Enter', 'Backspace', 'ControlOrMeta+x', 'ControlOrMeta+z']) await page.keyboard.press(key)
   await expect(text.locator('.cm-line')).toHaveText(['Old one', 'Old two', ''])
 
   await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.press('ControlOrMeta+c')
-  await page.getByRole('link', { name: 'Back to now' }).click()
+  await page.getByRole('link', { name: 'Open current file' }).click()
   await expect(text.locator('.cm-line')).toHaveText(['New', ''])
   await text.click()
   await page.keyboard.press('ControlOrMeta+a')
