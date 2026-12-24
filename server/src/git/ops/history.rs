@@ -767,7 +767,10 @@ pub fn body_of(message: &str) -> String {
         .lines()
         .filter(|line| {
             if !goes_on(line) {
-                is_kept = !FOR_PROGRAMS.iter().any(|start| line.starts_with(start));
+                is_kept = !FOR_PROGRAMS.iter().any(|start| {
+                    line.get(..start.len())
+                        .is_some_and(|key| key.eq_ignore_ascii_case(start))
+                });
             }
             is_kept
         })
@@ -859,6 +862,7 @@ mod tests {
             "Reviewed-by: Al"
         );
         assert_eq!(body_of("Move\n  \nBob asked."), "Bob asked.");
+        assert_eq!(body_of("Move\n\nCo-Authored-By: Bob <b@c.d>"), "");
         assert_eq!(
             body_of("Move\n\nReviewed-by: Al\n and Cy\nSigned-off-by: Bob\n <b@c.d>"),
             "Reviewed-by: Al\n and Cy"
