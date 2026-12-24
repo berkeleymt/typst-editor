@@ -301,3 +301,24 @@ test('the last file, closed from the row that stays at the top, stays there, and
   await expect.poll(async () => (await closed(page).boundingBox())!.y).toBeCloseTo(y, 0)
   expect((await closed(page).boundingBox())!.height).toBe(height)
 })
+
+test('O on a closed file leaves the file above as it is', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await views['uncommitted changes'](alice)
+  await row(page, 'b.typ').click({ position: { x: 90, y: 8 } })
+  await expect(closed(page)).toHaveCount(1)
+  for (const keys of ['O', '2O']) {
+    await line(page, 'a2').click()
+    await page.keyboard.type(`j${keys}`)
+    await expect(page.getByText('Open this file to change it')).toBeVisible()
+    await expect(page.getByText('NORMAL')).toBeVisible()
+    await expect(active(page)).toContainText('b.typ')
+  }
+  // Saved after anything the keys above did.
+  await page.keyboard.type('kA!')
+  await expect.poll(() => alice.savedText('a.typ')).toBe(`${FILES['a.typ']}!`)
+  expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
+})

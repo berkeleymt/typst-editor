@@ -339,9 +339,17 @@ const openAtTop = Prec.highest(
       const cm = getCM(view)
       const state = cm?.state.vim
       if (event.key !== 'O' || event.ctrlKey || event.metaKey || !cm || !state || state.insertMode || state.visualMode) return false
-      if (state.inputState.operator || state.inputState.keyBuffer.length > 0) return false
-      const { from } = view.state.doc.lineAt(view.state.selection.main.head)
+      const { from, to } = view.state.doc.lineAt(view.state.selection.main.head)
       const sections = view.state.field(sectionsIn)
+      const { inputState } = state
+      if (!inputState.operator && /^\d*$/.test(inputState.keyBuffer.join('')) && isInClosed(view.state, from, to)) {
+        inputState.keyBuffer = []
+        inputState.prefixRepeat = []
+        // Refused, saying why.
+        view.dispatch({ changes: { from, insert: '\n' }, userEvent: 'input' })
+        return true
+      }
+      if (inputState.operator || inputState.keyBuffer.length > 0) return false
       if (view.state.readOnly || from === 0 || !isEdge(sections, from) || !placeAt(sections, from)) return false
       view.dispatch({ changes: { from, insert: '\n' }, selection: { anchor: from }, userEvent: 'input' })
       Vim.handleKey(cm, 'i', 'user')
