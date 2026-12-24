@@ -1,7 +1,6 @@
-import { indentWithTab } from '@codemirror/commands'
+import { cursorLineDown, cursorLineUp, indentWithTab } from '@codemirror/commands'
 import { codeFolding, foldable, foldGutter, unfoldEffect } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
-import { search, SearchQuery, setSearchQuery } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import { type Command, Decoration, EditorView, getDialog, gutter, GutterMarker, gutterLineClass, highlightActiveLineGutter, keymap, showDialog, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
 import { highlightTree } from '@lezer/highlight'
@@ -32,7 +31,7 @@ import { IconButton } from './button'
 import { watchVim } from './code-editor'
 import { codeColors, codeTheme } from './code-theme'
 import { Undo } from './icons'
-import { ClosedFileDetails, type FileLink, OpenFileRow } from './file-row'
+import { type FileLink, FileRow, ROW_SPACE } from './file-row'
 import { keyRepeat } from './key-repeat'
 import { color, font, radius, text } from './tokens.stylex'
 
@@ -44,7 +43,6 @@ const styles = stylex.create({
   root: { position: 'relative', height: '100%', minHeight: 0, overflow: 'hidden' },
   editor: { height: '100%' },
   stuck: { position: 'absolute', insetInline: 0, top: 0, zIndex: 5, overflow: 'hidden' },
-  edge: { borderBottomWidth: 1, borderColor: color.line },
   covered: { visibility: 'hidden' },
 })
 
@@ -71,9 +69,9 @@ class RowClass extends GutterMarker {
     this.elementClass = elementClass
   }
 }
-const rowClasses = { added: new RowClass('cm-diff-added'), removed: new RowClass('cm-diff-removed') }
+const rowClasses = { added: new RowClass('cm-diff-added'), removed: new RowClass('cm-diff-removed'), file: new RowClass('cm-diff-fileNumber') }
 
-/** Where React draws a file's row, or what comes after its path when it is closed; the same element for as long as the file is there. */
+/** Where React draws a file's row; the same element for as long as the file is there. */
 class RowWidget extends WidgetType {
   readonly dom: HTMLElement
   constructor(dom: HTMLElement) {
@@ -112,7 +110,7 @@ function rowsOf(sections: Section[]) {
 
 function gutterRows(rows: Map<number, BufferLine>) {
   const builder = new RangeSetBuilder<GutterMarker>()
-  for (const [from, { kind }] of rows) if (kind === 'added' || kind === 'removed') builder.add(from, from, rowClasses[kind])
+  for (const [from, { kind }] of rows) if (kind === 'added' || kind === 'removed' || kind === 'file') builder.add(from, from, rowClasses[kind])
   return builder.finish()
 }
 
@@ -251,7 +249,7 @@ const drawing = (rowOf: (path: string, isClosed?: boolean) => HTMLElement, showM
     const all: Range<Decoration>[] = []
     for (const section of state.field(sectionsIn)) {
       const widget = new RowWidget(rowOf(section.file.path, section.isClosed))
-      all.push(section.isClosed ? Decoration.widget({ widget, side: 1 }).range(endOf(section)) : Decoration.widget({ widget, block: true, side: -2 }).range(section.from))
+      all.push(section.isClosed ? Decoration.replace({ widget }).range(section.from, endOf(section)) : Decoration.widget({ widget, block: true, side: -2 }).range(section.from))
       for (const { index, pos, isBelow } of gapsOf(section)) all.push(Decoration.widget({ widget: new GapWidget(section.file.path, index, showMore), block: true, side: isBelow ? 1 : -1 }).range(pos))
       let pos = section.from
       for (const { kind, text } of section.lines) {
@@ -345,37 +343,46 @@ const openAtTop = Prec.highest(
   }),
 )
 
-/** Enter or a click opens the closed file the cursor is on. Enter on the vim side is a motion, so this comes first. */
-const closedRows = (open: (view: EditorView) => boolean) =>
+const isOnClosed = (state: EditorState) => !!state.field(sectionsIn).findLast(({ from }) => from <= state.selection.main.head)?.isClosed
+
+/** Vim's motions within a line. */
+const sideways = new Set(['h', 'l', ' ', 'w', 'W', 'b', 'B', 'e', 'E', '0', '^', '$', '|', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Home', 'End'])
+
+const selectedFile = Decoration.line({ class: 'cm-diff-selected' })
+
+/**
+ * The row of a closed file is as a closed fold in Vim: one line to go to, with nothing to move through. Enter opens it, and so does going right.
+ * Without Vim, where people move through all of the text with the arrows, they go on to the lines beside it. Vim has motions for these keys, so this comes first.
+ */
+const closedRows = (open: (view: EditorView) => boolean) => [
+  EditorView.editorAttributes.compute([sectionsIn, 'selection'], (state): Record<string, string> => (isOnClosed(state) ? { class: 'cm-on-closed-file' } : {})),
+  EditorView.decorations.compute([sectionsIn, 'selection'], (state) => {
+    const isSelected = ({ from }: Section) => state.selection.ranges.some((range) => range.from <= from && range.to > from)
+    return Decoration.set(state.field(sectionsIn).flatMap((section) => (section.isClosed && isSelected(section) ? selectedFile.range(section.from) : [])))
+  }),
   Prec.highest(
     EditorView.domEventHandlers({
       keydown(event, view) {
+        if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || !isOnClosed(view.state)) return false
+        if (event.shiftKey && event.key.length > 1) return false
         const vim = getCM(view)?.state.vim
-        const isCommand = vim?.visualMode || vim?.inputState.operator || vim?.inputState.keyBuffer.length
-        if (event.key !== 'Enter' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || isCommand) return false
-        return open(view)
-      },
-      click(event, view) {
-        const { target } = event
-        if (!(target instanceof Element) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.detail > 1) return false
-        const line = target.closest('.cm-diff-file')
-        if (!line || target.closest('.cm-diff-actions') || !view.state.selection.main.empty) return false
-        return view.state.doc.lineAt(view.posAtDOM(line)).from === view.state.doc.lineAt(view.state.selection.main.head).from && open(view)
+        const input = vim?.inputState
+        const keys = input?.keyBuffer.join('') ?? ''
+        const hasCount = /^\d+$/.test(keys) || !!input?.prefixRepeat.length
+        if (input?.operator || (keys && !hasCount)) return false
+        if (event.key === 'Enter') return !vim?.visualMode && open(view)
+        if (!vim || !input || vim.insertMode) {
+          if (event.key === 'ArrowLeft') return cursorLineUp(view)
+          return event.key === 'ArrowRight' && cursorLineDown(view)
+        }
+        if (!sideways.has(event.key) || (event.key === '0' && hasCount)) return false
+        input.keyBuffer = []
+        input.prefixRepeat = []
+        if (!vim.visualMode && (event.key === 'l' || event.key === 'ArrowRight')) open(view)
+        return true
       },
     }),
-  )
-
-/** Finding leaves out the paths of closed files, as it does those of open ones. */
-const isInText = (state: EditorState, at: number) => !state.field(sectionsIn).findLast(({ from }) => from <= at)?.isClosed
-const findInText: Extension = [
-  search(),
-  EditorState.transactionExtender.of(({ effects }) => {
-    const query = effects.findLast((effect) => effect.is(setSearchQuery))?.value
-    if (!query) return null
-    const inText = new SearchQuery({ ...query, test: (_, state, from) => isInText(state, from) })
-    // The Vim extension marks its own queries, and stops highlighting at one without the mark.
-    return { effects: setSearchQuery.of(Object.assign(inText, 'forVim' in query && { forVim: query.forVim })) }
-  }),
+  ),
 ]
 
 /** Folds from beside the text, taking the cursor out of what is folded first, as a fold opens around a cursor that is put in it. */
@@ -389,6 +396,9 @@ const foldArrows = foldGutter({
     },
   },
 })
+
+/** How high a file's row is. */
+const rowHeight = (editor: EditorView) => editor.defaultLineHeight + ROW_SPACE
 
 const look = EditorView.theme({
   // Enough for the last file's row to stay at the top when the file is closed from there.
@@ -430,14 +440,18 @@ const look = EditorView.theme({
   '.cm-diff-added .cm-diff-word': { backgroundColor: color.diffAddedWord },
   '.cm-diff-removed .cm-diff-word': { backgroundColor: color.diffDeletedWord },
   '.cm-line.cm-diff-note': { color: color.ink3, fontFamily: font.ui },
-  '.cm-line.cm-diff-file': { position: 'relative', fontWeight: '600', cursor: 'pointer' },
-  '.cm-diff-file:not(.cm-activeLine):hover, .cm-diff-row:hover': { backgroundImage: `linear-gradient(${color.hover}, ${color.hover})` },
-  '.cm-diff-actions': { opacity: '0' },
-  ':is(.cm-diff-row, .cm-diff-file):hover .cm-diff-actions, .cm-diff-file.cm-activeLine .cm-diff-actions, .cm-diff-actions:focus-within': { opacity: '1' },
+  // In front of the line numbers.
+  '.cm-line.cm-diff-file': { position: 'relative', zIndex: '2', paddingBlock: `${ROW_SPACE / 2}px`, backgroundColor: 'transparent' },
+  '.cm-gutterElement.cm-diff-fileNumber': { backgroundColor: 'transparent' },
+  '.cm-diff-file.cm-activeLine': { '--current': '1' },
+  '&.cm-focused .cm-diff-file.cm-activeLine': { '--keys': 'inline', '--edge': color.accent },
+  '.cm-diff-selected': { '--picked': color.accentSoft },
+  // The row's border is the cursor there.
+  '&.cm-on-closed-file :is(.cm-cursor-primary, .cm-fat-cursor)': { visibility: 'hidden' },
   '.cm-line:has(> .cm-diff-undo)': { position: 'relative' },
   '.cm-diff-undo': { position: 'absolute', top: '0', right: '6px', display: 'flex', borderRadius: radius.inner, backgroundColor: color.panel, opacity: '0' },
   '.cm-diff-pointed .cm-diff-undo, .cm-diff-undo:focus-within': { opacity: '1' },
-  '@media (hover: none)': { '.cm-diff-undo, .cm-diff-actions': { opacity: '1' } },
+  '@media (hover: none)': { '.cm-diff-undo': { opacity: '1' } },
   '.cm-foldPlaceholder': { margin: '0', padding: '0 6px', fontFamily: font.ui, fontSize: text.small, cursor: 'pointer' },
 })
 
@@ -601,7 +615,7 @@ function viewOf(editor: EditorView): View | null {
   if (sections.length === 0) return null
   const { scrollTop } = editor.scrollDOM
   const first = editor.lineBlockAtHeight(scrollTop)
-  const row = rowAtTop(editor, editor.defaultLineHeight)
+  const row = rowAtTop(editor, rowHeight(editor))
   // A file's first line can have more rows, which are places in its text.
   const isAbove = sections.some(({ from }) => from === first.from) && row <= first.from
   return {
@@ -785,7 +799,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     if (at < 0) return setStuck(null)
     if (sections[at].isClosed || editor.lineBlockAt(sections[at].from).top >= top) return setStuck(null)
     const next = sections[at + 1]
-    const height = editor.defaultLineHeight
+    const height = rowHeight(editor)
     const room = next ? editor.lineBlockAt(next.from).top - top : height
     const shift = Math.min(0, Math.round(room - height))
     const { path } = sections[at].file
@@ -805,7 +819,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
       return
     }
     const now = editor.coordsAtPos(top)?.top
-    if (now !== undefined && Math.abs(now - editor.scrollDOM.getBoundingClientRect().top - editor.defaultLineHeight) < 2) return
+    if (now !== undefined && Math.abs(now - editor.scrollDOM.getBoundingClientRect().top - rowHeight(editor)) < 2) return
     editor.dispatch({ effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 0 }) })
   }
 
@@ -870,7 +884,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     openAtTop,
     readOnly === undefined ? [] : readOnlyText(readOnly),
     undoing.of([]),
-    EditorView.scrollMargins.of((editor) => ({ top: editor.defaultLineHeight })),
+    EditorView.scrollMargins.of((editor) => ({ top: rowHeight(editor) })),
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
     sharedUndo(undo),
@@ -901,7 +915,6 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     numbers,
     highlightActiveLineGutter(),
     foldArrows,
-    findInText,
     folding,
     showMatches,
     keymap.of([indentWithTab]),
@@ -919,8 +932,8 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
       // Vim goes on to move the cursor by the lines as it left them, so not before it is done.
       if (update.docChanged) queueMicrotask(() => settled(update.view))
       if (!update.geometryChanged) return
-      const { dom, scrollDOM, defaultLineHeight } = update.view
-      root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - defaultLineHeight, 0)}px`)
+      const { dom, scrollDOM } = update.view
+      root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - rowHeight(update.view), 0)}px`)
       root.current?.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
       queueMicrotask(() => {
         if (view.current !== update.view) return
@@ -1007,24 +1020,24 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
   }
 
   const top = stuck && files.find((f) => f.path === stuck.path)
-  const rowProps = (file: BufferFile) => ({ file, onToggle: () => toggle(file.path), link: linkTo(file), actions: actions?.(file) })
+  const rowProps = (file: BufferFile) => ({ file, onToggle: () => toggle(file.path), link: linkTo(file), linkKeys: vimKeys ? 'g f' : undefined, actions: actions?.(file) })
   return (
     <div ref={root} onWheel={letGo} onTouchMove={letGo} onPointerDown={letGo} onKeyDown={letGo} {...stylex.props(styles.root)}>
       <div ref={parent} {...stylex.props(styles.editor)} />
       {top && (
-        <div inert={stuck.shift < 0} style={{ transform: `translateY(${stuck.shift}px)` }} {...stylex.props(styles.stuck, styles.edge)}>
-          <OpenFileRow {...rowProps(top)} />
+        <div inert={stuck.shift < 0} style={{ transform: `translateY(${stuck.shift}px)` }} {...stylex.props(styles.stuck)}>
+          <FileRow {...rowProps(top)} isOpen />
         </div>
       )}
       {files.map((file) =>
         closed.has(file.path) ? (
-          createPortal(<ClosedFileDetails {...rowProps(file)} />, rowOf(file.path, true), `closed ${file.path}`)
+          createPortal(<FileRow {...rowProps(file)} isOpen={false} />, rowOf(file.path, true), `closed ${file.path}`)
         ) : (
           createPortal(
             <>
               {reader?.(file.path)}
               <div {...stylex.props(file === top && styles.covered)}>
-                <OpenFileRow {...rowProps(file)} />
+                <FileRow {...rowProps(file)} isOpen />
               </div>
               {below?.(file)}
             </>,

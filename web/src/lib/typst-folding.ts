@@ -120,6 +120,8 @@ const filesOf = ({ state }: EditorView) => state.facet(fileFolds)
 const open = (view: EditorView) => filesOf(view)?.open(view) || unfoldCode(view)
 const close = (view: EditorView) => foldAround(view) || filesOf(view)?.close(view)
 
+const show = (view: EditorView) => filesOf(view)?.show(view)
+
 const commands = {
   za: (view: EditorView) => open(view) || close(view),
   zc: close,
@@ -129,7 +131,9 @@ const commands = {
     filesOf(view)?.openAll()
     unfoldAll(view)
   },
-  gf: (view: EditorView) => filesOf(view)?.show(view),
+  gf: show,
+  // As in Zed.
+  'g<Space>': show,
 }
 
 // Vim's keys for folds and files, which the vim extension leaves out.

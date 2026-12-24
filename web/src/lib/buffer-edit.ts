@@ -8,7 +8,7 @@ export type Section = {
   file: BufferFile
   lines: BufferLine[]
   from: number
-  /** Only its path is shown, in a line of its own. */
+  /** Only its row is shown, as the one character of a line. */
   isClosed?: boolean
   /** The file's text now, which the lines that aren't removed show; not there when a note is shown instead. */
   source?: Source
@@ -141,7 +141,7 @@ export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow =
     const isClosed = closed.has(file.path)
     const source = isClosed ? undefined : sourceNow(file)
     const isSame = before && !before.isTyped && !before.isClosed && !isClosed && isSameFile(before.file, file) && isSameSource(before.source, source) && isSameKind(before.file, file)
-    const lines = isClosed ? [closedLine(file)] : isSame ? before.lines : linesOf(file, source)
+    const lines = isClosed ? [closedLine] : isSame ? before.lines : linesOf(file, source)
     const section = { file, lines, from, source, isClosed }
     sections.push(section)
     from = endOf(section) + 1
@@ -149,7 +149,8 @@ export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow =
   return sections
 }
 
-const closedLine = ({ path }: BufferFile): BufferLine => ({ kind: 'file', text: path.replaceAll('\n', ' '), words: [] })
+/** One character, which its row is drawn as, so that it moves and is selected as one. */
+const closedLine: BufferLine = { kind: 'file', text: '▸', words: [] }
 
 /** The paths of the files that are closed. */
 export const closedIn = (sections: Section[]): ReadonlySet<string> => new Set(sections.filter(({ isClosed }) => isClosed).map(({ file }) => file.path))

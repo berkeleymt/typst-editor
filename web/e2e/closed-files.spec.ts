@@ -209,7 +209,7 @@ test('zR also unfolds the files it loads', async ({ startSession }) => {
   await expect(line(page, 'line 20')).toBeVisible()
 })
 
-test('the last file, closed from the row that stays at the top, stays there, and is as high as a line', async ({ startSession }) => {
+test('the last file, closed from the row that stays at the top, stays there, and is as high as before', async ({ startSession }) => {
   const long = (name: string) => Array.from({ length: 120 }, (_, i) => `${name}${i + 1}`).join('\n')
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '' }, 'Alice')
   const { page, session } = alice
@@ -225,9 +225,113 @@ test('the last file, closed from the row that stays at the top, stays there, and
     await expect(line(page, 'b80')).toBeVisible({ timeout: 1000 })
   }).toPass()
   const { x, y } = (await area.boundingBox())!
-  const height = (await line(page, 'b80').boundingBox())!.height
+  const height = (await page.locator('.cm-diff-row').first().boundingBox())!.height
   await page.mouse.click(x + 300, y + 10)
   await expect(closed(page)).toHaveText(/b\.typ/)
   await expect.poll(async () => (await closed(page).boundingBox())!.y).toBeCloseTo(y, 0)
   expect((await closed(page).boundingBox())!.height).toBe(height)
+})
+
+test("a file's name is in line with the text, and stays where it is when it opens", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '', 'chapters/one.typ': '' }, 'Alice')
+  const { page, session } = alice
+  await alice.open('main.typ')
+  await alice.replace('chapters/one.typ', 'One')
+  await alice.commit('Change a file')
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
+  await expect(line(page, 'One')).toBeVisible()
+  const places = async () => {
+    const at = async (text: string) => (await row(page, 'one.typ').getByText(text, { exact: true }).boundingBox())!
+    const [name, folder] = [await at('one.typ'), await at('chapters')]
+    return [name.x, name.y, folder.x, folder.y].map(Math.round)
+  }
+  const open = await places()
+  const text = await line(page, 'One').evaluate((dom) => {
+    const range = document.createRange()
+    range.selectNodeContents(dom)
+    return range.getBoundingClientRect().x
+  })
+  expect(open[0]).toBe(Math.round(text))
+  await row(page, 'one.typ').click()
+  await expect(closed(page)).toHaveCount(1)
+  expect(await places()).toEqual(open)
+})
+
+test('a closed file is as a closed fold to vim', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'first line\nsecond line', 'b.typ': 'closed', 'c.typ': 'third line\nfourth line' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await line(page, 'closed').click()
+  await page.keyboard.type('zc')
+  const isOnBar = async () => {
+    await expect(active(page)).toContainText('b.typ')
+    await expect(page.locator('.cm-fat-cursor').filter({ visible: true })).toHaveCount(0)
+  }
+  const isAt = async (text: string, letter: string) => {
+    await expect(active(page)).toHaveText(text)
+    await expect(page.locator('.cm-fat-cursor')).toHaveText(letter)
+  }
+  await isOnBar()
+  for (const key of ['0', '$', '^', 'w', 'b', 'h', '3w']) {
+    await page.keyboard.type(key)
+    await isOnBar()
+  }
+
+  // Up and down keep the column.
+  await line(page, 'second line').click()
+  await page.keyboard.type('0fdj')
+  await isOnBar()
+  await page.keyboard.type('j')
+  await isAt('third line', ' ')
+  await page.keyboard.type('k$hwk')
+  await isAt('second line', 'd')
+
+  await page.keyboard.type('jl')
+  await expect(active(page)).toHaveText('closed')
+  await page.keyboard.type('zck')
+
+  const selected = page.locator('.cm-diff-selected')
+  await page.keyboard.type('v')
+  await expect(selected).toHaveCount(0)
+  await page.keyboard.type('j')
+  await expect(selected).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(selected).toHaveCount(0)
+
+  // What is in it is never changed from outside.
+  await line(page, 'second line').click()
+  await page.keyboard.type('jdd')
+  await expect(closed(page)).toHaveCount(1)
+  await expect(active(page)).toContainText('b.typ')
+  await line(page, 'second line').click()
+  await page.keyboard.type('Vjjd')
+  await expect.poll(() => alice.savedText('a.typ')).not.toContain('second')
+  await expect.poll(() => alice.savedText('c.typ')).not.toContain('third')
+  expect(await alice.savedText('b.typ')).toBe('closed')
+  await expect(closed(page)).toHaveCount(1)
+  await page.keyboard.type('u')
+  await expect(line(page, 'second line')).toBeVisible()
+  await expect(line(page, 'third line')).toBeVisible()
+  await expect(closed(page)).toHaveCount(1)
+
+  await alice.toggleVim()
+  await line(page, 'second line').click()
+  await page.keyboard.press('ArrowDown')
+  await expect(active(page)).toContainText('b.typ')
+  await expect(page.locator('.cm-cursor-primary')).toHaveCSS('visibility', 'hidden')
+  await page.keyboard.press('ArrowRight')
+  await expect(active(page)).toHaveText('third line')
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowLeft')
+  await expect(active(page)).toHaveText('second line')
+
+  await alice.toggleVim()
+  await line(page, 'second line').click()
+  await page.keyboard.type('jg ')
+  await expect(page.getByRole('tab', { name: 'b.typ', selected: true })).toBeVisible()
 })
