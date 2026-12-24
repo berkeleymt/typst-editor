@@ -8,7 +8,7 @@ export type Section = {
   file: BufferFile
   lines: BufferLine[]
   from: number
-  /** Only its path is shown, in a line of its own. */
+  /** Only its row is shown, as the one character of a line. */
   isClosed?: boolean
   /** The file's text now, which the lines that aren't removed show; not there when a note is shown instead. */
   source?: Source
@@ -141,7 +141,7 @@ export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow =
     const isClosed = closed.has(file.path)
     const source = isClosed ? undefined : sourceNow(file)
     const isSame = before && !before.isTyped && !before.isClosed && !isClosed && isSameFile(before.file, file) && isSameSource(before.source, source) && isSameKind(before.file, file)
-    const lines = isClosed ? [closedLine(file)] : isSame ? before.lines : linesOf(file, source)
+    const lines = isClosed ? [closedLine] : isSame ? before.lines : linesOf(file, source)
     const section = { file, lines, from, source, isClosed }
     sections.push(section)
     from = endOf(section) + 1
@@ -149,7 +149,8 @@ export function sectionsOf(files: BufferFile[], old: Section[] = [], sourceNow =
   return sections
 }
 
-const closedLine = ({ path }: BufferFile): BufferLine => ({ kind: 'file', text: path.replaceAll('\n', ' '), words: [] })
+/** One character, which its row is drawn as, so that it moves and is selected as one. */
+const closedLine: BufferLine = { kind: 'file', text: '▸', words: [] }
 
 /** The paths of the files that are closed. */
 export const closedIn = (sections: Section[]): ReadonlySet<string> => new Set(sections.filter(({ isClosed }) => isClosed).map(({ file }) => file.path))
@@ -506,3 +507,26 @@ function changesOf(section: Section): ShownChange[] {
 /** The changes with any line in a part of the buffer. */
 export const changesIn = (sections: Section[], from: number, to: number) =>
   sectionsBetween(sections, from, to).filter(({ file, isClosed }) => 'now' in file && !isClosed).flatMap((section) => changesOf(section).filter((change) => change.from <= to && change.to >= from))
+
+/** Whether a file that shows no lines of its own changed. */
+function hasChanged(file: BufferFile) {
+  // Search results have notes too, which say nothing of the file.
+  if (file.kind === 'note') return !!(file.id || file.status || file.counts || file.from)
+  // The changes keep a file that was changed back until the next commit.
+  if (file.kind === 'changed') return !!file.from || file.before.text !== file.now.text.toString()
+  return file.kind !== 'same'
+}
+
+/** Where each run of changed lines starts. A closed file that changed is one, and so is a note about one. */
+export const changeStarts = (sections: Section[]) =>
+  sections.flatMap(({ file, lines, from, isClosed }) => {
+    if (isClosed || file.kind === 'note') return hasChanged(file) ? [from] : []
+    const isChanged = (line?: BufferLine) => line?.kind === 'added' || line?.kind === 'removed'
+    const starts: number[] = []
+    let pos = from
+    lines.forEach((line, i) => {
+      if (isChanged(line) && (line.gap || !isChanged(lines[i - 1]))) starts.push(pos)
+      pos += line.text.length + 1
+    })
+    return starts
+  })

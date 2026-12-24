@@ -161,13 +161,15 @@ test('finding goes past closed files, also over several lines and with vim keys'
   await expect(closed(page)).toHaveCount(1)
   const text = await closed(page).evaluate((dom) => {
     const { view } = (dom.closest('.cm-content') as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
-    return view.state.doc.lineAt(view.posAtDOM(dom)).text
+    return view.state.doc.line(3).text
   })
   await page.keyboard.press('ControlOrMeta+f')
   await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.type('a2')
   await expect(matches).toHaveCount(1)
   await page.keyboard.type(`\\n${text}`)
+  // The find field reads what is in it when a key is let go, and the closed file's character has none.
+  await page.keyboard.press('End')
   await expect(matches).toHaveCount(0)
   await page.keyboard.press('Escape')
 
@@ -279,7 +281,7 @@ test('zR also unfolds the files it loads', async ({ startSession }) => {
   await expect(line(page, 'line 20')).toBeVisible()
 })
 
-test('the last file, closed from the row that stays at the top, stays there, and is as high as a line', async ({ startSession }) => {
+test('the last file, closed from the row that stays at the top, stays there, and is as high as before', async ({ startSession }) => {
   const long = (name: string) => Array.from({ length: 120 }, (_, i) => `${name}${i + 1}`).join('\n')
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '' }, 'Alice')
   const { page, session } = alice
@@ -295,9 +297,287 @@ test('the last file, closed from the row that stays at the top, stays there, and
     await expect(line(page, 'b80')).toBeVisible({ timeout: 1000 })
   }).toPass()
   const { x, y } = (await area.boundingBox())!
-  const height = (await line(page, 'b80').boundingBox())!.height
+  const height = (await page.locator('.cm-diff-row').first().boundingBox())!.height
   await page.mouse.click(x + 300, y + 10)
   await expect(closed(page)).toHaveText(/b\.typ/)
   await expect.poll(async () => (await closed(page).boundingBox())!.y).toBeCloseTo(y, 0)
   expect((await closed(page).boundingBox())!.height).toBe(height)
+})
+
+test("a file's name is in line with the text, and stays where it is when it opens", async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '', 'chapters/one.typ': '' }, 'Alice')
+  const { page, session } = alice
+  await alice.open('main.typ')
+  await alice.replace('chapters/one.typ', 'One')
+  await alice.commit('Change a file')
+  const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+  await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
+  await expect(line(page, 'One')).toBeVisible()
+  const places = async () => {
+    const at = async (text: string) => (await row(page, 'one.typ').getByText(text, { exact: true }).boundingBox())!
+    const [name, folder] = [await at('one.typ'), await at('chapters')]
+    return [name.x, name.y, folder.x, folder.y].map(Math.round)
+  }
+  const open = await places()
+  const text = await line(page, 'One').evaluate((dom) => {
+    const range = document.createRange()
+    range.selectNodeContents(dom)
+    return range.getBoundingClientRect().x
+  })
+  expect(open[0]).toBe(Math.round(text))
+  await row(page, 'one.typ').click()
+  await expect(closed(page)).toHaveCount(1)
+  expect(await places()).toEqual(open)
+})
+
+test('a closed file is as a closed fold to vim', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'first line\nsecond line', 'b.typ': 'closed', 'c.typ': 'third line\nfourth line' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await line(page, 'closed').click()
+  await page.keyboard.type('zc')
+  const isOnBar = async () => {
+    await expect(active(page)).toContainText('b.typ')
+    await expect(page.locator('.cm-fat-cursor').filter({ visible: true })).toHaveCount(0)
+  }
+  const isAt = async (text: string, letter: string) => {
+    await expect(active(page)).toHaveText(text)
+    await expect(page.locator('.cm-fat-cursor')).toHaveText(letter)
+  }
+  await isOnBar()
+  for (const key of ['0', '$', '^', 'w', 'b', 'h', '3w']) {
+    await page.keyboard.type(key)
+    await isOnBar()
+  }
+
+  // Up and down keep the column.
+  await line(page, 'second line').click()
+  await page.keyboard.type('0fdj')
+  await isOnBar()
+  await page.keyboard.type('j')
+  await isAt('third line', ' ')
+  await page.keyboard.type('k$hwk')
+  await isAt('second line', 'd')
+
+  await page.keyboard.type('jl')
+  await expect(active(page)).toHaveText('closed')
+  await page.keyboard.type('zck')
+
+  const selected = page.locator('.cm-diff-selected')
+  await page.keyboard.type('v')
+  await expect(selected).toHaveCount(0)
+  await page.keyboard.type('j')
+  await expect(selected).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(selected).toHaveCount(0)
+
+  // What is in it is never changed from outside.
+  await line(page, 'second line').click()
+  await page.keyboard.type('jdd')
+  await expect(closed(page)).toHaveCount(1)
+  await expect(active(page)).toContainText('b.typ')
+  await line(page, 'second line').click()
+  await page.keyboard.type('Vjjd')
+  await expect.poll(() => alice.savedText('a.typ')).not.toContain('second')
+  await expect.poll(() => alice.savedText('c.typ')).not.toContain('third')
+  expect(await alice.savedText('b.typ')).toBe('closed')
+  await expect(closed(page)).toHaveCount(1)
+  await page.keyboard.type('u')
+  await expect(line(page, 'second line')).toBeVisible()
+  await expect(line(page, 'third line')).toBeVisible()
+  await expect(closed(page)).toHaveCount(1)
+
+  await alice.toggleVim()
+  await line(page, 'second line').click()
+  await page.keyboard.press('ArrowDown')
+  await expect(active(page)).toContainText('b.typ')
+  await expect(page.locator('.cm-cursor-primary')).toHaveCSS('visibility', 'hidden')
+  await page.keyboard.press('ArrowRight')
+  await expect(active(page)).toHaveText('third line')
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowLeft')
+  await expect(active(page)).toHaveText('second line')
+
+  await alice.toggleVim()
+  await line(page, 'second line').click()
+  await page.keyboard.type('jg ')
+  await expect(page.getByRole('tab', { name: 'b.typ', selected: true })).toBeVisible()
+})
+
+const BEFORE = { 'a.typ': 'Walrus a1\na2\na3\na4\n', 'b.typ': 'b1\nWalrus b2\nb3\n', 'c.typ': 'Walrus c1\nc2\n' }
+const AFTER = { 'a.typ': 'Walrus a1\na2!\na3\na4!\n', 'b.typ': 'b1\nWalrus b2!\nb3\n', 'c.typ': 'Walrus c1\nc2\nc3\n' }
+
+const changed = {
+  'uncommitted changes': async ({ page, session }: Person) => {
+    for (const [path, data] of Object.entries(AFTER)) expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
+    await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+    await expect.poll(() => canType(page)).toBe(true)
+  },
+  'a commit': async (alice: Person) => {
+    const { page, session } = alice
+    for (const [path, data] of Object.entries(AFTER)) await alice.replace(path, data)
+    await alice.commit('Change three files')
+    const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
+    await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
+  },
+}
+
+for (const [name, show] of Object.entries(changed)) {
+  test(`]c and [c go through the changes of every file, and stop once on a closed one, in ${name}`, async ({ startSession }) => {
+    const [alice] = await startSession(BEFORE, 'Alice')
+    const { page } = alice
+    await alice.useVim()
+    await alice.open('a.typ')
+    await show(alice)
+    const goes = async (keys: string, to: string) => {
+      await page.keyboard.type(keys)
+      await expect(active(page)).toHaveText(to)
+    }
+    await expect(line(page, 'c3')).toBeVisible()
+    await line(page, 'Walrus a1').click()
+
+    // Where a line was replaced, the change starts with the old one.
+    await goes(']c', 'a2')
+    await goes(']c', 'a4')
+    await goes(']c', 'Walrus b2')
+    await goes(']c', 'c3')
+    await goes(']c', 'a2')
+    await goes('[c', 'c3')
+    await goes('[c', 'Walrus b2')
+    await goes('gg3]c', 'Walrus b2')
+
+    await page.keyboard.type('zc')
+    await expect(closed(page)).toHaveCount(1)
+    await expect(active(page)).toContainText('b.typ')
+    await goes('[c', 'a4')
+    await page.keyboard.type(']c')
+    await expect(active(page)).toContainText('b.typ')
+    await goes(']c', 'c3')
+    await page.keyboard.type('[c')
+    await expect(active(page)).toContainText('b.typ')
+    await expect(closed(page)).toHaveCount(1)
+    await page.keyboard.type('zo')
+    await expect(closed(page)).toHaveCount(0)
+    await goes(']c', 'Walrus b2')
+  })
+}
+
+test(']c passes a closed file that was changed back', async ({ startSession }) => {
+  const [alice] = await startSession(BEFORE, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await changed['uncommitted changes'](alice)
+  await line(page, 'Walrus b2!').click()
+  await page.keyboard.type('$x')
+  await expect.poll(() => alice.savedText('b.typ')).toBe(BEFORE['b.typ'])
+  await page.keyboard.type('zc')
+  await expect(closed(page)).toHaveCount(1)
+  await expect(active(page)).toContainText('b.typ')
+  await page.keyboard.type('gg3]c')
+  await expect(active(page)).toHaveText('c3')
+  await page.keyboard.type('[c')
+  await expect(active(page)).toHaveText('a4')
+})
+
+test(']c does nothing in search results, also on a closed file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await views['search results'](alice)
+  await line(page, 'Walrus b1').click()
+  await page.keyboard.type('zM')
+  await expect(closed(page)).toHaveCount(3)
+  await expect(active(page)).toContainText('b.typ')
+  await page.keyboard.type(']c')
+  await page.keyboard.type('j')
+  await expect(active(page)).toContainText('c.typ')
+})
+
+test('macros, finding and shift clicks go by what a closed file shows', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'aa1\naa2', 'b.typ': 'bb1\nbb2\nbb3', 'c.typ': 'cc1\nx\ncc3' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await expect.poll(() => canType(page)).toBe(true)
+  await line(page, 'bb1').click()
+  await page.keyboard.type('zc')
+  await expect(closed(page)).toHaveCount(1)
+  await line(page, 'aa2').click()
+  await page.keyboard.type('qqjljddq')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('bb1\nbb3')
+  await page.keyboard.type('zc')
+  await expect(closed(page)).toHaveCount(1)
+  await line(page, 'aa2').click()
+  await page.keyboard.type('@q')
+  await expect.poll(() => alice.savedText('b.typ')).not.toContain('bb3')
+  expect(await alice.savedText('c.typ')).toBe(files['c.typ'])
+  await line(page, 'bb1').click()
+  await page.keyboard.type('zc')
+  await expect(closed(page)).toHaveCount(1)
+
+  await alice.toggleVim()
+  await line(page, 'aa2').click()
+  await page.keyboard.press('Home')
+  await row(page, 'b.typ').click({ modifiers: ['Shift'], position: { x: 200, y: 16 } })
+  await expect(closed(page)).toHaveCount(1)
+  await expect(page.locator('.cm-diff-selected')).toHaveCount(1)
+
+  await line(page, 'aa1').click()
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.getByRole('checkbox', { name: 'regexp' }).check()
+  await page.getByRole('textbox', { name: 'Find', exact: true }).focus()
+  await page.keyboard.type('^.$')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.cm-searchMatch-selected')).toHaveText('x')
+})
+
+test('changing lines across a closed file leaves the cursor in the text above it', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '', 'b.typ': '', 'c.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': 'first\nsecond\n', 'b.typ': 'shut\n', 'c.typ': 'third\nfourth\n' }
+  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
+  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await line(page, 'shut').click()
+  await page.keyboard.type('zc')
+
+  const isBack = async () => {
+    for (const [path, text] of Object.entries(files)) await expect.poll(() => alice.savedText(path)).toBe(text)
+  }
+  // What is typed in one file is a step after the change in both.
+  const cases = [
+    { keys: 'Vjjc', c: 'fourth\n', undo: 'uu' },
+    { keys: 'Vjc', c: files['c.typ'], undo: 'u' },
+    { keys: 'Vjjjc', c: '', undo: 'uu' },
+  ]
+  for (const { keys, c, undo } of cases) {
+    await line(page, 'second').click()
+    await page.keyboard.type(`${keys}new`)
+    await expect.poll(() => alice.savedText('a.typ')).toBe('first\nnew\n')
+    await expect.poll(() => alice.savedText('c.typ')).toBe(c)
+    expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
+    await page.keyboard.press('Escape')
+    await page.keyboard.type(undo)
+    await isBack()
+  }
+
+  await alice.toggleVim()
+  await line(page, 'second').click()
+  await page.keyboard.press('Home')
+  for (const key of ['ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${key}`)
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('new')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('first\nnew\n')
+  await expect.poll(() => alice.savedText('c.typ')).toBe('fourth\n')
+  expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
 })

@@ -13,7 +13,7 @@ use super::settled::Kept;
 use super::{
     ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER,
     OURS_TRAILER, Open, Replaced, SETTLED_TRAILER, are_trailers, content_entry, entry_at, file_at,
-    file_entry, is_inside, list_files, tree_of, unquoted,
+    file_entry, goes_on, is_inside, list_files, tree_of, unquoted,
 };
 use crate::git::parts;
 
@@ -767,7 +767,11 @@ pub fn body_of(message: &str) -> String {
         "Co-authored-by: ",
         "Signed-off-by: ",
     ];
-    let message = message.replace("\r\n", "\n");
+    let message: Vec<&str> = message
+        .lines()
+        .map(|line| if line.trim().is_empty() { "" } else { line })
+        .collect();
+    let message = message.join("\n");
     let Some((_, body)) = message.trim().split_once("\n\n") else {
         return String::new();
     };
@@ -776,9 +780,18 @@ pub fn body_of(message: &str) -> String {
     if !are_trailers(last) {
         return body.to_owned();
     }
+    let mut is_kept = true;
     let kept: Vec<&str> = last
         .lines()
-        .filter(|line| !FOR_PROGRAMS.iter().any(|start| line.starts_with(start)))
+        .filter(|line| {
+            if !goes_on(line) {
+                is_kept = !FOR_PROGRAMS.iter().any(|start| {
+                    line.get(..start.len())
+                        .is_some_and(|key| key.eq_ignore_ascii_case(start))
+                });
+            }
+            is_kept
+        })
         .collect();
     format!("{text}\n\n{}", kept.join("\n"))
         .trim_matches('\n')
@@ -865,6 +878,12 @@ mod tests {
         assert_eq!(
             body_of("Move\n\nCo-authored-by: Bob <b@c.d>\nReviewed-by: Al"),
             "Reviewed-by: Al"
+        );
+        assert_eq!(body_of("Move\n  \nBob asked."), "Bob asked.");
+        assert_eq!(body_of("Move\n\nCo-Authored-By: Bob <b@c.d>"), "");
+        assert_eq!(
+            body_of("Move\n\nReviewed-by: Al\n and Cy\nSigned-off-by: Bob\n <b@c.d>"),
+            "Reviewed-by: Al\n and Cy"
         );
     }
 
