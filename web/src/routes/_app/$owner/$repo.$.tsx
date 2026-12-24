@@ -677,6 +677,7 @@ function Workspace({ slug }: { slug: string }) {
     switchTo(true)
     // There is nothing to open of a deleted file: its bar is there whatever is open of the files as they are now.
     if (conflict.kind === 'choice' && conflict.mine_deleted) {
+      if (view === 'read') setView('split')
       if (browsed) go(atNow())
       return
     }
