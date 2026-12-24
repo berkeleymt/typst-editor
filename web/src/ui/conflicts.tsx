@@ -1,12 +1,22 @@
 import { type EditorState, type Extension, type Range, StateField } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view'
+import * as stylex from '@stylexjs/stylex'
+import { Button } from 'react-aria-components'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { conflictsIn } from '../lib/conflict-markers'
 import { sectionsIn } from '../lib/multibuffer'
 import { asOwnStep } from '../lib/undo'
-import { Button } from './button'
-import { color, font } from './tokens.stylex'
+import { cls, shared } from './styles'
+import { color, font, radius, text } from './tokens.stylex'
+
+const styles = stylex.create({
+  button: { paddingInline: 8, height: 20, lineHeight: '20px', borderRadius: radius.inner, fontSize: text.small, fontWeight: 500 },
+  mine: { color: color.ok },
+  mineHovered: { backgroundColor: color.okSoft },
+  theirs: { color: color.accentText },
+  theirsHovered: { backgroundColor: color.accentSoft },
+})
 
 type Keep = 'mine' | 'theirs' | 'both'
 /** The lines of a conflict in the editor, each with what it is. */
@@ -72,16 +82,16 @@ class Buttons extends WidgetType {
     }
     const root = createRoot(dom)
     roots.set(dom, root)
+    const [look, hovered] = this.side === 'mine' ? [styles.mine, styles.mineHovered] : [styles.theirs, styles.theirsHovered]
+    const button = (label: string, keep: Keep) => (
+      <Button onPress={then(keep)} className={(s) => cls(styles.button, look, (s.isHovered || s.isPressed) && hovered, s.isFocusVisible && shared.focus)}>
+        {label}
+      </Button>
+    )
     root.render(
       <>
-        <Button size="xs" onPress={then(this.side)}>
-          Use this
-        </Button>
-        {this.side === 'mine' && (
-          <Button size="xs" onPress={then('both')}>
-            Keep both
-          </Button>
-        )}
+        {button('Use this', this.side)}
+        {this.side === 'mine' && button('Keep both', 'both')}
       </>,
     )
     return dom
@@ -131,8 +141,8 @@ const field = StateField.define<DecorationSet>({
 const look = EditorView.theme({
   '.cm-conflictMine': { backgroundColor: color.okSoft },
   '.cm-conflictTheirs': { backgroundColor: color.accentSoft },
-  '.cm-conflictMarker, .cm-conflictMarker *': { color: color.ink3 },
-  '.cm-conflictButtons': { display: 'inline-flex', gap: '4px', marginLeft: '12px', verticalAlign: 'middle', fontFamily: font.ui },
+  '.cm-conflictMarker, .cm-conflictMarker span': { color: color.ink3 },
+  '.cm-conflictButtons': { display: 'inline-flex', gap: '8px', marginLeft: '20px', verticalAlign: 'middle', fontFamily: font.ui },
 })
 
 /** Colors both versions of each conflict in the text, with buttons that settle it. */
