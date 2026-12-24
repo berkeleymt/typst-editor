@@ -12,7 +12,7 @@ use ts_rs::TS;
 
 use super::{
     Documents, Entry, Open, editor_signature, file_at, is_folder,
-    markers::{first_leftover, has_marker, mine_only, with_conflicts, with_mains},
+    markers::{first_leftover, has_marker, is_broken, with_conflicts, with_mains},
     name_after, tree_of, with_entries,
 };
 
@@ -187,8 +187,7 @@ impl Held {
         if let Some(versions) = self.texts(repo) {
             let now = text(repo, now?)?;
             let line = first_leftover(&versions, &self.name, &now)?;
-            let without = mine_only(&now, false);
-            let is_broken = first_leftover(&versions, &self.name, &without).is_some();
+            let is_broken = is_broken(&versions, &self.name, &now);
             return Some(Left::Markers { line, is_broken });
         }
         let is_settled = now == self.theirs || (now.is_none() && self.mine.is_some());

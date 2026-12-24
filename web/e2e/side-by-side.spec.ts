@@ -63,7 +63,7 @@ test('uncommitted changes open a conflict side by side, and broken markers are s
   await expect(page.getByText('The conflict markers are broken')).toBeVisible()
 
   // Also where another one is whole.
-  const whole = '<<<<<<< This session\nmine\n=======\ntheirs\n>>>>>>> main'
+  const whole = '<<<<<<< This session\nmine\n===\n=======\ntheirs\n>>>>>>> main'
   await alice.replace('main.typ', lines(own, [18, whole]))
   await expect(page.getByRole('group', { name: 'Conflict, this session' })).toHaveCount(1)
   await alice.replace('main.typ', lines(own, [2, '<<<<<<<\nfrom here'], [18, whole]))
