@@ -62,39 +62,13 @@ export function recordKey(key: string) {
   registerController.getRegister(macroModeState.latestRegister).pushText(name)
 }
 
-/** Puts back what `.` did before the command that is being typed on a closed file, if that changed nothing. */
-const lastEdits = new WeakMap<CodeMirror, () => void>()
-
-function lastEditOf(cm: CodeMirror) {
-  const vim = cm.state.vim!
-  const { lastInsertModeChanges } = Vim.getVimGlobalState_().macroModeState
-  const { lastEditInputState, lastEditActionCommand } = vim
-  const { changes, visualBlock } = lastInsertModeChanges
-  const { doc } = cm.cm6.state
-  return () => {
-    // It may have gone on to an open file.
-    if (!cm.cm6.state.doc.eq(doc)) return
-    Object.assign(vim, { lastEditInputState, lastEditActionCommand })
-    Object.assign(lastInsertModeChanges, { changes, visualBlock })
-  }
-}
-
 const { handleKey } = Vim
-Vim.handleKey = function (this: typeof Vim, editor, key, origin) {
-  const cm = editor as CodeMirror
-  const { cm6 } = cm
-  // A macro plays its keys without keyboard events.
+// A macro plays its keys without keyboard events.
+Vim.handleKey = function (cm, key, origin) {
+  const { cm6 } = cm as CodeMirror
   if (origin === 'macro' && cm6.state.facet(beforeVim).some((take) => take(cm6, keyNames[key] ?? key))) return true
-  const { head } = cm6.state.selection.main
-  const vim = cm.state.vim
-  if (vim && !vim.insertMode && !vim.visualMode && isInClosed(cm6.state, head, head)) lastEdits.set(cm, lastEditOf(cm))
-  const isHandled = handleKey.call(this, editor, key, origin)
-  if (!cm.state.vim?.insertMode) {
-    lastEdits.get(cm)?.()
-    lastEdits.delete(cm)
-  }
-  return isHandled
-} as typeof handleKey
+  return handleKey.call(this, cm, key, origin)
+}
 
 CodeMirror.prototype.openNotification = function (template, options) {
   const message = template instanceof HTMLElement && (template.matches('.cm-vim-message') ? template : template.querySelector('.cm-vim-message'))
