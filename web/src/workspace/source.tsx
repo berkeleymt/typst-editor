@@ -1,20 +1,20 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { type ComponentProps, type Ref, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
-import { Awareness } from 'y-protocols/awareness'
-import * as Y from 'yjs'
+import type * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
 import type { User } from '../lib/colleagues'
+import { type BufferFile, type FrozenText, unixLines } from '../lib/diff-buffer'
 import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
 import type { LiveFile, SessionSocket } from '../lib/live'
 import { useDataUrl } from '../lib/use-data-url'
 import type { SavedView } from '../lib/tabs'
 import { useResource } from '../lib/use-resource'
-import { typstLanguage } from '../lsp/client'
+import { typstLanguages } from '../lsp/client'
 import { relative } from '../lsp/files'
-import { CodeEditor, type EditorHandle } from '../ui/code-editor'
+import { DiffBuffer, type DiffBufferHandle } from '../ui/diff-buffer'
 import { EmptyState } from '../ui/feedback'
 import { FileText } from '../ui/icons'
 import { personColor } from '../ui/person'
@@ -29,7 +29,7 @@ const styles = stylex.create({
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i
 export const isImage = (path: string) => IMAGE.test(path)
 
-type EditorOptions = Omit<ComponentProps<typeof CodeEditor>, 'handle' | 'text' | 'path' | 'awareness' | 'language' | 'compareTo' | 'saved'> & { savedView: SavedView } & { editor: RefObject<EditorHandle | null> }
+type EditorOptions = Pick<ComponentProps<typeof DiffBuffer>, 'marks' | 'jumps' | 'vimKeys' | 'relativeNumbers' | 'goTo' | 'onCursor' | 'onVimMode'> & { savedView: SavedView; editor: RefObject<DiffBufferHandle | null> }
 
 /** An image as it is at `at`, a `sessionUrl` or a `commitUrl`. */
 export function ImageView({ at, path }: { at: string; path: string }) {
@@ -45,29 +45,22 @@ const NotText = ({ path }: { path: string }) => (
   </EmptyState>
 )
 
-type CommittedProps = EditorOptions & { workspace: string; commit: string; path: string; blob: string }
+type CommittedProps = EditorOptions & { workspace: string; commit: string; path: string; blob: string; readOnly: string }
 
 /** A file as it is at a commit. */
-export function CommittedSource({ workspace, commit, path, blob, savedView, editor, ...options }: CommittedProps) {
+export function CommittedSource({ workspace, commit, path, blob, editor, ...options }: CommittedProps) {
   const { data: text } = useQuery({
     ...fileAtQuery(workspace, commit, path),
     // When the branch moves, the old text stays until the new one is here.
     placeholderData: (old, query) => (query?.queryKey[3] === path ? old : undefined),
   })
-  const shared = useResource(
-    () => {
-      if (typeof text !== 'string') return null
-      const doc = new Y.Doc()
-      doc.getText('content').insert(0, text)
-      return { doc, awareness: new Awareness(doc), id: { path, blob } }
-    },
-    // This stops the awareness's timer too.
-    (shared) => shared?.doc.destroy(),
-    [text],
+  const files = useMemo(
+    (): BufferFile<FrozenText>[] | null => (typeof text === 'string' ? [{ path, kind: 'same', now: { id: { path, blob }, text: unixLines(text), excerpts: 'all' } }] : null),
+    [path, blob, text],
   )
 
   if (text === null) return <NotText path={path} />
-  return shared && <CodeEditor {...options} saved={{ by: savedView, id: shared.id }} handle={editor} path={path} text={shared.doc.getText('content')} awareness={shared.awareness} />
+  return files && <DiffBuffer {...options} isOneFile autoFocus label={path} handle={editor} files={files} />
 }
 
 /** Your name and color, for beside your cursor in other people's editors. */
@@ -93,12 +86,14 @@ type LiveProps = EditorOptions & {
   base: { commit: string; path: string }
   /** Reports the file's live text while it is open, for the preview. */
   onLiveText: (live: { path: string; text: Y.Text } | null) => void
+  /** This person changed something. */
+  onEdit: () => void
   /** Someone renamed the file. */
   onMoved: (to: string) => void
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, savedView, editor, ...options }: LiveProps) {
+export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, onEdit, editor, ...options }: LiveProps) {
   useImperativeHandle(
     handle,
     () => ({
@@ -117,10 +112,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, sa
     placeholderData: (old) => old,
   })
   // tinymist starts when the first Typst file is opened.
-  const language = useMemo(
-    () => (path.endsWith('.typ') ? typstLanguage(socket.workspace, socket.sessionId, path) : undefined),
-    [socket, path],
-  )
+  const language = useMemo(() => (path.endsWith('.typ') ? typstLanguages(socket.workspace, socket.sessionId) : []), [socket, path])
   const { file, state } = useLiveFile(socket, path, onMoved)
   const connection = useSyncExternalStore(socket.subscribe, socket.getConnection)
   const text = state === 'ready' ? file?.text : null
@@ -128,12 +120,10 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, sa
   const document = state === 'ready' ? file?.document?.id : null
 
   const user = useUser()
-  useEffect(() => {
-    if (!awareness) return
-    awareness.setLocalState({ user })
-    // The file may be kept open after this; your cursor isn't in it any more.
-    return () => awareness.setLocalState(null)
-  }, [awareness, user])
+  const files = useMemo(
+    (): BufferFile[] | null => (text && awareness && document ? [{ path, kind: 'same', canEdit: true, now: { id: { document }, text, awareness, excerpts: 'all' } }] : null),
+    [path, text, awareness, document],
+  )
 
   useEffect(() => {
     if (!text) return
@@ -143,7 +133,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, sa
 
   if (state === 'gone') return <NotText path={path} />
   if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
-  return text && awareness && document && <CodeEditor {...options} saved={{ by: savedView, id: { document } }} handle={editor} path={path} text={text} awareness={awareness} language={language} compareTo={original ?? null} />
+  return files && <DiffBuffer key={document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} original={original ?? null} onEdit={onEdit} />
 }
 
 /** A file of the session, open for as long as the component is there. */
