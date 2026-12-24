@@ -295,7 +295,7 @@ test('without editing, and at an older commit, results can only be read', async 
   await expect(openTab(page)).toContainText(log.commit.slice(0, 7))
   await clickLine(page, 'badger again badger')
   await page.keyboard.type('x')
-  await expect(page.getByText('This is an older version, so it can only be read')).toBeVisible()
+  await expect(page.getByText("Commits can't be edited")).toBeVisible()
   await page.getByRole('link', { name: 'Open file a.typ' }).first().click()
   await expect(page).toHaveURL(new RegExp(`a\\.typ\\?commit=${log.commit}$`))
   // Following a link in the results keeps them.

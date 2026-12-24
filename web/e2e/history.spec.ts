@@ -125,7 +125,7 @@ test("a commit's files are one text that can only be read", async ({ startSessio
   const before = await text.locator('.cm-line').allTextContents()
   await text.getByText('Doors open at 7.').click()
   await page.keyboard.type('x')
-  await expect(page.getByText('This is an older version, so it can only be read')).toBeVisible()
+  await expect(page.getByText("Commits can't be edited")).toBeVisible()
   for (const key of ['Enter', 'Backspace', 'Delete', 'Alt+ArrowUp', 'ControlOrMeta+z']) await page.keyboard.press(key)
   expect(await text.locator('.cm-line').allTextContents()).toEqual(before)
 

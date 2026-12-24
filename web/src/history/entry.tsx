@@ -129,7 +129,7 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
           <DiffBuffer
             label={entry.summary}
             files={shown}
-            readOnly="This is an older version, so it can only be read"
+            readOnly={entry.kind === 'commit' ? "Commits can't be edited" : 'This is an older version, so it can only be read'}
             jump={jump}
             savedView={savedView}
             vimKeys={vimKeys}
