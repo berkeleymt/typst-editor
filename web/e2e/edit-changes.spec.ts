@@ -234,6 +234,55 @@ for (const last of ['End', 'New end']) {
   })
 }
 
+test('a selection of a whole line leaves out the next one when someone else joins them', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'a.typ': '' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': 'Alpha\nBravo\nCharlie' })
+  await line(page, 'Alpha').click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await bob.open('a.typ')
+  await bob.page.locator('.cm-line', { hasText: 'Bravo' }).click()
+  await bob.page.keyboard.press('Home')
+  await bob.page.keyboard.press('Backspace')
+  await expect.poll(() => shown(page)).toContain('+AlphaBravo')
+  await page.keyboard.type('X')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('XBravo\nCharlie')
+})
+
+test('a section folds past removed headings and lines that only look like one', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '= First\n= Second\nBody\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await openChanges(alice, { 'a.typ': '= First\nBody\n```\n= Raw\n```\nMore\n= Third\n' })
+  await page.locator('.cm-line').getByText('= First', { exact: true }).click()
+  await page.keyboard.press('Control+Shift+BracketLeft')
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1)
+  await expect(page.locator('.cm-line', { hasText: 'More' })).toHaveCount(0)
+  await expect(page.locator('.cm-line', { hasText: '= Third' })).toBeVisible()
+})
+
+test('a section of a deleted file folds', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A', 'old.typ': '= First\nBody\n= Second\nMore' }, 'Alice')
+  const { page, session: { api } } = alice
+  await alice.open('a.typ')
+  expect((await page.context().request.delete(`${api}/files/old.typ`)).ok()).toBe(true)
+  await page.goto(`${alice.session.page('a.typ')}?changes=old.typ`)
+  await line(page, '= First', 'removed').click()
+  await page.keyboard.press('Control+Shift+BracketLeft')
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1)
+  await expect(page.locator('.cm-line', { hasText: 'Body' })).toHaveCount(0)
+  await expect(line(page, 'More', 'removed')).toBeVisible()
+
+  await alice.fileRow('a.typ').click()
+  await expect(alice.content).toHaveText('A')
+  await page.getByRole('tab', { name: /changes/i }).click()
+  await expect(line(page, 'More', 'removed')).toBeVisible()
+  await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1)
+  await expect(page.locator('.cm-line', { hasText: 'Body' })).toHaveCount(0)
+})
+
 test('the cursor in an empty file stays at its start when text comes in', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'Old' }, 'Alice')
   const { page, session: { api } } = alice

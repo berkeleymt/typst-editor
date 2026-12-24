@@ -443,16 +443,23 @@ export function foldsOver(section: Section, parts: Fold[]): Fold[] {
   })
 }
 
+type RemovedRow = { from: number; at: number; length: number }
+const removed = new WeakMap<Section, RemovedRow[]>()
+
 /** A file's removed lines, with where each is in its old text. */
-function removedRows(section: Section) {
+function removedRows(section: Section): RemovedRow[] {
+  const known = removed.get(section)
+  if (known) return known
   const { file, lines } = section
   if (!('before' in file)) return []
   const starts = [0]
   for (const text of file.before.text.split('\n')) starts.push(starts.at(-1)! + text.length + 1)
-  return rowsOf(section).flatMap(({ index, from }) => {
+  const rows = rowsOf(section).flatMap(({ index, from }) => {
     const { kind, number, text } = lines[index]
     return kind === 'removed' ? { from, at: starts[number! - 1], length: text.length } : []
   })
+  removed.set(section, rows)
+  return rows
 }
 
 /** Where in a file's old text a position in one of its removed lines is; null in other lines. */

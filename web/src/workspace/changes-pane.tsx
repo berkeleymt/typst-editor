@@ -4,7 +4,7 @@ import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, us
 import type * as Y from 'yjs'
 
 import type { SessionView } from '@/lib/api'
-import { type BufferFile, liveTextOf } from '@/lib/diff-buffer'
+import { type BufferFile, liveTextOf, unixLines } from '@/lib/diff-buffer'
 import type { SessionSocket } from '@/lib/live'
 import type { Jumps } from '@/lib/jumps'
 import type { FileMark } from '@/lib/marks'
@@ -137,7 +137,6 @@ type FileProps = {
   onLoaded: Dispatch<SetStateAction<Loaded>>
 }
 
-const unixLines = (text: string | undefined) => text?.replace(/\r\n?/g, '\n')
 const ignore = () => {}
 
 /** Reads one file for the text; draws nothing itself. */
@@ -146,7 +145,7 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
   // Undo still works after leaving and coming back.
   useKeptOpen(socket, isKept ? path : undefined, onMoved)
   // The editor and the shared text have no carriage returns.
-  const [before, after] = [unixLines(savedBefore), unixLines(savedAfter)]
+  const [before, after] = [savedBefore, savedAfter].map((text) => text && unixLines(text))
   const isSameButEndings = before === after && savedBefore !== savedAfter
   const from = change?.kind === 'renamed' ? change.from : undefined
   const canEdit = session.files.some((f) => f.path === path)

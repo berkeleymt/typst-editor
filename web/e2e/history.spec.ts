@@ -987,3 +987,28 @@ for (const editing of [true, false]) {
     await expect(alice.content).toHaveText('three')
   })
 }
+
+test("a commit that isn't there says so without asking again", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page, session } = alice
+  const missing = '0'.repeat(40)
+  let asked = 0
+  page.on('request', (request) => void (request.url().endsWith(`/history/${missing}/files`) && asked++))
+  await page.goto(`${session.page('main.typ')}?commit=${missing}`)
+  await expect(page.getByText("Couldn't open that version")).toBeVisible()
+  expect(asked).toBe(1)
+})
+
+test('an older version still opens when the connection drops while it loads', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page, session } = alice
+  const { commit } = await (await page.context().request.get(`${session.api.replace(/\/sessions\/.*/, '')}/main`)).json()
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
+  await alice.commit('Open earlier')
+  let asked = 0
+  // The first is before the page shows, and nothing asks again for that one.
+  await page.route(`**/history/${commit}/files`, (route) => (++asked <= 2 ? route.abort('connectionfailed') : route.continue()))
+  await page.goto(`${session.page('main.typ')}?commit=${commit}`)
+  await expect(page.locator('.cm-content').first()).toContainText('Doors open at 8.')
+  expect(asked).toBe(3)
+})

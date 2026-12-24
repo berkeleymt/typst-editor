@@ -2,34 +2,43 @@ import { foldAll, foldedRanges, foldEffect, foldService, syntaxTree, unfoldAll, 
 import { EditorState, Facet, type Extension, type Line, type StateEffect } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { type CodeMirror, Vim } from '@replit/codemirror-vim'
-import { ySyncAnnotation } from 'y-codemirror.next'
+
+import { isOnlyRedrawn } from './redrawn'
+
+/** The file at a place, in an editor that shows several: where it ends there, its syntax, and where a place is in its text, null if it isn't. */
+export type FileAt = { end: number; tree: ReturnType<typeof syntaxTree>; offsetOf: (pos: number) => number | null }
+/** Says null for a file that has no headings. */
+export const fileAt = Facet.define<(state: EditorState, at: number) => FileAt | null, ((state: EditorState, at: number) => FileAt | null) | undefined>({ combine: ([find]) => find })
+
+const wholeText = (state: EditorState): FileAt => ({ end: state.doc.length, tree: syntaxTree(state), offsetOf: (pos) => pos })
 
 /** How deep a heading the line is, 1 for `=`; null if it is not a heading. */
 function headingLevel(state: EditorState, line: Line): number | null {
   const found = /^(\s*)(=+)\s/.exec(line.text)
-  if (!found) return null
-  const at = line.from + found[1].length
-  const tree = syntaxTree(state)
+  const file = found && fileOf(state, line)
+  if (!found || !file) return null
+  const at = file.offsetOf(line.from + found[1].length)
   // Raw text and comments can have lines that only look like one. Far down a long file, that isn't known yet.
-  if (at < tree.length && tree.resolveInner(at, 1).name !== 'heading') return null
+  if (at === null || (at < file.tree.length && file.tree.resolveInner(at, 1).name !== 'heading')) return null
   return found[2].length
 }
 
-/** Where the file at a place ends, in an editor that shows several. Null if it has no headings. */
-export const fileEnd = Facet.define<(state: EditorState, at: number) => number | null, ((state: EditorState, at: number) => number | null) | undefined>({ combine: ([end]) => end })
+function fileOf(state: EditorState, { from }: Line) {
+  const find = state.facet(fileAt)
+  return find ? find(state, from) : wholeText(state)
+}
 
 /** Where the section under a heading ends: before the next heading that isn't inside it. Null if the line is no heading. */
 function sectionEnd(state: EditorState, heading: Line): number | null {
   const level = headingLevel(state, heading)
-  const endAt = state.facet(fileEnd)
-  const end = endAt ? endAt(state, heading.from) : state.doc.length
-  if (level === null || end === null) return null
-  for (let n = heading.number + 1; n <= state.doc.lineAt(end).number; n++) {
+  const file = level === null ? null : fileOf(state, heading)
+  if (level === null || !file) return null
+  for (let n = heading.number + 1; n <= state.doc.lineAt(file.end).number; n++) {
     const line = state.doc.line(n)
     const next = headingLevel(state, line)
     if (next !== null && next <= level) return line.from - 1
   }
-  return end
+  return file.end
 }
 
 /** What folding a heading hides. Blank lines before the next section stay, so the headings keep their distance. */
@@ -55,7 +64,7 @@ export function foldOfSection(state: EditorState, at: number, to: number) {
  * hidden, and a new section after it is not.
  */
 const following = EditorState.transactionExtender.of((tr) => {
-  if (!tr.docChanged || !tr.annotation(ySyncAnnotation)) return null
+  if (!tr.docChanged || !isOnlyRedrawn(tr)) return null
   const effects: StateEffect<unknown>[] = []
   foldedRanges(tr.startState).between(0, tr.startState.doc.length, (start, end) => {
     const from = tr.changes.mapPos(start, 1)
