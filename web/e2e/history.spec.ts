@@ -326,13 +326,15 @@ test("a commit's header has its whole message, and who, when and how much below 
   const message = `Say when the doors open, ${'and where to wait, '.repeat(12)}and who to ask`
   await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\nAsk Bob.\n')
   await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
-  await alice.commit(message)
+  const body = 'Bob asked for this.\n\nThe rooms:\n- North\n- South'
+  await alice.commit(`${message}\n\n${body}`)
   await openList(page)
   await version(page, message).click()
 
   const header = page.getByRole('article', { name: message }).locator('header').first()
   const title = header.getByRole('heading', { name: message })
   expect(await title.evaluate((dom) => dom.scrollWidth <= dom.clientWidth && dom.scrollHeight <= dom.clientHeight)).toBe(true)
+  expect(await header.getByRole('paragraph').innerText()).toBe(body)
   const about = header.locator('> div').last()
   await expect(about).toHaveText(/Alice, Today at \d+:\d\d [AP]M[0-9a-f]{7}2 changed files\+3−2$/)
   const [top, below, more] = await Promise.all([title, about, header.getByRole('button', { name: 'More actions' })].map(async (part) => (await part.boundingBox())!))
@@ -676,6 +678,9 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   await page.getByRole('button', { name: 'File history' }).click()
   await versions(page).waitFor()
   await look(page, 'Settle both')
+  // The other file is as it was on main.
+  await expect(shown(page).locator('header').first()).toContainText('1 changed file+')
+  await expect(shown(page).locator('header').first()).not.toContainText('Settled-conflict')
   await expect(shown(page).getByRole('button', { name: 'Restore file main.typ' })).toBeEnabled()
   await shown(page).getByRole('button', { name: 'chapters/rooms.typ Resolved a conflict' }).click()
   const ours = shown(page).getByRole('group', { name: 'Alice' }).last()
@@ -781,7 +786,8 @@ test("an old file that doesn't compile doesn't show another file's pages", async
 test('an older version can be chosen and read in a short window', async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\n')
-  await alice.commit('Add the doors')
+  const message = `Add the doors ${'and where to wait, '.repeat(40)}and who to ask`
+  await alice.commit(message)
   await alice.replace('main.typ', '= Handbook\n\nDoors open at 8.\n')
   await alice.commit('Open later')
 
@@ -789,8 +795,8 @@ test('an older version can be chosen and read in a short window', async ({ start
   await page.setViewportSize({ width: 1100, height: 270 })
   await openHistory(alice)
   await expect(version(page, 'Open later')).toBeInViewport({ ratio: 1 })
-  await look(page, 'Add the doors')
-  await expect(shown(page).getByRole('heading', { name: 'Add the doors' })).toBeVisible()
+  await look(page, message)
+  await expect(shown(page).getByRole('heading', { name: message })).toBeVisible()
   await shown(page).getByText('Doors open at 7.').scrollIntoViewIfNeeded()
   await expect(shown(page).getByText('Doors open at 7.')).toBeInViewport({ ratio: 1 })
 })

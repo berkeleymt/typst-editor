@@ -26,7 +26,10 @@ const styles = stylex.create({
   header: { display: 'flex', flexDirection: 'column', gap: 4, flexShrink: 0, paddingBlock: 8, paddingInlineStart: 12, paddingInlineEnd: 6, borderBottomWidth: 1, borderColor: color.line },
   // In a narrow pane the buttons go below the message.
   top: { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: 12, rowGap: 4 },
-  title: { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0, maxHeight: 160, overflowY: 'auto', paddingBlock: 2, fontWeight: 600, overflowWrap: 'anywhere' },
+  // It leaves room for the files in a short window.
+  message: { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0, maxHeight: 'min(160px, 20vh)', overflowY: 'auto', paddingBlock: 2, overflowWrap: 'anywhere' },
+  title: { fontWeight: 600 },
+  body: { marginBlockStart: 4, whiteSpace: 'pre-wrap' },
   actions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, marginInlineStart: 'auto' },
   about: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 2, color: color.ink3, fontSize: text.small },
   by: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
@@ -101,7 +104,10 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
     <article aria-label={entry.summary} {...stylex.props(styles.root)}>
       <header {...stylex.props(styles.header)}>
         <div {...stylex.props(styles.top)}>
-          <h2 {...stylex.props(styles.title)}>{entry.summary}</h2>
+          <div {...stylex.props(styles.message)}>
+            <h2 {...stylex.props(styles.title)}>{entry.summary}</h2>
+            {entry.kind === 'commit' && entry.body && <p {...stylex.props(styles.body)}>{entry.body}</p>}
+          </div>
           <div {...stylex.props(styles.actions)}>
             {entry.kind === 'commit' && restore && (
               <Menu
@@ -124,9 +130,9 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
             </span>
           </span>
           {entry.kind === 'commit' && <span>{entry.id.slice(0, 7)}</span>}
-          {files.length > 0 && (
+          {entry.files.length > 0 && (
             <span>
-              {files.length} changed {files.length === 1 ? 'file' : 'files'}
+              {entry.files.length} changed {entry.files.length === 1 ? 'file' : 'files'}
             </span>
           )}
           {entry.kind === 'commit' && <LineCounts {...totalLines(Object.values(entry.lines))} />}

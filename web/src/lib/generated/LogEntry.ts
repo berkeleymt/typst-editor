@@ -24,7 +24,11 @@ joins: string | null,
 /**
  * Seconds since the Unix epoch.
  */
-time: number, author: LogAuthor, summary: string, files: Array<ChangedFile>, 
+time: number, author: LogAuthor, summary: string, 
+/**
+ * What the description says after its first paragraph, which is the summary.
+ */
+body: string, files: Array<ChangedFile>, 
 /**
  * What the file asked about was called in it, or what it was moved
  * away from; `null` when not asking about one.
