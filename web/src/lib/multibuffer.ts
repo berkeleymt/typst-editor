@@ -1,6 +1,6 @@
 /** Many files as one text to read and edit: what an editor's state holds of them, and what a change to it does. */
 import { foldedRanges, foldEffect, unfoldEffect } from '@codemirror/language'
-import { ChangeSet, EditorSelection, EditorState, type SelectionRange, StateEffect, StateField, type Text, Transaction, type TransactionSpec } from '@codemirror/state'
+import { ChangeSet, EditorSelection, EditorState, MapMode, type SelectionRange, StateEffect, StateField, type Text, Transaction, type TransactionSpec } from '@codemirror/state'
 import type { DecorationSet } from '@codemirror/view'
 import type * as Y from 'yjs'
 
@@ -116,7 +116,11 @@ function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isE
     const isEnd = isStart && pos > other
     const place = move(pos, isEnd)
     // At the start of a line, it stays with that line when others come above it.
-    return (place && positionOf(next, place)) ?? changes.mapPos(at, isStart && !isEnd ? 1 : -1)
+    const shown = place && positionOf(next, place)
+    if (shown !== null) return shown
+    const lastLine = isEnd ? changes.mapPos(at - 1, -1, MapMode.TrackBefore) : null
+    if (lastLine !== null) return Math.min(changes.apply(state.doc).lineAt(lastLine).to + 1, changes.newLength)
+    return changes.mapPos(at, isStart && !isEnd ? 1 : -1)
   }
   const ranges = selection.ranges.map(({ anchor, head }) => {
     const [a, h] = [to(anchor, head), to(head, anchor)]
