@@ -62,17 +62,20 @@ export function recordKey(key: string) {
   registerController.getRegister(macroModeState.latestRegister).pushText(name)
 }
 
-/** What `.` did before the command that is being typed on a closed file. */
+/** Puts back what `.` did before the command that is being typed on a closed file, if that changed nothing. */
 const lastEdits = new WeakMap<CodeMirror, () => void>()
 
 function lastEditOf(cm: CodeMirror) {
   const vim = cm.state.vim!
   const { lastInsertModeChanges } = Vim.getVimGlobalState_().macroModeState
   const { lastEditInputState, lastEditActionCommand } = vim
-  const { changes } = lastInsertModeChanges
+  const { changes, visualBlock } = lastInsertModeChanges
+  const { doc } = cm.cm6.state
   return () => {
+    // It may have gone on to an open file.
+    if (!cm.cm6.state.doc.eq(doc)) return
     Object.assign(vim, { lastEditInputState, lastEditActionCommand })
-    lastInsertModeChanges.changes = changes
+    Object.assign(lastInsertModeChanges, { changes, visualBlock })
   }
 }
 
@@ -86,7 +89,6 @@ Vim.handleKey = function (this: typeof Vim, editor, key, origin) {
   const vim = cm.state.vim
   if (vim && !vim.insertMode && !vim.visualMode && isInClosed(cm6.state, head, head)) lastEdits.set(cm, lastEditOf(cm))
   const isHandled = handleKey.call(this, editor, key, origin)
-  // Nothing was changed there for `.` to do again.
   if (!cm.state.vim?.insertMode) {
     lastEdits.get(cm)?.()
     lastEdits.delete(cm)

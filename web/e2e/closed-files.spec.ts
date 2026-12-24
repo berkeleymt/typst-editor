@@ -562,6 +562,24 @@ test('a closed file has no part in what . repeats, or in how a selection across 
   }
   expect(await alice.savedText('b.typ')).toBe(FILES['b.typ'])
   await line(page, 'a2').click()
+  await page.keyboard.type('A!')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jgi?')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('.')
+  // Typed in the open file, so this is what is repeated.
+  await expect.poll(() => alice.savedText('a.typ')).toMatch(/\?\?/)
+
+  await page.keyboard.type('gg0')
+  await page.keyboard.press('Control+v')
+  await page.keyboard.type('jI#')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jji')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('gg0.')
+  await expect.poll(() => alice.savedText('a.typ')).toMatch(/^##Walrus a1\n##a2/)
+
+  await line(page, 'a2').click()
   await page.keyboard.type('Vjj')
   await expect(page.locator('.cm-diff-header .cm-diff-row').last()).toHaveCSS('user-select', 'none')
 })
