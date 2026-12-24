@@ -846,6 +846,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     typstData,
     // Before the search keys, one of which is Ctrl+G too.
     keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }]),
+||||||| 10302a0
     editorSetup,
     numbers,
     folding,
