@@ -44,6 +44,7 @@ type Props = {
   openedFor: OpenedFor | null
   savedView: SavedView
   vimKeys: boolean
+  relativeNumbers: boolean
   onVimMode: (mode: string) => void
   onShowFile: (path: string) => void
   /** Opens the list of uncommitted changes, with a file behind it if there is one. */
@@ -51,7 +52,7 @@ type Props = {
 }
 
 /** What one commit changed, or one saved text, as one text to read. */
-export function Entry({ slug, entry, openedFor, savedView, vimKeys, onVimMode, onShowFile, onOpenChanges }: Props) {
+export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpenChanges }: Props) {
   const { restore: put, undo: takeBack, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
@@ -129,6 +130,7 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, onVimMode, o
             jump={jump}
             savedView={savedView}
             vimKeys={vimKeys}
+            relativeNumbers={relativeNumbers}
             onVimMode={onVimMode}
             onUndo={undo && !isRestoring ? ({ path, lines }) => undo({ path, commit: entry.id, change: lines }) : undefined}
             header={({ path }) => {

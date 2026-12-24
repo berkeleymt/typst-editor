@@ -5,6 +5,7 @@ import * as Y from 'yjs'
 
 import { onceCommandEnds, onceForAllCursors } from './cursors'
 
+type Item = { meta: Map<unknown, unknown> }
 type Undo = { undo(): unknown; redo(): unknown; stopCapturing(): void; captureTimeout: number }
 const undoManager = Facet.define<Undo, Undo | undefined>({ combine: (all) => all[0] })
 
@@ -15,15 +16,15 @@ const managers = new WeakMap<Y.Text, Y.UndoManager>()
 
 /** Counts the edits, so that undo can go back through several files in the order they were made. */
 let edits = 0
-let grouped: Y.Text[] | null = null
+let grouped: { texts: Y.Text[]; added: (item: Item) => void } | null = null
 const EDIT = 'edit'
 /** The texts changed in the same step, which are undone together even if some aren't shown any more. */
 const TEXTS = 'texts'
 const editOf = (stack: Y.UndoManager['undoStack']) => (stack.at(-1)?.meta.get(EDIT) as number | undefined) ?? 0
 
 /** Makes everything `change` does part of the last edit, which is in these texts. */
-function asOneEdit(texts: Y.Text[], change: () => void) {
-  grouped = texts
+function asOneEdit(texts: Y.Text[], added: (item: Item) => void, change: () => void) {
+  grouped = { texts, added }
   try {
     change()
   } finally {
@@ -38,9 +39,12 @@ export function undoManagerFor(text: Y.Text) {
     managers.set(text, (manager = new Y.UndoManager(text, { captureTimeout: PAUSE })))
     const stamp = ({ stackItem }: { stackItem: Y.UndoManager['undoStack'][number] }) => {
       stackItem.meta.set(EDIT, grouped ? edits : ++edits)
-      stackItem.meta.set(TEXTS, grouped ?? [text])
+      stackItem.meta.set(TEXTS, grouped?.texts ?? [text])
     }
-    manager.on('stack-item-added', stamp)
+    manager.on('stack-item-added', (event: { stackItem: Y.UndoManager['undoStack'][number] }) => {
+      stamp(event)
+      grouped?.added(event.stackItem)
+    })
     manager.on('stack-item-updated', stamp)
   }
   return manager
@@ -52,6 +56,8 @@ export class UndoAcross {
   /** The texts of the last edit, and the command it was part of. */
   private last: { texts: Y.Text[]; command?: object } = { texts: [] }
   private timeout = PAUSE
+  /** Is told of each new step. */
+  added: (item: Item) => void = () => {}
   constructor(texts: () => Y.Text[]) {
     this.texts = texts
   }
@@ -63,13 +69,15 @@ export class UndoAcross {
     if (!newest || last(newest) === 0) return
     const together = (stackOf(newest).at(-1)!.meta.get(TEXTS) as Y.Text[]).filter((text) => last(text) === last(newest))
     edits++
-    asOneEdit(together, () => together.forEach((text) => undoManagerFor(text)[direction]()))
+    const undone: (Item | null)[] = []
+    asOneEdit(together, this.added, () => together.forEach((text) => undone.push(undoManagerFor(text)[direction]())))
+    return undone[0]
   }
   undo() {
-    this.step('undo')
+    return this.step('undo')
   }
   redo() {
-    this.step('redo')
+    return this.step('redo')
   }
   stopCapturing() {
     for (const text of this.texts()) undoManagerFor(text).stopCapturing()
@@ -95,7 +103,7 @@ export class UndoAcross {
     }
     const { texts } = this.last
     texts.push(...changed.filter((text) => !texts.includes(text)))
-    asOneEdit(texts, change)
+    asOneEdit(texts, this.added, change)
     for (const text of this.texts()) {
       if (texts.includes(text)) continue
       // As in one text, there is nothing to redo after a new edit. The next edit there is a new step, as this one comes before it.
@@ -108,9 +116,7 @@ export class UndoAcross {
 /** Where several cursors were, in terms that hold while others edit. */
 type Cursors = { text: Y.Text; ranges: { anchor: Y.RelativePosition; head: Y.RelativePosition }[]; mainIndex: number }
 
-function cursorsIn(text: Y.Text, { ranges, mainIndex }: EditorSelection): Cursors | undefined {
-  // The binding to Yjs puts a single one back itself.
-  if (ranges.length === 1) return
+function cursorsIn(text: Y.Text, { ranges, mainIndex }: EditorSelection): Cursors {
   const at = (pos: number) => Y.createRelativePositionFromTypeIndex(text, pos)
   return { text, ranges: ranges.map(({ anchor, head }) => ({ anchor: at(anchor), head: at(head) })), mainIndex }
 }
@@ -131,41 +137,79 @@ function onCharacters({ doc }: EditorState, { ranges, mainIndex }: EditorSelecti
   )
 }
 
-/** Remembers with each undo step where several cursors were before it, in an editor that holds just `text`. */
-export const cursorSteps = (text: Y.Text) =>
-  ViewPlugin.define((view) => {
-    const manager = undoManagerFor(text)
-    let before: Cursors | undefined
-    const added = ({ stackItem }: { stackItem: { meta: Map<unknown, unknown> } }) => {
+/** How an editor writes down where its cursors are, and finds them again. */
+type Keeper<T> = {
+  save: (state: EditorState, selection: EditorSelection) => T
+  find: (state: EditorState, saved: T) => EditorSelection | null
+  /** Calls `added` with each new step until what it returns is called. */
+  listen: (added: (item: Item) => void) => () => void
+  /** Whether the shared text doesn't have the last change yet. */
+  isBefore: (state: EditorState) => boolean
+}
+
+/** Remembers with each undo step where several cursors were before it. `key` is what editors that can read each other's have in common. */
+function cursorsWith<T>(key: object, { save, find, listen, isBefore }: Keeper<T>) {
+  return ViewPlugin.define((view) => {
+    let before: T | undefined
+    // A single one is put back without this.
+    const several = (state: EditorState, selection: EditorSelection) => (selection.ranges.length > 1 ? save(state, selection) : undefined)
+    const stop = listen(({ meta }) => {
       // More typing in the same step doesn't move where it began.
-      if (!stackItem.meta.has(cursorSteps)) stackItem.meta.set(cursorSteps, before)
-    }
-    const remember = () => (before = cursorsIn(text, getCM(view)?.virtualSelection ?? view.state.selection))
-    remembering.set(view, remember)
-    manager.on('stack-item-added', added)
+      if (!meta.has(key)) meta.set(key, before)
+    })
+    remembering.set(view, {
+      remember: () => (before = several(view.state, getCM(view)?.virtualSelection ?? view.state.selection)),
+      cursorsBefore: ({ meta }) => (meta.get(key) ? find(view.state, meta.get(key) as T) : null),
+    })
     return {
-      // Before the change reaches `text`, as this comes before the binding to Yjs.
       update({ docChanged, startState }) {
-        if (text.length !== startState.doc.length) return
+        if (!isBefore(startState)) return
         // Vim goes through several cursors by selecting each alone, which isn't where they were.
         const isOneOfMany = startState.selection.ranges.length === 1 && getCM(view)?.virtualSelection
-        if (docChanged ? !isOneOfMany : startState.selection.ranges.length > 1) before = cursorsIn(text, startState.selection)
+        if (docChanged ? !isOneOfMany : startState.selection.ranges.length > 1) before = several(startState, startState.selection)
       },
-      destroy: () => manager.off('stack-item-added', added),
+      destroy: stop,
     }
   })
-const remembering = new WeakMap<EditorView, () => void>()
+}
+const remembering = new WeakMap<EditorView, { remember: () => void; cursorsBefore: (item: Item) => EditorSelection | null }>()
+
+/** For an editor that holds just `text`. */
+export const cursorSteps = (text: Y.Text) =>
+  cursorsWith<Cursors>(cursorSteps, {
+    save: (_, selection) => cursorsIn(text, selection),
+    find: (_, cursors) => selectionFrom(cursors),
+    listen: (added) => {
+      const manager = undoManagerFor(text)
+      const onAdded = ({ stackItem }: { stackItem: Item }) => added(stackItem)
+      manager.on('stack-item-added', onAdded)
+      return () => manager.off('stack-item-added', onAdded)
+    },
+    // This comes before the binding to Yjs.
+    isBefore: (state) => text.length === state.doc.length,
+  })
+
+/** For one that shows several texts. */
+export const cursorStepsAcross = <T,>(undo: UndoAcross, places: Pick<Keeper<T>, 'save' | 'find'>) =>
+  cursorsWith<T>(cursorStepsAcross, {
+    ...places,
+    listen: (added) => {
+      undo.added = added
+      return () => void (undo.added = () => {})
+    },
+    isBefore: () => true,
+  })
 
 /** Undoes or redoes one step. Returns where several cursors were put, if they were. */
 function step(view: EditorView, direction: 'undo' | 'redo') {
   const manager = view.state.facet(undoManager)
   if (!manager) return
-  remembering.get(view)?.()
-  const undone = manager[direction]() as { meta: Map<unknown, unknown> } | null | undefined
-  const cursors = undone?.meta.get(cursorSteps) as Cursors | undefined
-  if (!cursors) return
+  const cursors = remembering.get(view)
+  cursors?.remember()
+  const undone = manager[direction]() as Item | null | undefined
+  const restored = undone && cursors?.cursorsBefore(undone)
+  if (!restored) return
   const vim = getCM(view)?.state.vim
-  const restored = selectionFrom(cursors)
   const selection = vim && !vim.insertMode ? onCharacters(view.state, restored) : restored
   view.dispatch({ selection, scrollIntoView: true })
   return selection

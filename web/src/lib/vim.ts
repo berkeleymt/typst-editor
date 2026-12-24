@@ -1,9 +1,11 @@
 /** What the vim extension leaves out or words badly: `gd`, and its messages, which it all shows in red. */
 import { jumpToDefinition } from '@codemirror/lsp-client'
+import { type EditorState, Facet } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
 import { jumpsOf } from './jumps'
+import { rowAtTop } from './view'
 
 const PROBLEM = /^(\w*Error:|Invalid |No |Not |Unknown |Argument |Regular Expression missing|Substitutions should)/
 
@@ -70,6 +72,64 @@ jumpList.move = (cm, by) => {
   const offset = stateOf(cm).facet(jumpsOf)?.walk(stateOf(cm), by)
   // Only its place is looked at.
   return offset === undefined ? undefined : ({ find: () => cm.posFromIndex(offset) } as ReturnType<typeof jumpList.move>)
+}
+
+/** Where the line with this number starts, in an editor whose line numbers aren't those of its text. */
+export const lineNumbered = Facet.define<(state: EditorState, number: number) => number, ((state: EditorState, number: number) => number) | undefined>({ combine: ([start]) => start })
+
+/** The line in the whole text that `number` stands for. */
+function lineOf({ state }: EditorView, number: number) {
+  const start = state.facet(lineNumbered)
+  return start ? state.doc.lineAt(start(state, number)).number : Math.min(Math.max(number, 1), state.doc.lines)
+}
+
+const firstWordOf = (cm: CodeMirror, line: number) => new CodeMirror.Pos(line, Math.max(cm.getLine(line).search(/\S/), 0))
+
+type MotionArgs = { forward?: boolean; repeat: number; repeatIsExplicit?: boolean; toJumplist?: boolean }
+Vim.defineMotion('moveToLineOrEdgeOfDocument', (cm: CodeMirror, _head: unknown, { forward, repeat, repeatIsExplicit, toJumplist }: MotionArgs) => {
+  if (!repeatIsExplicit) return firstWordOf(cm, forward ? cm.lastLine() : cm.firstLine())
+  // `:5` comes here too, but not into the jump list, and its line was found already.
+  return firstWordOf(cm, (toJumplist ? lineOf(cm.cm6, repeat) : Math.min(Math.max(repeat, 1), cm.lineCount())) - 1)
+})
+
+/** How much of the top is covered, as by a header. */
+const coveredAt = (view: EditorView) => Math.max(0, ...view.state.facet(EditorView.scrollMargins).map((margins) => margins(view)?.top ?? 0))
+
+Vim.defineMotion('moveToTopLine', (cm: CodeMirror, _head: unknown, { repeat }: MotionArgs) => {
+  const { doc } = cm.cm6.state
+  const top = doc.lineAt(rowAtTop(cm.cm6, coveredAt(cm.cm6) + 6)).number
+  return firstWordOf(cm, Math.min(top + repeat - 1, doc.lines) - 1)
+})
+
+Vim.defineAction('scrollToCursor', ({ cm6: view }: CodeMirror, { position }: { position?: string }) => {
+  const y = position === 'top' ? 'start' : position === 'bottom' ? 'end' : 'center'
+  view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y, yMargin: 0 }) })
+})
+
+const LINES = /^(:*\s*)(\d+)?([^,\d\sa-zA-Z]*(?:[+-]\d*)*)(?:(,)(\d+)?)?/
+
+const { openDialog } = CodeMirror.prototype
+
+// The numbers in `:5,10d` are read deep inside the extension, and it keeps what was typed for its history.
+CodeMirror.prototype.openDialog = function (template, callback, options) {
+  const isCommand = template instanceof HTMLElement && template.textContent?.startsWith(':')
+  if (!isCommand || !callback || !this.cm6.state.facet(lineNumbered)) return openDialog.call(this, template, callback, options)
+  const inText = (command: string) =>
+    command.replace(LINES, (_, start, from, more, comma, to) => [start, from && lineOf(this.cm6, Number(from)), more, comma, to && lineOf(this.cm6, Number(to))].join(''))
+  const run = (command: string, ...rest: unknown[]) => {
+    const { StringStream } = CodeMirror
+    CodeMirror.StringStream = class extends StringStream {
+      constructor(text: string) {
+        super(text === command ? inText(text) : text)
+      }
+    } as typeof StringStream
+    try {
+      return callback(command, ...rest)
+    } finally {
+      CodeMirror.StringStream = StringStream
+    }
+  }
+  return openDialog.call(this, template, run, options)
 }
 
 /** The editor a definition was last asked for in. */

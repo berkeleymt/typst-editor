@@ -84,6 +84,8 @@ function lineChanges(old: Section[], next: Section[]): Change[] {
 }
 
 const isRedrawn = Annotation.define<boolean>()
+/** Shows what is in the files, and not what was just typed here. */
+export const isOnlyRedrawn = (tr: Transaction) => !!tr.annotation(isRedrawn) && !tr.effects.some((effect) => effect.is(typed))
 
 /** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes; `isEnd` is for the end of selected whole lines. */
 function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, sourceNow = sourceOf } = {}): TransactionSpec {

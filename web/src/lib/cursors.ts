@@ -5,6 +5,8 @@ import { type Command, EditorView, type KeyBinding, type ViewUpdate } from '@cod
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 import { ySyncAnnotation } from 'y-codemirror.next'
 
+import { isOnlyRedrawn } from './multibuffer'
+
 /** The word at `pos`, or the punctuation there if there is no word, as in Zed. */
 function wordOrPunctuationAt(state: EditorState, pos: number): SelectionRange | null {
   const word = state.wordAt(pos)
@@ -75,7 +77,7 @@ CodeMirror.prototype.on = function (type, listener) {
 // Vim takes every change in insert mode as typed, so `.` repeated what colleagues had typed meanwhile too.
 CodeMirror.prototype.onChange = function (update: ViewUpdate) {
   onChange.call(this, update)
-  if (this.curOp && update.transactions.some((transaction) => transaction.annotation(ySyncAnnotation))) {
+  if (this.curOp && update.transactions.some((transaction) => transaction.annotation(ySyncAnnotation) || isOnlyRedrawn(transaction))) {
     this.curOp.change = this.curOp.lastChange = undefined
   }
 }

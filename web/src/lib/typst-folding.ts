@@ -1,5 +1,5 @@
 import { foldAll, foldedRanges, foldEffect, foldService, syntaxTree, unfoldAll, unfoldCode, unfoldEffect } from '@codemirror/language'
-import { EditorState, type Extension, type Line, type StateEffect } from '@codemirror/state'
+import { EditorState, Facet, type Extension, type Line, type StateEffect } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { type CodeMirror, Vim } from '@replit/codemirror-vim'
 import { ySyncAnnotation } from 'y-codemirror.next'
@@ -15,16 +15,21 @@ function headingLevel(state: EditorState, line: Line): number | null {
   return found[2].length
 }
 
+/** Where the file at a place ends, in an editor that shows several. Null if it has no headings. */
+export const fileEnd = Facet.define<(state: EditorState, at: number) => number | null, ((state: EditorState, at: number) => number | null) | undefined>({ combine: ([end]) => end })
+
 /** Where the section under a heading ends: before the next heading that isn't inside it. Null if the line is no heading. */
 function sectionEnd(state: EditorState, heading: Line): number | null {
   const level = headingLevel(state, heading)
-  if (level === null) return null
-  for (let n = heading.number + 1; n <= state.doc.lines; n++) {
+  const endAt = state.facet(fileEnd)
+  const end = endAt ? endAt(state, heading.from) : state.doc.length
+  if (level === null || end === null) return null
+  for (let n = heading.number + 1; n <= state.doc.lineAt(end).number; n++) {
     const line = state.doc.line(n)
     const next = headingLevel(state, line)
     if (next !== null && next <= level) return line.from - 1
   }
-  return state.doc.length
+  return end
 }
 
 /** What folding a heading hides. Blank lines before the next section stay, so the headings keep their distance. */

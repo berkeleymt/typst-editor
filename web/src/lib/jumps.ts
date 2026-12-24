@@ -1,6 +1,7 @@
 import { type EditorState, Facet, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
+/** `path` can also be the key of a tab that shows several files. */
 type Jump = { path: string; offset: number }
 /** `version` is the commit whose files these are, if they aren't the current ones. `shown` is the one on screen. */
 type Files = { version?: string; shown?: string; has: (path: string) => boolean; open: (path: string) => void }
@@ -15,6 +16,7 @@ export class Jumps {
   /** The place gone back to; the end of the list when at none of them. */
   private index = 0
   private path = ''
+  private isTab = false
   private view: EditorView | undefined
   /** The place in another file that is being opened. */
   private next: Jump | null = null
@@ -47,10 +49,12 @@ export class Jumps {
     return Math.min(offset, length)
   }
 
-  /** `view` is where jumps are made from now on. */
-  follow(view: EditorView, path: string) {
+  /** `view` is where jumps are made from now on. With `isTab` it goes back by itself to how it was left. */
+  follow(view: EditorView, path: string, isTab = false) {
+    if (isTab && this.next?.path === path) this.next = null
     this.view = view
     this.path = path
+    this.isTab = isTab
   }
 
   /** Remembers a place in the open file as one to go back to. */
@@ -75,7 +79,11 @@ export class Jumps {
   leaveFor(path: string | undefined) {
     if (this.next && this.next.path === path) return
     this.next = null
-    if (this.view && path !== this.path) this.add(this.view.state, this.view.state.selection.main.head)
+    if (!this.view || path === this.path) return
+    const { head } = this.view.state.selection.main
+    // Its files can be others when it comes back, so only how it was left is a place to go to.
+    if (this.isTab) this.put(head, () => true)
+    else this.add(this.view.state, head)
   }
 
   /** Goes `by` places forward, or back when negative. Gives the offset when that is in the open file, and otherwise opens the other one. */

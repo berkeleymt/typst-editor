@@ -43,7 +43,7 @@ import { endEditing, foldersKey, type Present } from '@/lib/live'
 import { nameOf } from '@/lib/paths'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
-import { movedAddress, TabList } from '@/lib/tabs'
+import { allTabs, movedAddress, TabList } from '@/lib/tabs'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { DraftAhead } from '@/lib/use-drafted-description'
 import { documentsAmong, usersOf } from '@/lib/uses'
@@ -161,6 +161,8 @@ function saveAs(name: string, bytes: ArrayBuffer) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
 }
 const never = () => () => {}
+/** What the jump list calls a tab: its file, if it is one. */
+const jumpKey = (address: Address) => (address.show.kind === 'file' ? address.show.path : keyOf(address))
 const nobody: Present[] = []
 function aboutOf(history: string): HistoryAbout {
   if (history === '/') return { kind: 'all' }
@@ -314,8 +316,7 @@ function Workspace({ slug }: { slug: string }) {
 
   /** Shows something else: the passing tab goes to it, unless it has a tab. */
   function open(next: Address | null) {
-    const path = next?.show.kind === 'file' ? next.show.path : undefined
-    if (!next || (path && next.commit === commit)) jumps.leaveFor(path)
+    if (!next || next.commit === commit) jumps.leaveFor(next ? jumpKey(next) : undefined)
     showSourceOf(next)
     // The list of changes can be what the address was for.
     go(next, { committing: address ? undefined : isCommitOpen || undefined }, !address || isSameAddress(next, address))
@@ -480,13 +481,15 @@ function Workspace({ slug }: { slug: string }) {
   })
 
   function jumpTo(path: string) {
+    const tab = allTabs(tabs).find(({ address }) => jumpKey(address) === path)
+    if (tab && tab.address.show.kind !== 'file') return open(tab.address)
     if (view === 'read') setView('split')
     // An earlier place in the same file would win over the one jumped to.
     setGoTo(null)
     show(path)
   }
   // Before the editor of a new version takes over, so that the place in the old one is known.
-  useLayoutEffect(() => jumps.update({ version: browsed, shown: file, has, open: jumpTo }))
+  useLayoutEffect(() => jumps.update({ version: browsed, shown: address ? jumpKey(address) : undefined, has: (key) => has(key) || allTabs(tabs).some(({ address }) => jumpKey(address) === key), open: jumpTo }))
 
   function switchTo(editing: boolean) {
     rememberEditing(slug, editing)
@@ -714,6 +717,7 @@ function Workspace({ slug }: { slug: string }) {
   const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
 
   const savedView = useMemo(() => address && list.savedView(address), [list, address])
+  const tabJumps = useMemo(() => address && { list: jumps, key: jumpKey(address) }, [jumps, address]) ?? undefined
   const editorOptions = {
     marks,
     jumps,
@@ -781,6 +785,8 @@ function Workspace({ slug }: { slug: string }) {
         savedView={savedView!}
         marks={allMarks}
         vimKeys={vim}
+        relativeNumbers={relative}
+        jumps={tabJumps}
         onVimMode={setVimMode}
         onSearch={(next) => open(searchOf(commit, next))}
         onEdit={() => address && list.keep(address)}
@@ -812,6 +818,8 @@ function Workspace({ slug }: { slug: string }) {
             savedView={savedView!}
             marks={allMarks}
             vimKeys={vim}
+            relativeNumbers={relative}
+            jumps={tabJumps}
             onVimMode={setVimMode}
             onEdit={() => list.keep(changesOf('now'))}
             onOpen={(path) => follow(fileIn('now', path))}
@@ -832,6 +840,7 @@ function Workspace({ slug }: { slug: string }) {
         openedFor={openedFor?.commit === openCommit ? openedFor : null}
         savedView={savedView!}
         vimKeys={vim}
+        relativeNumbers={relative}
         onVimMode={setVimMode}
         onShowFile={(path) => showHistory({ kind: 'file', path })}
         onOpenChanges={openUncommitted}
@@ -1031,7 +1040,7 @@ function Workspace({ slug }: { slug: string }) {
             {sessionId && connection === 'signed-out' && (
               <StatusItem isNewWindow href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
             )}
-            {vim && (address?.show.kind === 'changes' || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
+            {vim && (address?.show.kind === 'changes' || address?.show.kind === 'search' || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} hrefOf={hrefOfProblem} />
             <StatusSpace />
             {file && <UsedBy users={users} onOpen={openUser} hrefOf={hrefOfFile} />}

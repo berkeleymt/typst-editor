@@ -6,6 +6,7 @@ import type * as Y from 'yjs'
 import type { SessionView } from '@/lib/api'
 import { type BufferFile, liveTextOf } from '@/lib/diff-buffer'
 import type { SessionSocket } from '@/lib/live'
+import type { Jumps } from '@/lib/jumps'
 import type { FileMark } from '@/lib/marks'
 import type { SavedView } from '@/lib/tabs'
 import { inTreeOrder } from '@/lib/tree'
@@ -35,6 +36,8 @@ type Props = {
   /** What is wrong in any file. */
   marks: FileMark[]
   vimKeys: boolean
+  relativeNumbers: boolean
+  jumps?: { list: Jumps; key: string }
   onVimMode: (mode: string) => void
   /** This person changed something here. */
   onEdit: () => void
@@ -50,7 +53,7 @@ type Props = {
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, socket, jump, savedView, marks, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
+export function ChangesPane({ slug, session, socket, jump, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
   const user = useUser()
   const [language] = useState(() => typstLanguages(slug, session.id))
   const [loaded, setLoaded] = useState<Loaded>(new Map())
@@ -97,6 +100,8 @@ export function ChangesPane({ slug, session, socket, jump, savedView, marks, vim
         user={user}
         language={language}
         vimKeys={vimKeys}
+        relativeNumbers={relativeNumbers}
+        jumps={jumps}
         onEdit={(paths) => {
           onEdit()
           edit(paths)
