@@ -22,11 +22,13 @@ import { type FinishedFile, sidesOf, useFileAt } from './use-file-at'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
-  header: { display: 'flex', alignItems: 'center', gap: 8, height: 38, flexShrink: 0, paddingInlineStart: 12, paddingInlineEnd: 6, borderBottomWidth: 1, borderColor: color.line },
+  // In a narrow pane the buttons go below the words.
+  header: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, minHeight: 38, paddingBlock: 4, flexShrink: 0, paddingInlineStart: 12, paddingInlineEnd: 6, borderBottomWidth: 1, borderColor: color.line },
+  about: { display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, flexShrink: 1, flexBasis: 120, minWidth: 0, overflow: 'hidden' },
+  buttons: { display: 'flex', alignItems: 'center', gap: 8, marginInlineStart: 'auto' },
   title: { fontWeight: 600 },
   by: { flexShrink: 3, color: color.ink3, fontSize: text.small },
   id: { flexShrink: 0, color: color.ink3, fontSize: text.small },
-  space: { flexGrow: 1 },
   files: { flexGrow: 1, minHeight: 0 },
   none: { padding: 16, color: color.ink3 },
 })
@@ -99,27 +101,30 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
   return (
     <article aria-label={entry.summary} {...stylex.props(styles.root)}>
       <header {...stylex.props(styles.header)}>
-        <Avatar person={personOf(entry.author)} size={16} />
-        <h2 title={entry.summary} className={cls(styles.title, shared.truncate)}>
-          {entry.summary}
-        </h2>
-        <span className={cls(styles.by, shared.truncate)}>
-          {entry.kind === 'saved' ? `Before ${entry.author.name} replaced it` : entry.author.name}, {dayName(at)} at {timeOfDay(at)}
-        </span>
-        {entry.kind === 'commit' && <span {...stylex.props(styles.id)}>{entry.id.slice(0, 7)}</span>}
-        <span {...stylex.props(styles.space)} />
-        {action}
-        {entry.kind === 'commit' && restore && (
-          <Menu
-            label="More actions"
-            align="end"
-            entries={[{ label: 'Restore whole workspace…', icon: <Undo size={14} />, disabled: isRestoring, run: () => restore({ commit: entry.id }) }]}
-          >
-            <IconButton label="More actions" size="sm">
-              <MoreHorizontal size={15} />
-            </IconButton>
-          </Menu>
-        )}
+        <div {...stylex.props(styles.about)}>
+          <Avatar person={personOf(entry.author)} size={16} />
+          <h2 title={entry.summary} className={cls(styles.title, shared.truncate)}>
+            {entry.summary}
+          </h2>
+          <span className={cls(styles.by, shared.truncate)}>
+            {entry.kind === 'saved' ? `Before ${entry.author.name} replaced it` : entry.author.name}, {dayName(at)} at {timeOfDay(at)}
+          </span>
+          {entry.kind === 'commit' && <span {...stylex.props(styles.id)}>{entry.id.slice(0, 7)}</span>}
+        </div>
+        <div {...stylex.props(styles.buttons)}>
+          {action}
+          {entry.kind === 'commit' && restore && (
+            <Menu
+              label="More actions"
+              align="end"
+              entries={[{ label: 'Restore whole workspace…', icon: <Undo size={14} />, disabled: isRestoring, run: () => restore({ commit: entry.id }) }]}
+            >
+              <IconButton label="More actions" size="sm">
+                <MoreHorizontal size={15} />
+              </IconButton>
+            </Menu>
+          )}
+        </div>
       </header>
       {files.map((file) => open.has(file.path) && <LoadedFile key={file.path} slug={slug} entry={entry} file={file} onLoaded={setLoaded} />)}
       <div {...stylex.props(styles.files)}>
