@@ -468,7 +468,7 @@ test('an operator with ]c or ]d does nothing where there is no change or error t
   // On the only change there is.
   await page.keyboard.type('jA!')
   await page.keyboard.press('Escape')
-  await page.keyboard.type('0d]cggA!')
+  await page.keyboard.type('0d]cgg.A!')
   await expect.poll(() => alice.savedText('main.typ')).toBe('😀 Hello!\nTwo!\n')
 })
 
