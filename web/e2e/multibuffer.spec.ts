@@ -16,6 +16,7 @@ import * as Y from 'yjs'
 
 import { applyEdits, changesIn, editBetween, excerptsIn, gapsOf, rangesOf, removedAt, type Section, sectionsBetween, sectionsOf, shownLines, textOf, wholeCharacters, wholeEdits } from '../src/lib/buffer-edit.ts'
 import { type BufferFile, type BufferLine, linesOf } from '../src/lib/diff-buffer.ts'
+import { colleaguesIn } from '../src/lib/colleagues.ts'
 import { around, partsOf, showAlso, showing, showMore, showMoreIn } from '../src/lib/excerpts.ts'
 import { matchesIn } from '../src/lib/matches.ts'
 import { foldsIn, posOf } from '../src/lib/multibuffer.ts'
@@ -742,7 +743,56 @@ test.describe('undo', () => {
   })
 })
 
+test.describe("colleagues' cursors", () => {
+  /** Puts a colleague's cursor in a text, as it comes in from the server. */
+  function join({ text, awareness }: ReturnType<typeof live>, name: string, anchor: number, head = anchor) {
+    const client = [...awareness.getStates().keys()].length + 1000
+    const at = (offset: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text, offset))
+    awareness.states.set(client, { user: { name, color: 'red', colorLight: 'pink' }, cursor: { anchor: at(anchor), head: at(head) } })
+  }
+  const seenIn = (buffer: Buffer) =>
+    colleaguesIn(buffer.sections).map(({ user, head, selected }) => [user.name, head, ...selected.map(({ from, to }) => buffer.state.sliceDoc(from, to))])
+
+  test('remote_selections_in_range', () => {
+    const [a, b] = [live(numbered(9).join('\n')), live('other')]
+    const shown = same(part(a, [2, 3], [7, 8]))
+    const buffer = new Buffer([shown, same(b, 'b.txt')])
+    const lineAt = (line: number) => a.text.toString().indexOf(numbered(9)[line - 1])
+    a.awareness.setLocalState({ cursor: { anchor: Y.createRelativePositionFromTypeIndex(a.text, lineAt(2)), head: Y.createRelativePositionFromTypeIndex(a.text, lineAt(2)) } })
+    join(a, 'Bob', lineAt(7))
+    join(a, 'Cat', lineAt(5))
+    join(b, 'Dan', 1, 3)
+    const other = buffer.startOf('other')
+    expect(seenIn(buffer)).toEqual([['Bob', buffer.startOf(numbered(9)[6])], ['Cat', null], ['Dan', other + 3, 'th']])
+
+    // Lines typed above, another order and a new name move them along.
+    a.text.insert(0, 'new\n')
+    expect(seenIn(buffer)[0]).toEqual(['Bob', buffer.startOf(numbered(9)[6])])
+    buffer.show([same(b, 'moved.txt'), shown])
+    expect(seenIn(buffer)).toEqual([['Dan', 3, 'th'], ['Bob', buffer.startOf(numbered(9)[6])], ['Cat', null]])
+    buffer.show([shown])
+    expect(seenIn(buffer).map(([name]) => name)).toEqual(['Bob', 'Cat'])
+  })
+})
+
 test.describe('speed and random edits', () => {
+  test('remote_selections_in_range_skips_buffers_without_them', () => {
+    const texts = Array.from({ length: 200 }, (_, i) => live(`${i} a\n${i} b`))
+    const { text, awareness } = texts[100]
+    const place = Y.createRelativePositionFromTypeIndex(text, 2)
+    awareness.states.set(1000, { cursor: { anchor: place, head: place } })
+    const looked = new Set<string>()
+    const watched = sectionsOf(texts.map((now, i) => same(now, `${i}.txt`))).map((section): Section => ({
+      ...section,
+      get lines() {
+        looked.add(section.file.path)
+        return section.lines
+      },
+    }))
+    expect(colleaguesIn(watched)).toMatchObject([{ head: watched[100].from + 2 }])
+    expect([...looked]).toEqual(['100.txt'])
+  })
+
   test('excerpt_boundaries_in_range_stops_at_range_end', () => {
     const files = Array.from({ length: 200 }, (_, i) => same(live(`${i} a\n${i} b\n${i} c`), `${i}.txt`))
     const looked = new Set<string>()

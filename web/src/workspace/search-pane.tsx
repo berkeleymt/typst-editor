@@ -20,7 +20,7 @@ import { CaseSensitive, Refresh, Search, WholeWord } from '@/ui/icons'
 import { shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
 import { color, text } from '@/ui/tokens.stylex'
-import { useKeptOpen, useLiveFile } from './source'
+import { useKeptOpen, useLiveFile, useUser } from './source'
 import type { Version } from './use-version'
 
 const styles = stylex.create({
@@ -210,6 +210,7 @@ const headerWith = (hrefOf: Props['hrefOf'], onOpen: Props['onOpen']) => ({ path
 )
 
 function LiveResults({ slug, session, files, words, socket, change, savedView, vimKeys, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved, replacing }: ResultsProps & { session: SessionView; socket: SessionSocket; replacing?: string }) {
+  const user = useUser()
   const { shown, onLoaded } = useLoaded<LiveText | FrozenText>(files)
   const buffer = useRef<DiffBufferHandle>(null)
   /** The editor has every match, apart from those in files that can't be shown. */
@@ -250,6 +251,7 @@ function LiveResults({ slug, session, files, words, socket, change, savedView, v
         label="Search results"
         files={shown}
         savedView={savedView}
+        user={user}
         vimKeys={vimKeys}
         find={find}
         onEdit={(paths) => {
@@ -273,8 +275,9 @@ function LiveMatches({ slug, session, file, words, socket, isEdited, change, onM
   useKeptOpen(socket, isEdited ? path : undefined, onMoved)
   const { file: live, state } = useLiveFile(socket, path, (to) => onMoved(path, to))
   const text = state === 'ready' ? live?.text : null
+  const awareness = state === 'ready' ? live?.awareness : null
   const document = state === 'ready' ? live?.document?.id : null
-  const now = useMemo(() => (text && document ? { id: { document }, text } : undefined), [text, document])
+  const now = useMemo(() => (text && awareness && document ? { id: { document }, text, awareness } : undefined), [text, awareness, document])
   const common = { file, words, change, onLoaded }
   if (state !== 'gone') return <Excerpted<LiveText> {...common} now={now} canEdit />
   // Editing would save it as UTF-8.
