@@ -640,7 +640,7 @@ impl SessionWorld<'_> {
         let repo = self.repo.lock().unwrap();
         ops::read_file(&repo, self.commit, path.to_str().ok_or_else(not_found)?)
             .map_err(|e| FileError::Other(Some(e.to_string().into())))?
-            .map(Bytes::new)
+            .map(|data| Bytes::new(one_side(path, data)))
             .ok_or_else(not_found)
     }
 
@@ -696,6 +696,15 @@ impl SessionWorld<'_> {
         self.file(id)
             .is_ok_and(|bytes| bytes.starts_with(BYTE_ORDER_MARK.as_bytes()))
             .into()
+    }
+}
+
+/// A file for Typst, which knows no conflicts.
+fn one_side(path: &Path, data: Vec<u8>) -> Vec<u8> {
+    let is_code = path.extension().is_some_and(|extension| extension == "typ");
+    match String::from_utf8(data) {
+        Ok(text) => ops::mine_only(&text, is_code).into_bytes(),
+        Err(not_text) => not_text.into_bytes(),
     }
 }
 

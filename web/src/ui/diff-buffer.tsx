@@ -31,6 +31,7 @@ import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, sel
 import { beforeVim, numbering, recordKey } from '@/lib/vim'
 import { IconButton } from './button'
 import { changeGutter } from './change-gutter'
+import { conflicts } from './conflicts'
 import { codeColors, codeTheme } from './code-theme'
 import { Undo } from './icons'
 import { type FileLink, FileRow, ROW_SPACE } from './file-row'
@@ -1064,6 +1065,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     foldArrows,
     isOneFile ? [] : [findInText, folding, listLook],
     showMatches,
+    conflicts,
     keymap.of([indentWithTab]),
     EditorView.lineWrapping,
     EditorView.contentAttributes.of({ 'aria-label': label }),

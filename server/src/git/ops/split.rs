@@ -42,9 +42,12 @@ impl<'r> Split<'r> {
             .clashes(repo)?
             .into_iter()
             .partition(|clash| clash.paths().any(touches));
-        if !in_the_way.is_empty() {
+        let held = open.held(repo)?.into_iter().map(|held| held.path);
+        let (held_in_the_way, held): (Vec<_>, Vec<_>) = held.partition(|path| touches(path));
+        if !in_the_way.is_empty() || !held_in_the_way.is_empty() {
             let paths = in_the_way.iter().map(|clash| clash.path().to_owned());
-            return Ok(Err(paths.collect()));
+            let paths: BTreeSet<String> = paths.chain(held_in_the_way).collect();
+            return Ok(Err(paths.into_iter().collect()));
         }
         let changed = changed_files(repo, open.base, open.id)?.into_iter();
         let (chosen, left): (Vec<_>, Vec<_>) = changed
@@ -56,6 +59,7 @@ impl<'r> Split<'r> {
             left: left
                 .into_iter()
                 .chain(clashing.map(str::to_owned))
+                .chain(held)
                 .collect(),
             chosen: chosen
                 .into_iter()

@@ -39,8 +39,6 @@ export class ApiError extends Error {
     conflicts?: string[]
     /** Why a restore was refused: these files aren't what the person saw any more. `edited_by` can be why. */
     changed?: { path: string; edited_by: string[] }[]
-    /** The lines to undo a change in were edited since. */
-    overlaps?: boolean
     /** With `changed`: what the file is called now. */
     path?: string
   } | null
@@ -248,3 +246,7 @@ export const prepareJumps = (at: string, main: string) => json(`${at}/jump/prepa
 /** Where a spot in the source lands on the pages, or null. */
 export const jumpToPage = (at: string, main: string, place: SourcePlace) =>
   json<PagePlace | null>(`${at}/jump/page`, post({ main, ...place })).catch(() => null)
+
+/** Ends the conflict that a file shows, with the file as it is now or with the version it clashes with. */
+export const settleConflict = (slug: string, session: string, path: string, keep: 'current' | 'theirs') =>
+  json<{ saved: string | null }>(`${sessionUrl(slug, session)}/settle`, post({ path, keep }))

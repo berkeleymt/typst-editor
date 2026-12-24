@@ -122,7 +122,7 @@ const marks = {
   modified: { letter: 'M', name: 'changed', style: styles.modified },
   deleted: { letter: 'D', name: 'deleted', style: styles.removed },
   renamed: { letter: 'R', name: 'renamed', style: styles.renamed },
-  conflict: { letter: '!', name: 'also changed on the main branch', style: styles.conflict },
+  conflict: { letter: '!', name: 'has a conflict', style: styles.conflict },
 }
 
 /** Checkboxes on the files, and on folders for all the files in them. */

@@ -140,7 +140,7 @@ async fn restoring_goes_ahead_unwarned_when_nobody_has_edited_since() {
 }
 
 /// A commit is undone in a file, whole or one change at a time, and what was
-/// edited since stays, unless it is in the same lines.
+/// edited since stays.
 #[tokio::test]
 async fn undoing_a_change_keeps_later_edits() {
     let app = App::start().await;
@@ -171,11 +171,6 @@ async fn undoing_a_change_keeps_later_edits() {
     undo(Value::Null).await.ok();
     session.saved("main.typ", &text("a\n", "c\n", "E")).await;
 
-    write(text("Other\n", "", "e")).await;
-    let refused = undo(Value::Null).await.refused(StatusCode::CONFLICT);
-    assert_eq!(refused["overlaps"], true);
-    session.saved("main.typ", &text("Other\n", "", "e")).await;
-
     let nowhere = json!({ "from": 90, "to": 91, "old_from": 0, "old_to": 0 });
     undo(nowhere).await.expect(StatusCode::NOT_FOUND);
 }
@@ -190,12 +185,6 @@ async fn undoing_an_added_or_deleted_file() {
     let session = ada.start_session("docs").await;
     let undo = json!({ "path": "new.typ", "commit": added, "undo": true });
 
-    session.write("new.typ", "New.\nMore.\n").await.ok();
-    session
-        .post("restore", undo.clone())
-        .await
-        .refused(StatusCode::CONFLICT);
-    session.write("new.typ", "New.\n").await.ok();
     let done = session.post("restore", undo.clone()).await.json();
     assert!(done["saved"].is_string());
     session.read("new.typ").await.expect(StatusCode::NOT_FOUND);
@@ -1059,6 +1048,26 @@ async fn undoing_a_file_undoes_its_executable_bit_beside_later_edits() {
     session.commit("Not a script").await.ok();
     assert!(!remote.is_executable_at(remote.head(), "run.sh"));
     assert_eq!(remote.read("run.sh").unwrap(), "echo hi\necho bye\n");
+}
+
+#[tokio::test]
+async fn undoing_a_file_undoes_its_executable_bit_where_the_text_clashes() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("run.sh", "echo hi\n")]).await;
+    let old = remote.head();
+    remote.push("Edit", &[("run.sh", "echo hey\n")]);
+    let script = remote.make_executable("Script", "run.sh");
+    remote.commit_tree_of("Back", old);
+    let commit = remote.commit_tree_of("Both", script).to_string();
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("run.sh", "echo hello\n").await.ok();
+    let body = json!({ "path": "run.sh", "commit": commit, "undo": true });
+    let done = session.post("restore", body).await.json();
+    assert_eq!(done["conflict"]["kind"], "markers");
+    session.write("run.sh", "echo hello, hi\n").await.ok();
+    session.commit("Not a script").await.ok();
+    assert!(!remote.is_executable_at(remote.head(), "run.sh"));
 }
 
 /// Main takes the session's image but not its executable bit, then goes back.

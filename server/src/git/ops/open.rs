@@ -9,15 +9,19 @@
 //! what clashes is as it was before main changed it. So the conflicts are where
 //! the base differs from main (see `onto`).
 //! Changing a file replaces the open commit, never what it is based on.
+//!
+//! While its files show conflicts, the open commit has a second parent with the
+//! versions that clash (see `held`).
 
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
-use git2::{Commit, Oid, Repository, Tree};
+use git2::{Commit, Oid, Repository, Signature, Tree};
 use uuid::Uuid;
 
 use super::{
-    Author, Documents, Entry, delete_ref, editor_signature,
+    Author, Documents, Entry, delete_ref, editor_signature, file_at,
+    held::{self, Held},
     likeness::{Files, files_in},
     onto::move_onto,
     set_ref, signature, tree_of, with_entries,
@@ -36,6 +40,8 @@ pub struct Open {
     pub main: Oid,
     pub base: Oid,
     pub id: Oid,
+    /// The commit that keeps its conflicts, if its files show any.
+    held: Option<Oid>,
 }
 
 impl Open {
@@ -47,11 +53,20 @@ impl Open {
             Ok(commit.parent_id(0)?)
         };
         let read = || {
-            let base = only_parent(id)?;
+            let open = repo.find_commit(id)?;
+            ensure!((1..=2).contains(&open.parent_count()), "{id} has no base");
+            let base = open.parent_id(0)?;
+            let held = open.parent_ids().nth(1);
+            held::read(repo, held)?;
             ensure!(is_base(&repo.find_commit(base)?)?, "{base} isn't a base");
             let main = only_parent(base)?;
             ensure!(!is_base(&repo.find_commit(main)?)?, "{main} is a base");
-            Ok(Self { main, base, id })
+            Ok(Self {
+                main,
+                base,
+                id,
+                held,
+            })
         };
         read().with_context(|| format!("{id} isn't a session's open commit"))
     }
@@ -60,7 +75,7 @@ impl Open {
     pub fn new(repo: &Repository, main: Oid) -> Result<Self> {
         let main = repo.find_commit(main)?;
         let tree = main.tree()?;
-        Self::on(repo, &main, &tree, &tree)
+        Self::on(repo, &main, &tree, &tree, &[])
     }
 
     /// The open commit with `files`, on a new base on `main` with `base_files`.
@@ -69,14 +84,31 @@ impl Open {
         main: &Commit,
         base_files: &Tree,
         files: &Tree,
+        held: &[Held],
     ) -> Result<Self> {
         let sig = editor_signature()?;
         let base = repo.commit(None, &sig, &sig, BASE, base_files, &[main])?;
-        let id = repo.commit(None, &sig, &sig, OPEN, files, &[&repo.find_commit(base)?])?;
+        Self::over(repo, main.id(), base, files, &sig, held::write(repo, held)?)
+    }
+
+    fn over(
+        repo: &Repository,
+        main: Oid,
+        base: Oid,
+        files: &Tree,
+        sig: &Signature,
+        held: Option<Oid>,
+    ) -> Result<Self> {
+        let parents = [Some(base), held].into_iter().flatten();
+        let parents = parents.map(|id| repo.find_commit(id));
+        let parents = parents.collect::<std::result::Result<Vec<_>, _>>()?;
+        let parents: Vec<&Commit> = parents.iter().collect();
+        let id = repo.commit(None, sig, sig, OPEN, files, &parents)?;
         Ok(Self {
-            main: main.id(),
+            main,
             base,
             id,
+            held,
         })
     }
 
@@ -86,9 +118,54 @@ impl Open {
             return Ok(self);
         }
         let sig = signature(author)?;
-        let base = repo.find_commit(self.base)?;
-        let id = repo.commit(None, &sig, &sig, OPEN, files, &[&base])?;
-        Ok(Self { id, ..self })
+        Self::over(repo, self.main, self.base, files, &sig, self.held)
+    }
+
+    /// The conflicts that its files show, at most one for each file.
+    pub fn held(self, repo: &Repository) -> Result<Vec<Held>> {
+        let mut held = self.all_held(repo)?;
+        held.retain(|held| !held.is_settled);
+        Ok(held)
+    }
+
+    /// Those and the ones that an undo can bring back.
+    pub fn all_held(self, repo: &Repository) -> Result<Vec<Held>> {
+        held::read(repo, self.held)
+    }
+
+    /// The same with these conflicts instead.
+    fn holding(self, repo: &Repository, held: &[Held]) -> Result<Self> {
+        let held = held::write(repo, held)?;
+        if held == self.held {
+            return Ok(self);
+        }
+        let open = repo.find_commit(self.id)?;
+        let (files, sig) = (open.tree()?, open.author());
+        Self::over(repo, self.main, self.base, &files, &sig, held)
+    }
+
+    /// The same with this conflict too, in place of another in that file.
+    pub fn with_held(self, repo: &Repository, held: Held) -> Result<Self> {
+        let mut all = self.without_held(repo, &held.path)?.all_held(repo)?;
+        all.push(held);
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        self.holding(repo, &all)
+    }
+
+    /// The same without the conflict in the file `path`, whatever that says.
+    pub fn without_held(self, repo: &Repository, path: &str) -> Result<Self> {
+        let mut held = self.all_held(repo)?;
+        held.retain(|held| held.path != path);
+        self.holding(repo, &held)
+    }
+
+    /// The same once files that it has under other names were `renamed` from those of `before`.
+    pub fn following(self, repo: &Repository, before: Self, renamed: &Documents) -> Result<Self> {
+        // Otherwise what changed them has taken care of that.
+        if self.held != before.held {
+            return Ok(self);
+        }
+        self.holding(repo, &held::renamed(self.all_held(repo)?, renamed))
     }
 }
 
@@ -118,27 +195,36 @@ impl Open {
     ) -> Result<(Self, Documents)> {
         let main_commit = repo.find_commit(main)?;
         let main_tree = main_commit.tree()?;
-        let is_same = |base: &Tree, ours: &Tree| -> Result<bool> {
+        let held = self.all_held(repo)?;
+        let is_same = |base: &Tree, ours: &Tree, held: &[Held]| -> Result<bool> {
             Ok(main == self.main
+                && held::write(repo, held)? == self.held
                 && base.id() == tree_of(repo, self.base)?.id()
                 && ours.id() == tree_of(repo, self.id)?.id())
         };
         // Usual while people type, and there is nothing to merge then.
         if base.id() == main_tree.id() {
-            let open = if is_same(base, ours)? {
+            let held = held::updated(repo, held, ours);
+            let open = if is_same(base, ours, &held)? {
                 self
             } else {
-                Self::on(repo, &main_commit, base, ours)?
+                Self::on(repo, &main_commit, base, ours, &held)?
             };
             return Ok((open, Documents::new()));
         }
         let main_files = files_in(repo, &main_tree)?;
+        // Also what became of the names of files with a conflict.
+        let mut followed = documents.clone();
+        let there = held
+            .iter()
+            .filter(|held| file_at(ours, &held.path).is_some());
+        followed.extend(there.map(|held| held.path.clone()));
         let moved = move_onto(
             repo,
             &files_in(repo, base)?,
             &main_files,
             &files_in(repo, ours)?,
-            documents,
+            &followed,
         )?;
         // Written as what differs from main, so that what `files_in` leaves out
         // is as on main.
@@ -154,10 +240,11 @@ impl Open {
             with_entries(repo, main_tree.clone(), &differ)
         };
         let (base, ours) = (write(&moved.base)?, write(&moved.ours)?);
-        let open = if is_same(&base, &ours)? {
+        let held = held::updated(repo, held::renamed(held, &moved.documents), &ours);
+        let open = if is_same(&base, &ours, &held)? {
             self
         } else {
-            Self::on(repo, &main_commit, &base, &ours)?
+            Self::on(repo, &main_commit, &base, &ours, &held)?
         };
         Ok((open, moved.documents))
     }
@@ -225,5 +312,5 @@ pub fn from_autosaves(repo: &Repository, autosaves: &str, recorded: Oid) -> Resu
     while is_base(&main)? {
         main = main.parent(0)?;
     }
-    Open::on(repo, &main, &base.tree()?, &newest.tree()?)
+    Open::on(repo, &main, &base.tree()?, &newest.tree()?, &[])
 }

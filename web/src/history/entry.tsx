@@ -1,6 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useState } from 'react'
 
+import type { Unsettled } from '@/lib/generated/Unsettled'
 import type { ChangedFile } from '@/lib/api'
 import { dayName, shortDayName, timeOfDay } from '@/lib/dates'
 import type { FinishedId } from '@/lib/address'
@@ -58,11 +59,12 @@ type Props = {
   hrefOf: (path: string) => string
   /** Opens the list of uncommitted changes, with a file behind it if there is one. */
   onOpenChanges: (path?: string) => void
+  onOpenConflict: (conflict: Unsettled) => void
 }
 
 /** What one commit changed, or one saved text, as one text to read. */
-export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpen, hrefOf, onOpenChanges }: Props) {
-  const { restore: put, undo: takeBack, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges })
+export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumbers, onVimMode, onShowFile, onOpen, hrefOf, onOpenChanges, onOpenConflict }: Props) {
+  const { restore: put, undo: takeBack, isRestoring, dialog } = useRestore({ slug, entry: entry.id, onOpenChanges, onOpenConflict })
   // Other branches are only for looking at.
   const isAside = entry.kind === 'commit' && entry.aside
   const restore = isAside ? undefined : put

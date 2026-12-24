@@ -31,6 +31,13 @@ struct Change {
     new_to: usize,
 }
 
+impl Change {
+    fn overlaps(&self, other: &Self) -> bool {
+        (self.from < other.to && other.from < self.to)
+            || (self.from, self.to) == (other.from, other.to)
+    }
+}
+
 fn changes(old: &str, new: &str) -> Result<Vec<Change>> {
     let mut options = DiffOptions::new();
     options.context_lines(0).interhunk_lines(0).force_text(true);
@@ -176,22 +183,79 @@ fn merge(parts: &mut Parts, base: &str, mine: &str, theirs: &str) -> Result<()> 
 /// they overlap its own. Unlike in `parts`, changes may touch: a paragraph can
 /// come back above one that was edited. What `mine` already has isn't repeated.
 pub fn also(base: &str, mine: &str, other: &str) -> Result<Option<String>> {
-    // A last line is the same line with and without a line break, which one gets
-    // when another is added below it.
-    let is_crlf = [base, mine, other].iter().any(|text| text.contains("\r\n"));
-    let ending = if is_crlf { "\r\n" } else { "\n" };
-    let is_open = |text: &str| !text.is_empty() && !text.ends_with('\n');
-    let close = |text: &str| format!("{text}{}", if is_open(text) { ending } else { "" });
-    let is_same_end = is_open(base) == is_open(mine) && base.lines().last() == mine.lines().last();
-    let stays_open = is_open(if is_same_end { other } else { mine });
-    let (base, mine, other) = (close(base), close(mine), close(other));
-    let Some(mut text) = also_closed(&base, &mine, &other)? else {
-        return Ok(None);
+    let closed = Closed::new(base, mine, other);
+    let text = also_closed(&closed.base, &closed.mine, &closed.other)?;
+    Ok(text.map(|text| closed.reopen(text)))
+}
+
+/// The same, with clashes for the changes that do overlap.
+pub fn also_or_clash(base: &str, mine: &str, other: &str) -> Result<Vec<Part>> {
+    let closed = Closed::new(base, mine, other);
+    let (base, mine, other) = (&*closed.base, &*closed.mine, &*closed.other);
+    let clear = only_beside(base, mine, other)?;
+    let mut parts = match also_closed(base, mine, &clear)? {
+        Some(mine) => parts(Some(&clear), &mine, other)?,
+        None => parts(Some(base), mine, other)?,
     };
-    if stays_open && text.ends_with(ending) {
-        text.truncate(text.len() - ending.len());
+    if let Some(Part::Agreed { text }) = parts.last_mut() {
+        *text = closed.reopen(std::mem::take(text));
     }
-    Ok(Some(text))
+    Ok(parts)
+}
+
+/// Texts that all end in a line break.
+struct Closed {
+    base: String,
+    mine: String,
+    other: String,
+    ending: &'static str,
+    stays_open: bool,
+}
+
+impl Closed {
+    fn new(base: &str, mine: &str, other: &str) -> Self {
+        // A last line is the same line with and without a line break, which one gets
+        // when another is added below it.
+        let is_crlf = [base, mine, other].iter().any(|text| text.contains("\r\n"));
+        let ending = if is_crlf { "\r\n" } else { "\n" };
+        let is_open = |text: &str| !text.is_empty() && !text.ends_with('\n');
+        let close = |text: &str| format!("{text}{}", if is_open(text) { ending } else { "" });
+        let is_same_end =
+            is_open(base) == is_open(mine) && base.lines().last() == mine.lines().last();
+        let stays_open = is_open(if is_same_end { other } else { mine });
+        Self {
+            base: close(base),
+            mine: close(mine),
+            other: close(other),
+            ending,
+            stays_open,
+        }
+    }
+
+    fn reopen(&self, mut text: String) -> String {
+        if self.stays_open && text.ends_with(self.ending) {
+            text.truncate(text.len() - self.ending.len());
+        }
+        text
+    }
+}
+
+/// `base` with only those changes to `other` that don't overlap those to `mine`.
+fn only_beside(base: &str, mine: &str, other: &str) -> Result<String> {
+    let (ours, others) = (changes(base, mine)?, changes(base, other)?);
+    let (base, other) = (lines(base), lines(other));
+    let mut kept: Vec<&str> = Vec::new();
+    let mut done = 0;
+    for change in others {
+        if ours.iter().any(|our| our.overlaps(&change)) {
+            continue;
+        }
+        kept.extend(&base[done..change.from]);
+        kept.extend(&other[change.new_from..change.new_to]);
+        done = change.to;
+    }
+    kept.extend(&base[done..]);
+    Ok(kept.concat())
 }
 
 fn also_closed(base: &str, mine: &str, other: &str) -> Result<Option<String>> {
@@ -199,21 +263,22 @@ fn also_closed(base: &str, mine: &str, other: &str) -> Result<Option<String>> {
     let (base, mine, other) = (lines(base), lines(mine), lines(other));
     let ours: Vec<_> = ours
         .iter()
-        .map(|c| (c.from, c.to, &mine[c.new_from..c.new_to]))
+        .map(|c| (c, &mine[c.new_from..c.new_to]))
         .collect();
-    let mut all = ours.clone();
+    let mut all: Vec<_> = ours.iter().map(|(c, new)| (c.from, c.to, *new)).collect();
     for change in &others {
         let (from, to) = (change.from, change.to);
         let new = &other[change.new_from..change.new_to];
         let mut is_done = false;
-        for &(our_from, our_to, our_new) in &ours {
+        for &(our, our_new) in &ours {
+            let (our_from, our_to) = (our.from, our.to);
             let is_insert = from == to;
             if (our_from, our_to, our_new) == (from, to, new)
                 || (is_insert && our_from == from && our_new.starts_with(new))
                 || (is_insert && our_to == to && our_new.ends_with(new))
             {
                 is_done = true;
-            } else if (our_from < to && from < our_to) || (our_from, our_to) == (from, to) {
+            } else if our.overlaps(change) {
                 return Ok(None);
             }
         }
@@ -250,6 +315,20 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn only_changes_that_overlap_clash() {
+        let agreed = |text: &str| Part::Agreed { text: text.into() };
+        let clash = Part::Clash {
+            mine: "1\n".into(),
+            theirs: "i\n".into(),
+            at: 0,
+            theirs_at: 0,
+        };
+        // The second change is right above one of `mine`.
+        let parts = also_or_clash("a\nb\nc\nd", "1\nb\nc\nD", "i\nb\nC\nd").unwrap();
+        assert_eq!(parts, [clash, agreed("b\nC\nD")]);
+    }
 
     #[test]
     fn changes_are_made_beside_others_but_not_over_them() {

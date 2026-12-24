@@ -2,6 +2,7 @@
 import type { ChangedFile } from "./ChangedFile";
 import type { ConflictView } from "./ConflictView";
 import type { TreeEntry } from "./TreeEntry";
+import type { Unsettled } from "./Unsettled";
 
 export type SessionView = { 
 /**
@@ -20,4 +21,8 @@ changes: Array<ChangedFile>,
  * Files also changed on the default branch that don't merge; they block
  * committing them.
  */
-conflicts: Array<ConflictView>, id: string, title: string, created_by_name: string | null, created_at: string, last_activity_at: string, };
+conflicts: Array<ConflictView>, 
+/**
+ * Files that show a conflict, which block committing them too.
+ */
+unsettled: Array<Unsettled>, id: string, title: string, created_by_name: string | null, created_at: string, last_activity_at: string, };

@@ -83,6 +83,8 @@ import { useOpenTabs } from '@/workspace/open-tabs'
 import { useVersion } from '@/workspace/use-version'
 import { SearchPane } from '@/workspace/search-pane'
 import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
+import { ConflictBar } from '@/workspace/conflict-bar'
+import type { Unsettled } from '@/lib/generated/Unsettled'
 import { ResolveDialog } from '@/workspace/resolve-dialog'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
 
@@ -646,10 +648,11 @@ function Workspace({ slug }: { slug: string }) {
   const pdf = at && compiled ? pdfUrl(at, compiled) : undefined
 
   const conflicts = useMemo(() => joined?.conflicts ?? [], [joined])
+  const unsettled = joined?.unsettled ?? []
   const changes = useMemo(() => {
     const kinds = new Map<string, ChangeKind>()
     for (const { path, kind } of joined?.changes ?? []) kinds.set(path, kind)
-    for (const { path } of joined?.conflicts ?? []) kinds.set(path, 'conflict')
+    for (const { path } of [...(joined?.conflicts ?? []), ...(joined?.unsettled ?? [])]) kinds.set(path, 'conflict')
     return kinds
   }, [joined])
   const renames = useMemo(
@@ -664,7 +667,25 @@ function Workspace({ slug }: { slug: string }) {
   const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
   const changedCount = changes.size
   /** Nothing can be committed before a conflict is settled. */
-  const isStuck = conflicts.length > 0 && changedCount === conflicts.length
+  const clashCount = new Set([...conflicts, ...unsettled].map(({ path }) => path)).size
+  const isStuck = clashCount > 0 && changedCount === clashCount
+  function resolve() {
+    setIsCommitOpen(false)
+    if (conflicts.length > 0) setIsResolving(true)
+    else if (unsettled.length > 0) openConflict(unsettled[0])
+  }
+  function openConflict(conflict: Unsettled) {
+    switchTo(true)
+    // There is nothing to open of a deleted file: its bar is there whatever is open of the files as they are now.
+    if (conflict.kind === 'choice' && conflict.mine_deleted) {
+      if (view === 'read') setView('split')
+      if (browsed) go(atNow())
+      return
+    }
+    openAt({ path: conflict.path, line: conflict.kind === 'markers' ? conflict.line : 1, column: 1 }, 'now')
+  }
+  // A deleted file has no tab to show its conflict in.
+  const shownConflicts = unsettled.filter((conflict) => isUncommittedOpen || conflict.path === file || (conflict.kind === 'choice' && conflict.mine_deleted))
 
   function openByName(name: string) {
     const path = findByName((files ?? []).map((f) => f.path), name, file)
@@ -686,7 +707,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !joinedId, run: () => edit.mutate() },
     { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: joinedId !== null, run: startCommit },
     { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: joinedId !== null, run: () => setIsCommitOpen(!isCommitOpen) },
-    { id: 'resolve', title: 'Resolve conflicts', enabled: conflicts.length > 0, run: () => setIsResolving(true) },
+    { id: 'resolve', title: 'Resolve conflicts', enabled: clashCount > 0, run: resolve },
     { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory({ kind: 'file', path: file }) },
     { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory({ kind: 'all' }) },
     { id: 'now', title: 'Open current file', enabled: !!currentFile, run: () => go(currentFile) },
@@ -854,6 +875,7 @@ function Workspace({ slug }: { slug: string }) {
         onOpen={(path) => follow(fileIn(commit, path))}
         hrefOf={hrefOfFile}
         onOpenChanges={openUncommitted}
+        onOpenConflict={openConflict}
       />
     )
   }
@@ -867,7 +889,7 @@ function Workspace({ slug }: { slug: string }) {
         action={
           <>
             {show?.kind === 'file' && entry?.kind === 'commit' && !entry.aside && (
-              <RestoreOpenFile key={`${browsed} ${show.path}`} slug={slug} entry={browsed} path={show.path} isDisabled={!exists} onOpenChanges={openUncommitted} />
+              <RestoreOpenFile key={`${browsed} ${show.path}`} slug={slug} entry={browsed} path={show.path} isDisabled={!exists} onOpenChanges={openUncommitted} onOpenConflict={openConflict} />
             )}
             {currentLink}
           </>
@@ -961,10 +983,7 @@ function Workspace({ slug }: { slug: string }) {
               selected={isUncommittedOpen ? jump.path : null}
               onSelect={showChanges}
               hrefOf={hrefOfChanges}
-              onResolve={() => {
-                setIsCommitOpen(false)
-                setIsResolving(true)
-              }}
+              onResolve={resolve}
               onCommitted={() => {
                 close(changesOf('now'))
                 if (!isUncommittedOpen) setIsCommitOpen(false)
@@ -977,9 +996,9 @@ function Workspace({ slug }: { slug: string }) {
               hrefAt={(path, line) => hrefTo(fileIn('now', path), line ? { line, column: 1 } : {})}
             />
             {isStuck && (
-              <Button variant="primary" size="sm" onPress={() => setIsResolving(true)}>
+              <Button variant="primary" size="sm" onPress={resolve}>
                 <TriangleAlert size={14} />
-                Resolve {conflicts.length === 1 ? 'conflict' : 'conflicts'}
+                Resolve {clashCount === 1 ? 'conflict' : 'conflicts'}
               </Button>
             )}
           </>
@@ -1113,6 +1132,21 @@ function Workspace({ slug }: { slug: string }) {
               >
                 {conflicts.length === 1 ? `${nameOf(conflicts[0].path)} was` : `${conflicts.length} files were`} also changed on {branch}. Resolve{' '}
                 {conflicts.length === 1 ? 'it' : 'them'} before committing.
+              </Banner>
+            )}
+            {sessionId && !browsed && shownConflicts.map((conflict) => <ConflictBar key={conflict.path} slug={slug} session={sessionId} conflict={conflict} />)}
+            {conflicts.length === 0 && unsettled.length > 0 && shownConflicts.length === 0 && !browsed && (
+              <Banner
+                tone="warn"
+                action={
+                  !isStuck && (
+                    <Button size="sm" onPress={resolve}>
+                      Resolve
+                    </Button>
+                  )
+                }
+              >
+                {unsettled.length === 1 ? `${nameOf(unsettled[0].path)} has a conflict` : `${unsettled.length} files have conflicts`}. Fix {unsettled.length === 1 ? 'it' : 'them'} before committing.
               </Banner>
             )}
             <div {...stylex.props(styles.source)}>

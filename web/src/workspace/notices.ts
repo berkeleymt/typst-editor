@@ -25,7 +25,7 @@ export function useNoticeToasts(repo: string, socket: SessionSocket | null) {
       : notice.type === 'restored'
         ? `${notice.by.name} restored ${notice.path} to an earlier version`
         : notice.type === 'undone'
-          ? `${notice.by.name} undid an earlier change to ${notice.path}`
+          ? `${notice.by.name} undid an earlier change to ${notice.path}${notice.conflict ? ', which left a conflict' : ''}`
           : `${notice.by.name} discarded the changes in ${notice.path}`
     const place = saved && ({ to: '/$owner/$repo/$', params: repoParams(repo), search: writeAddress(changesOf(saved as FinishedId)).search } as const)
     toast({

@@ -93,6 +93,8 @@ struct SessionView {
     /// Files also changed on the default branch that don't merge; they block
     /// committing them.
     conflicts: Vec<ConflictView>,
+    /// Files that show a conflict, which block committing them too.
+    unsettled: Vec<ops::Unsettled>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -118,7 +120,7 @@ async fn show_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
     let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
-    let (open, files, changes, conflicts) = repo
+    let (open, files, changes, conflicts, unsettled) = repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
             let ops::Open { base, id: tip, .. } = open;
@@ -126,8 +128,13 @@ async fn show_session(
             Ok((
                 open,
                 ops::list_files(r, tip)?,
-                ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
+                ops::with_unsettled(
+                    r,
+                    open,
+                    ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
+                )?,
                 ops::conflicts(r, open)?,
+                ops::unsettled_files(r, open)?,
             ))
         })
         .await?;
@@ -148,5 +155,6 @@ async fn show_session(
         files,
         changes,
         conflicts: views,
+        unsettled,
     }))
 }

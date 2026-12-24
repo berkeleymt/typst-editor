@@ -201,6 +201,12 @@ test("a colleague's edits elsewhere in the file keep the picks made so far, and 
   const typed = lines([1, 'line 1\nline from Bob'], [5, 'line 5 from here'], [10, 'line 10 from Bob'], [20, 'line 20 pushed'])
   await expect.poll(() => bob.savedText('main.typ')).toBe(typed)
   await expect(dialog.getByRole('textbox', { name: 'Same in both' }).first()).toContainText('line from Bob')
+  // Below it they are folded, again after each change that comes in.
+  await expect(async () => {
+    const fold = dialog.getByRole('button', { name: /lines that aren't in conflict/ })
+    if (await fold.isVisible()) await fold.click({ timeout: 1000 })
+    await expect(dialog.getByRole('textbox', { name: 'Same in both' }).last()).toContainText('line 10 from Bob', { timeout: 1000 })
+  }).toPass()
   await expect(dialog.getByText('1 of 1 picked')).toBeVisible()
   await dialog.getByRole('button', { name: 'Settle this file' }).click()
   await expect(dialog).toHaveCount(0)

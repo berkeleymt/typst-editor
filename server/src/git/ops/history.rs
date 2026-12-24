@@ -8,6 +8,7 @@ use anyhow::Result;
 use git2::{Oid, Repository};
 use serde::Serialize;
 
+use super::held::{self, Held};
 use super::settled::Kept;
 use super::{
     ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER,
@@ -461,7 +462,7 @@ pub enum Undone {
     /// The file without the change; `None` if there is no file without it.
     To(Option<Entry>),
     /// What the commit changed was edited since.
-    Overlaps,
+    Clashes(Held),
 }
 
 /// The file `path` at `tip` without what `commit` changed in it, or without
@@ -494,26 +495,41 @@ pub fn undo(
     }
     let mode = |entry: Option<Entry>| entry.map(|(_, mode)| mode);
     let (mode_before, mode_after, mode_now) = (mode(before), mode(after), mode(now));
-    // What a link says is not text to merge with a file's.
-    let is_link = |(_, mode): &Entry| *mode == i32::from(git2::FileMode::Link);
-    let text = |entry: Option<Entry>| {
-        let entry = entry.filter(|entry| !is_link(entry))?;
-        let content = repo.find_blob(entry.0).ok()?.content().to_vec();
-        let text = String::from_utf8(content).ok()?;
-        (!text.contains('\0')).then_some(text)
+    let clash = |theirs: Option<Entry>| -> Result<Undone> {
+        Ok(Undone::Clashes(Held {
+            path: path.to_owned(),
+            name: format!("Before “{}”", commit.summary()?.unwrap_or_default()),
+            base: after,
+            mine: now,
+            theirs,
+            is_settled: false,
+        }))
     };
-    let (Some(before), Some(after), Some(now)) = (text(before), text(after), text(now)) else {
-        return Ok(Some(Undone::Overlaps));
+    let text = |entry: Option<Entry>| held::text(repo, entry?);
+    let (Some(before_text), Some(after_text)) = (text(before), text(after)) else {
+        return clash(before).map(Some);
     };
     let without = match change {
-        Some(change) => match put_lines_back(&before, &after, change) {
+        Some(change) => match put_lines_back(&before_text, &after_text, change) {
             Some(text) => text,
             None => return Ok(None),
         },
-        None => before,
+        None => before_text,
     };
-    let Some(undone) = parts::also(&after, &now, &without)? else {
-        return Ok(Some(Undone::Overlaps));
+    let mode_without = if change.is_some() {
+        mode_after
+    } else {
+        mode_before
+    };
+    let theirs = Some((
+        repo.blob(without.as_bytes())?,
+        mode_without.unwrap_or(git2::FileMode::Blob.into()),
+    ));
+    let Some(now_text) = text(now) else {
+        return clash(theirs).map(Some);
+    };
+    let Some(undone) = parts::also(&after_text, &now_text, &without)? else {
+        return clash(theirs).map(Some);
     };
     let mut entry = content_entry(repo, tip, path, undone.as_bytes())?;
     if let (None, Some(mode)) = (change, mode_before)
