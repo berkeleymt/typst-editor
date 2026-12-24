@@ -101,6 +101,9 @@ test('a commit that breaks another document says so first', async ({ startSessio
 
   await alice.openChanges()
   await tick(panel, 'poster.typ')
+  // The warning from before is there until the files are checked again, and a commit stops at a new one.
+  await warning.click()
+  await expect(errors).toHaveText([/poster\.typ:1$/])
   await expect(warning).toHaveText('1 file won’t compile')
   await expect(panel.getByRole('button', { name: 'Commit anyway' })).toBeVisible()
   await panel.getByLabel('What changed').press('ControlOrMeta+Enter')
