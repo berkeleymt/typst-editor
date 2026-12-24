@@ -118,7 +118,7 @@ function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isE
     // At the start of a line, it stays with that line when others come above it.
     const shown = place && positionOf(next, place)
     if (shown !== null) return shown
-    const lastLine = isEnd ? changes.mapPos(at - 1, -1, MapMode.TrackBefore) : null
+    const lastLine = isEnd ? changes.mapPos(at - 1, -1, MapMode.TrackAfter) : null
     if (lastLine !== null) return Math.min(changes.apply(state.doc).lineAt(lastLine).to + 1, changes.newLength)
     return changes.mapPos(at, isStart && !isEnd ? 1 : -1)
   }

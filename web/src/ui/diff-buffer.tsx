@@ -23,7 +23,7 @@ import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
 import { typstSyntax } from '@/lib/typst-syntax'
-import { fileEnd, typstFolding } from '@/lib/typst-folding'
+import { fileAt, typstFolding } from '@/lib/typst-folding'
 import { cursorStepsAcross, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
 import { numbering } from '@/lib/vim'
@@ -413,9 +413,15 @@ const cursorPlaces = {
   },
 }
 
-function typstEnd(state: EditorState, at: number) {
-  const section = state.field(sectionsIn).findLast(({ from }) => from <= at)
-  return section?.source && section.file.path.endsWith('.typ') ? endOf(section) : null
+const trees = new WeakMap<Section, ReturnType<typeof typstSyntax.parser.parse>>()
+
+function typstAt(state: EditorState, at: number) {
+  const sections = state.field(sectionsIn)
+  const section = sections.findLast(({ from }) => from <= at)
+  if (!section?.source || !section.file.path.endsWith('.typ')) return null
+  const tree = trees.get(section) ?? typstSyntax.parser.parse(section.source.text)
+  trees.set(section, tree)
+  return { end: endOf(section), tree, offsetOf: (pos: number) => placeAt(sections, pos)?.offset ?? null }
 }
 
 const folding = codeFolding({
@@ -745,7 +751,7 @@ export function DiffBuffer({ label, files, jump, savedView, vimKeys = false, rel
     sharedUndo(undo),
     cursorStepsAcross(undo, cursorPlaces),
     numbersShown,
-    fileEnd.of(typstEnd),
+    fileAt.of(typstAt),
     typstFolding,
     counting.of(isRelative.of(relativeNumbers)),
     sectionsIn,
