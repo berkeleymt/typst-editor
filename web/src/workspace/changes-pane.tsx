@@ -160,7 +160,6 @@ function LoadedFile({ slug, session, socket, path, isKept, onMoved, onLoaded }: 
     if (before === undefined || after === undefined) return { ...noted('Loading…'), isLoading: true }
     if (before === after && after !== '' && !isKept) return noted(isSameButEndings ? 'Only the line endings changed.' : 'Moved without other changes.')
     if (before === '' && after === '' && !live) return noted('This file is empty.')
-    if (!counts && !isKept) return noted('Too much changed in this file to show here.')
     const old = { id, text: before }
     if (kind === 'deleted') return { ...file, kind, before: old }
     const isLoading = !live || !document || !awareness

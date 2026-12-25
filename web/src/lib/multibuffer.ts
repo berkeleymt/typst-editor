@@ -5,7 +5,7 @@ import { type DecorationSet, EditorView } from '@codemirror/view'
 import type * as Y from 'yjs'
 
 import { afterEdit, applyEdits, closedIn, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, isSameSource, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsBetween, sectionsOf, shownLines, wholeEdits, withOpen } from './buffer-edit'
-import { compareLines } from './compare-lines'
+import { compareParts } from './compare'
 import { type BufferFile, type BufferLine, type Change as FileChange, liveTextOf, type Source, sourceOf } from './diff-buffer'
 import { partsAfter } from './excerpts'
 import { sayAtCursor } from './read-only'
@@ -61,18 +61,17 @@ function lineChanges(old: Section[], next: Section[]): Change[] {
     }
     drop(match)
     const before = linesIn(old[i])
-    const parts = compareLines(before, lines, 100) ?? [
-      { removed: true, added: false, value: before },
-      { removed: false, added: true, value: lines },
-    ]
-    for (const { added, removed, value } of parts) {
-      const text = textIn(value)
-      if (added) replace(at, at, text)
-      else {
-        if (removed) replace(at, at + text.length, '')
-        at += text.length
-      }
+    let done = 0
+    const skip = (until: number) => {
+      at += textIn(before.slice(done, until)).length
+      done = until
     }
+    for (const { fromA, toA, fromB, toB } of compareParts(before, lines)) {
+      skip(fromA)
+      replace(at, at + textIn(before.slice(fromA, toA)).length, textIn(lines.slice(fromB, toB)))
+      skip(toA)
+    }
+    skip(before.length)
     i++
   }
   drop(old.length)

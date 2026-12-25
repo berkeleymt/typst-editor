@@ -113,7 +113,7 @@ API's JSON, from the Rust types; commit what it changes.
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The GitHub App the server fetches and pushes as (key in PEM form); unset, remotes are used without credentials |
 | `GITHUB_WEBHOOK_SECRET` | Verifies deliveries to `/api/github/webhook` (the App's push events); unset, the webhook is off |
 | `SYNC_INTERVAL_SECS` | How often repositories with open sessions are checked for outside pushes; defaults to 30 |
-| `GIT_TIMEOUT_SECS` | How long the git remote may go silent before giving up on it; defaults to 20 |
+| `GIT_TIMEOUT_SECS` | How long the git remote may go silent, or a request for a GitHub token take, before giving up on it; defaults to 20 |
 | `TYPST_TIMEOUT_SECS` | How long compiling one document may take; defaults to 30 |
 | `GROUP_RECHECK_SECS` | How often a signed-in person's groups are read again from the issuer; defaults to 300 |
 | `LIVE_TIMEOUT_SECS` | How long a browser in a session may be silent before it is taken to be gone; browsers send a heartbeat every 5 seconds. Defaults to 30 |

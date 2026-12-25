@@ -30,7 +30,6 @@
     "@stylexjs/stylex": "^0.19.2",
     "@tanstack/react-query": "^5.108.9",
     "@tanstack/react-router": "^1.171.0",
-    "diff": "^9.0.0",
     "lib0": "^0.2.121",
     "lucide-react": "^1.94.0",
     "marked": "15.0.12",

@@ -29,6 +29,10 @@ pub struct RepoHandle {
     remote_jobs: mpsc::Sender<Job>,
     path: Arc<PathBuf>,
     changes: Arc<ops::ChangesCache>,
+    /// Held while a commit is on its way, and while a session follows the default
+    /// branch: so a session stays where the commit was made until that is in.
+    /// Editing doesn't wait for it.
+    pub following: Arc<tokio::sync::Mutex<()>>,
     /// `owner/name`, and the App to authenticate as, when the remote is GitHub.
     github: Option<(Arc<github::GithubApp>, Arc<str>)>,
 }
@@ -42,6 +46,7 @@ impl RepoHandle {
         Self {
             path: Arc::new(local.path().to_owned()),
             changes: Arc::default(),
+            following: Arc::default(),
             jobs: worker(local),
             remote_jobs: worker(remote),
             github,
