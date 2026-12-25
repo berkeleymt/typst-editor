@@ -431,14 +431,19 @@ fn name_before(repo: &Repository, commit: &git2::Commit, path: &str) -> Result<O
 /// at `commit`, or its last one if `commit` isn't on the branch itself. `None` if
 /// it was deleted.
 pub fn name_since(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<Option<String>> {
-    let since_commit = first_parents(repo, head)?.position(|at| at.id() == commit);
-    let since = match since_commit {
-        Some(since) => since,
-        None => first_parents(repo, head)?
-            .position(|at| has_file(repo, &at, path).unwrap_or(false))
-            .unwrap_or(0),
-    };
-    let later: Vec<_> = first_parents(repo, head)?.take(since).collect();
+    let mut since = None;
+    for (i, at) in first_parents(repo, head)?.enumerate() {
+        if since.is_none() && has_file(repo, &at, path)? {
+            since = Some(i);
+        }
+        if at.id() == commit {
+            since = Some(i);
+            break;
+        }
+    }
+    let later: Vec<_> = first_parents(repo, head)?
+        .take(since.unwrap_or(0))
+        .collect();
 
     let mut name = path.to_owned();
     for commit in later.iter().rev() {
