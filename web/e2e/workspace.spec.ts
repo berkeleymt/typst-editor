@@ -1519,6 +1519,37 @@ test('a commit stops when someone deletes the file before what was just typed ar
   await expect(page.getByText('Committed to main')).toHaveCount(0)
 })
 
+for (const [without, isOffline] of [
+  ['a connection', true],
+  ['a server that answers what is typed', false],
+] as const) {
+  test(`a commit without ${without} fails instead of waiting for one`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+    const { page } = alice
+    let isHeld = false
+    await page.routeWebSocket(/\/live\?/, (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((message) => void (isHeld || server.send(message)))
+    })
+    await page.reload()
+    await alice.open('main.typ')
+    await alice.insertAtEndOf(1, ' first')
+    const panel = await alice.openChanges()
+    const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
+    await expect(commit).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await alice.seesSaved()
+    isHeld = true
+    await page.context().setOffline(isOffline)
+    await alice.insertAtEndOf(1, ' last')
+    await alice.openChanges()
+    await commit.click()
+    await expect(panel.getByText("Couldn't commit: What you typed last hasn't reached the server yet.")).toBeVisible({ timeout: 15_000 })
+    await expect(commit).toBeEnabled()
+    await expect(page.getByText('Committed to main')).toHaveCount(0)
+  })
+}
+
 test('no request about the session overtakes what was just typed', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice
