@@ -106,12 +106,13 @@ export function FileRow({ file, isOpen, onToggle, onSelectTo, link, linkKeys, ac
         <span {...stylex.props(styles.actions)} onClick={(event) => event.stopPropagation()}>
           {link && (
             <LinkButton size="xs" variant="ghost" aria-label={`${link.label} ${path}`} href={link.href} onFollow={link.follow}>
-              {link.label}
+              {/* Before the label, which then stays in place when they show. */}
               {linkKeys && (
                 <span {...stylex.props(styles.keys)}>
                   <Kbd keys={linkKeys} />
                 </span>
               )}
+              {link.label}
             </LinkButton>
           )}
           {actions}

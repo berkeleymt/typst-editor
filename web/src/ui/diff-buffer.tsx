@@ -47,7 +47,7 @@ const MORE = 10
 const styles = stylex.create({
   root: { position: 'relative', height: '100%', minHeight: 0, overflow: 'hidden' },
   editor: { height: '100%' },
-  stuck: { position: 'absolute', insetInline: 0, top: 0, zIndex: 5, overflow: 'hidden' },
+  stuck: { position: 'absolute', insetInline: '0 var(--scrollbar, 0px)', top: 0, zIndex: 5, overflow: 'hidden' },
   covered: { visibility: 'hidden' },
 })
 
@@ -455,7 +455,11 @@ const rowHeight = (editor: EditorView) => editor.defaultLineHeight + ROW_SPACE
 const topHeight = (editor: EditorView) => (editor.state.facet(isList) ? rowHeight(editor) : 0)
 
 /** For a tab that lists files. There is enough below for the last file's row to stay at the top when the file is closed from there. */
-const listLook = EditorView.theme({ '.cm-content': { paddingBlock: '0 var(--below)' } })
+const listLook = EditorView.theme({
+  '.cm-content': { paddingBlock: '0 var(--below)' },
+  // As wide when everything fits, so the rows don't move when files are opened or closed.
+  '.cm-scroller': { scrollbarGutter: 'stable' },
+})
 
 const look = EditorView.theme({
   // Rows of files go edge to edge, over the line numbers.
@@ -1086,6 +1090,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
       if (!update.geometryChanged) return
       const { dom, scrollDOM } = update.view
       root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - rowHeight(update.view), 0)}px`)
+      root.current?.style.setProperty('--scrollbar', `${scrollDOM.offsetWidth - scrollDOM.clientWidth}px`)
       root.current?.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
       queueMicrotask(() => {
         if (view.current !== update.view) return
