@@ -254,7 +254,8 @@ test('the cursor stays beside the text of a removed line, and jumps come back to
   await alice.toggleVim()
   await removed.first().click()
   for (const key of ['Home', 'Shift+End', 'ArrowRight']) await page.keyboard.press(key)
-  await expect(page.getByText('Ln 2, Col 4', { exact: true })).toBeVisible()
+  // The preview goes by this place too, so it is one in the current text.
+  await expect(page.getByText('Ln 2, Col 1', { exact: true })).toBeVisible()
   const left = async () => Math.round((await page.locator('.cm-cursor-primary').boundingBox())!.x)
   const atEnd = await left()
   await page.keyboard.press('ArrowLeft')
