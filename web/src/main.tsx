@@ -15,7 +15,10 @@ if (import.meta.env.DEV) void import('virtual:stylex:runtime')
 
 watchInputKind()
 
-const queryClient = new QueryClient()
+const queryClient = new QueryClient({
+  // Without a connection it would otherwise neither run nor fail until there is one again.
+  defaultOptions: { mutations: { networkMode: 'always' } },
+})
 
 const router = createRouter({
   routeTree,
