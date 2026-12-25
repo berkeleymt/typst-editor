@@ -618,3 +618,28 @@ test('search highlights stay away once they are cleared', async ({ startSession 
   await page.keyboard.type('n')
   await expect(matches).toHaveText(['one', 'one'])
 })
+
+test('cancelling a search brings back what was highlighted before it', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\none\ntwo' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.content.click()
+  const matches = page.locator('.cm-searchMatch')
+
+  // Left without running it, so there is no search to go back to.
+  await page.keyboard.type(':s/one')
+  await expect(matches).toHaveText(['one', 'one'])
+  await alice.content.click()
+  await page.keyboard.type('/two')
+  await expect(matches).toHaveText(['two', 'two'])
+  await page.keyboard.press('Escape')
+  await expect(matches).toHaveText(['one', 'one'])
+
+  await page.keyboard.type('/two')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('/one')
+  await expect(matches).toHaveText(['one', 'one'])
+  await page.keyboard.press('Escape')
+  await expect(matches).toHaveText(['two', 'two'])
+})
