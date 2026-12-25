@@ -2,10 +2,9 @@ import type { Unsettled } from './generated/Unsettled'
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { encodePath } from '@/typst/files'
-import type { ChangedLines } from './diff-rows'
+import type { ChangedLines, LineCount } from './diff-rows'
 import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, main, openCommit, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
-import type { LineCount } from './generated/LineCount'
 import type { LogAuthor } from './generated/LogAuthor'
 import type { LogEntry } from './generated/LogEntry'
 import type { LogPage } from './generated/LogPage'
@@ -74,7 +73,9 @@ async function readContent(url: string): Promise<Content> {
     throw e
   }
   try {
-    return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    // Like git, which takes a file with a null in it for data.
+    return text.includes('\0') ? { kind: 'binary', bytes } : { kind: 'text', text }
   } catch {
     return { kind: 'binary', bytes }
   }
