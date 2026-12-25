@@ -121,11 +121,8 @@ fn is_package_name(s: &str) -> bool {
 }
 
 fn is_version(s: &str) -> bool {
-    let numbers: Vec<_> = s.split('.').collect();
-    numbers.len() == 3
-        && numbers
-            .iter()
-            .all(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    let is_number = |n: &str| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
+    s.split('.').count() == 3 && s.split('.').all(is_number)
 }
 
 #[cfg(test)]

@@ -145,9 +145,7 @@ impl Process {
         read().unwrap_or(MEMORY_LIMIT)
     }
 
-    /// The reply to one job, and the process for the next one. A process that ended
-    /// or was given up on doesn't come back, so it can't get another job.
-    async fn ask(mut self, job: &Job) -> Result<(Self, Reply), Failure> {
+    async fn ask(&mut self, job: &Job) -> Result<Reply, Failure> {
         let mut line = serde_json::to_vec(job)?;
         line.push(b'\n');
         // When this fails the process has ended, and so has its output.
@@ -157,8 +155,24 @@ impl Process {
         if !reply.ends_with(b"\n") {
             return Err(ended_early(job, self.child.wait().await?));
         }
-        let reply = serde_json::from_slice(&reply)?;
-        Ok((self, reply))
+        Ok(serde_json::from_slice(&reply)?)
+    }
+}
+
+/// Where a process waits for its next job. Empty until the first one, and again
+/// after a job it didn't answer: one that was given up on must not get another.
+#[derive(Default)]
+struct Slot(Option<Process>);
+
+impl Slot {
+    async fn ask(&mut self, repo: &Path, packages: &Path, job: &Job) -> Result<Reply, Failure> {
+        let mut process = match self.0.take() {
+            Some(process) => process,
+            None => Process::start(repo, packages)?,
+        };
+        let reply = process.ask(job).await?;
+        self.0 = Some(process);
+        Ok(reply)
     }
 }
 
@@ -189,9 +203,9 @@ static RUNNING: Semaphore = Semaphore::const_new(AT_ONCE);
 /// Compiles to PDF, in a process that ends with it.
 pub async fn pdf(request: &Request, timeout: Duration) -> Result<Vec<u8>, Failure> {
     let _running = RUNNING.acquire().await?;
-    let process = Process::start(&request.repo, &request.packages)?;
+    let mut process = Process::start(&request.repo, &request.packages)?;
     within(timeout, async {
-        let (process, reply) = process.ask(&request.job).await?;
+        let reply = process.ask(&request.job).await?;
         answer::<()>(reply)?;
         // The PDF goes on until the process ends, which it does without more jobs.
         let Process {
@@ -249,7 +263,7 @@ pub async fn check(
     timeout: Duration,
 ) -> Result<Checked> {
     let _checking = CHECKING.acquire().await?;
-    let mut process = None;
+    let mut slot = Slot::default();
     let mut first_error = async |commit: Oid, main: String| -> Result<Option<Diagnostic>> {
         let job = Job {
             commit: commit.to_string(),
@@ -259,14 +273,9 @@ pub async fn check(
         };
         let _running = RUNNING.acquire().await?;
         let compiled = within(timeout, async {
-            let running = match process.take() {
-                Some(running) => running,
-                None => Process::start(&repo, &packages)?,
-            };
-            let (running, reply) = running.ask(&job).await?;
-            if running.memory() < MEMORY_LIMIT / 2 {
-                process = Some(running);
-            }
+            let reply = slot.ask(&repo, &packages, &job).await?;
+            slot.0
+                .take_if(|process| process.memory() >= MEMORY_LIMIT / 2);
             answer::<()>(reply)
         });
         match compiled.await {
@@ -316,7 +325,7 @@ pub async fn strings(
 ) -> Result<BTreeMap<String, Vec<String>>, Failure> {
     let _reading = READING.acquire().await?;
     let replies = within(timeout, async {
-        let mut process = None;
+        let mut slot = Slot::default();
         let mut replies = BTreeMap::new();
         for path in paths {
             let job = Job {
@@ -325,13 +334,8 @@ pub async fn strings(
                 utc_offset: 0,
                 task: Task::Strings,
             };
-            let running = match process.take() {
-                Some(running) => running,
-                None => Process::start(&repo, &packages)?,
-            };
-            match running.ask(&job).await {
-                Ok((running, reply)) => {
-                    process = Some(running);
+            match slot.ask(&repo, &packages, &job).await {
+                Ok(reply) => {
                     replies.insert(job.main, reply);
                 }
                 Err(Failure::Limit(_)) => {}
@@ -354,43 +358,43 @@ struct Kept {
     used: Instant,
     /// What the process held after its last job, in bytes.
     memory: u64,
-    process: Arc<tokio::sync::Mutex<Option<Process>>>,
+    process: Arc<tokio::sync::Mutex<Slot>>,
 }
 
 static ALL_KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
-fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Option<Process>>> {
+fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Slot>> {
     let mut all = ALL_KEPT.lock().unwrap();
     let known = all
         .iter()
         .position(|k| k.repo == request.repo && k.main == request.job.main);
     let known = known.map(|i| all.remove(i));
     let (process, memory) = known.map(|k| (k.process, k.memory)).unwrap_or_default();
-    // The last one used is at the end.
-    all.push(Kept {
+    // The last one used is first.
+    let used = Kept {
         repo: request.repo.clone(),
         main: request.job.main.clone(),
         used: Instant::now(),
         memory,
         process: process.clone(),
-    });
-    if all.len() > KEPT {
-        all.remove(0);
-    }
+    };
+    all.insert(0, used);
+    all.truncate(KEPT);
     process
 }
 
 /// Notes what a process holds after a job, and ends the ones used longest ago
 /// when all of them together hold too much.
-fn measured(process: &Arc<tokio::sync::Mutex<Option<Process>>>, memory: u64) {
+fn measured(process: &Arc<tokio::sync::Mutex<Slot>>, memory: u64) {
     let mut all = ALL_KEPT.lock().unwrap();
     if let Some(kept) = all.iter_mut().find(|k| Arc::ptr_eq(&k.process, process)) {
         kept.memory = memory;
     }
-    let mut held: u64 = all.iter().map(|k| k.memory).sum();
-    while held > KEPT_MEMORY {
-        held -= all.remove(0).memory;
-    }
+    let mut held = 0;
+    all.retain(|kept| {
+        held += kept.memory;
+        held <= KEPT_MEMORY
+    });
 }
 
 /// What the task found, from a process that stays for the next one.
@@ -405,21 +409,17 @@ pub async fn ask<T: DeserializeOwned>(request: &Request, timeout: Duration) -> R
     });
     let mut slot = kept.lock().await;
     let _running = RUNNING.acquire().await?;
-    let (process, reply) = within(timeout, async {
-        if let Some(process) = slot.take() {
-            match process.ask(&request.job).await {
-                // It may have ended because of the jobs before this one.
-                Err(Failure::Limit(_)) => {}
-                answered => return answered,
-            }
+    let was_used = slot.0.is_some();
+    let reply = within(timeout, async {
+        let (repo, packages) = (&request.repo, &request.packages);
+        match slot.ask(repo, packages, &request.job).await {
+            // It may have ended because of the jobs before this one.
+            Err(Failure::Limit(_)) if was_used => slot.ask(repo, packages, &request.job).await,
+            answered => answered,
         }
-        let process = Process::start(&request.repo, &request.packages)?;
-        process.ask(&request.job).await
     })
     .await?;
-    let memory = process.memory();
-    *slot = Some(process);
-    measured(&kept, memory);
+    measured(&kept, slot.0.as_ref().map_or(0, Process::memory));
     answer(reply)
 }
 

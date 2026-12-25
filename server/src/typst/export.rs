@@ -177,12 +177,12 @@ pub fn source_at(
         _ => None,
     };
     let (id, offset) = exact.or_else(|| nearest_text(world, &page.frame, click))?;
-    let source = world.source(id).ok()?;
-    let (line, column) = line_column(source.lines(), offset)?;
+    let (lines, mark) = world.as_edited(id)?;
+    let (line, column) = line_column(&lines, mark + offset)?;
     Some(SourcePlace {
         path: path_of(id),
         line: line + 1,
-        column: column + 1 + world.mark(id, line),
+        column: column + 1,
     })
 }
 
@@ -357,9 +357,9 @@ pub fn page_of(Compiled { world, document }: &Compiled, place: &SourcePlace) -> 
         return None;
     }
     let source = world.source(id).ok()?;
-    let line = place.line.saturating_sub(1);
-    let before = 1 + world.mark(id, line);
-    let cursor = byte_at(source.lines(), line, place.column.saturating_sub(before))?;
+    let (lines, mark) = world.as_edited(id)?;
+    let (line, column) = (place.line.saturating_sub(1), place.column.saturating_sub(1));
+    let cursor = byte_at(&lines, line, column)?.saturating_sub(mark);
     let span = text_span(&source, cursor)?;
     // A heading or a caption is also shown in the table of contents, and maybe in
     // page headers. The one meant is where the element itself is.
@@ -676,10 +676,13 @@ impl IdeWorld for SessionWorld<'_> {
 const BYTE_ORDER_MARK: &str = "\u{feff}";
 
 impl SessionWorld<'_> {
-    /// How many columns a byte order mark takes up on a line, counted from 0.
-    fn mark(&self, id: FileId, line: usize) -> usize {
-        let is_marked = |bytes: Bytes| bytes.starts_with(BYTE_ORDER_MARK.as_bytes());
-        (line == 0 && self.file(id).is_ok_and(is_marked)).into()
+    /// The file's lines as the editor has them, and how many bytes at their start
+    /// Typst's source doesn't have.
+    fn as_edited(&self, id: FileId) -> Option<(Lines<String>, usize)> {
+        let bytes = self.file(id).ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let source = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+        Some((Lines::new(text.to_owned()), text.len() - source.len()))
     }
 }
 
