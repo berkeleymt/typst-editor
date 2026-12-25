@@ -266,9 +266,6 @@ importers:
       tinymist-web:
         specifier: https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.14.20/tinymist-web.tar.gz
         version: https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.14.20/tinymist-web.tar.gz
-      y-codemirror.next:
-        specifier: ^0.3.6
-        version: 0.3.6(@codemirror/state@6.7.6)(@codemirror/view@6.44.3)(yjs@13.6.33)
       y-indexeddb:
         specifier: ^9.0.12
         version: 9.0.12(yjs@13.6.33)
@@ -1484,13 +1481,6 @@ packages:
   webpack-virtual-modules@0.6.2:
     resolution: {integrity: sha512-66/V2i5hQanC51vBQKPH4aI8NMAcBW59FVBs+rC7eGHupMyfn34q7rZIE+ETlJ+XTevqfUhVVBgSUNSW2flEUQ==}
 
-  y-codemirror.next@0.3.6:
-    resolution: {integrity: sha512-GnmVXhTe+UtoFbbaSdwhq6gdAQZdIY9az0Xj6HR2J4PO6Yw4w3xaaSssU+6T72WhXAI0wf9FbuY2s0Ms+WrexA==}
-    peerDependencies:
-      '@codemirror/state': ^6.0.0
-      '@codemirror/view': ^6.0.0
-      yjs: ^13.5.6
-
   y-indexeddb@9.0.12:
     resolution: {integrity: sha512-9oCFRSPPzBK7/w5vOkJBaVCQZKHXB/v6SIT+WYhnJxlEC61juqG0hBrAf+y3gmSMLFLwICNH9nQ53uscuse6Hg==}
     engines: {node: '>=16.0.0', npm: '>=8.0.0'}
@@ -2482,13 +2472,6 @@ snapshots:
   w3c-keyname@2.2.8: {}
 
   webpack-virtual-modules@0.6.2: {}
-
-  y-codemirror.next@0.3.6(@codemirror/state@6.7.6)(@codemirror/view@6.44.3)(yjs@13.6.33):
-    dependencies:
-      '@codemirror/state': 6.7.6
-      '@codemirror/view': 6.44.3
-      lib0: 0.2.121
-      yjs: 13.6.33
 
   y-indexeddb@9.0.12(yjs@13.6.33):
     dependencies:

@@ -100,7 +100,7 @@ test("a cursor carries its person's name, whatever their browser says", async ({
   const claimed = () => bob.page.evaluate(async () => ((await (await fetch('/api/me')).json()) as { name: string }).name)
   expect(await claimed()).toBe('Oliver')
   await bob.goToEndOf(1)
-  const label = alice.page.locator('.cm-ySelectionInfo')
+  const label = alice.page.locator('.cm-colleagueName')
   await expect(label).toHaveCount(1)
   const name = ((await (await bob.page.context().request.get('/api/me')).json()) as { name: string }).name
   await expect(label).toHaveText(name)

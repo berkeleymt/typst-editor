@@ -190,7 +190,7 @@ test("a colleague's name can be read on the first line", async ({ startSession }
   const [alice, bob] = await startSession({ 'main.typ': 'Alpha' }, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await alice.typeAtEndOf(1, '!')
-  const name = bob.page.locator('.cm-ySelectionInfo')
+  const name = bob.page.locator('.cm-colleagueName')
   await expect(name).toHaveText('Alice')
   const top = (await bob.page.locator('.cm-scroller').boundingBox())!.y
   expect((await name.boundingBox())!.y).toBeGreaterThanOrEqual(top)

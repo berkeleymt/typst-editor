@@ -1,11 +1,10 @@
 /** Everyone's cursors in the files of a multibuffer. */
-import { type Extension, type Range, StateEffect } from '@codemirror/state'
-import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view'
-import { yRemoteSelectionsTheme } from 'y-codemirror.next'
+import { type ChangeDesc, EditorSelection, type Extension, type Range, StateEffect } from '@codemirror/state'
+import { Decoration, type DecorationSet, EditorView, layer, type LayerMarker, RectangleMarker, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 
-import { endOf, placeAt, rangesOf, type Section, shownLines } from './buffer-edit'
+import { endOf, gapsOf, placeAt, rangesOf, type Section, shownLines } from './buffer-edit'
 import { type LiveText, liveOf } from './diff-buffer'
 import { sectionsIn } from './multibuffer'
 
@@ -71,55 +70,58 @@ export function cursorIn(sections: Section[], { anchor, head }: { anchor: number
 
 const isSameCursor = (a: Cursor, b: Cursor) => Y.compareRelativePositions(a.anchor, b.anchor) && Y.compareRelativePositions(a.head, b.head)
 
-class Caret extends WidgetType {
-  readonly user: User
-  constructor(user: User) {
-    super()
-    this.user = user
+type Caret = { user: User; at: number; side: -1 | 1; isAtTop: boolean }
+
+/** A caret where it is on the screen. It lies over the text and is no part of it, so the text can't move when it comes or goes. */
+class CaretMarker implements LayerMarker {
+  private readonly caret: Caret
+  private readonly place: RectangleMarker
+  constructor(caret: Caret, place: RectangleMarker) {
+    this.caret = caret
+    this.place = place
   }
-  eq({ user }: Caret) {
-    return user.name === this.user.name && user.color === this.user.color
+  eq({ caret: { user, isAtTop }, place }: CaretMarker) {
+    return user.name === this.caret.user.name && user.color === this.caret.user.color && isAtTop === this.caret.isAtTop && place.eq(this.place)
   }
-  toDOM() {
-    const caret = document.createElement('span')
-    caret.className = 'cm-ySelectionCaret'
-    caret.style.backgroundColor = caret.style.borderColor = this.user.color
-    const name = document.createElement('div')
-    name.className = 'cm-ySelectionInfo'
-    name.textContent = this.user.name
-    // Without a character of its own it would have no height.
-    caret.append('\u2060', name, '\u2060')
-    return caret
-  }
-  ignoreEvent() {
-    return true
+  draw() {
+    const { user, isAtTop } = this.caret
+    const dom = this.place.draw()
+    dom.classList.toggle('cm-colleagueAtTop', isAtTop)
+    dom.style.backgroundColor = user.color
+    const name = dom.appendChild(document.createElement('div'))
+    name.className = 'cm-colleagueName'
+    name.textContent = user.name
+    return dom
   }
 }
 
-function drawn({ state }: EditorView): DecorationSet {
+function drawn({ state }: EditorView): { selected: DecorationSet; carets: Caret[] } {
+  const sections = state.field(sectionsIn)
   const all: Range<Decoration>[] = []
-  for (const { user: sent, head, isForward, selected } of colleaguesIn(state.field(sectionsIn))) {
+  const carets: Caret[] = []
+  // Under a file's row or the button of a gap.
+  const tops = new Set(sections.flatMap((section) => [section.from, ...gapsOf(section).flatMap(({ pos, isBelow }) => (isBelow ? [] : pos))]))
+  for (const { user: sent, head, isForward, selected } of colleaguesIn(sections)) {
     const user = userFrom(sent)
     const attributes = { style: `background-color: ${user.colorLight}` }
     for (const { from, to } of selected) {
       const last = state.doc.lineAt(to).number
       for (let line = state.doc.lineAt(from); ; line = state.doc.line(line.number + 1)) {
         const [start, end] = [Math.max(from, line.from), Math.min(to, line.to)]
-        if (line.from > from && line.number < last) all.push(Decoration.line({ attributes, class: 'cm-yLineSelection' }).range(line.from))
-        else if (start < end) all.push(Decoration.mark({ attributes, class: 'cm-ySelection' }).range(start, end))
+        if (line.from > from && line.number < last) all.push(Decoration.line({ attributes, class: 'cm-colleagueLines' }).range(line.from))
+        else if (start < end) all.push(Decoration.mark({ attributes, class: 'cm-colleagueText' }).range(start, end))
         if (line.number === last) break
       }
     }
-    // Your own cursor stays outside of what they selected.
-    if (head !== null) all.push(Decoration.widget({ widget: new Caret(user), side: isForward ? -1 : 1 }).range(head))
+    if (head !== null) carets.push({ user, at: head, side: isForward ? -1 : 1, isAtTop: tops.has(state.doc.lineAt(head).from) })
   }
-  return Decoration.set(all, true)
+  return { selected: Decoration.set(all, true), carets }
 }
 
 const moved = StateEffect.define<null>()
 
 class Colleagues {
-  decorations: DecorationSet
+  shown: ReturnType<typeof drawn>
   private readonly view: EditorView
   private followed = new Set<Awareness>()
   /** Where others see your cursor. */
@@ -128,7 +130,7 @@ class Colleagues {
   constructor(view: EditorView) {
     this.view = view
     this.follow()
-    this.decorations = drawn(view)
+    this.shown = drawn(view)
   }
 
   private readonly changed = ({ added, updated, removed }: Record<string, number[]>) => {
@@ -148,8 +150,13 @@ class Colleagues {
     const isShownAnew = sections !== startState.field(sectionsIn)
     if (isShownAnew) this.follow()
     // What was just typed isn't in the shared text yet.
-    if (sections.some(({ isTyped }) => isTyped)) this.decorations = this.decorations.map(changes)
-    else if (isShownAnew || transactions.some(({ effects }) => effects.some((effect) => effect.is(moved)))) this.decorations = drawn(view)
+    if (sections.some(({ isTyped }) => isTyped)) this.move(changes)
+    else if (isShownAnew || transactions.some(({ effects }) => effects.some((effect) => effect.is(moved)))) this.shown = drawn(view)
+  }
+
+  private move(changes: ChangeDesc) {
+    const { selected, carets } = this.shown
+    this.shown = { selected: selected.map(changes), carets: carets.map((caret) => ({ ...caret, at: changes.mapPos(caret.at, caret.side) })) }
   }
 
   /** Shows others where your cursor is, and that it isn't where it was. */
@@ -179,7 +186,15 @@ class Colleagues {
   }
 }
 
-const plugin = ViewPlugin.fromClass(Colleagues, { decorations: ({ decorations }) => decorations })
+const plugin = ViewPlugin.fromClass(Colleagues, { decorations: ({ shown }) => shown.selected })
+
+const carets = layer({
+  above: true,
+  class: 'cm-colleagues',
+  update: ({ transactions }) => transactions.length > 0,
+  markers: (view) =>
+    view.plugin(plugin)!.shown.carets.flatMap((caret) => RectangleMarker.forRange(view, 'cm-colleague', EditorSelection.cursor(caret.at, caret.side)).map((place) => new CaretMarker(caret, place))),
+})
 
 /** Shows colleagues' cursors, and yours to them as `user`. Comes after what saves the text that is typed. */
-export const colleagues = (user: User): Extension => [yRemoteSelectionsTheme, plugin, EditorView.updateListener.of(({ view }) => view.plugin(plugin)?.show(user))]
+export const colleagues = (user: User): Extension => [plugin, carets, EditorView.updateListener.of(({ view }) => view.plugin(plugin)?.show(user))]

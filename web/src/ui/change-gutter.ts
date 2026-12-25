@@ -61,7 +61,6 @@ const marks = StateField.define<RangeSet<GutterMarker>>({
 const bar = { position: 'absolute', insetBlock: '0', left: '0', width: '6px', zIndex: '1' }
 
 const look = EditorView.theme({
-  // As wide with nothing to show, so the text doesn't move when something changes.
   // The mark for deleted lines reaches past the gutter.
   '.cm-changeGutter': { width: '8px', overflow: 'visible' },
   '.cm-changeGutter .cm-gutterElement': { position: 'relative' },
