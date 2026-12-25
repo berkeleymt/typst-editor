@@ -35,7 +35,7 @@ export function useIsThere(slug: string, entry: LogEntry, files: ChangedFile[]):
 type Props = {
   entry: LogEntry
   file: ChangedFile
-  counts: FinishedFile['counts']
+  isOnlyMoved: boolean
   isThere: boolean
   onShowFile: (path: string) => void
   /** Missing for people who can only view. */
@@ -45,9 +45,8 @@ type Props = {
 }
 
 /** What can be done with a file of an entry. */
-export function FileActions({ entry, file, counts, isThere, onShowFile, onRestore, onUndo, isRestoring }: Props) {
+export function FileActions({ entry, file, isOnlyMoved, isThere, onShowFile, onRestore, onUndo, isRestoring }: Props) {
   const isSettled = isSettledIn(entry, file)
-  const isOnlyMoved = file.kind === 'renamed' && counts?.added === 0 && counts.removed === 0
   const undo = onUndo && entry.kind === 'commit' && !isSettled && !isOnlyMoved ? () => onUndo({ path: file.path, commit: entry.id, wasAdded: file.kind === 'added' }) : undefined
   const revertLabel = file.kind === 'deleted' ? 'Restore file' : 'Revert'
   const restore = onRestore && isThere ? () => onRestore({ path: file.path, commit: entry.id }) : undefined

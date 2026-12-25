@@ -201,13 +201,14 @@ test('commits are found by their words, person, files and id', async ({ startSes
 
 test("a commit opened from a file's history also counts the lines of the files it leaves closed", async ({ startSession }) => {
   const large = (row: string) => `${row}\n`.repeat(70_000)
-  const [alice] = await startSession({ ...FILES, 'gone.csv': large('Twelve, thirteen.') }, 'Alice')
+  const [alice] = await startSession({ ...FILES, 'gone.csv': large('Twelve, thirteen.'), 'kept.csv': large('Only moved, not edited.') }, 'Alice')
   await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\nBring your ID.\n')
   await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
   await alice.replace('data.bin', 'a\0\nb\0\n')
   await alice.replace('logo.png', 'Not read')
   await alice.replace('new.csv', large('A row of numbers.'))
   await alice.remove('gone.csv')
+  await alice.rename('kept.csv', 'moved.csv')
   await alice.commitIfChanged('Edit both')
 
   const { page } = alice
@@ -224,6 +225,8 @@ test("a commit opened from a file's history also counts the lines of the files i
   await expect(shown(page).locator('.cm-diff-row').filter({ hasText: 'data.bin' })).toContainText('Added')
   // Large files and images are only read once they are opened.
   expect([...new Set(read)].sort()).toEqual(['chapters/rooms.typ', 'data.bin', 'main.typ'])
+  await expect(shown(page).getByRole('button', { name: 'Revert new.csv' })).toHaveCount(1)
+  await expect(shown(page).getByRole('button', { name: 'Revert moved.csv' })).toHaveCount(0)
   await shown(page).getByRole('button', { name: 'gone.csv', exact: true }).click()
   await expect(shown(page).getByRole('img', { name: '0 added, 70000 removed' })).toBeVisible()
 })

@@ -10,7 +10,7 @@ import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { color, text } from '@/ui/tokens.stylex'
 import { LineCounts } from '@/ui/line-counts'
 import { personOf } from './person'
-import { useFileAt, useUncounted } from './use-file-at'
+import { useFileAt, useKnown } from './use-file-at'
 
 const styles = stylex.create({
   top: { display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0, padding: 12, borderBottomWidth: 1, borderColor: color.line },
@@ -32,7 +32,7 @@ type Props = {
 export function CommitFiles({ slug, entry, hrefOf, onOpen }: Props) {
   const at = new Date(entry.time * 1000)
   const files = useMemo(() => filesOf(entry), [entry])
-  const uncounted = useUncounted(slug, entry, files)
+  const known = useKnown(slug, entry, files)
   return (
     <>
       <div {...stylex.props(styles.top)}>
@@ -52,7 +52,7 @@ export function CommitFiles({ slug, entry, hrefOf, onOpen }: Props) {
           files={files.map((file) => file.path)}
           changes={new Map<string, ChangeKind>(files.map((file) => [file.path, file.kind]))}
           renames={new Map(files.flatMap((file) => (file.kind === 'renamed' ? [[file.path, file.from] as const] : [])))}
-          details={(path, letter) => <Details slug={slug} entry={entry} file={files.find((file) => file.path === path)!} isCounted={uncounted && !uncounted.has(path)} letter={letter} />}
+          details={(path, letter) => <Details slug={slug} entry={entry} file={files.find((file) => file.path === path)!} isCounted={known && !known.uncounted.has(path)} letter={letter} />}
           onSelect={onOpen}
           hrefOf={hrefOf}
         />

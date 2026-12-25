@@ -28,20 +28,29 @@ type Id = FrozenText['id'] & { commit: string }
 /** The editor has no carriage returns. One in the middle of a line stays, as a change is reverted by its lines on the server. */
 const textAt = (id: Id, content: Content | undefined): Shown<FrozenText> => ({ id, excerpts: 'all', text: content?.kind === 'text' ? content.text.replace(/\r+\n/g, '\n') : '' })
 
-/** The files of an entry whose lines are only counted once they are opened, as they are large or images; null until that is known. */
-export function useUncounted(slug: string, entry: LogEntry, files: ChangedFile[]): Set<string> | null {
+/** What the lists of files say of an entry's before they are read; null until those are there. */
+type Known = {
+  /** Their lines are only counted once they are opened, as they are large or images. */
+  uncounted: Set<string>
+  /** Renamed without other changes. */
+  moved: Set<string>
+}
+
+export function useKnown(slug: string, entry: LogEntry, files: ChangedFile[]): Known | null {
   const parent = entry.kind === 'commit' ? entry.parent : null
   const now = useQuery({ ...filesAtQuery(slug, entry.id), enabled: entry.kind === 'commit' })
   const old = useQuery({ ...filesAtQuery(slug, parent ?? ''), enabled: parent !== null })
   const isLoading = now.isLoading || old.isLoading
   return useMemo(() => {
     if (isLoading) return null
-    const [after, before] = [now.data, old.data].map((data) => new Map(data?.files.map(({ path, size }) => [path, size])))
-    const isUncounted = (file: ChangedFile) => {
-      const size = Math.max(after.get(file.path) ?? 0, before.get(file.kind === 'renamed' ? file.from : file.path) ?? 0)
-      return entry.kind === 'saved' || isImage(file.path) || size > MAX_COUNTED_BYTES
+    const [after, before] = [now.data, old.data].map((data) => new Map(data?.files.map((file) => [file.path, file])))
+    const known: Known = { uncounted: new Set(), moved: new Set() }
+    for (const file of files) {
+      const [is, was] = [after.get(file.path), before.get(file.kind === 'renamed' ? file.from : file.path)]
+      if (entry.kind === 'saved' || isImage(file.path) || Math.max(is?.size ?? 0, was?.size ?? 0) > MAX_COUNTED_BYTES) known.uncounted.add(file.path)
+      if (file.kind === 'renamed' && is && is.blob === was?.blob) known.moved.add(file.path)
     }
-    return new Set(files.filter(isUncounted).map(({ path }) => path))
+    return known
   }, [entry.kind, files, isLoading, now.data, old.data])
 }
 
