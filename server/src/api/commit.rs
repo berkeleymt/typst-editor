@@ -123,41 +123,46 @@ async fn make(
     paths: Option<Vec<String>>,
 ) -> Result<Outcome, ApiError> {
     let db = &state.db;
-    let _following = repo.following.lock().await;
     let ctx = SessionCtx {
         id: session_id,
         repo: repo.clone(),
     };
-    state.collab.flush(&ctx).await?;
-    let open = open_now(db, repo, session_id).await?;
-
     // Only the session's changed files can be chosen; a renamed one goes with
     // both its old and new path.
-    let paths = match paths {
-        Some(paths) => {
-            let chosen = repo.run(move |r| {
-                let changed = ops::changed_files(r, open.base, open.id)?;
-                let known = |p: &String| changed.iter().any(|f| f.path == *p);
-                if !paths.iter().all(known) {
-                    return Ok(None);
-                }
-                let renames = ops::renames(r, open.base, open.id)?;
-                Ok(Some(ops::with_needed(paths, &changed, &renames)))
-            });
-            let Some(chosen) = chosen.await? else {
-                return Err(bad(
-                    "these files changed while you were committing. Check the list and commit again.",
-                ));
-            };
-            Some(chosen)
+    let choose = move |r: &Repository, open: Open| {
+        let Some(paths) = paths else {
+            return Ok(Some(None));
+        };
+        let changed = ops::changed_files(r, open.base, open.id)?;
+        let known = |p: &String| changed.iter().any(|f| f.path == *p);
+        if !paths.iter().all(known) {
+            return Ok(None);
         }
-        None => None,
+        let renames = ops::renames(r, open.base, open.id)?;
+        Ok(Some(Some(ops::with_needed(paths, &changed, &renames))))
+    };
+    let (db_, repo_) = (db.clone(), repo.clone());
+    let read = async move || -> anyhow::Result<_> {
+        let open = open_now(&db_, &repo_, session_id).await?;
+        let Some(paths) = repo_.run(move |r| choose(r, open)).await? else {
+            return Ok(None);
+        };
+        let editors = db::authors_of(&db_, session_id, paths.as_deref()).await?;
+        Ok(Some((open, paths, editors)))
+    };
+    // What is there as this is asked for, also if another commit is on its way.
+    let there = state
+        .collab
+        .exclusive(&ctx, move || async move { (read().await, None) });
+    let Some((open, paths, editors)) = there.await?? else {
+        return Err(bad(
+            "these files changed while you were committing. Check the list and commit again.",
+        ));
     };
 
     // Credit everyone who edited the files being committed, not only whoever
     // clicked commit.
-    let co_authors: Vec<String> = db::authors_of(db, session_id, paths.as_deref())
-        .await?
+    let co_authors: Vec<String> = editors
         .into_iter()
         .filter(|(id, _, _)| *id != user.id)
         .map(|(id, name, email)| {
@@ -167,6 +172,7 @@ async fn make(
         .collect();
     let message = ops::with_trailers(&message, &co_authors);
 
+    let _following = repo.following.lock().await;
     let (author, token) = (author(user), repo.token().await?);
     let to = branch.to_owned();
     let outcome = repo
@@ -199,7 +205,8 @@ fn send(
     branch: &str,
     token: &ops::Token,
 ) -> anyhow::Result<Outcome> {
-    let chosen: BTreeSet<String> = paths.iter().flatten().cloned().collect();
+    let changed = ops::changed_files(r, open.base, open.id)?.into_iter();
+    let changed: BTreeSet<String> = changed.map(|file| file.path).collect();
     let mut sent = Vec::new();
     let mut failed = None;
     loop {
@@ -214,7 +221,7 @@ fn send(
                 });
             }
         };
-        let (now, renamed, landed) = open.follow(r, session, head, &chosen)?;
+        let (now, renamed, landed) = open.follow(r, session, head, &changed)?;
         if landed.is_some_and(|commit| sent.contains(&commit)) {
             return Ok(Ok(landed));
         }
@@ -223,12 +230,10 @@ fn send(
         {
             return Err(e);
         }
-        // What was chosen by the names from before the push.
-        let name_now =
-            |path: &String| ops::name_after(&renamed, path).unwrap_or_else(|| path.clone());
-        let paths_now: Option<Vec<String>> = paths
-            .as_ref()
-            .map(|paths| paths.iter().map(name_now).collect());
+        let paths_now = match &paths {
+            Some(paths) => Some(ops::chosen_after(r, now, paths, &renamed)?),
+            None => None,
+        };
         let split = match ops::Split::new(r, now, paths_now.as_deref())? {
             Ok(split) => split,
             Err(in_the_way) => return Ok(Err(in_the_way)),
@@ -237,10 +242,15 @@ fn send(
             // An earlier commit that nobody heard back about may have it all.
             return Ok(Ok(landed));
         };
-        ops::keep_sent(r, session, open, paths.as_deref(), commit)?;
+        ops::keep_sent(r, session, open, paths.as_deref(), &renamed, commit)?;
         match ops::push(r, branch, commit, token) {
             Ok(()) => return Ok(Ok(Some(commit))),
-            Err(e) => failed = Some(e),
+            Err(e) => {
+                if is_refused(&e) {
+                    ops::drop_sent(r, session, commit)?;
+                }
+                failed = Some(e);
+            }
         }
         sent.push(commit);
     }
