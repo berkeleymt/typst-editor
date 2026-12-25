@@ -351,6 +351,7 @@ test('joining lines leaves the cursor on a character, and visual mode', async ({
   await alice.open('a.typ')
   for (const [text, keys, after] of [
     ['ab\n\ncd\n', 'Jx', 'a\ncd\n'],
+    ['a😀\n\ncd\n', 'Jx', 'a\ncd\n'],
     ['ab\ncd\nef\n', 'VJx', 'b\ncd\nef\n'],
     ['ab\ncd\nef\n', 'VjJx', 'abcd\nef\n'],
   ]) {

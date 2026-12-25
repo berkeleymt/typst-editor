@@ -1,6 +1,6 @@
 /** What the vim extension leaves out or words badly: `gd`, and its messages, which it all shows in red. */
 import { matchBrackets } from '@codemirror/language'
-import { type EditorState, Facet, type Line } from '@codemirror/state'
+import { type EditorState, Facet, findClusterBreak, type Line } from '@codemirror/state'
 import { type Command, EditorView } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
@@ -292,7 +292,8 @@ Vim.defineAction('joinLines', (cm: CodeMirror, { repeat, keepSpaces }: { repeat:
   view.dispatch({ changes: all, selection: { anchor: all.mapPos(changes.at(-1)!.from, -1) }, userEvent: 'input' })
   // On the last character, not after it.
   const { line, ch } = cm.posFromIndex(view.state.selection.main.head)
-  cm.setCursor(line, Math.min(ch, Math.max(cm.getLine(line).length - 1, 0)))
+  const text = cm.getLine(line)
+  cm.setCursor(line, Math.min(ch, findClusterBreak(text, text.length, false)))
 })
 
 type ChangeArgs = { linewise?: boolean; registerName?: string }

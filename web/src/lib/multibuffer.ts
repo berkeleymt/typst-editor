@@ -362,13 +362,23 @@ const copyLines = (isDown: boolean) => (view: EditorView) => {
     if (before && first.from <= before.to + 1) before.to = Math.max(before.to, to)
     else blocks.push({ from: first.from, to })
   }
+  // Nothing can go above a removed line that a block starts with.
+  const starts = blocks.map(({ from, to }) => {
+    for (let line = state.doc.lineAt(from); line.from <= to; line = state.doc.line(line.number + 1)) {
+      if (placeOfLine(state.field(sectionsIn), line.number)) return line.from
+      if (line.number === state.doc.lines) break
+    }
+    return from
+  })
   const changes = state.changes(
-    blocks.map(({ from, to }) => {
+    blocks.map(({ from, to }, i) => {
       const text = textBetween(state, from, to)
-      return isDown ? { from, insert: text + state.lineBreak } : { from: to, insert: state.lineBreak + text }
+      return isDown ? { from: starts[i], insert: text + state.lineBreak } : { from: to, insert: state.lineBreak + text }
     }),
   )
-  view.dispatch({ changes, selection: state.selection.map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
+  const inText = (pos: number) => Math.max(pos, starts[blocks.findLastIndex(({ from }) => from <= pos)])
+  const ranges = state.selection.ranges.map(({ anchor, head }) => EditorSelection.range(inText(anchor), inText(head)))
+  view.dispatch({ changes, selection: EditorSelection.create(ranges, state.selection.mainIndex).map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
   return true
 }
 export const copyLineUp = copyLines(false)
