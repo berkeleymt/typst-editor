@@ -36,7 +36,7 @@ test('a changed line is told apart from lines added or removed next to it', asyn
 
   await alice.deleteLastCharacters(5, '\nFour'.length)
   await alice.typeAtEndOf(4, '!')
-  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '2 added', '4 changed', '4 removedBelow'])
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '2 added', '4 changed'])
 })
 
 test('a paste too long to compare line by line is still taken, and marked', async ({ startSession }) => {
@@ -149,6 +149,21 @@ test('an open change stays open while any of it is left', async ({ startSession 
   expect(await alice.openedChange()).toEqual({ before: ['One', 'Two'], after: ['One!', 'Two!'] })
   await alice.deleteLastCharacters(1, 1)
   await expect.poll(() => alice.openedChange()).toEqual({ before: ['Two'], after: ['Two!'] })
+})
+
+test('fewer lines in place of others are marked as one change, apart from lines deleted after them', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'A\nB1\nB2\nB3\nKept\nGone\nEnd' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.deleteLastCharacters(6, '\nGone'.length)
+  await alice.deleteLastCharacters(4, 'B1\nB2\nB3'.length)
+  await alice.typeAtEndOf(2, 'New')
+  await expect.poll(() => alice.markedLines()).toEqual(['2 changed', '4 removed'])
+  await page.keyboard.press("Control+'")
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['B1', 'B2', 'B3'], after: ['New'] })
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press("Control+'")
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['Gone'], after: [] })
 })
 
 test('typing deleted lines back closes only their change', async ({ startSession }) => {

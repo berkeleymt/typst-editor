@@ -42,7 +42,7 @@ export function changeAt(state: EditorState, line: number, isBelow = false): Cha
   return (
     (isBelow ? all.find((change) => change.line > state.doc.lines) : undefined) ??
     all.find((change) => line >= change.line && line < change.line + change.count) ??
-    all.find((change) => change.before.length > change.count && change.line + change.count === line)
+    all.find((change) => change.count === 0 && change.line === line)
   )
 }
 
