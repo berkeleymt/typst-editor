@@ -32,6 +32,14 @@ fn callbacks(token: &Token) -> git2::RemoteCallbacks<'_> {
     callbacks
 }
 
+/// How to fetch: only the branches asked for, without the remote's tags.
+fn fetching(token: &Token) -> git2::FetchOptions<'_> {
+    let mut options = git2::FetchOptions::new();
+    options.remote_callbacks(callbacks(token));
+    options.download_tags(git2::AutotagOption::None);
+    options
+}
+
 /// The remote repository said no or couldn't be reached. Unlike other
 /// failures, the person committing is told this reason.
 #[derive(Debug)]
@@ -94,20 +102,26 @@ pub enum Remote {
 /// Asks the remote at `url` whether it has `branch`, without a clone.
 pub fn check_remote(url: &str, branch: &str, token: &Token) -> Result<Remote> {
     let mut remote = git2::Remote::create_detached(url)?;
-    let connection = remote
+    let connection = connect(&mut remote, token)?;
+    let names: Vec<_> = connection.list()?.iter().map(name_of).collect();
+    let wanted = format!("refs/heads/{branch}");
+    let is_branch = |name: &Option<&str>| name.is_none_or(|name| name.starts_with("refs/heads/"));
+    Ok(if names.contains(&Some(&*wanted)) {
+        Remote::Ready
+    } else if names.iter().any(is_branch) {
+        Remote::NoSuchBranch
+    } else {
+        Remote::Empty
+    })
+}
+
+fn connect<'a, 'r>(
+    remote: &'a mut git2::Remote<'r>,
+    token: &'a Token,
+) -> Result<git2::RemoteConnection<'r, 'a, 'a>> {
+    remote
         .connect_auth(git2::Direction::Fetch, Some(callbacks(token)), None)
-        .map_err(|e| remote_error(e, "looking at the remote"))?;
-    let mut found = Remote::Empty;
-    for head in connection.list()? {
-        match name_of(head) {
-            Some(name) if name.strip_prefix("refs/heads/") == Some(branch) => {
-                return Ok(Remote::Ready);
-            }
-            Some(name) if !name.starts_with("refs/heads/") => {}
-            _ => found = Remote::NoSuchBranch,
-        }
-    }
-    Ok(found)
+        .map_err(|e| remote_error(e, "looking at the remote"))
 }
 
 /// `None` if it isn't UTF-8, which git allows and `RemoteHead::name` panics on.
@@ -129,13 +143,14 @@ pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<Oid> {
 /// (`x` by `x/y`) can't be fetched while the old one is still here, and would
 /// fail the whole fetch. Tags likewise.
 pub fn fetch_if_there(repo: &Repository, branch: &str, token: &Token) -> Result<Option<Oid>> {
-    let mut options = git2::FetchOptions::new();
-    options.remote_callbacks(callbacks(token));
-    options.download_tags(git2::AutotagOption::None);
     let name = format!("refs/heads/{branch}");
     let mut remote = repo.find_remote("origin")?;
     remote
-        .fetch(&[format!("+{name}:{name}")], Some(&mut options), None)
+        .fetch(
+            &[format!("+{name}:{name}")],
+            Some(&mut fetching(token)),
+            None,
+        )
         .map_err(|e| remote_error(e, "fetching from the remote"))?;
     // Git doesn't mind a branch that isn't there.
     let head = remote.list()?.iter().find(|h| name_of(h) == Some(&*name));
@@ -150,19 +165,13 @@ const OTHERS: &str = "refs/editor/branches/";
 /// an old one (`x/y` after `x`) couldn't be stored beside it.
 pub fn fetch_others(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
     let mut remote = repo.find_remote("origin")?;
-    let mut there = HashMap::new();
-    {
-        let connection = remote
-            .connect_auth(git2::Direction::Fetch, Some(callbacks(token)), None)
-            .map_err(|e| remote_error(e, "looking at the remote"))?;
-        for head in connection.list()? {
-            if let Some(name) = name_of(head).and_then(|n| n.strip_prefix("refs/heads/"))
-                && name != branch
-            {
-                there.insert(name.to_owned(), head.oid());
-            }
-        }
-    }
+    let there: HashMap<String, Oid> = connect(&mut remote, token)?
+        .list()?
+        .iter()
+        .filter_map(|head| Some((name_of(head)?.strip_prefix("refs/heads/")?, head.oid())))
+        .filter(|(name, _)| *name != branch)
+        .map(|(name, head)| (name.to_owned(), head))
+        .collect();
     let here: HashMap<String, Oid> = other_branches(repo)?.into_iter().collect();
     for name in here.keys().filter(|name| !there.contains_key(*name)) {
         repo.find_reference(&format!("{OTHERS}{name}"))?.delete()?;
@@ -175,11 +184,8 @@ pub fn fetch_others(repo: &Repository, branch: &str, token: &Token) -> Result<()
     if changed.is_empty() {
         return Ok(());
     }
-    let mut options = git2::FetchOptions::new();
-    options.remote_callbacks(callbacks(token));
-    options.download_tags(git2::AutotagOption::None);
     remote
-        .fetch(&changed, Some(&mut options), None)
+        .fetch(&changed, Some(&mut fetching(token)), None)
         .map_err(|e| remote_error(e, "fetching the other branches"))
 }
 
@@ -209,7 +215,7 @@ pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Resu
     let mut rejected = None;
     let mut gone = false;
     // What the remote prints while it decides, such as a hook's explanation.
-    let said = std::cell::RefCell::new(Vec::new());
+    let mut said = Vec::new();
     {
         let mut callbacks = callbacks(token);
         callbacks.push_update_reference(|_, status| {
@@ -230,7 +236,7 @@ pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Resu
             ))
         });
         callbacks.sideband_progress(|text| {
-            said.borrow_mut().extend_from_slice(text);
+            said.extend_from_slice(text);
             true
         });
         let mut options = git2::PushOptions::new();
@@ -248,7 +254,7 @@ pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Resu
     let Some(status) = rejected else {
         return set_ref(repo, &format!("refs/heads/{branch}"), commit, "push");
     };
-    let said = String::from_utf8_lossy(&said.into_inner()).into_owned();
+    let said = String::from_utf8_lossy(&said).into_owned();
     let said: Vec<&str> = said
         .lines()
         .map(str::trim)
