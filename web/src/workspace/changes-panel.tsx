@@ -172,8 +172,11 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
       else toast({ tone: 'ok', title: 'Nothing to commit', detail: `${branch} already has these changes.` })
     },
     // Also after a failure: what stopped it, like a new conflict, shows once this is read again.
-    onSettled: () =>
-      Promise.all([queryClient.invalidateQueries(sessionQuery(slug, session.id)), queryClient.invalidateQueries(mainQuery(slug))]),
+    onSettled: (_, error) => {
+      const read = Promise.all([queryClient.invalidateQueries(sessionQuery(slug, session.id)), queryClient.invalidateQueries(mainQuery(slug))])
+      // What stopped the commit can keep this from being read too, so the failure shows without it.
+      return error ? undefined : read
+    },
   })
   const canCommit = picked.length > 0 && !commit.isPending
   const commitPicked = () => commit.mutate({ picked, rest: paths.length - picked.length })
