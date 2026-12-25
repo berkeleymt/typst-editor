@@ -293,10 +293,6 @@ impl<'a> Step<'a> {
         if is_blocked(main_at, ours_at, self.ours) || is_blocked(ours_at, main_at, self.main) {
             return Ok(());
         }
-        // We deleted it, and main did too or left it alone.
-        if ours_at.is_none() && main_at.is_none_or(|main| main == path) {
-            return Ok(());
-        }
         let was = self.base[path];
         if main_at == Some(path)
             && ours_at != Some(path)
@@ -532,9 +528,6 @@ fn merge_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<(Vec<u8>, Vec<u8
         )
         .collect();
     edits.sort_by_key(|(old, ..)| (old.start, old.end));
-    // One that changes nothing at the end, so that the last lines nobody
-    // changed are before an edit like all the others.
-    edits.push((base.len()..base.len(), By::Main, &[]));
 
     let (mut new_base, mut new_ours) = (Vec::new(), Vec::new());
     let mut done = 0;
@@ -566,6 +559,10 @@ fn merge_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<(Vec<u8>, Vec<u8
         new_base.extend_from_slice(if is_settled { &mains } else { was });
         new_ours.extend_from_slice(if is_settled { &mains } else { &our });
         done = end;
+    }
+    // The rest, which nobody changed.
+    for text in [&mut new_base, &mut new_ours] {
+        text.extend_from_slice(&base[done..]);
     }
     Ok((new_base.concat(), new_ours.concat()))
 }

@@ -668,8 +668,10 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
     let trees = Trees::read(repo, open)?;
     // A side that has no name for the file deleted it.
     let side = |tree: &git2::Tree, path: Option<&str>| -> Result<Side> {
-        let Some((path, (id, _))) = path.and_then(|path| Some((path, entry_at(tree, path)?)))
-        else {
+        let Some(path) = path else {
+            return Ok(Side::Deleted);
+        };
+        let Some((id, _)) = entry_at(tree, path) else {
             return Ok(Side::Deleted);
         };
         if is_folder(tree, path) {
