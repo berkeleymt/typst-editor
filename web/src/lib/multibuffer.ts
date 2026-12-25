@@ -374,16 +374,15 @@ const copyLines = (isDown: boolean) => (view: EditorView) => {
       return isDown ? { from: lines[0].from, insert: text + state.lineBreak } : { from: lines.at(-1)!.to, insert: state.lineBreak + text }
     }),
   )
-  // The copy goes beside the current lines, so the removed ones around them don't stay selected.
-  const inText = (pos: number) => {
-    const index = blocks.findLastIndex(({ from }) => from <= pos)
-    const [first, last] = [copies[index][0], copies[index].at(-1)!]
-    return Math.max(first.from, last.to < blocks[index].to ? Math.min(pos, last.to) : pos)
-  }
+  // The copy goes beside the current lines, so a selection of those can't reach into removed ones. One in only removed lines stays there.
   const ranges = state.selection.ranges.map((range) => {
-    const [anchor, head] = [inText(range.anchor), inText(range.head)]
-    // A cursor in a removed line stays there, where it can't type.
-    return anchor === head ? range : EditorSelection.range(anchor, head)
+    const lines = copies[blocks.findLastIndex(({ from }) => from <= range.from)]
+    const own = lines.filter(({ number, from, to }) => from <= range.to && to >= range.from && placeOfLine(state.field(sectionsIn), number))
+    if (own.length === 0) return range
+    const [{ from }, { to }] = [own[0], own.at(-1)!]
+    // Whole lines end at the start of the next one.
+    const inText = (pos: number) => (pos > to + 1 ? to : Math.max(pos, from))
+    return EditorSelection.range(inText(range.anchor), inText(range.head))
   })
   view.dispatch({ changes, selection: EditorSelection.create(ranges, state.selection.mainIndex).map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
   return true
