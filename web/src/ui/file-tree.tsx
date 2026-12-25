@@ -141,7 +141,8 @@ const DRAG_TYPE = 'application/x-typst-editor-path'
 const SCROLL_EDGE = 20
 const fieldNames = { new: 'File name', 'new-folder': 'Folder name', rename: 'New name', move: 'New path' }
 
-type Naming = { kind: 'new' | 'new-folder'; dir: string } | { kind: 'rename' | 'move'; path: string }
+/** `id` is that of the row with the field. */
+type Naming = { id: string } & ({ kind: 'new' | 'new-folder'; dir: string } | { kind: 'rename' | 'move'; path: string })
 
 type Props = {
   /** Names the tree, and heads it unless there is a `heading`. */
@@ -215,6 +216,8 @@ async function copy(what: 'path' | 'link', text: string) {
 }
 
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name)
+/** Whether `path` is `at`, or in a folder there. With a slash after both, `a/b` is in `a/b` and `a/bc` isn't. */
+const isWithin = (path: string, at: string) => `${path}/`.startsWith(`${at}/`)
 
 /** The folders a path is in, outermost first. */
 const foldersTo = (path: string) => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
@@ -231,9 +234,9 @@ function rowsShown(nodes: TreeNode[], open: Set<string>): string[] {
   return nodes.flatMap((n) => [n.path, ...(n.children && open.has(n.path) ? rowsShown(n.children, open) : [])])
 }
 
-function withNew(nodes: TreeNode[], dir: string, isFolder: boolean, at = ''): TreeNode[] {
-  const mapped = nodes.map((n) => (n.children ? { ...n, children: withNew(n.children, dir, isFolder, n.path) } : n))
-  return at === dir ? [{ id: isFolder ? folderId(NEW) : NEW, name: '', path: NEW, children: isFolder ? [] : undefined }, ...mapped] : mapped
+function withNew(nodes: TreeNode[], dir: string, id: string, at = ''): TreeNode[] {
+  const mapped = nodes.map((n) => (n.children ? { ...n, children: withNew(n.children, dir, id, n.path) } : n))
+  return at === dir ? [{ id, name: '', path: NEW, children: id === NEW ? undefined : [] }, ...mapped] : mapped
 }
 
 function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
@@ -284,8 +287,10 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const base = useMemo(() => buildTree(files, emptyFolders), [files, emptyFolders])
   const folders = useMemo(() => foldersIn(base), [base])
   // The tree reads again only the rows whose object is new, so these must stay the same between renders.
-  const nodes = useMemo(() => (naming && 'dir' in naming ? withNew(base, naming.dir, naming.kind === 'new-folder') : base), [base, naming])
+  const nodes = useMemo(() => (naming && 'dir' in naming ? withNew(base, naming.dir, naming.id) : base), [base, naming])
   const folder = clicked && clicked.file === selected && folders.includes(clicked.folder) ? clicked.folder : null
+  /** The id of the selected row. */
+  const current = folder === null ? selected : folderId(folder)
   // The open file's folder is gone once its last file is.
   const beside = selected ? parentOf(selected) : ''
   const target = folder ?? (folders.includes(beside) ? beside : '')
@@ -327,8 +332,8 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   }
 
   function startNew(dir: string, kind: 'new' | 'new-folder' = 'new') {
-    if (dir) open([...foldersTo(dir), dir])
-    setNaming({ kind, dir })
+    open(foldersTo(join(dir, NEW)))
+    setNaming({ id: kind === 'new' ? NEW : folderId(NEW), kind, dir })
   }
 
   function startUpload(dir: string) {
@@ -339,13 +344,12 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const isEmptyFolder = (path: string) => folders.includes(path) && !files.some((other) => other.startsWith(`${path}/`))
 
   const isTaken = (path: string) =>
-    files.some((other) => (other === path || other.startsWith(`${path}/`)) && changes?.get(other) !== 'deleted') ||
-    emptyFolders.some((other) => other === path || other.startsWith(`${path}/`))
+    files.some((other) => isWithin(other, path) && changes?.get(other) !== 'deleted') || emptyFolders.some((other) => isWithin(other, path))
 
   /** Renames, and the folder that new files go in stays the same one. */
   async function follow(from: string, to: string) {
     // What was moved stays in sight, and a folder stays as open as it was.
-    const inside = [...toggled].filter((path) => path === from || path.startsWith(`${from}/`))
+    const inside = [...toggled].filter((path) => isWithin(path, from))
     open(foldersTo(to))
     setToggled((old) => new Set([...old, ...inside.map((path) => to + path.slice(from.length))]))
     if (!(await onRename?.(from, to))) return
@@ -356,7 +360,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     !files.some((other) => (other === id || (id.endsWith('/') && other.startsWith(id))) && changes?.get(other) !== 'deleted') &&
     !(id.endsWith('/') && isEmptyFolder(pathOf(id)))
 
-  const beingNamed = naming && ('dir' in naming ? (naming.kind === 'new-folder' ? folderId(NEW) : NEW) : isGone(naming.path) ? folderId(naming.path) : naming.path)
+  const beingNamed = naming?.id ?? null
   const layoutOptions = useMemo(() => ({ rowSize: ROW_HEIGHT, naming: beingNamed }), [beingNamed])
 
   const [dropDir, setDropDir] = useState<string | null>(null)
@@ -370,7 +374,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
     const id = dragged.current
     if (id === null) return false
     const from = pathOf(id)
-    return dir !== parentOf(from) && !(id !== from && (dir === from || dir.startsWith(`${from}/`)))
+    return dir !== parentOf(from) && !(id !== from && isWithin(dir, from))
   }
 
   /** The folder at this height in the window. Over a file is over the folder it is in. */
@@ -483,9 +487,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       edit.push({ label: `Insert in ${insertImage.name}`, icon: <Image size={14} />, run: () => insertImage.run(path) })
     }
     if (canEdit && path && isLive) {
-      edit.push({ label: 'Rename', icon: <Pencil size={14} />, keys: RENAME_KEYS, run: () => setNaming({ kind: 'rename', path }) })
+      edit.push({ label: 'Rename', icon: <Pencil size={14} />, keys: RENAME_KEYS, run: () => setNaming({ id, kind: 'rename', path }) })
       if (isFile && onDuplicate) edit.push({ label: 'Duplicate', icon: <Copy size={14} />, run: () => onDuplicate(path) })
-      edit.push({ label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ kind: 'move', path }) })
+      edit.push({ label: 'Move', icon: <Folder size={14} />, run: () => setNaming({ id, kind: 'move', path }) })
     }
     if (canEdit && isFile && onDiscard && changes?.has(path)) {
       edit.push({ label: 'Discard changes', icon: <Undo size={14} />, danger: true, run: () => onDiscard(path) })
@@ -511,7 +515,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       )
       if (path && isLive && (isFile || isEmpty)) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete?.(path) })
     }
-    const entries = groups.filter((group) => group.length > 0).flatMap((group, i) => (i > 0 ? ['separator' as const, ...group] : group))
+    const entries = groups.filter((group) => group.length > 0).flatMap((group) => ['separator' as const, ...group]).slice(1)
     setMenuId(id)
     context.show(event, entries)
   }
@@ -566,7 +570,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       </span>
     )
     const here = people?.get(node.path) ?? []
-    const isNaming = node.path === NEW || (naming !== null && 'path' in naming && naming.path === node.path && !isGone(node.id))
+    const isNaming = node.id === beingNamed && (node.path === NEW || !isGone(node.id))
     const changedInside = node.children && changes && [...changes.keys()].some((path) => path.startsWith(`${node.path}/`))
     const errorInside = node.children && errors && [...errors].some((path) => path.startsWith(`${node.path}/`))
     return (
@@ -674,7 +678,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             const id = idAt(e.target)
             if (!canEdit || isGone(id)) return
             const path = pathOf(id)
-            if (matches(e, RENAME_KEYS)) setNaming({ kind: 'rename', path })
+            if (matches(e, RENAME_KEYS)) setNaming({ id, kind: 'rename', path })
             else if (matches(e, DELETE_KEYS) && (id === path || isEmptyFolder(path))) onDelete?.(path)
             else return
             e.preventDefault()
@@ -705,11 +709,11 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             items={nodes}
             dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow, dropDir, canEdit, hrefOf]}
             selectionMode="single"
-            selectedKeys={folder !== null ? [folderId(folder)] : selected ? [selected] : []}
+            selectedKeys={current ? [current] : []}
             onSelectionChange={(keys) => {
               if (isDropping.current) return
               // Pressing the selected row again reports nothing selected.
-              const id = ([...keys] as string[])[0] ?? (folder === null ? selected : folderId(folder))
+              const id = ([...keys] as string[])[0] ?? current
               if (!id || pathOf(id) === NEW) return
               const path = pathOf(id)
               if (id !== path) {
@@ -738,9 +742,10 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         onChange={(e) => {
           const dir = uploadDir.current
           const picked = [...(e.target.files ?? [])]
-          if (dir && picked.length > 0) open([...foldersTo(dir), dir])
-          if (picked.length > 0) onUpload?.(dir, picked)
           e.target.value = ''
+          if (picked.length === 0) return
+          open(foldersTo(join(dir, picked[0].name)))
+          onUpload?.(dir, picked)
         }}
       />
     </div>

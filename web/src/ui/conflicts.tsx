@@ -50,8 +50,11 @@ const named = (lines: { line: number; text: string }[]): Conflict[] =>
 /** Takes the markers of a conflict away, and the lines that aren't kept. */
 function settle(view: EditorView, conflict: Conflict, keep: Keep) {
   const { doc } = view.state
-  const gone = conflict.filter(({ is }) => (is === 'mine' || is === 'theirs' ? keep !== 'both' && keep !== is : true))
-  const changes = gone.map(({ line }) => ({ from: doc.line(line).from, to: line < doc.lines ? doc.line(line + 1).from : doc.length }))
+  // The markers are never kept.
+  const kept: string[] = keep === 'both' ? ['mine', 'theirs'] : [keep]
+  const gone = conflict.filter(({ is }) => !kept.includes(is)).map(({ line }) => doc.line(line))
+  // With the line's break, which the last line of the text doesn't have.
+  const changes = gone.map(({ from, to }) => ({ from, to: Math.min(to + 1, doc.length) }))
   asOwnStep(view, () => view.dispatch({ changes, userEvent: 'conflict' }))
 }
 
