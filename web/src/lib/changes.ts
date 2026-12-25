@@ -1,5 +1,6 @@
 import { ChangeSet, type EditorState, type Extension, Facet, StateField, type Text, type Transaction } from '@codemirror/state'
-import { diffLines } from 'diff'
+
+import { compareLines } from './compare'
 
 /** Lines that differ from the original. */
 export type Change = {
@@ -12,53 +13,12 @@ export type Change = {
   lineBefore: number
 }
 
-// Finding the smallest difference between two very different texts takes too long to do on each key.
-// Up to this many lines it stays within a few milliseconds.
-const MOST_EDITS = 200
-
-const endWithNewline = (text: string) => (text === '' || text.endsWith('\n') ? text : `${text}\n`)
-
-/** The lines of a text that is empty or ends with a newline, without the empty one after the last newline. */
-const linesOf = (text: string) => text.split('\n').slice(0, -1)
+/** A missing final newline isn't a change worth showing. */
+const linesOf = (text: string) => (text ? text.replace(/\n$/, '').split('\n') : [])
 
 function compare(original: string, doc: Text): Change[] {
-  // A missing final newline isn't a change worth showing.
-  const old = endWithNewline(original)
-  const now = endWithNewline(doc.toString())
-  const oldLines = linesOf(old)
-  const parts = diffLines(old, now, { maxEditLength: MOST_EDITS })
-  if (!parts) return roughly(oldLines, linesOf(now))
-  const changes: Change[] = []
-  let line = 1
-  let lineBefore = 0
-  let open: Change | null = null
-  for (const { count, added, removed } of parts) {
-    if (!added && !removed) {
-      open = null
-      line += count
-      lineBefore += count
-      continue
-    }
-    if (!open) changes.push((open = { line, count: 0, before: [], lineBefore }))
-    if (added) {
-      open.count += count
-      line += count
-    } else {
-      open.before.push(...oldLines.slice(lineBefore, lineBefore + count))
-      lineBefore += count
-    }
-  }
-  return changes
-}
-
-/** Everything between the first and the last difference, as one change. */
-function roughly(old: string[], now: string[]): Change[] {
-  const shorter = Math.min(old.length, now.length)
-  let start = 0
-  while (start < shorter && old[start] === now[start]) start++
-  let end = 0
-  while (end < shorter - start && old.at(-1 - end) === now.at(-1 - end)) end++
-  return [{ line: start + 1, count: now.length - start - end, before: old.slice(start, old.length - end), lineBefore: start }]
+  const old = linesOf(original)
+  return compareLines(old, linesOf(doc.toString())).map(({ fromA, toA, fromB, toB }) => ({ line: fromB + 1, count: toB - fromB, before: old.slice(fromA, toA), lineBefore: fromA }))
 }
 
 /** What the text is compared with; null while that isn't known. */

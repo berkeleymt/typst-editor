@@ -5,8 +5,7 @@ import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem } f
 
 import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
-import { filesOf, type HistoryFilter, type LogEntry, logQuery, totalLines } from '@/lib/history'
-import { useDraftedDescription } from '@/lib/use-drafted-description'
+import { filesOf, type HistoryFilter, type LogEntry, logQuery } from '@/lib/history'
 import { Avatar } from '@/ui/avatar'
 import { Button } from '@/ui/button'
 import { EmptyState, Spinner } from '@/ui/feedback'
@@ -15,8 +14,7 @@ import { RowLink } from '@/ui/link'
 import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
-import { type CommitForm, picksOf } from '@/workspace/changes-panel'
-import { LineCounts } from '@/ui/line-counts'
+import type { CommitForm } from '@/workspace/changes-panel'
 import { uncommittedPaths } from '@/workspace/use-file-change'
 import { CommitFiles } from './commit-files'
 import { type GraphRow, layOut } from './graph'
@@ -74,28 +72,6 @@ export type WorkingCopy = {
   session: SessionView
   /** How they are about to be committed. */
   form: CommitForm
-}
-
-/** What the next commit would be called: what was typed, or a draft of it. */
-function useDescription(slug: string, { session, form }: WorkingCopy) {
-  const renames = new Map(session.changes.flatMap((c) => (c.kind === 'renamed' ? [[c.path, c.from] as const] : [])))
-  const { picked } = picksOf(session, renames, form)
-  const typed = firstLine(form.typed)
-  const { text } = useDraftedDescription({ slug, session, paths: typed ? [] : picked })
-  return { typed, draft: firstLine(text) }
-}
-
-type LogCommit = Extract<LogEntry, { kind: 'commit' }>
-
-const firstLine = (text: string | null) => text?.trim().split('\n')[0] ?? ''
-
-function WorkingTitle({ slug, working }: { slug: string; working: WorkingCopy }) {
-  const { typed, draft } = useDescription(slug, working)
-  return (
-    <span title={typed || draft || undefined} {...stylex.props(shared.grow, shared.truncate, !typed && !!draft && styles.quiet)}>
-      {typed || draft || 'Uncommitted changes'}
-    </span>
-  )
 }
 
 const WORKING_COPY = 'working-copy'
@@ -189,7 +165,6 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
     const isInside = (path: string) => folders.some((folder) => path.startsWith(`${folder.path}/`))
     return files.filter((file) => followed.includes(file) || isInside(file.path) || (file.kind === 'renamed' && isInside(file.from)))
   }
-  const linesOf = (entry: LogCommit) => totalLines(filesAbout(entry).flatMap((file) => entry.lines[file.path] ?? []))
   const top = working && !q && places.length === filters.length && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap((c) => (c.kind === 'renamed' ? c.from : []))].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
   const graph = !q && isAll ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
@@ -214,7 +189,7 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
             {graph?.hasLine && <path d={`M${laneX(graph.start)} 19V30`} />}
             <circle cx={laneX(graph?.start ?? 0)} cy={15} r={4} />
           </svg>
-          {paths.length > 0 ? <WorkingTitle slug={slug} working={working} /> : <span {...stylex.props(shared.grow, shared.truncate, styles.quiet)}>{title}</span>}
+          <span {...stylex.props(shared.grow, shared.truncate, paths.length === 0 && styles.quiet)}>{title}</span>
           {paths.length > 0 && isAll && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
         </RowLink>
       </GridListItem>
@@ -241,7 +216,6 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
               <span {...stylex.props(shared.truncate)}>{name}</span>
             </span>
           ))}
-          {entry.kind === 'commit' && <LineCounts {...linesOf(entry)} />}
           <Avatar person={personOf(entry.author)} size={16} />
           <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
             {shortTime(at)}
@@ -330,7 +304,7 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
             History
           </Button>
         </div>
-        {isWorkingShown ? changes(!hasSearched) : shown && <CommitFiles key={shown.id} entry={shown} hrefOf={(path) => hrefOf(shown.id, path)} onOpen={(path) => open(shown, path)} />}
+        {isWorkingShown ? changes(!hasSearched) : shown && <CommitFiles key={shown.id} slug={slug} entry={shown} hrefOf={(path) => hrefOf(shown.id, path)} onOpen={(path) => open(shown, path)} />}
       </div>
     </>
   )

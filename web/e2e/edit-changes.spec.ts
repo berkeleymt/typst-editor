@@ -874,3 +874,82 @@ test('going to a line in the changes counts the lines of the file the cursor is 
   await goTo('3', 'Third')
   await goTo('-1', 'Second')
 })
+
+test('a click right after scrolling to the top only places the cursor', async ({ startSession }) => {
+  const rows = (word: string) => Array.from({ length: 60 }, (_, i) => `${word} ${i}\n`).join('')
+  const [alice] = await startSession({ 'main.typ': rows('Old') }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.replaceText(rows('New'))
+  await (await alice.openChanges()).getByRole('row', { name: 'main.typ', exact: true }).click()
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes', exact: true })
+  await expect(buffer.getByText('Old 3', { exact: true })).toBeVisible()
+  await page.mouse.move(700, 420)
+  await page.mouse.wheel(0, 600)
+  const scrollTop = () => buffer.evaluate((content) => content.closest('.cm-scroller')!.scrollTop)
+  await expect.poll(scrollTop).toBeGreaterThan(300)
+  await expect(buffer).not.toBeFocused()
+  await page.waitForTimeout(500)
+
+  // The browser tells about scrolling a frame later, so this presses the button before that.
+  await buffer.evaluate((content) => {
+    content.closest('.cm-scroller')!.scrollTop = 0
+    const line = [...content.querySelectorAll('.cm-line')].find(({ textContent }) => textContent === 'Old 3')!
+    const { left, top, height } = line.getBoundingClientRect()
+    const at = { bubbles: true, cancelable: true, button: 0, detail: 1, clientX: left + 20, clientY: top + height / 2 }
+    line.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }))
+    line.dispatchEvent(new MouseEvent('mouseup', at))
+  })
+  expect(await scrollTop()).toBe(0)
+  await expect(buffer).toBeFocused()
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe('')
+  await expect(page.locator('.cm-activeLine')).toHaveText('Old 3')
+})
+
+test('the header says who changed how much, and commits from its menu', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'One.\n', 'notes.typ': 'Two.\n' }, 'Alice', 'Bob')
+  const { page } = alice
+  await bob.replace('notes.typ', 'Two!\n')
+  await alice.open('main.typ')
+  await openChanges(alice, { 'main.typ': 'One.\nMore.\n' })
+  const header = page.locator('header').filter({ hasText: 'changed file' })
+  await expect(header).toContainText('Alice and Bob')
+  await expect(header).toContainText('2 changed files')
+  await expect(header.getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
+
+  await header.getByRole('button', { name: 'Commit' }).click()
+  const menu = page.getByRole('dialog', { name: 'Commit' })
+  await expect(menu.getByLabel('What changed')).toBeFocused()
+  await menu.getByRole('checkbox', { name: 'notes.typ' }).press('Escape')
+  await expect(menu).toBeHidden()
+
+  // Going to a file leaves the menu, which would be over it.
+  await header.getByRole('button', { name: 'Commit' }).click()
+  await menu.getByRole('row', { name: 'notes.typ' }).click()
+  await expect(menu).toBeHidden()
+
+  await page.setViewportSize({ width: 900, height: 800 })
+  const [face, count] = await Promise.all([header.locator('[aria-hidden]').first().boundingBox(), header.getByText('2 changed files').boundingBox()])
+  expect(face!.x + face!.width).toBeLessThanOrEqual(count!.x)
+  await expect(header.getByRole('button', { name: 'Commit' })).toBeInViewport({ ratio: 1 })
+  await header.getByRole('button', { name: 'Commit' }).click()
+  await menu.getByRole('checkbox', { name: 'notes.typ' }).locator('xpath=ancestor::label').click()
+  await menu.getByLabel('What changed').fill('Say more')
+  await menu.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(menu).toBeHidden()
+  await expect(page.getByText('Committed to main')).toBeVisible()
+
+  await bob.open('notes.typ')
+  await openChanges(bob, { 'notes.typ': 'Two!\n' })
+  const rest = bob.page.locator('header').filter({ hasText: '1 changed file' })
+  await expect(rest).toContainText('Bob')
+  await expect(rest).not.toContainText('Alice')
+})
+
+test('new line endings are not counted as changed lines', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One.\r\nTwo.\r\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await openChanges(alice, { 'main.typ': 'One.\nTwo.\nThree.\n' })
+  await expect(page.locator('header').filter({ hasText: '1 changed file' }).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
+})

@@ -8,8 +8,7 @@ use git2::{Oid, Repository, Tree};
 use uuid::Uuid;
 
 use super::{
-    Author, Documents, Entry, Open, Settled, Trees, changed_files, editor_signature, file_at,
-    is_inside,
+    Author, Entry, Open, Settled, Trees, changed_files, editor_signature, file_at, is_inside,
     settled::{joined, settled_with},
     signature, with_entries, with_trailers,
 };
@@ -117,18 +116,5 @@ impl<'r> Split<'r> {
             &parents.iter().collect::<Vec<_>>(),
         )?;
         Ok(Some(commit))
-    }
-
-    /// The open commit with what wasn't chosen, on the commit `committed` that
-    /// has the rest.
-    pub fn rest(
-        &self,
-        repo: &'r Repository,
-        committed: Oid,
-        documents: &BTreeSet<String>,
-    ) -> Result<(Open, Documents)> {
-        let base = with_entries(repo, self.trees.base.clone(), &self.chosen)?;
-        self.open
-            .rebuilt(repo, committed, &base, &self.trees.ours, documents)
     }
 }

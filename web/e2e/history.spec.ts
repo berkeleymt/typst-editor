@@ -87,10 +87,10 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await expect(shown(page)).toContainText('Doors open at 8.')
   await expect(shown(page)).toContainText('Doors open at 7.')
   await openList(page)
-  await expect(version(page, 'Add a room').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
   await version(page, 'Add a room').click()
   await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(shown(page)).toHaveAccessibleName('Add a room')
+  await expect(shown(page).getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
   await expect(shown(page).getByRole('img', { name: '1 added, 1 removed' })).toBeVisible()
   await expect(shown(page).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
   await expect(shown(page)).toContainText('Fifteen rooms.')
@@ -111,6 +111,33 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await expect(shown(page)).toContainText('Eighty teams.')
   await page.goBack()
   await expect(shown(page)).toHaveAccessibleName('Open the doors earlier')
+})
+
+test('the blank line drawn with the changes around it is counted, before and after committing', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '= Guide\n\nThank you.\n\nEnd\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.replaceText('= Hello\n\nWelcome.\nCome in.\n\nEnd\n')
+  const counts = { name: '4 added, 3 removed' }
+  const drawn = async () => {
+    await expect(page.locator('.cm-line.cm-diff-added')).toHaveCount(4)
+    await expect(page.locator('.cm-line.cm-diff-removed')).toHaveCount(3)
+  }
+
+  const file = (await alice.openChanges()).getByRole('row', { name: 'main.typ', exact: true })
+  await expect(file.getByRole('img', counts)).toBeVisible()
+  await file.click()
+  await drawn()
+  await expect(page.locator('.cm-editor').getByRole('img', counts)).toBeVisible()
+
+  await alice.commit('Welcome people')
+  await openList(page)
+  await version(page, 'Welcome people').click()
+  await expect(page.getByRole('group', { name: 'Commit', exact: true }).getByRole('img', counts)).toBeVisible()
+  await look(page, 'Welcome people')
+  await drawn()
+  // Of the commit, and of its file.
+  await expect(shown(page).getByRole('img', counts)).toHaveCount(2)
 })
 
 test("a commit's files are one text that can only be read", async ({ startSession }) => {
@@ -172,23 +199,36 @@ test('commits are found by their words, person, files and id', async ({ startSes
   await expect(versions(page)).toBeHidden()
 })
 
-test("a file's history counts only its own lines, also when another file had its old name", async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'Main.\n', 'draft.typ': 'One.\nTwo.\nThree.\n' }, 'Alice')
-  await alice.rename('draft.typ', 'final.typ')
-  await alice.commitIfChanged('Finish the draft')
-  await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nGray.\n')
-  await alice.commitIfChanged('Start another draft')
-  await alice.replace('final.typ', 'One.\nTwo.\nThree.\nFour.\n')
-  await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nPink.\n')
-  await alice.rename('draft.typ', 'notes.typ')
+test("a commit opened from a file's history also counts the lines of the files it leaves closed", async ({ startSession }) => {
+  const large = (row: string) => `${row}\n`.repeat(70_000)
+  const [alice] = await startSession({ ...FILES, 'gone.csv': large('Twelve, thirteen.'), 'kept.csv': large('Only moved, not edited.') }, 'Alice')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\nBring your ID.\n')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  await alice.replace('data.bin', 'a\0\nb\0\n')
+  await alice.replace('logo.png', 'Not read')
+  await alice.replace('new.csv', large('A row of numbers.'))
+  await alice.remove('gone.csv')
+  await alice.rename('kept.csv', 'moved.csv')
   await alice.commitIfChanged('Edit both')
 
   const { page } = alice
-  await openHistory(alice)
-  await expect(version(page, 'Edit both').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await alice.chooseForFile('final.typ', 'File history')
-  await expect(version(page, 'Edit both').getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
+  const read: string[] = []
+  page.on('request', (request) => void read.push(...(request.url().match(/(?<=\/history\/\w+\/files\/).+/) ?? [])))
+  await page.goto(alice.session.workspacePage)
+  await alice.chooseForFile('main.typ', 'File history')
+  await versions(page).waitFor()
+  await look(page, 'Edit both')
+  await expect(shown(page).getByRole('button', { name: 'chapters/rooms.typ', exact: true })).toHaveAttribute('aria-expanded', 'false')
+  for (const name of ['3 added, 2 removed', '2 added, 1 removed', '1 added, 1 removed']) {
+    await expect(shown(page).getByRole('img', { name })).toBeVisible()
+  }
+  await expect(shown(page).locator('.cm-diff-row').filter({ hasText: 'data.bin' })).toContainText('Added')
+  // Large files and images are only read once they are opened.
+  expect([...new Set(read)].sort()).toEqual(['chapters/rooms.typ', 'data.bin', 'main.typ'])
+  await expect(shown(page).getByRole('button', { name: 'Revert new.csv' })).toHaveCount(1)
+  await expect(shown(page).getByRole('button', { name: 'Revert moved.csv' })).toHaveCount(0)
+  await shown(page).getByRole('button', { name: 'gone.csv', exact: true }).click()
+  await expect(shown(page).getByRole('img', { name: '0 added, 70000 removed' })).toBeVisible()
 })
 
 test('text that a restore replaced is in the history', async ({ startSession }) => {
@@ -289,22 +329,14 @@ test("a file moved out of a folder is among the folder's uncommitted edits", asy
   await expect(working(page)).toBeVisible()
 })
 
-test('the uncommitted edits are listed by their drafted description, or the one typed', async ({ startSession }) => {
+test("the uncommitted edits aren't named like a commit, whatever their message will be", async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   const { page } = alice
-  await page.route('**/draft', (route) => route.fulfill({ json: { text: 'Shorten the handbook\n\nDrop the door times.' } }))
   await alice.open('main.typ')
   await alice.replace('main.typ', '= Handbook\n')
-  await openList(page)
-  const top = versions(page).getByRole('row').first()
-  await expect(top).toHaveText('Shorten the handbook1 file')
-
-  await top.click()
-  const panel = page.getByRole('group', { name: 'Changes', exact: true })
-  await panel.getByLabel('What changed').fill('Keep only the title')
-  await page.keyboard.press('Escape')
-  await openList(page)
-  await expect(top).toHaveText('Keep only the title1 file')
+  const changes = await alice.openChanges()
+  await changes.getByLabel('What changed').fill('Keep only the title')
+  await expect(versions(page).getByRole('row').first()).toHaveText('Uncommitted changes1 file')
 })
 
 test('a link to an old saved copy opens it', async ({ startSession, server }) => {
