@@ -30,10 +30,10 @@ time: number, author: LogAuthor, summary: string,
  */
 body: string, files: Array<ChangedFile>, 
 /**
- * What the file asked about was called in it, or what it was moved
- * away from; `null` when not asking about one.
+ * What the files asked about that it changed were called in it, or
+ * what they were moved away from.
  */
-path: string | null, 
+paths: Array<string>, 
 /**
  * How many lines it added to and removed from each text file, by path.
  */
