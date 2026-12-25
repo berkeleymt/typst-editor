@@ -129,7 +129,9 @@ async fn fetch_if_gone(repos: &Repos, workspace: Uuid, repo: &str, branch: &str)
         return Ok(());
     }
     let (name, token) = (branch.to_owned(), repo.token().await?);
-    repo.run_remote(move |r| ops::fetch(r, &name, &token)).await
+    repo.run_remote(move |r| ops::fetch(r, &name, &token))
+        .await?;
+    Ok(())
 }
 
 async fn make(

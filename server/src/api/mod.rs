@@ -112,8 +112,9 @@ impl IntoResponse for ApiError {
                 Some(remote) => {
                     tracing::warn!("{e:#}");
                     let (kind, reason) = match remote {
-                        RemoteError::Refused(reason) => ("refused", reason.as_str()),
-                        RemoteError::Unreachable(reason) => ("unreachable", *reason),
+                        RemoteError::Refused(reason) => ("refused", reason.clone()),
+                        RemoteError::NoBranch(_) => ("no_branch", remote.to_string()),
+                        RemoteError::Unreachable(reason) => ("unreachable", (*reason).to_owned()),
                     };
                     (
                         StatusCode::BAD_GATEWAY,

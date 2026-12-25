@@ -113,7 +113,7 @@ async fn fetch_to_browse(workspace: &Workspace, repo: &RepoHandle) {
     let fetched = async {
         let (branch, token) = (workspace.default_branch.clone(), repo.token().await?);
         repo.run_remote(move |r| {
-            ops::fetch(r, &branch, &token)?;
+            ops::fetch_if_there(r, &branch, &token)?;
             ops::fetch_others(r, &branch, &token)
         })
         .await
@@ -156,10 +156,7 @@ pub async fn main_now(
     }
     let token = repo.token().await?;
     let commit = repo
-        .run_remote(move |r| {
-            ops::fetch(r, &branch, &token)?;
-            ops::branch_head(r, &branch)
-        })
+        .run_remote(move |r| ops::fetch(r, &branch, &token))
         .await?;
     Ok((repo, commit))
 }
