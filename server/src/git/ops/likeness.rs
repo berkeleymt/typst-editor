@@ -125,12 +125,12 @@ impl<'r> Likeness<'r> {
         if a.0 == b.0 {
             return enough(1.);
         }
-        if let Some(alike) = self.compared.borrow().get(&(a.0, b.0)) {
-            return enough(*alike);
-        }
         let (Some(x), Some(y)) = (self.read(a)?, self.read(b)?) else {
             return enough(0.);
         };
+        if let Some(alike) = self.compared.borrow().get(&(a.0, b.0)) {
+            return enough(*alike);
+        }
         let share = |same: usize| 2. * same as f64 / (x.lines.len() + y.lines.len()) as f64;
         // Comparing line by line is slow, and most pairs have nothing in common.
         if share(in_both(&x.lines, &y.lines)) < least {
