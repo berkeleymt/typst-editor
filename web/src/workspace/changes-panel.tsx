@@ -28,6 +28,8 @@ const styles = stylex.create({
   heading: { display: 'flex', gap: 6 },
   count: { fontWeight: 400, color: color.ink3 },
   files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 96 },
+  // In line with the files' checkboxes.
+  all: { display: 'grid', marginInlineEnd: 6 },
   form: { display: 'flex', flexDirection: 'column', gap: 10, flexShrink: 0, padding: 12, borderTopWidth: 1, borderColor: color.line },
   checking: { color: color.ink3, fontSize: text.small },
   broken: { flexShrink: 0, marginInline: -6 },
@@ -57,7 +59,9 @@ export type CommitForm = {
 }
 export const emptyForm: CommitForm = { typed: null, left: new Set(), leftBehind: new Set() }
 
-type Props = {
+export type CommitProps = {
+  /** Has a bar for its title. */
+  flush?: boolean
   /** Whether typing goes to the message as soon as this shows. */
   autoFocus: boolean
   slug: string
@@ -116,7 +120,7 @@ export function formAfterMove({ changes }: SessionView, form: CommitForm, from: 
 }
 
 /** The files you tick go to the default branch as one commit. */
-export function ChangesPanel({ autoFocus, slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, resolveLabel, onCommitted, onHeld, onOpenAt, hrefAt }: Props) {
+export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, resolveLabel, onCommitted, onHeld, onOpenAt, hrefAt }: CommitProps) {
   const queryClient = useQueryClient()
   const { typed } = form
   const tick = (paths: string[], isTicked: boolean) =>
@@ -185,16 +189,18 @@ export function ChangesPanel({ autoFocus, slug, session, branch, changes, rename
           startOpen
           heading={heading}
           actions={
-            <Checkbox
-              quiet
-              aria-label="All files"
-              isSelected={picked.length > 0 && picked.length === allowed.length}
-              isIndeterminate={picked.length > 0 && picked.length < allowed.length}
-              isDisabled={allowed.length === 0}
-              onChange={(isTicked) => tick(allowed, isTicked)}
-            />
+            <span {...stylex.props(styles.all)}>
+              <Checkbox
+                quiet
+                aria-label="All files"
+                isSelected={picked.length > 0 && picked.length === allowed.length}
+                isIndeterminate={picked.length > 0 && picked.length < allowed.length}
+                isDisabled={allowed.length === 0}
+                onChange={(isTicked) => tick(allowed, isTicked)}
+              />
+            </span>
           }
-          flush
+          flush={flush}
           bare
           files={paths}
           selected={selected ?? undefined}
@@ -263,7 +269,7 @@ export function ChangesPanel({ autoFocus, slug, session, branch, changes, rename
 }
 
 /** One line, which opens to show each error once, with every file it stops. */
-function Broken({ documents, has, onOpenAt, hrefAt }: { documents: BrokenDocument[]; has: (path: string) => boolean } & Pick<Props, 'onOpenAt' | 'hrefAt'>) {
+function Broken({ documents, has, onOpenAt, hrefAt }: { documents: BrokenDocument[]; has: (path: string) => boolean } & Pick<CommitProps, 'onOpenAt' | 'hrefAt'>) {
   const [isOpen, setIsOpen] = useState(false)
   const errors = new Map<string, { error: BrokenDocument['error']; paths: string[] }>()
   for (const { path, error } of documents) {
