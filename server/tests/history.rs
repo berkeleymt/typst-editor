@@ -885,6 +885,32 @@ async fn the_history_shows_other_branches() {
     ada.get(&file).await.refused(StatusCode::NOT_FOUND);
 }
 
+/// With main renamed, a push to its new name is still listed, with a session
+/// open and without.
+#[tokio::test]
+async fn the_history_shows_other_branches_when_main_is_gone() {
+    let app = App::start().await;
+    let ada = app.staff("ada").await;
+    for name in ["read", "edited"] {
+        let remote = app.workspace(name, FILES).await;
+        let log = format!("/api/w/{name}/log");
+        ada.get(&log).await.expect(StatusCode::OK);
+        if name == "edited" {
+            ada.start_session(name).await;
+        }
+        let start = remote.head();
+        let tip = remote.push("After the rename", &[("main.typ", "= New\n")]);
+        remote.force(start);
+        remote.branch("renamed", tip);
+        remote.delete_branch("main");
+        let listed = support::eventually(async || {
+            let page = ada.get(&log).await.expect(StatusCode::OK).json();
+            summaries(&page["entries"]) == ["After the rename", "Initial files"]
+        });
+        assert!(listed.await, "{name}");
+    }
+}
+
 /// A branch that starts from a commit a merge brought in, which isn't listed,
 /// joins the graph where that one's own branch started.
 #[tokio::test]

@@ -116,13 +116,19 @@ fn name_of<'a>(head: &'a git2::RemoteHead<'_>) -> Option<&'a str> {
 }
 
 /// Brings `branch` up to date with the remote and answers with its newest commit.
-/// Fails if the remote no longer has it; what was fetched before is kept, for
-/// reading.
+/// Fails if the remote no longer has it.
+pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<Oid> {
+    fetch_if_there(repo, branch, token)?
+        .ok_or_else(|| RemoteError::NoBranch(branch.to_owned()).into())
+}
+
+/// Like `fetch`, with `None` if the remote no longer has the branch. What was
+/// fetched before is kept then, for reading.
 ///
 /// Only that branch: a branch that was replaced on the remote by one inside it
 /// (`x` by `x/y`) can't be fetched while the old one is still here, and would
 /// fail the whole fetch. Tags likewise.
-pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<Oid> {
+pub fn fetch_if_there(repo: &Repository, branch: &str, token: &Token) -> Result<Option<Oid>> {
     let mut options = git2::FetchOptions::new();
     options.remote_callbacks(callbacks(token));
     options.download_tags(git2::AutotagOption::None);
@@ -133,10 +139,7 @@ pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<Oid> {
         .map_err(|e| remote_error(e, "fetching from the remote"))?;
     // Git doesn't mind a branch that isn't there.
     let head = remote.list()?.iter().find(|h| name_of(h) == Some(&*name));
-    match head {
-        Some(head) => Ok(head.oid()),
-        None => Err(RemoteError::NoBranch(branch.to_owned()).into()),
-    }
+    Ok(head.map(git2::RemoteHead::oid))
 }
 
 /// Where the remote's other branches are kept, apart from the one the editor works on.

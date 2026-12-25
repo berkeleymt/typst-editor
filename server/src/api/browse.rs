@@ -113,10 +113,8 @@ async fn fetch_to_browse(workspace: &Workspace, repo: &RepoHandle) {
     let fetched = async {
         let (branch, token) = (workspace.default_branch.clone(), repo.token().await?);
         repo.run_remote(move |r| {
-            // The others can still be there when the default branch isn't.
-            let main = ops::fetch(r, &branch, &token);
-            ops::fetch_others(r, &branch, &token)?;
-            main.map(drop)
+            ops::fetch_if_there(r, &branch, &token)?;
+            ops::fetch_others(r, &branch, &token)
         })
         .await
     };
