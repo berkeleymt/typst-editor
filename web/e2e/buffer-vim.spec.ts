@@ -1,5 +1,5 @@
 /** Vim keys where several files are one text. */
-import { canType, expect, LOADING, type Person, saying, test, withoutNames } from './support/fixtures.ts'
+import { canType, expect, LOADING, type Person, saying, test } from './support/fixtures.ts'
 
 async function openChanges({ page, session }: Person, files: Record<string, string>) {
   for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
@@ -157,7 +157,7 @@ test('undo puts back several cursors, and "." leaves out what a colleague typed'
   await page.keyboard.press('Escape')
   await page.keyboard.type('.')
   await expect.poll(saved).toBe('ne Bob\nwo\nHi thereHi there  last\n')
-  expect((await page.locator('.cm-line').allTextContents()).map(withoutNames)).toContain('ne Bob')
+  expect(await page.locator('.cm-line').allTextContents()).toContain('ne Bob')
 })
 
 test('Ctrl+O goes back to the changes and to search results from a definition', async ({ startSession }) => {

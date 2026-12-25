@@ -445,16 +445,8 @@ async fn the_workspace_has_one_history() {
         json!({ "id": null, "name": "Outsider" })
     );
     assert_eq!(find("Initial files")["parent"], Value::Null);
-    assert_eq!(
-        title["lines"],
-        json!({ "main.typ": { "added": 1, "removed": 3 } })
-    );
-    assert_eq!(
-        find("Initial files")["lines"]["main.typ"],
-        json!({ "added": 3, "removed": 0 })
-    );
     let one = ada.get(&format!("/api/w/docs/log/{}", remote.head())).await;
-    assert_eq!(one.json()["lines"], title["lines"]);
+    assert_eq!(&one.json(), title);
     let saved: Vec<&Value> = entries
         .as_array()
         .unwrap()
@@ -493,7 +485,7 @@ async fn the_workspace_has_one_history() {
     assert_eq!(all["names"], json!([]));
     let called = |log: &Value| -> Vec<Value> {
         let entries = log["entries"].as_array().unwrap();
-        entries.iter().map(|e| e["path"].clone()).collect()
+        entries.iter().map(|e| e["paths"][0].clone()).collect()
     };
     assert_eq!(
         called(&journal),
@@ -534,6 +526,21 @@ async fn the_workspace_has_one_history() {
     assert_eq!(
         summaries(&log("?path=journal.typ&author=Outsider").await["entries"]),
         ["Add chapters"]
+    );
+    // Any of several files, folders or people, and both of a place and a person.
+    let several = log("?path=notes.typ&path=main.typ&folder=chapters&author=Outsider").await;
+    assert_eq!(summaries(&several["entries"]), ["Add chapters"]);
+    let both = format!("?person={ada_id}&author=Outsider");
+    assert_eq!(
+        summaries(&log(&both).await["entries"]),
+        ["Title", "Edit journal", "Rename notes", "Add chapters"]
+    );
+    let places = log("?path=main.typ&path=journal.typ").await;
+    let places = summaries(&places["entries"]);
+    assert!(
+        ["Title", "Rename notes"]
+            .iter()
+            .all(|summary| places.iter().any(|place| place == summary))
     );
     // The rename is Ada's, but the file's earlier name still comes along.
     assert_eq!(

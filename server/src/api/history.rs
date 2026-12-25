@@ -5,9 +5,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     routing::get,
 };
+use axum_extra::extract::Query;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -65,11 +66,9 @@ enum LogEntry {
         /// What the description says after its first paragraph, which is the summary.
         body: String,
         files: Vec<ChangedFile>,
-        /// What the file asked about was called in it, or what it was moved
-        /// away from; `null` when not asking about one.
-        path: Option<String>,
-        /// How many lines it added to and removed from each text file, by path.
-        lines: ops::LineCounts,
+        /// What the files asked about that it changed were called in it, or
+        /// what they were moved away from.
+        paths: Vec<String>,
         resolved: Option<Box<ops::ResolvedConflict>>,
         /// The other branches whose newest commit this is.
         branches: Vec<String>,
@@ -134,7 +133,7 @@ impl LogEntry {
 #[ts(export)]
 struct LogPage {
     entries: Vec<LogEntry>,
-    /// Every name the file asked about has had; empty when not asking about one.
+    /// Every name the files asked about have had; empty when not asking about any.
     names: Vec<String>,
     /// The `offset` of the next page; `null` if this was the last.
     #[ts(type = "number | null")]
@@ -143,14 +142,18 @@ struct LogPage {
 
 #[derive(Deserialize)]
 struct LogQuery {
-    /// Only what touched this file, followed back through renames.
-    path: Option<String>,
-    /// Only what touched something in this folder.
-    folder: Option<String>,
-    /// Only what this person did, by their id.
-    person: Option<String>,
-    /// Only what the author with this name did, for people who commit from outside.
-    author: Option<String>,
+    /// Only what touched one of these files, followed back through renames, or
+    /// something in one of the folders. Each can be given more than once.
+    #[serde(default)]
+    path: Vec<String>,
+    #[serde(default)]
+    folder: Vec<String>,
+    /// Only what one of these people did, by their id, or one of the authors,
+    /// by name, for people who commit from outside.
+    #[serde(default)]
+    person: Vec<String>,
+    #[serde(default)]
+    author: Vec<String>,
     /// Only entries with each of these words in the description, the author's
     /// name, a changed file's path or the start of the id.
     q: Option<String>,
@@ -176,8 +179,7 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         body: ops::body_of(&commit.message),
         message: commit.message,
         files: commit.files,
-        path: commit.path,
-        lines: ops::LineCounts::new(),
+        paths: commit.paths,
         resolved: commit.resolved.map(Box::new),
         branches: Vec::new(),
         aside: false,
@@ -221,27 +223,22 @@ async fn log(
     access: Access<Read>,
     Query(query): Query<LogQuery>,
 ) -> Result<Json<LogPage>, ApiError> {
-    let path = query.path.as_deref().map(clean_path).transpose()?;
-    let folder = query.folder.as_deref().map(clean_path).transpose()?;
+    let clean = |paths: &[String]| -> Result<Vec<_>, _> {
+        paths.iter().map(|path| clean_path(path)).collect()
+    };
+    let (paths, folders) = (clean(&query.path)?, clean(&query.folder)?);
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let ids = author_ids(&state).await?;
-    let emails = query.person.as_ref().map(|person| {
-        ids.iter()
-            .filter(|(_, id)| *id == person)
-            .map(|(email, _)| email.clone())
-            .collect::<Vec<_>>()
-    });
-
+    let emails = ids.iter().filter(|(_, id)| query.person.contains(id));
     let filter = ops::LogFilter {
-        path: path.clone(),
-        folder: folder.clone(),
-        emails,
-        person: query.person.clone(),
-        author: query.author.clone(),
+        paths,
+        folders,
+        emails: emails.map(|(email, _)| email.clone()).collect(),
+        people: query.person,
+        authors: query.author,
     };
     // A filter is for the files and people of the default branch.
-    let has_branches =
-        path.is_none() && folder.is_none() && query.person.is_none() && query.author.is_none();
+    let has_branches = filter.is_empty();
     // Later pages carry on from what the first one found.
     let (repo, head) = if query.offset == 0 {
         main_fetched(&state, &access.workspace).await?
@@ -333,23 +330,12 @@ async fn log(
     entries.retain(|(_, entry)| entry.matches(&words));
 
     let total = entries.len();
-    let mut entries: Vec<LogEntry> = entries
+    let entries: Vec<LogEntry> = entries
         .into_iter()
         .skip(query.offset)
         .take(limit)
         .map(|(_, entry)| entry)
         .collect();
-    // Only for the page: it reads the content of every file they changed.
-    let entries = repo
-        .read_history(move |r, changes| {
-            for entry in &mut entries {
-                if let LogEntry::Commit { id, lines, .. } = entry {
-                    *lines = changes.lines_of(r, git2::Oid::from_str(id)?)?;
-                }
-            }
-            Ok(entries)
-        })
-        .await?;
     let end = query.offset + entries.len();
     Ok(Json(LogPage {
         entries,
@@ -420,25 +406,20 @@ async fn log_entry(
     let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
     let ids = author_ids(&state).await?;
     let (_, head) = main_now(&state, &access.workspace).await?;
-    let (details, is_aside, names, counts) = repo
-        .read_history(move |r, changes| {
+    let (details, is_aside, names) = repo
+        .read_history(move |r, _| {
             let is_aside = commit != head && !r.graph_descendant_of(head, commit)?;
             let heads = ops::other_branches(r)?.into_iter();
             let names = heads.filter(|(_, at)| *at == commit).map(|(name, _)| name);
-            let counts = changes.lines_of(r, commit)?;
             let details = ops::commit_details(r, commit)?;
-            Ok((details, is_aside, names.collect(), counts))
+            Ok((details, is_aside, names.collect()))
         })
         .await?;
     let mut entry = commit_entry(details, &ids);
     if let LogEntry::Commit {
-        aside,
-        branches,
-        lines,
-        ..
+        aside, branches, ..
     } = &mut entry
     {
-        *lines = counts;
         *aside = is_aside;
         *branches = names;
     }
