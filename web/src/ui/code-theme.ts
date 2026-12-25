@@ -22,8 +22,8 @@ const look = EditorView.theme({
   '.cm-gutters': { backgroundColor: 'transparent', color: `color-mix(in oklab, ${color.ink3} 75%, transparent)`, border: 'none', fontFamily: font.ui, fontVariantNumeric: 'tabular-nums' },
   '.cm-activeLineGutter': { backgroundColor: color.currentLine, color: color.ink },
   '.cm-activeLine': { backgroundColor: color.currentLine },
-  // As wide with no arrow in sight, so the text doesn't move when one comes or goes.
-  '.cm-foldGutter': { width: '15px' },
+  // Nothing in a gutter makes it wider, so the text beside it never moves. Each one has a width of its own.
+  '.cm-gutter': { contain: 'inline-size' },
   '.cm-foldGutter .cm-gutterElement > span': { opacity: '0', transition: 'opacity 90ms' },
   '.cm-gutters:hover .cm-foldGutter .cm-gutterElement > span, .cm-foldGutter span[title="Unfold line"]': { opacity: '1' },
   '.cm-foldPlaceholder': { margin: '0 6px', padding: '0 5px', border: 'none', borderRadius: radius.inner, backgroundColor: color.pressed, color: color.ink2 },
@@ -134,21 +134,25 @@ const look = EditorView.theme({
   '.cm-diagnostic-error': { color: color.bad },
   '.cm-diagnostic-warning': { color: color.warn },
 
-  // Other people's cursors; y-codemirror sets each one's color.
-  '.cm-ySelectionCaret': { borderWidth: '0 1px' },
-  '.cm-ySelectionInfo': {
-    top: '-1.35em',
+  // Other people's cursors.
+  '.cm-colleagues': { pointerEvents: 'none' },
+  '.cm-colleague': { width: '2px', marginLeft: '-1px' },
+  '.cm-colleagueName': {
+    position: 'absolute',
+    bottom: '100%',
+    left: '0',
     padding: '1px 5px',
     borderRadius: '4px 4px 4px 0',
+    backgroundColor: 'inherit',
     fontFamily: font.ui,
     fontSize: text.micro,
     fontWeight: '550',
+    lineHeight: 'normal',
+    whiteSpace: 'nowrap',
     color: color.panel,
-    opacity: '1',
   },
-  // Above the first line it would be cut off, or be under a file's header.
-  '.cm-line:first-child .cm-ySelectionInfo, :is(.cm-diff-header, .cm-diff-gap) + .cm-line .cm-ySelectionInfo': { top: '100%', borderRadius: '0 4px 4px 4px' },
-  '.cm-ySelectionCaretDot': { display: 'none' },
+  // Above the first line it would be cut off, or be over a file's row.
+  '.cm-colleagueAtTop > .cm-colleagueName': { top: '100%', bottom: 'auto', borderRadius: '0 4px 4px 4px' },
 })
 
 export const codeColors = HighlightStyle.define([

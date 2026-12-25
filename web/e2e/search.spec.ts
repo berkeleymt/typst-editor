@@ -1,13 +1,13 @@
 /** The tab with every place that has some words. */
 import type { Page } from '@playwright/test'
 
-import { expect, type Person, saying, test, withoutNames } from './support/fixtures.ts'
+import { expect, namesIn, type Person, saying, test } from './support/fixtures.ts'
 
 const results = (page: Page) => page.getByRole('textbox', { name: 'Search results' })
 const words = (page: Page) => page.getByRole('search').getByRole('searchbox')
 const count = (page: Page) => page.getByRole('search').getByRole('status')
 const openTab = (page: Page) => page.getByRole('tab', { selected: true })
-const lines = async (page: Page) => (await page.locator('.cm-line').allTextContents()).map(withoutNames)
+const lines = (page: Page) => page.locator('.cm-line').allTextContents()
 const matches = (page: Page) => page.locator('.cm-diff-match')
 const more = (page: Page) => page.getByRole('button', { name: 'Show more lines' })
 const fileLinks = (page: Page) => page.getByRole('link', { name: /^Open file / }).evaluateAll((all) => [...new Set(all.map((link) => link.getAttribute('aria-label')!.replace('Open file ', '')))])
@@ -379,22 +379,22 @@ test("a colleague's cursor shows in the results while its line does", async ({ s
   const { page } = alice
   await alice.open('c.typ')
   await search(alice, 'badger')
-  const names = page.locator('.cm-ySelectionInfo')
+  const names = page.locator('.cm-colleagueName')
   await bob.open('a.typ')
   await bob.goToEndOf(15)
   await bob.type('!')
   await expect.poll(() => alice.savedText('a.typ')).toContain('Line 15!')
   await expect(names).toHaveCount(0)
   await more(page).last().click()
-  await expect(page.locator('.cm-line').filter({ hasText: 'Line 15!' }).locator('.cm-ySelectionInfo')).toHaveText('Bob')
+  await expect.poll(() => namesIn(page.locator('.cm-line').filter({ hasText: 'Line 15!' }))).toEqual(['Bob'])
   await bob.switchTo('b.typ')
   await bob.goToEndOf(1)
-  await expect(page.locator('.cm-line').filter({ hasText: /^badger/ }).locator('.cm-ySelectionInfo')).toHaveText('Bob')
+  await expect.poll(() => namesIn(page.locator('.cm-line').filter({ hasText: /^badger/ }))).toEqual(['Bob'])
   await expect(names).toHaveCount(1)
 
   await clickLine(page, 'A badger')
   await bob.switchTo('a.typ')
-  await expect(bob.page.locator('.cm-ySelectionInfo')).toHaveText('Alice')
+  await expect(bob.page.locator('.cm-colleagueName')).toHaveText('Alice')
   // It goes with the file once that has no match.
   await page.keyboard.press('Home')
   await page.keyboard.press('Shift+End')
@@ -402,7 +402,7 @@ test("a colleague's cursor shows in the results while its line does", async ({ s
   await expect.poll(() => bob.savedText('a.typ')).toContain('None')
   await page.getByRole('button', { name: 'Search again' }).click()
   await expect.poll(() => fileLinks(page)).toEqual(['b.typ'])
-  await expect(bob.page.locator('.cm-ySelectionInfo')).toHaveCount(0)
+  await expect(bob.page.locator('.cm-colleagueName')).toHaveCount(0)
 })
 
 test('a conflict can only be settled from the results when all of it is shown', async ({ startSession }) => {
