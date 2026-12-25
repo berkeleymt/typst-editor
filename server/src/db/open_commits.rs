@@ -11,10 +11,9 @@ use super::Authors;
 #[derive(Debug, Clone)]
 pub struct DocumentNow {
     pub id: Uuid,
-    /// The file it is of now; none if that is gone or no longer text.
-    pub path: Option<String>,
-    /// The document as in git now, if this stores it anew.
-    pub snapshot: Option<Vec<u8>>,
+    /// The file it is of now and, if this stores it anew, the document as in git
+    /// now. None if the file is gone or no longer text.
+    pub file: Option<(String, Option<Vec<u8>>)>,
 }
 
 /// Points the session at the open commit `to` instead of `from`, in one step
@@ -44,7 +43,7 @@ pub async fn replace_open_commit(
     );
 
     for document in documents {
-        let Some(path) = &document.path else {
+        let Some((path, snapshot)) = &document.file else {
             sqlx::query("DELETE FROM documents WHERE id = $1")
                 .bind(document.id)
                 .execute(&mut *tx)
@@ -56,10 +55,10 @@ pub async fn replace_open_commit(
         )
         .bind(document.id)
         .bind(path)
-        .bind(&document.snapshot)
+        .bind(snapshot)
         .execute(&mut *tx)
         .await?;
-        if document.snapshot.is_some() {
+        if snapshot.is_some() {
             sqlx::query("DELETE FROM document_updates WHERE document_id = $1")
                 .bind(document.id)
                 .execute(&mut *tx)
@@ -71,22 +70,13 @@ pub async fn replace_open_commit(
         .iter()
         .map(|(path, user)| (path.as_str(), user.as_str()))
         .unzip();
-    sqlx::query(
-        "DELETE FROM open_commit_authors a
-         WHERE session_id = $1 AND NOT EXISTS (
-             SELECT FROM unnest($2::text[], $3::text[]) AS now (path, user_id)
-             WHERE now.path = a.path AND now.user_id = a.user_id
-         )",
-    )
-    .bind(session_id)
-    .bind(&paths)
-    .bind(&users)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("DELETE FROM open_commit_authors WHERE session_id = $1")
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO open_commit_authors (session_id, path, user_id)
-         SELECT $1, * FROM unnest($2::text[], $3::text[])
-         ON CONFLICT DO NOTHING",
+         SELECT $1, * FROM unnest($2::text[], $3::text[])",
     )
     .bind(session_id)
     .bind(&paths)
