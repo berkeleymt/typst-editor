@@ -206,6 +206,12 @@ export class Server {
     writeFileSync(this.pushHook(repo), `#!/bin/sh\necho '${message}'\nexit 1\n`, { mode: 0o755 })
   }
 
+  /** Makes the repository take its time over every push. */
+  holdPushes(repo: string) {
+    mkdirSync(join(this.remote(repo), 'hooks'), { recursive: true })
+    writeFileSync(this.pushHook(repo), '#!/bin/sh\nsleep 5\n', { mode: 0o755 })
+  }
+
   acceptPushes(repo: string) {
     rmSync(this.pushHook(repo))
   }
