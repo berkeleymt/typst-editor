@@ -1,6 +1,9 @@
 /** The workspace's history, opened from the bottom bar, against the real server. */
 import type { Page } from '@playwright/test'
+import fc from 'fast-check'
 
+import { countLines } from '../src/lib/diff-rows.ts'
+import type { LogEntry } from '../src/lib/generated/LogEntry.ts'
 import { expect, expectText, LOADING, type Person, test } from './support/fixtures.ts'
 import type { Server } from './support/server.ts'
 
@@ -109,6 +112,49 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await expect(shown(page)).toContainText('Eighty teams.')
   await page.goBack()
   await expect(shown(page)).toHaveAccessibleName('Open the doors earlier')
+})
+
+test('the blank line drawn with the changes around it is counted, before and after committing', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '= Guide\n\nThank you.\n\nEnd\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.replaceText('= Hello\n\nWelcome.\nCome in.\n\nEnd\n')
+  const counts = { name: '4 added, 3 removed' }
+  const drawn = async () => {
+    await expect(page.locator('.cm-line.cm-diff-added')).toHaveCount(4)
+    await expect(page.locator('.cm-line.cm-diff-removed')).toHaveCount(3)
+  }
+
+  const file = (await alice.openChanges()).getByRole('row', { name: 'main.typ', exact: true })
+  await expect(file.getByRole('img', counts)).toBeVisible()
+  await file.click()
+  await drawn()
+  await expect(page.locator('.cm-editor').getByRole('img', counts)).toBeVisible()
+
+  await alice.commit('Welcome people')
+  await openList(page)
+  await expect(version(page, 'Welcome people').getByRole('img', counts)).toBeVisible()
+  await version(page, 'Welcome people').click()
+  await expect(shown(page)).toHaveAccessibleName('Welcome people')
+  await drawn()
+  // Of the commit, and of its file.
+  await expect(shown(page).getByRole('img', counts)).toHaveCount(2)
+})
+
+test('the server counts the lines of a commit as the page draws them', async ({ startSession, server }) => {
+  const line = fc.constantFrom('', '', 'a', 'b', 'c', 'd')
+  const small = fc.array(line, { maxLength: 14 })
+  const long = fc.array(fc.nat(300).map(String), { minLength: 2500, maxLength: 3000, size: 'max' })
+  const pairs = [...fc.sample(fc.tuple(small, small), 400), ...fc.sample(fc.tuple(long, long), 3)]
+  const texts = pairs.map((pair) => pair.map((lines) => lines.map((text) => `${text}\n`).join('')))
+  const side = (i: number) => Object.fromEntries(texts.map((pair, n) => [`${n}.typ`, pair[i]]))
+  const [alice] = await startSession(side(0), 'Alice')
+  const newest = async (): Promise<Extract<LogEntry, { kind: 'commit' }>> => (await (await alice.page.request.get(`${alice.session.workspaceApi}/log?limit=1`)).json()).entries[0]
+  const first = await newest()
+  server.push(alice.session.repo, side(1))
+  await expect.poll(async () => (await newest()).id).not.toBe(first.id)
+  const expected = texts.flatMap(([before, after], n) => (before === after ? [] : [[`${n}.typ`, countLines(before, after)]]))
+  expect((await newest()).lines).toEqual(Object.fromEntries(expected))
 })
 
 test("a commit's files are one text that can only be read", async ({ startSession }) => {

@@ -2,6 +2,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
 import type { SessionView } from '@/lib/api'
+import { unixLines } from '@/lib/diff-buffer'
 import { countLines } from '@/lib/diff-rows'
 import { type Content, sessionContentQuery } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
@@ -39,7 +40,7 @@ export function useFileChange(slug: string, session: SessionView, path: string, 
     const isWhole = (change?.kind === 'added' || before) && (change?.kind === 'deleted' || after)
     return isWhole && (before || after) ? { before, after } : undefined
   }, [old, now, change?.kind, oldPath, path])
-  const counts = useMemo(() => (before === undefined || after === undefined || isImage(path) ? null : countLines(before, after)), [before, after, path])
+  const counts = useMemo(() => (before === undefined || after === undefined || isImage(path) ? null : countLines(unixLines(before), unixLines(after))), [before, after, path])
   return {
     change,
     before,

@@ -1,5 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
+mod compare;
 mod held;
 mod history;
 mod likeness;
