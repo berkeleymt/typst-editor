@@ -6,6 +6,11 @@ import { canType, expect, LOADING, type Person, test } from './support/fixtures.
 const LONG = Array.from({ length: 300 }, (_, i) => `Line ${i + 1}`).join('\n')
 const tabs = (page: Page) => page.getByRole('tab')
 const place = (page: Page, line: number) => page.getByText(`Ln ${line}, Col 1`, { exact: true })
+/** The cursor is on this line of `LONG`, and the editor has scrolled to it, which is a frame after the cursor moved. */
+async function seesLine(page: Page, line: number) {
+  await expect(place(page, line)).toBeVisible()
+  await expect(page.locator('.cm-line', { hasText: new RegExp(`^Line ${line}$`) })).toBeInViewport()
+}
 const scroller = (page: Page) => page.locator('.cm-scroller').first()
 const scrolled = (page: Page) => scroller(page).evaluate((el) => el.scrollTop)
 
@@ -37,10 +42,11 @@ async function openTwice(alice: Person) {
   // It starts where the first one is.
   await expect(place(page, 40)).toBeVisible()
   await goToLine(alice, 250)
+  await seesLine(page, 250)
   const second = await scrolled(page)
   await tabs(page).nth(0).click()
   await seesActive(page, 0)
-  await expect(place(page, 40)).toBeVisible()
+  await seesLine(page, 40)
   const first = await scrolled(page)
   expect(second - first).toBeGreaterThan(1000)
   return [first, second]
