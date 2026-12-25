@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::PathBuf, process::Command};
 use git2::{Oid, Repository, Signature, build::RepoBuilder};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use support::{App, Remote, STAFF, eventually, live};
+use support::{App, Remote, STAFF, browser, eventually};
 use uuid::Uuid;
 use yrs::{Doc, ReadTxn, StateVector, Text, Transact};
 
@@ -614,7 +614,7 @@ async fn documents_from_before_are_brought_in_line_with_git() {
     }
     sqlx::query("INSERT INTO live_doc_updates (doc_id, update) VALUES ($1, $2)")
         .bind(unsaved)
-        .bind(live::edit(&mut notes, |t, txn| t.push(txn, "Typed.\n")))
+        .bind(browser::edit(&mut notes, |t, txn| t.push(txn, "Typed.\n")))
         .execute(&mut db)
         .await
         .unwrap();
@@ -674,8 +674,8 @@ async fn documents_from_before_are_brought_in_line_with_git() {
     let session = ada.session("old", &session.to_string());
     let mut a = session.live().await;
     assert_eq!(a.open("main.typ").await, "= Newer\n");
-    assert_eq!(a.doc_id("main.typ").unwrap(), behind.as_bytes());
+    assert_eq!(a.id("main.typ"), behind);
     assert_eq!(a.open("notes.typ").await, "Notes.\nTyped.\n");
-    assert_eq!(a.doc_id("notes.typ").unwrap(), unsaved.as_bytes());
+    assert_eq!(a.id("notes.typ"), unsaved);
     session.saved("notes.typ", "Notes.\nTyped.\n").await;
 }

@@ -155,14 +155,14 @@ async fn an_edit_that_could_not_be_stored_is_sent_again_and_survives_a_crash() {
 
     app.refuse_edits().await;
     a.append("main.typ", "During. ").await;
-    assert!(a.ended().await, "Ada's browser thinks it was stored");
+    assert!(a.cut_off().await, "Ada's browser thinks it was stored");
     g.listen(Duration::from_millis(500)).await;
     assert_eq!(g.text("main.typ"), start);
     app.accept_edits().await;
 
     let held = a.take("main.typ");
     let mut a = session.live().await;
-    a.open_with("main.typ", held).await;
+    a.reopen("main.typ", held).await;
     a.append("main.typ", "After.").await;
     let full = format!("{start}During. After.");
     g.shows("main.typ", &full).await;
@@ -188,14 +188,14 @@ async fn an_edit_that_builds_on_a_lost_one_is_sent_again_with_it() {
     let end = start.len() as u32;
     a.edit_unsent("main.typ", |t, txn| t.insert(txn, end, "Lost. "));
     a.append("main.typ", "Next.").await;
-    a.ask_received().await;
-    assert!(a.ended().await);
-    assert_eq!(a.received, 0);
+    assert!(a.cut_off().await);
+    assert_eq!(a.unsent("main.typ"), 2);
 
     let held = a.take("main.typ");
     let mut a = session.live().await;
     let full = format!("{start}Lost. Next.");
-    assert_eq!(a.open_with("main.typ", held).await, full);
+    a.reopen("main.typ", held).await;
+    assert_eq!(a.text("main.typ"), full);
     session.saved("main.typ", &full).await;
 }
 
@@ -236,7 +236,7 @@ async fn a_document_is_the_same_until_its_file_is_deleted() {
     assert_eq!(a.open("main.typ").await, "A\n");
 
     session.remove("main.typ").await.ok();
-    assert!(a.until(|a| a.closed.contains("main.typ")).await);
+    assert!(a.until(|a| !a.lists("main.typ")).await);
     assert_eq!(ids(&mut db).await, swapped[1..]);
     session.write("main.typ", "A\n").await.ok();
     let mut a = session.live().await;
@@ -256,7 +256,7 @@ async fn a_document_nobody_opens_for_a_month_is_deleted() {
     let mut a = session.live().await;
     let text = a.open("main.typ").await;
     a.open("notes/a.typ").await;
-    let old = a.doc_id("main.typ").unwrap().to_vec();
+    let old = a.id("main.typ");
     a.vanish();
     let mut db = PgConnection::connect(&app.db).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -275,7 +275,7 @@ async fn a_document_nobody_opens_for_a_month_is_deleted() {
         .unwrap();
     assert_eq!(left, ["notes/a.typ"]);
     assert_eq!(a.open("main.typ").await, text);
-    assert_ne!(a.doc_id("main.typ").unwrap(), old);
+    assert_ne!(a.id("main.typ"), old);
 }
 
 /// Postgres is still refusing when the autosave comes, and then the server
@@ -290,7 +290,6 @@ async fn an_autosave_while_edits_can_not_be_logged_neither_undoes_nor_repeats_th
     for before in ["", "Before. "] {
         let mut a = session.live().await;
         let start = a.open("main.typ").await;
-        let doc_id = a.doc_id("main.typ").unwrap().to_vec();
         if !before.is_empty() {
             a.append("main.typ", before).await;
             a.listen(Duration::from_millis(500)).await;
@@ -305,7 +304,7 @@ async fn an_autosave_while_edits_can_not_be_logged_neither_undoes_nor_repeats_th
 
         let full = format!("{start}{before}During. ");
         let mut a = session.live().await;
-        a.reopen("main.typ", held, &doc_id).await;
+        a.reopen("main.typ", held).await;
         session.saved("main.typ", &full).await;
         assert_eq!(a.text("main.typ"), full);
         a.vanish();
@@ -323,14 +322,12 @@ async fn an_edit_is_confirmed_only_once_it_is_stored() {
     let mut a = session.live().await;
     a.open("main.typ").await;
     a.append("main.typ", "Stored. ").await;
-    a.ask_received().await;
-    assert!(a.until(|a| a.received == 1).await);
+    assert!(a.until(|a| a.unsent("main.typ") == 0).await);
 
     app.refuse_edits().await;
     a.append("main.typ", "Refused. ").await;
-    a.ask_received().await;
-    assert!(a.ended().await);
-    assert_eq!(a.received, 1);
+    assert!(a.cut_off().await);
+    assert_eq!(a.unsent("main.typ"), 1);
 }
 
 /// Grace types while disconnected, the server restarts, and Ada commits a
@@ -346,8 +343,7 @@ async fn text_typed_offline_survives_a_restart_and_someone_elses_commit() {
 
     let mut g = graces.live().await;
     g.open("main.typ").await;
-    let (before, offline) =
-        g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
+    let offline = g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     app.restart().await;
 
@@ -359,13 +355,12 @@ async fn text_typed_offline_survives_a_restart_and_someone_elses_commit() {
     assert_eq!(remote.read("notes/a.typ").unwrap(), "A\nMore.\n");
 
     let mut g = graces.live().await;
-    let text = g.open_with("main.typ", offline).await;
+    g.reopen("main.typ", offline).await;
+    assert!(g.lists("main.typ"), "the file became a different document");
     assert_eq!(
-        g.doc_id("main.typ").unwrap(),
-        before,
-        "the file became a different document, so her browser would throw its copy away"
+        g.text("main.typ"),
+        "= Title\n\nFirst line.\nTyped on the train.\n"
     );
-    assert_eq!(text, "= Title\n\nFirst line.\nTyped on the train.\n");
     session
         .saved("main.typ", "= Title\n\nFirst line.\nTyped on the train.\n")
         .await;
@@ -387,8 +382,7 @@ async fn text_typed_offline_follows_a_rename_confirmed_just_before_a_crash() {
 
     let mut g = graces.live().await;
     g.open("main.typ").await;
-    let (doc_id, offline) =
-        g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
+    let offline = g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     // Postgres is slow to move the document, so that a crash can come first.
     let mut db = PgConnection::connect(&app.db).await.unwrap();
@@ -409,15 +403,9 @@ async fn text_typed_offline_follows_a_rename_confirmed_just_before_a_crash() {
     app.restart().await;
 
     let mut g = graces.live().await;
-    g.reopen("main.typ", offline, &doc_id).await;
-    assert_eq!(
-        g.moved.get("main.typ").map(String::as_str),
-        Some("moved.typ"),
-        "her browser wasn't told where the file went"
-    );
-    let offline = g.take("main.typ");
+    g.reopen("main.typ", offline).await;
     let text = "= Title\n\nFirst line.\nTyped on the train.\n";
-    assert_eq!(g.open_with("moved.typ", offline).await, text);
+    assert_eq!(g.text("moved.typ"), text);
     graces.saved("moved.typ", text).await;
 }
 
@@ -433,8 +421,7 @@ async fn text_typed_offline_merges_with_a_push_made_meanwhile() {
 
     let mut g = session.live().await;
     g.open("main.typ").await;
-    let (before, offline) =
-        g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
+    let offline = g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     remote.push("Retitle", &[("main.typ", "= New title\n\nFirst line.\n")]);
     session
@@ -442,9 +429,11 @@ async fn text_typed_offline_merges_with_a_push_made_meanwhile() {
         .await;
 
     let mut g = session.live().await;
-    let text = g.open_with("main.typ", offline).await;
-    assert_eq!(g.doc_id("main.typ").unwrap(), before);
-    assert_eq!(text, "= New title\n\nFirst line.\nTyped on the train.\n");
+    g.reopen("main.typ", offline).await;
+    assert_eq!(
+        g.text("main.typ"),
+        "= New title\n\nFirst line.\nTyped on the train.\n"
+    );
     session
         .saved(
             "main.typ",
@@ -470,14 +459,14 @@ async fn text_typed_offline_stays_in_place_when_a_push_changes_both_ends() {
     let session = grace.start_session("docs").await;
     let mut g = session.live().await;
     g.open("main.typ").await;
-    let (doc_id, offline) = g.leave_and_edit("main.typ", |t, txn| t.insert(txn, 13, " GRACE"));
+    let offline = g.leave_and_edit("main.typ", |t, txn| t.insert(txn, 13, " GRACE"));
 
     let pushed = "ONE\nadded\ntwo\nthree\nfour\nFIVE\n";
     remote.push("Both ends", &[("main.typ", pushed)]);
     session.saved("main.typ", pushed).await;
 
     let mut g = session.live().await;
-    g.reopen("main.typ", offline, &doc_id).await;
+    g.reopen("main.typ", offline).await;
     let merged = "ONE\nadded\ntwo\nthree GRACE\nfour\nFIVE\n";
     session.saved("main.typ", merged).await;
     assert_eq!(g.text("main.typ"), merged);
@@ -512,14 +501,13 @@ async fn text_deleted_offline_goes_from_its_own_line_when_a_push_adds_or_removes
         let session = grace.start_session(&docs).await;
         let mut g = session.live().await;
         g.open("main.typ").await;
-        let (doc_id, offline) =
-            g.leave_and_edit("main.typ", |t, txn| t.remove_range(txn, deleted, 1));
+        let offline = g.leave_and_edit("main.typ", |t, txn| t.remove_range(txn, deleted, 1));
 
         remote.push("Similar lines", &[("main.typ", pushed)]);
         session.saved("main.typ", pushed).await;
 
         let mut g = session.live().await;
-        g.reopen("main.typ", offline, &doc_id).await;
+        g.reopen("main.typ", offline).await;
         session.saved("main.typ", merged).await;
     }
 }
@@ -590,24 +578,16 @@ async fn text_typed_offline_follows_a_file_renamed_meanwhile() {
     a.open("notes/a.typ").await;
     let mut g = graces.live().await;
     g.open("notes/a.typ").await;
-    let (doc_id, offline) =
-        g.leave_and_edit("notes/a.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
+    let offline = g.leave_and_edit("notes/a.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     // The whole folder, so the file moves without being named itself.
     session.rename("notes", "archive/2026").await.ok();
     // Ada had it open and is told where it went.
-    assert!(a.until(|a| a.moved.contains_key("notes/a.typ")).await);
-    assert_eq!(a.moved["notes/a.typ"], "archive/2026/a.typ");
+    assert!(a.until(|a| a.moved_to("notes/a.typ").is_some()).await);
+    assert_eq!(a.moved_to("notes/a.typ"), Some("archive/2026/a.typ"));
 
     let mut g = graces.live().await;
-    g.reopen("notes/a.typ", offline, &doc_id).await;
-    assert_eq!(
-        g.moved.get("notes/a.typ").map(String::as_str),
-        Some("archive/2026/a.typ")
-    );
-    let offline = g.take("notes/a.typ");
-    g.reopen("archive/2026/a.typ", offline, &doc_id).await;
-    assert_eq!(g.doc_id("archive/2026/a.typ").unwrap(), doc_id);
+    g.reopen("notes/a.typ", offline).await;
     assert_eq!(g.text("archive/2026/a.typ"), "A\nTyped on the train.\n");
     session
         .saved("archive/2026/a.typ", "A\nTyped on the train.\n")
@@ -628,14 +608,13 @@ async fn a_file_deleted_meanwhile_stays_deleted() {
 
     let mut g = graces.live().await;
     g.open("notes/a.typ").await;
-    let (doc_id, offline) =
-        g.leave_and_edit("notes/a.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
+    let offline = g.leave_and_edit("notes/a.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     session.remove("notes/a.typ").await.ok();
 
     let mut g = graces.live().await;
-    g.reopen("notes/a.typ", offline, &doc_id).await;
-    assert!(g.closed.contains("notes/a.typ"));
+    g.reopen("notes/a.typ", offline).await;
+    assert!(!g.lists("notes/a.typ"));
     // Her browser still holds what she typed, to show her.
     assert_eq!(g.text("notes/a.typ"), "A\nTyped on the train.\n");
     g.listen(Duration::from_secs(3)).await;
@@ -646,7 +625,7 @@ async fn a_file_deleted_meanwhile_stays_deleted() {
 /// still shows up when she is back, and under her own name.
 #[tokio::test]
 async fn nobody_can_take_over_a_cursor_while_its_person_is_away() {
-    use support::live::awareness;
+    use support::browser::awareness;
     let app = App::start().await;
     app.workspace("docs", FILES).await;
     let ada = app.staff("ada").await;
@@ -658,25 +637,25 @@ async fn nobody_can_take_over_a_cursor_while_its_person_is_away() {
     a.open("main.typ").await;
     let mut g = graces.live().await;
     g.open("main.typ").await;
-    g.send_awareness("main.typ", &awareness(7, 1, "{}")).await;
-    assert!(a.until(|a| !a.awareness.is_empty()).await);
+    g.send_cursor("main.typ", &awareness(7, 1, "{}")).await;
+    assert!(a.until(|a| !a.cursors.is_empty()).await);
     drop(g);
-    let gone = |a: &support::live::Live| a.awareness.last().unwrap().1.ends_with(b"null");
+    let gone = |a: &support::live::Live| a.cursors.last().unwrap().1.ends_with(b"null");
     assert!(a.until(gone).await, "Grace's cursor stayed");
-    a.send_awareness("main.typ", &awareness(7, 9, "{}")).await;
+    a.send_cursor("main.typ", &awareness(7, 9, "{}")).await;
     a.ping().await;
     assert!(a.until(|a| a.pongs > 0).await);
 
-    let seen = a.awareness.len();
+    let seen = a.cursors.len();
     let mut g = graces.live().await;
     g.open("main.typ").await;
-    g.send_awareness("main.typ", &awareness(7, 3, r#"{"user":{"name":"Ada"}}"#))
+    g.send_cursor("main.typ", &awareness(7, 3, r#"{"user":{"name":"Ada"}}"#))
         .await;
     assert!(
-        a.until(|a| a.awareness.len() > seen).await,
+        a.until(|a| a.cursors.len() > seen).await,
         "Grace's cursor never came back"
     );
-    let (_, update) = a.awareness.last().unwrap();
+    let (_, update) = a.cursors.last().unwrap();
     let update = String::from_utf8_lossy(update).to_lowercase();
     assert!(
         update.contains("grace") && !update.contains("ada"),
@@ -700,16 +679,16 @@ async fn someone_who_goes_silent_is_taken_to_be_gone() {
     a.open("main.typ").await;
     let mut g = graces.live().await;
     g.open("main.typ").await;
-    g.send_awareness(
+    g.send_cursor(
         "main.typ",
-        &support::live::awareness(7, 1, r#"{"user":"grace"}"#),
+        &support::browser::awareness(7, 1, r#"{"user":"grace"}"#),
     )
     .await;
     assert!(
-        a.until(|a| !a.awareness.is_empty()).await,
+        a.until(|a| !a.cursors.is_empty()).await,
         "Ada never saw Grace's cursor"
     );
-    let seen = a.awareness.len();
+    let seen = a.cursors.len();
 
     // Grace says nothing more; Ada's browser keeps its heartbeat going.
     for _ in 0..8 {
@@ -718,15 +697,15 @@ async fn someone_who_goes_silent_is_taken_to_be_gone() {
     }
     assert!(a.pongs >= 7, "heartbeats went unanswered");
     assert!(
-        a.awareness.len() > seen,
+        a.cursors.len() > seen,
         "Grace's cursor was never taken away"
     );
-    let (_, removal) = a.awareness.last().unwrap();
+    let (_, removal) = a.cursors.last().unwrap();
     assert!(
         removal.ends_with(b"null"),
         "the last cursor update should remove Grace"
     );
-    assert!(g.ended().await, "the server kept a silent connection");
+    assert!(g.cut_off().await, "the server kept a silent connection");
     // Ada is still connected and editing.
     a.append("main.typ", "Still here.\n").await;
     session
@@ -791,8 +770,7 @@ async fn text_typed_offline_survives_everyone_leaving_and_a_commit() {
             "= Title\n\nFirst line.\nSent before the train.\n",
         )
         .await;
-    let (doc_id, offline) =
-        g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
+    let offline = g.leave_and_edit("main.typ", |t, txn| t.push(txn, "Typed on the train.\n"));
 
     // Nobody is connected now. Ada comes, edits another file, commits and leaves.
     let mut a = session.live().await;
@@ -808,8 +786,7 @@ async fn text_typed_offline_survives_everyone_leaving_and_a_commit() {
     tokio::time::sleep(Duration::from_secs(1)).await;
 
     let mut g = graces.live().await;
-    g.reopen("main.typ", offline, &doc_id).await;
-    assert_eq!(g.doc_id("main.typ").unwrap(), doc_id);
+    g.reopen("main.typ", offline).await;
     let full = "= Title\n\nFirst line.\nSent before the train.\nTyped on the train.\n";
     assert_eq!(g.text("main.typ"), full);
     session.saved("main.typ", full).await;
@@ -827,7 +804,6 @@ async fn a_crash_after_a_burst_of_typing_loses_none_of_it() {
     let session = ada.start_session("docs").await;
     let mut a = session.live().await;
     a.open("main.typ").await;
-    let doc_id = a.doc_id("main.typ").unwrap().to_vec();
     for _ in 0..200 {
         a.append("main.typ", "x").await;
     }
@@ -840,7 +816,7 @@ async fn a_crash_after_a_burst_of_typing_loses_none_of_it() {
     let held = a.take("main.typ");
     app.restart().await;
     let mut a = session.live().await;
-    a.reopen("main.typ", held, &doc_id).await;
+    a.reopen("main.typ", held).await;
     a.listen(Duration::from_secs(1)).await;
     assert_eq!(a.text("main.typ"), typed);
     session.saved("main.typ", &typed).await;

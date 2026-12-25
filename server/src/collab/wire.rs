@@ -2,8 +2,7 @@
 //! document by its id (16 bytes). Integers, strings and byte arrays use lib0's
 //! encoding, like the Yjs payloads they carry.
 //!
-//! Lists of files are JSON text: see `Session::files`. Tabs from before
-//! documents had ids of their own use `old_tabs` instead.
+//! Lists of files are JSON text: see `Session::files`.
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};

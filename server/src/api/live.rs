@@ -24,7 +24,7 @@ use crate::{
         self,
         perms::{self, Access, Read, Role, Write},
     },
-    collab::{Connection, Names, Out},
+    collab::{Connection, Out},
     db::User,
 };
 
@@ -35,16 +35,9 @@ pub fn routes() -> Router<AppState> {
             get(
                 async |state, access: Access<Read>, path, by: Query<By>, headers, upgrade| {
                     by.check(&access.user)?;
-                    live(state, access, path, headers, upgrade, Names::Ids).await
+                    live(state, access, path, headers, upgrade).await
                 },
             ),
-        )
-        // For tabs from before documents were known by their ids.
-        .route(
-            "/api/w/{workspace}/sessions/{session}/ws",
-            get(async |state, access, path, headers, upgrade| {
-                live(state, access, path, headers, upgrade, Names::Paths).await
-            }),
         )
         .route("/api/w/{workspace}/sessions/{session}/edits", post(edits))
 }
@@ -90,7 +83,6 @@ async fn live(
     Path((_, session_id)): Path<(String, Uuid)>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
-    names: Names,
 ) -> Result<Response, ApiError> {
     // Browsers send cookies on cross-site websocket handshakes; only our own pages may connect.
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
@@ -101,7 +93,7 @@ async fn live(
     let can_edit = access.role >= Role::Edit;
     let connection = state
         .collab
-        .join(&ctx(&session, &repo), access.user.clone(), can_edit, names)
+        .join(&ctx(&session, &repo), access.user.clone(), can_edit)
         .await?;
     let still = Allowed {
         state: state.clone(),
@@ -172,10 +164,6 @@ const PING: &str = "ping";
 
 const PONG: &str = "pong";
 
-/// A browser asking whether its edits arrived. Unlike a heartbeat, which must
-/// be answered at once, this waits its turn behind them.
-const RECEIVED: &str = "received?";
-
 /// What else a browser says, as JSON.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -214,9 +202,6 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                         if to_browser.send(Message::Text(PONG.into())).await.is_err() {
                             break;
                         }
-                    }
-                    Some(Ok(Message::Text(text))) if text.as_str() == RECEIVED => {
-                        frames.confirm().await;
                     }
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(FromBrowser::Looking { path }) = serde_json::from_str(text.as_str()) {

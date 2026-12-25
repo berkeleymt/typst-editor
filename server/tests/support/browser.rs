@@ -1,12 +1,12 @@
 //! A browser tab that knows documents by their ids: what it has open outlives
 //! its connection, and connecting again makes both sides equal.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
-use tokio::net::TcpStream;
+use tokio::{net::TcpStream, time::Instant};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
@@ -17,10 +17,7 @@ use yrs::{
     updates::{decoder::Decode, encoder::Encode},
 };
 
-use super::{
-    Person, SOON, Session,
-    live::{read_varuint, write_varuint},
-};
+use super::{Person, SOON, Session};
 
 const CONNECT: u8 = 0;
 const OPEN: u8 = 1;
@@ -45,42 +42,61 @@ pub struct Browser {
     pub open: HashMap<Uuid, Document>,
     /// The server's list of files: every document's path.
     pub files: HashMap<Uuid, String>,
+    is_listed: bool,
     /// Renames the server named, in order.
     pub moved: Vec<(String, String)>,
     /// The answer to the last `open`.
     opened: Option<Option<Uuid>>,
     pub cursors: Vec<(Uuid, Vec<u8>)>,
+    /// Times the server said the file tree changed.
+    pub tree_changes: usize,
+    /// Heartbeats the server has answered.
+    pub pongs: usize,
+    /// Other things the server announced to the session, as JSON.
+    pub notices: Vec<serde_json::Value>,
+    people: serde_json::Value,
 }
 
 impl Browser {
-    pub async fn start(person: &Person, session: &Session<'_>, id: &str) -> Self {
-        let mut browser = Self {
-            url: session.path.clone(),
-            person: id.to_owned(),
+    pub async fn start(person: &Person, session: &Session<'_>) -> Self {
+        let mut browser = Self::new(person, &session.path);
+        browser.connect().await.unwrap();
+        browser
+    }
+
+    /// One that isn't connected yet.
+    pub fn new(person: &Person, session_path: &str) -> Self {
+        Self {
+            url: session_path.to_owned(),
+            person: person.id.clone(),
             cookies: person.cookies(),
             origin: person.app_url().to_owned(),
             socket: None,
             open: HashMap::new(),
             files: HashMap::new(),
+            is_listed: false,
             moved: Vec::new(),
             opened: None,
             cursors: Vec::new(),
-        };
-        browser.connect().await.unwrap();
-        browser
+            tree_changes: 0,
+            pongs: 0,
+            notices: Vec::new(),
+            people: serde_json::Value::Null,
+        }
     }
 
     /// Connects, again if it was before, and sends what the server lacks.
     pub async fn connect(&mut self) -> Result<()> {
-        let url = format!(
-            "{}{}/live?person={}",
-            self.origin.replace("http", "ws"),
-            self.url,
-            self.person
-        );
-        let mut request = url.into_client_request()?;
+        self.connect_from(&self.origin.clone()).await
+    }
+
+    /// Connects claiming to be a page on `origin`.
+    pub async fn connect_from(&mut self, origin: &str) -> Result<()> {
+        let url = format!("{}{}/live", self.origin.replace("http", "ws"), self.url);
+        let url = reqwest::Url::parse_with_params(&url, [("person", &self.person)])?;
+        let mut request = url.as_str().into_client_request()?;
         let headers = request.headers_mut();
-        headers.insert("Origin", HeaderValue::from_str(&self.origin)?);
+        headers.insert("Origin", HeaderValue::from_str(origin)?);
         headers.insert("Cookie", HeaderValue::from_str(&self.cookies)?);
         self.socket = Some(tokio_tungstenite::connect_async(request).await?.0);
         let mut message = vec![CONNECT];
@@ -91,12 +107,9 @@ impl Browser {
                 &document.doc.transact().state_vector().encode_v1(),
             );
         }
-        self.files.clear();
+        self.is_listed = false;
         self.send(message).await;
-        assert!(
-            self.until(|b| !b.files.is_empty() || b.open.is_empty())
-                .await
-        );
+        assert!(self.until(|b| b.is_listed || b.open.is_empty()).await);
         Ok(())
     }
 
@@ -111,7 +124,9 @@ impl Browser {
         write_bytes(&mut message, path.as_bytes());
         self.send(message).await;
         assert!(self.until(|b| b.opened.is_some()).await, "no answer");
-        self.opened.unwrap()
+        let id = self.opened.unwrap()?;
+        self.files.insert(id, path.to_owned());
+        Some(id)
     }
 
     pub fn text(&self, id: Uuid) -> String {
@@ -126,12 +141,21 @@ impl Browser {
         id: Uuid,
         edit: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut),
     ) {
-        let document = self.open.get_mut(&id).unwrap();
-        document.unsent += 1;
-        let update = super::live::edit(&mut document.doc, edit);
+        let update = self.edit_unsent(id, edit);
         if self.socket.is_some() {
             self.send_edit(id, 1, &update).await;
         }
+    }
+
+    /// Edits the text without sending that. Returns what would be sent.
+    pub fn edit_unsent(
+        &mut self,
+        id: Uuid,
+        edit: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut),
+    ) -> Vec<u8> {
+        let document = self.open.get_mut(&id).unwrap();
+        document.unsent += 1;
+        self::edit(&mut document.doc, edit)
     }
 
     pub async fn append(&mut self, id: Uuid, text: &str) {
@@ -171,18 +195,61 @@ impl Browser {
 
     /// Handles what the server sends until `done` holds; false if it never does.
     pub async fn until(&mut self, done: impl Fn(&Self) -> bool) -> bool {
-        let deadline = tokio::time::Instant::now() + SOON;
+        let deadline = Instant::now() + SOON;
         while !done(self) {
-            let Some(socket) = self.socket.as_mut() else {
+            if !self.step(deadline).await {
                 return false;
-            };
-            match tokio::time::timeout_at(deadline, socket.next()).await {
-                Ok(Some(Ok(message))) => self.receive(message).await,
-                Ok(_) => self.socket = None,
-                Err(_) => return false,
             }
         }
         true
+    }
+
+    /// Handles the next thing the server sends. False if nothing comes until
+    /// `deadline` or the connection is gone.
+    pub async fn step(&mut self, deadline: Instant) -> bool {
+        let Some(socket) = self.socket.as_mut() else {
+            return false;
+        };
+        match tokio::time::timeout_at(deadline, socket.next()).await {
+            Ok(Some(Ok(message))) => self.receive(message).await,
+            Ok(_) => self.socket = None,
+            Err(_) => return false,
+        }
+        true
+    }
+
+    /// Handles what the server sends for a while, for checking that something does not arrive.
+    pub async fn listen(&mut self, how_long: Duration) {
+        let deadline = Instant::now() + how_long;
+        while self.step(deadline).await {}
+    }
+
+    async fn send_text(&mut self, text: &str) {
+        let socket = self.socket.as_mut().expect("connected");
+        socket.send(Message::Text(text.into())).await.unwrap();
+    }
+
+    /// The heartbeat a browser sends every few seconds.
+    pub async fn ping(&mut self) {
+        self.send_text("ping").await;
+    }
+
+    /// Says which file this browser shows.
+    pub async fn look_at(&mut self, path: Option<&str>) {
+        let message = serde_json::json!({ "type": "looking", "path": path });
+        self.send_text(&message.to_string()).await;
+    }
+
+    /// Who is here as the server last said: ids with the files they have open.
+    pub fn here(&self) -> Vec<(String, Vec<String>)> {
+        let people = self.people.as_array().cloned().unwrap_or_default();
+        people
+            .iter()
+            .map(|p| {
+                let paths = serde_json::from_value(p["paths"].clone()).unwrap();
+                (p["id"].as_str().unwrap().to_owned(), paths)
+            })
+            .collect()
     }
 
     pub async fn shows(&mut self, id: Uuid, expected: &str) {
@@ -200,6 +267,7 @@ impl Browser {
     }
 
     fn list(&mut self, files: &serde_json::Value) {
+        self.is_listed = true;
         self.files = serde_json::from_value(files["documents"].clone()).unwrap();
         let moved: HashMap<String, String> =
             serde_json::from_value(files["moved"].clone()).unwrap();
@@ -209,9 +277,16 @@ impl Browser {
     async fn receive(&mut self, message: Message) {
         let bytes = match message {
             Message::Text(text) => {
+                if text.as_str() == "pong" {
+                    self.pongs += 1;
+                    return;
+                }
                 let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["type"] == "files" {
-                    self.list(&value);
+                match value["type"].as_str() {
+                    Some("files") => self.list(&value),
+                    Some("tree") => self.tree_changes += 1,
+                    Some("people") => self.people = value["people"].clone(),
+                    _ => self.notices.push(value),
                 }
                 return;
             }
@@ -258,7 +333,11 @@ impl Browser {
                 let id = Uuid::from_slice(&bytes[1..17]).unwrap();
                 let rest = &bytes[17..];
                 match kind {
-                    EDIT => apply(&self.open[&id].doc, rest),
+                    EDIT => {
+                        if let Some(document) = self.open.get(&id) {
+                            apply(&document.doc, rest);
+                        }
+                    }
                     CURSOR => self.cursors.push((id, rest.to_vec())),
                     STORED => self.open.get_mut(&id).unwrap().unsent -= read_varuint(rest).0,
                     other => panic!("unknown message kind {other}"),
@@ -282,4 +361,43 @@ fn write_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 fn read_bytes(bytes: &[u8]) -> (&[u8], &[u8]) {
     let (len, rest) = read_varuint(bytes);
     rest.split_at(len as usize)
+}
+
+pub fn write_varuint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+pub fn read_varuint(bytes: &[u8]) -> (u64, &[u8]) {
+    let mut value = 0;
+    for (i, byte) in bytes.iter().enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * i);
+        if byte & 0x80 == 0 {
+            return (value, &bytes[i + 1..]);
+        }
+    }
+    panic!("a truncated integer");
+}
+
+/// A y-protocols awareness update: `client` is at `clock` with `state` (JSON).
+pub fn awareness(client: u64, clock: u64, state: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_varuint(&mut out, 1);
+    write_varuint(&mut out, client);
+    write_varuint(&mut out, clock);
+    write_varuint(&mut out, state.len() as u64);
+    out.extend_from_slice(state.as_bytes());
+    out
+}
+
+/// Edits a browser's copy of a file; returns the update it would send.
+pub fn edit(doc: &mut Doc, edit: impl FnOnce(&yrs::TextRef, &mut yrs::TransactionMut)) -> Vec<u8> {
+    let before = doc.transact().state_vector();
+    let text = doc.get_or_insert_text("content");
+    let mut txn = doc.transact_mut();
+    edit(&text, &mut txn);
+    txn.encode_diff_v1(&before)
 }

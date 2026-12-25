@@ -63,7 +63,7 @@ async fn losing_access_ends_an_open_editor() {
     signed_out.post("/auth/logout", json!({})).await.ok();
     for (live, how) in editors.iter_mut().zip(["removed", "demoted", "signed out"]) {
         assert!(
-            live.ended().await,
+            live.cut_off().await,
             "the editor of someone {how} stayed open"
         );
     }
@@ -72,14 +72,13 @@ async fn losing_access_ends_an_open_editor() {
     let mut reader = demoted.session("w", &kept.id).live().await;
     assert_eq!(reader.open("main.typ").await, "hello\n");
     reader.append("main.typ", "from a viewer").await;
-    // Their browser mustn't take the edit for saved and forget it.
-    reader.ask_received().await;
 
     // Whoever still has access was never interrupted.
     graces.append("main.typ", "from grace").await;
     kept.saved("main.typ", "hello\nfrom grace").await;
     reader.listen(Duration::from_secs(1)).await;
-    assert_eq!(reader.received, 0);
+    // Their browser mustn't take the edit for saved and forget it.
+    assert_eq!(reader.unsent("main.typ"), 1);
 }
 
 /// Rechecking someone's groups uses up their refresh token. Whatever happens
