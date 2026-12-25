@@ -39,6 +39,8 @@ pub enum RemoteError {
     /// The remote took the connection and refused the push (a hook, branch
     /// protection); the text is the remote's own.
     Refused(String),
+    /// The remote is there but the branch isn't: deleted, or renamed.
+    NoBranch(String),
     /// The remote couldn't be reached or didn't let the editor in.
     Unreachable(&'static str),
 }
@@ -47,6 +49,7 @@ impl std::fmt::Display for RemoteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(reason) => write!(f, "the repository refused the push: {reason}"),
+            Self::NoBranch(branch) => write!(f, "the repository has no branch called {branch}"),
             Self::Unreachable(reason) => write!(f, "{reason}"),
         }
     }
@@ -94,34 +97,46 @@ pub fn check_remote(url: &str, branch: &str, token: &Token) -> Result<Remote> {
     let connection = remote
         .connect_auth(git2::Direction::Fetch, Some(callbacks(token)), None)
         .map_err(|e| remote_error(e, "looking at the remote"))?;
-    let wanted = format!("refs/heads/{branch}");
     let mut found = Remote::Empty;
     for head in connection.list()? {
-        // `name` panics on a name that isn't UTF-8, which git allows; the
-        // branch asked for is another one.
-        match std::panic::catch_unwind(AssertUnwindSafe(|| head.name())) {
-            Ok(name) if name == wanted => return Ok(Remote::Ready),
-            Ok(name) if !name.starts_with("refs/heads/") => {}
+        match name_of(head) {
+            Some(name) if name.strip_prefix("refs/heads/") == Some(branch) => {
+                return Ok(Remote::Ready);
+            }
+            Some(name) if !name.starts_with("refs/heads/") => {}
             _ => found = Remote::NoSuchBranch,
         }
     }
     Ok(found)
 }
 
-/// Brings `branch` up to date with the remote. Only that branch: a branch that
-/// was replaced on the remote by one inside it (`x` by `x/y`) can't be fetched
-/// while the old one is still here, and would fail the whole fetch. Tags likewise.
-pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<()> {
+/// `None` if it isn't UTF-8, which git allows and `RemoteHead::name` panics on.
+fn name_of<'a>(head: &'a git2::RemoteHead<'_>) -> Option<&'a str> {
+    std::panic::catch_unwind(AssertUnwindSafe(|| head.name())).ok()
+}
+
+/// Brings `branch` up to date with the remote and answers with its newest commit.
+/// Fails if the remote no longer has it; what was fetched before is kept, for
+/// reading.
+///
+/// Only that branch: a branch that was replaced on the remote by one inside it
+/// (`x` by `x/y`) can't be fetched while the old one is still here, and would
+/// fail the whole fetch. Tags likewise.
+pub fn fetch(repo: &Repository, branch: &str, token: &Token) -> Result<Oid> {
     let mut options = git2::FetchOptions::new();
     options.remote_callbacks(callbacks(token));
     options.download_tags(git2::AutotagOption::None);
-    repo.find_remote("origin")?
-        .fetch(
-            &[format!("+refs/heads/{branch}:refs/heads/{branch}")],
-            Some(&mut options),
-            None,
-        )
-        .map_err(|e| remote_error(e, "fetching from the remote"))
+    let name = format!("refs/heads/{branch}");
+    let mut remote = repo.find_remote("origin")?;
+    remote
+        .fetch(&[format!("+{name}:{name}")], Some(&mut options), None)
+        .map_err(|e| remote_error(e, "fetching from the remote"))?;
+    // Git doesn't mind a branch that isn't there.
+    let head = remote.list()?.iter().find(|h| name_of(h) == Some(&*name));
+    match head {
+        Some(head) => Ok(head.oid()),
+        None => Err(RemoteError::NoBranch(branch.to_owned()).into()),
+    }
 }
 
 /// Where the remote's other branches are kept, apart from the one the editor works on.
@@ -138,12 +153,7 @@ pub fn fetch_others(repo: &Repository, branch: &str, token: &Token) -> Result<()
             .connect_auth(git2::Direction::Fetch, Some(callbacks(token)), None)
             .map_err(|e| remote_error(e, "looking at the remote"))?;
         for head in connection.list()? {
-            // As in `check_remote`; a name that isn't UTF-8 is left out.
-            let name = std::panic::catch_unwind(AssertUnwindSafe(|| head.name().to_owned()));
-            if let Some(name) = name
-                .ok()
-                .as_deref()
-                .and_then(|n| n.strip_prefix("refs/heads/"))
+            if let Some(name) = name_of(head).and_then(|n| n.strip_prefix("refs/heads/"))
                 && name != branch
             {
                 there.insert(name.to_owned(), head.oid());
@@ -188,11 +198,13 @@ pub fn other_branches(repo: &Repository) -> Result<Vec<(String, Oid)>> {
 /// so nobody is shown a commit that then turns out not to exist.
 const OUTGOING: &str = "refs/editor/outgoing";
 
-/// Pushes `commit` as the new head of `branch`. Fails, changing nothing, if
-/// the remote has moved on.
+/// Moves `branch` on the remote from the parent of `commit` to `commit`. Fails,
+/// changing nothing, if the branch is anywhere else by now, or gone.
 pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Result<()> {
     set_ref(repo, OUTGOING, commit, "push")?;
+    let parent = repo.find_commit(commit)?.parent_id(0)?;
     let mut rejected = None;
+    let mut gone = false;
     // What the remote prints while it decides, such as a hook's explanation.
     let said = std::cell::RefCell::new(Vec::new());
     {
@@ -201,18 +213,34 @@ pub fn push(repo: &Repository, branch: &str, commit: Oid, token: &Token) -> Resu
             rejected = status.map(str::to_owned);
             Ok(())
         });
+        // The remote refuses if the branch moves after this look at it.
+        callbacks.push_negotiation(|updates| {
+            let there = updates.first().map(git2::PushUpdate::src);
+            if there == Some(parent) {
+                return Ok(());
+            }
+            gone = there.is_some_and(|there| there.is_zero());
+            Err(git2::Error::new(
+                git2::ErrorCode::NotFastForward,
+                git2::ErrorClass::Reference,
+                "the branch has moved",
+            ))
+        });
         callbacks.sideband_progress(|text| {
             said.borrow_mut().extend_from_slice(text);
             true
         });
         let mut options = git2::PushOptions::new();
         options.remote_callbacks(callbacks);
-        repo.find_remote("origin")?
-            .push(
-                &[format!("{OUTGOING}:refs/heads/{branch}")],
-                Some(&mut options),
-            )
-            .map_err(|e| remote_error(e, "pushing to the remote"))?;
+        let pushed = repo.find_remote("origin")?.push(
+            &[format!("{OUTGOING}:refs/heads/{branch}")],
+            Some(&mut options),
+        );
+        drop(options);
+        if gone {
+            return Err(RemoteError::NoBranch(branch.to_owned()).into());
+        }
+        pushed.map_err(|e| remote_error(e, "pushing to the remote"))?;
     }
     let Some(status) = rejected else {
         return set_ref(repo, &format!("refs/heads/{branch}"), commit, "push");
@@ -284,5 +312,35 @@ mod tests {
         };
         assert!(push(&repo, "main", commit, &None).is_err());
         assert_eq!(branch_head(&repo, "main").unwrap(), base);
+    }
+
+    /// What others did to the branch after the last fetch stays done.
+    #[test]
+    fn push_never_brings_back_what_was_taken_off_the_remote() {
+        let (_dir, remote, repo) = fixture();
+        let first = branch_head(&repo, "main").unwrap();
+        outside(&remote, &[put("secret.typ", "x")]);
+        let removed = fetch(&repo, "main", &None).unwrap();
+        let (session, _) = start_session(&repo);
+        let session = edit(&repo, session, &[put("main.typ", "= Mine\n")]);
+        let Ok(Some(commit)) = commit_all(&repo, session, "Mine") else {
+            panic!("expected a commit");
+        };
+
+        remote
+            .reference("refs/heads/main", first, true, "force-push")
+            .unwrap();
+        assert!(push(&repo, "main", commit, &None).is_err());
+        assert_eq!(branch_head(&remote, "main").unwrap(), first);
+
+        let mut main = remote.find_reference("refs/heads/main").unwrap();
+        main.delete().unwrap();
+        let failed = push(&repo, "main", commit, &None).unwrap_err();
+        assert!(matches!(
+            failed.downcast_ref(),
+            Some(RemoteError::NoBranch(_))
+        ));
+        assert!(branch_head(&remote, "main").is_err());
+        assert_eq!(branch_head(&repo, "main").unwrap(), removed);
     }
 }
