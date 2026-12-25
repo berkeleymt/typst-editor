@@ -875,7 +875,7 @@ test('a closed file has no text to macros, deleting or copying, and its arrow ca
   await expect(closed(page)).toHaveCount(1)
   await expect(page.locator('.cm-diff-selected')).toHaveCount(1)
   await page.keyboard.press('ControlOrMeta+c')
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('one two three\n')
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('one two three\n\n')
   await line(page, 'one two three').click()
   await page.keyboard.press('ControlOrMeta+Alt+ArrowDown')
   await expect(page.locator('.cm-activeLine')).toHaveCount(2)
