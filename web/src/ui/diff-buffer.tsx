@@ -453,6 +453,11 @@ const foldArrows = foldGutter({
 const rowHeight = (editor: EditorView) => editor.defaultLineHeight + ROW_SPACE
 /** How much of the top a file's row covers. */
 const topHeight = (editor: EditorView) => (editor.state.facet(isList) ? rowHeight(editor) : 0)
+/** How far from the top the cursor stays. Nothing covers a closed file's row, which can be right at the top. */
+function cursorMargin(editor: EditorView) {
+  const { head } = editor.state.selection.main
+  return editor.state.field(sectionsIn).some(({ from, isClosed }) => isClosed && from === head) ? 0 : topHeight(editor)
+}
 
 /** For a tab that lists files. There is enough below for the last file's row to stay at the top when the file is closed from there. */
 const listLook = EditorView.theme({
@@ -904,8 +909,9 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     const section = editor?.state.field(sectionsIn).find(({ file }) => file.path === path)
     if (!editor || !section) return
     editor.dispatch({ selection: { anchor: section.from }, userEvent: 'select' })
-    fold(section.isClosed ? without(closed, path) : new Set(closed).add(path), path)
+    // First, as an editor at the very top that gets the focus goes back to where it was scrolled before.
     editor.focus()
+    fold(section.isClosed ? without(closed, path) : new Set(closed).add(path), path)
   }
 
   /** Selects from where the cursor was to a file's row. */
@@ -1037,7 +1043,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     reading.of(readOnly === undefined ? [] : readOnlyText(readOnly)),
     undoing.of([]),
     isList.of(!isOneFile),
-    EditorView.scrollMargins.of((editor) => ({ top: topHeight(editor) })),
+    EditorView.scrollMargins.of((editor) => ({ top: cursorMargin(editor) })),
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
     sharedUndo(undo),
