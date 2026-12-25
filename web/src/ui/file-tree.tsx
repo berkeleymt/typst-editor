@@ -139,6 +139,8 @@ const NEW = '\0new'
 const DRAG_TYPE = 'application/x-typst-editor-path'
 /** How near the edge of the list React Aria scrolls it. */
 const SCROLL_EDGE = 20
+const fieldNames = { new: 'File name', 'new-folder': 'Folder name', rename: 'New name', move: 'New path' }
+
 type Naming = { kind: 'new' | 'new-folder'; dir: string } | { kind: 'rename' | 'move'; path: string }
 
 type Props = {
@@ -519,7 +521,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       // The field appears because the person asked to type a name.
       autoFocus
       defaultValue={initial}
-      aria-label={naming?.kind === 'move' ? 'New path' : naming?.kind === 'rename' ? 'New name' : naming?.kind === 'new-folder' ? 'Folder name' : 'File name'}
+      aria-label={fieldNames[naming?.kind ?? 'new']}
       placeholder={naming?.kind === 'new-folder' ? 'Folder name' : 'name.typ'}
       onFocus={(e) => {
         // The list places its rows after this, so the browser can't scroll to the field yet.

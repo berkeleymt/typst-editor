@@ -125,7 +125,11 @@ const looks = {
   theirs: line('cm-conflictTheirs'),
   close: line('cm-conflictMarker cm-conflictTheirs'),
 }
-const buttons = { mine: Decoration.widget({ widget: new Buttons('mine'), side: 1 }), theirs: Decoration.widget({ widget: new Buttons('theirs'), side: 1 }) }
+/** The buttons for each side are at the end of the marker that the side is next to. */
+const buttons: Partial<Record<Conflict[number]['is'], Decoration>> = {
+  open: Decoration.widget({ widget: new Buttons('mine'), side: 1 }),
+  close: Decoration.widget({ widget: new Buttons('theirs'), side: 1 }),
+}
 
 function drawn(state: EditorState): DecorationSet {
   const { doc, readOnly } = state
@@ -134,8 +138,7 @@ function drawn(state: EditorState): DecorationSet {
     for (const { line, is } of conflict) {
       const { from, to } = doc.line(line)
       all.push(looks[is].range(from))
-      if (!readOnly && is === 'open') all.push(buttons.mine.range(to))
-      if (!readOnly && is === 'close') all.push(buttons.theirs.range(to))
+      if (!readOnly && buttons[is]) all.push(buttons[is].range(to))
     }
   }
   return Decoration.set(all, true)

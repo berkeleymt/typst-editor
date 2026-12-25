@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { Button, Dialog, DialogTrigger, Link } from 'react-aria-components'
 
 import { CircleAlert, CloudOff, FileText, TriangleAlert } from './icons'
@@ -63,25 +63,27 @@ export const SyncProblem = ({ state }: { state: keyof typeof problemText }) => (
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
+/** The worse kind first. */
+const severities = [
+  { severity: 'error', Icon: CircleAlert, style: styles.bad },
+  { severity: 'warning', Icon: TriangleAlert, style: styles.warn },
+] as const
+
 /** How many errors and warnings there are; opens the list of them. `file` is the open one. */
 export function Problems<P extends ListedProblem>({ problems, file, onOpen, hrefOf }: { problems: P[]; file?: string; onOpen: (problem: P) => void; hrefOf?: (problem: P) => string | undefined }) {
   if (problems.length === 0) return null
-  const errors = problems.filter((p) => p.severity === 'error')
-  const warnings = problems.filter((p) => p.severity === 'warning')
+  const bySeverity = severities.map((kind) => ({ ...kind, found: problems.filter((p) => p.severity === kind.severity) }))
   return (
     <DialogTrigger>
       <Button className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>
-        {errors.length > 0 && (
-          <>
-            <CircleAlert size={13} {...stylex.props(styles.bad)} />
-            <span>{plural(errors.length, 'error')}</span>
-          </>
-        )}
-        {warnings.length > 0 && (
-          <>
-            <TriangleAlert size={13} {...stylex.props(styles.warn)} />
-            <span>{plural(warnings.length, 'warning')}</span>
-          </>
+        {bySeverity.map(
+          ({ severity, Icon, style, found }) =>
+            found.length > 0 && (
+              <Fragment key={severity}>
+                <Icon size={13} {...stylex.props(style)} />
+                <span>{plural(found.length, severity)}</span>
+              </Fragment>
+            ),
         )}
       </Button>
       <Floating placement="top start">
@@ -89,7 +91,7 @@ export function Problems<P extends ListedProblem>({ problems, file, onOpen, href
           {({ close }) => (
             <ProblemList
               label="Problems"
-              problems={[...errors, ...warnings]}
+              problems={bySeverity.flatMap(({ found }) => found)}
               file={file}
               hrefOf={hrefOf}
               onOpen={(problem) => {

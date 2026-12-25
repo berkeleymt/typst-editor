@@ -80,8 +80,11 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
   useEffect(announceTyping, [input])
 
   const label = isOnlyText ? 'Search text in every file' : 'Search files and text, or type > for commands'
+  const asksForCommands = (typed: string) => typed.startsWith('>') && !isOnlyText
+  /** What to look for in files: nothing while commands are listed. */
+  const textOf = (typed: string) => (asksForCommands(typed) ? '' : typed)
   let rows: Row[]
-  if (input.startsWith('>') && !isOnlyText) {
+  if (asksForCommands(input)) {
     const available = commands.filter((c) => c.enabled !== false)
     rows = fuzzyFilter(available, input.slice(1).trim(), (c) => c.title).map((c) => ({
       id: c.id,
@@ -130,7 +133,7 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
     row.run()
   }
 
-  const all = input.startsWith('>') && !isOnlyText ? '' : input.trim()
+  const all = textOf(input).trim()
   function showAll() {
     if (!all || !onShowAll) return
     flushSync(onClose)
@@ -142,7 +145,7 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
       inputValue={input}
       onInputChange={(text) => {
         setInput(text)
-        onType?.(text.startsWith('>') && !isOnlyText ? '' : text)
+        onType?.(textOf(text))
       }}
     >
       <SearchField aria-label={label} autoFocus className={cls(styles.search)}>
