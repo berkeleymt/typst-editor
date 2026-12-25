@@ -52,11 +52,8 @@ async fn check(
             // As the commit does first.
             let (open, renamed, _) = open.follow(r, session_id, before, &BTreeSet::new())?;
             let changed = ops::changed_files(r, open.base, open.id)?;
-            let paths: Vec<String> = paths
-                .iter()
-                .filter_map(|path| ops::name_after(&renamed, path))
-                .filter(|path| changed.iter().any(|f| f.path == *path))
-                .collect();
+            let mut paths = ops::chosen_after(r, open, &paths, &renamed)?;
+            paths.retain(|path| changed.iter().any(|f| f.path == *path));
             let Ok(split) = ops::Split::new(r, open, Some(&paths))? else {
                 return Ok(None);
             };

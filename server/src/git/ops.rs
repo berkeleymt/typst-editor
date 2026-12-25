@@ -24,7 +24,7 @@ pub use remote::*;
 use replaced::unquoted;
 pub use replaced::*;
 pub use search::*;
-pub use sent::{forget_sent, keep_sent};
+pub use sent::{drop_sent, keep_sent};
 pub use settled::{OurSide, Settled, keep_settled};
 pub use split::Split;
 pub use uses::*;
@@ -186,6 +186,24 @@ pub fn with_needed(
             return paths;
         }
     }
+}
+
+/// The files `paths`, chosen before the open commit became `open` and files were
+/// `renamed` by that. What has to go along with them can be more than before.
+pub fn chosen_after(
+    repo: &Repository,
+    open: Open,
+    paths: &[String],
+    renamed: &Documents,
+) -> Result<Vec<String>> {
+    let now = |path: &String| name_after(renamed, path).unwrap_or_else(|| path.clone());
+    let changed = changed_files(repo, open.base, open.id)?;
+    let renames = renames(repo, open.base, open.id)?;
+    Ok(with_needed(
+        paths.iter().map(now).collect(),
+        &changed,
+        &renames,
+    ))
 }
 
 /// Who git says made a commit. Shown as `Name <email>`.

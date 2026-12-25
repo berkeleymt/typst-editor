@@ -107,11 +107,6 @@ pub async fn catch_up(
                 let replaced =
                     open_commit::replace(&db, &repo, session_id, open, moved, renamed, None)
                         .await?;
-                let main = replaced.open.main;
-                let forgot = repo.run(move |r| ops::forget_sent(r, session_id, main));
-                if let Err(e) = forgot.await {
-                    tracing::warn!(session = %session_id, "forgetting sent commits: {e:#}");
-                }
                 Ok(Some(replaced))
             }
             .await;
