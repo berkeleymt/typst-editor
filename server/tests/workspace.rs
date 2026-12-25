@@ -827,6 +827,8 @@ async fn a_conflict_says_who_edited_our_side() {
     by.sort();
     assert_eq!(by, ["Ada", "Grace"]);
     assert!(conflict["edited_by"][0]["id"].is_string());
+    // All the changes are to this file.
+    assert_eq!(session.view().await["edited_by"], conflict["edited_by"]);
 }
 
 /// A document that can't be compiled within the limits is refused, and
