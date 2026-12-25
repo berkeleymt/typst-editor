@@ -7,10 +7,7 @@ const TEXT = '#let foo = 1\n$ foo $ and $ foo $\n#let food = foo\nlast'
 const placeOf = (person: Person, line: number, column: number) =>
   person.content.evaluate(
     (content, [line, column]) => {
-      const walker = document.createTreeWalker(content.querySelectorAll('.cm-line')[line - 1], NodeFilter.SHOW_TEXT, (node) =>
-        // Without the names at other people's cursors.
-        node.parentElement!.closest('.cm-ySelectionCaret') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
-      )
+      const walker = document.createTreeWalker(content.querySelectorAll('.cm-line')[line - 1], NodeFilter.SHOW_TEXT)
       let left = column - 1
       while (walker.nextNode()) {
         const { length } = walker.currentNode as Text

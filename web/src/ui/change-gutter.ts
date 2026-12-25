@@ -46,9 +46,7 @@ function mark(state: EditorState): RangeSet<GutterMarker> {
   const found: Range<GutterMarker>[] = []
   for (const { line, count, before } of state.field(changes)) {
     for (let i = 0; i < count; i++) found.push((i < before.length ? bars.changed : bars.added).range(doc.line(line + i).from))
-    if (before.length <= count) continue
-    const next = line + count
-    found.push(next <= doc.lines ? bars.removed.range(doc.line(next).from) : bars.removedBelow.range(doc.line(doc.lines).from))
+    if (count === 0) found.push(line <= doc.lines ? bars.removed.range(doc.line(line).from) : bars.removedBelow.range(doc.line(doc.lines).from))
   }
   return RangeSet.of(found)
 }
@@ -61,7 +59,6 @@ const marks = StateField.define<RangeSet<GutterMarker>>({
 const bar = { position: 'absolute', insetBlock: '0', left: '0', width: '6px', zIndex: '1' }
 
 const look = EditorView.theme({
-  // As wide with nothing to show, so the text doesn't move when something changes.
   // The mark for deleted lines reaches past the gutter.
   '.cm-changeGutter': { width: '8px', overflow: 'visible' },
   '.cm-changeGutter .cm-gutterElement': { position: 'relative' },

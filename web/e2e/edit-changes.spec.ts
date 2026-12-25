@@ -1,14 +1,12 @@
 /** Typing right in the "Uncommitted changes" tab. */
 import type { Page } from '@playwright/test'
 
-import { canType, expect, type Person, saying, test, withoutNames } from './support/fixtures.ts'
+import { canType, expect, namesIn, type Person, saying, test } from './support/fixtures.ts'
 
-const shown = async (page: Page) => {
-  const all = await page.locator('.cm-line').evaluateAll((lines) =>
+const shown = (page: Page) =>
+  page.locator('.cm-line').evaluateAll((lines) =>
     lines.map((line) => `${line.classList.contains('cm-diff-added') ? '+' : line.classList.contains('cm-diff-removed') ? '-' : ' '}${line.textContent}`),
   )
-  return all.map(withoutNames)
-}
 
 /** Opens the changes with these texts saved over the committed ones. */
 async function openChanges({ page, session }: Person, files: Record<string, string>, { isOffline = false } = {}) {
@@ -163,21 +161,26 @@ test("colleagues' cursors show in the changes, and yours to them", async ({ star
   const { page } = alice
   await alice.open('a.typ')
   await openChanges(alice, { 'a.typ': 'One\nTwo new\n', 'b.typ': 'Beta new\n' })
-  const names = (person: Person) => person.page.locator('.cm-ySelectionInfo')
+  const names = (person: Person) => person.page.locator('.cm-colleagueName')
   await bob.open('b.typ')
   await bob.goToEndOf(1)
   await expect(names(alice)).toHaveText('Bob')
   await expect(names(bob)).toHaveCount(0)
   const lineOf = (text: string) => page.locator('.cm-line.cm-diff-added').filter({ hasText: text })
-  await expect(lineOf('Beta new').locator('.cm-ySelectionInfo')).toHaveText('Bob')
+  await expect.poll(() => namesIn(lineOf('Beta new'))).toEqual(['Bob'])
   await bob.page.keyboard.press('Shift+Home')
-  await expect(page.locator('.cm-ySelection')).toHaveText('Beta new')
+  await expect(page.locator('.cm-colleagueText')).toHaveText('Beta new')
   // Only in the file it is in, right after what was typed.
   await line(page, 'Beta new').click()
   await page.keyboard.press('End')
   await page.keyboard.type('!')
   await expect(names(bob)).toHaveText('Alice')
-  await expect(bob.page.locator('.cm-line').first()).toHaveText(/^Beta new!\u2060+Alice/)
+  const typedTo = await bob.page.locator('.cm-line').first().evaluate((line) => {
+    const range = document.createRange()
+    range.selectNodeContents(line)
+    return range.getBoundingClientRect().right
+  })
+  expect((await bob.page.locator('.cm-colleague').boundingBox())!.x + 1).toBeCloseTo(typedTo, 0)
   await line(page, 'Two new').click()
   await expect(names(bob)).toHaveCount(0)
   await bob.switchTo('a.typ')
@@ -194,7 +197,7 @@ test("colleagues' cursors show in the changes, and yours to them", async ({ star
   await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.press('ControlOrMeta+Shift+Home')
   await expect(names(bob)).toHaveText('Alice')
-  await expect(bob.page.locator('.cm-ySelection, .cm-yLineSelection')).toHaveText(['One', 'Two new'])
+  await expect(bob.page.locator('.cm-colleagueText, .cm-colleagueLines')).toHaveText(['One', 'Two new'])
 
   await alice.switchTo('b.typ')
   await expect(names(bob)).toHaveCount(0)
