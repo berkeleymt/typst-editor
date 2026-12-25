@@ -5,7 +5,7 @@ import type { Unsettled } from '@/lib/generated/Unsettled'
 import type { ChangedFile } from '@/lib/api'
 import { dayName, shortDayName, timeOfDay } from '@/lib/dates'
 import type { FinishedId } from '@/lib/address'
-import { aboutFirst, filesOf, type LogEntry, totalLines } from '@/lib/history'
+import { aboutFirst, filesOf, type LogEntry } from '@/lib/history'
 import type { SavedView } from '@/lib/tabs'
 import { Avatar } from '@/ui/avatar'
 import { IconButton } from '@/ui/button'
@@ -38,7 +38,7 @@ const styles = stylex.create({
   none: { padding: 16, color: color.ink3 },
 })
 
-/** Opening more than this many at once would be slow, and nobody reads them all. */
+/** Showing more than this many at once would be slow, and nobody reads them all. */
 const OPEN_AT_FIRST = 20
 
 /** The names of a file that the history was filtered to when it opened `commit`. With `isTab`, only the commit's tab was opened after that, which is as it was left. */
@@ -100,11 +100,13 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
     () =>
       files.map((file): FinishedFile => {
         const { path } = file
-        const about = { from: file.kind === 'renamed' ? file.from : undefined, counts: entry.kind === 'commit' ? entry.lines[path] : undefined, status: statusOf(entry, file) }
-        return { ...(loaded.get(path) ?? { path, kind: 'note', note: 'Loading…', isLoading: true }), ...about }
+        const content = loaded.get(path) ?? { path, kind: 'note', note: 'Loading…', isLoading: true }
+        return { ...content, from: file.kind === 'renamed' ? file.from : undefined, status: statusOf(entry, file, content) }
       }),
     [entry, files, loaded],
   )
+  const isAllRead = shown.every(({ isLoading }) => !isLoading)
+  const total = (side: 'added' | 'removed') => shown.reduce((sum, { counts }) => sum + (counts?.[side] ?? 0), 0)
   const conflict = entry.kind === 'commit' ? entry.resolved : null
   return (
     <article aria-label={entry.summary} {...stylex.props(styles.root)}>
@@ -141,9 +143,13 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
               {entry.files.length} changed {entry.files.length === 1 ? 'file' : 'files'}
             </span>
           )}
-          {entry.kind === 'commit' && <LineCounts {...totalLines(Object.values(entry.lines))} />}
+          {isAllRead && <LineCounts added={total('added')} removed={total('removed')} />}
         </div>
       </header>
+      {/* Also the closed ones, for their counts. */}
+      {files.map((file) => (
+        <LoadedFile key={file.path} slug={slug} entry={entry} file={file} onLoaded={setLoaded} />
+      ))}
       <div {...stylex.props(styles.files)}>
         {files.length === 0 ? (
           <p {...stylex.props(styles.none)}>This commit changed no files.</p>
@@ -159,9 +165,8 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
             onVimMode={onVimMode}
             onUndo={undo && !isRestoring ? ({ path, lines }) => undo({ path, commit: entry.id, change: lines }) : undefined}
             closedAtFirst={closed}
-            read={(path) => <LoadedFile slug={slug} entry={entry} file={fileAt(path)} onLoaded={setLoaded} />}
             linkTo={({ path }) => (entry.kind === 'saved' || !isThere(fileAt(path)) ? null : { label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })}
-            actions={({ path }) => <FileActions entry={entry} file={fileAt(path)} isThere={isThere(fileAt(path))} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
+            actions={({ path, counts }) => <FileActions entry={entry} file={fileAt(path)} counts={counts} isThere={isThere(fileAt(path))} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
             below={({ path, images }) => (
               <>
                 {conflict?.paths.includes(path) && <SettledConflict slug={slug} conflict={conflict} path={path} onRestore={restore} isRestoring={isRestoring} />}

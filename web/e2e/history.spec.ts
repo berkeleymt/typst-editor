@@ -1,9 +1,6 @@
 /** The workspace's history, opened from the bottom bar, against the real server. */
 import type { Page } from '@playwright/test'
-import fc from 'fast-check'
 
-import { countLines } from '../src/lib/diff-rows.ts'
-import type { LogEntry } from '../src/lib/generated/LogEntry.ts'
 import { expect, expectText, LOADING, type Person, test } from './support/fixtures.ts'
 import type { Server } from './support/server.ts'
 
@@ -89,9 +86,9 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await expect(shown(page)).toContainText('Doors open at 8.')
   await expect(shown(page)).toContainText('Doors open at 7.')
   await openList(page)
-  await expect(version(page, 'Add a room').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
   await version(page, 'Add a room').click()
   await expect(shown(page)).toHaveAccessibleName('Add a room')
+  await expect(shown(page).getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
   await expect(shown(page).getByRole('img', { name: '1 added, 1 removed' })).toBeVisible()
   await expect(shown(page).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
   await expect(shown(page)).toContainText('Fifteen rooms.')
@@ -132,29 +129,10 @@ test('the blank line drawn with the changes around it is counted, before and aft
   await expect(page.locator('.cm-editor').getByRole('img', counts)).toBeVisible()
 
   await alice.commit('Welcome people')
-  await openList(page)
-  await expect(version(page, 'Welcome people').getByRole('img', counts)).toBeVisible()
-  await version(page, 'Welcome people').click()
-  await expect(shown(page)).toHaveAccessibleName('Welcome people')
+  await look(page, 'Welcome people')
   await drawn()
   // Of the commit, and of its file.
   await expect(shown(page).getByRole('img', counts)).toHaveCount(2)
-})
-
-test('the server counts the lines of a commit as the page draws them', async ({ startSession, server }) => {
-  const line = fc.constantFrom('', '', 'a', 'b', 'c', 'd')
-  const small = fc.array(line, { maxLength: 14 })
-  const long = fc.array(fc.nat(300).map(String), { minLength: 2500, maxLength: 3000, size: 'max' })
-  const pairs = [...fc.sample(fc.tuple(small, small), 400), ...fc.sample(fc.tuple(long, long), 3)]
-  const texts = pairs.map((pair) => pair.map((lines) => lines.map((text) => `${text}\n`).join('')))
-  const side = (i: number) => Object.fromEntries(texts.map((pair, n) => [`${n}.typ`, pair[i]]))
-  const [alice] = await startSession(side(0), 'Alice')
-  const newest = async (): Promise<Extract<LogEntry, { kind: 'commit' }>> => (await (await alice.page.request.get(`${alice.session.workspaceApi}/log?limit=1`)).json()).entries[0]
-  const first = await newest()
-  server.push(alice.session.repo, side(1))
-  await expect.poll(async () => (await newest()).id).not.toBe(first.id)
-  const expected = texts.flatMap(([before, after], n) => (before === after ? [] : [[`${n}.typ`, countLines(before, after)]]))
-  expect((await newest()).lines).toEqual(Object.fromEntries(expected))
 })
 
 test("a commit's files are one text that can only be read", async ({ startSession }) => {
@@ -216,23 +194,21 @@ test('commits are found by their words, person, files and id', async ({ startSes
   await expect(versions(page)).toBeHidden()
 })
 
-test("a file's history counts only its own lines, also when another file had its old name", async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'Main.\n', 'draft.typ': 'One.\nTwo.\nThree.\n' }, 'Alice')
-  await alice.rename('draft.typ', 'final.typ')
-  await alice.commitIfChanged('Finish the draft')
-  await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nGray.\n')
-  await alice.commitIfChanged('Start another draft')
-  await alice.replace('final.typ', 'One.\nTwo.\nThree.\nFour.\n')
-  await alice.replace('draft.typ', 'Red.\nGreen.\nBlue.\nPink.\n')
-  await alice.rename('draft.typ', 'notes.typ')
+test("a commit opened from a file's history also counts the lines of the files it leaves closed", async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\nBring your ID.\n')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
   await alice.commitIfChanged('Edit both')
 
   const { page } = alice
-  await openHistory(alice)
-  await expect(version(page, 'Edit both').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await alice.chooseForFile('final.typ', 'File history')
-  await expect(version(page, 'Edit both').getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
+  await page.goto(alice.session.workspacePage)
+  await alice.chooseForFile('main.typ', 'File history')
+  await versions(page).waitFor()
+  await look(page, 'Edit both')
+  await expect(shown(page).getByRole('button', { name: 'chapters/rooms.typ', exact: true })).toHaveAttribute('aria-expanded', 'false')
+  for (const name of ['3 added, 2 removed', '2 added, 1 removed', '1 added, 1 removed']) {
+    await expect(shown(page).getByRole('img', { name })).toBeVisible()
+  }
 })
 
 test('text that a restore replaced is in the history', async ({ startSession }) => {

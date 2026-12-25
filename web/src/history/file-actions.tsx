@@ -6,17 +6,18 @@ import { contentQuery, type LogEntry } from '@/lib/history'
 import { Button as PushButton, IconButton } from '@/ui/button'
 import { History, MoreHorizontal, Undo as UndoIcon } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
+import type { FinishedFile } from './use-file-at'
 import type { Target, Undo } from './restore'
 
 const isSettledIn = (entry: LogEntry, { path }: ChangedFile) => entry.kind === 'commit' && !!entry.resolved?.paths.includes(path)
 
 /** What an entry did to a file, beside changing its text. */
-export function statusOf(entry: LogEntry, file: ChangedFile): BufferFile['status'] {
+export function statusOf(entry: LogEntry, file: ChangedFile, { counts, isLoading }: FinishedFile): BufferFile['status'] {
   if (isSettledIn(entry, file)) return 'Resolved a conflict'
   if (entry.kind === 'saved') return undefined
   if (file.kind === 'added') return 'Added'
   if (file.kind === 'deleted') return 'Deleted'
-  return file.kind === 'modified' && !entry.lines[file.path] ? 'Changed' : undefined
+  return file.kind === 'modified' && !counts && !isLoading ? 'Changed' : undefined
 }
 
 /** Whether a file is there after an entry. Git doesn't say so when settling a conflict kept it deleted. */
@@ -34,6 +35,7 @@ export function useIsThere(slug: string, entry: LogEntry, files: ChangedFile[]):
 type Props = {
   entry: LogEntry
   file: ChangedFile
+  counts: FinishedFile['counts']
   isThere: boolean
   onShowFile: (path: string) => void
   /** Missing for people who can only view. */
@@ -43,10 +45,9 @@ type Props = {
 }
 
 /** What can be done with a file of an entry. */
-export function FileActions({ entry, file, isThere, onShowFile, onRestore, onUndo, isRestoring }: Props) {
+export function FileActions({ entry, file, counts, isThere, onShowFile, onRestore, onUndo, isRestoring }: Props) {
   const isSettled = isSettledIn(entry, file)
-  const lines = entry.kind === 'commit' ? entry.lines[file.path] : undefined
-  const isOnlyMoved = file.kind === 'renamed' && lines?.added === 0 && lines.removed === 0
+  const isOnlyMoved = file.kind === 'renamed' && counts?.added === 0 && counts.removed === 0
   const undo = onUndo && entry.kind === 'commit' && !isSettled && !isOnlyMoved ? () => onUndo({ path: file.path, commit: entry.id, wasAdded: file.kind === 'added' }) : undefined
   const revertLabel = file.kind === 'deleted' ? 'Restore file' : 'Revert'
   const restore = onRestore && isThere ? () => onRestore({ path: file.path, commit: entry.id }) : undefined

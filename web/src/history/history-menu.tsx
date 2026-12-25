@@ -5,7 +5,7 @@ import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, In
 
 import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
-import { type HistoryAbout, type LogEntry, logQuery, totalLines } from '@/lib/history'
+import { type HistoryAbout, type LogEntry, logQuery } from '@/lib/history'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
 import { Button, IconButton } from '@/ui/button'
@@ -16,7 +16,6 @@ import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
 import { type CommitForm, picksOf } from '@/workspace/changes-panel'
-import { LineCounts } from '@/ui/line-counts'
 import { uncommittedPaths } from '@/workspace/use-file-change'
 import { type GraphRow, layOut } from './graph'
 import { personOf } from './person'
@@ -76,8 +75,6 @@ function useDescription(slug: string, { session, form }: WorkingCopy) {
   const { text } = useDraftedDescription({ slug, session, paths: typed ? [] : picked })
   return { typed, draft: firstLine(text) }
 }
-
-type LogCommit = Extract<LogEntry, { kind: 'commit' }>
 
 const firstLine = (text: string | null) => text?.trim().split('\n')[0] ?? ''
 
@@ -146,13 +143,6 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
   const isAll = about.kind === 'all'
   const isAbout = (changed: string) => isAll || (about.kind === 'folder' ? changed.startsWith(`${about.path}/`) : changed === about.path)
   const names = log.data?.pages[0].names ?? []
-  /** What a commit did to what the history is of, summed. */
-  const linesOf = ({ files, lines, path: name }: LogCommit) => {
-    // A commit that moves the file away can put another one in its place.
-    const shown = name ? [files.find((file) => file.path === name) ?? files.find((file) => file.kind === 'renamed' && file.from === name)] : files.filter((file) => isAbout(file.path) || (file.kind === 'renamed' && isAbout(file.from)))
-    const counts = shown.flatMap((file) => (file && lines[file.path]) ?? [])
-    return totalLines(counts)
-  }
   const top = working && !q && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap((c) => (c.kind === 'renamed' ? c.from : []))].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
   const graph = !q && isAll ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
@@ -206,7 +196,6 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
               <span {...stylex.props(shared.truncate)}>{name}</span>
             </span>
           ))}
-          {entry.kind === 'commit' && <LineCounts {...linesOf(entry)} />}
           <Avatar person={personOf(entry.author)} size={16} />
           <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
             {shortTime(at)}

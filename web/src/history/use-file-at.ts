@@ -3,16 +3,17 @@ import { useMemo } from 'react'
 
 import type { ChangedFile } from '@/lib/api'
 import type { BufferFile, FrozenText } from '@/lib/diff-buffer'
+import { countLines } from '@/lib/diff-rows'
 import type { Shown } from '@/lib/excerpts'
 import { type Content, contentQuery, type LogEntry } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
 
 export type FinishedFile = BufferFile<FrozenText>
 
-/** Where a file is in an entry, and where its text before that is. An entry's file that settled a conflict, or was only saved, isn't compared. */
+/** Where a file is in an entry, and where its text before that is. An entry's file that settled a conflict, or was only saved, is shown whole (`isWhole`). */
 export function sidesOf(entry: LogEntry, file: ChangedFile) {
   const isWhole = entry.kind === 'saved' || !!entry.resolved?.paths.includes(file.path)
-  const parent = entry.kind === 'commit' && !isWhole && file.kind !== 'added' ? entry.parent : null
+  const parent = entry.kind === 'commit' && file.kind !== 'added' ? entry.parent : null
   return {
     isWhole,
     before: parent === null ? null : { path: file.kind === 'renamed' ? file.from : file.path, commit: parent },
@@ -22,7 +23,7 @@ export function sidesOf(entry: LogEntry, file: ChangedFile) {
 
 type Id = FrozenText['id'] & { commit: string }
 
-/** The editor has no carriage returns. One in the middle of a line stays, as the lines are counted with the server's. */
+/** The editor has no carriage returns. One in the middle of a line stays, as a change is reverted by its lines on the server. */
 const textAt = (id: Id, content: Content | undefined): Shown<FrozenText> => ({ id, excerpts: 'all', text: content?.kind === 'text' ? content.text.replace(/\r+\n/g, '\n') : '' })
 
 /** What to show of a file of an entry, which is only read here. */
@@ -37,16 +38,17 @@ export function useFileAt(slug: string, entry: LogEntry, file: ChangedFile): Fin
     const noted = (note: string): FinishedFile => ({ path, kind: 'note', note, id })
     if (message) return noted(`Couldn't load this file: ${message}`)
     if ((before && !old.data) || (now && !next.data)) return { ...noted('Loading…'), isLoading: true }
-    if (isWhole && next.data?.kind === 'missing') return noted('The file was deleted.')
-    if (file.kind === 'renamed' && before && isSame(old.data, next.data)) return noted('Moved without other changes.')
-    const images = { before: before && imageOf(old.data, before.path), after: now && imageOf(next.data, path) }
-    // The empty line is the space below them.
-    if ((images.before || !before) && (images.after || !now)) return { ...noted(''), images }
-    if (old.data?.kind === 'binary' || next.data?.kind === 'binary') return noted(isWhole ? "This isn't a text file, so it can't be shown here." : "This isn't a text file, so its changes can't be shown here.")
     const [was, is] = [before && textAt(before, old.data), now && textAt(now, next.data)]
-    if (isWhole && is) return { path, kind: 'same', now: is }
-    if (!was?.text && !is?.text) return noted('This file is empty.')
-    if (was && is) return was.text === is.text ? noted('Only the line endings changed.') : { path, kind: 'changed', before: was, now: is }
-    return is ? { path, kind: 'added', now: is } : { path, kind: 'deleted', before: was! }
-  }, [path, file, isWhole, before, now, old.data, next.data, message])
+    const counts = old.data?.kind === 'binary' || next.data?.kind === 'binary' ? undefined : countLines(was?.text ?? '', is?.text ?? '')
+    if (isWhole && next.data?.kind === 'missing') return { ...noted('The file was deleted.'), counts }
+    if (!isWhole && file.kind === 'renamed' && isSame(old.data, next.data)) return { ...noted('Moved without other changes.'), counts }
+    const images = { before: before && !isWhole ? imageOf(old.data, before.path) : null, after: now && imageOf(next.data, path) }
+    // The empty line is the space below them.
+    if ((images.before || !before || isWhole) && (images.after || !now)) return { ...noted(''), images }
+    if (isWhole ? next.data?.kind === 'binary' : !counts) return noted(isWhole ? "This isn't a text file, so it can't be shown here." : "This isn't a text file, so its changes can't be shown here.")
+    if (isWhole && is) return { path, counts: entry.kind === 'commit' ? counts : undefined, kind: 'same', now: is }
+    if (!was?.text && !is?.text) return { ...noted('This file is empty.'), counts }
+    if (was && is) return was.text === is.text ? { ...noted('Only the line endings changed.'), counts } : { path, counts, kind: 'changed', before: was, now: is }
+    return is ? { path, counts, kind: 'added', now: is } : { path, counts, kind: 'deleted', before: was! }
+  }, [entry.kind, path, file, isWhole, before, now, old.data, next.data, message])
 }

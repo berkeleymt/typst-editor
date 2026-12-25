@@ -33,7 +33,7 @@ function compareMiddle(old: string[], next: string[]): readonly Change[] {
   return compareParts(old.slice(start, toA), next.slice(start, toB)).map(({ fromA, toA, fromB, toB }) => new Change(fromA + start, toA + start, fromB + start, toB + start))
 }
 
-/** The changed lines, to read: as in CodeMirror's own merge view, changes with just a blank line between them are one. The server does the same in `compare.rs`. */
+/** The changed lines, to read: as in CodeMirror's own merge view, changes with just a blank line between them are one. */
 export function compareLines(old: string[], next: string[]): Change[] {
   const changes: Change[] = []
   for (const change of compareParts(old, next)) {
