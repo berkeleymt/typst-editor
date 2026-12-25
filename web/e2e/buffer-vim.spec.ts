@@ -296,6 +296,33 @@ for (const view of ['the changes', 'a file']) {
   })
 }
 
+for (const view of ['the changes', 'a file']) {
+  test(`in ${view}, ddp on a removed line pastes it into the file`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'a1\na2\na3\na4\n', 'b.typ': '' }, 'Alice')
+    const { page } = alice
+    const start = 'a1\na3\na4\n'
+    await alice.useVim()
+    await alice.open('a.typ')
+    if (view === 'the changes') await openChanges(alice, { 'a.typ': start })
+    else {
+      expect((await page.context().request.put(`${alice.session.api}/files/a.typ`, { data: start })).ok()).toBe(true)
+      await alice.clickMark(1)
+    }
+    const removed = page.locator('.cm-line.cm-diff-removed')
+    await removed.filter({ hasText: 'a2' }).click()
+    await expect(active(alice)).toHaveText('a2')
+
+    // Deleting it changes nothing, as it isn't in the file.
+    await page.keyboard.type('dd')
+    await expect(removed).toHaveText(['a2'])
+    expect(await alice.savedText('a.typ')).toBe(start)
+    await page.keyboard.type('p')
+    await expect.poll(() => alice.savedText('a.typ')).toBe('a1\na2\na3\na4\n')
+    await page.keyboard.type('u')
+    await expect.poll(() => alice.savedText('a.typ')).toBe(start)
+  })
+}
+
 test('Enter at the end of a file adds one line break in both views', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'one', 'b.typ': '' }, 'Alice')
   const { page } = alice
