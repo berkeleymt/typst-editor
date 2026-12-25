@@ -41,7 +41,8 @@ const styles = stylex.create({
   arrow: { position: 'absolute', display: 'grid', placeItems: 'center', left: 'calc(var(--numbers) - 42px)', width: 18, height: '1lh', color: color.ink3 },
   open: { rotate: '90deg' },
   icon: { position: 'absolute', left: 'calc(var(--numbers) - 19px)', width: 16, height: 16, color: color.ink3 },
-  title: { position: 'relative', minWidth: 0, flexGrow: 1 },
+  // The folder's smaller text would make it a little higher than a line.
+  title: { position: 'relative', minWidth: 0, flexGrow: 1, height: '1lh' },
   name: { fontSize: text.body, fontWeight: 550 },
   folder: { marginInlineStart: 8, fontSize: text.small, color: color.ink3 },
   added: { color: color.ok },
@@ -106,12 +107,13 @@ export function FileRow({ file, isOpen, onToggle, onSelectTo, link, linkKeys, ac
         <span {...stylex.props(styles.actions)} onClick={(event) => event.stopPropagation()}>
           {link && (
             <LinkButton size="xs" variant="ghost" aria-label={`${link.label} ${path}`} href={link.href} onFollow={link.follow}>
-              {link.label}
+              {/* Before the label, which then stays in place when they show. */}
               {linkKeys && (
                 <span {...stylex.props(styles.keys)}>
                   <Kbd keys={linkKeys} />
                 </span>
               )}
+              {link.label}
             </LinkButton>
           )}
           {actions}
