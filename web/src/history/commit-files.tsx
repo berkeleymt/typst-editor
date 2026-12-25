@@ -13,19 +13,19 @@ const styles = stylex.create({
   top: { display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0, padding: 12, borderBottomWidth: 1, borderColor: color.line },
   title: { fontWeight: 600, overflowWrap: 'anywhere' },
   by: { display: 'flex', alignItems: 'center', gap: 6, color: color.ink3, fontSize: text.small },
-  files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
+  files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 96 },
   foot: { display: 'flex', flexDirection: 'column', flexShrink: 0, padding: 12, borderTopWidth: 1, borderColor: color.line },
 })
 
 type Props = {
   entry: LogEntry
-  href: string
-  /** With the file to show first, if one was picked. */
+  /** The address of its changes, with the file to show first. */
+  hrefOf: (path?: string) => string
   onOpen: (path?: string) => void
 }
 
 /** What a commit changed, beside the list of commits. */
-export function CommitFiles({ entry, href, onOpen }: Props) {
+export function CommitFiles({ entry, hrefOf, onOpen }: Props) {
   const at = new Date(entry.time * 1000)
   const files = filesOf(entry)
   const lines = entry.kind === 'commit' ? entry.lines : {}
@@ -55,11 +55,11 @@ export function CommitFiles({ entry, href, onOpen }: Props) {
             </>
           )}
           onSelect={onOpen}
-          hrefOf={() => href}
+          hrefOf={hrefOf}
         />
       </div>
       <div {...stylex.props(styles.foot)}>
-        <LinkButton href={href} onFollow={() => onOpen()}>
+        <LinkButton href={hrefOf()} onFollow={() => onOpen()}>
           Open changes
         </LinkButton>
       </div>

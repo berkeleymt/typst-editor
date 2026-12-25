@@ -285,7 +285,7 @@ function Workspace({ slug }: { slug: string }) {
   const [lastNow, setLastNow] = useState<Address | null>(null)
   const [jump, setJump] = useState<Jump>({ path: askedFile ?? '', isTab: !askedFile })
   /** What the history was filtered to when a commit was opened from it. */
-  const [openedFor, setOpenedFor] = useState<OpenedFor | null>(null)
+  const [openedFor, setOpenedFor] = useState<OpenedFor | null>(() => (askedFile && openCommit ? { commit: openCommit, names: [askedFile] } : null))
   // Going back and a rename change what is open too.
   const [lastShown, setLastShown] = useState<Tab | null>(null)
   if (!isSameTab(active, lastShown)) {
@@ -1122,7 +1122,7 @@ function Workspace({ slug }: { slug: string }) {
           setOpenedFor(names.length > 0 ? { commit: id as FinishedId, names } : null)
           open(changesOf(id as FinishedId))
         }}
-        hrefOf={(id) => hrefTo(changesOf(id as FinishedId))}
+        hrefOf={(id, path) => hrefTo(changesOf(id as FinishedId), { file: path })}
       />
       {joinedId ? (
         joined && (

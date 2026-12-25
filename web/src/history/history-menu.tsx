@@ -5,7 +5,7 @@ import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem } f
 
 import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
-import { type HistoryFilter, type LogEntry, logQuery, totalLines } from '@/lib/history'
+import { filesOf, type HistoryFilter, type LogEntry, logQuery, totalLines } from '@/lib/history'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
 import { Button } from '@/ui/button'
@@ -122,9 +122,9 @@ type Props = {
   hrefOfWorking: string
   /** The entry open in a tab. */
   selected?: string
-  /** With every name the file has had, if these are a file's. */
-  onOpen: (entry: LogEntry, names: string[]) => void
-  hrefOf: (id: string) => string
+  /** `paths` are the files to show first. */
+  onOpen: (entry: LogEntry, paths: string[]) => void
+  hrefOf: (id: string, path?: string) => string
 }
 
 /** The commits, and beside them the files of one of them or of the next one. */
@@ -158,7 +158,7 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
   const [isDetailShown, setIsDetailShown] = useState(isCommitting)
   const open = (entry: LogEntry, path?: string) => {
     onClose()
-    onOpen(entry, path ? [path] : names)
+    onOpen(entry, path ? [path] : places.length > 0 ? filesAbout(entry).map((file) => file.path) : [])
   }
   const choose = (entry: LogEntry) => {
     setChosen(entry.id)
@@ -177,16 +177,19 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
   const places = filters.filter((filter) => filter.kind !== 'person')
   const isAbout = (changed: string) => places.length === 0 || places.some(({ kind, path }) => (kind === 'folder' ? changed.startsWith(`${path}/`) : changed === path))
   const names = log.data?.pages[0].names ?? []
-  /** What a commit did to what the history is of, summed. */
-  const linesOf = ({ files, lines, paths }: LogCommit) => {
+  /** The files of an entry that the history is of. */
+  const filesAbout = (entry: LogEntry) => {
+    const files = filesOf(entry)
+    if (places.length === 0) return files
+    // A name from another time can be another file's here, so a commit says which it had.
+    const paths = entry.kind === 'commit' ? entry.paths : names
     // A commit that moves the file away can put another one in its place.
     const followed = paths.map((name) => files.find((file) => file.path === name) ?? files.find((file) => file.kind === 'renamed' && file.from === name))
     const folders = places.filter((place) => place.kind === 'folder')
     const isInside = (path: string) => folders.some((folder) => path.startsWith(`${folder.path}/`))
-    const shown = places.length === 0 ? files : files.filter((file) => followed.includes(file) || isInside(file.path) || (file.kind === 'renamed' && isInside(file.from)))
-    const counts = shown.flatMap((file) => lines[file.path] ?? [])
-    return totalLines(counts)
+    return files.filter((file) => followed.includes(file) || isInside(file.path) || (file.kind === 'renamed' && isInside(file.from)))
   }
+  const linesOf = (entry: LogCommit) => totalLines(filesAbout(entry).flatMap((file) => entry.lines[file.path] ?? []))
   const top = working && !q && places.length === filters.length && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap((c) => (c.kind === 'renamed' ? c.from : []))].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
   const graph = !q && isAll ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
@@ -315,8 +318,9 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
             else if (shown && !log.isPlaceholderData) open(shown)
           }}
           onClose={onClose}
-        />
-        {found()}
+        >
+          {found()}
+        </HistorySearch>
       </div>
       {/* A checkbox keeps the keys pressed on it to itself, Escape too. */}
       <div role="group" aria-label={isWorkingShown ? 'Changes' : 'Commit'} onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && onClose()} {...stylex.props(styles.detail, !isDetailShown && styles.behind)}>
@@ -326,7 +330,7 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
             History
           </Button>
         </div>
-        {isWorkingShown ? changes(!hasSearched) : shown && <CommitFiles key={shown.id} entry={shown} href={hrefOf(shown.id)} onOpen={(path) => open(shown, path)} />}
+        {isWorkingShown ? changes(!hasSearched) : shown && <CommitFiles key={shown.id} entry={shown} hrefOf={(path) => hrefOf(shown.id, path)} onOpen={(path) => open(shown, path)} />}
       </div>
     </>
   )
