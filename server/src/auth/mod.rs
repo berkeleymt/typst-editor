@@ -128,8 +128,8 @@ async fn login(
     State(state): State<AppState>,
     Query(q): Query<LoginQuery>,
     jar: CookieJar,
-) -> Response {
-    let request = state.oidc.authorize();
+) -> Result<Response, LoginError> {
+    let request = state.oidc.authorize().await?;
     let flow = LoginFlow {
         state: request.state,
         nonce: request.nonce,
@@ -149,7 +149,7 @@ async fn login(
         URL_SAFE_NO_PAD.encode(sealed),
         Duration::minutes(10),
     );
-    (jar.add(cookie), Redirect::to(&request.url)).into_response()
+    Ok((jar.add(cookie), Redirect::to(&request.url)).into_response())
 }
 
 #[derive(Deserialize)]
