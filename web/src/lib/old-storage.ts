@@ -1,7 +1,9 @@
 /**
  * Edits that earlier versions of the app saved in the browser. The first load
  * of this one sends them, or shows what can't be sent, and then deletes them.
- * Remove this once nobody can have any left.
+ * A tab still open with an earlier version can't connect any more: it goes on
+ * saving what is typed in it here, and loading it again sends that.
+ * Remove this once nobody can have such a tab or any edits left.
  */
 import { fromBase64 } from 'lib0/buffer'
 import { clearDocument, IndexeddbPersistence } from 'y-indexeddb'

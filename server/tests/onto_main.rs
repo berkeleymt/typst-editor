@@ -278,17 +278,15 @@ async fn an_open_file_that_main_moves_keeps_its_document() {
     let sides = Sides::new(&app, &ada, "docs", START).await;
     let mut live = sides.session.live().await;
     let text = live.open("forms/cover.typ").await;
-    let document = live.doc_id("forms/cover.typ").unwrap().to_vec();
+    let document = live.id("forms/cover.typ");
 
     sides.change_main("git mv forms papers").await;
     assert!(
-        live.until(|l| l.moved.contains_key("forms/cover.typ"))
+        live.until(|l| l.moved_to("forms/cover.typ").is_some())
             .await
     );
-    assert_eq!(live.moved["forms/cover.typ"], "papers/cover.typ");
-    let copy = live.take("forms/cover.typ");
-    live.reopen("papers/cover.typ", copy, &document).await;
-    assert_eq!(live.doc_id("papers/cover.typ"), Some(&document[..]));
+    assert_eq!(live.moved_to("forms/cover.typ"), Some("papers/cover.typ"));
+    assert_eq!(live.id("papers/cover.typ"), document);
     live.append("papers/cover.typ", "Ours.\n").await;
     let after = format!("{text}Ours.\n");
     sides.session.saved("papers/cover.typ", &after).await;
@@ -304,8 +302,7 @@ async fn open_files_that_main_swaps_both_get_a_new_document() {
     let sides = Sides::new(&app, &ada, "docs", START).await;
     let mut live = sides.session.live().await;
     let texts = [live.open("a.typ").await, live.open("b.typ").await];
-    let id = |live: &support::live::Live, path| live.doc_id(path).unwrap().to_vec();
-    let before = [id(&live, "a.typ"), id(&live, "b.typ")];
+    let before = [live.id("a.typ"), live.id("b.typ")];
 
     sides
         .change_main("mv a.typ t; mv b.typ a.typ; mv t b.typ")
@@ -314,7 +311,7 @@ async fn open_files_that_main_swaps_both_get_a_new_document() {
     let mut live = sides.session.live().await;
     assert_eq!(live.open("a.typ").await, texts[1]);
     assert_eq!(live.open("b.typ").await, texts[0]);
-    let after = [id(&live, "a.typ"), id(&live, "b.typ")];
+    let after = [live.id("a.typ"), live.id("b.typ")];
     assert!(after.iter().all(|id| !before.contains(id)));
 }
 
@@ -497,7 +494,7 @@ async fn an_open_file_in_a_folder_that_is_kept_stays_open() {
     live.append("forms/cover.typ", "Ours.\n").await;
     let after = format!("{text}Ours.\n");
     sides.session.saved("forms/cover.typ", &after).await;
-    assert!(!live.closed.contains("forms/cover.typ"));
+    assert!(live.lists("forms/cover.typ"));
 }
 
 /// The name main gave a file goes along with the one that was picked instead,

@@ -331,22 +331,22 @@ async fn a_document_goes_back_with_a_discarded_rename() {
     let session = ada.start_session("docs").await;
     let mut live = session.live().await;
     live.open("a.typ").await;
-    let document = live.doc_id("a.typ").unwrap().to_vec();
+    let document = live.id("a.typ");
     session.rename("a.typ", "b.typ").await.ok();
     live.open("b.typ").await;
-    assert_eq!(live.doc_id("b.typ").unwrap(), document);
+    assert_eq!(live.id("b.typ"), document);
     live.append("b.typ", "More.\n").await;
     session.saved("b.typ", "One.\nTwo.\nMore.\n").await;
 
     let discard = json!({ "path": "b.typ" });
     session.post("discard", discard).await.ok();
     let told = live
-        .until(|live| live.moved.get("b.typ").is_some_and(|now| now == "a.typ"))
+        .until(|live| live.moved_to("b.typ") == Some("a.typ"))
         .await;
     assert!(told);
     let mut live = session.live().await;
     assert_eq!(live.open("a.typ").await, "One.\nTwo.\n");
-    assert_eq!(live.doc_id("a.typ").unwrap(), document);
+    assert_eq!(live.id("a.typ"), document);
 }
 
 fn summaries(entries: &Value) -> Vec<String> {

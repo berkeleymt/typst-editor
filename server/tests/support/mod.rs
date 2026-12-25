@@ -224,7 +224,8 @@ impl App {
 
     /// Signs `sub` in the way a browser does: to the issuer and back.
     pub async fn sign_in(&self, sub: &str) -> Person {
-        let person = self.anonymous();
+        let mut person = self.anonymous();
+        person.id = sub.to_owned();
         let to_issuer = person.redirect(&format!("{}/auth/login", self.url)).await;
         assert!(to_issuer.starts_with(&self.idp.url), "{to_issuer}");
         // The stand-in issuer has no sign-in page; the person is named in the request.
@@ -344,6 +345,7 @@ pub fn free_port() -> u16 {
 fn person(app_url: &str) -> Person {
     let jar = Arc::new(Jar::default());
     Person {
+        id: String::new(),
         app_url: app_url.to_owned(),
         http: reqwest::Client::builder()
             .cookie_provider(jar.clone())
@@ -356,6 +358,8 @@ fn person(app_url: &str) -> Person {
 
 /// One browser: a cookie jar and the requests the web app makes.
 pub struct Person {
+    /// Who they are to the issuer; empty if nobody is signed in.
+    pub id: String,
     app_url: String,
     http: reqwest::Client,
     jar: Arc<Jar>,
