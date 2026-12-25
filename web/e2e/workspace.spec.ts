@@ -1465,6 +1465,60 @@ test('a commit has what was just typed, also when that is slow to arrive', async
   expect(await committed.text()).toBe('Main first last')
 })
 
+test('a commit still warns about a document that text slow to arrive breaks', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  let lateMs = 0
+  await page.routeWebSocket(/\/live\?/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => void setTimeout(() => server.send(message), lateMs))
+  })
+  await page.reload()
+  await alice.open('main.typ')
+  await alice.insertAtEndOf(1, ' first')
+  const panel = await alice.openChanges()
+  const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
+  await expect(commit).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await alice.seesSaved()
+  // Together longer than a check may take.
+  await page.route('**/check', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 5000))
+    await route.continue()
+  })
+  lateMs = 7000
+  await alice.insertAtEndOf(1, ' #nothing')
+  await alice.openChanges()
+  await commit.click()
+  await expect(panel.getByRole('button', { name: 'Commit anyway' })).toBeVisible()
+  await expect(page.getByText('Committed to main')).toHaveCount(0)
+})
+
+test('a commit stops when someone deletes the file before what was just typed arrives', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  const { page } = alice
+  let isHeld = false
+  await page.routeWebSocket(/\/live\?/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => void (isHeld || server.send(message)))
+  })
+  await page.reload()
+  await alice.open('main.typ')
+  await alice.insertAtEndOf(1, ' first')
+  const panel = await alice.openChanges()
+  const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
+  await expect(commit).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await alice.seesSaved()
+  isHeld = true
+  await alice.insertAtEndOf(1, ' last')
+  await alice.openChanges()
+  await commit.click()
+  await bob.remove('main.typ')
+  await expect(panel.getByText("Couldn't commit: What you typed last hasn't reached the server yet.")).toBeVisible({ timeout: 5000 })
+  await expect(page.getByText('Committed to main')).toHaveCount(0)
+})
+
 test('no request about the session overtakes what was just typed', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
   const { page } = alice

@@ -613,20 +613,27 @@ export class SessionSocket extends Emitter {
     }
   }
 
-  /** Settles once the server has everything that was typed here before this; what is typed meanwhile isn't waited for. */
+  /**
+   * Settles once the server has everything that was typed here before this; what is typed meanwhile isn't waited for.
+   * Fails if that takes too long, or can't happen any more.
+   */
   async arrived(): Promise<void> {
     const typed = this.unsent().map((document) => ({ document, made: document.made }))
-    const isOnItsWay = () => typed.some(({ document, made }) => document.made - document.unsent < made && (this.ended || this.documents.has(document.id)))
-    if (!isOnItsWay()) return
+    const late = () => typed.filter(({ document, made }) => document.made - document.unsent < made)
+    if (typed.length === 0) return
     await new Promise<void>((resolve, reject) => {
       const settle = () => {
         window.clearTimeout(timer)
         stop()
-        if (isOnItsWay()) reject(new Error("What you typed last hasn't reached the server yet."))
+        if (late().length > 0) reject(new Error("What you typed last hasn't reached the server yet."))
         else resolve()
       }
       const timer = window.setTimeout(settle, ARRIVAL_MS)
-      const stop = this.subscribe(() => (this.ended || !isOnItsWay()) && settle())
+      const stop = this.subscribe(() => {
+        const left = late()
+        // One that was given up isn't in `documents` any more.
+        if (left.length === 0 || left.some(({ document }) => !this.documents.has(document.id))) settle()
+      })
     })
   }
 
