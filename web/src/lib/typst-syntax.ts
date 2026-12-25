@@ -26,7 +26,9 @@ const KEYWORDS =
 
 const STATEMENT = /^(?:let|set|show|if|for|while|import|include|return|context)\b/
 
-const mode = (state: State): Mode => (state.inline ? 'code' : (state.stack.at(-1)?.mode ?? 'markup'))
+/** What the innermost bracket has in it, when no `#…` is going on there. */
+const around = (state: State): Mode => state.stack.at(-1)?.mode ?? 'markup'
+const mode = (state: State): Mode => (state.inline ? 'code' : around(state))
 
 /** What the editor's commands for comments and brackets go by. */
 export const typstTokens = {
@@ -40,9 +42,22 @@ function startLine(state: State) {
   state.closed = null
 }
 
+const startIn = (stack: State['stack']) => (): State => ({ stack: stack.slice(), older: 0, closed: null, inline: false, comment: 0, raw: null })
+
+/** A `#` in text or math, and whether a statement or an expression follows it. */
+function hash(stream: StringStream, state: State) {
+  if (!stream.match('#')) return false
+  state.inline = stream.match(STATEMENT, false) ? 'statement' : 'expression'
+  return true
+}
+
+function openMath(stream: StringStream, state: State) {
+  state.stack.push({ mode: 'math', close: '$', indent: stream.indentation() })
+}
+
 const parser: StreamParser<State> = {
   name: 'typst',
-  startState: () => ({ stack: [], older: 0, closed: null, inline: false, comment: 0, raw: null }),
+  startState: startIn([]),
   copyState: (s) => ({ ...s, stack: s.stack.slice() }),
   languageData: typstTokens,
   blankLine: startLine,
@@ -107,7 +122,7 @@ const parser: StreamParser<State> = {
       // So may a statement: `#let f(..) = ..`, `#if a [..] else [..]`.
       const goesOn = top.after === 'statement' && (top.close === ')' || stream.match(/^\s*else\b/, false))
       if (goesOn) state.inline = 'statement'
-      else state.inline = mode({ ...state, inline: false }) !== 'code' && /[[(.]/.test(stream.peek() ?? '') && 'expression'
+      else state.inline = around(state) !== 'code' && /[[(.]/.test(stream.peek() ?? '') && 'expression'
       return 'bracket'
     }
 
@@ -123,12 +138,9 @@ const parser: StreamParser<State> = {
     if (now === 'markup') {
       if (stream.sol() && stream.match(/^\s*=+\s.*/)) return 'heading'
       if (stream.sol() && stream.match(/^\s*[-+/]\s/)) return 'keyword'
-      if (stream.match('#')) {
-        state.inline = stream.match(STATEMENT, false) ? 'statement' : 'expression'
-        return 'keyword'
-      }
+      if (hash(stream, state)) return 'keyword'
       if (stream.match('$')) {
-        state.stack.push({ mode: 'math', close: '$', indent: stream.indentation() })
+        openMath(stream, state)
         return 'math'
       }
       if (stream.match(/^\*[^*\s][^*]*\*/)) return 'strong'
@@ -145,10 +157,7 @@ const parser: StreamParser<State> = {
     }
 
     if (now === 'math') {
-      if (stream.match('#')) {
-        state.inline = stream.match(STATEMENT, false) ? 'statement' : 'expression'
-        return 'keyword'
-      }
+      if (hash(stream, state)) return 'keyword'
       if (stream.match(/^"[^"]*"?/)) return 'string'
       stream.next()
       stream.eatWhile(/[^#$"/]/)
@@ -178,7 +187,7 @@ const parser: StreamParser<State> = {
       return 'bracket'
     }
     if (open === '$') {
-      state.stack.push({ mode: 'math', close: '$', indent: stream.indentation() })
+      openMath(stream, state)
       state.inline = false
       return 'math'
     }
@@ -196,7 +205,7 @@ export const typstCode = StreamLanguage.define({
   ...parser,
   tokenTable,
   name: 'typst-code',
-  startState: (): State => ({ stack: [{ mode: 'code', close: '', indent: 0 }], older: 0, closed: null, inline: false, comment: 0, raw: null }),
+  startState: startIn([{ mode: 'code', close: '', indent: 0 }]),
 })
 
 /** The first line from `from` on that ends in text, where a `#…` can follow, and not inside code, math, raw text or a comment. */
@@ -209,7 +218,7 @@ export function lineEndingInText(doc: Text, from: number) {
       parser.token(stream, state)
       if (stream.pos === stream.start) stream.next()
     }
-    if (n >= from && state.comment === 0 && !state.raw && mode({ ...state, inline: false }) === 'markup') return doc.line(n)
+    if (n >= from && state.comment === 0 && !state.raw && around(state) === 'markup') return doc.line(n)
   }
   return doc.line(from)
 }

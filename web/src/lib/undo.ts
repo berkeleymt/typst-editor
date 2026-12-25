@@ -23,10 +23,10 @@ const TEXTS = 'texts'
 const editOf = (stack: Y.UndoManager['undoStack']) => (stack.at(-1)?.meta.get(EDIT) as number | undefined) ?? 0
 
 /** Makes everything `change` does part of the last edit, which is in these texts. */
-function asOneEdit(texts: Y.Text[], added: (item: Item) => void, change: () => void) {
+function asOneEdit<R>(texts: Y.Text[], added: (item: Item) => void, change: () => R): R {
   grouped = { texts, added }
   try {
-    change()
+    return change()
   } finally {
     grouped = null
   }
@@ -69,9 +69,8 @@ export class UndoAcross {
     if (!newest || last(newest) === 0) return
     const together = (stackOf(newest).at(-1)!.meta.get(TEXTS) as Y.Text[]).filter((text) => last(text) === last(newest))
     edits++
-    const undone: (Item | null)[] = []
-    asOneEdit(together, this.added, () => together.forEach((text) => undone.push(undoManagerFor(text)[direction]())))
-    return undone[0]
+    const [undone] = asOneEdit(together, this.added, () => together.map((text) => undoManagerFor(text)[direction]()))
+    return undone
   }
   undo() {
     return this.step('undo')

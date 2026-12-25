@@ -7,10 +7,12 @@ import { isOnlyRedrawn } from './redrawn'
 
 /** The file at a place, in an editor that shows several: where it ends there, its syntax, and where a place is in its text, null if it isn't. */
 export type FileAt = { end: number; tree: ReturnType<typeof syntaxTree>; offsetOf: (pos: number) => number | null }
-/** Says null for a file that has no headings. */
-export const fileAt = Facet.define<(state: EditorState, at: number) => FileAt | null, ((state: EditorState, at: number) => FileAt | null) | undefined>({ combine: ([find]) => find })
+type FindFile = (state: EditorState, at: number) => FileAt | null
 
 const wholeText = (state: EditorState): FileAt => ({ end: state.doc.length, tree: syntaxTree(state), offsetOf: (pos) => pos })
+
+/** Says null for a file that has no headings. An editor that says nothing shows one file, which is all of its text. */
+export const fileAt = Facet.define<FindFile, FindFile>({ combine: ([find = wholeText]) => find })
 
 /** How deep a heading the line is, 1 for `=`; null if it is not a heading. */
 function headingLevel(state: EditorState, line: Line): number | null {
@@ -23,10 +25,7 @@ function headingLevel(state: EditorState, line: Line): number | null {
   return found[2].length
 }
 
-function fileOf(state: EditorState, { from }: Line) {
-  const find = state.facet(fileAt)
-  return find ? find(state, from) : wholeText(state)
-}
+const fileOf = (state: EditorState, { from }: Line) => state.facet(fileAt)(state, from)
 
 /** Opens and closes whole files in an editor that shows several, where a file is a fold around all of its sections. */
 export type FileFolds = {
