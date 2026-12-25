@@ -1009,7 +1009,13 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
 
   const cursorMoved = useEffectEvent((state: EditorState) => {
     const sections = state.field(sectionsIn)
-    const place = onCursor && closestPlace(sections, state.selection.main.head)
+    if (!onCursor) return
+    const { head } = state.selection.main
+    // A removed line has the number it had, as beside it.
+    const [section] = sectionsBetween(sections, head, head)
+    const removed = section && 'before' in section.file ? shownLines(section, 'before').find((row) => row.from <= head && head <= row.from + row.length) : undefined
+    if (section && 'before' in section.file && removed) return onCursor({ line: section.file.before.text.slice(0, removed.at).split('\n').length, column: head - removed.from + 1 })
+    const place = closestPlace(sections, head)
     if (!place) return
     const { number, from } = textOfFile(sections, place.path).lineAt(place.offset)
     onCursor({ line: number, column: place.offset - from + 1 })

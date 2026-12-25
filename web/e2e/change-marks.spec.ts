@@ -240,3 +240,40 @@ test('with every change open, each is closed, reverted and followed on its own',
   await alice.clickMark(1)
   await expect.poll(() => alice.openedChange()).toEqual({ before: ['One', 'Five'], after: ['One!', 'Five!?'] })
 })
+
+test('the cursor stays beside the text of a removed line, and jumps come back to the right one', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\nSix', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  expect((await page.context().request.put(`${alice.session.api}/files/main.typ`, { data: 'One\nFour\nFive\nSix' })).ok()).toBe(true)
+  await alice.clickMark(1)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  await expect(removed).toHaveText(['Two', 'Three'])
+
+  await alice.toggleVim()
+  await removed.first().click()
+  for (const key of ['Home', 'Shift+End', 'ArrowRight']) await page.keyboard.press(key)
+  await expect(page.getByText('Ln 2, Col 4', { exact: true })).toBeVisible()
+  const left = async () => Math.round((await page.locator('.cm-cursor-primary').boundingBox())!.x)
+  const atEnd = await left()
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(left).toBeLessThan(atEnd)
+  expect(atEnd - (await left())).toBeLessThan(20)
+  await alice.toggleVim()
+
+  // Its changes are closed again when it comes back.
+  const files = page.getByRole('treegrid')
+  for (const path of ['other.typ', 'main.typ']) {
+    await files.getByRole('row', { name: path }).click()
+    await expect(page).toHaveURL(new RegExp(path))
+    await expect(page.locator('.cm-line').first()).toHaveText(path === 'main.typ' ? 'One' : 'Other')
+  }
+  await alice.clickMark(1)
+  await expect(removed).toHaveCount(2)
+  await page.locator('.cm-line').filter({ hasText: 'Five' }).click()
+  await page.keyboard.press('Control+o')
+  await expect(page).toHaveURL(/other\.typ/)
+  await page.keyboard.press('Control+i')
+  await expect(page.locator('.cm-activeLine')).toHaveText('Five')
+})

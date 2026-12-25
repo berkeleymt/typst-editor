@@ -308,3 +308,17 @@ test('Enter at the end of a file adds one line break in both views', async ({ st
   await page.keyboard.press('Enter')
   await expect.poll(() => alice.savedText('a.typ')).toBe('two\n')
 })
+
+test('cc works at every cursor in a file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'one\ntwo\nthree\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await line(alice, 'one').click()
+  await line(alice, 'three').click({ modifiers: ['ControlOrMeta'] })
+  await page.keyboard.type('ccnew')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\n')
+  await page.keyboard.type('u')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('one\ntwo\nthree\n')
+})

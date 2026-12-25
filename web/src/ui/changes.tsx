@@ -201,6 +201,14 @@ class Buttons extends WidgetType {
   ignoreEvent() {
     return true
   }
+  /** The cursor goes at the end of the text, not beside the buttons. */
+  coordsAt(dom: HTMLElement) {
+    const text = document.createRange()
+    text.setStart(dom.parentElement!, 0)
+    text.setEndBefore(dom)
+    const end = [...text.getClientRects()].at(-1)
+    return end ? { left: end.right, right: end.right, top: end.top, bottom: end.bottom } : null
+  }
   destroy(dom: HTMLElement) {
     // Later, as React may be the one that is drawing now.
     queueMicrotask(() => roots.get(dom)?.unmount())
