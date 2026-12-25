@@ -181,6 +181,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@replit/codemirror-vim-core@0.1.0': c4252b2af0422ff8b81f6c1913e5799f643224b3f9bfa829ca4dfec9b01df12e
+
 importers:
 
   .:
@@ -1827,7 +1830,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.4
 
-  '@replit/codemirror-vim-core@0.1.0': {}
+  '@replit/codemirror-vim-core@0.1.0(patch_hash=c4252b2af0422ff8b81f6c1913e5799f643224b3f9bfa829ca4dfec9b01df12e)': {}
 
   '@replit/codemirror-vim@6.4.0(@codemirror/commands@6.11.2)(@codemirror/language@6.13.1)(@codemirror/search@6.7.3)(@codemirror/state@6.7.6)(@codemirror/view@6.44.3)':
     dependencies:
@@ -1836,7 +1839,7 @@ snapshots:
       '@codemirror/search': 6.7.3
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.44.3
-      '@replit/codemirror-vim-core': 0.1.0
+      '@replit/codemirror-vim-core': 0.1.0(patch_hash=c4252b2af0422ff8b81f6c1913e5799f643224b3f9bfa829ca4dfec9b01df12e)
 
   '@rolldown/binding-android-arm-eabi@1.5.1':
     optional: true
