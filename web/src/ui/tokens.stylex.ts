@@ -71,10 +71,8 @@ export const syntax = stylex.defineVars({
 
 export const font = stylex.defineVars({
   ui: "'IBM Plex Sans Variable', system-ui, sans-serif",
-  /** Whole documents: the editor and diffs. */
+  /** The text of files, in the editor and diffs, and nothing else. */
   code: "'Devin Mono', ui-monospace, monospace",
-  /** Code inside interface text: a path, a commit id, a command. */
-  inline: "'Devin Duo', ui-monospace, monospace",
 })
 
 export const text = stylex.defineVars({

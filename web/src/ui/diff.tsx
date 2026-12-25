@@ -10,13 +10,13 @@ import { KeepButtons, type Keep } from './conflicts'
 import { color, font, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
-  diff: { fontFamily: font.code, fontVariantLigatures: 'none', fontSize: text.body, lineHeight: '22px', paddingBlock: 6, overflow: 'auto', height: '100%' },
+  diff: { fontSize: text.body, lineHeight: '22px', paddingBlock: 6, overflow: 'auto', height: '100%' },
   columns: { display: 'grid', gridTemplateColumns: '1fr 1fr' },
   line: { display: 'flex', minHeight: 22 },
   divided: { borderLeftWidth: 1, borderColor: color.line },
-  number: { width: 40, flexShrink: 0, paddingRight: 10, textAlign: 'right', color: color.ink3, userSelect: 'none' },
+  number: { width: 40, flexShrink: 0, paddingRight: 10, textAlign: 'right', color: color.ink3, userSelect: 'none', fontVariantNumeric: 'tabular-nums' },
   sign: { width: 16, flexShrink: 0, userSelect: 'none', color: color.ink3 },
-  text: { flexGrow: 1, minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', paddingRight: 12 },
+  text: { fontFamily: font.code, fontVariantLigatures: 'none', flexGrow: 1, minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', paddingRight: 12 },
   added: { backgroundColor: color.okSoft },
   removed: { backgroundColor: color.badSoft },
   blank: { backgroundColor: color.hover },
@@ -28,7 +28,7 @@ const styles = stylex.create({
   theirsWord: { backgroundColor: color.accentSoft, borderRadius: radius.inner, boxShadow: `0 0 0 1px ${color.accentSoft}` },
   side: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, minHeight: 28, paddingLeft: 12, paddingRight: 12, color: color.ink3 },
   sideName: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  sideButtons: { display: 'inline-flex', gap: 8, flexShrink: 0, fontFamily: font.ui },
+  sideButtons: { display: 'inline-flex', gap: 8, flexShrink: 0 },
   addedSign: { color: color.ok },
   removedSign: { color: color.bad },
   fold: {
@@ -40,7 +40,6 @@ const styles = stylex.create({
     marginBlock: 4,
     paddingLeft: 24,
     gridColumn: '1 / -1',
-    fontFamily: font.ui,
     color: color.ink3,
     backgroundColor: color.hover,
   },
