@@ -391,6 +391,19 @@ test('duplicating and deleting lines around a removed one leaves it out', async 
   await undo()
 })
 
+test('a whole line that was duplicated down stays selected with its line break', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'a1\na2\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await alice.goToEndOf(1)
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+Alt+ArrowDown')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('a1\na1\na2\n')
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('a1\na2\n')
+})
+
 test('duplicating a blank line below a removed one leaves that out', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'a1\na2\n\na3\n' }, 'Alice')
   const { page } = alice

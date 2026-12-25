@@ -380,7 +380,8 @@ const copyLines = (isDown: boolean) => (view: EditorView) => {
     const own = lines.filter(({ number, from, to }) => (range.empty ? from <= range.to : from < range.to) && to >= range.from && placeOfLine(state.field(sectionsIn), number))
     if (own.length === 0) return range
     const [{ from }, { to }] = [own[0], own.at(-1)!]
-    const inText = (pos: number) => Math.min(Math.max(pos, from), to)
+    // A copy above leaves the last line break selected, and one below goes before it.
+    const inText = (pos: number) => (isDown && pos === to + 1 ? pos : Math.min(Math.max(pos, from), to))
     return EditorSelection.range(inText(range.anchor), inText(range.head))
   })
   view.dispatch({ changes, selection: EditorSelection.create(ranges, state.selection.mainIndex).map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
