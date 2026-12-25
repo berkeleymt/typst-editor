@@ -72,10 +72,7 @@ function openAt(state: EditorState, change: Change): Shown {
       from += span.text.length
     }
   }
-  if (before.length > count) {
-    const next = change.line + count
-    gutter.push(next <= doc.lines ? shownAbove.range(doc.line(next).from) : shownBelow.range(doc.line(doc.lines).from))
-  }
+  if (count === 0) gutter.push(change.line <= doc.lines ? shownAbove.range(at) : shownBelow.range(doc.line(doc.lines).from))
   return { at, change, look, gutter }
 }
 
@@ -129,18 +126,22 @@ function showOnly(view: EditorView, all: Change[]) {
   view.focus()
 }
 
-/** Shows a change in place of any other, or puts it away if it is showing. */
-export function toggleChange(view: EditorView, change: Change) {
+/** Shows changes in place of any others, or puts them away if they are all showing. */
+function toggle(view: EditorView, some: Change[]) {
   const shown = shownIn(view.state)
-  showOnly(view, shown.includes(change) ? shown.filter((other) => other !== change) : [change])
+  showOnly(view, some.every((change) => shown.includes(change)) ? shown.filter((other) => !some.includes(other)) : some)
 }
+export const toggleChange = (view: EditorView, change: Change) => toggle(view, [change])
 
+/** The change that the cursor's line is part of, or else the deleted lines right above and below it. */
 export function toggleChangeAtCursor(view: EditorView) {
   const { doc, selection } = view.state
   const { number } = doc.lineAt(selection.main.head)
-  const change = changeAt(view.state, number) ?? (number === doc.lines ? changeAt(view.state, number, true) : undefined)
-  if (change) toggleChange(view, change)
-  return !!change
+  const all = view.state.field(changes)
+  const own = all.find(({ line, count }) => line <= number && number < line + count)
+  const some = own ? [own] : all.filter(({ line, count }) => count === 0 && (line === number || line === number + 1))
+  if (some.length > 0) toggle(view, some)
+  return some.length > 0
 }
 
 export function toggleAllChanges(view: EditorView) {
@@ -430,7 +431,8 @@ const look = EditorView.theme({
   '.cm-newText': { backgroundColor: color.diffAddedWord },
   '.cm-oldLineGutter': { overflow: 'hidden', backgroundColor: color.diffDeletedNumber, color: color.diffDeleted },
   '.cm-newLineGutter': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
-  '.cm-foldGutter .cm-oldLineGutter, .cm-foldGutter .cm-newLineGutter': { borderRight: `2px solid ${color.panel}` },
+  // Not a border, which would widen the gutter and move the text.
+  '.cm-foldGutter .cm-oldLineGutter, .cm-foldGutter .cm-newLineGutter': { boxShadow: `inset -2px 0 ${color.panel}` },
 })
 
 /** Changes, opened in the text: what was there before, and a way to put it back. */
