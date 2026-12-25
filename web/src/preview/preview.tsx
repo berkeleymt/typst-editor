@@ -368,13 +368,16 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
       }
       send(starting, { type: 'init' })
     }
-    const stop = (message: string) => {
+    const end = () => {
       window.clearTimeout(timer)
       dropNext()
       created.terminate()
       worker.current = null
-      stopped.current = true
       setReady(false)
+    }
+    const stop = (message: string) => {
+      end()
+      stopped.current = true
       setIsStarting(false)
       const { target } = source.current
       setShowing((before) => broken(before, target, [{ severity: 'error', message: `The preview failed: ${message}` }]))
@@ -408,13 +411,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
     }
     listen()
     send(created, { type: 'init' })
-    return () => {
-      window.clearTimeout(timer)
-      dropNext()
-      created.terminate()
-      worker.current = null
-      setReady(false)
-    }
+    return end
   }, [run])
 
   // Compiles once after everything that changed together has been sent: a new
