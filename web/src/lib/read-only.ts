@@ -71,13 +71,12 @@ export function readOnlyText(words: string): Extension {
       paste: (_, view) => tell(view),
       cut: (_, view) => tell(view),
       keydown(event, view) {
-        // The editor's own keys for deleting stop these before they become input.
-        if (!getCM(view) && (event.key === 'Backspace' || event.key === 'Delete')) return tell(view)
-        // Vim takes these keys itself, and ignores them in text that can't change.
         const vim = getCM(view)?.state.vim
-        const isCommand = vim?.visualMode || vim?.inputState.operator || vim?.inputState.keyBuffer.length
-        if (vim && !isCommand && !event.ctrlKey && !event.metaKey && startsInsert.has(event.key)) return tell(view)
-        return false
+        // The editor's own keys for deleting stop these before they become input.
+        if (!vim) return (event.key === 'Backspace' || event.key === 'Delete') && tell(view)
+        // Vim takes these keys itself, and ignores them in text that can't change.
+        const isCommand = vim.visualMode || vim.inputState.operator || vim.inputState.keyBuffer.length
+        return !isCommand && !event.ctrlKey && !event.metaKey && startsInsert.has(event.key) && tell(view)
       },
     }),
   ]

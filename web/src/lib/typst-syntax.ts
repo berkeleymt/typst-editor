@@ -40,20 +40,10 @@ export const typstTokens = {
 function startLine(state: State) {
   state.older = state.stack.length
   state.closed = null
+  state.inline = false
 }
 
 const startIn = (stack: State['stack']) => (): State => ({ stack: stack.slice(), older: 0, closed: null, inline: false, comment: 0, raw: null })
-
-/** A `#` in text or math, and whether a statement or an expression follows it. */
-function hash(stream: StringStream, state: State) {
-  if (!stream.match('#')) return false
-  state.inline = stream.match(STATEMENT, false) ? 'statement' : 'expression'
-  return true
-}
-
-function openMath(stream: StringStream, state: State) {
-  state.stack.push({ mode: 'math', close: '$', indent: stream.indentation() })
-}
 
 const parser: StreamParser<State> = {
   name: 'typst',
@@ -71,10 +61,7 @@ const parser: StreamParser<State> = {
     return state.closed
   },
   token(stream, state) {
-    if (stream.sol()) {
-      state.inline = false
-      startLine(state)
-    }
+    if (stream.sol()) startLine(state)
 
     if (state.comment > 0) {
       while (!stream.eol()) {
@@ -135,14 +122,20 @@ const parser: StreamParser<State> = {
       }
     }
 
+    // One that ends math was taken above.
+    if (stream.match('$')) {
+      state.stack.push({ mode: 'math', close: '$', indent: stream.indentation() })
+      state.inline = false
+      return 'math'
+    }
+    if (now !== 'code' && stream.match('#')) {
+      state.inline = stream.match(STATEMENT, false) ? 'statement' : 'expression'
+      return 'keyword'
+    }
+
     if (now === 'markup') {
       if (stream.sol() && stream.match(/^\s*=+\s.*/)) return 'heading'
       if (stream.sol() && stream.match(/^\s*[-+/]\s/)) return 'keyword'
-      if (hash(stream, state)) return 'keyword'
-      if (stream.match('$')) {
-        openMath(stream, state)
-        return 'math'
-      }
       if (stream.match(/^\*[^*\s][^*]*\*/)) return 'strong'
       if (stream.match(/^_[^_\s][^_]*_(?!\w)/)) return 'emphasis'
       if (stream.match(/^@[\w:-]+|^<[\w:-]+>/)) return 'labelName'
@@ -157,7 +150,6 @@ const parser: StreamParser<State> = {
     }
 
     if (now === 'math') {
-      if (hash(stream, state)) return 'keyword'
       if (stream.match(/^"[^"]*"?/)) return 'string'
       stream.next()
       stream.eatWhile(/[^#$"/]/)
@@ -185,11 +177,6 @@ const parser: StreamParser<State> = {
       state.stack.push({ mode: open === '[' ? 'markup' : 'code', close: { '(': ')', '{': '}', '[': ']' }[open], indent: stream.indentation(), after: state.inline })
       state.inline = false
       return 'bracket'
-    }
-    if (open === '$') {
-      openMath(stream, state)
-      state.inline = false
-      return 'math'
     }
     if (open === ';') state.inline = false
     return 'operator'

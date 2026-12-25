@@ -58,11 +58,9 @@ export function cursorIn(sections: Section[], { anchor, head }: { anchor: number
   const pos = Math.min(Math.max(anchor, section.from), endOf(section))
   const shown = shownLines(section, 'now')
   const around = shown.findIndex(({ at, length }) => at <= place.offset && place.offset <= at + length)
-  const isApart = (i: number) => shown[i - 1].at + shown[i - 1].length + 1 !== shown[i].at
-  let [first, end] = [around, around + 1]
-  while (first > 0 && !isApart(first)) first--
-  while (end < shown.length && !isApart(end)) end++
-  const lines = shown.slice(first, end)
+  // Lines are left out before each of these, or it is the start or the end.
+  const cuts = [...shown.flatMap(({ at }, i) => (i > 0 && shown[i - 1].at + shown[i - 1].length + 1 === at ? [] : i)), shown.length]
+  const lines = shown.slice(cuts.findLast((i) => i <= around), cuts.find((i) => i > around))
   // In a removed line, the selection starts at the one after it.
   const line = pos < head ? (lines.find(({ from, length }) => from + length >= pos) ?? lines.at(-1)!) : (lines.findLast(({ from }) => from <= pos) ?? lines[0])
   const at = (offset: number) => Y.createRelativePositionFromTypeIndex(now.text, offset)
@@ -141,10 +139,9 @@ class Colleagues {
   }
 
   private follow() {
-    const now = new Set(this.view.state.field(sectionsIn).flatMap(({ file }) => liveOf(file)?.awareness ?? []))
-    for (const awareness of this.followed) if (!now.has(awareness)) awareness.off('change', this.changed)
-    for (const awareness of now) if (!this.followed.has(awareness)) awareness.on('change', this.changed)
-    this.followed = now
+    for (const awareness of this.followed) awareness.off('change', this.changed)
+    this.followed = new Set(this.view.state.field(sectionsIn).flatMap(({ file }) => liveOf(file)?.awareness ?? []))
+    for (const awareness of this.followed) awareness.on('change', this.changed)
   }
 
   update({ view, state, startState, transactions, changes }: ViewUpdate) {

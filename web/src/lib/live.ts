@@ -125,11 +125,13 @@ type Document = {
   awareness: Awareness
   /** How many edits were made here. */
   made: number
-  /** How many of them the server hasn't said it stored. The edits are in `doc`. */
-  unsent: number
-  /** What `doc` had before the first of those. */
+  /** How many of them the server said it stored. The others are unsent, and only in `doc`. */
+  stored: number
+  /** What `doc` had before the first unsent one. */
   sent: Uint8Array
 }
+
+const unsentIn = ({ made, stored }: Document) => made - stored
 
 const textOf = ({ doc }: Document) => doc.getText(TEXT)
 
@@ -265,10 +267,10 @@ export class SessionSocket extends Emitter {
   getPeople = () => this.people
 
   private unsent() {
-    return [...this.documents.values()].filter((document) => document.unsent > 0)
+    return [...this.documents.values()].filter((document) => unsentIn(document) > 0)
   }
 
-  isUnsent = (id: string) => !!this.documents.get(id)?.unsent
+  isUnsent = (id: string) => this.unsent().some((document) => document.id === id)
 
   /** Tells the others which file this page shows. */
   lookAt(path: string | null) {
@@ -354,7 +356,7 @@ export class SessionSocket extends Emitter {
     } else if (kind === Kind.Cursor) {
       applyAwarenessUpdate(document.awareness, decoding.readTailAsUint8Array(decoder), this)
     } else if (kind === Kind.Stored) {
-      document.unsent -= decoding.readVarUint(decoder)
+      document.stored += decoding.readVarUint(decoder)
       this.heardOfEdits = Date.now()
       this.letGoOfUnused()
     }
@@ -370,7 +372,7 @@ export class SessionSocket extends Emitter {
       const missing = decoding.readVarUint8Array(decoder)
       if (!document) continue
       Y.applyUpdate(document.doc, missing, this)
-      if (document.unsent > 0) this.sendEdit(document, document.unsent, Y.encodeStateAsUpdate(document.doc, theirs))
+      if (unsentIn(document) > 0) this.sendEdit(document, unsentIn(document), Y.encodeStateAsUpdate(document.doc, theirs))
       const { doc, awareness } = document
       if (awareness.getLocalState() !== null) this.sendCursor(document, [doc.clientID])
     }
@@ -412,7 +414,7 @@ export class SessionSocket extends Emitter {
     // Also what was renamed while this page was offline.
     for (const [id, path] of this.paths) if (documents[id] !== undefined && documents[id] !== path) renamed.set(path, documents[id])
     this.paths = new Map(Object.entries(documents))
-    for (const document of [...this.documents.values()]) {
+    for (const document of this.documents.values()) {
       if (documents[document.id] === undefined) this.giveUp(document, 'deleted')
       else document.path = documents[document.id]
     }
@@ -422,9 +424,9 @@ export class SessionSocket extends Emitter {
       file.become(status)
       changed.add(file)
     }
-    for (const file of [...this.files.values()]) {
-      const { document } = file
-      const to = document && this.documents.has(document.id) ? document.path : document ? file.path : (renamed.get(file.path) ?? file.path)
+    for (const file of this.files.values()) {
+      // One whose document was just given up has kept its path.
+      const to = file.document?.path ?? renamed.get(file.path) ?? file.path
       if (to === file.path) continue
       this.files.delete(file.path)
       become(file, { state: 'moved', to })
@@ -439,15 +441,16 @@ export class SessionSocket extends Emitter {
       if (!file.document || at.has(file.path)) continue
       // Another file may have been made there.
       become(file, { state: 'loading' })
-      if (this.isSynced) this.askFor(file)
+      this.askFor(file)
     }
     // Those who follow a renamed file open it at its new path as they hear of this.
     for (const file of changed) file.announce()
     this.letGoOfUnused()
   }
 
+  /** Asks for the file's document. Before the server has answered `Connect` nothing goes out: that answer asks for every file without one. */
   private askFor(file: LiveFile) {
-    this.send(Kind.Open, (encoder) => encoding.writeVarString(encoder, file.path))
+    if (this.isSynced) this.send(Kind.Open, (encoder) => encoding.writeVarString(encoder, file.path))
   }
 
   private add(id: string, path: string): Document {
@@ -456,13 +459,12 @@ export class SessionSocket extends Emitter {
     // Until someone types here.
     awareness.setLocalState(null)
     this.paths.set(id, path)
-    const document: Document = { id, path, doc, awareness, made: 0, unsent: 0, sent: new Uint8Array() }
+    const document: Document = { id, path, doc, awareness, made: 0, stored: 0, sent: new Uint8Array() }
     doc.on('update', (update: Uint8Array, origin: unknown, _: Y.Doc, transaction: Y.Transaction) => {
       if (origin === this) return
       if (!this.getUnsaved()) this.heardOfEdits = Date.now()
-      if (document.unsent === 0) document.sent = Y.encodeStateVector(transaction.beforeState)
+      if (unsentIn(document) === 0) document.sent = Y.encodeStateVector(transaction.beforeState)
       document.made++
-      document.unsent++
       if (this.isSynced) this.sendEdit(document, 1, update)
       this.emit()
     })
@@ -481,10 +483,7 @@ export class SessionSocket extends Emitter {
     const document = this.documents.get(id) ?? this.add(id, path)
     Y.applyUpdate(document.doc, update)
     // Even if there was nothing new in it, only the server knows whether it has all of it.
-    if (document.unsent === 0) {
-      document.made++
-      document.unsent = 1
-    }
+    if (unsentIn(document) === 0) document.made++
     document.sent = Y.encodeStateVector(new Y.Doc())
     this.heardOfEdits = Date.now()
     // The server follows the documents named as it connects.
@@ -493,7 +492,7 @@ export class SessionSocket extends Emitter {
 
   /** The document can't take edits any more. */
   private giveUp(document: Document, reason: LeftoverReason) {
-    if (document.unsent > 0) {
+    if (unsentIn(document) > 0) {
       const { id, path } = document
       leftovers.add({ document: id, workspace: this.workspace, path, text: textOf(document).toString(), reason })
     }
@@ -509,10 +508,10 @@ export class SessionSocket extends Emitter {
   /** Lets go of what nothing shows and has nothing unsent, and of the session once that is everything. */
   private letGoOfUnused() {
     for (const file of this.files.values()) {
-      if (file.users <= 0 && !file.document?.unsent) this.files.delete(file.path)
+      if (file.users <= 0 && !(file.document && unsentIn(file.document) > 0)) this.files.delete(file.path)
     }
-    for (const document of [...this.documents.values()]) {
-      if (document.unsent > 0 || this.files.get(document.path)?.document === document) continue
+    for (const document of this.documents.values()) {
+      if (unsentIn(document) > 0 || this.files.get(document.path)?.document === document) continue
       this.forget(document)
       this.send(Kind.Leave, (encoder) => writeId(encoder, document.id))
     }
@@ -526,9 +525,9 @@ export class SessionSocket extends Emitter {
     if (!file) {
       file = new LiveFile(path)
       const document = [...this.documents.values()].find((document) => document.path === path)
-      if (document) file.become({ state: 'ready', document })
       this.files.set(path, file)
-      if (!document && this.isSynced) this.askFor(file)
+      if (document) file.become({ state: 'ready', document })
+      else this.askFor(file)
     }
     file.users++
     return file
@@ -619,7 +618,7 @@ export class SessionSocket extends Emitter {
    */
   async arrived(): Promise<void> {
     const typed = this.unsent().map((document) => ({ document, made: document.made }))
-    const late = () => typed.filter(({ document, made }) => document.made - document.unsent < made)
+    const late = () => typed.filter(({ document, made }) => document.stored < made)
     if (typed.length === 0) return
     await new Promise<void>((resolve, reject) => {
       const settle = () => {
@@ -689,7 +688,7 @@ export class SessionSocket extends Emitter {
   end(reason: LeftoverReason) {
     if (this.ended) return
     this.ended = reason
-    for (const document of [...this.documents.values()]) this.giveUp(document, reason)
+    for (const document of this.documents.values()) this.giveUp(document, reason)
     const files = [...this.files.values()]
     this.close()
     for (const file of files) {
@@ -710,7 +709,7 @@ export class SessionSocket extends Emitter {
     this.disconnect()
     ws?.close()
     this.files.clear()
-    for (const document of [...this.documents.values()]) this.forget(document)
+    for (const document of this.documents.values()) this.forget(document)
   }
 
   private setConnection(connection: Connection) {
@@ -735,7 +734,7 @@ export const hasUnsentText = () => leftovers.all.length > 0 || [...lives.values(
 
 /** Loses that text, once the person said so. */
 export function loseUnsentText() {
-  for (const live of [...lives.values()]) live.close()
+  for (const live of lives.values()) live.close()
   leftovers.clear()
 }
 

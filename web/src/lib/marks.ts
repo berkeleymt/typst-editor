@@ -113,9 +113,11 @@ function shownMarks(state: EditorState): Diagnostic[] {
   return [...state.field(marksIn).anchored.values()].flatMap(({ mark, from, to }) => {
     const section = byPath.get(mark.path)
     const text = section && textIn(section)
-    const [start, end] = text ? [offsetIn(text, from), offsetIn(text, to)] : [null, null]
-    const last = section && end !== null ? shownEnd(section, end) : null
-    const range = start !== null && last !== null && start < last && rangeOf(sections, mark.path, start, last)
+    if (!text) return []
+    const [start, end] = [offsetIn(text, from), offsetIn(text, to)]
+    if (start === null || end === null) return []
+    const last = shownEnd(section, end)
+    const range = start < last && rangeOf(sections, mark.path, start, last)
     return range ? { ...range, severity: mark.severity, message: mark.message } : []
   })
 }

@@ -198,14 +198,13 @@ export function asOwnStep(view: EditorView, edit: () => void) {
 }
 
 /** Makes each vim command, and each visit to insert mode, its own undo step, however long it takes. */
-const vimSteps = ViewPlugin.define(
+const vimSteps = (undo: Undo) => ViewPlugin.define(
   (view) => {
-    const undo = view.state.facet(undoManager)
-    const endStep = () => undo?.stopCapturing()
+    const endStep = () => undo.stopCapturing()
     // `cw` and what is typed after it belong together.
     const commandDone = () => vim && onceCommandEnds(vim, endStep)
     const modeChanged = () => {
-      if (undo) undo.captureTimeout = vim?.state.vim?.insertMode ? Infinity : PAUSE
+      undo.captureTimeout = vim?.state.vim?.insertMode ? Infinity : PAUSE
     }
     let vim: CodeMirror | null = null
     const follow = () => {
@@ -226,7 +225,7 @@ const vimSteps = ViewPlugin.define(
         }
       },
       destroy() {
-        if (undo) undo.captureTimeout = PAUSE
+        undo.captureTimeout = PAUSE
         endStep()
       },
     }
@@ -236,11 +235,11 @@ const vimSteps = ViewPlugin.define(
       // So that a command doesn't join an edit made without vim just before it.
       keydown(_, view) {
         const vim = getCM(view)?.state.vim
-        if (vim && !vim.insertMode) view.state.facet(undoManager)?.stopCapturing()
+        if (vim && !vim.insertMode) undo.stopCapturing()
       },
       // To the box for a line to go to, say. Nothing has the focus instead when the window loses it.
       blur({ relatedTarget }, view) {
-        if (relatedTarget && getCM(view)) view.state.facet(undoManager)?.stopCapturing()
+        if (relatedTarget && getCM(view)) undo.stopCapturing()
       },
     },
   },
@@ -249,7 +248,7 @@ const vimSteps = ViewPlugin.define(
 /** Use without CodeMirror's own history, which would undo other people's edits too. */
 export const sharedUndo = (undo: Undo): Extension => [
   undoManager.of(undo),
-  vimSteps,
+  vimSteps(undo),
   keymap.of([
     { key: 'Mod-z', run: stepKey('undo'), preventDefault: true },
     { key: 'Mod-y', mac: 'Mod-Shift-z', run: stepKey('redo'), preventDefault: true },
