@@ -220,8 +220,8 @@ export class Person {
 
   /** The list of what isn't committed, which the button at the top opens once there is something. */
   async openChanges() {
-    await this.page.getByRole('button', { name: /uncommitted changes?$/ }).click()
-    return this.page.getByRole('dialog', { name: 'Changes', exact: true })
+    await this.page.getByRole('button', { name: /uncommitted changes?, history$/ }).click()
+    return this.page.getByRole('group', { name: 'Changes', exact: true })
   }
 
   /** Commits these files to the default branch, or every changed file if none are named. */

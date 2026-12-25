@@ -13,6 +13,8 @@ import { typstLanguages } from '@/lsp/client'
 import { DiffBuffer, type DiffBufferHandle } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
 import { ImageDiff } from '@/ui/image-diff'
+import { ChangesHeader } from './changes-header'
+import type { CommitProps } from './changes-panel'
 import { useKeptOpen, useLiveFile, useUser } from './source'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
@@ -25,6 +27,8 @@ type Props = {
   socket: SessionSocket
   editor: Ref<DiffBufferHandle>
   jump: Jump
+  /** For the menu that commits. */
+  commitPanel: Omit<CommitProps, 'session' | 'autoFocus' | 'flush'>
   savedView: SavedView
   /** What is wrong in any file. */
   marks: FileMark[]
@@ -46,7 +50,7 @@ type Props = {
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, socket, editor, jump, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
+export function ChangesPane({ slug, session, socket, editor, jump, commitPanel, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
   const user = useUser()
   const [language] = useState(() => typstLanguages(slug, session.id))
   const [loaded, setLoaded] = useState<Loaded>(new Map())
@@ -84,6 +88,7 @@ export function ChangesPane({ slug, session, socket, editor, jump, savedView, ma
       {paths.map((path) => (
         <LoadedFile key={path} slug={slug} session={session} socket={socket} path={path} isKept={kept.includes(path)} onMoved={onMoved} onLoaded={setLoaded} />
       ))}
+      <ChangesHeader session={session} counts={uncommitted.flatMap((path) => loaded.get(path)?.counts ?? [])} panel={commitPanel} />
       <DiffBuffer
         label="Uncommitted changes"
         handle={editor}
