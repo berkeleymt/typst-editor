@@ -8,6 +8,7 @@ use anyhow::Result;
 use git2::{Oid, Repository};
 use serde::Serialize;
 
+use super::compare::compare_lines;
 use super::held::{self, Held};
 use super::settled::Kept;
 use super::{
@@ -304,7 +305,7 @@ impl ChangesCache {
             if before.is_none() && after.is_none() {
                 continue;
             }
-            let count = count_lines(before.unwrap_or_default(), after.unwrap_or_default())?;
+            let count = count_lines(before.unwrap_or_default(), after.unwrap_or_default());
             if let Some(count) = count {
                 lines.insert(file.path.clone(), count);
             }
@@ -316,14 +317,16 @@ impl ChangesCache {
 }
 
 /// `None` unless both are text.
-fn count_lines(before: Vec<u8>, after: Vec<u8>) -> Result<Option<LineCount>> {
+fn count_lines(before: Vec<u8>, after: Vec<u8>) -> Option<LineCount> {
     let (Some(before), Some(after)) = (text_lines(before), text_lines(after)) else {
-        return Ok(None);
+        return None;
     };
-    let (before, after) = (before.as_bytes(), after.as_bytes());
-    let patch = git2::Patch::from_buffers(before, None, after, None, None)?;
-    let (_, added, removed) = patch.line_stats()?;
-    Ok(Some(LineCount { added, removed }))
+    let [old, new] = [&before, &after].map(|text| text.split_terminator('\n').collect::<Vec<_>>());
+    let changes = compare_lines(&old, &new);
+    Some(LineCount {
+        added: changes.iter().map(|c| c.to_b - c.from_b).sum(),
+        removed: changes.iter().map(|c| c.to_a - c.from_a).sum(),
+    })
 }
 
 /// Text with every line ended the same way, also the last: only what a line
@@ -333,7 +336,10 @@ fn text_lines(content: Vec<u8>) -> Option<String> {
     if text.contains('\0') {
         return None;
     }
-    let mut text = text.replace("\r\n", "\n");
+    let mut text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
+    while text.contains("\r\n") {
+        text = text.replace("\r\n", "\n");
+    }
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
@@ -844,7 +850,7 @@ mod tests {
     #[test]
     fn lines_are_counted_in_text_only() {
         let count = |before: &[u8], after: &[u8]| {
-            let count = count_lines(before.to_vec(), after.to_vec()).unwrap();
+            let count = count_lines(before.to_vec(), after.to_vec());
             count.map(|c| (c.added, c.removed))
         };
         assert_eq!(count(b"a\nb\nc\n", b"a\nB\nc\nd\n"), Some((2, 1)));
@@ -854,6 +860,9 @@ mod tests {
         assert_eq!(count(b"a\r\nb", b"a\r\nb\r\nc\r\n"), Some((1, 0)));
         assert_eq!(count(b"a\r\nb", b"a\nb\r\n"), Some((0, 0)));
         assert_eq!(count(b"a\n", b"a\n"), Some((0, 0)));
+        assert_eq!(count("\u{feff}a".as_bytes(), b"a"), Some((0, 0)));
+        // The blank line between two changes is drawn with them.
+        assert_eq!(count(b"a\n\nb\n", b"A\n\nB\nC\n"), Some((4, 3)));
         assert_eq!(count(b"a\n", b"\xff\xfe"), None);
         assert_eq!(count(b"a\0", b"a\n"), None);
     }
