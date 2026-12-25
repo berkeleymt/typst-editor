@@ -330,6 +330,23 @@ test('duplicating and deleting lines around a removed one leaves it out', async 
   await undo()
 })
 
+test('duplicating a blank line below a removed one leaves that out', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'a1\na2\n\na3\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  expect((await page.context().request.put(`${alice.session.api}/files/a.typ`, { data: 'a1\n\na3\n' })).ok()).toBe(true)
+  await alice.clickMark(1)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  for (const [key, after] of [['ArrowDown', 'a1\n\n\na3\n'], ['ArrowUp', 'a1\n\n\n\na3\n']]) {
+    await removed.click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Shift+ArrowDown')
+    await page.keyboard.press('Shift+ArrowDown')
+    await page.keyboard.press(`Shift+Alt+${key}`)
+    await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+  }
+})
+
 test('an open change closes when the default branch gets it too', async ({ startSession, server }) => {
   const [alice] = await startSession({ 'main.typ': 'A\nB\nB2\nC\nD\nE\n' }, 'Alice')
   await alice.open('main.typ')
