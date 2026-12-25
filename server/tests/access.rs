@@ -51,9 +51,10 @@ async fn the_server_starts_and_keeps_people_signed_in_while_the_issuer_is_down()
     }
     session.write("main.typ", "= Mine\n").await.ok();
     session.commit("Mine").await.ok();
-    let login = format!("{}/auth/login", app.url);
+    let login = format!("{}/auth/login?return_to=/w/docs", app.url);
     let sent_to = app.anonymous().redirect(&login).await;
     assert!(sent_to.starts_with("/login?error="), "{sent_to}");
+    assert!(sent_to.ends_with("&return_to=%2Fw%2Fdocs"), "{sent_to}");
 
     app.idp.set_down(false);
     app.staff("grace").await;

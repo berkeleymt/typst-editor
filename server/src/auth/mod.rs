@@ -128,16 +128,20 @@ async fn login(
     State(state): State<AppState>,
     Query(q): Query<LoginQuery>,
     jar: CookieJar,
-) -> Result<Response, LoginError> {
-    let request = state.oidc.authorize().await?;
+) -> Response {
+    let return_to = q
+        .return_to
+        .filter(|p| is_local_path(p))
+        .unwrap_or_else(|| "/".into());
+    let request = match state.oidc.authorize().await {
+        Ok(request) => request,
+        Err(e) => return LoginError::from(e).shown(&return_to),
+    };
     let flow = LoginFlow {
         state: request.state,
         nonce: request.nonce,
         pkce_verifier: request.pkce_verifier,
-        return_to: q
-            .return_to
-            .filter(|p| is_local_path(p))
-            .unwrap_or_else(|| "/".into()),
+        return_to,
     };
     let sealed = seal::seal(
         &state.config.secret_key,
@@ -149,7 +153,7 @@ async fn login(
         URL_SAFE_NO_PAD.encode(sealed),
         Duration::minutes(10),
     );
-    Ok((jar.add(cookie), Redirect::to(&request.url)).into_response())
+    (jar.add(cookie), Redirect::to(&request.url)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -164,15 +168,31 @@ async fn callback(
     State(state): State<AppState>,
     Query(q): Query<CallbackQuery>,
     jar: CookieJar,
-) -> Result<Response, LoginError> {
+) -> Response {
     let flow = jar
         .get(LOGIN_COOKIE)
         .and_then(|c| URL_SAFE_NO_PAD.decode(c.value()).ok())
         .and_then(|sealed| seal::open(&state.config.secret_key, &sealed).ok())
-        .and_then(|json| serde_json::from_slice::<LoginFlow>(&json).ok())
-        .ok_or_else(|| LoginError("this sign-in expired; try again".into()))?;
-    let jar = jar.remove(removal(LOGIN_COOKIE));
+        .and_then(|json| serde_json::from_slice::<LoginFlow>(&json).ok());
+    let Some(flow) = flow else {
+        return LoginError("this sign-in expired; try again".into()).shown("/");
+    };
+    let return_to = flow.return_to.clone();
+    match sign_in(&state, q, flow).await {
+        Ok(session) => {
+            let jar = jar.remove(removal(LOGIN_COOKIE)).add(session);
+            (jar, Redirect::to(&return_to)).into_response()
+        }
+        Err(e) => e.shown(&return_to),
+    }
+}
 
+/// Finishes the sign-in `flow` with the issuer's answer: the new session's cookie.
+async fn sign_in(
+    state: &AppState,
+    q: CallbackQuery,
+    flow: LoginFlow,
+) -> Result<Cookie<'static>, LoginError> {
     if let Some(error) = q.error {
         return Err(LoginError(q.error_description.unwrap_or(error)));
     }
@@ -202,8 +222,12 @@ async fn callback(
     )
     .await?;
 
-    let session = cookie(&state, SESSION_COOKIE, token, Duration::days(SESSION_DAYS));
-    Ok((jar.add(session), Redirect::to(&flow.return_to)).into_response())
+    Ok(cookie(
+        state,
+        SESSION_COOKIE,
+        token,
+        Duration::days(SESSION_DAYS),
+    ))
 }
 
 async fn logout(State(state): State<AppState>, jar: CookieJar) -> Result<Response, ApiError> {
@@ -223,10 +247,12 @@ impl From<anyhow::Error> for LoginError {
     }
 }
 
-impl IntoResponse for LoginError {
-    fn into_response(self) -> Response {
+impl LoginError {
+    /// Trying again from there still ends at `return_to`.
+    fn shown(self, return_to: &str) -> Response {
         let message = utf8_percent_encode(&self.0, NON_ALPHANUMERIC);
-        Redirect::to(&format!("/login?error={message}")).into_response()
+        let return_to = utf8_percent_encode(return_to, NON_ALPHANUMERIC);
+        Redirect::to(&format!("/login?error={message}&return_to={return_to}")).into_response()
     }
 }
 
