@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef, useState } from 'react'
 import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel, Link } from 'react-aria-components'
 
-import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
+import { ApiError, commitSession, mainQuery, openCommit, type SessionView, sessionQuery } from '@/lib/api'
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
 import { nameOf } from '@/lib/paths'
@@ -161,15 +161,23 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   const message = typed ?? draft ?? ''
   const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session, paths: picked, isSaving })
 
+  // Asked again: people can have typed while the commit was on its way.
+  const uncommittedNow = async () => {
+    await openCommit(slug, session.id)
+    return uncommittedPaths(await queryClient.fetchQuery({ ...sessionQuery(slug, session.id), staleTime: 0 })).length
+  }
   const commit = useMutation({
-    mutationFn: async ({ picked }: { picked: string[]; rest: number }) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
-    onSuccess: (committed, { picked, rest }) => {
+    mutationFn: async (picked: string[]) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
+    onSuccess: async (committed, picked) => {
       if (!committed) return onHeld()
       const { commit } = committed
       onForm(emptyForm)
       onCommitted()
-      if (commit) toast({ tone: 'ok', title: `Committed to ${branch}`, detail: rest === 0 ? `You're done: everything here is on ${branch}.` : `${countOf(picked.length)}. ${rest} more still to commit.` })
-      else toast({ tone: 'ok', title: 'Nothing to commit', detail: `${branch} already has these changes.` })
+      if (commit) {
+        const rest = await uncommittedNow().catch(() => null)
+        const detail = rest === 0 ? `You're done: everything here is on ${branch}.` : rest === null ? `${countOf(picked.length)}.` : `${countOf(picked.length)}. ${countOf(rest)} still to commit.`
+        toast({ tone: 'ok', title: `Committed to ${branch}`, detail })
+      } else toast({ tone: 'ok', title: 'Nothing to commit', detail: `${branch} already has these changes.` })
     },
     // Also after a failure: what stopped it, like a new conflict, shows once this is read again.
     onSettled: (_, error) => {
@@ -179,7 +187,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
     },
   })
   const canCommit = picked.length > 0 && !commit.isPending
-  const commitPicked = () => commit.mutate({ picked, rest: paths.length - picked.length })
+  const commitPicked = () => commit.mutate(picked)
   const conflicts = commit.error instanceof ApiError ? commit.error.body?.conflicts : undefined
 
   const formRef = useRef<HTMLDivElement>(null)

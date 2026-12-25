@@ -53,8 +53,7 @@ async fn start_session(
     let token = repo.token().await?;
     let open = repo
         .run_remote(move |r| {
-            ops::fetch(r, &branch, &token)?;
-            let open = ops::Open::new(r, ops::branch_head(r, &branch)?)?;
+            let open = ops::Open::new(r, ops::fetch(r, &branch, &token)?)?;
             ops::keep_open(r, id, open.id)?;
             Ok(open)
         })

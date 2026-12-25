@@ -289,6 +289,34 @@ test('Escape while composing text leaves the list of changes open', async ({ sta
   await expect(panel).toBeHidden()
 })
 
+test('typing goes on during a slow commit, which then says what is left', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  await alice.typeAtEndOf(1, ' first')
+  await expect.poll(() => bob.text()).toBe('Main first')
+
+  server.holdPushes(alice.session.repo)
+  const panel = await alice.openChanges()
+  const asked = alice.page.waitForRequest((request) => request.url().endsWith('/commit'))
+  const pushed = alice.page.waitForResponse((response) => response.url().endsWith('/commit'))
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await asked
+  await bob.typeAtEndOf(1, ' second')
+  await expect.poll(() => alice.text(), { timeout: 2000 }).toBe('Main first second')
+  expect(server.read(alice.session.repo, 'main.typ')).toBe('Main')
+
+  await pushed
+  await expect(alice.page.getByText('1 file. 1 file still to commit.')).toBeVisible()
+  expect(server.read(alice.session.repo, 'main.typ')).toBe('Main first')
+
+  server.acceptPushes(alice.session.repo)
+  const rest = await alice.openChanges()
+  await rest.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(alice.page.getByText("You're done: everything here is on main.")).toBeVisible()
+  expect(server.read(alice.session.repo, 'main.typ')).toBe('Main first second')
+})
+
 test('Ctrl+Enter while composing text does not commit', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page, session } = alice
