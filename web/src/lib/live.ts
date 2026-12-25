@@ -91,7 +91,7 @@ export type Present = {
 /** How often to send a heartbeat, and how long the server may stay silent. */
 const HEARTBEAT_MS = 5_000
 const SILENCE_MS = 15_000
-/** How long a request for a file waits for what was typed in it to arrive. */
+/** How long a request about a session waits for what was typed in it to arrive. */
 const ARRIVAL_MS = 10_000
 /** Leaving the page asks first if the server has been silent about an edit for this long. */
 const SLOW_MS = 1_000
@@ -123,7 +123,9 @@ type Document = {
   path: string
   doc: Y.Doc
   awareness: Awareness
-  /** How many edits made here the server hasn't said it stored. The edits are in `doc`. */
+  /** How many edits were made here. */
+  made: number
+  /** How many of them the server hasn't said it stored. The edits are in `doc`. */
   unsent: number
   /** What `doc` had before the first of those. */
   sent: Uint8Array
@@ -287,8 +289,13 @@ export class SessionSocket extends Emitter {
     this.emit()
   }
 
+  /** Where the server has the session. */
+  get address() {
+    return `/api/w/${this.workspace}/sessions/${this.sessionId}`
+  }
+
   private url(route: 'live' | 'edits') {
-    return `/api/w/${this.workspace}/sessions/${this.sessionId}/${route}?person=${encodeURIComponent(this.person)}`
+    return `${this.address}/${route}?person=${encodeURIComponent(this.person)}`
   }
 
   private connect() {
@@ -449,11 +456,12 @@ export class SessionSocket extends Emitter {
     // Until someone types here.
     awareness.setLocalState(null)
     this.paths.set(id, path)
-    const document: Document = { id, path, doc, awareness, unsent: 0, sent: new Uint8Array() }
+    const document: Document = { id, path, doc, awareness, made: 0, unsent: 0, sent: new Uint8Array() }
     doc.on('update', (update: Uint8Array, origin: unknown, _: Y.Doc, transaction: Y.Transaction) => {
       if (origin === this) return
       if (!this.getUnsaved()) this.heardOfEdits = Date.now()
       if (document.unsent === 0) document.sent = Y.encodeStateVector(transaction.beforeState)
+      document.made++
       document.unsent++
       if (this.isSynced) this.sendEdit(document, 1, update)
       this.emit()
@@ -473,7 +481,10 @@ export class SessionSocket extends Emitter {
     const document = this.documents.get(id) ?? this.add(id, path)
     Y.applyUpdate(document.doc, update)
     // Even if there was nothing new in it, only the server knows whether it has all of it.
-    if (document.unsent === 0) document.unsent = 1
+    if (document.unsent === 0) {
+      document.made++
+      document.unsent = 1
+    }
     document.sent = Y.encodeStateVector(new Y.Doc())
     this.heardOfEdits = Date.now()
     // The server follows the documents named as it connects.
@@ -602,31 +613,22 @@ export class SessionSocket extends Emitter {
     }
   }
 
-  /**
-   * Settles once the server has everything typed here in the file at `path`.
-   * Requests don't go through the socket and can overtake what was just typed,
-   * so one that needs the file's current text waits for this first.
-   */
-  async arrived(path: string): Promise<void> {
-    const document = [...this.documents.values()].find((document) => document.path === path)
-    const isOnItsWay = () => !!document && document.unsent > 0 && !this.ended
+  /** Settles once the server has everything that was typed here before this; what is typed meanwhile isn't waited for. */
+  async arrived(): Promise<void> {
+    const typed = this.unsent().map((document) => ({ document, made: document.made }))
+    const isOnItsWay = () => typed.some(({ document, made }) => document.made - document.unsent < made && (this.ended || this.documents.has(document.id)))
     if (!isOnItsWay()) return
     await new Promise<void>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        stop()
-        reject(new Error("What you typed last hasn't reached the server yet."))
-      }, ARRIVAL_MS)
-      const stop = this.subscribe(() => {
-        if (isOnItsWay()) return
+      const settle = () => {
         window.clearTimeout(timer)
         stop()
-        resolve()
-      })
+        if (isOnItsWay()) reject(new Error("What you typed last hasn't reached the server yet."))
+        else resolve()
+      }
+      const timer = window.setTimeout(settle, ARRIVAL_MS)
+      const stop = this.subscribe(() => (this.ended || !isOnItsWay()) && settle())
     })
   }
-
-  /** The same for everything typed here. */
-  allArrived = () => Promise.all(this.unsent().map(({ path }) => this.arrived(path)))
 
   private send(kind: KindValue, write: (encoder: encoding.Encoder) => void) {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(message(kind, write))
@@ -708,6 +710,14 @@ export class SessionSocket extends Emitter {
     this.connection = connection
     this.emit()
   }
+}
+
+/**
+ * Requests don't go through the socket and can overtake what was just typed, so
+ * each one waits for this first. Only one about a session has anything to wait for.
+ */
+export async function typedTextArrived(url: string) {
+  for (const live of [...lives.values()]) if (`${url}/`.startsWith(`${live.address}/`)) await live.arrived()
 }
 
 /** This person can't edit the session any more, as something else than its connection found out. */

@@ -69,7 +69,7 @@ export function SearchPane(props: Props) {
   const { words: typed, matchCase, wholeWord } = props.words
   const words = useMemo(() => ({ words: typed, matchCase, wholeWord }), [typed, matchCase, wholeWord])
   const base = version.kind === 'editing' ? version.session.base_commit : ''
-  const query = foundQuery(version.url, base, words, socket)
+  const query = foundQuery(version.url, base, words)
   const { data: found, error, isFetching, refetch } = useQuery(query)
   const client = useQueryClient()
   const key = JSON.stringify(query.queryKey)
