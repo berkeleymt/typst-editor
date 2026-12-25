@@ -90,7 +90,7 @@ fn resolve(root: &str, from: &str, named: &str) -> Option<String> {
     for part in within.parent()?.join(named).components() {
         match part {
             Component::Normal(name) => path.push(name),
-            Component::ParentDir if !path.pop() => return None,
+            Component::ParentDir => path.pop().then_some(())?,
             _ => {}
         }
     }
