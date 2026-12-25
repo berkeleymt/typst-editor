@@ -264,15 +264,16 @@ fn tree_of(repo: &Repository, commit: Oid) -> Result<git2::Tree<'_>> {
 /// Every file at `commit`, sorted by path.
 pub fn list_files(repo: &Repository, commit: Oid) -> Result<Vec<TreeEntry>> {
     let tree = tree_of(repo, commit)?;
+    let odb = repo.odb()?;
     let mut entries = Vec::new();
     tree.walk(TreeWalkMode::PreOrder, |dir, entry| {
         if entry.kind() == Some(ObjectType::Blob)
             && let Ok(name) = entry.name()
         {
-            let size = repo
-                .find_blob(entry.id())
-                .map(|b| b.size() as u64)
-                .unwrap_or(0);
+            // Without reading the content.
+            let size = odb
+                .read_header(entry.id())
+                .map_or(0, |(size, _)| size as u64);
             entries.push(TreeEntry {
                 path: format!("{dir}{name}"),
                 blob: entry.id().to_string(),

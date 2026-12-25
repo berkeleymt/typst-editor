@@ -4,7 +4,7 @@ import * as stylex from '@stylexjs/stylex'
 import { Dialog, DialogTrigger } from 'react-aria-components'
 
 import { saveSession, type SessionView } from '@/lib/api'
-import type { LineCount } from '@/lib/generated/LineCount'
+import type { LineCount } from '@/lib/diff-rows'
 import { totalLines } from '@/lib/history'
 import { Avatar } from '@/ui/avatar'
 import { Button } from '@/ui/button'
