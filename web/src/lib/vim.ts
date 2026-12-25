@@ -4,8 +4,9 @@ import { type Command, EditorView } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
 import { goToDefinition } from '../lsp/definition'
+import { closestPlace, placeAt, positionOf } from './buffer-edit'
 import { jumpsOf } from './jumps'
-import { isInClosed, textBetween } from './multibuffer'
+import { isInClosed, sectionsIn, textBetween } from './multibuffer'
 import { isChangingLines } from './redrawn'
 import { rowAtTop } from './view'
 
@@ -39,11 +40,15 @@ CodeMirror.prototype.getSearchCursor = function (query, pos) {
     }
   }
   cursor.replace = (text) => {
+    const { doc } = this.cm6.state
+    const line = cursor.from()?.line
+    replace(text)
+    // Refused, as in a removed line.
+    if (this.cm6.state.doc === doc) return
     const done: Replaced = replaced.get(this) ?? { times: 0, lines: 0 }
     replaced.set(this, done)
     done.times++
-    if (cursor.from()?.line !== done.lastLine) done.lines++
-    replace(text)
+    if (line !== done.lastLine) done.lines++
     // Where the next match on the same line is, also after a replacement with line breaks.
     done.lastLine = cursor.to()?.line
   }
@@ -234,19 +239,34 @@ Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
 type ChangeArgs = { linewise?: boolean; registerName?: string }
 type Pos = { line: number; ch: number }
 type Selected = { anchor: Pos; head: Pos }
-type Operators = { change: (cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) => void }
+type Operators = { delete: (cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) => Pos; change: (cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) => void }
+
+// What was deleted can be shown as removed lines where the cursor would go. It goes to the text below them, for `p` to put lines there.
+Vim.defineOperator('deleteShown', function (this: Operators, cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) {
+  const { doc } = cm.cm6.state
+  const at = this.delete(cm, args, ranges)
+  const { state } = cm.cm6
+  const sections = state.field(sectionsIn, false)
+  const pos = cm.indexFromPos(at)
+  if (!sections || state.doc === doc || placeAt(sections, pos)) return at
+  const place = closestPlace(sections, pos)
+  return place ? cm.posFromIndex(positionOf(sections, place) ?? pos) : at
+} as unknown as Parameters<typeof Vim.defineOperator>[1])
+Vim.mapCommand('d', 'operator', 'deleteShown', {}, {})
 
 // The extension's own `c` takes the line break after selected lines too, so typing went into the line below.
 Vim.defineOperator('changeSelected', function (this: Operators, cm: CodeMirror, args: ChangeArgs, ranges: Selected[]) {
   if (!args.linewise || cm.state.vim?.visualBlock) return this.change(cm, args, ranges)
   const [{ anchor, head }] = ranges
+  const start = cm.state.vim?.visualMode ? anchor : firstWordOf(cm, anchor.line)
   const end = { line: head.line - 1, ch: Infinity }
   Vim.getRegisterController().pushText(args.registerName, 'change', `${cm.getRange(anchor, end)}\n`, true)
-  const from = cm.indexFromPos(anchor)
+  const from = cm.indexFromPos(start)
   cm.cm6.dispatch({ changes: { from, to: cm.indexFromPos(end) }, selection: { anchor: from }, annotations: isChangingLines.of(true), userEvent: 'delete.selection' })
-  // Starts typing there.
-  return this.change(cm, { registerName: '_' }, [{ anchor, head: anchor }])
+  // Starts typing there, which can be below lines that are now shown as removed.
+  const at = cm.getCursor()
+  return this.change(cm, { registerName: '_' }, [{ anchor: at, head: at }])
 } as Parameters<typeof Vim.defineOperator>[1])
-Vim.mapCommand('c', 'operator', 'changeSelected', {}, { context: 'visual' })
+Vim.mapCommand('c', 'operator', 'changeSelected', {}, {})
 Vim.mapCommand('C', 'operator', 'changeSelected', { linewise: true }, { context: 'visual' })
 Vim.mapCommand('S', 'operator', 'changeSelected', { linewise: true }, { context: 'visual', exitVisualBlock: true })

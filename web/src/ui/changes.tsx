@@ -107,15 +107,16 @@ function toggle(view: EditorView, some: ShownChange[]) {
   view.focus()
 }
 
-/** The change that the cursor's line is part of, or else the closed ones without lines right above and below it. */
+/** The change that the cursor's line is part of, or else the removed lines right above and below it. */
 export function toggleChangeAtCursor(view: EditorView) {
   const { doc, selection } = view.state
   const { from, to, number } = doc.lineAt(selection.main.head)
   const all = shownIn(view.state)
-  const isBetween = ({ change, lines }: ShownChange) => !change.isOpen && lines.from === lines.to
-  const own = all.find((shown) => !isBetween(shown) && shown.from <= from && to <= shown.to)
   const below = number < doc.lines ? doc.line(number + 1).from : -1
-  const some = own ? [own] : all.filter((shown) => isBetween(shown) && (shown.from === from || (shown.from === below && !shown.isBelow)))
+  const isRemoval = ({ lines }: ShownChange) => lines.from === lines.to
+  const isBeside = (shown: ShownChange) => (shown.change.isOpen ? shown.to + 1 === from || shown.from === below : shown.from === from || (shown.from === below && !shown.isBelow))
+  const own = all.find((shown) => (shown.change.isOpen || !isRemoval(shown)) && shown.from <= from && to <= shown.to)
+  const some = own ? [own] : all.filter((shown) => isRemoval(shown) && isBeside(shown))
   if (some.length > 0) toggle(view, some)
   return some.length > 0
 }

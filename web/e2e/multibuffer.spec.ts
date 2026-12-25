@@ -535,7 +535,7 @@ test.describe('changed and removed lines', () => {
 
     now.text.insert(0, 'above\n')
     expect(shown.lines).toEqual(['+above', '+ZERO', ' one', '-two', '+TWO', ' three', '-four', '-five', ' six', ' '])
-    expect(shown.numbers).toEqual([1, 2, 3, 2, 4, 5, 4, 5, 6])
+    expect(shown.numbers).toEqual([1, 2, 3, 2, 4, 5, 4, 5, 6, 7])
     expect(hidden.lines).toEqual([' above', ' ZERO', ' one', ' TWO', ' three', ' six', ' '])
   })
 

@@ -161,7 +161,9 @@ function openAsBefore(before: Section | undefined, file: BufferFile, source: Sou
   const starts = startsOf(before.compared)
   const lineAt = lineFinder(source.text)
   const was = before.changes.map(({ lines, isOpen }) => {
-    const from = lineAt(move(starts[lines.from] ?? before.compared.length))
+    const start = starts[lines.from]
+    // Below the last line, which has no line break.
+    const from = start === undefined ? lineAt(source.text.length) + 1 : lineAt(move(start))
     return { ...lines, isOpen, from, to: lines.to > lines.from ? lineAt(move((starts[lines.to] ?? before.compared.length + 1) - 1)) + 1 : from }
   })
   return (now: ChangedLines) => {
@@ -317,12 +319,16 @@ export function closestPlace(sections: Section[], pos: number): Place | null {
   return offset === undefined ? null : { path: section.file.path, offset }
 }
 
-/** The text of a file with the old lines back in place of a change. */
+/** The text of a file with the old lines back in place of a change. At the end, the last line break or the lack of one comes back too. */
 export function withoutChange({ file, source, changes }: Section, { lines: { from, to }, removed }: Change): string {
-  if (changes.length === 1 && 'before' in file) return file.before.text
-  const lines = (source?.text ?? '').split('\n')
+  const before = 'before' in file ? file.before.text : ''
+  if (changes.length === 1) return before
+  const now = source?.text ?? ''
+  const lines = now.split('\n')
+  if (lines.at(-1) === '') lines.pop()
+  const isBroken = (to >= lines.length ? before : now).endsWith('\n')
   lines.splice(from, to - from, ...removed.map(({ text }) => text))
-  return lines.join('\n')
+  return lines.join('\n') + (isBroken ? '\n' : '')
 }
 
 export function positionOf(sections: Section[], { path, offset }: Place): number | null {
@@ -416,7 +422,7 @@ export function editIn({ section, rows: all }: Excerpt, from: number, to: number
     if (end < source.length) {
       end++
       if (text && !text.endsWith('\n')) text += '\n'
-    } else if (!text && begin > 0) begin--
+    } else if (!text && begin > 0 && (begin === end || !source.endsWith('\n'))) begin--
     // Past the last line, the line break only keeps the next file apart.
     else if (to > last.to) text = text.replace(/\n$/, '')
   }
