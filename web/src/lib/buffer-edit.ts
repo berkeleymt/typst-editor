@@ -310,6 +310,17 @@ export function placeAt(sections: Section[], pos: number): Place | null {
   return row ? { path: section.file.path, offset: row.at + pos - row.from } : null
 }
 
+/** Where the line of the buffer with this number starts in its file, counting from 1. Null for a removed line. */
+export function placeOfLine(sections: Section[], number: number): Place | null {
+  let index = number - 1
+  for (const section of sections) {
+    const row = rowsOf(section)[index]
+    if (row) return row.isCurrent ? { path: section.file.path, offset: row.at } : null
+    index -= section.lines.length
+  }
+  return null
+}
+
 /** The place at a position, or the closest one after the removed lines it is in. */
 export function closestPlace(sections: Section[], pos: number): Place | null {
   const section = sections.findLast(({ from }) => from <= pos)
@@ -419,7 +430,9 @@ export function editIn({ section, rows: all }: Excerpt, from: number, to: number
   let text = insert
   // Up to somewhere in a removed line, there is still a line after what was replaced.
   const isLineLeft = rows.some((r) => !r.isCurrent && r.from < to && to <= r.to)
-  if (from <= first.from && !isLineLeft && (to > last.to || (to === last.to && isLast && from < first.from && last === all.at(-1)))) {
+  // The line break before what was replaced is beside a removed line, so another line break has to go with it.
+  const isBreakTaken = !insert && start !== undefined && !start.isCurrent && to === last.to
+  if (from <= first.from && !isLineLeft && (to > last.to || isBreakTaken || (to === last.to && isLast && from < first.from && last === all.at(-1)))) {
     // Whole lines, with the line break after them, or the one before the last line of the file.
     if (end < source.length) {
       end++

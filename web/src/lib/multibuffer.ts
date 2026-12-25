@@ -1,17 +1,17 @@
 /** Many files as one text to read and edit: what an editor's state holds of them, and what a change to it does. */
-import { foldedRanges, foldEffect, unfoldEffect } from '@codemirror/language'
+import { ensureSyntaxTree, foldedRanges, foldEffect, indentUnit, unfoldEffect } from '@codemirror/language'
 import { ChangeSet, EditorSelection, EditorState, Facet, MapMode, type SelectionRange, StateEffect, StateField, type Text, Transaction, type TransactionSpec } from '@codemirror/state'
 import { type DecorationSet, EditorView } from '@codemirror/view'
 import type * as Y from 'yjs'
 
-import { afterEdit, applyEdits, closedIn, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, isSameSource, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsBetween, sectionsOf, shownLines, wholeEdits, withOpen } from './buffer-edit'
+import { afterEdit, applyEdits, closedIn, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, isSameSource, moverBetween, moveThrough, type Place, placeAt, placeOfLine, positionOf, removedAt, removedPosition, type Section, sectionsBetween, sectionsOf, shownLines, wholeEdits, withOpen } from './buffer-edit'
 import { compareParts } from './compare'
 import { type BufferFile, type BufferLine, type Change as FileChange, liveTextOf, type Source, sourceOf } from './diff-buffer'
 import { partsAfter } from './excerpts'
 import { sayAtCursor } from './read-only'
 import { isChangingLines, isRedrawn, type Typed, typed } from './redrawn'
 import { foldOfSection } from './typst-folding'
-import { typstTokens } from './typst-syntax'
+import { typstSyntax, typstTokens } from './typst-syntax'
 import type { UndoAcross } from './undo'
 import { isSameText, type Left, offsetIn, type Point, pointIn, type ShownText } from './view'
 
@@ -348,6 +348,48 @@ export const copying = EditorView.clipboardOutputFilter.of((text, state) => {
   const taken = dragged ? [dragged] : ranges
   return taken.length > 0 ? taken.map(({ from, to }) => textBetween(state, from, to)).join(state.lineBreak) : text
 })
+
+/** Like CodeMirror's own, which copies removed lines too. */
+const copyLines = (isDown: boolean) => (view: EditorView) => {
+  const { state } = view
+  if (state.readOnly) return false
+  const blocks: Fold[] = []
+  for (const range of state.selection.ranges) {
+    const [first, last] = [state.doc.lineAt(range.from), state.doc.lineAt(range.to)]
+    // Up to the start of a line, that line isn't selected.
+    const to = !range.empty && range.to === last.from ? last.from - 1 : last.to
+    const before = blocks.at(-1)
+    if (before && first.from <= before.to + 1) before.to = Math.max(before.to, to)
+    else blocks.push({ from: first.from, to })
+  }
+  const changes = state.changes(
+    blocks.map(({ from, to }) => {
+      const text = textBetween(state, from, to)
+      return isDown ? { from, insert: text + state.lineBreak } : { from: to, insert: state.lineBreak + text }
+    }),
+  )
+  view.dispatch({ changes, selection: state.selection.map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
+  return true
+}
+export const copyLineUp = copyLines(false)
+export const copyLineDown = copyLines(true)
+
+/** The Typst file that a position is in, by itself: the lines around it here can be from another one or removed. Its syntax is read up to there, or to the end. */
+export function typstFileAt(state: EditorState, pos: number, isWhole = false): { file: EditorState; path: string; offset: number } | null {
+  const sections = state.field(sectionsIn)
+  const line = state.doc.lineAt(pos)
+  const start = placeOfLine(sections, line.number)
+  if (!start?.path.endsWith('.typ')) return null
+  const text = sections.find(({ file }) => file.path === start.path)?.source?.text ?? ''
+  // What is being typed isn't in the sections yet.
+  const end = text.indexOf('\n', start.offset)
+  const doc = text.slice(0, start.offset) + line.text + (end < 0 ? '' : text.slice(end))
+  const offset = start.offset + pos - line.from
+  const file = EditorState.create({ doc, extensions: [typstSyntax, indentUnit.of(state.facet(indentUnit)), EditorState.tabSize.of(state.tabSize)] })
+  ensureSyntaxTree(file, isWhole ? doc.length : offset, 100)
+  // Only the next state has the syntax that was just read.
+  return { file: file.update({}).state, path: start.path, offset }
+}
 
 export const typstData = EditorState.languageData.of((state, pos) => {
   const section = state.field(sectionsIn).findLast((s) => s.from <= pos)

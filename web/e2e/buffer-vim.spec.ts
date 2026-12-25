@@ -263,7 +263,7 @@ for (const view of ['the changes', 'a file']) {
       await test.step(keys, async () => {
         await line(alice, 'a1').click()
         await page.keyboard.type(`0${keys}`)
-        await page.keyboard.press('Escape')
+        if (keys.startsWith('c')) await page.keyboard.press('Escape')
         await saved(after)
         for (let i = 0; i < 3 && (await alice.savedText('a.typ')) !== start; i++) {
           await page.keyboard.press('u')
@@ -295,6 +295,38 @@ for (const view of ['the changes', 'a file']) {
     await saved('b1\nb3\nb4\n')
   })
 }
+
+test('in a file, joining lines and going to a bracket pass over removed lines', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '#f(\n  old)\n  new)\nend\n' }, 'Alice')
+  const { page } = alice
+  const start = '#f(\n  new)\nend\n'
+  await alice.useVim()
+  await alice.open('a.typ')
+  expect((await page.context().request.put(`${alice.session.api}/files/a.typ`, { data: start })).ok()).toBe(true)
+  await alice.clickMark(1)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  await expect(removed).toHaveText(['  old)'])
+  for (const [keys, after] of [
+    ['J', '#f( new)\nend\n'],
+    ['3J', '#f( new) end\n'],
+    ['VjjJ', '#f( new)\nend\n'],
+    ['gJ', '#f(  new)\nend\n'],
+    ['$d%', '#f\nend\n'],
+    ['jj0di(', '#f()\nend\n'],
+  ]) {
+    await test.step(keys, async () => {
+      await line(alice, '#f(').click()
+      await page.keyboard.type(`0${keys}`)
+      await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+      for (let i = 0; i < 3 && (await alice.savedText('a.typ')) !== start; i++) {
+        await page.keyboard.press('u')
+        await page.waitForTimeout(300)
+      }
+      await expect.poll(() => alice.savedText('a.typ')).toBe(start)
+      await expect(removed).toHaveText(['  old)'])
+    })
+  }
+})
 
 for (const view of ['the changes', 'a file']) {
   test(`in ${view}, ddp on a removed line pastes it into the file`, async ({ startSession }) => {

@@ -1,11 +1,12 @@
 /** What changed in the files of an editor: marks beside the lines, buttons on each change, and commands that open and close them. */
 import { foldedRanges, unfoldEffect } from '@codemirror/language'
+import { searchPanelOpen } from '@codemirror/search'
 import { type EditorState, type Extension, type Range, RangeSet, StateEffect, StateField } from '@codemirror/state'
 import { type BlockInfo, Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
 
 import { changesOf, changeStarts, type ShownChange } from '../lib/buffer-edit'
-import { openChanges, sectionsIn, settle } from '../lib/multibuffer'
+import { isOneFile, openChanges, sectionsIn, settle } from '../lib/multibuffer'
 import { defineJump } from '../lib/vim'
 import { IconButton } from './button'
 import { Undo, X } from './icons'
@@ -128,6 +129,14 @@ export function toggleAllChanges(view: EditorView) {
   return true
 }
 
+/** For Escape, where changes are closed at first. Find is closed before them. */
+export function closeOpenChanges(view: EditorView) {
+  if (!view.state.facet(isOneFile) || searchPanelOpen(view.state)) return false
+  const open = shownIn(view.state).filter(({ change }) => change.isOpen)
+  if (open.length > 0) toggle(view, open)
+  return open.length > 0
+}
+
 /** Opens or closes the change that a bar stands for. */
 export function toggleAtBar(view: EditorView, line: BlockInfo, bar: Element) {
   const all = shownIn(view.state)
@@ -175,6 +184,8 @@ class Buttons extends WidgetType {
     dom.className = 'cm-changeButtons'
     dom.setAttribute('role', 'group')
     dom.setAttribute('aria-label', 'Change')
+    // The editor leaves keys pressed on these buttons alone.
+    dom.addEventListener('keydown', (event) => event.key === 'Escape' && closeOpenChanges(view))
     const then = (act: (change: ShownChange) => void) => () => {
       settleFirst(view)
       const change = shownIn(view.state).find((shown) => keyOf(shown) === this.key)

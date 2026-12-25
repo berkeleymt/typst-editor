@@ -1,12 +1,13 @@
 /** What the vim extension leaves out or words badly: `gd`, and its messages, which it all shows in red. */
-import { type EditorState, Facet } from '@codemirror/state'
+import { matchBrackets } from '@codemirror/language'
+import { type EditorState, Facet, type Line } from '@codemirror/state'
 import { type Command, EditorView } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
 
 import { goToDefinition } from '../lsp/definition'
-import { closestPlace, placeAt, positionOf } from './buffer-edit'
+import { closestPlace, isEdge, placeAt, placeOfLine, positionOf } from './buffer-edit'
 import { jumpsOf } from './jumps'
-import { isInClosed, sectionsIn, textBetween } from './multibuffer'
+import { isInClosed, sectionsIn, textBetween, typstFileAt } from './multibuffer'
 import { isChangingLines } from './redrawn'
 import { rowAtTop } from './view'
 
@@ -61,6 +62,31 @@ CodeMirror.prototype.getRange = function (from, to) {
 CodeMirror.prototype.getSelections = function () {
   const { state } = this.cm6
   return state.selection.ranges.map(({ from, to }) => textBetween(state, from, to))
+}
+
+/** Whether the line at an index is a removed one. */
+const isRemoved = ({ cm6: { state } }: CodeMirror, line: number) => {
+  const sections = state.field(sectionsIn, false)
+  return !!sections && !placeOfLine(sections, line + 1)
+}
+
+const { findMatchingBracket, scanForBracket } = CodeMirror.prototype
+// Brackets match in the text of their file, not with those of removed lines.
+CodeMirror.prototype.findMatchingBracket = function (pos, options) {
+  const { state } = this.cm6
+  const sections = state.field(sectionsIn, false)
+  const at = sections && typstFileAt(state, this.indexFromPos(pos), true)
+  if (!sections || !at) return findMatchingBracket.call(this, pos, options)
+  const { file, path, offset } = at
+  const end = (matchBrackets(file, offset + 1, -1) ?? matchBrackets(file, offset, 1))?.end
+  const to = end && positionOf(sections, { path, offset: end.from })
+  // It can be in a part of the file that isn't shown.
+  return { to: end && typeof to === 'number' && placeAt(sections, to)?.offset === end.from ? this.posFromIndex(to) : undefined }
+}
+CodeMirror.prototype.scanForBracket = function (pos, ...rest) {
+  if (isRemoved(this, pos.line)) return scanForBracket.call(this, pos, ...rest)
+  const current = Object.create(this, { getLine: { value: (line: number) => (isRemoved(this, line) ? '' : this.getLine(line)) } }) as CodeMirror
+  return scanForBracket.call(current, pos, ...rest)
 }
 
 /** Takes a key before Vim does, named as in a keyboard event, and says whether it did. */
@@ -235,6 +261,30 @@ Vim.defineAction('goToDefinition', (cm: CodeMirror) => {
   if (!goToDefinition(cm.cm6)) vimProblem(cm, 'Definitions can be opened only in Typst files that are being edited')
 })
 Vim.mapCommand('gd', 'action', 'goToDefinition', {}, { context: 'normal' })
+
+// The extension's own joins with the next line shown, which can be a removed one.
+Vim.defineAction('joinLines', (cm: CodeMirror, { repeat, keepSpaces }: { repeat: number; keepSpaces?: boolean }, vim: { visualMode?: boolean }) => {
+  const view = cm.cm6
+  const { doc } = view.state
+  const [start, end] = vim.visualMode ? [cm.getCursor('start').line, cm.getCursor('end').line] : [cm.getCursor().line, cm.lastLine()]
+  const sections = view.state.field(sectionsIn, false) ?? []
+  const lines: Line[] = []
+  for (let index = start; index <= end && (vim.visualMode || lines.length < Math.max(repeat, 2)); index++) {
+    const line = doc.line(index + 1)
+    if (index > start && isEdge(sections, line.from)) break
+    if (!isRemoved(cm, index)) lines.push(line)
+  }
+  if (vim.visualMode) Vim.exitVisualMode(cm as Parameters<typeof Vim.exitVisualMode>[0], false)
+  // Refused, saying why.
+  if (isRemoved(cm, start)) view.dispatch({ changes: { from: doc.line(start + 1).to, insert: ' ' }, userEvent: 'input' })
+  if (lines.length < 2 || isRemoved(cm, start)) return
+  const changes = lines.slice(1).map(({ from, text }, i) => {
+    const indent = keepSpaces ? 0 : text.length - text.trimStart().length
+    return { from: lines[i].to, to: from + indent, insert: keepSpaces || indent === text.length ? '' : ' ' }
+  })
+  const all = view.state.changes(changes)
+  view.dispatch({ changes: all, selection: { anchor: all.mapPos(changes.at(-1)!.from, -1) }, userEvent: 'input' })
+})
 
 type ChangeArgs = { linewise?: boolean; registerName?: string }
 type Pos = { line: number; ch: number }

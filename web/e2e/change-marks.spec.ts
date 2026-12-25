@@ -219,6 +219,109 @@ test('deleted lines in an open change can be selected and copied, and typing lea
   expect(await copied()).toBe('One\nFour\nFive!\n')
 })
 
+test('Escape closes the open changes of a file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  expect((await page.context().request.put(`${alice.session.api}/files/main.typ`, { data: 'one!\ntwo\nthree!\n' })).ok()).toBe(true)
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '3 changed'])
+  await alice.goToEndOf(2)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  const openBoth = async () => {
+    await page.keyboard.press("ControlOrMeta+Shift+'")
+    await expect(removed).toHaveText(['one', 'three'])
+  }
+
+  await openBoth()
+  await page.keyboard.press('Escape')
+  await expect(removed).toHaveCount(0)
+
+  // From a selection in the removed text too.
+  await openBoth()
+  await removed.first().dblclick()
+  await page.keyboard.press('Escape')
+  await expect(removed).toHaveCount(0)
+
+  await openBoth()
+  await page.getByRole('button', { name: 'Revert' }).first().focus()
+  // Its tooltip is closed first.
+  await expect(page.getByRole('tooltip')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('tooltip')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(removed).toHaveCount(0)
+  await expect(alice.content).toBeFocused()
+
+  // Find is closed first.
+  await openBoth()
+  await page.keyboard.press('Control+f')
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.cm-search')).toHaveCount(0)
+  await expect(removed).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await expect(removed).toHaveCount(0)
+
+  // Vim leaves its mode first.
+  await alice.toggleVim()
+  await alice.content.click()
+  for (const mode of ['i', 'v']) {
+    await openBoth()
+    await page.keyboard.press(mode)
+    await page.keyboard.press('Escape')
+    await expect(removed).toHaveCount(2)
+    await page.keyboard.press('Escape')
+    await expect(removed).toHaveCount(0)
+  }
+})
+
+test('Escape leaves changes open where they are open at first', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  const panel = await alice.openChanges()
+  await panel.getByRole('row', { name: 'main.typ', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('textbox', { name: 'Uncommitted changes' })).toBeVisible()
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  await removed.click()
+  await page.keyboard.press('Escape')
+  await expect(removed).toHaveText(['one'])
+})
+
+test('duplicating and deleting lines around a removed one leaves it out', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'a1\na2\na3\na4\n' }, 'Alice')
+  const { page } = alice
+  const start = 'a1\na3\na4\n'
+  await alice.open('a.typ')
+  expect((await page.context().request.put(`${alice.session.api}/files/a.typ`, { data: start })).ok()).toBe(true)
+  await alice.clickMark(1)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  await expect(removed).toHaveText(['a2'])
+  const goTo = (text: string) => alice.content.locator('.cm-line').filter({ hasText: text }).first().click()
+  const saved = (text: string) => expect.poll(() => alice.savedText('a.typ')).toBe(text)
+  const undo = async () => {
+    await page.keyboard.press('ControlOrMeta+z')
+    await saved(start)
+    await expect(removed).toHaveText(['a2'])
+  }
+
+  for (const key of ['ArrowDown', 'ArrowUp']) {
+    await goTo('a1')
+    await page.keyboard.press('Home')
+    for (const more of ['ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${more}`)
+    await page.keyboard.press(`Shift+Alt+${key}`)
+    await saved('a1\na3\na1\na3\na4\n')
+    await undo()
+  }
+
+  await goTo('a3')
+  await page.keyboard.press('ControlOrMeta+Shift+k')
+  await saved('a1\na4\n')
+  await undo()
+})
+
 test('an open change closes when the default branch gets it too', async ({ startSession, server }) => {
   const [alice] = await startSession({ 'main.typ': 'A\nB\nB2\nC\nD\nE\n' }, 'Alice')
   await alice.open('main.typ')

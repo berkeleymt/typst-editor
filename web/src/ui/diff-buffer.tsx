@@ -1,5 +1,5 @@
 import { cursorLineDown, cursorLineUp, indentWithTab } from '@codemirror/commands'
-import { codeFolding, ensureSyntaxTree, foldable, foldedRanges, foldGutter, getIndentation, IndentContext, indentService, indentUnit, unfoldEffect } from '@codemirror/language'
+import { codeFolding, foldable, foldedRanges, foldGutter, getIndentation, IndentContext, indentService, unfoldEffect } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
 import { search, SearchQuery, setSearchQuery } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateField, Text } from '@codemirror/state'
@@ -19,7 +19,7 @@ import { type BufferFile, type BufferLine, type FrozenText, liveTextOf } from '@
 import { editorSetup } from '@/lib/editor-setup'
 import { Jumps } from '@/lib/jumps'
 import { type FileMark, fileMarks, offsetOf, type Place, popupsInside, showMarks } from '@/lib/marks'
-import { copying, editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, isInClosed, isOneFile as isOneFileFacet, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData } from '@/lib/multibuffer'
+import { copyLineDown, copyLineUp, copying, editing, editsOf, foldAsLeft, foldedTextIn, foldsIn, isInClosed, isOneFile as isOneFileFacet, liveTexts, pointAt, posOf, save, sectionsIn, settle, showChanged, showFiles, showMatches, typstData, typstFileAt } from '@/lib/multibuffer'
 import { hints, readOnlyText } from '@/lib/read-only'
 import type { SavedView } from '@/lib/tabs'
 import { type Typed, typed } from '@/lib/redrawn'
@@ -28,7 +28,7 @@ import { type FileAt, fileAt, fileFolds, typstFolding } from '@/lib/typst-foldin
 import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
 import { beforeVim, numbering, recordKey } from '@/lib/vim'
-import { bars, changes, hiddenBar, type TakeBack, toggleAtBar } from './changes'
+import { bars, changes, closeOpenChanges, hiddenBar, type TakeBack, toggleAtBar } from './changes'
 import { conflicts, type Keep, settleAt } from './conflicts'
 import { codeColors, codeTheme } from './code-theme'
 import { BESIDE, type FileLink, FileRow, FOLDS, NUMBERS, ROW_SPACE } from './file-row'
@@ -204,18 +204,15 @@ function looksOnScreen({ state, visibleRanges }: EditorView) {
   return Decoration.set(all, true)
 }
 
-/** Indents by the text of the file, as lines around it can be from another one or removed. */
+/** Indents by the text of the file. */
 const typstIndent = indentService.of((context, pos) => {
   const { state, simulatedBreak } = context
-  const sections = state.field(sectionsIn)
-  const place = placeAt(sections, pos)
-  if (!place?.path.endsWith('.typ')) return undefined
-  const simulateBreak = simulatedBreak === null ? undefined : placeAt(sections, simulatedBreak)?.offset
+  const at = typstFileAt(state, pos)
+  if (!at) return undefined
+  const simulateBreak = simulatedBreak === null ? undefined : at.offset + simulatedBreak - pos
   // As when Enter puts a bracket on a line of its own.
   const simulateDoubleBreak = simulatedBreak === pos && context.textAfterPos(pos) === ''
-  const file = EditorState.create({ doc: textOfFile(sections, place.path), extensions: [typstSyntax, indentUnit.of(state.facet(indentUnit)), EditorState.tabSize.of(state.tabSize)] })
-  ensureSyntaxTree(file, place.offset, 100)
-  return getIndentation(new IndentContext(file, { simulateBreak, simulateDoubleBreak }), place.offset)
+  return getIndentation(new IndentContext(at.file, { simulateBreak, simulateDoubleBreak }), at.offset)
 })
 
 /** Lines that aren't of any file's text. */
@@ -1053,7 +1050,7 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     copying,
     hints,
     // Before the search keys, one of which is Ctrl+G too.
-    keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }]),
+    keymap.of([{ key: 'Ctrl-g', run: goToLine }, { key: 'F8', run: nextMark }, { key: 'Escape', run: closeOpenChanges }, { key: 'Shift-Alt-ArrowUp', run: copyLineUp }, { key: 'Shift-Alt-ArrowDown', run: copyLineDown }]),
     editorSetup,
     numbers,
     highlightActiveLineGutter(),
