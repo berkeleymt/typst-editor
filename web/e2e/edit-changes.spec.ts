@@ -895,6 +895,8 @@ test('the header says who changed how much, and commits from its menu', async ({
   await expect(menu).toBeHidden()
 
   await page.setViewportSize({ width: 900, height: 800 })
+  const [face, count] = await Promise.all([header.locator('[aria-hidden]').first().boundingBox(), header.getByText('2 changed files').boundingBox()])
+  expect(face!.x + face!.width).toBeLessThanOrEqual(count!.x)
   await expect(header.getByRole('button', { name: 'Commit' })).toBeInViewport({ ratio: 1 })
   await header.getByRole('button', { name: 'Commit' }).click()
   await menu.getByRole('checkbox', { name: 'notes.typ' }).locator('xpath=ancestor::label').click()
