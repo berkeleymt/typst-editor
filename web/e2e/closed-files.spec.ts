@@ -267,6 +267,7 @@ test('zR also unfolds the files it loads', async ({ startSession }) => {
   await alice.commit('Change both files')
   await page.getByRole('button', { name: 'File history' }).click()
   await page.getByRole('row', { name: 'Change both files' }).click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(closed(page)).toHaveText(/b\.typ/)
   await line(page, 'two').click()
   await page.keyboard.type('zR')

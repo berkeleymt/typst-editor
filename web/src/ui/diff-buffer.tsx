@@ -34,7 +34,7 @@ import { changeGutter } from './change-gutter'
 import { conflicts, type Keep, settleAt } from './conflicts'
 import { codeColors, codeTheme } from './code-theme'
 import { Undo } from './icons'
-import { type FileLink, FileRow, ROW_SPACE } from './file-row'
+import { BESIDE, type FileLink, FileRow, FOLDS, NUMBERS, ROW_SPACE } from './file-row'
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { color, font, radius, text } from './tokens.stylex'
 
@@ -47,7 +47,8 @@ const MORE = 10
 const styles = stylex.create({
   root: { position: 'relative', height: '100%', minHeight: 0, overflow: 'hidden' },
   editor: { height: '100%' },
-  stuck: { position: 'absolute', insetInline: 0, top: 0, zIndex: 5, overflow: 'hidden' },
+  // In what scrolls, to be as wide as the rows in the text, but taking up no room there. Over the cursors, which are at 150.
+  stuck: { position: 'sticky', top: 0, zIndex: 200, flexShrink: 0, width: '100%', height: 0, marginInlineStart: '-100%' },
   covered: { visibility: 'hidden' },
 })
 
@@ -453,24 +454,34 @@ const foldArrows = foldGutter({
 const rowHeight = (editor: EditorView) => editor.defaultLineHeight + ROW_SPACE
 /** How much of the top a file's row covers. */
 const topHeight = (editor: EditorView) => (editor.state.facet(isList) ? rowHeight(editor) : 0)
+/** How far from the top the cursor stays. The row of the file before a closed one covers only what is above the closed one's row. */
+function cursorMargin(editor: EditorView) {
+  const { head } = editor.state.selection.main
+  const height = topHeight(editor)
+  if (!editor.state.field(sectionsIn).some(({ from, isClosed }) => isClosed && from === head)) return height
+  return Math.min(Math.max(editor.lineBlockAt(head).top - editor.scrollDOM.scrollTop, 0), height)
+}
 
 /** For a tab that lists files. There is enough below for the last file's row to stay at the top when the file is closed from there. */
 const listLook = EditorView.theme({ '.cm-content': { paddingBlock: '0 var(--below)' } })
 
 const look = EditorView.theme({
+  // As wide when everything fits.
+  '.cm-scroller': { scrollbarGutter: 'stable' },
+  '.cm-foldGutter': { width: `${FOLDS}px` },
   // Rows of files go edge to edge, over the line numbers.
   // A whole number of stripes to a line, so they run on evenly from one removed line to the next.
   '.cm-content, .cm-gutters': { lineHeight: 'round(1.65em, 2px)' },
   '.cm-gutters': { zIndex: '1' },
-  '.cm-diff-header': { position: 'relative', zIndex: '2', marginLeft: 'calc(-1 * var(--numbers))' },
+  '.cm-diff-header': { position: 'relative', zIndex: '2', marginLeft: `-${BESIDE}px` },
   '.cm-diff-gap': {
     position: 'relative',
     zIndex: '2',
     display: 'block',
-    width: 'calc(100% + var(--numbers))',
+    width: `calc(100% + ${BESIDE}px)`,
     height: `${GAP}px`,
-    marginLeft: 'calc(-1 * var(--numbers))',
-    paddingLeft: 'calc(var(--numbers) + 6px)',
+    marginLeft: `-${BESIDE}px`,
+    paddingLeft: `${BESIDE + 6}px`,
     textAlign: 'left',
     backgroundColor: color.strip,
     color: color.ink3,
@@ -481,7 +492,10 @@ const look = EditorView.theme({
   },
   '.cm-diff-match': { backgroundColor: color.warnSoft, borderRadius: '2px' },
   '.cm-diff-gap:hover': { color: color.ink },
-  '.cm-diff-numbers .cm-gutterElement': { minWidth: '40px', paddingInline: '8px 10px', textAlign: 'right' },
+  '.cm-diff-numbers': { width: `${NUMBERS}px` },
+  '.cm-diff-numbers .cm-gutterElement': { display: 'flex', justifyContent: 'flex-end', padding: '0 0 0 6px' },
+  // Gives way to a longer number, which would be under the bar of a changed line.
+  '.cm-diff-numbers .cm-gutterElement::after': { content: '""', flex: '0 1 10px' },
   '.cm-gutterElement.cm-diff-added': { backgroundImage: `linear-gradient(${color.diffAddedNumber}, ${color.diffAddedNumber})`, color: color.diffAdded },
   '.cm-gutterElement.cm-diff-removed': { backgroundImage: `linear-gradient(${color.diffDeletedNumber}, ${color.diffDeletedNumber})`, color: color.diffDeleted },
   '.cm-diff-numbers .cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)': { position: 'relative' },
@@ -499,7 +513,7 @@ const look = EditorView.theme({
   '.cm-line.cm-diff-file': { position: 'relative', zIndex: '2', paddingBlock: `${ROW_SPACE / 2}px`, backgroundColor: 'transparent' },
   '.cm-gutterElement.cm-diff-fileNumber': { backgroundColor: 'transparent' },
   '.cm-diff-file.cm-activeLine': { '--current': '1' },
-  '&.cm-focused .cm-diff-file.cm-activeLine': { '--keys': 'inline', '--edge': color.accent },
+  '&.cm-focused .cm-diff-file.cm-activeLine': { '--keys': 'visible', '--edge': color.accent },
   '.cm-diff-selected': { '--picked': color.accentSoft },
   // The row's border is the cursor there.
   '&.cm-on-closed-file :is(.cm-cursor-primary, .cm-fat-cursor)': { visibility: 'hidden' },
@@ -668,7 +682,6 @@ const numbers = gutter({
   },
   lineMarkerChange: ({ startState, state }) =>
     startState.field(rows) !== state.field(rows) || startState.facet(isRelative) !== state.facet(isRelative) || (state.facet(isRelative) && cursorLine(startState) !== cursorLine(state)),
-  initialSpacer: () => new NumberMarker(999, 'same'),
 })
 
 /** What is folded in an open file, to fold it again. */
@@ -803,7 +816,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
   const [reading] = useState(() => new Compartment())
   const [writing] = useState(() => new Compartment())
   const [headers] = useState(() => new Map<string, HTMLElement>())
-  const [stuck, setStuck] = useState<{ path: string; shift: number } | null>(null)
+  const [stuck, setStuck] = useState<{ path: string; shift: number; scroller: HTMLElement } | null>(null)
   const isHeld = useRef(false)
   /** How it was left. */
   const back = useRef<{ view: Left; isPlaced: boolean } | null>(null)
@@ -900,8 +913,9 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     const section = editor?.state.field(sectionsIn).find(({ file }) => file.path === path)
     if (!editor || !section) return
     editor.dispatch({ selection: { anchor: section.from }, userEvent: 'select' })
-    fold(section.isClosed ? without(closed, path) : new Set(closed).add(path), path)
+    // First, as an editor at the very top that gets the focus goes back to where it was scrolled before.
     editor.focus()
+    fold(section.isClosed ? without(closed, path) : new Set(closed).add(path), path)
   }
 
   /** Selects from where the cursor was to a file's row. */
@@ -945,7 +959,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     const room = next ? editor.lineBlockAt(next.from).top - top : height
     const shift = Math.min(0, Math.round(room - height))
     const { path } = sections[at].file
-    setStuck((old) => (old?.path === path && old.shift === shift ? old : { path, shift }))
+    setStuck((old) => (old?.path === path && old.shift === shift ? old : { path, shift, scroller: editor.scrollDOM }))
   }
   const scrolled = useEffectEvent(stick)
 
@@ -1033,7 +1047,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     reading.of(readOnly === undefined ? [] : readOnlyText(readOnly)),
     undoing.of([]),
     isList.of(!isOneFile),
-    EditorView.scrollMargins.of((editor) => ({ top: topHeight(editor) })),
+    EditorView.scrollMargins.of((editor) => ({ top: cursorMargin(editor) })),
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
     sharedUndo(undo),
@@ -1084,9 +1098,8 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
       if (update.docChanged) queueMicrotask(() => settled(update.view))
       if (update.selectionSet || update.docChanged) cursorMoved(update.state)
       if (!update.geometryChanged) return
-      const { dom, scrollDOM } = update.view
+      const { scrollDOM } = update.view
       root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - rowHeight(update.view), 0)}px`)
-      root.current?.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
       queueMicrotask(() => {
         if (view.current !== update.view) return
         jumped(update.view)
@@ -1218,10 +1231,11 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
   return (
     <div ref={root} onWheel={letGo} onTouchMove={letGo} onPointerDown={letGo} onKeyDown={letGo} {...stylex.props(styles.root)}>
       <div ref={parent} {...stylex.props(styles.editor)} />
-      {top && (
+      {top && createPortal(
         <div inert={stuck.shift < 0} style={{ transform: `translateY(${stuck.shift}px)` }} {...stylex.props(styles.stuck)}>
           <FileRow {...rowProps(top)} isOpen />
-        </div>
+        </div>,
+        stuck.scroller,
       )}
       {!isOneFile && files.map((file) =>
         closed.has(file.path) ? (

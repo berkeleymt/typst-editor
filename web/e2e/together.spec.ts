@@ -94,6 +94,7 @@ test("undo still works after a look at the file's history", async ({ startSessio
   await alice.page.getByRole('button', { name: 'File history' }).click()
   const commit = alice.page.getByRole('row', { name: 'Change main.typ, other.typ' })
   await commit.click()
+  await alice.page.getByRole('link', { name: 'Open changes' }).click()
   await alice.page.getByRole('tab', { name: /^main.typ/ }).click()
   await alice.goToEndOf(2)
   await alice.undo()
@@ -133,7 +134,7 @@ test('leaving a file takes your cursor out of it', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await alice.typeAtEndOf(1, ' one')
-  const cursors = bob.page.locator('.cm-ySelectionCaret')
+  const cursors = bob.page.locator('.cm-colleague')
   await expect(cursors).toHaveCount(1)
   await alice.switchTo('other.typ')
   await expect(cursors).toHaveCount(0)
@@ -147,7 +148,7 @@ test('everyone sees each other\'s cursors again right after a reconnect', async 
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await alice.goToEndOf(1)
   await bob.goToEndOf(2)
-  const seenBy = (person: typeof alice) => person.page.locator('.cm-ySelectionCaret')
+  const seenBy = (person: typeof alice) => person.page.locator('.cm-colleague')
   await expect(seenBy(alice)).toHaveCount(1)
   await expect(seenBy(bob)).toHaveCount(1)
   await bob.goOffline()
@@ -449,6 +450,7 @@ for (const place of ['a commit is open', 'only the preview is shown']) {
     if (place === 'a commit is open') {
       await page.getByRole('button', { name: 'File history' }).click()
       await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+      await page.getByRole('link', { name: 'Open changes' }).click()
       await expect(page.getByRole('article')).toBeVisible()
     } else {
       await page.getByRole('button', { name: 'Show only the preview' }).click()
