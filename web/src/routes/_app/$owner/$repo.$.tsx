@@ -941,6 +941,33 @@ function Workspace({ slug }: { slug: string }) {
     </LinkButton>
   )
 
+  const commitPanel = {
+    slug,
+    branch,
+    changes,
+    renames,
+    isSaving: isUnsaved,
+    form: commitForm,
+    onForm: setCommitForm,
+    selected: isUncommittedOpen ? jump.path : null,
+    onSelect: showChanges,
+    hrefOf: hrefOfChanges,
+    onResolve: resolve,
+    resolveLabel,
+    onCommitted: () => {
+      close(changesOf('now'))
+      setHistoryFilters(null)
+      if (!isUncommittedOpen) setIsCommitting(false)
+    },
+    onHeld: openUncommittedList,
+    onOpenAt: (path: string, line: number | null) => {
+      openAt({ path, line: line ?? 1, column: 1 }, 'now')
+      setHistoryFilters(null)
+      if (isSameAddress(fileIn('now', path), address)) setIsCommitting(false)
+    },
+    hrefAt: (path: string, line: number | null) => hrefTo(fileIn('now', path), line ? { line, column: 1 } : {}),
+  }
+
   function changesPane() {
     if (!openCommit) {
       if (!sessionId) {
@@ -959,6 +986,7 @@ function Workspace({ slug }: { slug: string }) {
             session={session}
             socket={socket}
             jump={jump}
+            commitPanel={commitPanel}
             savedView={savedView!}
             marks={allMarks}
             vimKeys={vim}
@@ -1079,34 +1107,7 @@ function Workspace({ slug }: { slug: string }) {
         changes={
           joinedId && joined && (changedCount > 0 || isUnsaved)
             ? (autoFocus) => (
-                <ChangesPanel
-                  autoFocus={autoFocus}
-                  slug={slug}
-                  session={joined}
-                  branch={branch}
-                  changes={changes}
-                  renames={renames}
-                  isSaving={isUnsaved}
-                  form={commitForm}
-                  onForm={setCommitForm}
-                  selected={isUncommittedOpen ? jump.path : null}
-                  onSelect={showChanges}
-                  hrefOf={hrefOfChanges}
-                  onResolve={resolve}
-                  resolveLabel={resolveLabel}
-                  onCommitted={() => {
-                    close(changesOf('now'))
-                    setHistoryFilters(null)
-                    if (!isUncommittedOpen) setIsCommitting(false)
-                  }}
-                  onHeld={openUncommittedList}
-                  onOpenAt={(path, line) => {
-                    openAt({ path, line: line ?? 1, column: 1 }, 'now')
-                    setHistoryFilters(null)
-                    if (isSameAddress(fileIn('now', path), address)) setIsCommitting(false)
-                  }}
-                  hrefAt={(path, line) => hrefTo(fileIn('now', path), line ? { line, column: 1 } : {})}
-                />
+                <ChangesPanel {...commitPanel} flush autoFocus={autoFocus} session={joined} />
               )
             : null
         }

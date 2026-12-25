@@ -6,7 +6,6 @@ import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem } f
 import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
 import { type HistoryFilter, type LogEntry, logQuery, totalLines } from '@/lib/history'
-import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Avatar } from '@/ui/avatar'
 import { Button } from '@/ui/button'
 import { EmptyState, Spinner } from '@/ui/feedback'
@@ -15,7 +14,7 @@ import { RowLink } from '@/ui/link'
 import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
-import { type CommitForm, picksOf } from '@/workspace/changes-panel'
+import type { CommitForm } from '@/workspace/changes-panel'
 import { LineCounts } from '@/ui/line-counts'
 import { uncommittedPaths } from '@/workspace/use-file-change'
 import { CommitFiles } from './commit-files'
@@ -76,27 +75,7 @@ export type WorkingCopy = {
   form: CommitForm
 }
 
-/** What the next commit would be called: what was typed, or a draft of it. */
-function useDescription(slug: string, { session, form }: WorkingCopy) {
-  const renames = new Map(session.changes.flatMap((c) => (c.kind === 'renamed' ? [[c.path, c.from] as const] : [])))
-  const { picked } = picksOf(session, renames, form)
-  const typed = firstLine(form.typed)
-  const { text } = useDraftedDescription({ slug, session, paths: typed ? [] : picked })
-  return { typed, draft: firstLine(text) }
-}
-
 type LogCommit = Extract<LogEntry, { kind: 'commit' }>
-
-const firstLine = (text: string | null) => text?.trim().split('\n')[0] ?? ''
-
-function WorkingTitle({ slug, working }: { slug: string; working: WorkingCopy }) {
-  const { typed, draft } = useDescription(slug, working)
-  return (
-    <span title={typed || draft || undefined} {...stylex.props(shared.grow, shared.truncate, !typed && !!draft && styles.quiet)}>
-      {typed || draft || 'Uncommitted changes'}
-    </span>
-  )
-}
 
 const WORKING_COPY = 'working-copy'
 
@@ -211,7 +190,7 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
             {graph?.hasLine && <path d={`M${laneX(graph.start)} 19V30`} />}
             <circle cx={laneX(graph?.start ?? 0)} cy={15} r={4} />
           </svg>
-          {paths.length > 0 ? <WorkingTitle slug={slug} working={working} /> : <span {...stylex.props(shared.grow, shared.truncate, styles.quiet)}>{title}</span>}
+          <span {...stylex.props(shared.grow, shared.truncate, paths.length === 0 && styles.quiet)}>{title}</span>
           {paths.length > 0 && isAll && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
         </RowLink>
       </GridListItem>

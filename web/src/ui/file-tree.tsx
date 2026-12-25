@@ -25,6 +25,8 @@ const styles = stylex.create({
   tree: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingInline: 6 },
   rows: { flexGrow: 1, minHeight: 0, overflow: 'auto', paddingBottom: 12 },
   bareRows: { paddingTop: TOP, scrollPaddingTop: TOP },
+  // The header is taller than its text, which is space enough.
+  underTitle: { paddingTop: 0, scrollPaddingTop: 0 },
   row: {
     display: 'flex',
     alignItems: 'center',
@@ -36,7 +38,7 @@ const styles = stylex.create({
   },
   person: { display: 'grid', flexShrink: 0 },
   bareTree: { paddingInline: 8 },
-  guide: (depth: number) => ({ position: 'absolute', insetBlock: 0, left: 13 + depth * 14, width: 1, backgroundColor: color.line }),
+  guide: (depth: number, start: number) => ({ position: 'absolute', insetBlock: 0, left: start + 7 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
   selected: { backgroundColor: color.pressed, color: color.ink, fontWeight: 500 },
   /** Where the dragged row would go: a folder with all that is in it, or everything. */
@@ -58,8 +60,6 @@ const styles = stylex.create({
   // Bold is wider, and there is little room for the name here.
   selectedTicked: { fontWeight: 400 },
   ticked: { paddingRight: 6 },
-  // The checkboxes are in line with the one in the header.
-  tickedTree: { paddingInlineEnd: 2 },
   // As much room as there is goes to the name.
   tickedMark: { marginLeft: -3 },
   tick: { display: 'grid', placeItems: 'center', width: 14, height: 14, marginRight: 4, flexShrink: 0 },
@@ -243,6 +243,8 @@ function nameOfChange(change: ChangeKind, { name }: TreeNode, from?: string) {
 
 export function FileTree({ title, heading, actions, files, selected, changes, renames, errors, people, ticks, details, notes, canEdit, storageKey, lastRevealed, onReveal, startOpen = false, flush, bare, goTo, onWent, onSelect, hrefOf, onPoint, onKeep, onCreate, onRename, onDuplicate, onDownload, onHistory, onDelete, onDiscard, onUpload, emptyFolders = none, onCreateFolder, insertImage }: Props) {
   const [naming, setNaming] = useState<Naming | null>(null)
+  // With checkboxes, the arrows are in line with the title.
+  const start = ticks ? 1 : bare ? 6 : 4
   // The folders that are not as they start.
   const [toggled, setToggled] = useState(() => storedFolders(storageKey))
   const saved = useRef(toggled)
@@ -589,9 +591,9 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
                 <RowLink
                   href={node.children || isNaming ? undefined : hrefOf?.(node.path)}
                   title={ticks && [node.path, notes?.get(node.path)].filter(Boolean).join('\n')}
-                  styles={[styles.content, ticks && styles.ticked, styles.indent(level, bare ? 6 : 4)]}
+                  styles={[styles.content, ticks && styles.ticked, styles.indent(level, start)]}
                 >
-                  {bare && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth))} />)}
+                  {bare && Array.from({ length: level - 1 }, (_, depth) => <span key={depth} {...stylex.props(styles.guide(depth, start))} />)}
                   {node.children ? (
                     <Button slot="chevron" className={cls(styles.chevron)}>
                       <ChevronRight size={12} {...stylex.props(styles.chevronIcon, isExpanded && styles.open)} />
@@ -650,7 +652,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         )}
       </PaneHeader>
       <div
-        {...stylex.props(styles.tree, bare && styles.bareTree, ticks && styles.tickedTree)}
+        {...stylex.props(styles.tree, bare && styles.bareTree)}
         onContextMenu={openMenu}
         onDragStartCapture={(e) => {
           const id = idAt(e.target)
@@ -699,7 +701,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
             aria-label={title}
             // Without a way to rename, nothing can move.
             dragAndDropHooks={onRename && dragAndDropHooks}
-            className={cls(styles.rows, bare && styles.bareRows, dropDir === '' && styles.dropTop)}
+            className={cls(styles.rows, bare && styles.bareRows, ticks && !flush && styles.underTitle, dropDir === '' && styles.dropTop)}
             onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
             items={nodes}
             dependencies={[files, emptyFolders, changes, renames, errors, people, naming, ticks, details, notes, menuRow, dropDir, canEdit, hrefOf]}

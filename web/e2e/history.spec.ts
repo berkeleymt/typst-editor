@@ -289,22 +289,14 @@ test("a file moved out of a folder is among the folder's uncommitted edits", asy
   await expect(working(page)).toBeVisible()
 })
 
-test('the uncommitted edits are listed by their drafted description, or the one typed', async ({ startSession }) => {
+test("the uncommitted edits aren't named like a commit, whatever their message will be", async ({ startSession }) => {
   const [alice] = await startSession(FILES, 'Alice')
   const { page } = alice
-  await page.route('**/draft', (route) => route.fulfill({ json: { text: 'Shorten the handbook\n\nDrop the door times.' } }))
   await alice.open('main.typ')
   await alice.replace('main.typ', '= Handbook\n')
-  await openList(page)
-  const top = versions(page).getByRole('row').first()
-  await expect(top).toHaveText('Shorten the handbook1 file')
-
-  await top.click()
-  const panel = page.getByRole('group', { name: 'Changes', exact: true })
-  await panel.getByLabel('What changed').fill('Keep only the title')
-  await page.keyboard.press('Escape')
-  await openList(page)
-  await expect(top).toHaveText('Keep only the title1 file')
+  const changes = await alice.openChanges()
+  await changes.getByLabel('What changed').fill('Keep only the title')
+  await expect(versions(page).getByRole('row').first()).toHaveText('Uncommitted changes1 file')
 })
 
 test('a link to an old saved copy opens it', async ({ startSession, server }) => {

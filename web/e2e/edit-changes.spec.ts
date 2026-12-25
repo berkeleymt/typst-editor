@@ -871,3 +871,34 @@ test('going to a line in the changes counts the lines of the file the cursor is 
   await goTo('3', 'Third')
   await goTo('-1', 'Second')
 })
+
+test('the header says who changed how much, and commits from its menu', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'One.\n', 'notes.typ': 'Two.\n' }, 'Alice', 'Bob')
+  const { page } = alice
+  await bob.replace('notes.typ', 'Two!\n')
+  await alice.open('main.typ')
+  await openChanges(alice, { 'main.typ': 'One.\nMore.\n' })
+  const header = page.locator('header').filter({ hasText: 'changed file' })
+  await expect(header).toContainText('Alice and Bob')
+  await expect(header).toContainText('2 changed files')
+  await expect(header.getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
+
+  await header.getByRole('button', { name: 'Commit' }).click()
+  const menu = page.getByRole('dialog', { name: 'Commit' })
+  await expect(menu.getByLabel('What changed')).toBeFocused()
+  await menu.getByRole('checkbox', { name: 'notes.typ' }).press('Escape')
+  await expect(menu).toBeHidden()
+
+  await header.getByRole('button', { name: 'Commit' }).click()
+  await menu.getByRole('checkbox', { name: 'notes.typ' }).locator('xpath=ancestor::label').click()
+  await menu.getByLabel('What changed').fill('Say more')
+  await menu.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(menu).toBeHidden()
+  await expect(page.getByText('Committed to main')).toBeVisible()
+
+  await bob.open('notes.typ')
+  await openChanges(bob, { 'notes.typ': 'Two!\n' })
+  const rest = bob.page.locator('header').filter({ hasText: '1 changed file' })
+  await expect(rest).toContainText('Bob')
+  await expect(rest).not.toContainText('Alice')
+})
