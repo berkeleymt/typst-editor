@@ -328,6 +328,43 @@ test('in a file, joining lines and going to a bracket pass over removed lines', 
   }
 })
 
+test('in the changes, text in brackets ends in its own file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '#f(\n  old)\n', 'b.typ': 'b1\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': '#f(\n  new\n', 'b.typ': 'b2)\n' }
+  await openChanges(alice, files)
+  await line(alice, '  new').click()
+  await page.keyboard.type('di(')
+  // Something that is saved after it.
+  await line(alice, 'b2)').click()
+  await page.keyboard.type('0x')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('2)\n')
+  expect(await alice.savedText('a.typ')).toBe(files['a.typ'])
+})
+
+test('joining lines leaves the cursor on a character, and visual mode', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  for (const [text, keys, after] of [
+    ['ab\n\ncd\n', 'Jx', 'a\ncd\n'],
+    ['ab\ncd\nef\n', 'VJx', 'b\ncd\nef\n'],
+    ['ab\ncd\nef\n', 'VjJx', 'abcd\nef\n'],
+  ]) {
+    await test.step(keys, async () => {
+      expect((await page.context().request.put(`${alice.session.api}/files/a.typ`, { data: text })).ok()).toBe(true)
+      await expect.poll(() => alice.text()).toBe(text)
+      await alice.content.locator('.cm-line').first().click()
+      await page.keyboard.type(`gg0${keys}`)
+      await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+      await expect(page.getByText('NORMAL')).toBeVisible()
+    })
+  }
+})
+
 for (const view of ['the changes', 'a file']) {
   test(`in ${view}, ddp on a removed line pastes it into the file`, async ({ startSession }) => {
     const [alice] = await startSession({ 'a.typ': 'a1\na2\na3\na4\n', 'b.typ': '' }, 'Alice')

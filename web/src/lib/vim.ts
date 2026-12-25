@@ -84,8 +84,10 @@ CodeMirror.prototype.findMatchingBracket = function (pos, options) {
   return { to: end && typeof to === 'number' && placeAt(sections, to)?.offset === end.from ? this.posFromIndex(to) : undefined }
 }
 CodeMirror.prototype.scanForBracket = function (pos, ...rest) {
-  if (isRemoved(this, pos.line)) return scanForBracket.call(this, pos, ...rest)
-  const current = Object.create(this, { getLine: { value: (line: number) => (isRemoved(this, line) ? '' : this.getLine(line)) } }) as CodeMirror
+  const sections = this.cm6.state.field(sectionsIn, false)
+  const own = sections && placeOfLine(sections, pos.line + 1)
+  if (!own) return scanForBracket.call(this, pos, ...rest)
+  const current = Object.create(this, { getLine: { value: (line: number) => (placeOfLine(sections, line + 1)?.path === own.path ? this.getLine(line) : '') } }) as CodeMirror
   return scanForBracket.call(current, pos, ...rest)
 }
 
@@ -274,7 +276,11 @@ Vim.defineAction('joinLines', (cm: CodeMirror, { repeat, keepSpaces }: { repeat:
     if (index > start && isEdge(sections, line.from)) break
     if (!isRemoved(cm, index)) lines.push(line)
   }
-  if (vim.visualMode) Vim.exitVisualMode(cm as Parameters<typeof Vim.exitVisualMode>[0], false)
+  if (vim.visualMode) {
+    Vim.exitVisualMode(cm as Parameters<typeof Vim.exitVisualMode>[0], false)
+    // It leaves the selection, which would start visual mode again.
+    cm.setCursor(start, 0)
+  }
   // Refused, saying why.
   if (isRemoved(cm, start)) view.dispatch({ changes: { from: doc.line(start + 1).to, insert: ' ' }, userEvent: 'input' })
   if (lines.length < 2 || isRemoved(cm, start)) return
@@ -284,6 +290,9 @@ Vim.defineAction('joinLines', (cm: CodeMirror, { repeat, keepSpaces }: { repeat:
   })
   const all = view.state.changes(changes)
   view.dispatch({ changes: all, selection: { anchor: all.mapPos(changes.at(-1)!.from, -1) }, userEvent: 'input' })
+  // On the last character, not after it.
+  const { line, ch } = cm.posFromIndex(view.state.selection.main.head)
+  cm.setCursor(line, Math.min(ch, Math.max(cm.getLine(line).length - 1, 0)))
 })
 
 type ChangeArgs = { linewise?: boolean; registerName?: string }
