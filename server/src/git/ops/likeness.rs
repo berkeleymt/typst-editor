@@ -118,29 +118,29 @@ impl<'r> Likeness<'r> {
 
     /// The same, or `None` if that is less than `least`.
     fn at_least(&self, a: Entry, b: Entry, least: f64) -> Result<Option<f64>> {
-        let alike = if !is_same_kind(a, b) {
-            0.
-        } else if a.0 == b.0 {
-            1.
-        } else if let (Some(x), Some(y)) = (self.read(a)?, self.read(b)?) {
-            let known = self.compared.borrow().get(&(a.0, b.0)).copied();
-            let share = |same: usize| 2. * same as f64 / (x.lines.len() + y.lines.len()) as f64;
-            match known {
-                Some(alike) => alike,
-                // Comparing line by line is slow, and most pairs have nothing in common.
-                None if share(in_both(&x.lines, &y.lines)) < least => return Ok(None),
-                None => {
-                    let hunks = line_hunks(&x.content, &y.content)?;
-                    let gone: usize = hunks.iter().map(|(old, _)| old.len()).sum();
-                    let alike = share(x.lines.len() - gone);
-                    self.compared.borrow_mut().insert((a.0, b.0), alike);
-                    alike
-                }
-            }
-        } else {
-            0.
+        let enough = |alike: f64| Ok((alike >= least).then_some(alike));
+        if !is_same_kind(a, b) {
+            return enough(0.);
+        }
+        if a.0 == b.0 {
+            return enough(1.);
+        }
+        if let Some(alike) = self.compared.borrow().get(&(a.0, b.0)) {
+            return enough(*alike);
+        }
+        let (Some(x), Some(y)) = (self.read(a)?, self.read(b)?) else {
+            return enough(0.);
         };
-        Ok((alike >= least).then_some(alike))
+        let share = |same: usize| 2. * same as f64 / (x.lines.len() + y.lines.len()) as f64;
+        // Comparing line by line is slow, and most pairs have nothing in common.
+        if share(in_both(&x.lines, &y.lines)) < least {
+            return Ok(None);
+        }
+        let hunks = line_hunks(&x.content, &y.content)?;
+        let gone: usize = hunks.iter().map(|(old, _)| old.len()).sum();
+        let alike = share(x.lines.len() - gone);
+        self.compared.borrow_mut().insert((a.0, b.0), alike);
+        enough(alike)
     }
 
     /// The files that moved between two versions: each one and its new name are

@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::Result;
@@ -28,21 +28,20 @@ pub fn uses(
         .into_iter()
         .map(|f| f.path)
         .collect();
-    let mut packages = HashMap::new();
+    let mut packages: HashMap<PackageSpec, Vec<String>> = HashMap::new();
     let mut uses = Uses::new();
     for (path, strings) in strings {
         let roots = BTreeSet::from(["", package_root(path, &paths)]);
         let mut used = BTreeSet::new();
         for string in strings {
             let found = match string.parse::<PackageSpec>() {
-                Ok(spec) if spec.namespace == "local" => match packages.get(&spec) {
-                    Some(known) => Clone::clone(known),
-                    None => {
+                Ok(spec) if spec.namespace == "local" => {
+                    if !packages.contains_key(&spec) {
                         let files = package_files(repo, commit, &spec)?;
-                        packages.insert(spec, files.clone());
-                        files
+                        packages.insert(spec.clone(), files);
                     }
-                },
+                    packages[&spec].clone()
+                }
                 _ => roots
                     .iter()
                     .filter_map(|root| resolve(root, path, string))
@@ -85,22 +84,18 @@ fn package_root<'a>(path: &'a str, paths: &HashSet<String>) -> &'a str {
 
 /// The path `named` leads to from the file at `from`, or `None` if it leaves `root`.
 fn resolve(root: &str, from: &str, named: &str) -> Option<String> {
-    let within = from.strip_prefix(root)?.trim_start_matches('/');
+    let within = Path::new(from).strip_prefix(root).ok()?;
+    let mut path = PathBuf::new();
     // Joining a path that starts with `/` starts over, as Typst does at the root.
-    let joined = Path::new(within).parent()?.join(named);
-    let mut parts: Vec<&str> = Vec::new();
-    for part in joined.components() {
+    for part in within.parent()?.join(named).components() {
         match part {
-            Component::Normal(name) => parts.push(name.to_str()?),
-            Component::ParentDir => drop(parts.pop()?),
+            Component::Normal(name) => path.push(name),
+            Component::ParentDir if !path.pop() => return None,
             _ => {}
         }
     }
-    let path = parts.join("/");
-    Some(match root {
-        "" => path,
-        _ => format!("{root}/{path}"),
-    })
+    let path = Path::new(root).join(path);
+    path.to_str().map(str::to_owned)
 }
 
 /// Where a `@local` package keeps its files: `packages/<name>/<version>`, or
