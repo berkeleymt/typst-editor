@@ -416,7 +416,7 @@ impl Answer {
 }
 
 impl Person {
-    async fn redirect(&self, url: &str) -> String {
+    pub async fn redirect(&self, url: &str) -> String {
         let response = self.http.get(url).send().await.unwrap();
         assert!(
             response.status().is_redirection(),
