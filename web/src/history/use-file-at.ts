@@ -45,12 +45,12 @@ export function useUncounted(slug: string, entry: LogEntry, files: ChangedFile[]
   }, [entry.kind, files, isLoading, now.data, old.data])
 }
 
-/** What to show of a file of an entry, which is only read here. */
-export function useFileAt(slug: string, entry: LogEntry, file: ChangedFile): FinishedFile {
+/** What to show of a file of an entry, which is only read here; `isRead` is whether to load it yet. */
+export function useFileAt(slug: string, entry: LogEntry, file: ChangedFile, isRead = true): FinishedFile {
   const { isWhole, before, now } = useMemo(() => sidesOf(entry, file), [entry, file])
   const { path } = file
-  const old = useQuery({ ...contentQuery(slug, before?.commit ?? '', before?.path ?? ''), enabled: !!before })
-  const next = useQuery({ ...contentQuery(slug, now?.commit ?? '', now?.path ?? ''), enabled: !!now })
+  const old = useQuery({ ...contentQuery(slug, before?.commit ?? '', before?.path ?? ''), enabled: isRead && !!before })
+  const next = useQuery({ ...contentQuery(slug, now?.commit ?? '', now?.path ?? ''), enabled: isRead && !!now })
   const message = (old.error ?? next.error)?.message
   return useMemo((): FinishedFile => {
     const id = (now ?? before)!
