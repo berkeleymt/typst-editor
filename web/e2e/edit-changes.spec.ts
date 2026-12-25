@@ -870,3 +870,34 @@ test('going to a line in the changes counts the lines of the file the cursor is 
   await goTo('3', 'Third')
   await goTo('-1', 'Second')
 })
+
+test('a click right after scrolling to the top only places the cursor', async ({ startSession }) => {
+  const rows = (word: string) => Array.from({ length: 60 }, (_, i) => `${word} ${i}\n`).join('')
+  const [alice] = await startSession({ 'main.typ': rows('Old') }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.replaceText(rows('New'))
+  await (await alice.openChanges()).getByRole('row', { name: 'main.typ', exact: true }).click()
+  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes', exact: true })
+  await expect(buffer.getByText('Old 3', { exact: true })).toBeVisible()
+  await page.mouse.move(700, 420)
+  await page.mouse.wheel(0, 600)
+  const scrollTop = () => buffer.evaluate((content) => content.closest('.cm-scroller')!.scrollTop)
+  await expect.poll(scrollTop).toBeGreaterThan(300)
+  await expect(buffer).not.toBeFocused()
+  await page.waitForTimeout(500)
+
+  // The browser tells about scrolling a frame later, so this presses the button before that.
+  await buffer.evaluate((content) => {
+    content.closest('.cm-scroller')!.scrollTop = 0
+    const line = [...content.querySelectorAll('.cm-line')].find(({ textContent }) => textContent === 'Old 3')!
+    const { left, top, height } = line.getBoundingClientRect()
+    const at = { bubbles: true, cancelable: true, button: 0, detail: 1, clientX: left + 20, clientY: top + height / 2 }
+    line.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }))
+    line.dispatchEvent(new MouseEvent('mouseup', at))
+  })
+  expect(await scrollTop()).toBe(0)
+  await expect(buffer).toBeFocused()
+  expect(await page.evaluate(() => getSelection()!.toString())).toBe('')
+  await expect(page.locator('.cm-activeLine')).toHaveText('Old 3')
+})
