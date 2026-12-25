@@ -19,6 +19,7 @@ use super::ops::RemoteError;
 const NOT_INSTALLED: &str =
     "the repository wasn't found, or the editor's GitHub App isn't installed on it";
 const API: &str = "https://api.github.com";
+const UNREACHABLE: &str = "GitHub couldn't be reached";
 /// Installation tokens last an hour; get a new one well before that.
 const TOKEN_LIFETIME: Duration = Duration::from_secs(50 * 60);
 
@@ -26,6 +27,7 @@ pub struct GithubApp {
     app_id: String,
     key: EncodingKey,
     http: reqwest::Client,
+    api: String,
     /// Per `owner/name`: a token and when to stop using it.
     tokens: Mutex<HashMap<String, (String, SystemTime)>>,
 }
@@ -48,12 +50,14 @@ struct AccessToken {
 }
 
 impl GithubApp {
-    pub fn new(app_id: String, private_key_pem: &str) -> Result<Self> {
+    /// Gives up on a request that takes longer than `timeout`.
+    pub fn new(app_id: String, private_key_pem: &str, timeout: Duration) -> Result<Self> {
         Ok(Self {
             app_id,
             key: EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
                 .context("GITHUB_APP_PRIVATE_KEY is not an RSA private key in PEM form")?,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder().timeout(timeout).build()?,
+            api: API.to_owned(),
             tokens: Mutex::default(),
         })
     }
@@ -71,7 +75,8 @@ impl GithubApp {
         let jwt = self.jwt(now)?;
         let installation: Installation = self
             .get_json(
-                self.http.get(format!("{API}/repos/{repo}/installation")),
+                self.http
+                    .get(format!("{}/repos/{repo}/installation", self.api)),
                 &jwt,
             )
             .await
@@ -84,7 +89,8 @@ impl GithubApp {
                 }
             })
             .with_context(|| format!("is the GitHub App installed on {repo}?"))?;
-        let url = format!("{API}/app/installations/{}/access_tokens", installation.id);
+        let (api, id) = (&self.api, installation.id);
+        let url = format!("{api}/app/installations/{id}/access_tokens");
         let access: AccessToken = self.get_json(self.http.post(url), &jwt).await?;
 
         self.tokens.lock().unwrap().insert(
@@ -115,14 +121,50 @@ impl GithubApp {
         request: reqwest::RequestBuilder,
         jwt: &str,
     ) -> Result<T> {
-        let response = request
+        let request = request
             .bearer_auth(jwt)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "bmt-typst-editor")
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(serde_json::from_slice(&response.bytes().await?)?)
+            .header("User-Agent", "bmt-typst-editor");
+        let answer = async { request.send().await?.error_for_status()?.bytes().await };
+        let answer = answer.await.map_err(|e| {
+            let is_silent = e.status().is_none();
+            let e = anyhow::Error::new(e);
+            if is_silent {
+                e.context(RemoteError::Unreachable(UNREACHABLE))
+            } else {
+                e
+            }
+        })?;
+        Ok(serde_json::from_slice(&answer)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_silent_github_is_given_up_on() {
+        // Takes connections, and never answers.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let app = GithubApp {
+            app_id: "1".into(),
+            key: EncodingKey::from_secret(b"unused").unwrap(),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_millis(200))
+                .build()
+                .unwrap(),
+            api: format!("http://{}", listener.local_addr().unwrap()),
+            tokens: Mutex::default(),
+        };
+        let request = app.http.get(&app.api);
+        let asked = app.get_json::<Installation>(request, "jwt");
+        let asked = tokio::time::timeout(Duration::from_secs(10), asked).await;
+        let failed = asked.expect("gives up").err().expect("no answer");
+        assert!(matches!(
+            failed.downcast_ref(),
+            Some(RemoteError::Unreachable(UNREACHABLE))
+        ));
     }
 }
