@@ -25,15 +25,20 @@ export function layOut(entries: LogEntry[], working: string | undefined, hasMore
   if (isKnown) lanes[start] = working
 
   const taken = () => lanes.flatMap((id, lane) => (id ? [lane] : []))
+  /** The first one beside the default branch's that leads nowhere, as all of those after the last do. */
   const free = () => {
-    const lane = lanes.findIndex((id, i) => i > 0 && !id)
-    return lane === -1 ? Math.max(lanes.length, 1) : lane
+    let lane = 1
+    while (lanes[lane]) lane++
+    return lane
   }
 
   const rows = entries.map((entry, i): GraphRow => {
     const above = taken()
     const isLast = i === entries.length - 1 && !hasMore
-    if (entry.kind === 'saved') return { lane: free(), above, below: isLast ? [] : above, joining: [], free: free() }
+    if (entry.kind === 'saved') {
+      const lane = free()
+      return { lane, above, below: isLast ? [] : above, joining: [], free: lane }
+    }
     const waiting = above.filter((lane) => lanes[lane] === entry.id)
     const lane = entry.aside ? (waiting.find((at) => at > 0) ?? free()) : 0
     const joining = waiting.filter((at) => at !== lane)

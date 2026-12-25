@@ -5,7 +5,7 @@ import type * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
 import type { User } from '../lib/colleagues'
-import { type BufferFile, type FrozenText, unixLines } from '../lib/diff-buffer'
+import { type BufferFile, type FrozenText, type LiveText, unixLines } from '../lib/diff-buffer'
 import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
 import type { LiveFile, SessionSocket } from '../lib/live'
@@ -84,7 +84,6 @@ export type LiveSourceHandle = {
 }
 
 type LiveProps = EditorOptions & {
-  /** Show the versions in conflict beside each other instead of the text. */
   /** Shows the conflicts in the text beside each other, or that their markers are broken. */
   sideBySide: 'whole' | 'broken' | null
   handle?: Ref<LiveSourceHandle>
@@ -121,37 +120,35 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, on
   })
   // tinymist starts when the first Typst file is opened.
   const language = useMemo(() => (path.endsWith('.typ') ? typstLanguages(socket.workspace, socket.sessionId) : []), [socket, path])
-  const { file, state } = useLiveFile(socket, path, onMoved)
+  const { live, state } = useLiveFile(socket, path, onMoved)
   const connection = useSyncExternalStore(socket.subscribe, socket.getConnection)
-  const text = state === 'ready' ? file?.text : null
-  const awareness = state === 'ready' ? file?.awareness : null
-  const document = state === 'ready' ? file?.document?.id : null
 
   const before = useMemo((): FrozenText | null => (typeof original === 'string' ? { id: { path: base.path, commit: base.commit }, text: unixLines(original) } : null), [original, base.path, base.commit])
   const user = useUser()
   const files = useMemo(
-    (): BufferFile[] | null => (text && awareness && document ? [{ path, canEdit: true, now: { id: { document }, text, awareness, excerpts: 'all' }, ...(before ? { kind: 'changed', before } : { kind: 'same' }) }] : null),
-    [path, text, awareness, document, before],
+    (): BufferFile[] | null => (live ? [{ path, canEdit: true, now: { ...live, excerpts: 'all' }, ...(before ? { kind: 'changed', before } : { kind: 'same' }) }] : null),
+    [path, live, before],
   )
 
   useEffect(() => {
-    if (!text) return
-    onLiveText({ path, text })
+    if (!live) return
+    onLiveText({ path, text: live.text })
     return () => onLiveText(null)
-  }, [onLiveText, path, text])
+  }, [onLiveText, path, live])
 
   if (state === 'gone') return <NotText path={path} />
   if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
   return (
-    files && (
+    files &&
+    live && (
       <div {...stylex.props(styles.live)}>
         {/* Kept, as picking a side is an edit there, and to come back to it as it was. */}
         <div {...stylex.props(styles.fill, sideBySide && styles.hidden)}>
-          <DiffBuffer key={document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} onEdit={onEdit} />
+          <DiffBuffer key={live.id.document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} onEdit={onEdit} />
         </div>
-        {sideBySide && text && (
+        {sideBySide && (
           <div {...stylex.props(styles.fill)}>
-            <SideBySide text={text} isBroken={sideBySide === 'broken'} onKeep={(line, keep) => editor.current?.settle(line, keep)} />
+            <SideBySide text={live.text} isBroken={sideBySide === 'broken'} onKeep={(line, keep) => editor.current?.settle(line, keep)} />
           </div>
         )}
       </div>
@@ -177,6 +174,8 @@ function SideBySide({ text, isBroken, onKeep }: { text: Y.Text; isBroken: boolea
   return <Conflicts text={now} onKeep={onKeep} />
 }
 
+const never = () => () => {}
+
 /** A file of the session, open for as long as the component is there. */
 export function useLiveFile(socket: SessionSocket, path: string | null, onMoved: (to: string) => void) {
   const file = useResource(
@@ -185,14 +184,18 @@ export function useLiveFile(socket: SessionSocket, path: string | null, onMoved:
     [socket, path],
   )
   const state = useSyncExternalStore(
-    file?.subscribe ?? (() => () => {}),
+    file?.subscribe ?? never,
     () => file?.state ?? 'loading',
   )
   const moved = useEffectEvent((to: string) => onMoved(to))
   useEffect(() => {
     if (state === 'moved' && file?.movedTo) moved(file.movedTo)
   }, [state, file])
-  return { file, state }
+  const text = file?.text ?? null
+  const awareness = file?.awareness ?? null
+  const document = file?.document?.id ?? null
+  const live = useMemo<LiveText | null>(() => (text && awareness && document ? { id: { document }, text, awareness } : null), [text, awareness, document])
+  return { file, state, live }
 }
 
 /** Notices that a file is renamed while something else is in the editor's place. */

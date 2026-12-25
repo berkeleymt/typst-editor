@@ -26,7 +26,10 @@ const why: Record<LeftoverReason, string> = {
 /** The texts from a workspace that couldn't be sent. */
 export function useLeftovers(slug: string): Leftover[] {
   const all = useSyncExternalStore(leftovers.subscribe, () => leftovers.all)
-  return useMemo(() => all.filter((leftover) => leftovers.of(slug).includes(leftover)), [all, slug])
+  return useMemo(() => {
+    void all
+    return leftovers.of(slug)
+  }, [all, slug])
 }
 
 /** Each with the whole file as this tab last had it, until it is dismissed. */
