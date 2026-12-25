@@ -76,6 +76,8 @@ function base64(bytes: Uint8Array) {
   return btoa(binary)
 }
 
+const contentOf = (bytes: Uint8Array) => ({ type: 'ok', content: base64(bytes) })
+
 async function read(path: string) {
   try {
     let bytes = packages.files.get(path)
@@ -85,7 +87,7 @@ async function read(path: string) {
       if (!response.ok) throw new Error(`${response.status}`)
       bytes = new Uint8Array(await response.arrayBuffer())
     }
-    return { type: 'ok', content: base64(bytes) }
+    return contentOf(bytes)
   } catch (error) {
     return { type: 'err', error: String(error) }
   }
@@ -96,15 +98,9 @@ const reading = new Set<Promise<void>>()
 /** How many times tinymist has asked for files. */
 let asked = 0
 
-async function sendFiles(paths: string[], isSync: boolean, texts = new Map<string, string>()) {
+async function sendFiles(paths: string[], isSync: boolean, contentAt: (path: string) => object = read) {
   if (paths.length === 0) return
-  const inserts = await Promise.all(
-    paths.map(async (path) => {
-      const text = texts.get(path)
-      const content = text === undefined ? await read(path) : { type: 'ok', content: base64(new TextEncoder().encode(text)) }
-      return { uri: toTinymist(path), content }
-    }),
-  )
+  const inserts = await Promise.all(paths.map(async (path) => ({ uri: toTinymist(path), content: await contentAt(path) })))
   await server.on_request('tinymist/fsChange', { inserts, removes: [], isSync })
   pump()
 }
@@ -160,6 +156,22 @@ function forTinymist(message: Rpc): Rpc {
   return { ...message, params: { ...params, textDocument: { ...textDocument, uri: toTinymist(pathOf(textDocument.uri)) } } }
 }
 
+/**
+ * Asks until the answer needed no files that tinymist had not read yet, like
+ * imports and their imports, or packages that started to download.
+ */
+async function withFilesRead(ask: () => Promise<unknown>) {
+  await packages.settled()
+  for (let tries = 0; tries < 8; tries++) {
+    const before = asked
+    const result = await ask()
+    const downloaded = await packages.settled()
+    if (!downloaded && asked === before && reading.size === 0) return result
+    await Promise.all(reading)
+  }
+  return ask()
+}
+
 async function fromPage(message: Rpc) {
   if (message.method === undefined) return // a reply to a request we never forward
   if (message.id === undefined) {
@@ -177,19 +189,7 @@ async function fromPage(message: Rpc) {
     pump()
     return result
   }
-  const waits = NEEDS_PACKAGES.has(message.method)
-  if (waits) await packages.settled()
-  let before = asked
-  let result = await ask()
-  // Answering may have needed files tinymist had not read yet, like imports
-  // and their imports, or packages that started to download.
-  for (let tries = 0; waits && tries < 8; tries++) {
-    const downloaded = await packages.settled()
-    if (!downloaded && asked === before && reading.size === 0) break
-    await Promise.all(reading)
-    before = asked
-    result = await ask()
-  }
+  let result = await (NEEDS_PACKAGES.has(message.method) ? withFilesRead(ask) : ask())
   if (message.method === 'textDocument/definition') {
     // tinymist finds nothing with the cursor right after a name at the end of a line.
     const { position, ...rest } = message.params as { position: { line: number; character: number } }
@@ -201,39 +201,42 @@ async function fromPage(message: Rpc) {
   post(isError(result) ? { jsonrpc: '2.0', id: message.id, error: result } : { jsonrpc: '2.0', id: message.id, result })
 }
 
+async function start() {
+  await quiet()
+  await init({ module_or_path: fetchKept(wasmUrl) })
+  await quiet()
+  server = new TinymistLanguageServer({
+    sendEvent: (event: number) => {
+      pendingEvents.push(event)
+      queueMicrotask(pump)
+    },
+    sendRequest: fromServer,
+    sendNotification: ({ method, params }: { method: string; params: unknown }) => {
+      // Its log is noisy and its diagnostics duplicate the preview's.
+      if (method !== 'tmLog') post({ jsonrpc: '2.0', method, params })
+    },
+    resolveFn: resolvePackage,
+  })
+}
+
+async function handle(data: string | Setup | Refresh | Closed) {
+  if (typeof data === 'string') return fromPage(forTinymist(JSON.parse(data)))
+  if ('setup' in data) {
+    filesUrl = data.setup.filesUrl
+    return start()
+  }
+  if ('closed' in data) {
+    const path = pathOf(data.closed.uri)
+    given.add(path)
+    return sendFiles([path], false, () => contentOf(new TextEncoder().encode(data.closed.text)))
+  }
+  workspaceFiles = new Set(data.files)
+  const changed = data.refresh.map((path) => ROOT + path)
+  return sendFiles(changed.filter((path) => watched.has(path) || given.has(path)), false)
+}
+
 // Messages are handled one at a time, in order, once the server is up.
 let queue: Promise<unknown> = Promise.resolve()
-self.onmessage = (event: MessageEvent<string | Setup | Refresh | Closed>) => {
-  const data = event.data
-  queue = queue
-    .then(async () => {
-      if (typeof data === 'string') return fromPage(forTinymist(JSON.parse(data)))
-      if ('closed' in data) {
-        const path = pathOf(data.closed.uri)
-        given.add(path)
-        return sendFiles([path], false, new Map([[path, data.closed.text]]))
-      }
-      if ('refresh' in data) {
-        workspaceFiles = new Set(data.files)
-        const changed = new Set(data.refresh)
-        return sendFiles([...new Set([...watched, ...given])].filter((path) => path.startsWith(ROOT) && changed.has(path.slice(ROOT.length))), false)
-      }
-      filesUrl = data.setup.filesUrl
-      await quiet()
-      await init({ module_or_path: fetchKept(wasmUrl) })
-      await quiet()
-      server = new TinymistLanguageServer({
-        sendEvent: (event: number) => {
-          pendingEvents.push(event)
-          queueMicrotask(pump)
-        },
-        sendRequest: fromServer,
-        sendNotification: ({ method, params }: { method: string; params: unknown }) => {
-          // Its log is noisy and its diagnostics duplicate the preview's.
-          if (method !== 'tmLog') post({ jsonrpc: '2.0', method, params })
-        },
-        resolveFn: resolvePackage,
-      })
-    })
-    .catch((error) => console.error('tinymist', error))
+self.onmessage = ({ data }: MessageEvent<string | Setup | Refresh | Closed>) => {
+  queue = queue.then(() => handle(data)).catch((error) => console.error('tinymist', error))
 }

@@ -69,13 +69,8 @@ function unsentIn({ by, doc }: SessionWorkspace['files'][number]) {
 /** The files that are typed in or asked about in an editor. */
 class SessionWorkspace extends Workspace implements Texts {
   files: (WorkspaceFile & { by: OpenText })[] = []
-  private versions = new Map<string, number>()
-
-  private nextVersion(uri: string) {
-    const version = (this.versions.get(uri) ?? -1) + 1
-    this.versions.set(uri, version)
-    return version
-  }
+  /** Counts the texts sent of all files together, so one that is opened again never goes back. */
+  private version = 0
 
   syncFiles() {
     return this.files.flatMap((file) => {
@@ -83,7 +78,7 @@ class SessionWorkspace extends Workspace implements Texts {
       if (changes.empty) return []
       const update = { changes, file, prevDoc: file.doc }
       file.doc = changes.apply(file.doc)
-      file.version = this.nextVersion(file.uri)
+      file.version = this.version++
       return [update]
     })
   }
@@ -95,7 +90,7 @@ class SessionWorkspace extends Workspace implements Texts {
   openText(path: string, text: OpenText) {
     if (this.fileAt(path)) return
     const uri = uriOf(path)
-    const file = { uri, languageId: 'typst', version: this.nextVersion(uri), doc: Text.of(text.now().split('\n')), by: text, getView: () => null }
+    const file = { uri, languageId: 'typst', version: this.version++, doc: Text.of(text.now().split('\n')), by: text, getView: () => null }
     this.files.push(file)
     this.client.didOpen(file)
   }
@@ -125,19 +120,12 @@ function start(key: string, filesUrl: string): Server {
   const turn = after(PREVIEW_MOUNT_MS).then(() => Promise.race([previewStarted(), after(PREVIEW_START_MS)]))
   const send = (message: string | Setup | Refresh | Closed) => void turn.then(() => worker.postMessage(message))
   send({ setup: { filesUrl } })
-  const handlers = new Map<(value: string) => void, (event: MessageEvent<string>) => void>()
+  const handlers = new Set<(message: string) => void>()
+  worker.onmessage = ({ data }: MessageEvent<string>) => handlers.forEach((handler) => handler(data))
   const transport: Transport = {
     send,
-    subscribe(handler) {
-      const listener = (event: MessageEvent<string>) => handler(event.data)
-      handlers.set(handler, listener)
-      worker.addEventListener('message', listener)
-    },
-    unsubscribe(handler) {
-      const listener = handlers.get(handler)
-      if (listener) worker.removeEventListener('message', listener)
-      handlers.delete(handler)
-    },
+    subscribe: (handler) => void handlers.add(handler),
+    unsubscribe: (handler) => void handlers.delete(handler),
   }
   const client = new LSPClient({
     rootUri: ROOT,

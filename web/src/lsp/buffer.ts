@@ -33,9 +33,10 @@ export type Texts = {
   pathOf: (uri: string) => string | null
 }
 
-type Edit = { range: Range } | { insert: Range; replace: Range }
-type Item = { textEdit?: Edit; additionalTextEdits?: { range: Range }[] }
-type Completions = { items: Item[]; itemDefaults?: { editRange?: Range | { insert: Range; replace: Range } } }
+/** The client tells the server that it takes no edits with a separate range to insert at. */
+type Edit = { range: Range }
+type Item = { textEdit?: Edit; additionalTextEdits?: Edit[] }
+type Completions = { items: Item[]; itemDefaults?: { editRange?: Range } }
 type Location = { uri: string; range: Range }
 
 /** A Typst file that can be typed in at this place, and where in it. */
@@ -58,25 +59,20 @@ function shownIn(sections: Section[], path: string, from: number, to: number) {
 /** Drops completions that would also change something that isn't shown. */
 function completionsIn(answer: Completions | Item[], shown: (range: Range) => Range | null): Completions | null {
   const { items, itemDefaults, ...rest } = Array.isArray(answer) ? { items: answer } : answer
-  const editIn = (edit: Range | Edit): Range | Edit | null => {
-    if ('start' in edit) return shown(edit)
-    if ('insert' in edit) {
-      const [insert, replace] = [shown(edit.insert), shown(edit.replace)]
-      return insert && replace && { ...edit, insert, replace }
-    }
+  const editIn = (edit: Edit): Edit | null => {
     const range = shown(edit.range)
     return range && { ...edit, range }
   }
-  const editRange = itemDefaults?.editRange && editIn(itemDefaults.editRange)
+  const editRange = itemDefaults?.editRange && shown(itemDefaults.editRange)
   if (editRange === null) return null
   return {
     ...rest,
-    itemDefaults: itemDefaults && { ...itemDefaults, editRange: editRange as Range | undefined },
+    itemDefaults: itemDefaults && { ...itemDefaults, editRange },
     items: items.flatMap((item) => {
-      const textEdit = item.textEdit && (editIn(item.textEdit) as Edit | null)
-      const more = item.additionalTextEdits?.map((edit) => editIn(edit) as { range: Range } | null)
-      if (textEdit === null || more?.includes(null)) return []
-      return { ...item, textEdit, additionalTextEdits: more as { range: Range }[] | undefined }
+      const textEdit = item.textEdit && editIn(item.textEdit)
+      const additionalTextEdits = item.additionalTextEdits?.flatMap((edit) => editIn(edit) ?? [])
+      const isWhole = textEdit !== null && additionalTextEdits?.length === item.additionalTextEdits?.length
+      return isWhole ? { ...item, textEdit, additionalTextEdits } : []
     }),
   }
 }
@@ -130,8 +126,9 @@ function clientFor(client: LSPClient, texts: Texts) {
   /** In the buffer, if it is shown there. The one who asked may have typed since. */
   function locationNow(location: Location, before: Section[]): Location {
     const path = texts.pathOf(location.uri)
-    const [then, now] = path === null ? [] : [textAt(before, path), textAt(sectionsNow(), path)]
-    if (path === null || then === undefined || now === undefined) return location
+    if (path === null) return location
+    const [then, now] = [textAt(before, path), textAt(sectionsNow(), path)]
+    if (then === undefined || now === undefined) return location
     const offset = moverBetween(then, now)(offsetAt(Text.of(then.split('\n')), location.range.start))
     const at = shownIn(sectionsNow(), path, offset, offset)
     if (!at) return location
