@@ -173,6 +173,8 @@ const OUTDATED_AFTER_MS = 600
 const SWITCH_WITHIN_MS = 300
 
 const startWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+const send = (worker: Worker | null, message: ToWorker) => worker?.postMessage(message)
+const treeOf = (filesUrl: string, files: FileEntry[]): ToWorker => ({ type: 'tree', filesUrl, files: files.map(({ path, blob }) => ({ path, blob })) })
 
 const ZOOM_STEP = 1.2
 const MIN_ZOOM = 0.25
@@ -219,20 +221,23 @@ const styles = stylex.create({
 const isSame = (a: Target, b: Target) => a.main === b.main && a.version === b.version
 
 /** What the preview shows, all of it about one document. */
-type Showing = { target: Target } & (
-  | { state: 'waiting' }
-  | { state: 'drawn'; sheets: Sheet[]; problems: Problem[] }
-  /** It doesn't compile. `sheets` are from when it last did, if it has. */
-  | { state: 'broken'; sheets: Sheet[] | null; problems: Problem[] }
-)
+type Showing = {
+  target: Target
+  /** Not compiled yet, compiled, or with errors. */
+  state: 'waiting' | 'drawn' | 'broken'
+  /** From when it last compiled, if it has. */
+  sheets: Sheet[] | null
+  problems: Problem[]
+}
 
 const NO_SHEETS: Sheet[] = []
 const NO_PROBLEMS: Problem[] = []
 
+const waitingFor = (target: Target): Showing => ({ target, state: 'waiting', sheets: null, problems: NO_PROBLEMS })
+
 /** The same document once it no longer compiles, or another one that never has. */
 function broken(before: Showing, target: Target, problems: Problem[]): Showing {
-  const sheets = before.state !== 'waiting' && isSame(before.target, target) ? before.sheets : null
-  return { target, state: 'broken', sheets, problems }
+  return { target, state: 'broken', sheets: isSame(before.target, target) ? before.sheets : null, problems }
 }
 
 const counted = (errors: Problem[]) => `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}`
@@ -284,6 +289,8 @@ function OutOfDate({ errors, file, onOpen, hrefOf }: ErrorsProps) {
 }
 
 export function Preview({ filesUrl, files, version, main, at, live, onClickPage, onEnterPages, reveal, onProblems, open, onOpenProblem, hrefOfProblem, canFix = true, isAlone = false, whenEmpty, actions }: Props) {
+  /** The document asked for, which `showing` may be behind. */
+  const target = useMemo(() => ({ main, version }), [main, version])
   const container = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker>(null)
   const latest = useRef(0)
@@ -305,19 +312,18 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
 
   // Another document takes the place of the one showing once it has compiled, or
   // when that takes long. Until then everything here is still about the old one.
-  const [showing, setShowing] = useState<Showing>({ target: { main, version }, state: 'waiting' })
-  const isCurrent = isSame(showing.target, { main, version })
-  if (!isCurrent && showing.state === 'waiting') setShowing({ target: { main, version }, state: 'waiting' })
+  const [showing, setShowing] = useState(() => waitingFor(target))
+  const isCurrent = isSame(showing.target, target)
+  if (!isCurrent && showing.state === 'waiting') setShowing(waitingFor(target))
   useEffect(() => {
     if (isCurrent) return
-    const target = { main, version }
     // It can have compiled just now, without having been drawn.
-    const giveWay = () => setShowing((before) => (isSame(before.target, target) ? before : { target, state: 'waiting' }))
+    const giveWay = () => setShowing((before) => (isSame(before.target, target) ? before : waitingFor(target)))
     const timer = window.setTimeout(giveWay, SWITCH_WITHIN_MS)
     return () => window.clearTimeout(timer)
-  }, [isCurrent, main, version])
-  const shownSheets = (showing.state !== 'waiting' && showing.sheets) || NO_SHEETS
-  const isBlank = useMemo(() => showing.state !== 'waiting' && !!showing.sheets && shownSheets.every((sheet) => !sheet.querySelector(DRAWN)), [showing, shownSheets])
+  }, [isCurrent, target])
+  const shownSheets = showing.sheets ?? NO_SHEETS
+  const isBlank = useMemo(() => !!showing.sheets?.every((sheet) => !sheet.querySelector(DRAWN)), [showing.sheets])
   useLayoutEffect(() => {
     sheets.current ??= new Sheets(container.current!)
     sheets.current.show(shownSheets)
@@ -337,16 +343,15 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
     }
     const startNext = () => {
       const starting = (next = startWorker())
-      const send = (message: ToWorker) => starting.postMessage(message)
-      const sendTree = () => send({ type: 'tree', filesUrl: source.current.filesUrl, files: source.current.files.map(({ path, blob }) => ({ path, blob })) })
+      const sendTree = () => send(starting, treeOf(source.current.filesUrl, source.current.files))
       starting.onerror = dropNext
       starting.onmessage = (event: MessageEvent<FromWorker>) => {
         const { data } = event
         if (data.type === 'ready') {
-          const { main, version, live } = source.current
+          const { target, live } = source.current
           sendTree()
-          if (live) send({ type: 'text', path: live.path, text: live.text.toString() })
-          send({ type: 'compile', id: latest.current, target: { main, version } })
+          if (live) send(starting, { type: 'text', path: live.path, text: live.text.toString() })
+          send(starting, { type: 'compile', id: latest.current, target })
         } else if (data.type === 'failed') {
           dropNext()
         } else if (data.type === 'compiled') {
@@ -361,7 +366,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
           receive(event)
         }
       }
-      send({ type: 'init' })
+      send(starting, { type: 'init' })
     }
     const stop = (message: string) => {
       window.clearTimeout(timer)
@@ -371,8 +376,8 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
       stopped.current = true
       setReady(false)
       setIsStarting(false)
-      const { main, version } = source.current
-      setShowing((before) => broken(before, { main, version }, [{ severity: 'error', message: `The preview failed: ${message}` }]))
+      const { target } = source.current
+      setShowing((before) => broken(before, target, [{ severity: 'error', message: `The preview failed: ${message}` }]))
       // What stopped it has been changed since.
       if (latest.current > compiling) revive.current()
     }
@@ -389,7 +394,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
       const { target, pages } = data
       const made = pages && sheets.current!.make(pages)
       // One for a document that was left in the meantime is not shown.
-      if (isSame(target, source.current)) {
+      if (isSame(target, source.current.target)) {
         const problems = data.diagnostics.map(toProblem)
         setIsStarting(false)
         setShowing((before) => (made ? { target, state: 'drawn', sheets: made, problems } : broken(before, target, problems)))
@@ -402,7 +407,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
       created.onmessage = receive
     }
     listen()
-    created.postMessage({ type: 'init' } satisfies ToWorker)
+    send(created, { type: 'init' })
     return () => {
       window.clearTimeout(timer)
       dropNext()
@@ -414,7 +419,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
 
   // Compiles once after everything that changed together has been sent: a new
   // worker must not compile the saved text before it has the live text.
-  const source = useRef({ filesUrl, files, main, version, live })
+  const source = useRef({ filesUrl, files, target, live })
   const scheduled = useRef(false)
   const compile = useRef(() => {
     if (scheduled.current) return
@@ -422,14 +427,13 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
     queueMicrotask(() => {
       scheduled.current = false
       if (stopped.current) return revive.current()
-      const { main, version } = source.current
       latest.current++
-      worker.current?.postMessage({ type: 'compile', id: latest.current, target: { main, version } } satisfies ToWorker)
+      send(worker.current, { type: 'compile', id: latest.current, target: source.current.target })
     })
   })
   useEffect(() => {
-    source.current = { filesUrl, files, main, version, live }
-  }, [filesUrl, files, main, version, live])
+    source.current = { filesUrl, files, target, live }
+  }, [filesUrl, files, target, live])
 
   // What a compile reads besides the live text. Saving the open file only catches
   // up with that text, so it changes nothing here.
@@ -441,13 +445,11 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
 
   // Saved files changed (an autosave, an upload, someone else's edit to another file).
   useEffect(() => {
-    if (!ready) return
-    const tree = files.map(({ path, blob }) => ({ path, blob }))
-    worker.current?.postMessage({ type: 'tree', filesUrl, files: tree } satisfies ToWorker)
+    if (ready) send(worker.current, treeOf(filesUrl, files))
   }, [ready, filesUrl, files])
   useEffect(() => {
     if (ready) compile.current()
-  }, [ready, filesUrl, saved, version, main])
+  }, [ready, filesUrl, saved, target])
 
   // The open file: recompile on every edit, ahead of the autosave.
   useEffect(() => {
@@ -459,14 +461,14 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
       return () => text.unobserve(changed)
     }
     const push = () => {
-      worker.current?.postMessage({ type: 'text', path, text: text.toString() } satisfies ToWorker)
+      send(worker.current, { type: 'text', path, text: text.toString() })
       compile.current()
     }
     push()
     text.observe(push)
     return () => {
       text.unobserve(push)
-      worker.current?.postMessage({ type: 'close', path } satisfies ToWorker)
+      send(worker.current, { type: 'close', path })
     }
   }, [ready, live])
 
@@ -523,8 +525,10 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
     }
     const observer = new ResizeObserver(() => {
       const scale = scaleNow()
+      // Hidden, or without pages.
+      if (!scale) return note()
       const sheet = spot && sheets.current?.all()[spot.page]
-      if (scale && spot && sheet && resized(scale)) {
+      if (spot && sheet && resized(scale)) {
         const { x, y } = middle()
         const box = sheet.getBoundingClientRect()
         view.scrollBy({
@@ -532,10 +536,8 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
           top: spot.atTop ? -view.scrollTop : box.top + spot.y * box.height - y,
         })
       }
-      if (scale) {
-        spot = null
-        setPercent(Math.round((scale / ACTUAL_SIZE) * 100))
-      }
+      spot = null
+      setPercent(Math.round((scale / ACTUAL_SIZE) * 100))
       note()
     })
     observer.observe(content)
@@ -587,7 +589,7 @@ export function Preview({ filesUrl, files, version, main, at, live, onClickPage,
     if (reveal) show(reveal)
   }, [reveal])
 
-  const problems = showing.state === 'waiting' ? NO_PROBLEMS : showing.problems
+  const { problems } = showing
   useEffect(() => onProblems?.(problems), [onProblems, problems])
   useEffect(() => () => onProblems?.([]), [onProblems])
   const errors = problems.filter((p) => p.severity === 'error')

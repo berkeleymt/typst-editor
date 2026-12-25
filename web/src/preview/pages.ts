@@ -44,8 +44,8 @@ export class PageDrawer {
     const renderer = await this.load()
     const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
     // `<svg …>`, what the pages share, each page, then a script we don't use.
-    const [head, ...pages] = svg.split(PAGE)
-    if (pages.length > 0) pages.push(pages.pop()!.replace(/<script[^]*$/, ''))
+    const [drawn] = svg.split('<script')
+    const [head, ...pages] = drawn.split(PAGE)
 
     const keys = new Map<string, string>()
     const order: string[] = []
