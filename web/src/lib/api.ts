@@ -28,6 +28,7 @@ import type { WorkspaceList } from './generated/WorkspaceList'
 import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 import { encodePath } from '@/typst/files'
+import { typedTextArrived } from './live'
 
 export class ApiError extends Error {
   status: number
@@ -47,7 +48,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Every request of the page goes through here, so that none about a session is answered without what was just typed in it. */
 export async function request(path: string, init?: RequestInit): Promise<Response> {
+  await typedTextArrived(path)
   const response = await fetch(path, init)
   if (!response.ok) {
     throw new ApiError(response.status, await response.json().catch(() => null), response.statusText)

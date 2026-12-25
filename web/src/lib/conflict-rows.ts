@@ -1,3 +1,4 @@
+import { compareParts } from './compare'
 import { conflictsIn } from './conflict-markers'
 import { type DiffRow, diffRows, type Line } from './diff-rows'
 
@@ -25,7 +26,7 @@ export function conflictRows(text: string): ConflictRow[] {
     const from = (line: Line | undefined, start: number) => line && { ...line, number: line.number + start - 1 }
     // Each line ends, so that an empty last one counts.
     const [ours, others] = sides.map((side) => side.map((line) => `${line}\n`).join(''))
-    for (const row of diffRows(ours, others)) rows.push({ same: row.same, before: from(row.before, mineAt), after: from(row.after, theirsAt) })
+    for (const row of diffRows(ours, others, compareParts)) rows.push({ same: row.same, before: from(row.before, mineAt), after: from(row.after, theirsAt) })
     mineAt += sides[0].length
     theirsAt += sides[1].length
     done = theirs
