@@ -7,21 +7,23 @@
 //! Never pushed. The server drops those of no more use as it starts, when no
 //! commit is waiting that was asked for before they got in. It names a commit with
 //! the session's base and the files that were sent, as the session had them,
-//! whose parents are the open commit they are from and the commit sent.
+//! whose parents are that base and the commit sent. Its message ends with what
+//! someone else had renamed of them on the branch, as JSON.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use git2::{Oid, Repository, Tree};
 use uuid::Uuid;
 
 use super::{
-    Document, Documents, Entry, Open, changed_files, delete_ref, editor_signature, file_at,
-    name_after, set_ref, then, tree_of, with_entries,
+    Document, Documents, Entry, Open, changed_files, delete_ref, editor_signature, entry_at,
+    file_at, folders_of, name_after, set_ref, then, tree_of, with_entries,
 };
 
 const SENT: &str = "refs/editor/sent/";
+const SUMMARY: &str = "Sent files\n\n";
 
 struct Sent {
     commit: Oid,
@@ -31,12 +33,13 @@ struct Sent {
 }
 
 /// Notes that `commit` is about to be pushed with the changed files `paths` of
-/// `open`, or all.
+/// `open`, or all, some of which are `renamed` in it.
 pub fn keep_sent(
     repo: &Repository,
     session: Uuid,
     open: Open,
     paths: Option<&[String]>,
+    renamed: &Documents,
     commit: Oid,
 ) -> Result<()> {
     let ours = tree_of(repo, open.id)?;
@@ -46,10 +49,16 @@ pub fn keep_sent(
         .filter(|path| paths.is_none_or(|paths| paths.contains(path)))
         .map(|path| (path.clone(), file_at(&ours, &path)))
         .collect();
+    let moved = files.iter().filter_map(|(path, _)| {
+        let to = name_after(renamed, path).filter(|to| to != path)?;
+        Some((path.clone(), to))
+    });
+    let moved: Vec<(String, String)> = moved.collect();
+    let message = format!("{SUMMARY}{}", serde_json::to_string(&moved)?);
     let tree = with_entries(repo, tree_of(repo, open.base)?, &files)?;
     let sig = editor_signature()?;
-    let parents = [&repo.find_commit(open.id)?, &repo.find_commit(commit)?];
-    let sent = repo.commit(None, &sig, &sig, "Sent files", &tree, &parents)?;
+    let parents = [&repo.find_commit(open.base)?, &repo.find_commit(commit)?];
+    let sent = repo.commit(None, &sig, &sig, &message, &tree, &parents)?;
     set_ref(repo, &format!("{SENT}{session}/{commit}"), sent, "push")
 }
 
@@ -76,24 +85,17 @@ fn landed(repo: &Repository, session: Uuid, before: Oid, main: Oid) -> Result<Ve
     };
     let mut landed = Vec::new();
     for (_, sent) in all_sent(repo, session)? {
-        let commit = sent.parent_id(1)?;
+        let (base, commit) = (sent.parent_id(0)?, sent.parent_id(1)?);
         if !has(main, commit)? || has(before, commit)? {
             continue;
         }
-        let open = Open::read(repo, sent.parent_id(0)?)?;
         let tree = sent.tree()?;
-        let files = changed_files(repo, open.base, sent.id())?.into_iter();
+        let files = changed_files(repo, base, sent.id())?.into_iter();
         let files = files.map(|file| (file.path.clone(), file_at(&tree, &file.path)));
-        let files: Vec<_> = files.collect();
-        // As when it was made. The sent files can be too unlike the renamed ones to tell.
-        let paths = files.iter().map(|(path, _)| path.clone()).collect();
-        let made_on = repo.find_commit(commit)?.parent_id(0)?;
-        let (_, renamed, _) = open.follow(repo, session, made_on, &paths)?;
-        let moved = paths.into_iter().filter_map(|path| {
-            let to = name_after(&renamed, &path).filter(|to| *to != path)?;
-            Some((path, to))
-        });
-        let moved = moved.collect();
+        let files = files.collect();
+        let message = sent.message()?;
+        let moved = message.strip_prefix(SUMMARY).context("not a sent commit")?;
+        let moved = serde_json::from_str(moved)?;
         let (since, _) = repo.graph_ahead_behind(main, commit)?;
         landed.push((
             Reverse(since),
@@ -118,6 +120,12 @@ pub(super) fn forget_sent(repo: &Repository, session: Uuid, main: Oid) -> Result
         }
     }
     Ok(())
+}
+
+/// Whether the file `from` can be called `path` with nothing else making way.
+fn is_free(tree: &Tree, path: &str, from: &str) -> bool {
+    let is_file = |folder: &str| folder != from && file_at(tree, folder).is_some();
+    entry_at(tree, path).is_none() && !folders_of(path).any(is_file)
 }
 
 fn with_moved<'r>(repo: &'r Repository, tree: Tree<'r>, from: &str, to: &str) -> Result<Tree<'r>> {
@@ -148,8 +156,13 @@ impl Open {
         for sent in &landed {
             base = with_entries(repo, base, &sent.files)?;
             for (from, to) in &sent.moved {
+                let is_here = file_at(&ours, from).is_some();
+                // Something else has the name by now: that is for the merge to settle.
+                if is_here && !is_free(&ours, to, from) {
+                    continue;
+                }
                 base = with_moved(repo, base, from, to)?;
-                if file_at(&ours, from).is_some() && file_at(&ours, to).is_none() {
+                if is_here {
                     ours = with_moved(repo, ours, from, to)?;
                     let step = Documents::from([(from.clone(), Document::MovedTo(to.clone()))]);
                     renamed = then(renamed, step);

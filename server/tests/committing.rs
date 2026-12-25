@@ -392,3 +392,61 @@ async fn a_file_renamed_after_a_lost_commit_is_not_there_twice() {
     assert_eq!(remote.read("draft.typ"), None);
     assert!(session.changes().await.is_empty());
 }
+
+/// The same where someone here makes a folder with that name meanwhile.
+#[tokio::test]
+async fn a_rename_on_the_branch_leaves_a_folder_made_during_a_commit() {
+    let (app, _daemon) = Daemon::start(&[]).await;
+    let text: String = (0..10).map(|i| format!("Line number {i}.\n")).collect();
+    let files = [("main.typ", "= Title\n"), ("draft.typ", &text)];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mine = format!("{text}Mine.\n");
+    session.write("draft.typ", mine.clone()).await.ok();
+
+    remote.hook("pre-receive", SLOW);
+    let meanwhile = async {
+        assert!(is_pushing(&app).await);
+        remote.rename("draft.typ", "chapter.typ", &text);
+        session
+            .write("chapter.typ/notes.typ", "Notes.\n")
+            .await
+            .ok();
+    };
+    let (answer, ()) = tokio::join!(session.commit("Mine"), meanwhile);
+    made(answer);
+    assert_eq!(remote.read("chapter.typ").unwrap(), mine);
+    let notes = session.read("chapter.typ/notes.typ").await.text();
+    assert_eq!(notes, "Notes.\n", "{}", session.view().await);
+}
+
+/// Many commits asked for during one push each have their own file, and take
+/// no longer for being many.
+#[tokio::test]
+async fn many_commits_can_wait_for_one() {
+    let (app, _daemon) = Daemon::start(&[]).await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let paths: Vec<String> = (0..16).map(|i| format!("{i}.typ")).collect();
+    for path in &paths {
+        session.write(path, "Mine.\n").await.ok();
+    }
+
+    remote.hook(
+        "pre-receive",
+        "#!/bin/sh\n[ -e started ] || { touch started; sleep 2; }\n",
+    );
+    let commits = paths.iter().map(async |path| {
+        made(session.commit_only(path, &[path.as_str()]).await);
+    });
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        futures_util::future::join_all(commits),
+    )
+    .await
+    .expect("every commit gets in");
+    assert_eq!(messages(&remote).len(), 17);
+    assert!(session.changes().await.is_empty());
+}

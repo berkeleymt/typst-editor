@@ -205,7 +205,8 @@ fn send(
     branch: &str,
     token: &ops::Token,
 ) -> anyhow::Result<Outcome> {
-    let chosen: BTreeSet<String> = paths.iter().flatten().cloned().collect();
+    let changed = ops::changed_files(r, open.base, open.id)?.into_iter();
+    let changed: BTreeSet<String> = changed.map(|file| file.path).collect();
     let mut sent = Vec::new();
     let mut failed = None;
     loop {
@@ -218,7 +219,7 @@ fn send(
             });
         }
         let head = ops::branch_head(r, branch)?;
-        let (now, renamed, landed) = open.follow(r, session, head, &chosen)?;
+        let (now, renamed, landed) = open.follow(r, session, head, &changed)?;
         if landed.is_some_and(|commit| sent.contains(&commit)) {
             return Ok(Ok(landed));
         }
@@ -239,7 +240,7 @@ fn send(
             // An earlier commit that nobody heard back about may have it all.
             return Ok(Ok(landed));
         };
-        ops::keep_sent(r, session, open, paths.as_deref(), commit)?;
+        ops::keep_sent(r, session, open, paths.as_deref(), &renamed, commit)?;
         match ops::push(r, branch, commit, token) {
             Ok(()) => return Ok(Ok(Some(commit))),
             Err(e) => {
