@@ -1,4 +1,4 @@
-import { compareLines } from './compare-lines'
+import { compareParts } from './compare'
 import { type BufferFile, type BufferLine, type Gap, linesOf, liveTextOf, quietRuns, type Source, sourceOf } from './diff-buffer'
 import type { ChangedLines } from './diff-rows'
 import { areSameParts } from './excerpts'
@@ -98,26 +98,28 @@ export function moverBetween(old: string, next: string): (offset: number) => num
   const lineEnd = old.indexOf('\n', edit.at + edit.remove)
   const after = lineEnd < 0 ? 0 : old.length - lineEnd
   const [before, now] = [old, next].map((text) => text.slice(from, text.length - after).split('\n'))
-  const parts = old && (before.length > 1 || now.length > 1) ? compareLines(before, now, 200) : null
-  if (!parts) return (offset) => moveThrough(offset, edit)
+  if (!old || (before.length === 1 && now.length === 1)) return (offset) => moveThrough(offset, edit)
 
   const textOf = (lines: string[]) => lines.map((line) => `${line}\n`).join('')
   /** Stretches of `old` up to `end`, and how places in each move. */
   const stretches: { end: number; by: number; edit: Edit }[] = [{ end: from, by: 0, edit: { at: from, remove: 0, insert: '' } }]
-  let [at, by] = [from, 0]
+  let [at, by, done] = [from, 0, 0]
   const add = (was: string, is: string) => {
     const change = editBetween(was, is)
     stretches.push({ end: at + was.length, by, edit: { ...change, at: at + change.at } })
     at += was.length
     by += is.length - was.length
   }
-  for (let i = 0; i < parts.length; i++) {
-    const { added, removed, value } = parts[i]
-    const text = textOf(value)
-    if (removed) add(text, parts[i + 1]?.added ? textOf(parts[++i].value) : '')
-    else if (added) add('', text)
-    else add(text, text)
+  const keep = (until: number) => {
+    const same = textOf(before.slice(done, until))
+    add(same, same)
   }
+  for (const { fromA, toA, fromB, toB } of compareParts(before, now)) {
+    keep(fromA)
+    add(textOf(before.slice(fromA, toA)), textOf(now.slice(fromB, toB)))
+    done = toA
+  }
+  keep(before.length)
   return (offset) => {
     const stretch = stretches.find(({ end }) => offset < end)
     return Math.min(stretch ? moveThrough(offset, stretch.edit) + stretch.by : offset + by, next.length)

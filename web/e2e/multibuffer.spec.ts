@@ -673,9 +673,9 @@ test.describe('changed words', () => {
     expect(words('aaa bbb\ndeleted line\nccc ddd\n', 'aaa BBB\nccc DDD\n')).toEqual([
       ['removed', 'bbb'],
       ['removed'],
-      ['removed'],
+      ['removed', 'ddd'],
       ['added', 'BBB'],
-      ['added'],
+      ['added', 'DDD'],
     ])
   })
 
