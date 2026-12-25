@@ -480,7 +480,7 @@ export const saying = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()
 /** Whose cursor is in a line. */
 export async function namesIn(line: Locator) {
   const { y, height } = (await line.boundingBox())!
-  return line.page().locator('.cm-colleague').evaluateAll(
+  return line.page().locator('.cm-colleagueRow').evaluateAll(
     (cursors, [top, bottom]) => cursors.filter((cursor) => {
       const box = cursor.getBoundingClientRect()
       return box.top < bottom && box.bottom > top
