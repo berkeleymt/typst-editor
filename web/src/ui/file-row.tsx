@@ -10,6 +10,12 @@ import { LineCounts } from './line-counts'
 import { cls, shared } from './styles'
 import { color, font, radius, text } from './tokens.stylex'
 
+/** How wide the line numbers are, for four digits. */
+export const NUMBERS = 54
+export const FOLDS = 15
+/** How far from the edge the text is. */
+export const BESIDE = NUMBERS + FOLDS
+
 /** How much higher a file's row is than a line of code: room around the bar, and in it. */
 export const ROW_SPACE = 10
 
@@ -20,8 +26,8 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     gap: 8,
-    paddingBlock: ROW_SPACE / 2,
-    paddingInlineStart: 'calc(var(--numbers) + 4px)',
+    height: `calc(1lh + ${ROW_SPACE}px)`,
+    paddingInlineStart: BESIDE + 4,
     paddingInlineEnd: 14,
     backgroundColor: color.panel,
     fontFamily: font.ui,
@@ -36,21 +42,21 @@ const styles = stylex.create({
     '--bar': { default: `var(--picked, ${color.currentLine})`, ':hover': `var(--picked, ${color.hover})` },
   },
   // Fills the line it is in, and goes over the line numbers beside it.
-  inLine: { position: 'absolute', insetBlock: 0, left: 'calc(-1 * var(--numbers))', right: 0 },
+  inLine: { position: 'absolute', top: 0, left: -BESIDE, right: 0 },
   bar: { position: 'absolute', insetBlock: 3, insetInline: 6, borderWidth: 1, borderStyle: 'solid', borderColor: `var(--edge, ${color.line})`, borderRadius: radius.control, backgroundColor: 'var(--bar)' },
-  arrow: { position: 'absolute', display: 'grid', placeItems: 'center', left: 'calc(var(--numbers) - 42px)', width: 18, height: '1lh', color: color.ink3 },
+  arrow: { position: 'absolute', display: 'grid', placeItems: 'center', left: BESIDE - 42, width: 18, height: '1lh', color: color.ink3 },
   open: { rotate: '90deg' },
-  icon: { position: 'absolute', left: 'calc(var(--numbers) - 19px)', width: 16, height: 16, color: color.ink3 },
-  // The folder's smaller text would make it a little higher than a line.
-  title: { position: 'relative', minWidth: 0, flexGrow: 1, height: '1lh' },
+  icon: { position: 'absolute', left: BESIDE - 19, width: 16, height: 16, color: color.ink3 },
+  title: { position: 'relative', minWidth: 0, flexGrow: 1 },
   name: { fontSize: text.body, fontWeight: 550 },
   folder: { marginInlineStart: 8, fontSize: text.small, color: color.ink3 },
   added: { color: color.ok },
   changed: { color: color.changed },
   deleted: { color: color.bad, textDecorationLine: 'line-through' },
-  end: { position: 'relative', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, height: '1lh', fontSize: text.small, color: color.ink3 },
+  end: { position: 'relative', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, fontSize: text.small, color: color.ink3 },
   actions: { display: 'flex', alignItems: 'center', gap: 4, cursor: 'default', opacity: { default: 'var(--actions)', ':focus-within': 1, '@media (hover: none)': 1 } },
-  keys: { display: 'var(--keys, none)' },
+  // Has its room when it doesn't show, too.
+  keys: { visibility: 'var(--keys, hidden)' },
 })
 
 /** How a file's name looks, by what happened to the file. */
@@ -105,14 +111,13 @@ export function FileRow({ file, isOpen, onToggle, onSelectTo, link, linkKeys, ac
       </span>
       <span {...stylex.props(styles.end)}>
         <span {...stylex.props(styles.actions)} onClick={(event) => event.stopPropagation()}>
+          {link && linkKeys && (
+            <span {...stylex.props(styles.keys)}>
+              <Kbd keys={linkKeys} />
+            </span>
+          )}
           {link && (
             <LinkButton size="xs" variant="ghost" aria-label={`${link.label} ${path}`} href={link.href} onFollow={link.follow}>
-              {/* Before the label, which then stays in place when they show. */}
-              {linkKeys && (
-                <span {...stylex.props(styles.keys)}>
-                  <Kbd keys={linkKeys} />
-                </span>
-              )}
               {link.label}
             </LinkButton>
           )}

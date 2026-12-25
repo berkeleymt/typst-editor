@@ -48,6 +48,7 @@ test('signing out leaves no document text in the browser', async ({ startSession
   // It has shown an earlier version too.
   await typing.page.getByRole('button', { name: 'File history' }).click()
   await typing.page.getByRole('row', { name: /^Change main\.typ/ }).click()
+  await typing.page.getByRole('link', { name: 'Open changes' }).click()
   await expect(typing.page.getByText('Secret problem').first()).toBeVisible()
   const earlier = typing.page.url()
   await typing.page.evaluate((url) => window.history.pushState({}, '', url), alice.session.page('main.typ'))
@@ -100,7 +101,7 @@ test("a cursor carries its person's name, whatever their browser says", async ({
   const claimed = () => bob.page.evaluate(async () => ((await (await fetch('/api/me')).json()) as { name: string }).name)
   expect(await claimed()).toBe('Oliver')
   await bob.goToEndOf(1)
-  const label = alice.page.locator('.cm-ySelectionInfo')
+  const label = alice.page.locator('.cm-colleagueName')
   await expect(label).toHaveCount(1)
   const name = ((await (await bob.page.context().request.get('/api/me')).json()) as { name: string }).name
   await expect(label).toHaveText(name)

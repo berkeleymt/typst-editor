@@ -10,6 +10,7 @@ const openCurrent = (page: Page) => page.getByRole('link', { name: 'Open current
 async function openCommit({ page }: Person, summary: string) {
   await page.getByRole('button', { name: /, history$/ }).click()
   await page.getByRole('dialog', { name: 'History' }).getByRole('row', { name: summary }).click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(page.getByRole('article', { name: summary })).toBeVisible()
 }
 
@@ -89,7 +90,7 @@ test("the files, search and preview are those of the open tab's commit", async (
   await expect(openCurrent(page)).toHaveCount(0)
   await expect(bar).toHaveCount(0)
   // Committing is still about what isn't committed now.
-  await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Change main\.typ, old\.typ 1 uncommitted change, history$/ })).toBeVisible()
   await alice.fileRow('old.typ').click()
   await expect(editor(page)).toHaveText('Walrus')
   await expect(tabs(page)).toHaveText([/main\.typ/, /old\.typ [0-9a-f]{7}/])

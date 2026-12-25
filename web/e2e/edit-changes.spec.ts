@@ -1,14 +1,12 @@
 /** Typing right in the "Uncommitted changes" tab. */
 import type { Page } from '@playwright/test'
 
-import { canType, expect, type Person, saying, test, withoutNames } from './support/fixtures.ts'
+import { canType, expect, namesIn, type Person, saying, test } from './support/fixtures.ts'
 
-const shown = async (page: Page) => {
-  const all = await page.locator('.cm-line').evaluateAll((lines) =>
+const shown = (page: Page) =>
+  page.locator('.cm-line').evaluateAll((lines) =>
     lines.map((line) => `${line.classList.contains('cm-diff-added') ? '+' : line.classList.contains('cm-diff-removed') ? '-' : ' '}${line.textContent}`),
   )
-  return all.map(withoutNames)
-}
 
 /** Opens the changes with these texts saved over the committed ones. */
 async function openChanges({ page, session }: Person, files: Record<string, string>, { isOffline = false } = {}) {
@@ -163,21 +161,26 @@ test("colleagues' cursors show in the changes, and yours to them", async ({ star
   const { page } = alice
   await alice.open('a.typ')
   await openChanges(alice, { 'a.typ': 'One\nTwo new\n', 'b.typ': 'Beta new\n' })
-  const names = (person: Person) => person.page.locator('.cm-ySelectionInfo')
+  const names = (person: Person) => person.page.locator('.cm-colleagueName')
   await bob.open('b.typ')
   await bob.goToEndOf(1)
   await expect(names(alice)).toHaveText('Bob')
   await expect(names(bob)).toHaveCount(0)
   const lineOf = (text: string) => page.locator('.cm-line.cm-diff-added').filter({ hasText: text })
-  await expect(lineOf('Beta new').locator('.cm-ySelectionInfo')).toHaveText('Bob')
+  await expect.poll(() => namesIn(lineOf('Beta new'))).toEqual(['Bob'])
   await bob.page.keyboard.press('Shift+Home')
-  await expect(page.locator('.cm-ySelection')).toHaveText('Beta new')
+  await expect(page.locator('.cm-colleagueText')).toHaveText('Beta new')
   // Only in the file it is in, right after what was typed.
   await line(page, 'Beta new').click()
   await page.keyboard.press('End')
   await page.keyboard.type('!')
   await expect(names(bob)).toHaveText('Alice')
-  await expect(bob.page.locator('.cm-line').first()).toHaveText(/^Beta new!\u2060+Alice/)
+  const typedTo = await bob.page.locator('.cm-line').first().evaluate((line) => {
+    const range = document.createRange()
+    range.selectNodeContents(line)
+    return range.getBoundingClientRect().right
+  })
+  expect((await bob.page.locator('.cm-colleague').boundingBox())!.x + 1).toBeCloseTo(typedTo, 0)
   await line(page, 'Two new').click()
   await expect(names(bob)).toHaveCount(0)
   await bob.switchTo('a.typ')
@@ -194,7 +197,7 @@ test("colleagues' cursors show in the changes, and yours to them", async ({ star
   await page.keyboard.press('ControlOrMeta+End')
   await page.keyboard.press('ControlOrMeta+Shift+Home')
   await expect(names(bob)).toHaveText('Alice')
-  await expect(bob.page.locator('.cm-ySelection, .cm-yLineSelection')).toHaveText(['One', 'Two new'])
+  await expect(bob.page.locator('.cm-colleagueText, .cm-colleagueLines')).toHaveText(['One', 'Two new'])
 
   await alice.switchTo('b.typ')
   await expect(names(bob)).toHaveCount(0)
@@ -580,7 +583,7 @@ test('what undo leaves without changes can be redone', async ({ startSession }) 
   await line(page, 'One more').click()
   await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(() => alice.savedText('a.typ')).toBe('One\n')
-  await expect(alice.page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+  await expect(alice.page.getByRole('button', { name: 'main 1 uncommitted change, history' })).toBeVisible()
   await page.keyboard.press('ControlOrMeta+Shift+Z')
   await expect.poll(() => alice.savedText('a.typ')).toBe('One more\n')
 })
@@ -765,6 +768,7 @@ test("undoing a commit's change while someone types in the changes keeps their t
   await bob.page.goto(bob.session.workspacePage)
   await bob.page.getByRole('button', { name: /, history$/ }).click()
   await bob.page.getByRole('row', { name: 'Ban watches' }).click()
+  await bob.page.getByRole('link', { name: 'Open changes' }).click()
   await bob.page.getByRole('article').getByRole('button', { name: 'Revert a.typ' }).click()
   await expect(line(alice.page, 'No phones.')).toBeVisible()
   expect(await alice.savedText('a.typ')).toBe(notes('No phones.', 'Be early. Please.'))
@@ -900,4 +904,52 @@ test('a click right after scrolling to the top only places the cursor', async ({
   await expect(buffer).toBeFocused()
   expect(await page.evaluate(() => getSelection()!.toString())).toBe('')
   await expect(page.locator('.cm-activeLine')).toHaveText('Old 3')
+})
+
+test('the header says who changed how much, and commits from its menu', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'One.\n', 'notes.typ': 'Two.\n' }, 'Alice', 'Bob')
+  const { page } = alice
+  await bob.replace('notes.typ', 'Two!\n')
+  await alice.open('main.typ')
+  await openChanges(alice, { 'main.typ': 'One.\nMore.\n' })
+  const header = page.locator('header').filter({ hasText: 'changed file' })
+  await expect(header).toContainText('Alice and Bob')
+  await expect(header).toContainText('2 changed files')
+  await expect(header.getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
+
+  await header.getByRole('button', { name: 'Commit' }).click()
+  const menu = page.getByRole('dialog', { name: 'Commit' })
+  await expect(menu.getByLabel('What changed')).toBeFocused()
+  await menu.getByRole('checkbox', { name: 'notes.typ' }).press('Escape')
+  await expect(menu).toBeHidden()
+
+  // Going to a file leaves the menu, which would be over it.
+  await header.getByRole('button', { name: 'Commit' }).click()
+  await menu.getByRole('row', { name: 'notes.typ' }).click()
+  await expect(menu).toBeHidden()
+
+  await page.setViewportSize({ width: 900, height: 800 })
+  const [face, count] = await Promise.all([header.locator('[aria-hidden]').first().boundingBox(), header.getByText('2 changed files').boundingBox()])
+  expect(face!.x + face!.width).toBeLessThanOrEqual(count!.x)
+  await expect(header.getByRole('button', { name: 'Commit' })).toBeInViewport({ ratio: 1 })
+  await header.getByRole('button', { name: 'Commit' }).click()
+  await menu.getByRole('checkbox', { name: 'notes.typ' }).locator('xpath=ancestor::label').click()
+  await menu.getByLabel('What changed').fill('Say more')
+  await menu.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(menu).toBeHidden()
+  await expect(page.getByText('Committed to main')).toBeVisible()
+
+  await bob.open('notes.typ')
+  await openChanges(bob, { 'notes.typ': 'Two!\n' })
+  const rest = bob.page.locator('header').filter({ hasText: '1 changed file' })
+  await expect(rest).toContainText('Bob')
+  await expect(rest).not.toContainText('Alice')
+})
+
+test('new line endings are not counted as changed lines', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One.\r\nTwo.\r\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await openChanges(alice, { 'main.typ': 'One.\nTwo.\nThree.\n' })
+  await expect(page.locator('header').filter({ hasText: '1 changed file' }).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
 })

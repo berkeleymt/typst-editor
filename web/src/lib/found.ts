@@ -5,7 +5,6 @@ import { fileUrlAt, json, request, sessionUrl } from './api'
 import type { LiveText, FrozenText } from './diff-buffer'
 import type { Shown } from './excerpts'
 import type { FileMatches } from './generated/FileMatches'
-import type { SessionSocket } from './live'
 
 type Part<T extends LiveText | FrozenText> = Pick<Shown<T>, 'id' | 'excerpts'>
 
@@ -33,11 +32,10 @@ export const MORE_MATCHES = 200
 const KEY = 'found'
 
 /** The files at `at`, a `sessionUrl` or a `commitUrl`, that have the words. After a commit, `base` is another one, and so is the list. */
-export const foundQuery = (at: string, base: string, { words, matchCase, wholeWord }: Words, socket: SessionSocket | null) =>
+export const foundQuery = (at: string, base: string, { words, matchCase, wholeWord }: Words) =>
   queryOptions({
     queryKey: [KEY, at, base, words, matchCase, wholeWord],
     queryFn: async (): Promise<Found> => {
-      await socket?.allArrived()
       const search = new URLSearchParams({ q: words, case: String(matchCase), word: String(wholeWord) })
       return { files: await json<FileMatches[]>(`${at}/matches?${search}`), limit: MORE_MATCHES }
     },

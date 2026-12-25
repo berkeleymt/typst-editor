@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { checkDocuments, type SessionView } from './api'
+import { checkDocuments, type SessionView, sessionUrl } from './api'
+import { typedTextArrived } from './live'
 
 type Chosen = { slug: string; session: SessionView; paths: string[]; isSaving: boolean }
 
@@ -44,16 +45,21 @@ export function useBrokenDocuments({ slug, session, paths, isSaving }: Chosen) {
   })
   const shown = chosen.length > 0 && data ? data.broken : []
 
-  /** Whether there are broken documents that aren't in `broken` yet; they are once this answers. A check that fails finds none. */
+  /** Whether there are broken documents that aren't in `broken` yet; they are once this answers. A check that fails finds none, but this fails if what was just typed can't be checked. */
   async function findsMore() {
     // Text still being saved isn't in `version` yet, but the commit would have it.
     let checked = isSaving ? undefined : queryClient.getQueryData<typeof data>(queryKey)
     if (!checked) {
       setIsWaiting(true)
-      await queryClient.cancelQueries({ queryKey })
-      checked = await checkDocuments(slug, session.id, chosen, AbortSignal.timeout(WAIT_MS)).catch(() => undefined)
-      if (checked) queryClient.setQueryData(queryKey, checked)
-      setIsWaiting(false)
+      try {
+        await queryClient.cancelQueries({ queryKey })
+        // Isn't part of the time that the check has.
+        await typedTextArrived(sessionUrl(slug, session.id))
+        checked = await checkDocuments(slug, session.id, chosen, AbortSignal.timeout(WAIT_MS)).catch(() => undefined)
+        if (checked) queryClient.setQueryData(queryKey, checked)
+      } finally {
+        setIsWaiting(false)
+      }
     }
     return !!checked?.broken.some(({ path }) => !shown.some((known) => known.path === path))
   }
