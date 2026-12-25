@@ -211,14 +211,16 @@ fn send(
     let mut failed = None;
     loop {
         // Start from what the remote has now.
-        if let Err(e) = ops::fetch(r, branch, token) {
-            return Err(match failed {
-                None => e,
-                Some(refused) if is_refused(&refused) => refused,
-                Some(_) => RemoteError::Unreachable(NO_ANSWER).into(),
-            });
-        }
-        let head = ops::branch_head(r, branch)?;
+        let head = match ops::fetch(r, branch, token) {
+            Ok(head) => head,
+            Err(e) => {
+                return Err(match failed {
+                    None => e,
+                    Some(refused) if is_refused(&refused) => refused,
+                    Some(_) => RemoteError::Unreachable(NO_ANSWER).into(),
+                });
+            }
+        };
         let (now, renamed, landed) = open.follow(r, session, head, &changed)?;
         if landed.is_some_and(|commit| sent.contains(&commit)) {
             return Ok(Ok(landed));
@@ -255,5 +257,8 @@ fn send(
 }
 
 fn is_refused(e: &anyhow::Error) -> bool {
-    matches!(e.downcast_ref(), Some(RemoteError::Refused(_)))
+    matches!(
+        e.downcast_ref(),
+        Some(RemoteError::Refused(_) | RemoteError::NoBranch(_))
+    )
 }
