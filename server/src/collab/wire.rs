@@ -208,7 +208,8 @@ pub fn cursor_as(update: &[u8], name: &str) -> Result<Option<Cursor>> {
     match &mut state {
         Value::Null => {}
         Value::Object(fields) => {
-            let user = fields.entry("user").or_insert_with(|| json!({}));
+            // No user is like one that is no object: both get a new one.
+            let user = fields.entry("user").or_insert(Value::Null);
             if !user.is_object() {
                 *user = json!({});
             }

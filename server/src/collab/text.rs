@@ -83,24 +83,28 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>> {
             .map(|(a, _)| a.len_utf8())
             .sum();
         let start = at + prefix;
-        if start > done {
-            delta.push(Delta::retain((start - done) as u32));
-        }
         // The new text goes in after the first removed character, so that text
         // someone typed offline right before or after the old text ends up on
         // the same side of the new text.
         let removed = &old[prefix..old.len() - suffix];
         let first = removed.chars().next().map_or(0, char::len_utf8);
         let inserted = &new[prefix..new.len() - suffix];
-        if first > 0 {
-            delta.push(Delta::Deleted(first as u32));
-        }
-        if !inserted.is_empty() {
-            delta.push(Delta::insert(inserted));
-        }
-        if removed.len() > first {
-            delta.push(Delta::Deleted((removed.len() - first) as u32));
-        }
+        // Each step covers this many bytes, and one that covers none is left out.
+        let steps = [
+            (start - done, Delta::retain((start - done) as u32)),
+            (first, Delta::Deleted(first as u32)),
+            (inserted.len(), Delta::insert(inserted)),
+            (
+                removed.len() - first,
+                Delta::Deleted((removed.len() - first) as u32),
+            ),
+        ];
+        delta.extend(
+            steps
+                .into_iter()
+                .filter(|(len, _)| *len > 0)
+                .map(|(_, step)| step),
+        );
         done = start + removed.len();
     }
     shared.apply_delta(&mut txn, delta);
