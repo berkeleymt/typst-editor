@@ -25,7 +25,7 @@ export function layOut(entries: LogEntry[], working: string | undefined, hasMore
   if (isKnown) lanes[start] = working
 
   const taken = () => lanes.flatMap((id, lane) => (id ? [lane] : []))
-  /** The first one beside the default branch's that leads nowhere, as all of those after the last do. */
+  /** The first unused lane. Lane 0 is the default branch's, and every lane past the end is unused. */
   const free = () => {
     let lane = 1
     while (lanes[lane]) lane++

@@ -76,9 +76,9 @@ export function Entry({ slug, entry, editor, openedFor, savedView, vimKeys, rela
   const isAsked = !!openedFor && !openedFor.isTab
   const atFirst = () => {
     const files = aboutFirst(filesOf(entry), isAbout)
-    const about = files.filter(isAbout).length
-    const open = Math.min(about || files.length, OPEN_AT_FIRST)
-    return { files, closed: new Set(files.slice(open).map(({ path }) => path)), jump: isAsked && about > 0 ? { path: files[0].path } : undefined }
+    const aboutCount = files.filter(isAbout).length
+    const openCount = Math.min(aboutCount || files.length, OPEN_AT_FIRST)
+    return { files, closed: new Set(files.slice(openCount).map(({ path }) => path)), jump: isAsked && aboutCount > 0 ? { path: files[0].path } : undefined }
   }
   const [{ files, closed, jump }, setList] = useState(() => {
     const view = savedView.view()

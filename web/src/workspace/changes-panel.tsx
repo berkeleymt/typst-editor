@@ -95,8 +95,10 @@ export function picksOf(session: SessionView, { left, leftBehind }: CommitForm) 
   const paths = uncommittedPaths(session)
   const allowed = session.changes.filter((c) => !clashing.has(c.path))
   const isLeft = (c: ChangedFile) =>
+    left.has(c.path) ||
+    (c.kind === 'deleted' && leftBehind.has(c.path)) ||
     // Someone else can rename a file after it was unticked.
-    left.has(c.path) || (c.kind === 'deleted' && leftBehind.has(c.path)) || (c.kind === 'renamed' && (left.has(c.from) || leftBehind.has(c.from)))
+    (c.kind === 'renamed' && (left.has(c.from) || leftBehind.has(c.from)))
   return { paths, clashing, allowed: allowed.map((c) => c.path), picked: allowed.filter((c) => !isLeft(c)).map((c) => c.path) }
 }
 
@@ -129,6 +131,7 @@ export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes,
     })
 
   const { paths, clashing, allowed, picked } = picksOf(session, form)
+  const onlyClashing = clashing.size === 1 ? nameOf([...clashing][0]) : null
   const notes = new Map<string, string>()
   for (const change of session.changes) if (change.kind === 'renamed') notes.set(change.path, `Was ${change.from}`)
   for (const path of clashing) notes.set(path, 'Resolve its conflict first')
@@ -222,18 +225,15 @@ export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes,
           hrefOf={hrefOf}
         />
       </div>
-      {clashing.size > 0 && (() => {
-        const only = clashing.size === 1 ? nameOf([...clashing][0]) : null
-        return (
-          <Banner tone="warn" action={allowed.length > 0 && <Button size="sm" onPress={onResolve}>{resolveLabel}</Button>}>
-            {session.unsettled.length === 0
-              ? `${only ? `${only} was` : `${clashing.size} files were`} also changed on ${branch}.`
-              : only
-                ? `${only} has a conflict.`
-                : `${clashing.size} files have conflicts.`}
-          </Banner>
-        )
-      })()}
+      {clashing.size > 0 && (
+        <Banner tone="warn" action={allowed.length > 0 && <Button size="sm" onPress={onResolve}>{resolveLabel}</Button>}>
+          {session.unsettled.length === 0
+            ? `${onlyClashing ? `${onlyClashing} was` : `${clashing.size} files were`} also changed on ${branch}.`
+            : onlyClashing
+              ? `${onlyClashing} has a conflict.`
+              : `${clashing.size} files have conflicts.`}
+        </Banner>
+      )}
       <div ref={formRef} {...stylex.props(styles.form)}>
         {allowed.length > 0 && (
           <TextField
