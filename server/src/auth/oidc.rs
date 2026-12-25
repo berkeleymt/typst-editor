@@ -28,8 +28,9 @@ type Client = CoreClient<
 >;
 
 pub struct Oidc {
-    /// Holds the issuer's signing keys as of the last discovery.
-    client: RwLock<Client>,
+    /// Holds the issuer's signing keys as of the last discovery. `None` until
+    /// someone needs the issuer: the server runs without it.
+    client: RwLock<Option<Client>>,
     http: reqwest::Client,
     registration: Registration,
 }
@@ -77,7 +78,7 @@ pub enum RefreshError {
 }
 
 impl Oidc {
-    pub async fn discover(config: &Config) -> Result<Self> {
+    pub fn new(config: &Config) -> Result<Self> {
         let http = reqwest::ClientBuilder::new()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(10))
@@ -89,21 +90,25 @@ impl Oidc {
             redirect_url: RedirectUrl::new(format!("{}/auth/callback", config.public_url))?,
         };
         Ok(Self {
-            client: RwLock::new(registration.discover(&http).await?),
+            client: RwLock::default(),
             http,
             registration,
         })
     }
 
-    fn client(&self) -> Client {
-        self.client.read().expect("not poisoned").clone()
+    async fn client(&self) -> Result<Client> {
+        let known = self.client.read().expect("not poisoned").clone();
+        match known {
+            Some(client) => Ok(client),
+            None => self.rediscover().await,
+        }
     }
 
     /// Reads the issuer's signing keys again. Dex replaces them every few
     /// hours, so a token signed with a key we haven't seen is expected.
     async fn rediscover(&self) -> Result<Client> {
         let client = self.registration.discover(&self.http).await?;
-        *self.client.write().expect("not poisoned") = client.clone();
+        *self.client.write().expect("not poisoned") = Some(client.clone());
         Ok(client)
     }
 
@@ -118,16 +123,17 @@ impl Oidc {
                 .claims(&client.id_token_verifier(), |_: Option<&Nonce>| Ok(()))
                 .map(|_| ()),
         };
-        if check(&self.client()).is_ok() {
+        if check(&self.client().await?).is_ok() {
             return Ok(());
         }
         Ok(check(&self.rediscover().await?)?)
     }
 
-    pub fn authorize(&self) -> AuthRequest {
+    pub async fn authorize(&self) -> Result<AuthRequest> {
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let (url, state, nonce) = self
             .client()
+            .await?
             .authorize_url(
                 CoreAuthenticationFlow::AuthorizationCode,
                 CsrfToken::new_random,
@@ -141,12 +147,12 @@ impl Oidc {
             .add_scope(Scope::new("offline_access".into()))
             .set_pkce_challenge(challenge)
             .url();
-        AuthRequest {
+        Ok(AuthRequest {
             url: url.into(),
             state: state.into_secret(),
             nonce: nonce.secret().clone(),
             pkce_verifier: verifier.into_secret(),
-        }
+        })
     }
 
     pub async fn redeem(
@@ -157,6 +163,7 @@ impl Oidc {
     ) -> Result<Tokens> {
         let response = self
             .client()
+            .await?
             .exchange_code(AuthorizationCode::new(code))?
             .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
             .request_async(&self.http)
@@ -175,6 +182,8 @@ impl Oidc {
         let unknown = RefreshError::Unknown;
         let response = self
             .client()
+            .await
+            .map_err(unknown)?
             .exchange_refresh_token(&RefreshToken::new(refresh_token))
             .map_err(|e| unknown(e.into()))?
             .request_async(&self.http)
