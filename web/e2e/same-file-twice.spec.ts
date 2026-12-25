@@ -179,6 +179,7 @@ test('coming back from a commit to the other tab with the same file is a jump to
   await openTwice(alice)
   await page.getByRole('button', { name: /, history$/ }).click()
   await page.getByRole('row', { name: 'Change main.typ' }).click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(page.getByRole('article')).toBeVisible()
   await tabs(page).nth(1).click()
   await seesActive(page, 1)

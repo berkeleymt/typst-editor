@@ -11,9 +11,17 @@ use super::Authors;
 #[derive(Debug, Clone)]
 pub struct DocumentNow {
     pub id: Uuid,
-    /// The file it is of now and, if this stores it anew, the document as in git
-    /// now. None if the file is gone or no longer text.
-    pub file: Option<(String, Option<Vec<u8>>)>,
+    /// Its file now; none if the file is gone or no longer text.
+    pub file: Option<FileNow>,
+}
+
+/// A live document's file after a change to its session's files.
+#[derive(Debug, Clone)]
+pub struct FileNow {
+    /// The file it is of now.
+    pub path: String,
+    /// The document as in git now, if this stores it anew.
+    pub snapshot: Option<Vec<u8>>,
 }
 
 /// Points the session at the open commit `to` instead of `from`, in one step
@@ -43,7 +51,7 @@ pub async fn replace_open_commit(
     );
 
     for document in documents {
-        let Some((path, snapshot)) = &document.file else {
+        let Some(file) = &document.file else {
             sqlx::query("DELETE FROM documents WHERE id = $1")
                 .bind(document.id)
                 .execute(&mut *tx)
@@ -54,11 +62,11 @@ pub async fn replace_open_commit(
             "UPDATE documents SET path = $2, snapshot = coalesce($3, snapshot) WHERE id = $1",
         )
         .bind(document.id)
-        .bind(path)
-        .bind(snapshot)
+        .bind(&file.path)
+        .bind(&file.snapshot)
         .execute(&mut *tx)
         .await?;
-        if snapshot.is_some() {
+        if file.snapshot.is_some() {
             sqlx::query("DELETE FROM document_updates WHERE document_id = $1")
                 .bind(document.id)
                 .execute(&mut *tx)

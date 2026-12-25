@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     collab::text::{self, set_text, unix_lines},
-    db::{self, Authors, DocumentNow},
+    db::{self, Authors, DocumentNow, FileNow},
     git::{
         RepoHandle, Repos,
         ops::{self, Documents},
@@ -67,18 +67,19 @@ pub async fn replace(
             documents: Vec::new(),
         });
     }
-    replace_with(
-        db,
-        repo,
-        session,
-        from,
-        to,
-        renamed,
-        by,
-        Authors::new(),
-        HashMap::new(),
-    )
-    .await
+    let edits = match by {
+        Some(by) => {
+            let changed = repo
+                .run(move |r| ops::changed_files(r, from.id, to.id))
+                .await?;
+            changed
+                .into_iter()
+                .map(|file| (file.path, by.clone()))
+                .collect()
+        }
+        None => Authors::new(),
+    };
+    replace_with(db, repo, session, from, to, renamed, edits, HashMap::new()).await
 }
 
 /// The same, where `to` has what was typed in the documents `saved`.
@@ -103,7 +104,6 @@ pub async fn replace_typed(
         from,
         to,
         Documents::new(),
-        None,
         edits,
         snapshots,
     )
@@ -111,8 +111,7 @@ pub async fn replace_typed(
 }
 
 /// `edits` are by the paths in `to`, and `typed` the snapshots of the documents
-/// with text that is new in it. If `by` is given, everything that differs from
-/// `from` in `to` is credited to them too.
+/// with text that is new in it.
 #[allow(clippy::too_many_arguments)]
 async fn replace_with(
     db: &PgPool,
@@ -121,18 +120,13 @@ async fn replace_with(
     from: ops::Open,
     to: ops::Open,
     renamed: Documents,
-    by: Option<String>,
-    mut edits: Authors,
+    edits: Authors,
     mut typed: HashMap<Uuid, Vec<u8>>,
 ) -> Result<Replaced> {
     let had = db::documents(db, session).await?;
     let authors = db::open_commit_authors(db, session).await?;
     let (open, renamed, files, authors) = repo
         .run(move |r| {
-            if let Some(by) = by {
-                let changed = ops::changed_files(r, from.id, to.id)?;
-                edits.extend(changed.into_iter().map(|file| (file.path, by.clone())));
-            }
             let named_now = |(_, path): &(Uuid, String)| ops::name_after(&renamed, path);
             let with_document = had.iter().filter_map(named_now).collect();
             let to = to.following(r, from, &renamed)?;
@@ -158,8 +152,7 @@ async fn replace_with(
                 // The commit whose file the document reads the same as.
                 let same = if snapshot.is_some() { to } else { from };
                 let now = File::after(r, same.id, &path, open.id, &renamed)?;
-                let unchanged = matches!(&now, Some(File { path: at, text: None }) if *at == path);
-                if !unchanged || snapshot.is_some() {
+                if !now.as_ref().is_some_and(|file| file.is_still(&path)) || snapshot.is_some() {
                     files.push((id, now, snapshot));
                 }
             }
@@ -189,7 +182,7 @@ async fn replace_with(
         let path = file.map(|file| file.path);
         stored.push(DocumentNow {
             id,
-            file: path.clone().map(|path| (path, snapshot)),
+            file: path.clone().map(|path| FileNow { path, snapshot }),
         });
         documents.push(Followed { id, path, edit });
     }
@@ -215,6 +208,11 @@ struct File {
 }
 
 impl File {
+    /// Whether the file is still at `path` with the same text.
+    fn is_still(&self, path: &str) -> bool {
+        self.path == path && self.text.is_none()
+    }
+
     /// What the file `path` of `before` is in `after`, where files were `renamed`.
     /// `None` if it was deleted or is no longer text.
     fn after(

@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository};
-use sqlx::{PgConnection, migrate::Migrator};
+use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -15,37 +15,45 @@ use crate::{
     open_commit,
 };
 
+/// The last migration before sessions had an open commit.
+const BEFORE_OPEN_COMMITS: i64 = 11;
+/// The last migration before replaced versions were commits.
+const BEFORE_REPLACED: i64 = 14;
+/// The last migration before our sides of settled conflicts were commits.
+const BEFORE_SETTLED: i64 = 16;
+/// The last migration before a document without updates always read the same as its file.
+const BEFORE_DOCUMENTS: i64 = 18;
+
 /// Runs all schema migrations, interleaving the git conversions that older
 /// databases need before the migrations that drop their source tables.
 pub(super) async fn migrate(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
     let migrator = sqlx::migrate!();
-    if stops_at(&migrator, conn, 11).await? {
+    migrator.run_to(BEFORE_OPEN_COMMITS, &mut *conn).await?;
+    if !is_past(conn, BEFORE_OPEN_COMMITS).await? {
         make_open_commits(conn, repos).await?;
     }
-    if stops_at(&migrator, conn, 14).await? {
+    migrator.run_to(BEFORE_REPLACED, &mut *conn).await?;
+    if !is_past(conn, BEFORE_REPLACED).await? {
         keep_saved_versions(conn, repos).await?;
     }
-    if stops_at(&migrator, conn, 16).await? {
+    migrator.run_to(BEFORE_SETTLED, &mut *conn).await?;
+    if !is_past(conn, BEFORE_SETTLED).await? {
         keep_settled_conflicts(conn, repos).await?;
     }
-    if stops_at(&migrator, conn, 18).await? {
+    migrator.run_to(BEFORE_DOCUMENTS, &mut *conn).await?;
+    if !is_past(conn, BEFORE_DOCUMENTS).await? {
         bring_documents_in_line(conn, repos).await?;
     }
     migrator.run(&mut *conn).await?;
     Ok(())
 }
 
-/// Brings the tables up to `migration`, and says whether that is where they
-/// are now, rather than further on already.
-async fn stops_at(migrator: &Migrator, conn: &mut PgConnection, migration: i64) -> Result<bool> {
-    migrator.run_to(migration, &mut *conn).await?;
-    let is_past: bool = sqlx::query_scalar(
+/// Whether the tables have had a migration later than this one.
+async fn is_past(conn: &mut PgConnection, migration: i64) -> Result<bool> {
+    let is_past = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version > $1 AND success)",
-    )
-    .bind(migration)
-    .fetch_one(conn)
-    .await?;
-    Ok(!is_past)
+    );
+    Ok(is_past.bind(migration).fetch_one(conn).await?)
 }
 
 #[derive(sqlx::FromRow)]
