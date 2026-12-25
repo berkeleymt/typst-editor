@@ -19,7 +19,7 @@ const look = EditorView.theme({
   '.cm-scroller': { fontFamily: font.code, lineHeight: '1.65', fontVariantLigatures: 'none' },
   '.cm-content': { paddingBlock: '4px 40vh', caretColor: color.ink },
   '.cm-line': { paddingInline: '4px 20px' },
-  '.cm-gutters': { backgroundColor: 'transparent', color: `color-mix(in oklab, ${color.ink3} 75%, transparent)`, border: 'none' },
+  '.cm-gutters': { backgroundColor: 'transparent', color: `color-mix(in oklab, ${color.ink3} 75%, transparent)`, border: 'none', fontFamily: font.ui, fontVariantNumeric: 'tabular-nums' },
   '.cm-activeLineGutter': { backgroundColor: color.currentLine, color: color.ink },
   '.cm-activeLine': { backgroundColor: color.currentLine },
   '.cm-foldGutter .cm-gutterElement > span': { opacity: '0', transition: 'opacity 90ms' },
@@ -70,10 +70,12 @@ const look = EditorView.theme({
   '&:not(.cm-focused) .cm-fat-cursor::before': { backgroundColor: 'transparent', boxShadow: `inset 0 0 0 1px ${color.ink3}` },
   '.cm-panels': { backgroundColor: color.panel, color: color.ink },
   '.cm-panels-bottom': { borderTop: `1px solid ${color.line}` },
-  '.cm-vim-panel': { padding: '5px 14px', fontFamily: font.code, fontSize: text.body },
+  '.cm-vim-panel': { padding: '5px 14px', fontFamily: font.ui, fontSize: text.body },
   '.cm-vim-message': { color: `${color.ink} !important` },
   '.cm-vim-message.cm-vim-problem': { color: `${color.bad} !important` },
-  '.cm-vim-panel input': { fontFamily: font.code, color: color.ink },
+  // The colon has its own font.
+  '.cm-vim-panel span': { fontFamily: `${font.ui} !important` },
+  '.cm-vim-panel input': { fontFamily: font.ui, color: color.ink },
 
   // Below dialogs, which can open while one shows.
   '.cm-tooltip': { ...floating, zIndex: '30', overflow: 'hidden', fontFamily: font.ui, fontSize: text.body },
@@ -84,13 +86,15 @@ const look = EditorView.theme({
     overflowWrap: 'anywhere',
     outline: 'none',
   },
+  '.cm-lsp-signature-tooltip :is(.cm-lsp-signature, .cm-lsp-signature-num, code, pre)': { fontFamily: font.ui },
   '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+    fontFamily: font.ui,
     boxSizing: 'border-box',
     // Less the popup's border.
     minWidth: 'min(250px, calc(var(--editor-width) - 2px))',
     maxWidth: 'min(700px, calc(var(--editor-width) - 2px))',
   },
-  '.cm-tooltip-autocomplete > ul': { padding: '4px', fontFamily: `${font.code} !important`, maxHeight: '260px' },
+  '.cm-tooltip-autocomplete > ul': { padding: '4px', maxHeight: '260px' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '3px 8px !important', borderRadius: radius.inner },
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: color.pressed, color: color.ink },
   '.cm-completionMatchedText': { textDecoration: 'none', color: color.accentText, fontWeight: '600' },
@@ -98,7 +102,7 @@ const look = EditorView.theme({
 
   // What shows when the pointer rests on a name; see `lsp/hover.ts`.
   '.cm-docs': { boxSizing: 'border-box', maxWidth: 'min(560px, var(--editor-width))', maxHeight: '320px', overflowY: 'auto', padding: '8px 12px', lineHeight: '1.5' },
-  '.cm-docs pre, .cm-docs code': { fontFamily: font.code, fontSize: text.small, fontVariantLigatures: 'none' },
+  '.cm-docs pre, .cm-docs code': { fontFamily: font.ui },
   '.cm-docs pre': { margin: '0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   '.cm-docs-signature + *, .cm-docs-text + .cm-docs-parameters, * + .cm-docs-links': {
     marginTop: '8px',
@@ -113,7 +117,7 @@ const look = EditorView.theme({
   '.cm-docs-text ol': { listStyle: 'decimal' },
   '.cm-docs-text a': { color: color.accentText },
   '.cm-docs-parameters': { marginBlock: '0' },
-  '.cm-docs-parameters dt': { fontFamily: font.code, fontSize: text.small, color: color.ink },
+  '.cm-docs-parameters dt': { color: color.ink },
   '.cm-docs-parameters dd': { margin: '0' },
   '.cm-docs-parameters dd + dt': { marginTop: '8px' },
 

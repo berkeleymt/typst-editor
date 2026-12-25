@@ -34,24 +34,3 @@
   font-display: swap;
   src: url('./DevinMono-BoldItalic.woff2') format('woff2');
 }
-@font-face {
-  font-family: 'Devin Duo';
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-  src: url('./DevinDuo-Regular.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Devin Duo';
-  font-weight: 400;
-  font-style: italic;
-  font-display: swap;
-  src: url('./DevinDuo-Italic.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Devin Duo';
-  font-weight: 500 700;
-  font-style: normal;
-  font-display: swap;
-  src: url('./DevinDuo-SemiBold.woff2') format('woff2');
-}

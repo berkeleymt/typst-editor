@@ -78,18 +78,16 @@ type Props = Omit<TextFieldProps, 'className' | 'style' | 'children' | 'isInvali
   error?: ReactNode
   placeholder?: string
   multiline?: boolean
-  /** For names and paths that code refers to. */
-  code?: boolean
 }
 
-export function TextField({ label, hint, error, placeholder, multiline, code, ...props }: Props) {
+export function TextField({ label, hint, error, placeholder, multiline, ...props }: Props) {
   return (
     <AriaTextField {...props} isInvalid={error ? true : undefined} className={cls(styles.field)}>
       <FieldParts label={label} hint={hint} error={error}>
         {multiline ? (
-          <TextArea placeholder={placeholder} className={(s) => cls(...fieldLook(s), styles.area, code && shared.code)} />
+          <TextArea placeholder={placeholder} className={(s) => cls(...fieldLook(s), styles.area)} />
         ) : (
-          <AriaInput placeholder={placeholder} className={(s) => cls(...fieldLook(s), code && shared.inlineCode)} />
+          <AriaInput placeholder={placeholder} className={(s) => cls(...fieldLook(s))} />
         )}
       </FieldParts>
     </AriaTextField>

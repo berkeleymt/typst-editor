@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 
-import { color, font, motion, radius, text } from './tokens.stylex'
+import { color, motion, radius, text } from './tokens.stylex'
 
 type Style = stylex.StyleXStyles | false | null | undefined
 
@@ -18,8 +18,6 @@ export const shared = stylex.create({
   grow: { flexGrow: 1, minWidth: 0 },
   /** Around an icon beside text that may wrap: as tall as one line, so the icon is centered on the first. */
   firstLine: { display: 'grid', placeItems: 'center', flexShrink: 0, height: '1lh' },
-  code: { fontFamily: font.code },
-  inlineCode: { fontFamily: font.inline },
   /** The one you're looking at, among tabs or views: raised off a gray strip. Rows in a list fill with gray instead. */
   current: { color: color.ink, backgroundColor: color.thumb, boxShadow: `0 0 0 1px ${color.line}` },
   field: {

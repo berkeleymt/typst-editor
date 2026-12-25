@@ -95,7 +95,7 @@ function NewWorkspace({ onClose }: { onClose: () => void }) {
 
   return (
     <form onSubmit={submit} {...stylex.props(styles.form)}>
-      <TextField label="Repository" code placeholder="berkeleymt/handbook" autoFocus value={repo} onChange={setRepo} />
+      <TextField label="Repository" placeholder="berkeleymt/handbook" autoFocus value={repo} onChange={setRepo} />
       {create.error && <ErrorText>{create.error.message}</ErrorText>}
       <Button type="submit" variant="primary" isDisabled={!isComplete} isPending={create.isPending}>
         Add workspace

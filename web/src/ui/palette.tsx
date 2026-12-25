@@ -12,7 +12,7 @@ import { Overlay } from './dialog'
 import { Kbd } from './kbd'
 import { follow, RowLink } from './link'
 import { cls, shared } from './styles'
-import { color, font, radius, text } from './tokens.stylex'
+import { color, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
@@ -26,7 +26,7 @@ const styles = stylex.create({
   icon: { display: 'grid', color: color.ink3 },
   name: { display: 'flex', alignItems: 'baseline', gap: 8 },
   folder: { color: color.ink3, fontSize: text.small },
-  ex: { fontFamily: font.inline, fontSize: text.micro, color: color.ink3 },
+  ex: { fontSize: text.micro, color: color.ink3 },
   none: { padding: 32, textAlign: 'center', color: color.ink3 },
   footer: { display: 'flex', flexShrink: 0, gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
   hint: { display: 'inline-flex', gap: 6 },
