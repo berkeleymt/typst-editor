@@ -54,13 +54,14 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>> {
     // Without a newline at its end, a last line that text is added after would
     // count as changed, and could be matched with a later copy of itself. So
     // both get one for now.
-    let with_newline = |text: &str| {
-        let end = if text.ends_with('\n') { "" } else { "\n" };
-        format!("{text}{end}")
-    };
-    let (old, new) = (with_newline(&current), with_newline(text));
+    let (old_lacks, new_lacks) = (!current.ends_with('\n'), !text.ends_with('\n'));
+    let with_newline = |text: &str, lacks: bool| format!("{text}{}", if lacks { "\n" } else { "" });
+    let (old, new) = (
+        with_newline(&current, old_lacks),
+        with_newline(text, new_lacks),
+    );
     let parts = changed_parts(&old, &new)?;
-    if old != current {
+    if old_lacks {
         shared.insert(&mut txn, current.len() as u32, "\n");
     }
     // One delta, because finding each part's place from the start again takes
@@ -108,7 +109,7 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>> {
         done = start + removed.len();
     }
     shared.apply_delta(&mut txn, delta);
-    if new != text {
+    if new_lacks {
         shared.remove_range(&mut txn, text.len() as u32, 1);
     }
     Ok(Some(txn.encode_diff_v1(&before)))

@@ -10,7 +10,10 @@ mod wire;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -108,7 +111,7 @@ type Answer = Box<dyn FnOnce() + Send>;
 pub struct Collab {
     db: PgPool,
     sessions: Mutex<HashMap<Uuid, mpsc::Sender<Cmd>>>,
-    next_conn: Mutex<ConnId>,
+    next_conn: AtomicU64,
 }
 
 /// One browser's place in a session; dropping it leaves.
@@ -161,7 +164,7 @@ impl Collab {
         Arc::new(Self {
             db,
             sessions: Mutex::default(),
-            next_conn: Mutex::new(0),
+            next_conn: AtomicU64::new(1),
         })
     }
 
@@ -179,11 +182,7 @@ impl Collab {
     }
 
     pub async fn join(&self, ctx: &SessionCtx, user: User, can_edit: bool) -> Result<Connection> {
-        let conn = {
-            let mut next = self.next_conn.lock().unwrap();
-            *next += 1;
-            *next
-        };
+        let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let (out_tx, out) = mpsc::channel(256);
         let session = self.session(ctx);
         session
@@ -391,15 +390,20 @@ impl Session {
         self.autosave_now("recovering live edits").await;
         loop {
             let due = self.autosave.map(|(due, _)| due);
+            // With none to come, this waits for ever.
+            let autosave_due = async {
+                match due {
+                    Some(due) => tokio::time::sleep_until(due).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 cmd = inbox.recv() => match cmd {
                     // Dropping `self` drops every browser's channel, which ends its socket.
                     None => break,
                     Some(cmd) => self.handle(cmd).await,
                 },
-                _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() => {
-                    self.autosave_now("autosave").await;
-                }
+                () = autosave_due => self.autosave_now("autosave").await,
             }
             // Again if telling them cut someone off.
             while std::mem::take(&mut self.people_changed) {
@@ -786,20 +790,32 @@ impl Session {
         if self.recovering {
             self.recover().await?;
         }
-        let unsaved = self.docs.values().filter(|doc| !doc.is_saved());
-        let texts: Vec<(String, String)> =
-            unsaved.map(|doc| (doc.path.clone(), doc.text())).collect();
-        if texts.is_empty() {
+        // The documents with edits that git doesn't have, the first edited first.
+        let mut unsaved: Vec<(&Uuid, &LiveDoc, &Unsaved)> = self
+            .docs
+            .iter()
+            .filter_map(|(id, doc)| Some((id, doc, doc.unsaved.as_ref()?)))
+            .collect();
+        if unsaved.is_empty() {
             self.autosave = None;
             return Ok(());
         }
+        unsaved.sort_by_key(|(_, _, unsaved)| unsaved.since);
+        let (mut first, mut texts, mut typed) = (None, Vec::new(), Vec::new());
+        for (id, doc, Unsaved { editors, .. }) in unsaved {
+            first = first.or(editors.first());
+            texts.push((doc.path.clone(), doc.text()));
+            // Everything stored is in git with this; the snapshots alone are enough to resume.
+            typed.push(open_commit::Saved {
+                id: *id,
+                path: doc.path.clone(),
+                snapshot: whole(&doc.doc),
+                authors: editors.iter().map(|user| user.id.clone()).collect(),
+            });
+        }
+        let is_by_someone = first.is_some();
 
         // Who git says made an open commit is only for people looking into it there.
-        let edited = self.docs.values().filter_map(|doc| {
-            let unsaved = doc.unsaved.as_ref()?;
-            Some((unsaved.since, unsaved.editors.first()?))
-        });
-        let first = edited.min_by_key(|(since, _)| *since).map(|(_, by)| by);
         let author = first.map_or_else(
             || Author::new("BMT Typst", "typst@berkeley.mt"),
             |u| {
@@ -830,21 +846,9 @@ impl Session {
                 Ok((open, ops::change_files(r, open, &changes, &author)?))
             })
             .await?;
-        // Everything stored is in git with this; the snapshots alone are enough to resume.
-        let typed = self.docs.iter().filter_map(|(id, doc)| {
-            let editors = &doc.unsaved.as_ref()?.editors;
-            Some(open_commit::Saved {
-                id: *id,
-                path: doc.path.clone(),
-                snapshot: whole(&doc.doc),
-                authors: editors.iter().map(|user| user.id.clone()).collect(),
-            })
-        });
-        let typed = typed.collect();
         let (db, repo, session) = (&self.db, &self.ctx.repo, self.ctx.id);
         let now = open_commit::replace_typed(db, repo, session, open, saved, typed).await?;
 
-        let is_by_someone = first.is_some();
         for doc in self.docs.values_mut() {
             doc.unsaved = None;
         }
@@ -873,20 +877,20 @@ impl Session {
             let Some(doc) = self.docs.get_mut(&id) else {
                 continue;
             };
-            if let Some(edit) = edit {
-                if !text::apply(&doc.doc, &edit).unwrap_or(false) {
-                    tracing::error!(session = %self.ctx.id, %id, "a document isn't what is stored");
-                    return self.start_over();
-                }
-                self.relay(id, None, &wire::edit(id, &edit));
+            if let Some(edit) = &edit
+                && !text::apply(&doc.doc, edit).unwrap_or(false)
+            {
+                tracing::error!(session = %self.ctx.id, %id, "a document isn't what is stored");
+                return self.start_over();
             }
-            // Telling the last browser can find it gone, and then the documents are freed.
-            if let Some(path) = path {
-                if let Some(doc) = self.docs.get_mut(&id) {
-                    doc.path = path;
-                }
-            } else {
-                self.docs.remove(&id);
+            match path {
+                Some(path) => doc.path = path,
+                None => drop(self.docs.remove(&id)),
+            }
+            // Last, as telling the last browser can find it gone, and then the
+            // documents are freed.
+            if let Some(edit) = edit {
+                self.relay(id, None, &wire::edit(id, &edit));
             }
         }
         if !has_new_list {

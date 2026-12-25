@@ -5,7 +5,7 @@
 //! Lists of files are JSON text: see `Session::files`.
 
 use anyhow::{Result, anyhow, bail};
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 /// Browser: the version of each document it has open, as `[id][state vector]`s.
@@ -208,12 +208,13 @@ pub fn cursor_as(update: &[u8], name: &str) -> Result<Option<Cursor>> {
     match &mut state {
         Value::Null => {}
         Value::Object(fields) => {
-            // No user is like one that is no object: both get a new one.
-            let user = fields.entry("user").or_insert(Value::Null);
-            if !user.is_object() {
-                *user = json!({});
-            }
-            user["name"] = name.into();
+            // Without a user, or with one that is no object, it starts empty.
+            let mut user = match fields.remove("user") {
+                Some(Value::Object(user)) => user,
+                _ => Map::new(),
+            };
+            user.insert("name".into(), name.into());
+            fields.insert("user".into(), user.into());
         }
         _ => bail!("an awareness state must be an object"),
     }
