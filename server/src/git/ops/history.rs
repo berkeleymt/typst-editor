@@ -49,11 +49,11 @@ pub struct ResolvedConflict {
 }
 
 /// The conflict `commit` settled, if it is one of the editor's merges; only
-/// in `path`, if one is given.
+/// in `among`, if any are given.
 fn resolved_conflict(
     repo: &Repository,
     commit: &git2::Commit,
-    path: Option<&str>,
+    among: &[String],
 ) -> Option<ResolvedConflict> {
     if commit.parent_count() != 2 {
         return None;
@@ -68,7 +68,7 @@ fn resolved_conflict(
     for line in commit.message().ok()?.lines() {
         if let Some(settled) = line.strip_prefix(SETTLED_TRAILER) {
             let settled = unquoted(settled);
-            wanted = path.is_none_or(|path| path == settled);
+            wanted = among.is_empty() || among.contains(&settled);
             if wanted {
                 let side = KeptSide {
                     commit: joined.id().to_string(),
@@ -192,49 +192,57 @@ pub struct LogCommit {
     /// The whole description, which `summary` is the first paragraph of.
     pub message: String,
     pub files: Vec<ChangedFile>,
-    /// What the file asked about was called in it.
-    pub path: Option<String>,
+    /// What the files asked about that it changed were called in it.
+    pub paths: Vec<String>,
     pub resolved: Option<ResolvedConflict>,
 }
 
 /// Which commits `log` keeps.
 #[derive(Debug, Default)]
 pub struct LogFilter {
-    /// Only commits that changed this file, followed back through renames.
-    pub path: Option<String>,
-    /// Only commits that changed something in this folder.
-    pub folder: Option<String>,
-    /// Only commits by an author with one of these (lowercase) email addresses or this name.
-    pub emails: Option<Vec<String>>,
-    /// The id of that author's account, which replaced files are known by.
-    pub person: Option<String>,
-    pub author: Option<String>,
+    /// Only commits that changed one of these files, followed back through
+    /// renames, or something in one of `folders`.
+    pub paths: Vec<String>,
+    pub folders: Vec<String>,
+    /// Only what one of these did: people by the ids of their accounts, or
+    /// authors by name.
+    pub people: Vec<String>,
+    pub authors: Vec<String>,
+    /// The (lowercase) email addresses `people` commit under.
+    pub emails: Vec<String>,
 }
 
 impl LogFilter {
     /// Whether these replaced files are among those asked about. `names` are all
-    /// that the file asked about has had.
+    /// that the files asked about have had.
     pub fn keeps_replaced(&self, replaced: &Replaced, names: &[String]) -> bool {
-        let mut paths = replaced.paths.iter();
-        let is_about = match (&self.path, &self.folder) {
-            (Some(_), _) => paths.any(|path| names.contains(path)),
-            (None, Some(folder)) => paths.any(|path| is_inside(path, folder)),
-            (None, None) => true,
-        };
-        let is_by = match (&self.person, &self.author) {
-            (None, None) => true,
-            (person, author) => {
-                person.as_ref() == Some(&replaced.user) || author.as_ref() == Some(&replaced.name)
-            }
-        };
-        is_about && is_by
+        let is_about = |path: &String| names.contains(path) || self.is_in_folders(path);
+        let is_by = self.is_anyones()
+            || self.people.contains(&replaced.user)
+            || self.authors.contains(&replaced.name);
+        (self.is_anywhere() || replaced.paths.iter().any(is_about)) && is_by
     }
 
     fn is_by(&self, name: &str, email: &str) -> bool {
-        let emails = self.emails.as_ref();
-        let by_email = emails.is_some_and(|emails| emails.contains(&email.to_lowercase()));
-        let is_anyones = self.emails.is_none() && self.author.is_none();
-        is_anyones || by_email || self.author.as_deref() == Some(name)
+        self.is_anyones()
+            || self.emails.contains(&email.to_lowercase())
+            || self.authors.iter().any(|author| author == name)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.is_anywhere() && self.is_anyones()
+    }
+
+    fn is_anywhere(&self) -> bool {
+        self.paths.is_empty() && self.folders.is_empty()
+    }
+
+    fn is_anyones(&self) -> bool {
+        self.people.is_empty() && self.authors.is_empty()
+    }
+
+    fn is_in_folders(&self, path: &str) -> bool {
+        self.folders.iter().any(|folder| is_inside(path, folder))
     }
 }
 
@@ -563,7 +571,7 @@ fn log_commit(
     repo: &Repository,
     changes: &ChangesCache,
     commit: &git2::Commit,
-    path: Option<&str>,
+    among: &[String],
 ) -> Result<LogCommit> {
     let author = commit.author();
     Ok(LogCommit {
@@ -580,8 +588,8 @@ fn log_commit(
             .to_owned(),
         message: String::from_utf8_lossy(commit.message_bytes()).into_owned(),
         files: changes.of(repo, commit)?.to_vec(),
-        path: path.map(str::to_owned),
-        resolved: resolved_conflict(repo, commit, path),
+        paths: Vec::new(),
+        resolved: resolved_conflict(repo, commit, among),
     })
 }
 
@@ -591,14 +599,14 @@ pub fn commit_details(repo: &Repository, commit: Oid) -> Result<LogCommit> {
         repo,
         &ChangesCache::default(),
         &repo.find_commit(commit)?,
-        None,
+        &[],
     )
 }
 
 /// The branch's commits leading up to `from` that pass `filter`, newest
 /// first, looking at no more than `limit` commits. Ones that didn't touch the
-/// file or folder asked about are cheap to pass over, so they don't count.
-/// Also returns every name the file asked about has had.
+/// files or folders asked about are cheap to pass over, so they don't count.
+/// Also returns every name the files asked about have had.
 pub fn log(
     repo: &Repository,
     changes: &ChangesCache,
@@ -606,9 +614,8 @@ pub fn log(
     filter: &LogFilter,
     limit: usize,
 ) -> Result<(Vec<LogCommit>, Vec<String>)> {
-    let mut following = filter.path.clone();
-    let mut names: Vec<String> = following.iter().cloned().collect();
-    let folder = filter.folder.as_ref().map(|folder| format!("{folder}/"));
+    let mut following = filter.paths.clone();
+    let mut names = following.clone();
     let mut commits = Vec::new();
     let mut next = Some(repo.find_commit(from)?);
     let mut seen = 0;
@@ -617,37 +624,46 @@ pub fn log(
             break;
         }
         next = commit.parent(0).ok();
-        if let Some(path) = following.as_deref().or(filter.folder.as_deref()) {
+        if !filter.is_anywhere() {
+            let tree = commit.tree()?;
             let before = next.as_ref().map(|parent| parent.tree()).transpose()?;
-            let before = before.and_then(|tree| entry_at(&tree, path));
-            let untouched = entry_at(&commit.tree()?, path) == before;
-            if untouched && resolved_conflict(repo, &commit, following.as_deref()).is_none() {
+            let is_touched = |path: &String| {
+                let before = before.as_ref().and_then(|tree| entry_at(tree, path));
+                entry_at(&tree, path) != before
+            };
+            let is_touched = following.iter().chain(&filter.folders).any(is_touched);
+            if !is_touched && resolved_conflict(repo, &commit, &following).is_none() {
                 continue;
             }
         }
         seen += 1;
-        let entry = log_commit(repo, changes, &commit, following.as_deref())?;
+        let mut entry = log_commit(repo, changes, &commit, &following)?;
 
-        let mut keep = true;
-        if let Some(path) = &following {
+        let mut is_about = filter.is_anywhere();
+        for path in &mut following {
             let touched = entry.files.iter().find(|f| f.path == *path);
             let renamed_away = entry.files.iter().any(|f| f.renamed_from() == Some(path));
-            keep = touched.is_some() || renamed_away || entry.resolved.is_some();
+            let resolved = entry.resolved.as_ref();
+            let is_resolved = resolved.is_some_and(|resolved| resolved.paths.contains(path));
+            if touched.is_none() && !renamed_away && !is_resolved {
+                continue;
+            }
+            is_about = true;
+            if !entry.paths.contains(path) {
+                entry.paths.push(path.clone());
+            }
             // Before this commit the file had another name.
             if let Some(from) = touched.and_then(ChangedFile::renamed_from) {
-                names.push(from.to_owned());
-                following = Some(from.to_owned());
+                if !names.iter().any(|name| name == from) {
+                    names.push(from.to_owned());
+                }
+                *path = from.to_owned();
             }
         }
-        if let Some(folder) = &folder {
-            let inside = |path: &str| path.starts_with(folder.as_str());
-            keep &= entry
-                .files
-                .iter()
-                .any(|f| inside(&f.path) || f.renamed_from().is_some_and(inside));
-        }
-        keep &= filter.is_by(&entry.author, &entry.email);
-        if keep {
+        let in_folders = |path: &str| filter.is_in_folders(path);
+        let mut files = entry.files.iter();
+        is_about |= files.any(|f| in_folders(&f.path) || f.renamed_from().is_some_and(in_folders));
+        if is_about && filter.is_by(&entry.author, &entry.email) {
             commits.push(entry);
         }
     }
@@ -693,7 +709,7 @@ pub fn branch_logs(
             {
                 break;
             }
-            log.push(log_commit(repo, changes, &commit, None)?);
+            log.push(log_commit(repo, changes, &commit, &[])?);
             next = commit.parent(0).ok();
         }
         logs.push(log);
@@ -908,18 +924,18 @@ mod tests {
             commits.into_iter().map(|commit| commit.summary).collect()
         };
         assert_eq!(summaries(LogFilter::default()), ["outside"]);
-        let path = Some("lib/util.typ".to_owned());
+        let paths = vec!["lib/util.typ".to_owned()];
         assert_eq!(
             summaries(LogFilter {
-                path,
+                paths,
                 ..Default::default()
             }),
             ["Initial"]
         );
-        let folder = Some("lib".to_owned());
+        let folders = vec!["lib".to_owned()];
         assert_eq!(
             summaries(LogFilter {
-                folder,
+                folders,
                 ..Default::default()
             }),
             ["Initial"]
