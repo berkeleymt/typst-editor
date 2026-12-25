@@ -56,11 +56,14 @@ const marks = StateField.define<RangeSet<GutterMarker>>({
   update: (shown, tr) => (tr.startState.field(changes) === tr.state.field(changes) ? shown : mark(tr.state)),
 })
 
+/** How wide the gutter with the bars is. */
+export const BARS = 8
+
 const bar = { position: 'absolute', insetBlock: '0', left: '0', width: '6px', zIndex: '1' }
 
 const look = EditorView.theme({
   // The mark for deleted lines reaches past the gutter.
-  '.cm-changeGutter': { width: '8px', overflow: 'visible' },
+  '.cm-changeGutter': { width: `${BARS}px`, overflow: 'visible' },
   '.cm-changeGutter .cm-gutterElement': { position: 'relative' },
   '.cm-change': { ...bar, transition: `width ${motion.quick}` },
   '.cm-change-near': { width: '8px' },

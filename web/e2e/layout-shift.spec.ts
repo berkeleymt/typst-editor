@@ -118,6 +118,8 @@ test('nothing beside the text moves it sideways', async ({ startSession }) => {
   // Nor is a long number under the bar of an added line.
   await page.goto(`${new URL(page.url()).pathname}?file=other.typ&changes=other.typ`)
   await expect(page.locator('.cm-diff-row').first()).toContainText('+')
+  // The text starts where it does in the file.
+  expect((await place()).left).toBe(before.left)
   await page.locator('.cm-line').first().click()
   await page.keyboard.press('ControlOrMeta+End')
   await expect(number).toHaveCount(1)

@@ -30,7 +30,7 @@ import { cursorSteps, sharedUndo, UndoAcross } from '@/lib/undo'
 import { foldLeft, isSameText, type Left, rowAtTop, type Point, selectionOf, selectionsLeft, type View } from '@/lib/view'
 import { beforeVim, numbering, recordKey } from '@/lib/vim'
 import { IconButton } from './button'
-import { changeGutter } from './change-gutter'
+import { BARS, changeGutter } from './change-gutter'
 import { conflicts, type Keep, settleAt } from './conflicts'
 import { codeColors, codeTheme } from './code-theme'
 import { Undo } from './icons'
@@ -494,6 +494,9 @@ const look = EditorView.theme({
   '.cm-diff-gap:hover': { color: color.ink },
   '.cm-diff-numbers': { width: `${NUMBERS}px` },
   '.cm-diff-numbers .cm-gutterElement': { display: 'flex', justifyContent: 'flex-end', padding: '0 0 0 6px' },
+  // A file has its bars in a gutter of their own, which takes that room.
+  '.cm-changeGutter + .cm-diff-numbers': { width: `${NUMBERS - BARS}px` },
+  '.cm-changeGutter + .cm-diff-numbers .cm-gutterElement': { padding: '0' },
   // Gives way to a longer number, which would be under the bar of a changed line.
   '.cm-diff-numbers .cm-gutterElement::after': { content: '""', flex: '0 1 10px' },
   '.cm-gutterElement.cm-diff-added': { backgroundImage: `linear-gradient(${color.diffAddedNumber}, ${color.diffAddedNumber})`, color: color.diffAdded },
