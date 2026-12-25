@@ -374,14 +374,13 @@ const copyLines = (isDown: boolean) => (view: EditorView) => {
       return isDown ? { from: lines[0].from, insert: text + state.lineBreak } : { from: lines.at(-1)!.to, insert: state.lineBreak + text }
     }),
   )
-  // The copy goes beside the current lines, so a selection of those can't reach into removed ones. One in only removed lines stays there.
+  // The copy goes beside the current lines, so a selection of those can't reach past them. One in only removed lines stays there.
   const ranges = state.selection.ranges.map((range) => {
     const lines = copies[blocks.findLastIndex(({ from }) => from <= range.from)]
-    const own = lines.filter(({ number, from, to }) => from <= range.to && to >= range.from && placeOfLine(state.field(sectionsIn), number))
+    const own = lines.filter(({ number, from, to }) => (range.empty ? from <= range.to : from < range.to) && to >= range.from && placeOfLine(state.field(sectionsIn), number))
     if (own.length === 0) return range
     const [{ from }, { to }] = [own[0], own.at(-1)!]
-    // Whole lines end at the start of the next one.
-    const inText = (pos: number) => (pos > to + 1 ? to : Math.max(pos, from))
+    const inText = (pos: number) => Math.min(Math.max(pos, from), to)
     return EditorSelection.range(inText(range.anchor), inText(range.head))
   })
   view.dispatch({ changes, selection: EditorSelection.create(ranges, state.selection.mainIndex).map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
