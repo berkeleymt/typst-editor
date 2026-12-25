@@ -17,9 +17,20 @@ export function compareParts(old: string[], next: string[]): readonly Change[] {
     return letter
   }
   const [a, b] = [old, next].map((parts) => parts.map(letterFor).join(''))
-  if (letters.size > MOST_PARTS) return [new Change(0, old.length, 0, next.length)]
+  if (letters.size > MOST_PARTS) return compareMiddle(old, next)
   // Up to here, comparing takes a few milliseconds; past it, the result is rougher.
   return diff(a, b, { scanLimit: 2000 }).filter(({ fromA, toA, fromB, toB }) => fromA < toA || fromB < toB)
+}
+
+/** The same for lists with more different parts than there are characters, without what both start and end with. */
+function compareMiddle(old: string[], next: string[]): readonly Change[] {
+  const most = Math.min(old.length, next.length)
+  let [start, end] = [0, 0]
+  while (start < most && old[start] === next[start]) start++
+  while (end < most - start && old[old.length - 1 - end] === next[next.length - 1 - end]) end++
+  const [toA, toB] = [old.length - end, next.length - end]
+  if (start + end === 0) return [new Change(0, toA, 0, toB)]
+  return compareParts(old.slice(start, toA), next.slice(start, toB)).map(({ fromA, toA, fromB, toB }) => new Change(fromA + start, toA + start, fromB + start, toB + start))
 }
 
 /** The changed lines, to read: as in CodeMirror's own merge view, changes with just a blank line between them are one. */
@@ -38,9 +49,17 @@ const WORDS = /\n|[^\S\n]+|(?:(?![\p{scx=Han}\p{scx=Hira}\p{scx=Kana}])[\p{L}\p{
 
 export type Span = { text: string; changed: boolean }
 
-/** The words that changed in lines that took the place of others. */
+/** Longer texts take too long to compare word by word. */
+const MOST_LETTERS = 50_000
+
+/** The words that changed in lines that took the place of others; none if there is too much to compare. */
 export function compareWords(old: string[], next: string[]): { before: Span[][]; after: Span[][] } {
-  const [a, b] = [old, next].map((lines) => lines.join('\n').match(WORDS) ?? [])
+  const texts = [old, next].map((lines) => lines.join('\n'))
+  if (texts[0].length + texts[1].length > MOST_LETTERS) {
+    const [before, after] = [old, next].map((lines) => lines.map((text) => [{ text, changed: false }]))
+    return { before, after }
+  }
+  const [a, b] = texts.map((text) => text.match(WORDS) ?? [])
   const changes = compareParts(a, b)
   return {
     before: spansIn(a, changes.map(({ fromA, toA }) => [fromA, toA])),

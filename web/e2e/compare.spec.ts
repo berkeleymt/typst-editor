@@ -21,6 +21,13 @@ test('edits far apart in a long file stay apart', () => {
   expect(changes.every(({ fromA, toA }) => toA - fromA === 1)).toBe(true)
 })
 
+test('a file with more different lines than there are characters keeps its edits', () => {
+  const old = Array.from({ length: 70_000 }, (_, i) => `Row ${i}`)
+  expect(compareLines(old, [...old])).toEqual([])
+  const next = old.map((line, i) => (i === 100 || i === 20_000 ? `${line}!` : line))
+  expect(compareLines(old, next)).toMatchObject([{ fromA: 100, toA: 101 }, { fromA: 20_000, toA: 20_001 }])
+})
+
 test('changed words are marked next to a line that was added', () => {
   const { before, after } = compareWords(['- Bring your ID.'], ['- Read this page.', '- Bring your student ID.'])
   expect(marked(before)).toEqual(['- Bring your ID.'])
