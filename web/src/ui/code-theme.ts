@@ -22,6 +22,8 @@ const look = EditorView.theme({
   '.cm-gutters': { backgroundColor: 'transparent', color: `color-mix(in oklab, ${color.ink3} 75%, transparent)`, border: 'none', fontFamily: font.ui, fontVariantNumeric: 'tabular-nums' },
   '.cm-activeLineGutter': { backgroundColor: color.currentLine, color: color.ink },
   '.cm-activeLine': { backgroundColor: color.currentLine },
+  // As wide with no arrow in sight, so the text doesn't move when one comes or goes.
+  '.cm-foldGutter': { width: '15px' },
   '.cm-foldGutter .cm-gutterElement > span': { opacity: '0', transition: 'opacity 90ms' },
   '.cm-gutters:hover .cm-foldGutter .cm-gutterElement > span, .cm-foldGutter span[title="Unfold line"]': { opacity: '1' },
   '.cm-foldPlaceholder': { margin: '0 6px', padding: '0 5px', border: 'none', borderRadius: radius.inner, backgroundColor: color.pressed, color: color.ink2 },

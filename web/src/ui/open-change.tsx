@@ -431,7 +431,8 @@ const look = EditorView.theme({
   '.cm-newText': { backgroundColor: color.diffAddedWord },
   '.cm-oldLineGutter': { overflow: 'hidden', backgroundColor: color.diffDeletedNumber, color: color.diffDeleted },
   '.cm-newLineGutter': { backgroundColor: color.diffAddedNumber, color: color.diffAdded },
-  '.cm-foldGutter .cm-oldLineGutter, .cm-foldGutter .cm-newLineGutter': { borderRight: `2px solid ${color.panel}` },
+  // Not a border, which would widen the gutter and move the text.
+  '.cm-foldGutter .cm-oldLineGutter, .cm-foldGutter .cm-newLineGutter': { boxShadow: `inset -2px 0 ${color.panel}` },
 })
 
 /** Changes, opened in the text: what was there before, and a way to put it back. */

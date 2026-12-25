@@ -47,7 +47,7 @@ const MORE = 10
 const styles = stylex.create({
   root: { position: 'relative', height: '100%', minHeight: 0, overflow: 'hidden' },
   editor: { height: '100%' },
-  stuck: { position: 'absolute', insetInline: 0, top: 0, zIndex: 5, overflow: 'hidden' },
+  stuck: { position: 'absolute', insetInline: '0 var(--scrollbar, 0px)', top: 0, zIndex: 5, overflow: 'hidden' },
   covered: { visibility: 'hidden' },
 })
 
@@ -453,9 +453,20 @@ const foldArrows = foldGutter({
 const rowHeight = (editor: EditorView) => editor.defaultLineHeight + ROW_SPACE
 /** How much of the top a file's row covers. */
 const topHeight = (editor: EditorView) => (editor.state.facet(isList) ? rowHeight(editor) : 0)
+/** How far from the top the cursor stays. The row of the file before a closed one covers only what is above the closed one's row. */
+function cursorMargin(editor: EditorView) {
+  const { head } = editor.state.selection.main
+  const height = topHeight(editor)
+  if (!editor.state.field(sectionsIn).some(({ from, isClosed }) => isClosed && from === head)) return height
+  return Math.min(Math.max(editor.lineBlockAt(head).top - editor.scrollDOM.scrollTop, 0), height)
+}
 
 /** For a tab that lists files. There is enough below for the last file's row to stay at the top when the file is closed from there. */
-const listLook = EditorView.theme({ '.cm-content': { paddingBlock: '0 var(--below)' } })
+const listLook = EditorView.theme({
+  '.cm-content': { paddingBlock: '0 var(--below)' },
+  // As wide when everything fits, so the rows don't move when files are opened or closed.
+  '.cm-scroller': { scrollbarGutter: 'stable' },
+})
 
 const look = EditorView.theme({
   // Rows of files go edge to edge, over the line numbers.
@@ -900,8 +911,9 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     const section = editor?.state.field(sectionsIn).find(({ file }) => file.path === path)
     if (!editor || !section) return
     editor.dispatch({ selection: { anchor: section.from }, userEvent: 'select' })
-    fold(section.isClosed ? without(closed, path) : new Set(closed).add(path), path)
+    // First, as an editor at the very top that gets the focus goes back to where it was scrolled before.
     editor.focus()
+    fold(section.isClosed ? without(closed, path) : new Set(closed).add(path), path)
   }
 
   /** Selects from where the cursor was to a file's row. */
@@ -1033,7 +1045,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
     reading.of(readOnly === undefined ? [] : readOnlyText(readOnly)),
     undoing.of([]),
     isList.of(!isOneFile),
-    EditorView.scrollMargins.of((editor) => ({ top: topHeight(editor) })),
+    EditorView.scrollMargins.of((editor) => ({ top: cursorMargin(editor) })),
     vimMode.of(vimKeys ? vim() : []),
     keyRepeat,
     sharedUndo(undo),
@@ -1086,6 +1098,7 @@ export function DiffBuffer({ label, isOneFile = false, original, goTo, onCursor,
       if (!update.geometryChanged) return
       const { dom, scrollDOM } = update.view
       root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - rowHeight(update.view), 0)}px`)
+      root.current?.style.setProperty('--scrollbar', `${scrollDOM.offsetWidth - scrollDOM.clientWidth}px`)
       root.current?.style.setProperty('--numbers', `${dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0}px`)
       queueMicrotask(() => {
         if (view.current !== update.view) return
