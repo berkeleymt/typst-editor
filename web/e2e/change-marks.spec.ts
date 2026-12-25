@@ -106,15 +106,15 @@ test('reverting the last change puts the final newline back too', async ({ start
 })
 
 test('reverting at the end of the file leaves blank lines alone', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'One\n\n', 'gone.typ': 'One\nTwo\n\n' }, 'Alice')
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\n\n', 'gone.typ': 'One\nTwo\n\n' }, 'Alice')
   const revert = alice.page.getByRole('button', { name: 'Revert' })
   await alice.open('main.typ')
   await alice.typeAtEndOf(1, '!')
-  await alice.typeAtEndOf(3, 'Extra')
+  await alice.typeAtEndOf(4, 'Extra')
   await alice.clickMark(2)
   expect(await alice.openedChange()).toEqual({ before: [], after: ['Extra'] })
   await revert.click()
-  await expect.poll(() => alice.savedText('main.typ')).toBe('One!\n\n')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('One!\nTwo\n\n')
   expect(await alice.markedLines()).toEqual(['1 changed'])
 
   await alice.open('gone.typ')
@@ -125,6 +125,19 @@ test('reverting at the end of the file leaves blank lines alone', async ({ start
   expect(await alice.openedChange()).toEqual({ before: [''], after: [] })
   await revert.click()
   await expect.poll(() => alice.savedText('gone.typ')).toBe('One!\nTwo\n\n')
+})
+
+test('changes with one blank line between them are one', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\n\nTwo\n\nThree\nFour\nFive\n' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.typeAtEndOf(3, '!')
+  await alice.typeAtEndOf(6, '!')
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '2 changed', '3 changed', '6 changed'])
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: ['One', '', 'Two'], after: ['One!', '', 'Two!'] })
+  await alice.page.getByRole('button', { name: 'Revert' }).click()
+  await expect.poll(() => alice.savedText('main.typ')).toBe('One\n\nTwo\n\nThree\nFour!\nFive\n')
 })
 
 test('an open change stays open while any of it is left', async ({ startSession }) => {
