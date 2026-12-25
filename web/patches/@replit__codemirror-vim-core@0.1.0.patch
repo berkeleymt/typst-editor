@@ -1,5 +1,5 @@
 diff --git a/vim.js b/vim.js
-index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..dc98e90bb78be8587f83c9a2937e4ff59257f03f 100644
+index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..7f875503fc5907b56040d45c35015ef41fc58d88 100644
 --- a/vim.js
 +++ b/vim.js
 @@ -334,7 +334,6 @@ export function initVim(CM) {
@@ -18,9 +18,12 @@ index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..dc98e90bb78be8587f83c9a2937e4ff5
        var originalScrollPos = cm.getScrollInfo();
        var lastQuery = ""
        /** @arg {string} query  @arg {boolean} ignoreCase  @arg {boolean} smartCase */
-@@ -1830,6 +1830,7 @@ export function initVim(CM) {
+@@ -1828,8 +1828,9 @@ export function initVim(CM) {
+             (keyName == '<BS>' && query == '')) {
+           vimGlobalState.searchHistoryController.pushInput(query);
            vimGlobalState.searchHistoryController.reset();
-           updateSearchQuery(cm, originalQuery?.source || "");
+-          updateSearchQuery(cm, originalQuery?.source || "");
++          getSearchState(cm).setQuery(originalQuery);
            clearSearchHighlight(cm);
 +          if (originalOverlay) highlightSearchMatches(cm, originalOverlay.query);
            cm.scrollTo(originalScrollPos.left, originalScrollPos.top);
