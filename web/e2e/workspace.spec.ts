@@ -190,7 +190,7 @@ test("a colleague's name can be read on the first line", async ({ startSession }
   const [alice, bob] = await startSession({ 'main.typ': 'Alpha' }, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await alice.typeAtEndOf(1, '!')
-  const name = bob.page.locator('.cm-ySelectionInfo')
+  const name = bob.page.locator('.cm-colleagueName')
   await expect(name).toHaveText('Alice')
   const top = (await bob.page.locator('.cm-scroller').boundingBox())!.y
   expect((await name.boundingBox())!.y).toBeGreaterThanOrEqual(top)
@@ -1424,6 +1424,167 @@ test('a copy or download has what was just typed, also when that is slow to arri
   await page.getByRole('menuitem', { name: 'Duplicate' }).click()
   await expect(page).toHaveURL(/main-copy\.typ/)
   await expect(editor).toHaveText('Again. Typed. Main')
+})
+
+test('a commit has what was just typed, also when that is slow to arrive', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  // Typing reaches the server late; requests don't.
+  await page.routeWebSocket(/\/live\?/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => void setTimeout(() => server.send(message), 4000))
+  })
+  await page.reload()
+  await alice.open('main.typ')
+  await alice.insertAtEndOf(1, ' first')
+  const panel = await alice.openChanges()
+  await panel.getByLabel('What changed').fill('Add the end')
+  await page.keyboard.press('Escape')
+  await alice.insertAtEndOf(1, ' last')
+  await alice.openChanges()
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect(page.getByText('Committed to main')).toBeVisible()
+  const { commit } = await (await page.request.get(`${alice.session.workspaceApi}/main`)).json()
+  const committed = await page.request.get(`${alice.session.workspaceApi}/history/${commit}/files/main.typ`)
+  expect(await committed.text()).toBe('Main first last')
+})
+
+test('a commit still warns about a document that text slow to arrive breaks', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+  const { page } = alice
+  let lateMs = 0
+  await page.routeWebSocket(/\/live\?/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => void setTimeout(() => server.send(message), lateMs))
+  })
+  await page.reload()
+  await alice.open('main.typ')
+  await alice.insertAtEndOf(1, ' first')
+  const panel = await alice.openChanges()
+  const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
+  await expect(commit).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await alice.seesSaved()
+  // Together longer than a check may take.
+  await page.route('**/check', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 5000))
+    await route.continue()
+  })
+  lateMs = 7000
+  await alice.insertAtEndOf(1, ' #nothing')
+  await alice.openChanges()
+  await commit.click()
+  await expect(panel.getByRole('button', { name: 'Commit anyway' })).toBeVisible()
+  await expect(page.getByText('Committed to main')).toHaveCount(0)
+})
+
+test('a commit stops when someone deletes the file before what was just typed arrives', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  const { page } = alice
+  let isHeld = false
+  await page.routeWebSocket(/\/live\?/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => void (isHeld || server.send(message)))
+  })
+  await page.reload()
+  await alice.open('main.typ')
+  await alice.insertAtEndOf(1, ' first')
+  const panel = await alice.openChanges()
+  const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
+  await expect(commit).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await alice.seesSaved()
+  isHeld = true
+  await alice.insertAtEndOf(1, ' last')
+  await alice.openChanges()
+  await commit.click()
+  await bob.remove('main.typ')
+  await expect(panel.getByText("Couldn't commit: What you typed last hasn't reached the server yet.")).toBeVisible({ timeout: 5000 })
+  await expect(page.getByText('Committed to main')).toHaveCount(0)
+})
+
+for (const [without, isOffline] of [
+  ['a connection', true],
+  ['a server that answers what is typed', false],
+] as const) {
+  test(`a commit without ${without} fails instead of waiting for one`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
+    const { page } = alice
+    let isHeld = false
+    await page.routeWebSocket(/\/live\?/, (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((message) => void (isHeld || server.send(message)))
+    })
+    await page.reload()
+    await alice.open('main.typ')
+    await alice.insertAtEndOf(1, ' first')
+    const panel = await alice.openChanges()
+    const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
+    await expect(commit).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await alice.seesSaved()
+    isHeld = true
+    await page.context().setOffline(isOffline)
+    await alice.insertAtEndOf(1, ' last')
+    await alice.openChanges()
+    await commit.click()
+    await expect(panel.getByText("Couldn't commit: What you typed last hasn't reached the server yet.")).toBeVisible({ timeout: 15_000 })
+    await expect(commit).toBeEnabled()
+    await expect(page.getByText('Committed to main')).toHaveCount(0)
+  })
+}
+
+test('no request about the session overtakes what was just typed', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  let isHeld = false
+  const held: (() => void)[] = []
+  await page.routeWebSocket(/\/live\?/, (ws) => {
+    const server = ws.connectToServer()
+    ws.onMessage((message) => {
+      if (isHeld) held.push(() => server.send(message))
+      else server.send(message)
+    })
+  })
+  await page.reload()
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Main', LOADING)
+  await alice.insertAtEndOf(1, ' first')
+  const panel = await alice.openChanges()
+  await expect(panel.getByRole('button', { name: 'Commit 1 file to main' })).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await alice.seesSaved()
+  await page.waitForLoadState('networkidle')
+
+  const asked: string[] = []
+  page.context().on('request', (request) => {
+    const about = /\/sessions\/[^/]+\/?(.*)$/.exec(new URL(request.url()).pathname)
+    if (about) asked.push(about[1])
+  })
+  isHeld = true
+  await alice.insertAtEndOf(1, ' last')
+  await expect.poll(() => held.length).toBeGreaterThan(0)
+
+  // Everything here asks the server something about the session.
+  const row = page.getByRole('treegrid', { name: 'Files' }).getByRole('row', { name: 'main.typ', exact: true })
+  const exported = page.context().waitForEvent('response', (response) => response.url().includes('/pdf?main=main.typ'))
+  await page.getByRole('link', { name: 'Export PDF' }).click()
+  await page.bringToFront()
+  await row.click({ button: 'right' })
+  const download = page.waitForEvent('download')
+  await page.getByRole('menuitem', { name: 'Download' }).click()
+  await row.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Duplicate' }).click()
+  await alice.openChanges()
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await page.waitForTimeout(1000)
+  expect(asked).toEqual([])
+
+  isHeld = false
+  for (const send of held) send()
+  expect((await exported).status()).toBe(200)
+  expect(readFileSync(await (await download).path(), 'utf8')).toBe('Main first last')
+  await expect.poll(() => asked).toEqual(expect.arrayContaining(['save', 'check', 'open-commit', 'duplicate', 'commit', 'pdf']))
 })
 
 test('the file tree shows a deleted file beside the folder that took its name, and the other way around', async ({ startSession }) => {

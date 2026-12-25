@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { type QueryClient, useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
-import { type ComponentProps, type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, type MouseEvent, type ReactNode, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import type * as Y from 'yjs'
 
@@ -41,7 +41,7 @@ import { searchAgain } from '@/lib/found'
 import { filesAtQuery, filesOf, type HistoryFilter, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
 import { leftovers } from '@/lib/leftovers'
-import { endEditing, foldersKey, type Present } from '@/lib/live'
+import { endEditing, foldersKey, type Present, typedTextArrived } from '@/lib/live'
 import { nameOf } from '@/lib/paths'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
@@ -92,6 +92,7 @@ import { WorkspaceSettings } from '@/workspace/workspace-settings'
 const styles = stylex.create({
   // In a very narrow preview, the way back to the source needs the room. The command palette has these too.
   roomy: { display: { default: 'contents', '@container (max-width: 170px)': 'none' } },
+  pdf: { display: 'contents' },
   tabRow: { display: 'flex', height: 38, flexShrink: 0, backgroundColor: color.strip },
   tabActions: { display: 'flex', alignItems: 'center', gap: 2, paddingInline: 6, borderBottomWidth: 1, borderColor: color.line },
   source: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, backgroundColor: color.panel },
@@ -691,7 +692,6 @@ function Workspace({ slug }: { slug: string }) {
   async function duplicate(path: string) {
     let copy = ''
     const done = await change(`Couldn't duplicate ${path}`, async (id) => {
-      await socket?.arrived(path)
       copy = await duplicateFile(slug, id, path)
     })
     if (done) openToStay(copy)
@@ -699,7 +699,6 @@ function Workspace({ slug }: { slug: string }) {
   async function downloadFile(path: string) {
     if (!at) return
     try {
-      await socket?.arrived(path)
       const bytes = sessionId ? await readFileNow(slug, sessionId, path) : await (await request(fileUrlAt(at, path))).arrayBuffer()
       saveAs(nameOf(path), bytes)
     } catch (e) {
@@ -735,6 +734,26 @@ function Workspace({ slug }: { slug: string }) {
     if (found) setReveal(found)
   }
   const pdf = at && compiled ? pdfUrl(at, compiled) : undefined
+  /** A tab that opens on the PDF by itself doesn't wait for what was just typed. */
+  async function exportPdf() {
+    if (!pdf) return
+    // After the wait, the browser would block it.
+    const tab = window.open('', '_blank')
+    if (!tab) return
+    tab.opener = null
+    try {
+      await typedTextArrived(pdf)
+      tab.location.replace(pdf)
+    } catch (e) {
+      tab.close()
+      toastError("Couldn't export the PDF", e)
+    }
+  }
+  function exportOnceArrived(e: MouseEvent) {
+    if (e.button === 2 || !socket?.unsaved) return
+    e.preventDefault()
+    void exportPdf()
+  }
 
   const conflicts = useMemo(() => joined?.conflicts ?? [], [joined])
   const unsettled = joined?.unsettled ?? []
@@ -821,7 +840,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'now', title: 'Open current file', enabled: !!currentFile, run: () => go(currentFile) },
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !isCommitting && palette !== 'files' && palette !== 'text', run: () => void showInPreview() },
     { id: 'preview', title: isPreviewShown ? 'Hide the preview' : 'Show the preview', shortcut: 'mod+alt+b', enabled: hasPages, run: togglePreview },
-    { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!pdf, run: () => void window.open(pdf, '_blank', 'noreferrer') },
+    { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!pdf, run: () => void exportPdf() },
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
     { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
     { id: 'in-tree', title: 'Go to the open file in the file tree', shortcut: 'mod+shift+e', enabled: !!file && treeFiles.includes(file), run: goToInTree },
@@ -1342,9 +1361,11 @@ function Workspace({ slug }: { slug: string }) {
                 actions={
                   <>
                     <span {...stylex.props(styles.roomy)}>
-                      <IconLink label="Export PDF" size="sm" href={pdf} target="_blank" rel="noreferrer">
-                        <Download size={15} />
-                      </IconLink>
+                      <span onClickCapture={exportOnceArrived} onAuxClickCapture={exportOnceArrived} {...stylex.props(styles.pdf)}>
+                        <IconLink label="Export PDF" size="sm" href={pdf} target="_blank" rel="noreferrer">
+                          <Download size={15} />
+                        </IconLink>
+                      </span>
                       <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
                         <Pin size={14} />
                       </IconToggle>
