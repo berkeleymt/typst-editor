@@ -125,7 +125,7 @@ fn name_here(
         return Ok(file);
     }
     let head = ops::branch_head(r, branch)?;
-    let Some(name) = ops::name_since(r, head, Some(source), &file)? else {
+    let Some(name) = ops::name_since(r, head, source, &file)? else {
         return Ok(file);
     };
     let renamed = moves.iter().find(|(from, _)| *from == name);

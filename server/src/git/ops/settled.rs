@@ -179,7 +179,7 @@ pub(super) fn settled_with(
         // several of them, it isn't like it was any more.
         let main_path = match &kept.main_path {
             Some(path) => {
-                let now = name_since(repo, open.main, Some(kept.main), path)?;
+                let now = name_since(repo, open.main, kept.main, path)?;
                 Some(now.unwrap_or_else(|| path.clone()))
             }
             None => None,
