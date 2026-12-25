@@ -324,6 +324,18 @@ test('duplicating and deleting lines around a removed one leaves it out', async 
   await saved('a1\na3\na3\na4\n')
   await undo()
 
+  await goTo('a1')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+End')
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na1\na3\na4\n')
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na1\na1\na3\na4\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('a1\na1\na3\na4\n')
+  await undo()
+
   await goTo('a3')
   await page.keyboard.press('ControlOrMeta+Shift+k')
   await saved('a1\na4\n')

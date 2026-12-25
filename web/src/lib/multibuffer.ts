@@ -374,7 +374,12 @@ const copyLines = (isDown: boolean) => (view: EditorView) => {
       return isDown ? { from: lines[0].from, insert: text + state.lineBreak } : { from: lines.at(-1)!.to, insert: state.lineBreak + text }
     }),
   )
-  const inText = (pos: number) => Math.max(pos, copies[blocks.findLastIndex(({ from }) => from <= pos)][0].from)
+  // The copy goes beside the current lines, so the removed ones around them don't stay selected.
+  const inText = (pos: number) => {
+    const index = blocks.findLastIndex(({ from }) => from <= pos)
+    const [first, last] = [copies[index][0], copies[index].at(-1)!]
+    return Math.max(first.from, last.to < blocks[index].to ? Math.min(pos, last.to) : pos)
+  }
   const ranges = state.selection.ranges.map(({ anchor, head }) => EditorSelection.range(inText(anchor), inText(head)))
   view.dispatch({ changes, selection: EditorSelection.create(ranges, state.selection.mainIndex).map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
   return true
