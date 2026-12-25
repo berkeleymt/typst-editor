@@ -50,7 +50,7 @@ async fn check(
             let renames = ops::renames(r, open.base, open.id)?;
             let paths = ops::with_needed(request.paths, &changed, &renames);
             // As the commit does first.
-            let (open, renamed) = open.onto(r, before, &BTreeSet::new())?;
+            let (open, renamed, _) = open.follow(r, session_id, before, &BTreeSet::new())?;
             let changed = ops::changed_files(r, open.base, open.id)?;
             let paths: Vec<String> = paths
                 .iter()

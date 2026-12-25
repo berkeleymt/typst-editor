@@ -65,17 +65,31 @@ async fn follow(
         return Ok(());
     }
 
+    // Not while a commit is on its way.
+    let _following = repo.following.lock().await;
+    if catch_up(state, repo, &workspace.default_branch, session_id).await? {
+        tracing::info!(session = %session_id, %head, "session followed the default branch");
+    }
+    Ok(())
+}
+
+/// Moves the session onto the default branch as last fetched, or pushed. Answers
+/// with whether that changed it. For whoever holds `RepoHandle::following`.
+pub async fn catch_up(
+    state: &AppState,
+    repo: &RepoHandle,
+    branch: &str,
+    session_id: Uuid,
+) -> Result<bool> {
     let ctx = SessionCtx {
-        id: session.id,
+        id: session_id,
         repo: repo.clone(),
     };
-    let (db, repo) = (state.db.clone(), repo.clone());
-    let branch = workspace.default_branch.clone();
-    let followed = state
+    let (db, repo, branch) = (state.db.clone(), repo.clone(), branch.to_owned());
+    state
         .collab
         .exclusive(&ctx, move || async move {
             let followed: Result<Option<Replaced>> = async {
-                // Read again: a commit may have moved the session and the branch meanwhile.
                 let open = db::open_commit(&db, session_id).await?;
                 let documents = db::documents(&db, session_id).await?;
                 let (open, moved, renamed) = repo
@@ -83,7 +97,7 @@ async fn follow(
                         let open = ops::Open::read(r, open)?;
                         let head = ops::branch_head(r, &branch)?;
                         let documents = documents.into_iter().map(|(_, path)| path).collect();
-                        let (moved, renamed) = open.onto(r, head, &documents)?;
+                        let (moved, renamed, _) = open.follow(r, session_id, head, &documents)?;
                         Ok((open, moved, renamed))
                     })
                     .await?;
@@ -93,17 +107,18 @@ async fn follow(
                 let replaced =
                     open_commit::replace(&db, &repo, session_id, open, moved, renamed, None)
                         .await?;
+                let main = replaced.open.main;
+                let forgot = repo.run(move |r| ops::forget_sent(r, session_id, main));
+                if let Err(e) = forgot.await {
+                    tracing::warn!(session = %session_id, "forgetting sent commits: {e:#}");
+                }
                 Ok(Some(replaced))
             }
             .await;
             match followed {
-                Ok(renamed) => (Ok(renamed.is_some()), renamed),
+                Ok(replaced) => (Ok(replaced.is_some()), replaced),
                 Err(e) => (Err(e), None),
             }
         })
-        .await??;
-    if followed {
-        tracing::info!(session = %session_id, %head, "session followed the default branch");
-    }
-    Ok(())
+        .await?
 }

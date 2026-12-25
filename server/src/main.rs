@@ -53,7 +53,11 @@ async fn serve() -> Result<()> {
     git::set_remote_timeout(config.git_timeout)?;
     let oidc = Arc::new(auth::Oidc::discover(&config).await?);
     let github = match &config.github_app {
-        Some((id, key)) => Some(Arc::new(git::github::GithubApp::new(id.clone(), key)?)),
+        Some((id, key)) => Some(Arc::new(git::github::GithubApp::new(
+            id.clone(),
+            key,
+            config.git_timeout,
+        )?)),
         None => None,
     };
     let repos = git::Repos::new(
