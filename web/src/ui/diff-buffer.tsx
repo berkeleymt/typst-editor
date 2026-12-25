@@ -493,7 +493,9 @@ const look = EditorView.theme({
   '.cm-diff-match': { backgroundColor: color.warnSoft, borderRadius: '2px' },
   '.cm-diff-gap:hover': { color: color.ink },
   '.cm-diff-numbers': { width: `${NUMBERS}px` },
-  '.cm-diff-numbers .cm-gutterElement': { display: 'flex', justifyContent: 'flex-end', paddingRight: '10px' },
+  '.cm-diff-numbers .cm-gutterElement': { display: 'flex', justifyContent: 'flex-end', padding: '0 0 0 6px' },
+  // Gives way to a longer number, which would be under the bar of a changed line.
+  '.cm-diff-numbers .cm-gutterElement::after': { content: '""', flex: '0 1 10px' },
   '.cm-gutterElement.cm-diff-added': { backgroundImage: `linear-gradient(${color.diffAddedNumber}, ${color.diffAddedNumber})`, color: color.diffAdded },
   '.cm-gutterElement.cm-diff-removed': { backgroundImage: `linear-gradient(${color.diffDeletedNumber}, ${color.diffDeletedNumber})`, color: color.diffDeleted },
   '.cm-diff-numbers .cm-gutterElement:is(.cm-diff-added, .cm-diff-removed)': { position: 'relative' },

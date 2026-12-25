@@ -1,5 +1,6 @@
 /** Everyone's cursors in the files of a multibuffer. */
-import { type ChangeDesc, EditorSelection, type Extension, type Range, StateEffect } from '@codemirror/state'
+import { foldedRanges } from '@codemirror/language'
+import { type ChangeDesc, type EditorState, EditorSelection, type Extension, type Range, StateEffect } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, layer, type LayerMarker, RectangleMarker, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
@@ -188,12 +189,18 @@ class Colleagues {
 
 const plugin = ViewPlugin.fromClass(Colleagues, { decorations: ({ shown }) => shown.selected })
 
+function isFolded(state: EditorState, at: number) {
+  let isInside = false
+  foldedRanges(state).between(at, at, (from, to) => void (isInside ||= from < at && at < to))
+  return isInside
+}
+
 const carets = layer({
   above: true,
   class: 'cm-colleagues',
   update: ({ transactions }) => transactions.length > 0,
   markers: (view) =>
-    view.plugin(plugin)!.shown.carets.flatMap((caret) => RectangleMarker.forRange(view, 'cm-colleague', EditorSelection.cursor(caret.at, caret.side)).map((place) => new CaretMarker(caret, place))),
+    view.plugin(plugin)!.shown.carets.filter(({ at }) => !isFolded(view.state, at)).flatMap((caret) => RectangleMarker.forRange(view, 'cm-colleague', EditorSelection.cursor(caret.at, caret.side)).map((place) => new CaretMarker(caret, place))),
 })
 
 /** Shows colleagues' cursors, and yours to them as `user`. Comes after what saves the text that is typed. */

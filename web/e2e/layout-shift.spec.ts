@@ -115,12 +115,33 @@ test('nothing beside the text moves it sideways', async ({ startSession }) => {
   const number = page.locator('.cm-diff-numbers .cm-gutterElement').filter({ hasText: /^12001$/ })
   await expect(number).toHaveCount(1)
   expect(await place()).toEqual(before)
-  const digits = await number.evaluate((element) => {
-    const range = document.createRange()
-    range.selectNodeContents(element)
-    return range.getBoundingClientRect().left
+  // Nor is a long number under the bar of an added line.
+  await page.goto(`${new URL(page.url()).pathname}?file=other.typ&changes=other.typ`)
+  await expect(page.locator('.cm-diff-row').first()).toContainText('+')
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await expect(number).toHaveCount(1)
+  const room = await number.evaluate((element) => {
+    const digits = document.createRange()
+    digits.selectNodeContents(element)
+    return digits.getBoundingClientRect().left - element.getBoundingClientRect().left - parseFloat(getComputedStyle(element, '::before').width)
   })
-  expect(digits).toBeGreaterThanOrEqual((await page.locator('.cm-gutters').boundingBox())!.x)
+  expect(room).toBeGreaterThanOrEqual(0)
+})
+
+test("a colleague's cursor does not show while it is in a closed fold", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': '= One\nHidden\nLast' }, 'Alice', 'Bob')
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  const { page } = alice
+  const caret = page.locator('.cm-colleague')
+  await bob.goToEndOf(2)
+  await expect(caret).toHaveCount(1)
+  await page.locator('.cm-gutters').hover()
+  await page.locator('.cm-foldGutter').getByTitle('Fold line').filter({ visible: true }).first().click()
+  await expect(caret).toHaveCount(0)
+  await page.locator('.cm-foldPlaceholder').click()
+  await expect(caret).toHaveCount(1)
 })
 
 test("a colleague's cursor and selection do not move the text", async ({ startSession }) => {
