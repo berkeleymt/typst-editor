@@ -585,12 +585,12 @@ test.describe('changed and removed lines', () => {
       { path: 'b.txt', kind: 'same', now: b },
     ])
     a.text.delete(0, a.text.length)
-    expect(buffer.lines).toEqual(['-one', '-two', '+', ' next', ' '])
+    expect(buffer.lines).toEqual(['-one', '-two', ' ', ' next', ' '])
     buffer.type('one\ntwo', buffer.end(path))
     expect(a.text.toString()).toBe('one\ntwo')
     expect(buffer.lines).toEqual([' one', ' two', ' next', ' '])
     buffer.undo.undo()
-    expect(buffer.lines).toEqual(['-one', '-two', '+', ' next', ' '])
+    expect(buffer.lines).toEqual(['-one', '-two', ' ', ' next', ' '])
     expect(b.text.toString()).toBe(text('next'))
   })
 
@@ -673,9 +673,9 @@ test.describe('changed words', () => {
     expect(words('aaa bbb\ndeleted line\nccc ddd\n', 'aaa BBB\nccc DDD\n')).toEqual([
       ['removed', 'bbb'],
       ['removed'],
-      ['removed'],
+      ['removed', 'ddd'],
       ['added', 'BBB'],
-      ['added'],
+      ['added', 'DDD'],
     ])
   })
 

@@ -20,7 +20,7 @@ import { FileActions, statusOf, useIsThere } from './file-actions'
 import { personOf } from './person'
 import { useRestore } from './restore'
 import { SettledConflict } from './settled-conflict'
-import { type FinishedFile, useFileAt } from './use-file-at'
+import { type FinishedFile, useFileAt, useKnown } from './use-file-at'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
@@ -38,7 +38,7 @@ const styles = stylex.create({
   none: { padding: 16, color: color.ink3 },
 })
 
-/** Opening more than this many at once would be slow, and nobody reads them all. */
+/** Showing more than this many at once would be slow, and nobody reads them all. */
 const OPEN_AT_FIRST = 20
 
 /** The names of a file that the history was filtered to when it opened `commit`. With `isTab`, only the commit's tab was opened after that, which is as it was left. */
@@ -95,16 +95,19 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
   const fileAt = (path: string) => files.find((file) => file.path === path)!
   const isThere = useIsThere(slug, entry, files)
 
+  const known = useKnown(slug, entry, files)
+  const uncounted = known?.uncounted
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   const shown = useMemo(
     () =>
       files.map((file): FinishedFile => {
         const { path } = file
-        const about = { from: file.kind === 'renamed' ? file.from : undefined, counts: entry.kind === 'commit' ? entry.lines[path] : undefined, status: statusOf(entry, file) }
-        return { ...(loaded.get(path) ?? { path, kind: 'note', note: 'Loading…', isLoading: true }), ...about }
+        const content = loaded.get(path) ?? { path, kind: 'note', note: 'Loading…', isLoading: true }
+        return { ...content, from: file.kind === 'renamed' ? file.from : undefined, status: statusOf(entry, file, content, !!uncounted?.has(path)) }
       }),
-    [entry, files, loaded],
+    [entry, files, loaded, uncounted],
   )
+  const isCounted = !!uncounted && shown.every(({ path, isLoading }) => !isLoading || uncounted.has(path))
   const conflict = entry.kind === 'commit' ? entry.resolved : null
   return (
     <article aria-label={entry.summary} {...stylex.props(styles.root)}>
@@ -141,9 +144,11 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
               {entry.files.length} changed {entry.files.length === 1 ? 'file' : 'files'}
             </span>
           )}
-          {entry.kind === 'commit' && <LineCounts {...totalLines(Object.values(entry.lines))} />}
+          {isCounted && <LineCounts {...totalLines(shown.flatMap(({ counts }) => counts ?? []))} />}
         </div>
       </header>
+      {/* Also the closed ones, for their counts. */}
+      {uncounted && files.map((file) => !uncounted.has(file.path) && <LoadedFile key={file.path} slug={slug} entry={entry} file={file} onLoaded={setLoaded} />)}
       <div {...stylex.props(styles.files)}>
         {files.length === 0 ? (
           <p {...stylex.props(styles.none)}>This commit changed no files.</p>
@@ -159,9 +164,9 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
             onVimMode={onVimMode}
             onUndo={undo && !isRestoring ? ({ path, lines }) => undo({ path, commit: entry.id, change: lines }) : undefined}
             closedAtFirst={closed}
-            read={(path) => <LoadedFile slug={slug} entry={entry} file={fileAt(path)} onLoaded={setLoaded} />}
+            read={(path) => (!uncounted || uncounted.has(path)) && <LoadedFile slug={slug} entry={entry} file={fileAt(path)} onLoaded={setLoaded} />}
             linkTo={({ path }) => (entry.kind === 'saved' || !isThere(fileAt(path)) ? null : { label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })}
-            actions={({ path }) => <FileActions entry={entry} file={fileAt(path)} isThere={isThere(fileAt(path))} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
+            actions={({ path }) => <FileActions entry={entry} file={fileAt(path)} isOnlyMoved={known ? known.moved.has(path) : fileAt(path).kind === 'renamed'} isThere={isThere(fileAt(path))} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
             below={({ path, images }) => (
               <>
                 {conflict?.paths.includes(path) && <SettledConflict slug={slug} conflict={conflict} path={path} onRestore={restore} isRestoring={isRestoring} />}

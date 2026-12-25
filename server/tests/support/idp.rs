@@ -4,15 +4,16 @@
 
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
     Form, Json, Router,
-    extract::{Query, State},
+    extract::{Query, Request, State},
     http::StatusCode,
+    middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -33,6 +34,7 @@ pub struct Idp {
     refreshes: Arc<AtomicUsize>,
     /// Taken while answers to refreshes are held back.
     answering: Arc<tokio::sync::Mutex<()>>,
+    down: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -63,12 +65,14 @@ impl Idp {
             state: Arc::default(),
             refreshes: Arc::default(),
             answering: Arc::default(),
+            down: Arc::default(),
         };
         let router = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/keys", get(keys))
             .route("/auth", get(authorize))
             .route("/token", post(token))
+            .layer(middleware::from_fn_with_state(idp.clone(), outage))
             .with_state(idp.clone());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         idp
@@ -97,6 +101,12 @@ impl Idp {
     /// replaced all the same.
     pub async fn hold_refreshes(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.answering.clone().lock_owned().await
+    }
+
+    /// Answers everything with an error, as the proxy before the issuer does
+    /// while that is down, or works again.
+    pub fn set_down(&self, down: bool) {
+        self.down.store(down, Ordering::SeqCst);
     }
 
     pub fn refreshes(&self) -> usize {
@@ -173,6 +183,13 @@ fn refused() -> Response {
         Json(json!({ "error": "invalid_grant" })),
     )
         .into_response()
+}
+
+async fn outage(State(idp): State<Idp>, request: Request, next: Next) -> Response {
+    if idp.down.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    next.run(request).await
 }
 
 async fn discovery(State(idp): State<Idp>) -> Json<Value> {

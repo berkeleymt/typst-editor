@@ -47,28 +47,19 @@ for (const vim of [false, true]) {
       await onMac(page)
       if (vim) await alice.useVim()
       await alice.open('main.typ')
-      const changes = page.getByRole('dialog', { name: 'Changes', exact: true })
+      const changes = page.getByRole('group', { name: 'Changes', exact: true })
+      const history = page.getByRole('dialog', { name: 'History' })
       // Also with nothing to commit: just after an edit, the list does not have it yet.
       for (const key of ['Control+Shift+g', 'Meta+s']) {
         await page.keyboard.press(key)
-        await expect(changes).toBeVisible()
+        await expect(history).toBeVisible()
         await page.keyboard.press('Control+Shift+g')
-        await expect(changes).toBeHidden()
+        await expect(history).toBeHidden()
       }
 
       await alice.typeAtEndOf(1, ' day')
-      await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'main 1 uncommitted change, history' })).toBeVisible()
       await page.keyboard.press('Control+Shift+g')
-      await expect(changes).toBeVisible()
-      await page.keyboard.press('Control+Shift+g')
-      await expect(changes).toBeHidden()
-
-      // With nothing to commit it can still be open, from the history.
-      if (vim) await alice.undo()
-      else await alice.deleteLastCharacters(1, ' day'.length)
-      await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeHidden()
-      await page.getByRole('button', { name: /, history$/ }).click()
-      await page.getByRole('row', { name: 'No changes' }).click()
       await expect(changes).toBeVisible()
       await page.keyboard.press('Control+Shift+g')
       await expect(changes).toBeHidden()

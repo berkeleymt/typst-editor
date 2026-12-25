@@ -117,8 +117,8 @@ function allLinesOf(file: BufferFile, source: string): BufferLine[] {
     if (row.after) lines.push(lineOf(row.after, 'same'))
   }
   endRun()
-  // Somewhere to type in an empty file.
-  if (liveTextOf(file) && source === '') lines.push({ kind: 'added', text: '', number: 1, words: [] })
+  // Somewhere to type in an empty file, which has no lines.
+  if (liveTextOf(file) && source === '') lines.push({ kind: 'same', text: '', number: 1, words: [] })
   return lines
 }
 

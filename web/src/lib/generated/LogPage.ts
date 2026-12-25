@@ -3,7 +3,7 @@ import type { LogEntry } from "./LogEntry";
 
 export type LogPage = { entries: Array<LogEntry>, 
 /**
- * Every name the file asked about has had; empty when not asking about one.
+ * Every name the files asked about have had; empty when not asking about any.
  */
 names: Array<string>, 
 /**

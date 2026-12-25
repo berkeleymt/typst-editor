@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { changeStarts } from '../lib/buffer-edit'
 import { type Change, changeAt, changes, leftOf, original, revert } from '../lib/changes'
-import { changedWords, type Span } from '../lib/diff-rows'
+import { compareWords, type Span } from '../lib/compare'
 import { typstSyntax } from '../lib/typst-syntax'
 import { sectionsIn } from '../lib/multibuffer'
 import { asOwnStep } from '../lib/undo'
@@ -54,8 +54,9 @@ function openAt(state: EditorState, change: Change): Shown {
   const { doc } = state
   const { count, before, lineBefore } = change
   const at = startOf(state, change)
-  const words = count + before.length > MOST_LINES_BY_WORD ? [] : before.map((line, i) => (i < count ? changedWords(line, doc.line(change.line + i).text) : null))
-  const shown = before.slice(0, MOST_OLD_LINES).map((line, i): Span[] => words[i]?.before ?? [{ text: line, changed: false }])
+  const isByWord = count > 0 && before.length > 0 && count + before.length <= MOST_LINES_BY_WORD
+  const words = isByWord ? compareWords(before, Array.from({ length: count }, (_, i) => doc.line(change.line + i).text)) : null
+  const shown = before.slice(0, MOST_OLD_LINES).map((line, i): Span[] => words?.before[i] ?? [{ text: line, changed: false }])
   const place = { block: true, side: change.line > doc.lines ? 1 : -1 }
   const widgets: WidgetType[] = [
     new Actions(!state.readOnly),
@@ -67,7 +68,7 @@ function openAt(state: EditorState, change: Change): Shown {
     let from = doc.line(change.line + i).from
     look.push((i === 0 && before.length === 0 ? newLineBesideActions : newLine).range(from))
     gutter.push(newLineGutter.range(from))
-    for (const span of words[i]?.after ?? []) {
+    for (const span of words?.after[i] ?? []) {
       if (span.changed) look.push(newText.range(from, from + span.text.length))
       from += span.text.length
     }
