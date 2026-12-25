@@ -155,17 +155,12 @@ async function updateFonts() {
   await builder.init({ getModule: () => compilerWasm })
   // Together, and from the last visit where possible: a workspace can have dozens, and every document waits for them.
   await Promise.all(paths.map((path) => load(path, fetchBlob)))
-  let complete = true
-  for (const path of paths) {
-    const data = files.readAll(`/${path}`)
-    if (data) await builder.addFontData(data)
-    else complete = false
-  }
+  const own = paths.map((path) => files.readAll(`/${path}`))
   // Of two that match equally well Typst takes the first, so the workspace's come first.
-  for (const font of bundledFonts) await builder.addFontData(font)
+  for (const font of [...own, ...bundledFonts]) if (font) await builder.addFontData(font)
   await builder.build(async (fonts) => compiler.setFonts(fonts))
   // One that couldn't be read is tried again with the next compile.
-  if (complete) loadedFonts = wanted
+  if (own.every(Boolean)) loadedFonts = wanted
 }
 
 const fontUrl = (name: string) => `/api/typst/fonts/${name}`
