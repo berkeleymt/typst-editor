@@ -34,7 +34,7 @@ const KEY = 'found'
 /** The files at `at`, a `sessionUrl` or a `commitUrl`, that have the words. After a commit, `base` is another one, and so is the list. */
 export const foundQuery = (at: string, base: string, { words, matchCase, wholeWord }: Words) =>
   queryOptions({
-    queryKey: [KEY, at, base, words, matchCase, wholeWord],
+    queryKey: [KEY, at, words, matchCase, wholeWord, base],
     queryFn: async (): Promise<Found> => {
       const search = new URLSearchParams({ q: words, case: String(matchCase), word: String(wholeWord) })
       return { files: await json<FileMatches[]>(`${at}/matches?${search}`), limit: MORE_MATCHES }
@@ -79,7 +79,7 @@ export const findAgain = (client: QueryClient, slug: string, session: string) =>
 
 /** Makes one of its lists again, for someone who searches for the same words again. */
 export const searchAgain = (client: QueryClient, slug: string, session: string, { words, matchCase, wholeWord }: Words) =>
-  client.invalidateQueries({ queryKey: [KEY, sessionUrl(slug, session)], predicate: ({ queryKey: [, , , ...of] }) => of[0] === words && of[1] === matchCase && of[2] === wholeWord })
+  client.invalidateQueries({ queryKey: [KEY, sessionUrl(slug, session), words, matchCase, wholeWord] })
 
 /** Its files have new names. */
 export const moveFound = (client: QueryClient, slug: string, session: string, now: (path: string) => string) =>

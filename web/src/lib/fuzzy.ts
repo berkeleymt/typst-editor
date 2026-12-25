@@ -24,10 +24,11 @@ function fuzzyScore(query: string, text: string): number | null {
 }
 
 /** `fuzzyScore` for the words of `query` in any order; in the order they were typed counts for more. */
-function wordsScore(query: string, text: string): number | null {
+function wordsScore(query: string, words: string[], text: string): number | null {
   const inOrder = fuzzyScore(query, text)
+  if (words.length === 1) return inOrder
   let total = 0
-  for (const word of query.split(/\s+/)) {
+  for (const word of words) {
     const score = fuzzyScore(word, text)
     if (score === null) return inOrder
     total += score
@@ -37,9 +38,11 @@ function wordsScore(query: string, text: string): number | null {
 
 /** The items matching every word of `query`, best first; all of them, as they are, when it is empty. */
 export function fuzzyFilter<T>(items: T[], query: string, text: (item: T) => string): T[] {
-  if (!query.trim()) return items
+  const trimmed = query.trim()
+  if (!trimmed) return items
+  const words = trimmed.split(/\s+/)
   return items
-    .map((item) => ({ item, score: wordsScore(query.trim(), text(item)) }))
+    .map((item) => ({ item, score: wordsScore(trimmed, words, text(item)) }))
     .filter((scored): scored is { item: T; score: number } => scored.score !== null)
     .sort((a, b) => b.score - a.score)
     .map(({ item }) => item)

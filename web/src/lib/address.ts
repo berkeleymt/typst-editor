@@ -39,11 +39,6 @@ export function writeAddress(address: Address | null): { path?: string; search: 
   }
 }
 
-function keyParts(show: Show) {
-  if (show.kind === 'search') return [show.words, show.matchCase, show.wholeWord]
-  return [show.kind === 'file' ? show.path : '']
-}
-
 /** The same for two addresses only if they are the same. */
-export const keyOf = ({ commit, show }: Address) => JSON.stringify([commit, show.kind, ...keyParts(show)])
-export const isSameAddress = (a: Address | null, b: Address | null) => (a && keyOf(a)) === (b && keyOf(b))
+export const keyOf = (address: Address | null) => JSON.stringify(writeAddress(address))
+export const isSameAddress = (a: Address | null, b: Address | null) => keyOf(a) === keyOf(b)

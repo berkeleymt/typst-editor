@@ -10,5 +10,5 @@ export function useDataUrl(image: Blob | null) {
     reader.readAsDataURL(image)
     return () => reader.abort()
   }, [image])
-  return url
+  return image ? url : null
 }
