@@ -38,7 +38,7 @@ import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, typ
 import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { searchAgain } from '@/lib/found'
-import { filesAtQuery, filesOf, type HistoryAbout, logEntryQuery } from '@/lib/history'
+import { filesAtQuery, filesOf, type HistoryFilter, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
 import { leftovers } from '@/lib/leftovers'
 import { endEditing, foldersKey, type Present } from '@/lib/live'
@@ -75,7 +75,7 @@ import { toast, toastError } from '@/ui/toast'
 import { color, radius } from '@/ui/tokens.stylex'
 import { BranchButton, CommitButton } from '@/workspace/branch-button'
 import { ChangesPane, type Jump } from '@/workspace/changes-pane'
-import { ChangesMenu, type CommitForm, emptyForm, formAfterMove } from '@/workspace/changes-panel'
+import { ChangesPanel, type CommitForm, emptyForm, formAfterMove } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
 import { LeftoverTexts, useLeftovers } from '@/workspace/leftover-texts'
@@ -183,9 +183,9 @@ const never = () => () => {}
 /** What the jump list calls a tab: its file, if it is one. */
 const jumpKey = (address: Address) => (address.show.kind === 'file' ? address.show.path : keyOf(address))
 const nobody: Present[] = []
-function aboutOf(history: string): HistoryAbout {
-  if (history === '/') return { kind: 'all' }
-  return history.endsWith('/') ? { kind: 'folder', path: history.slice(0, -1) } : { kind: 'file', path: history }
+function filtersOf(history: string): HistoryFilter[] {
+  if (history === '/') return []
+  return [history.endsWith('/') ? { kind: 'folder', path: history.slice(0, -1) } : { kind: 'file', path: history }]
 }
 
 function RefusedPage({ error }: { error: unknown }) {
@@ -238,6 +238,7 @@ function Workspace({ slug }: { slug: string }) {
 
   const [isEditing, setIsEditing] = useState(() => wasEditing(slug))
   const joinedId = (canEdit && isEditing && workspace.sessions[0]?.id) || null
+  const isCommitting = isCommitOpen && joinedId !== null
   // An older version is only read, but the session stays connected for when this comes back to it.
   const sessionId = browsed ? null : joinedId
   const { version, now, missing } = useVersion(slug, joinedId, browsed)
@@ -417,23 +418,30 @@ function Workspace({ slug }: { slug: string }) {
     if (active) setGoTo({ tab: active, place: cursor.get() })
   }
   function showChanges(path: string) {
+    setHistoryFilters(null)
     open(changesOf('now'))
     setJump({ path })
   }
-  /** Also while only conflicts are left: what settles them is there too. */
-  function startCommit() {
-    setIsCommitOpen(true)
+  /** Opens History at what isn't committed, also while only conflicts are left: what settles them is there too. */
+  function openUncommittedList() {
+    setHistoryFilters(null)
+    setHistoryQuery('')
+    setIsCommitting(true)
   }
-  const setIsCommitOpen = (isOpen: boolean) => {
+  function closePanel() {
+    setHistoryFilters(null)
+    if (isCommitting) setIsCommitting(false)
+  }
+  function setIsCommitting(isOpen: boolean) {
     // The list shows what is saved, described without waiting. If this fails, the next autosave does it.
     if (isOpen && joinedId) void saveSession(slug, joinedId).catch(() => {})
     void navigate({ search: (old) => ({ ...old, committing: isOpen || undefined }), state: true, replace: true })
   }
-  const [historyAbout, setHistoryAbout] = useState<HistoryAbout | null>(() => (askedHistory ? aboutOf(askedHistory) : null))
+  const [historyFilters, setHistoryFilters] = useState<HistoryFilter[] | null>(() => (askedHistory ? filtersOf(askedHistory) : null))
   const [historyQuery, setHistoryQuery] = useState('')
-  function showHistory(about: HistoryAbout) {
+  function showHistory(filters: HistoryFilter[]) {
     setHistoryQuery('')
-    setHistoryAbout(about)
+    setHistoryFilters(filters)
   }
   const isNow = (path: string | null | undefined) => !!path && !!now?.files.some((f) => f.path === path)
   function atNow(): Address | null {
@@ -766,7 +774,7 @@ function Workspace({ slug }: { slug: string }) {
   })
   const resolveLabel = rebasable.length > 0 ? `Rebase onto ${branch}` : clashCount === 1 ? 'Resolve conflict' : 'Resolve conflicts'
   function resolve() {
-    setIsCommitOpen(false)
+    closePanel()
     if (rebasable.length > 0) rebaseNow.mutate()
     else if (unsettled.length > 0) openConflict(unsettled[0])
     else if (inFoldersPlace.length > 0) openAt({ path: inFoldersPlace[0].path, line: 1, column: 1 }, 'now')
@@ -805,13 +813,13 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'text', title: 'Search text in every file', shortcut: 'mod+shift+f', run: () => openPalette('text') },
     { id: 'commands', title: 'Show all commands', shortcut: 'mod+shift+p', run: () => openPalette('commands') },
     { id: 'edit', title: 'Edit', ex: ['edit'], enabled: canEdit && !joinedId, run: () => edit.mutate() },
-    { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: joinedId !== null, run: startCommit },
-    { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: joinedId !== null, run: () => setIsCommitOpen(!isCommitOpen) },
+    { id: 'commit', title: `Commit to ${branch}`, shortcut: 'mod+s', ex: ['commit', 'w'], enabled: joinedId !== null, run: openUncommittedList },
+    { id: 'changes', title: 'Show what changed', shortcut: 'ctrl+shift+g', enabled: joinedId !== null, run: () => (isCommitting ? closePanel() : openUncommittedList()) },
     { id: 'resolve', title: resolveLabel, enabled: clashCount > 0, run: resolve },
-    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory({ kind: 'file', path: file }) },
-    { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory({ kind: 'all' }) },
+    { id: 'history', title: 'Show history of this file', ex: ['history'], enabled: exists, run: () => file && showHistory([{ kind: 'file', path: file }]) },
+    { id: 'all-history', title: 'Show history of the workspace', run: () => showHistory([]) },
     { id: 'now', title: 'Open current file', enabled: !!currentFile, run: () => go(currentFile) },
-    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !isCommitOpen && palette !== 'files' && palette !== 'text', run: () => void showInPreview() },
+    { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !isCommitting && palette !== 'files' && palette !== 'text', run: () => void showInPreview() },
     { id: 'preview', title: isPreviewShown ? 'Hide the preview' : 'Show the preview', shortcut: 'mod+alt+b', enabled: hasPages, run: togglePreview },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!pdf, run: () => void window.open(pdf, '_blank', 'noreferrer') },
     { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
@@ -978,7 +986,7 @@ function Workspace({ slug }: { slug: string }) {
         vimKeys={vim}
         relativeNumbers={relative}
         onVimMode={setVimMode}
-        onShowFile={(path) => showHistory({ kind: 'file', path })}
+        onShowFile={(path) => showHistory([{ kind: 'file', path }])}
         onOpen={(path) => follow(fileIn(commit, path))}
         hrefOf={hrefOfFile}
         onOpenChanges={openUncommitted}
@@ -1053,18 +1061,62 @@ function Workspace({ slug }: { slug: string }) {
         branch={branch}
         trigger={
           browsed ? (
-            <CommitButton commit={browsed} summary={entry?.summary} />
+            <CommitButton commit={browsed} summary={entry?.summary} count={changedCount} />
           ) : (
-            <BranchButton branch={branch} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} />
+            <BranchButton branch={branch} isSaved={!sessionId || (connection === 'connected' && !isUnsaved)} count={changedCount} />
           )
         }
-        about={historyAbout}
-        onAbout={setHistoryAbout}
+        filters={historyFilters ?? (isCommitting ? [] : null)}
+        onFilters={setHistoryFilters}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) closePanel()
+          else if (joined && changedCount > 0) openUncommittedList()
+          else setHistoryFilters([])
+        }}
         query={historyQuery}
         onQuery={setHistoryQuery}
         working={joinedId && joined ? { session: joined, form: commitForm } : null}
-        onOpenWorking={(path) => (path ? showChanges(path) : go(atNow(), { committing: true }))}
-        hrefOfWorking={(path) => (path ? hrefOfChanges(path) : hrefTo(atNow(), { committing: true }))}
+        changes={
+          joinedId && joined && (changedCount > 0 || isUnsaved)
+            ? (autoFocus) => (
+                <ChangesPanel
+                  autoFocus={autoFocus}
+                  slug={slug}
+                  session={joined}
+                  branch={branch}
+                  changes={changes}
+                  renames={renames}
+                  isSaving={isUnsaved}
+                  form={commitForm}
+                  onForm={setCommitForm}
+                  selected={isUncommittedOpen ? jump.path : null}
+                  onSelect={showChanges}
+                  hrefOf={hrefOfChanges}
+                  onResolve={resolve}
+                  resolveLabel={resolveLabel}
+                  onCommitted={() => {
+                    close(changesOf('now'))
+                    setHistoryFilters(null)
+                    if (!isUncommittedOpen) setIsCommitting(false)
+                  }}
+                  onHeld={openUncommittedList}
+                  onOpenAt={(path, line) => {
+                    openAt({ path, line: line ?? 1, column: 1 }, 'now')
+                    setHistoryFilters(null)
+                    if (isSameAddress(fileIn('now', path), address)) setIsCommitting(false)
+                  }}
+                  hrefAt={(path, line) => hrefTo(fileIn('now', path), line ? { line, column: 1 } : {})}
+                />
+              )
+            : null
+        }
+        isCommitting={isCommitting}
+        onCommitting={(isCommitting) => {
+          // The panel stays open, with the filters it had.
+          setHistoryFilters((filters) => filters ?? [])
+          setIsCommitting(isCommitting)
+        }}
+        hrefOfWorking={hrefTo(atNow(), { committing: true })}
         selected={openCommit}
         onOpen={({ id }, names) => {
           setOpenedFor(names.length > 0 ? { commit: id as FinishedId, names } : null)
@@ -1075,34 +1127,6 @@ function Workspace({ slug }: { slug: string }) {
       {joinedId ? (
         joined && (
           <>
-            <ChangesMenu
-              count={changedCount}
-              isOpen={isCommitOpen}
-              onOpenChange={setIsCommitOpen}
-              slug={slug}
-              session={joined}
-              branch={branch}
-              changes={changes}
-              renames={renames}
-              isSaving={isUnsaved}
-              form={commitForm}
-              onForm={setCommitForm}
-              selected={isUncommittedOpen ? jump.path : null}
-              onSelect={showChanges}
-              hrefOf={hrefOfChanges}
-              onResolve={resolve}
-              resolveLabel={resolveLabel}
-              onCommitted={() => {
-                close(changesOf('now'))
-                if (!isUncommittedOpen) setIsCommitOpen(false)
-              }}
-              onHeld={() => setIsCommitOpen(true)}
-              onOpenAt={(path, line) => {
-                openAt({ path, line: line ?? 1, column: 1 }, 'now')
-                if (isSameAddress(fileIn('now', path), address)) setIsCommitOpen(false)
-              }}
-              hrefAt={(path, line) => hrefTo(fileIn('now', path), line ? { line, column: 1 } : {})}
-            />
             {isStuck && (
               <Button variant="primary" size="sm" onPress={resolve}>
                 <TriangleAlert size={14} />
@@ -1187,7 +1211,7 @@ function Workspace({ slug }: { slug: string }) {
                   onRename={rename}
                   onDuplicate={(path) => void duplicate(path)}
                   onDownload={(path) => void downloadFile(path)}
-                  onHistory={(path, isFolder) => showHistory({ kind: isFolder ? 'folder' : 'file', path })}
+                  onHistory={(path, isFolder) => showHistory([{ kind: isFolder ? 'folder' : 'file', path }])}
                   onDelete={remove}
                   onUpload={(dir, uploads) => void upload(dir, uploads)}
                   insertImage={typing ? { name: nameOf(typing), run: (path) => insertImages([path], typing) } : undefined}
@@ -1222,7 +1246,7 @@ function Workspace({ slug }: { slug: string }) {
             <div {...stylex.props(styles.tabRow)}>
               <FileTabs tabs={openTabs} selected={activeId} onKeep={(id) => list.keep(id)} onSelect={(id) => openTab(tabIn(id))} onClose={(id) => closeTabs([id])} />
               <div {...stylex.props(styles.tabActions)}>
-                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => file && showHistory({ kind: 'file', path: file })}>
+                <IconButton label="File history" size="sm" isDisabled={!exists} onPress={() => file && showHistory([{ kind: 'file', path: file }])}>
                   <History size={15} />
                 </IconButton>
               </div>

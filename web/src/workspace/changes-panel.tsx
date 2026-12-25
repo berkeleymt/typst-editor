@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef, useState } from 'react'
-import { Button as Pressable, Dialog, DialogTrigger, Disclosure, DisclosurePanel, Link } from 'react-aria-components'
+import { Button as Pressable, Disclosure, DisclosurePanel, Link } from 'react-aria-components'
 
 import { ApiError, commitSession, mainQuery, type SessionView, sessionQuery } from '@/lib/api'
 import { matches } from '@/lib/commands'
@@ -15,9 +15,8 @@ import { Checkbox } from '@/ui/choice'
 import { Banner, EmptyState, ErrorText } from '@/ui/feedback'
 import { TextField } from '@/ui/field'
 import { type ChangeKind, FileTree } from '@/ui/file-tree'
-import { Check, ChevronRight, GitCommitHorizontal, TriangleAlert } from '@/ui/icons'
+import { ChevronRight, TriangleAlert } from '@/ui/icons'
 import { follow } from '@/ui/link'
-import { Floating } from '@/ui/menu'
 import { PaneHeader } from '@/ui/pane'
 import { cls, shared } from '@/ui/styles'
 import { toast } from '@/ui/toast'
@@ -26,8 +25,6 @@ import { LineCounts } from '@/ui/line-counts'
 import { uncommittedPaths, useFileChange } from './use-file-change'
 
 const styles = stylex.create({
-  root: { display: 'flex', flexDirection: 'column', width: 'min(348px, calc(100vw - 24px))', maxHeight: 'min(620px, 80vh)', overflowX: 'hidden', overflowY: 'auto', borderRadius: radius.float, outline: 'none' },
-  body: { display: 'contents' },
   heading: { display: 'flex', gap: 6 },
   count: { fontWeight: 400, color: color.ink3 },
   files: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 96 },
@@ -61,6 +58,8 @@ export type CommitForm = {
 export const emptyForm: CommitForm = { typed: null, left: new Set(), leftBehind: new Set() }
 
 type Props = {
+  /** Whether typing goes to the message as soon as this shows. */
+  autoFocus: boolean
   slug: string
   session: SessionView
   branch: string
@@ -116,31 +115,8 @@ export function formAfterMove({ changes }: SessionView, form: CommitForm, from: 
   return { ...form, left, leftBehind }
 }
 
-const labelOf = (count: number) => (count === 0 ? 'Uncommitted changes' : `${count} uncommitted ${count === 1 ? 'change' : 'changes'}`)
-
-/** How much isn't on the default branch yet; opens the list of it. Not there while nothing is, unless the list is open. */
-export function ChangesMenu({ count, isOpen, onOpenChange, ...panel }: Props & { count: number; isOpen: boolean; onOpenChange: (isOpen: boolean) => void }) {
-  if (count === 0 && !isOpen) return null
-  return (
-    <DialogTrigger isOpen={isOpen} onOpenChange={onOpenChange}>
-      <Button size="sm">
-        <GitCommitHorizontal size={14} />
-        {labelOf(count)}
-      </Button>
-      <Floating placement="bottom end">
-        <Dialog aria-label="Changes" className={cls(styles.root)}>
-          {/* A checkbox keeps the keys pressed on it to itself, Escape too. */}
-          <div onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && onOpenChange(false)} {...stylex.props(styles.body)}>
-            <ChangesPanel {...panel} />
-          </div>
-        </Dialog>
-      </Floating>
-    </DialogTrigger>
-  )
-}
-
 /** The files you tick go to the default branch as one commit. */
-function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, resolveLabel, onCommitted, onHeld, onOpenAt, hrefAt }: Props) {
+export function ChangesPanel({ autoFocus, slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, resolveLabel, onCommitted, onHeld, onOpenAt, hrefAt }: Props) {
   const queryClient = useQueryClient()
   const { typed } = form
   const tick = (paths: string[], isTicked: boolean) =>
@@ -182,8 +158,8 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   const formRef = useRef<HTMLDivElement>(null)
   const isEmpty = paths.length === 0
   useEffect(() => {
-    if (!isEmpty) formRef.current?.querySelector('textarea')?.focus()
-  }, [isEmpty])
+    if (autoFocus && !isEmpty) formRef.current?.querySelector('textarea')?.focus()
+  }, [autoFocus, isEmpty])
 
   const heading = (
     <span {...stylex.props(styles.heading)}>
@@ -193,8 +169,8 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
   if (isEmpty) {
     return (
       <>
-        <PaneHeader title="Files to commit" />
-        <EmptyState icon={isSaving ? undefined : <Check size={20} />} title={isSaving ? 'Saving…' : `Everything is on ${branch}`}>{isSaving ? 'What you typed shows up here in a moment.' : 'What you change next shows up here.'}</EmptyState>
+        <PaneHeader title="Files to commit" flush />
+        <EmptyState title="Saving…">What you typed shows up here in a moment.</EmptyState>
       </>
     )
   }
@@ -215,6 +191,7 @@ function ChangesPanel({ slug, session, branch, changes, renames, isSaving, form,
               onChange={(isTicked) => tick(allowed, isTicked)}
             />
           }
+          flush
           bare
           files={paths}
           selected={selected ?? undefined}

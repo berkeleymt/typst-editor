@@ -94,6 +94,7 @@ test("undo still works after a look at the file's history", async ({ startSessio
   await alice.page.getByRole('button', { name: 'File history' }).click()
   const commit = alice.page.getByRole('row', { name: 'Change main.typ, other.typ' })
   await commit.click()
+  await alice.page.getByRole('link', { name: 'Open changes' }).click()
   await alice.page.getByRole('tab', { name: /^main.typ/ }).click()
   await alice.goToEndOf(2)
   await alice.undo()
@@ -449,6 +450,7 @@ for (const place of ['a commit is open', 'only the preview is shown']) {
     if (place === 'a commit is open') {
       await page.getByRole('button', { name: 'File history' }).click()
       await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+      await page.getByRole('link', { name: 'Open changes' }).click()
       await expect(page.getByRole('article')).toBeVisible()
     } else {
       await page.getByRole('button', { name: 'Show only the preview' }).click()

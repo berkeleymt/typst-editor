@@ -57,8 +57,9 @@ const styles = stylex.create({
   icon: { flexShrink: 0, color: color.ink3 },
   // Bold is wider, and there is little room for the name here.
   selectedTicked: { fontWeight: 400 },
-  // In line with a checkbox in the header.
   ticked: { paddingRight: 6 },
+  // The checkboxes are in line with the one in the header.
+  tickedTree: { paddingInlineEnd: 2 },
   // As much room as there is goes to the name.
   tickedMark: { marginLeft: -3 },
   tick: { display: 'grid', placeItems: 'center', width: 14, height: 14, marginRight: 4, flexShrink: 0 },
@@ -649,7 +650,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
         )}
       </PaneHeader>
       <div
-        {...stylex.props(styles.tree, bare && styles.bareTree)}
+        {...stylex.props(styles.tree, bare && styles.bareTree, ticks && styles.tickedTree)}
         onContextMenu={openMenu}
         onDragStartCapture={(e) => {
           const id = idAt(e.target)

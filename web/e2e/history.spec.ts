@@ -1,5 +1,5 @@
 /** The workspace's history, opened from the bottom bar, against the real server. */
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 
 import { expect, expectText, LOADING, type Person, test } from './support/fixtures.ts'
 import type { Server } from './support/server.ts'
@@ -33,6 +33,7 @@ async function openList(page: Page) {
 async function look(page: Page, summary: string) {
   if (await versions(page).isHidden()) await openList(page)
   await version(page, summary).click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(shown(page)).toHaveAccessibleName(summary)
 }
 
@@ -88,6 +89,7 @@ test('the history lists every commit and shows what each one changed', async ({ 
   await openList(page)
   await expect(version(page, 'Add a room').getByRole('img', { name: '2 added, 1 removed' })).toBeVisible()
   await version(page, 'Add a room').click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(shown(page)).toHaveAccessibleName('Add a room')
   await expect(shown(page).getByRole('img', { name: '1 added, 1 removed' })).toBeVisible()
   await expect(shown(page).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
@@ -225,6 +227,7 @@ test("a deleted file and a file's earlier names can be found", async ({ startSes
   await page.getByRole('button', { name: 'File history' }).click()
   await expect(versions(page).getByRole('row')).toHaveCount(2)
   await version(page, 'Change').click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(shown(page)).toContainText('Bring a pencil.')
 })
 
@@ -245,8 +248,9 @@ test('the uncommitted edits are above the commits and open the changes', async (
   await look(page, 'Change main.typ, chapters/rooms.typ')
   await openList(page)
   await working(page).click()
-  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: /, history$/, includeHidden: true })).toHaveText('main')
+  await expect(page.getByRole('group', { name: 'Changes', exact: true })).toBeVisible()
+  // Like any other row, it only shows its files: the commit stays open.
+  await expect(page.getByRole('button', { name: /, history$/, includeHidden: true })).toHaveText(/^[0-9a-f]{7}1 uncommitted change$/)
 
   await page.keyboard.press('Escape')
   await alice.open('chapters/rooms.typ')
@@ -296,7 +300,7 @@ test('the uncommitted edits are listed by their drafted description, or the one 
   await expect(top).toHaveText('Shorten the handbook1 file')
 
   await top.click()
-  const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
+  const panel = page.getByRole('group', { name: 'Changes', exact: true })
   await panel.getByLabel('What changed').fill('Keep only the title')
   await page.keyboard.press('Escape')
   await openList(page)
@@ -332,6 +336,7 @@ test("a commit's header has its whole message, and who, when and how much below 
   await alice.commit(`${message}\n\n${body}`)
   await openList(page)
   await version(page, message).click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
 
   const header = page.getByRole('article', { name: message }).locator('header').first()
   const title = header.getByRole('heading', { name: message })
@@ -343,6 +348,155 @@ test("a commit's header has its whole message, and who, when and how much below 
   expect(top.height).toBeGreaterThan(40)
   expect(below.y).toBeGreaterThanOrEqual(top.y + top.height)
   expect(more.y).toBeLessThan(top.y + 20)
+})
+
+test('the files of the picked row are beside the history', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { page } = alice
+  await alice.replace('main.typ', '= A title long enough to leave no room for the time\n')
+  await alice.commit('Give the handbook a title that is much too long to fit on its line of the history beside the time')
+  await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  await alice.open('main.typ')
+  const changes = await alice.openChanges()
+  await expect(changes.getByLabel('What changed')).toBeFocused()
+  await changes.getByLabel('What changed').fill('Add a room')
+
+  // The rows end in line, however long their titles are.
+  const list = (await versions(page).boundingBox())!
+  for (const time of await versions(page).getByTitle(/, Today at /).all()) {
+    const { x, width } = (await time.boundingBox())!
+    expect(x + width).toBeLessThan(list.x + list.width)
+  }
+
+  // The lines under what tops the two sides meet.
+  const bottomOf = async (header: Locator) => header.evaluate((dom) => dom.getBoundingClientRect().bottom)
+  const search = find(page).locator('xpath=ancestor::*[@data-rac][1]')
+  expect(await bottomOf(changes.getByText('Files to commit').locator('xpath=../..'))).toBe(await bottomOf(search))
+  const [all, one] = await Promise.all(['All files', 'chapters/rooms.typ'].map((name) => changes.getByRole('checkbox', { name, exact: true }).locator('xpath=ancestor::label').evaluate((dom) => dom.getBoundingClientRect().right)))
+  expect(one).toBe(all)
+
+  const commit = page.getByRole('group', { name: 'Commit', exact: true })
+  await version(page, 'Give the handbook').click()
+  await expect(changes).toBeHidden()
+  await expect(commit.getByRole('row', { name: 'main.typ' })).toBeVisible()
+  await working(page).click()
+  await expect(changes.getByLabel('What changed')).toHaveValue('Add a room')
+
+  // Searching hides the uncommitted row. Clearing the search leaves the focus where it was.
+  await find(page).fill('handbook')
+  await expect(commit.getByRole('row', { name: 'main.typ' })).toBeVisible()
+  await find(page).fill('')
+  await expect(changes).toBeVisible()
+  await expect(find(page)).toBeFocused()
+
+  // With little room, one side shows at a time.
+  await page.setViewportSize({ width: 700, height: 800 })
+  await expect(versions(page)).toBeHidden()
+  await changes.getByRole('button', { name: 'History', exact: true }).click()
+  await expect(changes).toBeHidden()
+  await version(page, 'Give the handbook').click()
+  await commit.getByRole('row', { name: 'main.typ' }).click()
+  await expect(shown(page)).toHaveAccessibleName(/^Give the handbook/)
+  await expect(page.getByRole('dialog', { name: 'History' })).toBeHidden()
+})
+
+test("a file's history says which file it is of, and Backspace shows every commit", async ({ startSession, server }) => {
+  const deep = 'handbook/for-the-volunteers/at-the-spring-tournament/in-the-north-building/chapters/rooms.typ'
+  const [alice] = await startSession({ ...FILES, [deep]: 'Two rooms.\n' }, 'Alice')
+  await pushAndSync(server, alice, { 'main.typ': '= Guide\n' })
+  const { page } = alice
+  const openFor = async (path: string) => {
+    await alice.open(path)
+    await page.getByRole('button', { name: 'File history' }).click()
+    await expect(versions(page).getByRole('row')).toHaveCount(1)
+  }
+  await openFor('chapters/rooms.typ')
+  const filter = page.getByRole('dialog', { name: 'History' }).getByTitle('chapters/rooms.typ', { exact: true })
+  await expect(filter).toHaveText('@chapters/rooms.typ')
+  await expect(find(page)).toHaveAttribute('placeholder', 'Add words or @')
+
+  // Emptying the box is not enough to leave the file.
+  await find(page).fill('ab')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Backspace')
+  await expect(find(page)).toHaveValue('')
+  await expect(filter).toBeVisible()
+  await page.keyboard.press('Backspace')
+  await expect(filter).toBeHidden()
+  await expect(version(page, 'Change main.typ')).toHaveCount(2)
+  await expect(find(page)).toBeFocused()
+  await expect(find(page)).toHaveAttribute('placeholder', 'Find by words, or @ a file or person')
+  await page.keyboard.press('Escape')
+
+  // A long path keeps the file's whole name, and room to type.
+  await openFor(deep)
+  const name = page.getByRole('dialog', { name: 'History' }).getByTitle(deep, { exact: true }).getByText('rooms.typ', { exact: true })
+  // Its text measured on its own, as widths of elements are rounded.
+  const cut = await name.evaluate((dom) => {
+    const text = document.createRange()
+    text.selectNodeContents(dom)
+    return text.getBoundingClientRect().width - dom.getBoundingClientRect().width
+  })
+  expect(cut).toBeLessThanOrEqual(0.01)
+  expect((await find(page).boundingBox())!.width).toBeGreaterThan(120)
+  await page.getByRole('button', { name: `Remove @${deep}` }).click()
+  await expect(find(page)).toBeFocused()
+})
+
+test('@ in the search box picks files and people to list the commits of', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'handbook/rooms.typ': 'Two rooms.\n' }, 'Alice', 'Bob')
+  await alice.replace('main.typ', '= Welcome\n')
+  await alice.commit('Welcome everyone')
+  await bob.replace('chapters/rooms.typ', 'Ten rooms.\n')
+  await bob.commit('Count the rooms')
+  await bob.replace('main.typ', '= Good morning\n')
+  await bob.commit('Say good morning')
+  const { page } = alice
+  await openList(page)
+  const list = page.getByRole('listbox', { name: 'Files and people' })
+  const mine = version(page, 'Welcome everyone')
+  const rooms = version(page, 'Count the rooms')
+  const morning = version(page, 'Say good morning')
+
+  // The list narrows, and two files with one name can be told apart.
+  await find(page).pressSequentially('@')
+  await expect(list.getByRole('option', { name: 'Bob' })).toBeVisible()
+  await expect(list.getByRole('option', { name: 'main.typ' })).toBeVisible()
+  await find(page).pressSequentially('rooms')
+  await expect(list.getByRole('option')).toHaveText(['rooms.typhandbook', 'rooms.typchapters'])
+  await expect(morning).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(list).toBeHidden()
+  await expect(find(page)).toHaveValue('')
+  await expect(page.getByRole('button', { name: 'Remove @chapters/rooms.typ' })).toBeVisible()
+  await expect(rooms).toBeVisible()
+  await expect(morning).toHaveCount(0)
+
+  // Another file adds to it, a person and words narrow it.
+  await find(page).pressSequentially('@main')
+  await list.getByRole('option', { name: 'main.typ' }).click()
+  await expect(find(page)).toBeFocused()
+  await expect(mine).toBeVisible()
+  await expect(rooms).toBeVisible()
+  await find(page).pressSequentially('@bo')
+  await page.keyboard.press('Tab')
+  await expect(mine).toHaveCount(0)
+  await expect(rooms).toBeVisible()
+  await expect(morning).toBeVisible()
+  await find(page).pressSequentially('morning')
+  await expect(rooms).toHaveCount(0)
+  await expect(morning).toBeVisible()
+
+  // Escape closes the list first, then the history.
+  await find(page).fill('')
+  await find(page).pressSequentially('@al')
+  await expect(list.getByRole('option', { name: 'Alice' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(list).toBeHidden()
+  await expect(find(page)).toHaveValue('@al')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'History' })).toBeHidden()
 })
 
 test('older versions load as the list is scrolled', async ({ startSession, server }) => {
@@ -359,6 +513,7 @@ test('older versions load as the list is scrolled', async ({ startSession, serve
     await expect(first).toBeInViewport({ timeout: 500 })
   }).toPass()
   await first.click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(shown(page)).toContainText('Fifteen rooms.')
 })
 
@@ -417,7 +572,7 @@ test('one change of a commit, or all it did to a file, is undone and later edits
 
   await expect(page.getByText('Commit to add it to main.').last()).toBeVisible()
   await page.getByRole('button', { name: 'Open Changes' }).last().click()
-  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('main.typ')
+  await expect(page.getByRole('group', { name: 'Changes', exact: true })).toContainText('main.typ')
   await page.keyboard.press('Escape')
   await look(page, 'Shorten the rules')
 })
@@ -549,8 +704,7 @@ test('a revert that clashes everywhere can be settled with either button or by t
   await expect(mine).toHaveCount(2)
 
   // It can't be committed, and the list of changes leads to it.
-  await page.getByRole('button', { name: '1 uncommitted change' }).click()
-  const panel = page.getByRole('dialog', { name: 'Changes', exact: true })
+  const panel = await alice.openChanges()
   await expect(panel).toContainText('main.typ has a conflict.')
   await expect(panel.getByRole('button', { name: /^Commit/ })).toHaveCount(0)
   await panel.getByRole('button', { name: 'Resolve conflict' }).click()
@@ -734,7 +888,7 @@ test("the clock above a file opens the file's history", async ({ startSession })
   await page.getByRole('button', { name: 'File history' }).click()
   await expect(version(page, 'Change main.typ, chapters/rooms.typ')).toBeVisible()
   await expect(version(page, 'Count the rooms')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Show every commit' }).click()
+  await page.getByRole('button', { name: 'Remove @main.typ' }).click()
   await expect(version(page, 'Count the rooms')).toBeVisible()
 })
 
@@ -759,7 +913,7 @@ test('the whole workspace is restored without committing it', async ({ startSess
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Open Changes' }).click()
   await expect(page).toHaveURL((url) => !url.searchParams.has('commit'))
-  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('extra.typ')
+  await expect(page.getByRole('group', { name: 'Changes', exact: true })).toContainText('extra.typ')
 })
 
 test("others' edits are not replaced unasked when what was there can't be read", async ({ startSession }) => {
@@ -894,7 +1048,7 @@ test("every conflict a commit settled is shown when filtered to one file, also w
   expect(await alice.savedText('chapters/rooms.typ')).toBe('Sixteen rooms.\n')
   await expect(page.getByText('Commit to add it to main.')).toBeVisible()
   await page.getByRole('button', { name: 'Open Changes' }).click()
-  await expect(page.getByRole('dialog', { name: 'Changes', exact: true })).toContainText('rooms.typ')
+  await expect(page.getByRole('group', { name: 'Changes', exact: true })).toContainText('rooms.typ')
 })
 
 test('the whole workspace is shown at the commit of the open tab, with its preview', async ({ startSession }) => {
