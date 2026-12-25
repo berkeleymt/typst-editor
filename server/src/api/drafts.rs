@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{ApiError, ctx, session};
+use super::{ApiError, flushed, session};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -50,10 +50,9 @@ async fn save(
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    state.collab.flush(&ctx(&session, &repo)).await?;
+    flushed(&state, &access.workspace, session_id).await?;
     if let Some(drafter) = &state.drafter {
-        drafter.hurry(session.id);
+        drafter.hurry(session_id);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -97,7 +96,7 @@ async fn changes_to_describe(
     paths: &[String],
 ) -> Result<String, ApiError> {
     let paths = paths.to_vec();
-    let (live, repo, open) = session(state, &access.workspace, session_id).await?;
+    let (_, repo, open) = session(state, &access.workspace, session_id).await?;
     Ok(repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
@@ -107,7 +106,7 @@ async fn changes_to_describe(
             let paths = ops::with_both_sides(paths, &renames);
             // Settled by taking the default branch's version, so there is no change to show.
             let taken = match ops::Split::new(r, open, Some(&paths))? {
-                Ok(split) => split.settled(r, live.id)?,
+                Ok(split) => split.settled(r, session_id)?,
                 Err(_) => Vec::new(),
             };
             let mut taken: Vec<String> = taken.into_iter().map(|side| side.path).collect();

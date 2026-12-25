@@ -9,7 +9,7 @@ use crate::{
     collab::SessionCtx,
     db::{self, WorkspaceRepo},
     git::{RepoHandle, ops},
-    open_commit::{self, Replaced},
+    open_commit,
 };
 
 /// Fetches the workspace's repository and brings each session up to date.
@@ -88,31 +88,23 @@ pub async fn catch_up(
     state
         .collab
         .exclusive(&ctx, move || async move {
-            let followed: Result<Option<Replaced>> = async {
-                let open = db::open_commit(&db, session_id).await?;
-                let documents = db::documents(&db, session_id).await?;
-                let (open, moved, renamed) = repo
-                    .run(move |r| {
-                        let open = ops::Open::read(r, open)?;
-                        let head = ops::branch_head(r, &branch)?;
-                        let documents = documents.into_iter().map(|(_, path)| path).collect();
-                        let (moved, renamed, _) = open.follow(r, session_id, head, &documents)?;
-                        Ok((open, moved, renamed))
-                    })
-                    .await?;
-                if open == moved {
-                    return Ok(None);
-                }
-                let replaced =
-                    open_commit::replace(&db, &repo, session_id, open, moved, renamed, None)
-                        .await?;
-                Ok(Some(replaced))
+            let open = db::open_commit(&db, session_id).await?;
+            let documents = db::documents(&db, session_id).await?;
+            let (open, moved, renamed) = repo
+                .run(move |r| {
+                    let open = ops::Open::read(r, open)?;
+                    let head = ops::branch_head(r, &branch)?;
+                    let documents = documents.into_iter().map(|(_, path)| path).collect();
+                    let (moved, renamed, _) = open.follow(r, session_id, head, &documents)?;
+                    Ok((open, moved, renamed))
+                })
+                .await?;
+            if open == moved {
+                return Ok((false, None));
             }
-            .await;
-            match followed {
-                Ok(replaced) => (Ok(replaced.is_some()), replaced),
-                Err(e) => (Err(e), None),
-            }
+            let replaced =
+                open_commit::replace(&db, &repo, session_id, open, moved, renamed, None).await?;
+            Ok((true, Some(replaced)))
         })
-        .await?
+        .await
 }

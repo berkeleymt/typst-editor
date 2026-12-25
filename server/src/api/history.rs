@@ -1,7 +1,11 @@
 //! The workspace's history: what was committed, and what was kept when something
 //! replaced it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashMap, HashSet},
+    iter,
+};
 
 use axum::{
     Json, Router,
@@ -9,13 +13,14 @@ use axum::{
     routing::get,
 };
 use axum_extra::extract::Query;
+use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
     ApiError,
-    browse::{commit_now, main_fetched, main_now, replaced_now},
-    clean_path, email_or_placeholder,
+    browse::{commit_now, in_history, main_fetched, main_now, replaced_now},
+    clean_paths, email_or_placeholder,
 };
 use crate::{
     AppState,
@@ -94,12 +99,6 @@ enum LogEntry {
 }
 
 impl LogEntry {
-    fn time(&self) -> i64 {
-        match self {
-            LogEntry::Commit { time, .. } | LogEntry::Saved { time, .. } => *time,
-        }
-    }
-
     /// Whether each word, in lowercase, is somewhere in the entry.
     fn matches(&self, words: &[String]) -> bool {
         let (id, text, author, files, branches) = match self {
@@ -110,14 +109,14 @@ impl LogEntry {
                 files,
                 branches,
                 ..
-            } => (id.clone(), message, author, files, branches.as_slice()),
+            } => (id, message, author, files, branches.as_slice()),
             LogEntry::Saved {
                 id,
                 summary,
                 author,
                 files,
                 ..
-            } => (id.clone(), summary, author, files, &[][..]),
+            } => (id, summary, author, files, &[][..]),
         };
         let mut texts = vec![text.to_lowercase(), author.name.to_lowercase()];
         texts.extend(branches.iter().map(|name| name.to_lowercase()));
@@ -167,25 +166,51 @@ struct LogQuery {
 /// How many commits back the history looks.
 const LOG_DEPTH: usize = 5000;
 
-fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEntry {
+/// A branch's commits, newest first, less those listed for another one.
+struct Branch {
+    commits: Vec<ops::LogCommit>,
+    /// The listed commit that its line in the graph starts from.
+    from: Option<String>,
+    /// Whether it isn't the default branch.
+    aside: bool,
+}
+
+/// What an entry says of a commit besides what the commit itself has.
+struct Labels {
+    /// Each person's id, by the email addresses they commit under.
+    ids: HashMap<String, String>,
+    /// The other branches' names and newest commits.
+    heads: Vec<(String, Oid)>,
+}
+
+fn commit_entry(
+    commit: ops::LogCommit,
+    Labels { ids, heads }: &Labels,
+    joins: Option<String>,
+    aside: bool,
+    lines: ops::LineCounts,
+) -> LogEntry {
+    let here = heads
+        .iter()
+        .filter(|(_, head)| head.to_string() == commit.commit);
     LogEntry::Commit {
+        branches: here.map(|(name, _)| name.clone()).collect(),
         author: LogAuthor {
             id: ids.get(&commit.email.to_lowercase()).cloned(),
             name: commit.author,
         },
         id: commit.commit,
         parent: commit.parent,
-        joins: None,
+        joins,
         time: commit.time,
         summary: commit.summary,
         body: ops::body_of(&commit.message),
         message: commit.message,
         files: commit.files,
         paths: commit.paths,
-        lines: ops::LineCounts::new(),
+        lines,
         resolved: commit.resolved.map(Box::new),
-        branches: Vec::new(),
-        aside: false,
+        aside,
     }
 }
 
@@ -226,10 +251,7 @@ async fn log(
     access: Access<Read>,
     Query(query): Query<LogQuery>,
 ) -> Result<Json<LogPage>, ApiError> {
-    let clean = |paths: &[String]| -> Result<Vec<_>, _> {
-        paths.iter().map(|path| clean_path(path)).collect()
-    };
-    let (paths, folders) = (clean(&query.path)?, clean(&query.folder)?);
+    let (paths, folders) = (clean_paths(&query.path)?, clean_paths(&query.folder)?);
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let ids = author_ids(&state).await?;
     let emails = ids.iter().filter(|(_, id)| query.person.contains(id));
@@ -248,81 +270,31 @@ async fn log(
     } else {
         main_now(&state, &access.workspace).await?
     };
-    let (commits, names, saved, asides, heads) = repo
+    let (branches, names, saved, heads) = repo
         .read_history(move |r, changes| {
             let (commits, names) = ops::log(r, changes, head, &filter, LOG_DEPTH)?;
             let mut saved = ops::all_replaced(r, changes)?;
             saved.retain(|replaced| filter.keeps_replaced(replaced, &names));
-            if !has_branches {
-                return Ok((commits, names, saved, Vec::new(), Vec::new()));
-            }
-            let logs = ops::branch_logs(r, changes, head, LOG_DEPTH)?;
-            let listed: HashSet<&str> = commits
-                .iter()
-                .chain(logs.iter().flatten())
-                .map(|c| c.commit.as_str())
-                .collect();
-            let joins = logs.iter().map(|log| {
-                let first = log.last().and_then(|first| first.parent.as_deref());
-                first
-                    .map(|from| ops::first_listed(r, from, &listed))
-                    .transpose()
-                    .map(Option::flatten)
-            });
-            let joins = joins.collect::<Result<Vec<_>, _>>()?;
-            let asides: Vec<_> = logs.into_iter().zip(joins).collect();
-            Ok((commits, names, saved, asides, ops::other_branches(r)?))
+            let (asides, heads) = if has_branches {
+                let asides = asides(r, changes, head, &commits)?;
+                (asides, ops::other_branches(r)?)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let main = Branch {
+                commits,
+                from: None,
+                aside: false,
+            };
+            let branches: Vec<_> = iter::once(main).chain(asides).collect();
+            Ok((branches, names, saved, heads))
         })
         .await?;
 
-    // Each with the time it is sorted by. Commits stay in the branch's order: one
-    // made by a computer whose clock is behind counts as made with the one before.
-    let mut entries: Vec<(i64, LogEntry)> = Vec::new();
-    let mut at = i64::MIN;
-    for commit in commits.into_iter().rev() {
-        at = at.max(commit.time);
-        entries.push((at, commit_entry(commit, &ids)));
-    }
-    entries.reverse();
-    // A branch's commits count as made after the one it starts from, and go before it.
-    for (aside, from) in asides {
-        let mut at = entries
-            .iter()
-            .find(|(_, entry)| matches!(entry, LogEntry::Commit { id, .. } if Some(id) == from.as_ref()))
-            .map_or(i64::MIN, |(at, _)| *at);
-        let mut own: Vec<(i64, LogEntry)> = Vec::new();
-        for commit in aside.into_iter().rev() {
-            at = at.max(commit.time);
-            let mut entry = commit_entry(commit, &ids);
-            if let LogEntry::Commit {
-                parent,
-                joins,
-                aside,
-                ..
-            } = &mut entry
-            {
-                *aside = true;
-                if own.is_empty() && from != *parent {
-                    *joins = from.clone();
-                }
-            }
-            own.push((at, entry));
-        }
-        own.reverse();
-        entries.splice(0..0, own);
-    }
-    for (_, entry) in &mut entries {
-        if let LogEntry::Commit { id, branches, .. } = entry {
-            let here = heads.iter().filter(|(_, head)| head.to_string() == *id);
-            branches.extend(here.map(|(name, _)| name.clone()));
-        }
-    }
-    entries.extend(saved.iter().map(|replaced| {
-        let entry = saved_entry(replaced);
-        (entry.time(), entry)
-    }));
+    let mut entries = in_order(branches, &Labels { ids, heads });
+    entries.extend(saved.iter().map(|saved| (saved.time, saved_entry(saved))));
     // Stable, so commits made in the same second stay in the branch's order.
-    entries.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    entries.sort_by_key(|(at, _)| Reverse(*at));
 
     let words: Vec<String> = query
         .q
@@ -344,7 +316,7 @@ async fn log(
         .read_history(move |r, changes| {
             for entry in &mut entries {
                 if let LogEntry::Commit { id, lines, .. } = entry {
-                    *lines = changes.lines_of(r, git2::Oid::from_str(id)?)?;
+                    *lines = changes.lines_of(r, Oid::from_str(id)?)?;
                 }
             }
             Ok(entries)
@@ -356,6 +328,62 @@ async fn log(
         names,
         next: (end < total).then_some(end),
     }))
+}
+
+/// The branches besides the default one, which has `commits` listed.
+fn asides(
+    r: &Repository,
+    changes: &ops::ChangesCache,
+    head: Oid,
+    commits: &[ops::LogCommit],
+) -> anyhow::Result<Vec<Branch>> {
+    let logs = ops::branch_logs(r, changes, head, LOG_DEPTH)?;
+    let all = commits.iter().chain(logs.iter().flatten());
+    let listed: HashSet<&str> = all.map(|commit| commit.commit.as_str()).collect();
+    let starts = logs.iter().map(|commits| {
+        let parent = commits.last().and_then(|first| first.parent.as_deref());
+        match parent {
+            Some(parent) => ops::first_listed(r, parent, &listed),
+            None => Ok(None),
+        }
+    });
+    let starts = starts.collect::<anyhow::Result<Vec<_>>>()?;
+    let asides = logs.into_iter().zip(starts).map(|(commits, from)| Branch {
+        commits,
+        from,
+        aside: true,
+    });
+    Ok(asides.collect())
+}
+
+/// The commits of `branches`, each with the time it is sorted by. The later
+/// branches' go first, and each branch's stay in its order, newest first: a
+/// commit made by a computer whose clock is behind counts as made with the one
+/// before, and a branch's first one as made after the one it starts from.
+fn in_order(branches: Vec<Branch>, labels: &Labels) -> Vec<(i64, LogEntry)> {
+    let mut times: HashMap<String, i64> = HashMap::new();
+    // Oldest first until the end, as the times add up.
+    let mut entries = Vec::new();
+    for Branch {
+        commits,
+        from,
+        aside,
+    } in branches
+    {
+        let start = from.as_ref().and_then(|from| times.get(from));
+        let mut at = start.copied().unwrap_or(i64::MIN);
+        // Only the first commit joins another line, and only if its parent isn't there to show it.
+        let parent = commits.last().and_then(|first| first.parent.clone());
+        let mut joins = from.filter(|from| parent.as_ref() != Some(from));
+        for commit in commits.into_iter().rev() {
+            at = at.max(commit.time);
+            times.insert(commit.commit.clone(), at);
+            let lines = ops::LineCounts::new();
+            entries.push((at, commit_entry(commit, labels, joins.take(), aside, lines)));
+        }
+    }
+    entries.reverse();
+    entries
 }
 
 /// Everyone the workspace's history can be filtered by: once each, by name.
@@ -420,27 +448,14 @@ async fn log_entry(
     let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
     let ids = author_ids(&state).await?;
     let (_, head) = main_now(&state, &access.workspace).await?;
-    let (details, is_aside, names, counts) = repo
+    let (details, aside, heads, lines) = repo
         .read_history(move |r, changes| {
-            let is_aside = commit != head && !r.graph_descendant_of(head, commit)?;
-            let heads = ops::other_branches(r)?.into_iter();
-            let names = heads.filter(|(_, at)| *at == commit).map(|(name, _)| name);
-            let counts = changes.lines_of(r, commit)?;
             let details = ops::commit_details(r, commit)?;
-            Ok((details, is_aside, names.collect(), counts))
+            let aside = !in_history(r, head, commit);
+            let lines = changes.lines_of(r, commit)?;
+            Ok((details, aside, ops::other_branches(r)?, lines))
         })
         .await?;
-    let mut entry = commit_entry(details, &ids);
-    if let LogEntry::Commit {
-        aside,
-        branches,
-        lines,
-        ..
-    } = &mut entry
-    {
-        *lines = counts;
-        *aside = is_aside;
-        *branches = names;
-    }
-    Ok(Json(entry))
+    let labels = Labels { ids, heads };
+    Ok(Json(commit_entry(details, &labels, None, aside, lines)))
 }

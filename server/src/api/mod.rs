@@ -23,7 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use git2::Oid;
+use git2::{Oid, Repository};
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -35,8 +35,9 @@ use crate::{
     db::{self, EditSession, User},
     git::{
         RepoHandle,
-        ops::{Author, Open, RemoteError},
+        ops::{self, Author, Open, RemoteError},
     },
+    open_commit::Replaced,
 };
 
 pub fn routes() -> Router<AppState> {
@@ -151,16 +152,44 @@ async fn session(
     Ok((session, repo(state, workspace).await?, open))
 }
 
-/// The session's open commit, read inside `Collab::exclusive`: it has what was
-/// typed until now, and nothing else replaces it meanwhile.
-async fn open_now(db: &PgPool, repo: &RepoHandle, session_id: Uuid) -> anyhow::Result<Open> {
-    let open = db::open_commit(db, session_id).await?;
-    repo.run(move |r| Open::read(r, open)).await
+/// A session's repository, and its open commit with all that was typed until now.
+async fn flushed(
+    state: &AppState,
+    workspace: &Workspace,
+    id: Uuid,
+) -> Result<(RepoHandle, Oid), ApiError> {
+    let (_, repo, _) = session(state, workspace, id).await?;
+    state.collab.flush(&ctx(id, &repo)).await?;
+    let open = db::open_commit(&state.db, id).await?;
+    Ok((repo, open))
 }
 
-fn ctx(session: &EditSession, repo: &RepoHandle) -> SessionCtx {
+/// Runs `job` on the session's open commit, which has what was typed until now,
+/// while nothing else touches the session (see `Collab::exclusive`). It answers
+/// with what it replaced the open commit with, if it did.
+async fn exclusive<T, Fut>(
+    state: &AppState,
+    repo: &RepoHandle,
+    session_id: Uuid,
+    job: impl FnOnce(PgPool, RepoHandle, Open) -> Fut + Send + 'static,
+) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    Fut: Future<Output = Result<(T, Option<Replaced>), ApiError>> + Send + 'static,
+{
+    let ctx = ctx(session_id, repo);
+    let (db, repo) = (state.db.clone(), repo.clone());
+    let job = move || async move {
+        let open = db::open_commit(&db, session_id).await?;
+        let open = repo.run(move |r| Open::read(r, open)).await?;
+        job(db, repo, open).await
+    };
+    state.collab.exclusive(&ctx, job).await
+}
+
+fn ctx(session_id: Uuid, repo: &RepoHandle) -> SessionCtx {
     SessionCtx {
-        id: session.id,
+        id: session_id,
         repo: repo.clone(),
     }
 }
@@ -180,6 +209,12 @@ fn bad(message: &str) -> ApiError {
     ApiError::BadRequest(message.to_owned())
 }
 
+/// Whether there are files at `path`, or in the way of one there, besides `file`.
+fn has_others(r: &Repository, open: Open, path: &str, file: &str) -> anyhow::Result<bool> {
+    let in_the_way = ops::in_the_way(r, open.id, path)?;
+    Ok(in_the_way.iter().any(|(other, _)| other != file))
+}
+
 /// A path inside the repository: relative, no `.`/`..` parts, and not git's own files.
 fn clean_path(path: &str) -> Result<String, ApiError> {
     let ok = !path.is_empty()
@@ -193,6 +228,16 @@ fn clean_path(path: &str) -> Result<String, ApiError> {
     } else {
         Err(bad("that isn't a valid file path"))
     }
+}
+
+fn clean_paths(paths: &[String]) -> Result<Vec<String>, ApiError> {
+    paths.iter().map(|path| clean_path(path)).collect()
+}
+
+/// What someone wrote, unless that is nothing.
+fn written(text: Option<String>) -> Option<String> {
+    let text = text?.trim().to_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
