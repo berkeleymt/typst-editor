@@ -380,7 +380,11 @@ const copyLines = (isDown: boolean) => (view: EditorView) => {
     const [first, last] = [copies[index][0], copies[index].at(-1)!]
     return Math.max(first.from, last.to < blocks[index].to ? Math.min(pos, last.to) : pos)
   }
-  const ranges = state.selection.ranges.map(({ anchor, head }) => EditorSelection.range(inText(anchor), inText(head)))
+  const ranges = state.selection.ranges.map((range) => {
+    const [anchor, head] = [inText(range.anchor), inText(range.head)]
+    // A cursor in a removed line stays there, where it can't type.
+    return anchor === head ? range : EditorSelection.range(anchor, head)
+  })
   view.dispatch({ changes, selection: EditorSelection.create(ranges, state.selection.mainIndex).map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
   return true
 }

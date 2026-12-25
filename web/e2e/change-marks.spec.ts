@@ -336,6 +336,18 @@ test('duplicating and deleting lines around a removed one leaves it out', async 
   await saved('a1\na1\na3\na4\n')
   await undo()
 
+  // A cursor of its own in the removed line stays there.
+  await goTo('a1')
+  await page.keyboard.press('Home')
+  await removed.click({ modifiers: ['ControlOrMeta'] })
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na1\na3\na4\n')
+  await page.keyboard.type('X')
+  await saved('Xa1\na1\na3\na4\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('a1\na1\na3\na4\n')
+  await undo()
+
   await goTo('a3')
   await page.keyboard.press('ControlOrMeta+Shift+k')
   await saved('a1\na4\n')
