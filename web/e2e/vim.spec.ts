@@ -145,7 +145,6 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   await alice.useVim()
   await alice.open('main.typ')
   await alice.goToEndOf(4)
-  // Only once: the answer to a second one could move the cursor after Ctrl+O.
   await page.keyboard.type('gd')
   await expect(cursorLine).toContainText('#let answer-line', LOADING)
   await page.keyboard.press('Control+o')
@@ -165,6 +164,72 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   await expect(cursorLine).toHaveText('#title[Hi]')
   await page.keyboard.press('Control+i')
   await expect(cursorLine).toContainText('#let title(body)')
+})
+
+test('a definition found late is not gone to after another key or click', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '#import "lib.typ": *\n#let here = 1\n#here\n#far\nlast\n', 'lib.typ': '#let far = 2\n' }, 'Alice')
+  const { page } = alice
+  const cursorLine = page.locator('.cm-activeLine')
+  await page.addInitScript(() => {
+    const held: (() => void)[] = []
+    const asked = new Set<number>()
+    let isHolding = false
+    const idOf = (data: unknown, method?: string) => {
+      const message = typeof data === 'string' ? JSON.parse(data) : {}
+      return !method || message.method === method ? message.id : undefined
+    }
+    window.Worker = class extends Worker {
+      postMessage(message: unknown) {
+        asked.add(idOf(message, 'textDocument/definition'))
+        super.postMessage(message)
+      }
+      addEventListener(type: string, listener: (event: Event) => void) {
+        super.addEventListener(type, (event) => {
+          const id = event instanceof MessageEvent ? idOf(event.data) : undefined
+          if (isHolding && id !== undefined && asked.has(id)) held.push(() => listener(event))
+          else listener(event)
+        })
+      }
+    }
+    Object.assign(window, {
+      hold: () => void (isHolding = true),
+      heldCount: () => held.length,
+      release: () => {
+        isHolding = false
+        for (const answer of held.splice(0)) answer()
+      },
+    })
+  })
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.goToEndOf(3)
+  await page.keyboard.type('gd')
+  await expect(cursorLine).toHaveText('#let here = 1', LOADING)
+
+  const ask = async (line: number) => {
+    await alice.goToEndOf(line)
+    await page.keyboard.type('0l')
+    await page.evaluate('hold()')
+    await page.keyboard.type('gd')
+    await expect.poll(() => page.evaluate('heldCount()')).toBe(1)
+  }
+  await ask(3)
+  await page.keyboard.type('jj')
+  await page.evaluate('release()')
+  await expect(cursorLine).toHaveText('last')
+  await ask(3)
+  await alice.goToEndOf(5)
+  await page.evaluate('release()')
+  await expect(cursorLine).toHaveText('last')
+
+  // Asked again, with the first answer coming before the last key.
+  await ask(4)
+  await page.keyboard.type('0lg')
+  await page.evaluate('release()')
+  await page.keyboard.type('d')
+  await expect(cursorLine).toHaveText('#let far = 2')
+  await page.keyboard.press('Control+o')
+  await expect(cursorLine).toHaveText('#far')
 })
 
 test('Ctrl+O and Ctrl+I go through the places jumped from in every file', async ({ startSession }) => {
