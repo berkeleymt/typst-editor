@@ -355,8 +355,11 @@ impl LiveDoc {
             since: Instant::now(),
             editors: Vec::new(),
         });
-        let is_new = |by: &User| !unsaved.editors.iter().any(|user| user.id == by.id);
-        unsaved.editors.extend(by.filter(is_new));
+        if let Some(by) = by
+            && !unsaved.editors.iter().any(|user| user.id == by.id)
+        {
+            unsaved.editors.push(by);
+        }
     }
 }
 
@@ -778,11 +781,8 @@ impl Session {
         doc.get_or_insert_text(TEXT)
             .insert(&mut doc.transact_mut(), 0, &text);
         let id = db::create_document(db, session, path, &whole(&doc)).await?;
-        let doc = self
-            .docs
-            .entry(id)
-            .or_insert(LiveDoc::new(path.to_owned(), doc));
-        Ok(Some((id, doc)))
+        let doc = LiveDoc::new(path.to_owned(), doc);
+        Ok(Some((id, self.docs.entry(id).insert_entry(doc).into_mut())))
     }
 
     /// Autosaves every edited document to the session's open commit.
@@ -801,18 +801,22 @@ impl Session {
             return Ok(());
         }
         unsaved.sort_by_key(|(_, _, unsaved)| unsaved.since);
-        let (mut first, mut texts, mut typed) = (None, Vec::new(), Vec::new());
-        for (id, doc, Unsaved { editors, .. }) in unsaved {
-            first = first.or(editors.first());
-            texts.push((doc.path.clone(), doc.text()));
-            // Everything stored is in git with this; the snapshots alone are enough to resume.
-            typed.push(open_commit::Saved {
-                id: *id,
+        let first = unsaved
+            .iter()
+            .find_map(|(_, _, unsaved)| unsaved.editors.first());
+        let texts: Vec<(String, String)> = unsaved
+            .iter()
+            .map(|(_, doc, _)| (doc.path.clone(), doc.text()))
+            .collect();
+        let typed = unsaved
+            .iter()
+            .map(|(id, doc, unsaved)| open_commit::Saved {
+                id: **id,
                 path: doc.path.clone(),
                 snapshot: whole(&doc.doc),
-                authors: editors.iter().map(|user| user.id.clone()).collect(),
-            });
-        }
+                authors: unsaved.editors.iter().map(|user| user.id.clone()).collect(),
+            })
+            .collect();
         let is_by_someone = first.is_some();
 
         // Who git says made an open commit is only for people looking into it there.
@@ -846,6 +850,7 @@ impl Session {
                 Ok((open, ops::change_files(r, open, &changes, &author)?))
             })
             .await?;
+        // Everything stored is in git with this; the snapshots alone are enough to resume.
         let (db, repo, session) = (&self.db, &self.ctx.repo, self.ctx.id);
         let now = open_commit::replace_typed(db, repo, session, open, saved, typed).await?;
 

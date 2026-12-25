@@ -54,14 +54,13 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>> {
     // Without a newline at its end, a last line that text is added after would
     // count as changed, and could be matched with a later copy of itself. So
     // both get one for now.
-    let (old_lacks, new_lacks) = (!current.ends_with('\n'), !text.ends_with('\n'));
-    let with_newline = |text: &str, lacks: bool| format!("{text}{}", if lacks { "\n" } else { "" });
-    let (old, new) = (
-        with_newline(&current, old_lacks),
-        with_newline(text, new_lacks),
-    );
+    let with_newline = |text: &str| {
+        let end = if text.ends_with('\n') { "" } else { "\n" };
+        format!("{text}{end}")
+    };
+    let (old, new) = (with_newline(&current), with_newline(text));
     let parts = changed_parts(&old, &new)?;
-    if old_lacks {
+    if !current.ends_with('\n') {
         shared.insert(&mut txn, current.len() as u32, "\n");
     }
     // One delta, because finding each part's place from the start again takes
@@ -84,32 +83,28 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>> {
             .map(|(a, _)| a.len_utf8())
             .sum();
         let start = at + prefix;
+        if start > done {
+            delta.push(Delta::retain((start - done) as u32));
+        }
         // The new text goes in after the first removed character, so that text
         // someone typed offline right before or after the old text ends up on
         // the same side of the new text.
         let removed = &old[prefix..old.len() - suffix];
         let first = removed.chars().next().map_or(0, char::len_utf8);
         let inserted = &new[prefix..new.len() - suffix];
-        // Each step covers this many bytes, and one that covers none is left out.
-        let steps = [
-            (start - done, Delta::retain((start - done) as u32)),
-            (first, Delta::Deleted(first as u32)),
-            (inserted.len(), Delta::insert(inserted)),
-            (
-                removed.len() - first,
-                Delta::Deleted((removed.len() - first) as u32),
-            ),
-        ];
-        delta.extend(
-            steps
-                .into_iter()
-                .filter(|(len, _)| *len > 0)
-                .map(|(_, step)| step),
-        );
+        if first > 0 {
+            delta.push(Delta::Deleted(first as u32));
+        }
+        if !inserted.is_empty() {
+            delta.push(Delta::insert(inserted));
+        }
+        if removed.len() > first {
+            delta.push(Delta::Deleted((removed.len() - first) as u32));
+        }
         done = start + removed.len();
     }
     shared.apply_delta(&mut txn, delta);
-    if new_lacks {
+    if !text.ends_with('\n') {
         shared.remove_range(&mut txn, text.len() as u32, 1);
     }
     Ok(Some(txn.encode_diff_v1(&before)))
