@@ -52,24 +52,32 @@ struct SettledFile {
     path: String,
     main_path: Option<String>,
     ours_path: Option<String>,
-    ours: Option<Oid>,
+    ours: Vec<Oid>,
     edited_by: Vec<String>,
 }
 
-/// Each file's trailers start with its path.
+/// Each file's trailers start with its path. Of two of a kind, the later
+/// counts.
 fn settled_files(message: &str) -> Vec<SettledFile> {
     let lines: Vec<&str> = message.lines().collect();
     lines
         .chunk_by(|_, next| !next.starts_with(SETTLED_TRAILER))
         .filter_map(|trailers| {
-            let find = |key: &str| trailers.iter().find_map(|line| line.strip_prefix(key));
-            let edited_by = find(EDITED_BY_TRAILER).unwrap_or_default().split("; ");
+            let all = |key| {
+                trailers
+                    .iter()
+                    .filter_map(move |line| line.strip_prefix(key))
+            };
+            let last = |key| all(key).next_back().map(unquoted);
             Some(SettledFile {
-                path: unquoted(find(SETTLED_TRAILER)?),
-                main_path: find(MAIN_PATH_TRAILER).map(unquoted),
-                ours_path: find(OURS_PATH_TRAILER).map(unquoted),
-                ours: find(OURS_TRAILER).and_then(|id| Oid::from_str(id).ok()),
-                edited_by: edited_by
+                path: last(SETTLED_TRAILER)?,
+                main_path: last(MAIN_PATH_TRAILER),
+                ours_path: last(OURS_PATH_TRAILER),
+                ours: all(OURS_TRAILER)
+                    .filter_map(|id| Oid::from_str(id).ok())
+                    .collect(),
+                edited_by: all(EDITED_BY_TRAILER)
+                    .flat_map(|names| names.split("; "))
                     .filter(|name| !name.is_empty())
                     .map(str::to_owned)
                     .collect(),
@@ -111,8 +119,8 @@ fn resolved_conflict(
         if files[i + 1..].iter().any(|later| later.path == file.path) {
             continue;
         }
-        let kept = file.ours.filter(is_joined);
-        let kept = kept.and_then(|id| Kept::read(repo, id).ok());
+        let kept = file.ours.iter().rev().filter(|id| is_joined(id));
+        let kept = kept.copied().find_map(|id| Kept::read(repo, id).ok());
         let ours = KeptSide {
             commit: kept
                 .as_ref()
