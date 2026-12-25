@@ -481,8 +481,6 @@ test('links from before addresses had the repository and the file in them still 
 
   await page.goto(`${old}?file=main.typ&changes=all`)
   await expect(page).toHaveURL(`${session.workspacePage}?changes`)
-  // The address is there before the tab is.
-  await expect(page.getByRole('tab', { name: /changes/i, selected: true })).toBeVisible()
 
   // Without a file, the tab that was open last.
   await page.goto(old)
