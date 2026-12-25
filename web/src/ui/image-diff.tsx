@@ -64,13 +64,14 @@ type Props = {
 
 /** An image that was added or deleted, or both versions of one side by side. */
 export function ImageDiff({ path, before, after, labels = ['Before', 'After'] }: Props) {
-  const sides = [before, after].flatMap((image, i) => (image ? [{ image, label: labels[i] }] : []))
-  const isPair = sides.length === 2
+  if (!before || !after) {
+    const image = before ?? after
+    return <div {...stylex.props(styles.root)}>{image && <Figure image={image} alt={path} />}</div>
+  }
   return (
-    <div {...stylex.props(styles.root, isPair && styles.pair)}>
-      {sides.map(({ image, label }, i) => (
-        <Figure key={i} image={image} alt={isPair ? `${path}, ${label.toLowerCase()}` : path} label={isPair ? label : undefined} />
-      ))}
+    <div {...stylex.props(styles.root, styles.pair)}>
+      <Figure image={before} alt={`${path}, ${labels[0].toLowerCase()}`} label={labels[0]} />
+      <Figure image={after} alt={`${path}, ${labels[1].toLowerCase()}`} label={labels[1]} />
     </div>
   )
 }
