@@ -453,10 +453,12 @@ const foldArrows = foldGutter({
 const rowHeight = (editor: EditorView) => editor.defaultLineHeight + ROW_SPACE
 /** How much of the top a file's row covers. */
 const topHeight = (editor: EditorView) => (editor.state.facet(isList) ? rowHeight(editor) : 0)
-/** How far from the top the cursor stays. Nothing covers a closed file's row, which can be right at the top. */
+/** How far from the top the cursor stays. The row of the file before a closed one covers only what is above the closed one's row. */
 function cursorMargin(editor: EditorView) {
   const { head } = editor.state.selection.main
-  return editor.state.field(sectionsIn).some(({ from, isClosed }) => isClosed && from === head) ? 0 : topHeight(editor)
+  const height = topHeight(editor)
+  if (!editor.state.field(sectionsIn).some(({ from, isClosed }) => isClosed && from === head)) return height
+  return Math.min(Math.max(editor.lineBlockAt(head).top - editor.scrollDOM.scrollTop, 0), height)
 }
 
 /** For a tab that lists files. There is enough below for the last file's row to stay at the top when the file is closed from there. */

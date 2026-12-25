@@ -67,6 +67,15 @@ test('closing a file with the keyboard keeps its row at the top', async ({ start
   await expect(page.locator('.cm-diff-file').filter({ hasText: 'b.typ' })).toHaveCount(1)
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
   expect(await top()).toBeCloseTo(atTop, 1)
+
+  // The row of the file above covers some of its text, wherever the cursor is.
+  await page.locator('.cm-scroller').evaluate((scroller) => (scroller.scrollTop -= 200))
+  await expect.poll(top).toBeCloseTo(atTop + 200, 1)
+  await page.keyboard.press('Shift+H')
+  const active = page.locator('.cm-line.cm-activeLine')
+  await expect(active).toHaveText(/^a\d+$/)
+  // To the first line in sight, so it scrolls by less than a line.
+  expect(await top() - atTop - 200).toBeLessThan(24)
 })
 
 test('opening a change does not move the text sideways', async ({ startSession }) => {
