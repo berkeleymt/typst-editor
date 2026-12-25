@@ -436,7 +436,7 @@ test.describe('places and selections', () => {
     const buffer = new Buffer([{ path, kind: 'changed', before: frozen(text('one', 'two', 'three')), now }])
     const place = pointIn(now, 'one\ngone\n'.length)
     now.text.delete('one\n'.length, 'gone\n'.length)
-    expect(buffer.lines).toEqual([' one', '-two', ' three'])
+    expect(buffer.lines).toEqual([' one', '-two', ' three', ' '])
     expect(posOf(buffer.sections, place)).toBe(buffer.startOf('three'))
   })
 
@@ -530,11 +530,11 @@ test.describe('changed and removed lines', () => {
     const now = live(text('ZERO', 'one', 'TWO', 'three', 'six'))
     const shown = new Buffer([{ path, kind: 'changed', before: frozen(text('one', 'two', 'three', 'four', 'five', 'six')), now }])
     const hidden = alone(now)
-    expect(shown.lines).toEqual(['+ZERO', ' one', '-two', '+TWO', ' three', '-four', '-five', ' six'])
+    expect(shown.lines).toEqual(['+ZERO', ' one', '-two', '+TWO', ' three', '-four', '-five', ' six', ' '])
     expect(hidden.lines).toEqual([' ZERO', ' one', ' TWO', ' three', ' six', ' '])
 
     now.text.insert(0, 'above\n')
-    expect(shown.lines).toEqual(['+above', '+ZERO', ' one', '-two', '+TWO', ' three', '-four', '-five', ' six'])
+    expect(shown.lines).toEqual(['+above', '+ZERO', ' one', '-two', '+TWO', ' three', '-four', '-five', ' six', ' '])
     expect(shown.numbers).toEqual([1, 2, 3, 2, 4, 5, 4, 5, 6])
     expect(hidden.lines).toEqual([' above', ' ZERO', ' one', ' TWO', ' three', ' six', ' '])
   })
@@ -557,7 +557,7 @@ test.describe('changed and removed lines', () => {
   test('diff_hunks_in_range_query_starting_at_added_row', () => {
     const { buffer } = changed(text('one', 'two', 'three'), text('one', 'TWO', 'three'))
     const added = buffer.startOf('TWO')
-    expect(changesIn(buffer.sections, added, added)).toEqual([{ path, from: buffer.startOf('two'), to: buffer.endOfLine('TWO'), lines: { from: 1, to: 2, old_from: 1, old_to: 2 } }])
+    expect(changesIn(buffer.sections, added, added)).toMatchObject([{ path, from: buffer.startOf('two'), to: buffer.endOfLine('TWO'), lines: { from: 1, to: 2, old_from: 1, old_to: 2 } }])
   })
 
   test('diff_hunks_with_multiple_excerpts', () => {
@@ -566,14 +566,14 @@ test.describe('changed and removed lines', () => {
       { path, kind: 'changed', before: frozen(text('one', 'two')), now: a },
       { path: 'b.txt', kind: 'changed', before: frozen(text('1', '2', '3'), 'b.txt'), now: b },
     ])
-    expect(buffer.lines).toEqual([' one', '-two', '+TWO', ' 1', '-2', ' 3'])
+    expect(buffer.lines).toEqual([' one', '-two', '+TWO', ' ', ' 1', '-2', ' 3', ' '])
     expect(buffer.placeAt(buffer.startOf('TWO'))).toEqual({ path, offset: 4 })
     expect(buffer.placeAt(buffer.startOf('3'))).toEqual({ path: 'b.txt', offset: 2 })
     expect(buffer.placeAt(buffer.startOf('2'))).toBeNull()
     expect(removedAt(buffer.sections[1], buffer.startOf('2'))).toBe(2)
 
     buffer.type('zero\n', 0)
-    expect(buffer.lines).toEqual(['+zero', ' one', '-two', '+TWO', ' 1', '-2', ' 3'])
+    expect(buffer.lines).toEqual(['+zero', ' one', '-two', '+TWO', ' ', ' 1', '-2', ' 3', ' '])
     expect(a.text.toString()).toBe(text('zero', 'one', 'TWO'))
     expect(b.text.toString()).toBe(text('1', '3'))
   })
@@ -585,12 +585,12 @@ test.describe('changed and removed lines', () => {
       { path: 'b.txt', kind: 'same', now: b },
     ])
     a.text.delete(0, a.text.length)
-    expect(buffer.lines).toEqual(['-one', '-two', '+', ' next', ' '])
+    expect(buffer.lines).toEqual(['-one', '-two', ' ', ' next', ' '])
     buffer.type('one\ntwo', buffer.end(path))
     expect(a.text.toString()).toBe('one\ntwo')
     expect(buffer.lines).toEqual([' one', ' two', ' next', ' '])
     buffer.undo.undo()
-    expect(buffer.lines).toEqual(['-one', '-two', '+', ' next', ' '])
+    expect(buffer.lines).toEqual(['-one', '-two', ' ', ' next', ' '])
     expect(b.text.toString()).toBe(text('next'))
   })
 
@@ -612,7 +612,7 @@ test.describe('changed and removed lines', () => {
     for (const _ of inside) {
       buffer.dispatch({ effects: unfoldEffect.of(fold) })
       expect(foldsIn(buffer.state, 0, buffer.state.doc.length)).toEqual([])
-      expect(buffer.lines).toEqual([...lines.map((line) => ` ${line}`), '+new'])
+      expect(buffer.lines).toEqual([...lines.map((line) => ` ${line}`), '+new', ' '])
     }
     buffer.dispatch({ effects: foldEffect.of(fold) })
     expect(foldsIn(buffer.state, 0, buffer.state.doc.length)).toEqual([fold])
@@ -621,9 +621,9 @@ test.describe('changed and removed lines', () => {
   test('editing_text_in_diff_hunks', () => {
     const { buffer, now } = changed(text('four', 'five', 'six', 'seven'), text('FOUR', 'five', 'seven'))
     const start = buffer.lines
-    expect(start).toEqual(['-four', '+FOUR', ' five', '-six', ' seven'])
+    expect(start).toEqual(['-four', '+FOUR', ' five', '-six', ' seven', ' '])
     buffer.type('\n', buffer.startOf('FOUR') + 2)
-    expect(buffer.lines).toEqual(['-four', '+FO', '+UR', ' five', '-six', ' seven'])
+    expect(buffer.lines).toEqual(['-four', '+FO', '+UR', ' five', '-six', ' seven', ' '])
     buffer.undo.undo()
     expect(buffer.lines).toEqual(start)
 
@@ -645,7 +645,7 @@ test.describe('changed words', () => {
   /** The changed lines, with the words that are marked in them. */
   function words(before: string, now: string) {
     const marked = ({ kind, text, words }: BufferLine) => [kind, ...words.map(({ from, to }) => text.slice(from, to))]
-    return linesOf({ path, kind: 'changed', before: frozen(before), now: frozen(now) }).filter(({ kind }) => kind !== 'same').map(marked)
+    return linesOf({ path, kind: 'changed', before: frozen(before), now: frozen(now) }).lines.filter(({ kind }) => kind !== 'same').map(marked)
   }
 
   test('word_diff_simple_replacement', () => {

@@ -1,6 +1,9 @@
 import { type EditorState, Facet, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
+import { closestPlace } from './buffer-edit'
+import { sectionsIn } from './multibuffer'
+
 /** `path` can also be the key of a tab that shows several files. `tab` is the id of the one it was in, which may be closed by now. */
 type Jump = { path: string; offset: number; tab?: string }
 /**
@@ -93,10 +96,16 @@ export class Jumps {
     if (this.next && this.next.path === path) return
     this.next = null
     if (!this.view || (path === this.path && tab === this.tab)) return
-    const { head } = this.view.state.selection.main
+    const { state } = this.view
+    const { head } = state.selection.main
     // Its files can be others when it comes back, so only how it was left is a place to go to.
     if (this.isTab) this.put(head, () => true)
-    else this.add(this.view.state, head)
+    else {
+      this.add(state, head)
+      // Another editor for it has other changes open.
+      const sections = state.field(sectionsIn)
+      this.list = this.list.map((jump) => (jump.path === this.path ? { ...jump, offset: closestPlace(sections, jump.offset)?.offset ?? 0 } : jump))
+    }
   }
 
   /** Goes `by` places forward, or back when negative. Gives the offset when that is in the open file, and otherwise opens the other one. */
