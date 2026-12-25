@@ -491,6 +491,68 @@ test('@ in the search box picks files and people to list the commits of', async 
   await expect(page.getByRole('dialog', { name: 'History' })).toBeHidden()
 })
 
+test('an @ that nothing is called finds commits with it in their message', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('main.typ', '= Welcome\n')
+  await alice.commit('Use @preview/cetz for the map')
+  await alice.replace('main.typ', '= Good morning\n')
+  await alice.commit('Say good morning')
+  const { page } = alice
+  await openList(page)
+  await find(page).pressSequentially('@preview/cetz')
+  await expect(page.getByRole('listbox', { name: 'Files and people' })).toBeHidden()
+  await expect(version(page, 'Say good morning')).toHaveCount(0)
+  await expect(version(page, 'Use @preview/cetz for the map')).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect(shown(page)).toHaveAccessibleName('Use @preview/cetz for the map')
+})
+
+test('the last file to pick with @ can be clicked in a short window', async ({ startSession }) => {
+  const names = Array.from({ length: 20 }, (_, i) => `file${i + 10}.typ`)
+  const [alice] = await startSession(Object.fromEntries(names.map((name) => [name, name])), 'Alice')
+  const { page } = alice
+  await page.setViewportSize({ width: 1100, height: 270 })
+  await openHistory(alice)
+  await find(page).pressSequentially('@file')
+  const options = page.getByRole('listbox', { name: 'Files and people' }).getByRole('option')
+  await expect(options).toHaveCount(20)
+  const name = await options.last().getAttribute('aria-label')
+  await options.last().click()
+  await expect(page.getByRole('button', { name: `Remove @${name}` })).toBeVisible()
+})
+
+test("a file of a commit opened in a new browser tab is the one that's shown", async ({ startSession }) => {
+  const long = (name: string) => Array.from({ length: 80 }, (_, i) => `${name} ${i + 1}`).join('\n')
+  const [alice] = await startSession({ 'a.typ': long('first'), 'b.typ': long('second') }, 'Alice')
+  const { page } = alice
+  await openHistory(alice)
+  await version(page, 'Change a.typ, b.typ').click()
+  const href = await page.getByRole('group', { name: 'Commit', exact: true }).getByRole('row', { name: 'b.typ' }).getByRole('link').getAttribute('href')
+  await page.goto(href!)
+  await expect(shown(page).getByText('second 1', { exact: true })).toBeInViewport()
+  await expect(shown(page).getByText('first 1', { exact: true })).toHaveCount(0)
+})
+
+test("a commit opens at the file it matched, not at another one with that file's old name", async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'The plan.\nLine two.\nLine three.\n', 'b.typ': 'Bees\n' }, 'Alice')
+  const { page } = alice
+  await alice.rename('a.typ', 'final.typ')
+  await alice.commit('Rename the plan')
+  await alice.replace('a.typ', 'A different text\n')
+  await alice.replace('b.typ', 'More bees\n')
+  await alice.commit('Add another file')
+  await openHistory(alice)
+  await find(page).pressSequentially('@final')
+  await page.keyboard.press('Enter')
+  await find(page).pressSequentially('@b.typ')
+  await page.keyboard.press('Enter')
+  await expect(version(page, 'Rename the plan')).toBeVisible()
+  await version(page, 'Add another file').click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
+  await expect(shown(page).getByText('More bees')).toBeVisible()
+  await expect(shown(page).getByText('A different text')).toHaveCount(0)
+})
+
 test('older versions load as the list is scrolled', async ({ startSession, server }) => {
   const [alice] = await startSession(FILES, 'Alice')
   await pushAndSync(server, alice, ...numbered(60))
@@ -1143,7 +1205,10 @@ test('an older version can be chosen and read in a short window', async ({ start
   await page.setViewportSize({ width: 1100, height: 270 })
   await openHistory(alice)
   await expect(version(page, 'Open later')).toBeInViewport({ ratio: 1 })
-  await look(page, message)
+  await version(page, message).click()
+  const files = page.getByRole('group', { name: 'Commit', exact: true })
+  await files.getByRole('row', { name: 'main.typ' }).click()
+  await expect(shown(page)).toHaveAccessibleName(message)
   await expect(shown(page).getByRole('heading', { name: message })).toBeVisible()
   await shown(page).getByText('Doors open at 7.').scrollIntoViewIfNeeded()
   await expect(shown(page).getByText('Doors open at 7.')).toBeInViewport({ ratio: 1 })

@@ -15,8 +15,7 @@ import { color, radius, text } from '@/ui/tokens.stylex'
 import { personOf } from './person'
 
 const styles = stylex.create({
-  root: { position: 'relative', flexShrink: 0 },
-  search: { display: 'flex', gap: 8, minHeight: 38, paddingInline: 12, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
+  search: { display: 'flex', flexShrink: 0, gap: 8, minHeight: 38, paddingInline: 12, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
   icon: { flexShrink: 0, height: 37, alignContent: 'center' },
   parts: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, flexGrow: 1, minWidth: 0, paddingBlock: 6 },
   input: { flexGrow: 1, flexBasis: 130, minWidth: 0, height: 24, color: color.ink, outline: 'none', '::-webkit-search-cancel-button': { display: 'none' } },
@@ -25,7 +24,8 @@ const styles = stylex.create({
   // Cut off at the start, since the folders next to the file tell it from others with its name.
   folder: { direction: 'rtl' },
   name: { flexShrink: 0, maxWidth: '100%' },
-  list: { position: 'absolute', zIndex: 1, insetInline: 8, top: 'calc(100% + 4px)', maxHeight: 340, overflowY: 'auto', padding: 4, borderRadius: radius.float, backgroundColor: color.float, boxShadow: `0 0 0 1px ${color.lineStrong}` },
+  found: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
+  list: { position: 'absolute', zIndex: 1, insetInline: 8, top: 4, maxHeight: 'min(340px, calc(100% - 8px))', overflowY: 'auto', padding: 4, borderRadius: radius.float, backgroundColor: color.float, boxShadow: `0 0 0 1px ${color.lineStrong}` },
   heading: { paddingInline: 8, paddingBlock: 6, fontSize: text.small, color: color.ink3 },
   mark: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 16, color: color.ink3 },
   within: { color: color.ink3, fontSize: text.small },
@@ -60,10 +60,12 @@ type Props = {
   onArrowDown: () => void
   onEnter: () => void
   onClose: () => void
+  /** What was found, which the files and people to pick from cover. */
+  children: ReactNode
 }
 
 /** Words to find commits by, after the files, folders and people picked with `@`. */
-export function HistorySearch({ slug, input, autoFocus, filters, onFilters, query, onQuery, onWords, onArrowDown, onEnter, onClose }: Props) {
+export function HistorySearch({ slug, input, autoFocus, filters, onFilters, query, onQuery, onWords, onArrowDown, onEnter, onClose, children }: Props) {
   const [caret, setCaret] = useState(query.length)
   const [active, setActive] = useState(0)
   /** Where the `@` is that Escape closed the list of. */
@@ -91,9 +93,10 @@ export function HistorySearch({ slug, input, autoFocus, filters, onFilters, quer
   const options = groups.flatMap((group) => group.options)
   const idOf = (option: HistoryFilter) => `${listId}-${options.indexOf(option)}`
   const current = options[Math.min(active, options.length - 1)]
-  // Words after an `@` that nothing is called are only words.
-  const isListed = !!mention && (options.length > 0 || isLoading || !/\s/.test(mention.typed))
-  const words = isListed && mention ? without(query, mention.start, caret) : query
+  // An `@` that nothing is called is only words.
+  const isListed = !!mention && (options.length > 0 || isLoading)
+  const hasFailed = !!mention && !isListed && (paths.isError || people.isError)
+  const words = isListed ? without(query, mention.start, caret) : query
 
   useEffect(() => onWords(words), [onWords, words])
   const currentId = isListed && current ? idOf(current) : undefined
@@ -153,7 +156,7 @@ export function HistorySearch({ slug, input, autoFocus, filters, onFilters, quer
   }
 
   return (
-    <div {...stylex.props(styles.root)}>
+    <>
       <SearchField
         aria-label="Find a commit"
         autoFocus={autoFocus}
@@ -199,24 +202,27 @@ export function HistorySearch({ slug, input, autoFocus, filters, onFilters, quer
           />
         </div>
       </SearchField>
-      {isListed && (
-        <div id={listId} role="listbox" aria-label="Files and people" {...stylex.props(styles.list)}>
-          {groups.map(({ name, options }) => (
-            <div key={name} role="group" aria-label={name}>
-              <div aria-hidden {...stylex.props(styles.heading)}>
-                {name}
+      <div {...stylex.props(styles.found)}>
+        {children}
+        {(isListed || hasFailed) && (
+          <div id={listId} role="listbox" aria-label="Files and people" {...stylex.props(styles.list)}>
+            {groups.map(({ name, options }) => (
+              <div key={name} role="group" aria-label={name}>
+                <div aria-hidden {...stylex.props(styles.heading)}>
+                  {name}
+                </div>
+                {options.map(option)}
               </div>
-              {options.map(option)}
-            </div>
-          ))}
-          {options.length === 0 && (
-            <div role="status" {...stylex.props(styles.none)}>
-              {paths.isError || people.isError ? "Couldn't load the files and people." : isLoading ? 'Loading…' : 'No file or person is called that.'}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+            ))}
+            {options.length === 0 && (
+              <div role="status" {...stylex.props(styles.none)}>
+                {hasFailed ? "Couldn't load the files and people." : 'Loading…'}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </>
   )
 }
 
