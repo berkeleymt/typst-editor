@@ -1,5 +1,5 @@
 import { cursorLineDown, cursorLineUp, indentWithTab } from '@codemirror/commands'
-import { codeFolding, foldable, foldedRanges, foldGutter, unfoldEffect } from '@codemirror/language'
+import { codeFolding, ensureSyntaxTree, foldable, foldedRanges, foldGutter, getIndentation, IndentContext, indentService, indentUnit, unfoldEffect } from '@codemirror/language'
 import { nextDiagnostic } from '@codemirror/lint'
 import { search, SearchQuery, setSearchQuery } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState, Facet, type Extension, Prec, type Range, RangeSetBuilder, StateField, Text } from '@codemirror/state'
@@ -203,6 +203,20 @@ function looksOnScreen({ state, visibleRanges }: EditorView) {
   }
   return Decoration.set(all, true)
 }
+
+/** Indents by the text of the file, as lines around it can be from another one or removed. */
+const typstIndent = indentService.of((context, pos) => {
+  const { state, simulatedBreak } = context
+  const sections = state.field(sectionsIn)
+  const place = placeAt(sections, pos)
+  if (!place?.path.endsWith('.typ')) return undefined
+  const simulateBreak = simulatedBreak === null ? undefined : placeAt(sections, simulatedBreak)?.offset
+  // As when Enter puts a bracket on a line of its own.
+  const simulateDoubleBreak = simulatedBreak === pos && context.textAfterPos(pos) === ''
+  const file = EditorState.create({ doc: textOfFile(sections, place.path), extensions: [typstSyntax, indentUnit.of(state.facet(indentUnit)), EditorState.tabSize.of(state.tabSize)] })
+  ensureSyntaxTree(file, place.offset, 100)
+  return getIndentation(new IndentContext(file, { simulateBreak, simulateDoubleBreak }), place.offset)
+})
 
 /** Lines that aren't of any file's text. */
 const notText = new Set<BufferLine['kind'] | undefined>(['note', 'file'])
@@ -1032,6 +1046,7 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     drawing(isOneFile ? null : rowOf, (path, gap) => showMore(path, gap)),
     coloring,
     typstData,
+    typstIndent,
     fileAt.of(typstAt),
     find ? marking(find) : [],
     editing,

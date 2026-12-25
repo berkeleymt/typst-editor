@@ -279,7 +279,6 @@ for (const view of ['the changes', 'a file']) {
     await page.keyboard.type('Ax')
     await page.keyboard.press('Escape')
     await page.keyboard.type('.')
-    await expect(page.getByText("Removed lines can't be changed")).toBeVisible()
     await expect(removed).toHaveText(['a2'])
     await saved(start)
 

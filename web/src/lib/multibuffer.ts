@@ -343,8 +343,11 @@ export function textBetween(state: EditorState, from: number, to: number): strin
 
 /** What is cut or copied has no removed lines, unless only those were selected. */
 export const copying = EditorView.clipboardOutputFilter.of((text, state) => {
-  const { ranges } = state.selection
-  return ranges.some(({ empty }) => !empty) ? ranges.map(({ from, to }) => textBetween(state, from, to)).join(state.lineBreak) : text
+  const ranges = state.selection.ranges.filter(({ empty }) => !empty)
+  // Dragging takes only one of the selections.
+  const dragged = ranges.length > 1 && ranges.find(({ from, to }) => state.sliceDoc(from, to) === text)
+  const taken = dragged ? [dragged] : ranges
+  return taken.length > 0 ? taken.map(({ from, to }) => textBetween(state, from, to)).join(state.lineBreak) : text
 })
 
 export const typstData = EditorState.languageData.of((state, pos) => {
