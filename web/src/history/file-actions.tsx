@@ -12,12 +12,12 @@ import type { Target, Undo } from './restore'
 const isSettledIn = (entry: LogEntry, { path }: ChangedFile) => entry.kind === 'commit' && !!entry.resolved?.paths.includes(path)
 
 /** What an entry did to a file, beside changing its text. */
-export function statusOf(entry: LogEntry, file: ChangedFile, { counts, isLoading }: FinishedFile): BufferFile['status'] {
+export function statusOf(entry: LogEntry, file: ChangedFile, { counts, isLoading }: FinishedFile, isUncounted: boolean): BufferFile['status'] {
   if (isSettledIn(entry, file)) return 'Resolved a conflict'
   if (entry.kind === 'saved') return undefined
   if (file.kind === 'added') return 'Added'
   if (file.kind === 'deleted') return 'Deleted'
-  return file.kind === 'modified' && !counts && !isLoading ? 'Changed' : undefined
+  return file.kind === 'modified' && !counts && (!isLoading || isUncounted) ? 'Changed' : undefined
 }
 
 /** Whether a file is there after an entry. Git doesn't say so when settling a conflict kept it deleted. */

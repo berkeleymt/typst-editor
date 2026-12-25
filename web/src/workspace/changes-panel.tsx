@@ -48,7 +48,7 @@ const styles = stylex.create({
 const countOf = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`
 
 /** A larger file's lines are only counted once it is opened. */
-const MAX_COUNTED_BYTES = 1024 * 1024
+export const MAX_COUNTED_BYTES = 1024 * 1024
 
 export type CommitForm = {
   /** Null until something is typed; a draft never replaces what was. */

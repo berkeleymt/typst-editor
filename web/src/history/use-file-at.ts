@@ -5,8 +5,10 @@ import type { ChangedFile } from '@/lib/api'
 import type { BufferFile, FrozenText } from '@/lib/diff-buffer'
 import { countLines } from '@/lib/diff-rows'
 import type { Shown } from '@/lib/excerpts'
-import { type Content, contentQuery, type LogEntry } from '@/lib/history'
+import { type Content, contentQuery, filesAtQuery, type LogEntry } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
+import { MAX_COUNTED_BYTES } from '@/workspace/changes-panel'
+import { isImage } from '@/workspace/source'
 
 export type FinishedFile = BufferFile<FrozenText>
 
@@ -25,6 +27,23 @@ type Id = FrozenText['id'] & { commit: string }
 
 /** The editor has no carriage returns. One in the middle of a line stays, as a change is reverted by its lines on the server. */
 const textAt = (id: Id, content: Content | undefined): Shown<FrozenText> => ({ id, excerpts: 'all', text: content?.kind === 'text' ? content.text.replace(/\r+\n/g, '\n') : '' })
+
+/** The files of an entry whose lines are only counted once they are opened, as they are large or images; null until that is known. */
+export function useUncounted(slug: string, entry: LogEntry, files: ChangedFile[]): Set<string> | null {
+  const parent = entry.kind === 'commit' ? entry.parent : null
+  const now = useQuery({ ...filesAtQuery(slug, entry.id), enabled: entry.kind === 'commit' })
+  const old = useQuery({ ...filesAtQuery(slug, parent ?? ''), enabled: parent !== null })
+  const isLoading = now.isLoading || old.isLoading
+  return useMemo(() => {
+    if (isLoading) return null
+    const [after, before] = [now.data, old.data].map((data) => new Map(data?.files.map(({ path, size }) => [path, size])))
+    const isUncounted = (file: ChangedFile) => {
+      const size = Math.max(after.get(file.path) ?? 0, before.get(file.kind === 'renamed' ? file.from : file.path) ?? 0)
+      return entry.kind === 'saved' || isImage(file.path) || size > MAX_COUNTED_BYTES
+    }
+    return new Set(files.filter(isUncounted).map(({ path }) => path))
+  }, [entry.kind, files, isLoading, now.data, old.data])
+}
 
 /** What to show of a file of an entry, which is only read here. */
 export function useFileAt(slug: string, entry: LogEntry, file: ChangedFile): FinishedFile {

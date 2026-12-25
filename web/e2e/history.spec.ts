@@ -195,12 +195,19 @@ test('commits are found by their words, person, files and id', async ({ startSes
 })
 
 test("a commit opened from a file's history also counts the lines of the files it leaves closed", async ({ startSession }) => {
-  const [alice] = await startSession(FILES, 'Alice')
+  const large = (row: string) => `${row}\n`.repeat(70_000)
+  const [alice] = await startSession({ ...FILES, 'gone.csv': large('Twelve, thirteen.') }, 'Alice')
   await alice.replace('main.typ', '= Handbook\n\nDoors open at 7.\nBring your ID.\n')
   await alice.replace('chapters/rooms.typ', 'Sixteen rooms.\n')
+  await alice.replace('data.bin', 'a\0\nb\0\n')
+  await alice.replace('logo.png', 'Not read')
+  await alice.replace('new.csv', large('A row of numbers.'))
+  await alice.remove('gone.csv')
   await alice.commitIfChanged('Edit both')
 
   const { page } = alice
+  const read: string[] = []
+  page.on('request', (request) => void read.push(...(request.url().match(/(?<=\/history\/\w+\/files\/).+/) ?? [])))
   await page.goto(alice.session.workspacePage)
   await alice.chooseForFile('main.typ', 'File history')
   await versions(page).waitFor()
@@ -209,6 +216,11 @@ test("a commit opened from a file's history also counts the lines of the files i
   for (const name of ['3 added, 2 removed', '2 added, 1 removed', '1 added, 1 removed']) {
     await expect(shown(page).getByRole('img', { name })).toBeVisible()
   }
+  await expect(shown(page).locator('.cm-diff-row').filter({ hasText: 'data.bin' })).toContainText('Added')
+  // Large files and images are only read once they are opened.
+  expect([...new Set(read)].sort()).toEqual(['chapters/rooms.typ', 'data.bin', 'main.typ'])
+  await shown(page).getByRole('button', { name: 'gone.csv', exact: true }).click()
+  await expect(shown(page).getByRole('img', { name: '0 added, 70000 removed' })).toBeVisible()
 })
 
 test('text that a restore replaced is in the history', async ({ startSession }) => {

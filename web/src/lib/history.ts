@@ -2,7 +2,7 @@ import type { Unsettled } from './generated/Unsettled'
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { encodePath } from '@/typst/files'
-import type { ChangedLines } from './diff-rows'
+import type { ChangedLines, LineCount } from './diff-rows'
 import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, main, openCommit, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
 import type { LogAuthor } from './generated/LogAuthor'
@@ -56,7 +56,9 @@ async function readContent(url: string): Promise<Content> {
     throw e
   }
   try {
-    return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    // Like git, which takes a file with a null in it for data.
+    return text.includes('\0') ? { kind: 'binary', bytes } : { kind: 'text', text }
   } catch {
     return { kind: 'binary', bytes }
   }
@@ -119,6 +121,8 @@ export function filesOf(entry: LogEntry): ChangedFile[] {
   const unchanged = entry.resolved.paths.filter((path) => !changed.has(path))
   return [...unchanged.map((path): ChangedFile => ({ path, kind: 'modified' })), ...entry.files]
 }
+
+export const totalLines = (counts: LineCount[]): LineCount => counts.reduce((total, { added, removed }) => ({ added: total.added + added, removed: total.removed + removed }), { added: 0, removed: 0 })
 
 /** Puts the files that `isAbout` picks first, keeping the order otherwise. */
 export const aboutFirst = (files: ChangedFile[], isAbout: (file: ChangedFile) => boolean) => [

@@ -5,7 +5,7 @@ import type { Unsettled } from '@/lib/generated/Unsettled'
 import type { ChangedFile } from '@/lib/api'
 import { dayName, shortDayName, timeOfDay } from '@/lib/dates'
 import type { FinishedId } from '@/lib/address'
-import { aboutFirst, filesOf, type LogEntry } from '@/lib/history'
+import { aboutFirst, filesOf, type LogEntry, totalLines } from '@/lib/history'
 import type { SavedView } from '@/lib/tabs'
 import { Avatar } from '@/ui/avatar'
 import { IconButton } from '@/ui/button'
@@ -20,7 +20,7 @@ import { FileActions, statusOf, useIsThere } from './file-actions'
 import { personOf } from './person'
 import { useRestore } from './restore'
 import { SettledConflict } from './settled-conflict'
-import { type FinishedFile, useFileAt } from './use-file-at'
+import { type FinishedFile, useFileAt, useUncounted } from './use-file-at'
 
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
@@ -95,18 +95,18 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
   const fileAt = (path: string) => files.find((file) => file.path === path)!
   const isThere = useIsThere(slug, entry, files)
 
+  const uncounted = useUncounted(slug, entry, files)
   const [loaded, setLoaded] = useState<Loaded>(new Map())
   const shown = useMemo(
     () =>
       files.map((file): FinishedFile => {
         const { path } = file
         const content = loaded.get(path) ?? { path, kind: 'note', note: 'Loading…', isLoading: true }
-        return { ...content, from: file.kind === 'renamed' ? file.from : undefined, status: statusOf(entry, file, content) }
+        return { ...content, from: file.kind === 'renamed' ? file.from : undefined, status: statusOf(entry, file, content, !!uncounted?.has(path)) }
       }),
-    [entry, files, loaded],
+    [entry, files, loaded, uncounted],
   )
-  const isAllRead = shown.every(({ isLoading }) => !isLoading)
-  const total = (side: 'added' | 'removed') => shown.reduce((sum, { counts }) => sum + (counts?.[side] ?? 0), 0)
+  const isCounted = !!uncounted && shown.every(({ path, isLoading }) => !isLoading || uncounted.has(path))
   const conflict = entry.kind === 'commit' ? entry.resolved : null
   return (
     <article aria-label={entry.summary} {...stylex.props(styles.root)}>
@@ -143,13 +143,11 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
               {entry.files.length} changed {entry.files.length === 1 ? 'file' : 'files'}
             </span>
           )}
-          {isAllRead && <LineCounts added={total('added')} removed={total('removed')} />}
+          {isCounted && <LineCounts {...totalLines(shown.flatMap(({ counts }) => counts ?? []))} />}
         </div>
       </header>
       {/* Also the closed ones, for their counts. */}
-      {files.map((file) => (
-        <LoadedFile key={file.path} slug={slug} entry={entry} file={file} onLoaded={setLoaded} />
-      ))}
+      {uncounted && files.map((file) => !uncounted.has(file.path) && <LoadedFile key={file.path} slug={slug} entry={entry} file={file} onLoaded={setLoaded} />)}
       <div {...stylex.props(styles.files)}>
         {files.length === 0 ? (
           <p {...stylex.props(styles.none)}>This commit changed no files.</p>
@@ -165,6 +163,7 @@ export function Entry({ slug, entry, openedFor, savedView, vimKeys, relativeNumb
             onVimMode={onVimMode}
             onUndo={undo && !isRestoring ? ({ path, lines }) => undo({ path, commit: entry.id, change: lines }) : undefined}
             closedAtFirst={closed}
+            read={(path) => (!uncounted || uncounted.has(path)) && <LoadedFile slug={slug} entry={entry} file={fileAt(path)} onLoaded={setLoaded} />}
             linkTo={({ path }) => (entry.kind === 'saved' || !isThere(fileAt(path)) ? null : { label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })}
             actions={({ path, counts }) => <FileActions entry={entry} file={fileAt(path)} counts={counts} isThere={isThere(fileAt(path))} onShowFile={onShowFile} onRestore={restore} onUndo={undo} isRestoring={isRestoring} />}
             below={({ path, images }) => (
