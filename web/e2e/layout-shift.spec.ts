@@ -1,4 +1,4 @@
-/** What stays in place when something is opened or closed. */
+/** What stays in place when something beside or over the text comes and goes. */
 import { canType, expect, test } from './support/fixtures.ts'
 
 // They take up room, as with a mouse.
@@ -93,4 +93,93 @@ test('opening a change does not move the text sideways', async ({ startSession }
   await page.keyboard.press('Escape')
   await expect(page.locator('.cm-oldLine')).toHaveCount(0)
   expect(await left()).toBe(before)
+})
+
+test('nothing beside the text moves it sideways', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One', 'other.typ': '' }, 'Alice')
+  const { page, session } = alice
+  const data = Array.from({ length: 12001 }, (_, i) => `a${i}`).join('\n')
+  await alice.open('main.typ')
+  const place = () =>
+    page.locator('.cm-content').evaluate((content) => {
+      const { left, width } = content.getBoundingClientRect()
+      return { left, width }
+    })
+  const before = await place()
+  await alice.open('other.typ')
+  expect((await page.context().request.put(`${session.api}/files/other.typ`, { data })).ok()).toBe(true)
+  await expect(page.locator('.cm-line').filter({ hasText: /^a1$/ })).toHaveCount(1)
+  // With a scrollbar, and line numbers of more digits.
+  expect(await place()).toEqual(before)
+  await page.locator('.cm-scroller').evaluate((scroller) => (scroller.scrollTop = scroller.scrollHeight))
+  const number = page.locator('.cm-diff-numbers .cm-gutterElement').filter({ hasText: /^12001$/ })
+  await expect(number).toHaveCount(1)
+  expect(await place()).toEqual(before)
+  // Nor is a long number under the bar of an added line.
+  await page.goto(`${new URL(page.url()).pathname}?file=other.typ&changes=other.typ`)
+  await expect(page.locator('.cm-diff-row').first()).toContainText('+')
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await expect(number).toHaveCount(1)
+  const room = await number.evaluate((element) => {
+    const digits = document.createRange()
+    digits.selectNodeContents(element)
+    return digits.getBoundingClientRect().left - element.getBoundingClientRect().left - parseFloat(getComputedStyle(element, '::before').width)
+  })
+  expect(room).toBeGreaterThanOrEqual(0)
+})
+
+test("a colleague's cursor does not show while it is in a closed fold", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': '= One\nHidden\nLast' }, 'Alice', 'Bob')
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  const { page } = alice
+  const caret = page.locator('.cm-colleague')
+  await bob.goToEndOf(2)
+  await expect(caret).toHaveCount(1)
+  await page.locator('.cm-gutters').hover()
+  await page.locator('.cm-foldGutter').getByTitle('Fold line').filter({ visible: true }).first().click()
+  await expect(caret).toHaveCount(0)
+  await page.locator('.cm-foldPlaceholder').click()
+  await expect(caret).toHaveCount(1)
+})
+
+test("a colleague's cursor and selection do not move the text", async ({ startSession }) => {
+  const words = Array.from({ length: 60 }, (_, i) => 'word'.repeat((i % 3) + 1)).join(' ')
+  const [alice, bob] = await startSession({ 'main.typ': `${words}\n${words}\n${words}` }, 'Alice', 'Bob')
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  const { page } = alice
+  /** Where every word is. */
+  const places = () =>
+    page.locator('.cm-content').evaluate((content) => {
+      const found: number[][] = []
+      const texts = document.createTreeWalker(content, NodeFilter.SHOW_TEXT)
+      while (texts.nextNode()) {
+        for (const { index } of texts.currentNode.nodeValue!.matchAll(/w/g)) {
+          const range = document.createRange()
+          range.setStart(texts.currentNode, index)
+          range.setEnd(texts.currentNode, index + 1)
+          const { x, y } = range.getBoundingClientRect()
+          found.push([Math.round(x), Math.round(y)])
+        }
+      }
+      return found
+    })
+  const caret = page.locator('.cm-colleague')
+  const before = await places()
+  await bob.page.locator('.cm-line').first().click()
+  await bob.page.keyboard.press('ControlOrMeta+Home')
+  await expect(caret).toHaveCount(1)
+  // To the start and the end of each row, past every place where the text wraps.
+  for (const key of ['End', 'ArrowRight', 'ArrowLeft', 'ArrowDown', 'End', 'ArrowLeft', 'ArrowDown', 'Home']) {
+    const was = await caret.boundingBox()
+    await bob.page.keyboard.press(key)
+    if (key === 'ArrowRight') await bob.page.keyboard.press(key)
+    await expect.poll(() => caret.boundingBox()).not.toEqual(was)
+    expect(await places()).toEqual(before)
+  }
+  await bob.page.keyboard.press('ControlOrMeta+A')
+  await expect(page.locator('.cm-colleagueLines')).toHaveCount(1)
+  expect(await places()).toEqual(before)
 })

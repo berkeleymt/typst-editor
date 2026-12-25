@@ -105,11 +105,11 @@ export class Person {
     await this.content.waitFor()
   }
 
-  /** The open file's text, without the names shown at other people's cursors. */
+  /** The open file's text. */
   text(): Promise<string> {
     return this.content.evaluate((content) => {
       const copy = content.cloneNode(true) as HTMLElement
-      copy.querySelectorAll('.cm-ySelectionCaret, .cm-conflictButtons').forEach((caret) => caret.remove())
+      copy.querySelectorAll('.cm-conflictButtons').forEach((buttons) => buttons.remove())
       return [...copy.querySelectorAll('.cm-line')].map((line) => line.textContent).join('\n')
     })
   }
@@ -134,9 +134,7 @@ export class Person {
   /** What an opened change shows was there before, and the new lines it points out. */
   openedChange(): Promise<{ before: string[]; after: string[] }> {
     return this.content.evaluate((content) => {
-      const copy = content.cloneNode(true) as HTMLElement
-      copy.querySelectorAll('.cm-ySelectionCaret').forEach((caret) => caret.remove())
-      const texts = (selector: string) => [...copy.querySelectorAll(selector)].map((line) => line.textContent)
+      const texts = (selector: string) => [...content.querySelectorAll(selector)].map((line) => line.textContent)
       return { before: texts('.cm-oldLine'), after: texts('.cm-newLine') }
     })
   }
@@ -476,11 +474,17 @@ export async function tick(changes: Locator, path: string) {
   await expect(box).toBeChecked({ checked: !wasOn })
 }
 
-/** What a line says, without the names at colleagues' cursors in it. */
-export const withoutNames = (text: string) => text.replace(/\u2060+[^\u2060]+\u2060+/g, '')
+/** Matches a line that says just this. */
+export const saying = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 
-/** Matches a line that says this, whoever's cursor is at either end of it. */
-export function saying(text: string) {
-  const name = '(\\u2060+[^\\u2060]+\\u2060+)?'
-  return new RegExp(`^${name}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${name}$`)
+/** Whose cursor is in a line. */
+export async function namesIn(line: Locator) {
+  const { y, height } = (await line.boundingBox())!
+  return line.page().locator('.cm-colleague').evaluateAll(
+    (cursors, [top, bottom]) => cursors.filter((cursor) => {
+      const box = cursor.getBoundingClientRect()
+      return box.top < bottom && box.bottom > top
+    }).map((cursor) => cursor.textContent),
+    [y, y + height],
+  )
 }
