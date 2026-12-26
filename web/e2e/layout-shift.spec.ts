@@ -87,11 +87,11 @@ test('opening a change does not move the text sideways', async ({ startSession }
   await expect.poll(() => alice.markedLines()).toEqual(['2 changed'])
   const left = () => page.locator('.cm-line').first().evaluate((line) => line.getBoundingClientRect().left)
   const before = await left()
-  await page.locator('.cm-change').click()
-  await expect(page.locator('.cm-oldLine')).toHaveText('= Two')
+  await page.locator('.cm-change').first().click()
+  await expect(page.locator('.cm-line.cm-diff-removed')).toHaveText('= Two')
   expect(await left()).toBe(before)
-  await page.keyboard.press('Escape')
-  await expect(page.locator('.cm-oldLine')).toHaveCount(0)
+  await page.locator('.cm-change').first().click()
+  await expect(page.locator('.cm-line.cm-diff-removed')).toHaveCount(0)
   expect(await left()).toBe(before)
 })
 
@@ -123,8 +123,8 @@ test('nothing beside the text moves it sideways', async ({ startSession }) => {
   await expect(number).toHaveCount(1)
   const room = await number.evaluate((element) => {
     const digits = document.createRange()
-    digits.selectNodeContents(element)
-    return digits.getBoundingClientRect().left - element.getBoundingClientRect().left - parseFloat(getComputedStyle(element, '::before').width)
+    digits.selectNodeContents([...element.childNodes].find((node) => node instanceof Text)!)
+    return digits.getBoundingClientRect().left - element.getBoundingClientRect().left - element.querySelector('.cm-change')!.getBoundingClientRect().width
   })
   expect(room).toBeGreaterThanOrEqual(0)
 })

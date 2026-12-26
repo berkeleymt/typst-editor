@@ -118,7 +118,7 @@ export class Person {
   markedLines(): Promise<string[]> {
     return this.content.evaluate((content) => {
       const lines = [...content.querySelectorAll('.cm-line')].map((line) => line.getBoundingClientRect())
-      return [...document.querySelectorAll('.cm-changeGutter .cm-change')].map((mark) => {
+      return [...document.querySelectorAll('.cm-diff-numbers .cm-change')].map((mark) => {
         const { top, bottom } = mark.parentElement!.getBoundingClientRect()
         const line = lines.findIndex((box) => box.top < (top + bottom) / 2 && box.bottom > (top + bottom) / 2)
         return `${line + 1} ${mark.classList[1].replace('cm-change-', '')}`
@@ -128,14 +128,14 @@ export class Person {
 
   /** Clicks the nth mark in the gutter, counting from 1. */
   async clickMark(n: number) {
-    await this.page.locator('.cm-changeGutter .cm-change').nth(n - 1).click()
+    await this.page.locator('.cm-diff-numbers .cm-change').nth(n - 1).click()
   }
 
   /** What an opened change shows was there before, and the new lines it points out. */
   openedChange(): Promise<{ before: string[]; after: string[] }> {
     return this.content.evaluate((content) => {
       const texts = (selector: string) => [...content.querySelectorAll(selector)].map((line) => line.textContent)
-      return { before: texts('.cm-oldLine'), after: texts('.cm-newLine') }
+      return { before: texts('.cm-diff-removed'), after: texts('.cm-diff-added') }
     })
   }
 
