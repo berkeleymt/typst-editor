@@ -34,7 +34,6 @@ async function press(person: Person, ...keys: string[]) {
   for (const key of keys) await person.page.keyboard.press(key)
 }
 
-const useMac = (person: Person) => person.page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
 
 for (const keys of ['normal', 'vim']) {
   const isVim = keys === 'vim'
@@ -47,7 +46,7 @@ for (const keys of ['normal', 'vim']) {
 
   test(`Cmd+D selects the word at the cursor, then its next matches (${keys} keys)`, async ({ startSession }) => {
     const [alice] = await startSession({ 'main.typ': TEXT }, 'Alice')
-    await useMac(alice)
+    await alice.useMac()
     if (isVim) await alice.useVim()
     await alice.open('main.typ')
     await clickAt(alice, 1, 7)
@@ -66,7 +65,7 @@ for (const keys of ['normal', 'vim']) {
 
   test(`Cmd+D takes the punctuation where there is no word (${keys} keys)`, async ({ startSession }) => {
     const [alice] = await startSession({ 'main.typ': TEXT }, 'Alice')
-    await useMac(alice)
+    await alice.useMac()
     if (isVim) await alice.useVim()
     await alice.open('main.typ')
     // As when a file has just been opened, with the cursor before the first `#`.
@@ -78,7 +77,7 @@ for (const keys of ['normal', 'vim']) {
 
   test(`Cmd+Shift+L selects every match (${keys} keys)`, async ({ startSession }) => {
     const [alice] = await startSession({ 'main.typ': TEXT }, 'Alice')
-    await useMac(alice)
+    await alice.useMac()
     if (isVim) await alice.useVim()
     await alice.open('main.typ')
     await clickAt(alice, 2, 4)
@@ -89,7 +88,7 @@ for (const keys of ['normal', 'vim']) {
 
   test(`cursors are added above, below and with a click (${keys} keys)`, async ({ startSession }) => {
     const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree\nfour' }, 'Alice')
-    await useMac(alice)
+    await alice.useMac()
     if (isVim) await alice.useVim()
     await alice.open('main.typ')
     await clickAt(alice, 2, 1)
@@ -113,7 +112,7 @@ for (const keys of ['normal', 'vim']) {
 
   test(`Option and dragging selects a column (${keys} keys)`, async ({ startSession }) => {
     const [alice] = await startSession({ 'main.typ': 'abcdef\nabcdef\nabcdef' }, 'Alice')
-    await useMac(alice)
+    await alice.useMac()
     if (isVim) await alice.useVim()
     await alice.open('main.typ')
     const [from, to] = [await placeOf(alice, 1, 2), await placeOf(alice, 3, 4)]
@@ -130,7 +129,7 @@ for (const keys of ['normal', 'vim']) {
   test(`several cursors keep their places while a colleague types (${keys} keys)`, async ({ startSession }) => {
     const people = await startSession({ 'main.typ': TEXT }, 'Alice', 'Bob')
     const [alice, bob] = people
-    await useMac(alice)
+    await alice.useMac()
     if (isVim) await alice.useVim()
     await Promise.all(people.map((person) => person.open('main.typ')))
     await clickAt(alice, 1, 7)
@@ -182,7 +181,7 @@ test('vim commands work at every cursor, and undo as one step', async ({ startSe
 
 test("vim's I and A type on either side of every match", async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'a foo, foo' }, 'Alice')
-  await useMac(alice)
+  await alice.useMac()
   await alice.useVim()
   await alice.open('main.typ')
   await clickAt(alice, 1, 3)

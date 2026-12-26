@@ -11,9 +11,10 @@ const line = (page: Page, text: string) => page.locator('.cm-line').filter({ has
 const row = (page: Page, path: string) => page.locator('.cm-diff-row, .cm-diff-file').filter({ hasText: path }).first()
 
 const views = {
-  'uncommitted changes': async ({ page, session }: Person) => {
-    for (const [path, data] of Object.entries(FILES)) expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
-    await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  'uncommitted changes': async (person: Person) => {
+    const { page } = person
+    for (const [path, data] of Object.entries(FILES)) await person.replace(path, data)
+    await person.showChanges('a.typ')
     await expect.poll(() => canType(page)).toBe(true)
   },
   'a commit': async (alice: Person) => {
@@ -330,8 +331,8 @@ test('a closed file is as a closed fold to vim', async ({ startSession }) => {
   await alice.useVim()
   await alice.open('a.typ')
   const files = { 'a.typ': 'first line\nsecond line', 'b.typ': 'closed', 'c.typ': 'third line\nfourth line' }
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  for (const [path, data] of Object.entries(files)) await alice.replace(path, data)
+  await alice.showChanges('a.typ')
   await line(page, 'closed').click()
   await page.keyboard.type('zc')
   const isOnBar = async () => {
@@ -406,9 +407,10 @@ const BEFORE = { 'a.typ': 'Walrus a1\na2\na3\na4\n', 'b.typ': 'b1\nWalrus b2\nb3
 const AFTER = { 'a.typ': 'Walrus a1\na2!\na3\na4!\n', 'b.typ': 'b1\nWalrus b2!\nb3\n', 'c.typ': 'Walrus c1\nc2\nc3\n' }
 
 const changed = {
-  'uncommitted changes': async ({ page, session }: Person) => {
-    for (const [path, data] of Object.entries(AFTER)) expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
-    await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  'uncommitted changes': async (person: Person) => {
+    const { page } = person
+    for (const [path, data] of Object.entries(AFTER)) await person.replace(path, data)
+    await person.showChanges('a.typ')
     await expect.poll(() => canType(page)).toBe(true)
   },
   'a commit': async (alice: Person) => {
@@ -521,8 +523,8 @@ test('macros, finding and shift clicks go by what a closed file shows', async ({
   await alice.useVim()
   await alice.open('a.typ')
   const files = { 'a.typ': 'aa1\naa2', 'b.typ': 'bb1\nbb2\nbb3', 'c.typ': 'cc1\nx\ncc3' }
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  for (const [path, data] of Object.entries(files)) await alice.replace(path, data)
+  await alice.showChanges('a.typ')
   await expect.poll(() => canType(page)).toBe(true)
   await line(page, 'bb1').click()
   await page.keyboard.type('zc')
@@ -562,8 +564,8 @@ test('changing lines across a closed file leaves the cursor in the text above it
   await alice.useVim()
   await alice.open('a.typ')
   const files = { 'a.typ': 'first\nsecond\n', 'b.typ': 'shut\n', 'c.typ': 'third\nfourth\n' }
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  for (const [path, data] of Object.entries(files)) await alice.replace(path, data)
+  await alice.showChanges('a.typ')
   await line(page, 'shut').click()
   await page.keyboard.type('zc')
 
@@ -604,8 +606,8 @@ test('deleting across a closed file leaves an empty last line that is not select
   await alice.useVim()
   await alice.open('a.typ')
   const files = { 'a.typ': 'first\nsecond\n', 'b.typ': 'shut\n', 'c.typ': 'third\n\n' }
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  for (const [path, data] of Object.entries(files)) await alice.replace(path, data)
+  await alice.showChanges('a.typ')
   await line(page, 'shut').click()
   await page.keyboard.type('zc')
   await alice.toggleVim()
@@ -698,8 +700,8 @@ test('copying lines down to a closed file at the end keeps an empty one, and dra
   await alice.useVim()
   await alice.open('a.typ')
   const files = { 'a.typ': 'one\ntwo\n\n', 'b.typ': 'shut\n' }
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  for (const [path, data] of Object.entries(files)) await alice.replace(path, data)
+  await alice.showChanges('a.typ')
   await line(page, 'shut').click()
   await page.keyboard.type('zc')
   await expect(closed(page)).toHaveCount(1)
@@ -745,8 +747,8 @@ test('no command that is used on or across a closed file changes the text beside
   await alice.useVim()
   await alice.open('a.typ')
   const files = { 'a.typ': 'first\nsecond\n', 'b.typ': 'shut\n', 'c.typ': '  third (x)\n\nlast\n' }
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  for (const [path, data] of Object.entries(files)) await alice.replace(path, data)
+  await alice.showChanges('a.typ')
   await line(page, 'shut').click()
   await page.keyboard.type('zc')
   await expect(closed(page)).toHaveCount(1)
@@ -844,8 +846,8 @@ test('a closed file has no text to macros, deleting or copying, and its arrow ca
   await alice.useVim()
   await alice.open('a.typ')
   const files = { 'a.typ': 'one two three\nsecond\n', 'b.typ': 'shut\n', 'c.typ': 'third line here\n\nlast\n' }
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${alice.session.api}/files/${path}`, { data })).ok()).toBe(true)
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  for (const [path, data] of Object.entries(files)) await alice.replace(path, data)
+  await alice.showChanges('a.typ')
   await line(page, 'shut').click()
   await page.keyboard.type('zc')
   await expect(closed(page)).toHaveCount(1)

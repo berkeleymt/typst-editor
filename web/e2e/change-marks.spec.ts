@@ -223,7 +223,7 @@ test('Escape closes the open changes of a file', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree\n' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  expect((await page.context().request.put(`${alice.session.api}/files/main.typ`, { data: 'one!\ntwo\nthree!\n' })).ok()).toBe(true)
+  await alice.replace('main.typ', 'one!\ntwo\nthree!\n')
   await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '3 changed'])
   await alice.goToEndOf(2)
   const removed = page.locator('.cm-line.cm-diff-removed')
@@ -295,7 +295,7 @@ test('duplicating and deleting lines around a removed one leaves it out', async 
   const { page } = alice
   const start = 'a1\na3\na4\n'
   await alice.open('a.typ')
-  expect((await page.context().request.put(`${alice.session.api}/files/a.typ`, { data: start })).ok()).toBe(true)
+  await alice.replace('a.typ', start)
   await alice.clickMark(1)
   const removed = page.locator('.cm-line.cm-diff-removed')
   await expect(removed).toHaveText(['a2'])
@@ -408,7 +408,7 @@ test('duplicating a blank line below a removed one leaves that out', async ({ st
   const [alice] = await startSession({ 'a.typ': 'a1\na2\n\na3\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  expect((await page.context().request.put(`${alice.session.api}/files/a.typ`, { data: 'a1\n\na3\n' })).ok()).toBe(true)
+  await alice.replace('a.typ', 'a1\n\na3\n')
   await alice.clickMark(1)
   const removed = page.locator('.cm-line.cm-diff-removed')
   for (const [key, after] of [['ArrowDown', 'a1\n\n\na3\n'], ['ArrowUp', 'a1\n\n\n\na3\n']]) {
@@ -461,7 +461,7 @@ test('the cursor stays beside the text of a removed line, and jumps come back to
   const { page } = alice
   await alice.useVim()
   await alice.open('main.typ')
-  expect((await page.context().request.put(`${alice.session.api}/files/main.typ`, { data: 'One\nFour\nFive\nSix' })).ok()).toBe(true)
+  await alice.replace('main.typ', 'One\nFour\nFive\nSix')
   await alice.clickMark(1)
   const removed = page.locator('.cm-line.cm-diff-removed')
   await expect(removed).toHaveText(['Two', 'Three'])

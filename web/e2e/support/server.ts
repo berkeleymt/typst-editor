@@ -202,14 +202,18 @@ export class Server {
 
   /** Makes the repository refuse every push with this message, as branch protection does. */
   refusePushes(repo: string, message: string) {
-    mkdirSync(join(this.remote(repo), 'hooks'), { recursive: true })
-    writeFileSync(this.pushHook(repo), `#!/bin/sh\necho '${message}'\nexit 1\n`, { mode: 0o755 })
+    this.onPush(repo, `echo '${message}'\nexit 1`)
   }
 
   /** Makes the repository take its time over every push. */
   holdPushes(repo: string) {
+    this.onPush(repo, 'sleep 5')
+  }
+
+  /** Has the repository run this shell script before it takes a push. */
+  private onPush(repo: string, script: string) {
     mkdirSync(join(this.remote(repo), 'hooks'), { recursive: true })
-    writeFileSync(this.pushHook(repo), '#!/bin/sh\nsleep 5\n', { mode: 0o755 })
+    writeFileSync(this.pushHook(repo), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
   }
 
   acceptPushes(repo: string) {

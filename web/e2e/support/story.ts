@@ -72,9 +72,30 @@ type Piece = {
   gone: boolean
 }
 
+/** A way to lose the connection, and how to get it back. */
+type Cut = {
+  says: (name: string) => string
+  lose: (person: Person) => void | Promise<void>
+  regain: (person: Person) => void | Promise<void>
+}
+
+const CUTS: Record<'go offline' | 'stall', Cut> = {
+  'go offline': {
+    says: (name) => `${name} goes offline`,
+    lose: (person) => person.goOffline(),
+    regain: (person) => person.goOnline(),
+  },
+  stall: {
+    says: (name) => `${name}'s connection stalls`,
+    lose: (person) => person.network.goSilent(),
+    regain: (person) => person.network.recover(),
+  },
+}
+
 type Writer = {
   person: Person
-  cutOff: 'offline' | 'stalled' | null
+  /** How they lost the connection, when they have none. */
+  cutOff: Cut | null
   file: File
   /** The files opened since the page loaded, under the paths they had. */
   opened: Map<File, string>
@@ -144,27 +165,29 @@ export class Story {
         if (length === 0) return
         return this.did(`${name} deletes from line ${line} of ${writer.opened.get(writer.file)}`, async () => {
           writer.latest.delete(writer.file)
-          const { lost } = await this.changes(writer, () => person.deleteLastCharacters(line, Math.min(2, length)))
+          const lost = await this.lost(writer, () => person.deleteLastCharacters(line, Math.min(2, length)))
           for (const piece of lost) piece.gone = true
         })
       }
       case 'undo':
-      case 'redo':
+      case 'redo': {
+        const press = step.do
         await this.show(writer)
-        return this.did(`${name} presses ${step.do} in ${writer.opened.get(writer.file)}`, async () => {
+        return this.did(`${name} presses ${press} in ${writer.opened.get(writer.file)}`, async () => {
           const latest = writer.latest.get(writer.file)
           writer.latest.delete(writer.file)
-          const { lost } = await this.changes(writer, () => person[step.do as 'undo' | 'redo']())
+          const lost = await this.lost(writer, () => person[press]())
           for (const piece of lost) {
             const allowed = piece.author === writer || piece.gone
-            expect(allowed, `${name}'s ${step.do} took "${piece.letter}", which someone else wrote`).toBe(true)
+            expect(allowed, `${name}'s ${press} took "${piece.letter}", which someone else wrote`).toBe(true)
           }
-          if (step.do === 'undo' && latest && !latest.gone) {
+          if (press === 'undo' && latest && !latest.gone) {
             const letters = lost.map((piece) => piece.letter)
             expect(letters, `${name}'s undo takes back "${latest.letter}", typed last`).toContain(latest.letter)
           }
           for (const piece of lost) piece.gone = true
         })
+      }
       case 'switch': {
         const choice = writer.cutOff ? [...writer.opened.keys()] : live
         const to = choice[step.file % choice.length]
@@ -172,16 +195,17 @@ export class Story {
         return this.show(writer, to)
       }
       case 'go offline':
-      case 'stall':
+      case 'stall': {
         if (writer.cutOff) return
+        const cut = CUTS[step.do]
         await this.show(writer)
         // The page may not know of any newer names yet.
         for (const [file, path] of writer.opened) if (file.deleted || file.path !== path) writer.opened.delete(file)
-        return this.did(step.do === 'stall' ? `${name}'s connection stalls` : `${name} goes offline`, async () => {
-          if (step.do === 'stall') person.network.goSilent()
-          else await person.goOffline()
-          writer.cutOff = step.do === 'stall' ? 'stalled' : 'offline'
+        return this.did(cut.says(name), async () => {
+          await cut.lose(person)
+          writer.cutOff = cut
         })
+      }
       case 'reconnect':
         return this.reconnect(writer)
       case 'reload':
@@ -296,12 +320,11 @@ export class Story {
   }
 
   /** The pieces that lost letters in this person's editor while they did something. */
-  private async changes({ person, file }: Writer, act: () => Promise<void>) {
+  private async lost({ person, file }: Writer, act: () => Promise<void>) {
     const before = await person.text()
     await act()
     const after = await person.text()
-    const lost = this.pieces.filter((p) => p.file === file && count(after, p.letter) < count(before, p.letter))
-    return { lost }
+    return this.pieces.filter((p) => p.file === file && count(after, p.letter) < count(before, p.letter))
   }
 
   /** Has this person look at a file, by default the one they were in, wherever it is now. */
@@ -326,10 +349,7 @@ export class Story {
   private async reconnect(writer: Writer) {
     const { person, cutOff } = writer
     if (!cutOff) return
-    await this.did(`${person.name} is connected again`, async () => {
-      if (cutOff === 'stalled') person.network.recover()
-      else await person.goOnline()
-    })
+    await this.did(`${person.name} is connected again`, async () => cutOff.regain(person))
     writer.cutOff = null
     // From here on others may see it, so it may go with the file if they delete that.
     for (const piece of this.pieces) if (piece.author === writer && !piece.file.deleted) piece.unseen = false

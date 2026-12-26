@@ -78,6 +78,11 @@ export class Person {
     this.vim = true
   }
 
+  /** Has the pages loaded from now on see a Mac, where shortcuts use ⌘. */
+  async useMac() {
+    await this.page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  }
+
   /** Turns vim keys on or off while a file is open. */
   async toggleVim() {
     await this.page.getByRole('button', { name: 'Editor settings' }).click()
@@ -89,6 +94,27 @@ export class Person {
   async open(path: string) {
     await this.page.goto(this.session.link(path))
     await this.content.waitFor()
+  }
+
+  /** Loads the workspace showing every uncommitted change, scrolled to this file's. */
+  async showChanges(path: string) {
+    await this.page.goto(`${new URL(this.page.url()).pathname}?file=${path}&changes=${path}`)
+  }
+
+  /** Changes these files as an upload does, and shows the changes from the first of them on. */
+  async makeChanges(files: Record<string, string>) {
+    for (const [path, text] of Object.entries(files)) await this.replace(path, text)
+    const [first] = Object.keys(files)
+    await this.showChanges(first)
+    // The others can be too far down to be there.
+    await expect(this.page.getByRole('link', { name: `Edit file ${first}` })).toBeVisible()
+    await expect(this.page.getByText('Loading…')).toHaveCount(0)
+  }
+
+  /** The same, once every changed file has connected and can be typed in. */
+  async editChanges(files: Record<string, string>) {
+    await this.makeChanges(files)
+    await expect.poll(() => canType(this.page)).toBe(true)
   }
 
   /** Moves to another file without loading the page again, so it works offline. */

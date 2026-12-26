@@ -19,7 +19,7 @@ test('a conflict between closed files is settled without changing them, and is t
   const both = `${conflict(1)}\nb2\n${conflict(3)}\n`
   await expect.poll(() => alice.savedText('b.typ')).toBe(both)
 
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await alice.showChanges('a.typ')
   await expect.poll(() => canType(page)).toBe(true)
   await expect(ours).toHaveCount(2)
   for (const path of ['a.typ', 'c.typ']) await row(path).click({ position: { x: 90, y: 8 } })

@@ -1,6 +1,13 @@
 /** Things to put in test documents. */
 import { crc32, deflateSync, gzipSync } from 'node:zlib'
 
+/** Twenty numbered lines, with these ones changed: enough apart for changes to different lines to merge. */
+export function lines(...changed: [number, string][]): string {
+  const all = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)
+  for (const [number, text] of changed) all[number - 1] = text
+  return all.join('\n')
+}
+
 /** A handbook with contents, included chapters, math and tables: exactly 12 or 52 pages. */
 export function handbook(pages: 12 | 52): Record<string, string> {
   const chapters = (pages - 1) / 3

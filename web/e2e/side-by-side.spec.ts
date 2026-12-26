@@ -1,10 +1,5 @@
+import { lines } from './support/documents.ts'
 import { expect, expectText, test } from './support/fixtures.ts'
-
-const lines = (...changed: [number, string][]) => {
-  const all = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)
-  for (const [number, text] of changed) all[number - 1] = text
-  return all.join('\n')
-}
 
 test('a conflict can be seen side by side, and settled there one part at a time', async ({ startSession, server }, info) => {
   const people = await startSession({ 'main.typ': lines() }, 'Alice', 'Bob')
