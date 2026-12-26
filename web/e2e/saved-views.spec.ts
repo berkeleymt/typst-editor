@@ -294,6 +294,7 @@ test("a commit opened from a file's history keeps that file first after a reload
   await alice.open('b.typ')
   await page.getByRole('button', { name: 'File history' }).click()
   await page.getByRole('row', { name: 'Change two files' }).click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   const header = (path: string) => page.getByRole('article').getByRole('button', { name: path, exact: true })
   const isAsLeft = async () => {
     // Nothing is saved before the text is there.

@@ -64,6 +64,35 @@ async fn an_unreachable_repository_says_so_and_keeps_the_work() {
     assert_eq!(session.read("main.typ").await.text(), "= Ada's title\n");
 }
 
+/// A deleted main stays deleted: a commit says so and keeps the work, and what
+/// was fetched before can still be read. It goes in once main is back.
+#[tokio::test]
+async fn a_deleted_main_is_not_brought_back_by_a_commit() {
+    let (app, _daemon) = Daemon::start(&[]).await;
+    let remote = app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Ada's title\n").await.ok();
+
+    let head = remote.head();
+    remote.branch("old", head);
+    remote.delete_branch("main");
+    for _ in 0..2 {
+        let failed = session
+            .commit("Mine")
+            .await
+            .refused(StatusCode::BAD_GATEWAY);
+        assert_eq!(failed["error"], "the repository has no branch called main");
+        assert!(!remote.has_branch("main"));
+    }
+    assert_eq!(session.changes().await, ["main.typ"]);
+    assert_eq!(session.read("main.typ").await.text(), "= Ada's title\n");
+
+    remote.branch("main", head);
+    session.commit("Mine").await.ok();
+    assert_eq!(remote.read("main.typ").unwrap(), "= Ada's title\n");
+}
+
 #[tokio::test]
 async fn a_workspace_needs_a_repository_with_its_branch() {
     let (app, _daemon) = Daemon::start(&[]).await;

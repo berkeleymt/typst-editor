@@ -162,6 +162,11 @@ impl Remote {
             .unwrap();
     }
 
+    pub fn has_branch(&self, name: &str) -> bool {
+        let name = format!("refs/heads/{name}");
+        self.repo().find_reference(&name).is_ok()
+    }
+
     pub fn delete_branch(&self, name: &str) {
         let repo = self.repo();
         let mut branch = repo.find_reference(&format!("refs/heads/{name}")).unwrap();

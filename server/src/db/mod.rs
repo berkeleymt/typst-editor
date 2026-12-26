@@ -25,22 +25,9 @@ pub async fn connect(url: &str, repos: &Repos) -> Result<PgPool> {
         .max_connections(10)
         .connect(url)
         .await?;
-    let migrator = sqlx::migrate!();
     // One connection, as migration 12 reads a temporary table made on it.
     let mut conn = pool.acquire().await?;
-    migrator.run_to(convert::BEFORE, &mut *conn).await?;
-    convert::make_open_commits(&mut conn, repos).await?;
-    migrator
-        .run_to(convert::BEFORE_REPLACED, &mut *conn)
-        .await?;
-    convert::keep_saved_versions(&mut conn, repos).await?;
-    migrator.run_to(convert::BEFORE_SETTLED, &mut *conn).await?;
-    convert::keep_settled_conflicts(&mut conn, repos).await?;
-    migrator
-        .run_to(convert::BEFORE_DOCUMENTS, &mut *conn)
-        .await?;
-    convert::bring_documents_in_line(&mut conn, repos).await?;
-    migrator.run(&mut *conn).await?;
+    convert::migrate(&mut conn, repos).await?;
     drop(conn);
     Ok(pool)
 }
@@ -124,17 +111,17 @@ pub async fn claim_refresh(
     session_id: &str,
     every_secs: f64,
 ) -> Result<Option<(String, Vec<u8>)>> {
-    let row: Option<(String, Option<Vec<u8>>)> = sqlx::query_as(
+    Ok(sqlx::query_as(
         "UPDATE users SET refreshed_at = now()
          WHERE id = (SELECT user_id FROM auth_sessions WHERE id = $1)
+           AND refresh_token IS NOT NULL
            AND refreshed_at < now() - make_interval(secs => $2)
          RETURNING id, refresh_token",
     )
     .bind(session_id)
     .bind(every_secs)
     .fetch_optional(db)
-    .await?;
-    Ok(row.and_then(|(user_id, token)| Some((user_id, token?))))
+    .await?)
 }
 
 /// Puts `new` in place of `old`, unless signing in has replaced it since.
