@@ -2,7 +2,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -71,7 +71,7 @@ export class Server {
     psql('postgres', `DROP DATABASE IF EXISTS ${this.database} WITH (FORCE)`, `CREATE DATABASE ${this.database}`)
   }
 
-  async start() {
+  async start(app = join(ROOT, 'web/dist')) {
     if (await fetch(this.url).then(() => true, () => false)) throw new Error(`something is already running on ${this.url}`)
     this.daemon ??= await this.takePushes()
     const log = openSync(this.log, 'a')
@@ -82,7 +82,7 @@ export class Server {
         HOME: process.env.HOME,
         BIND: `[::]:${this.port}`,
         PUBLIC_URL: this.url,
-        STATIC_DIR: join(ROOT, 'web/dist'),
+        STATIC_DIR: app,
         DATABASE_URL: `postgres://typst:typst@localhost:5432/${this.database}`,
         OIDC_ISSUER: OIDC_URL,
         OIDC_CLIENT_ID: 'typst',
@@ -123,6 +123,25 @@ export class Server {
     mkdirSync(join(this.dir, 'config/git'), { recursive: true })
     writeFileSync(join(this.dir, 'config/git/config'), `[url "git://127.0.0.1:${port}/"]\n\tpushInsteadOf = ${this.remotesUrl}\n`)
     return daemon
+  }
+
+  /** Starts it again with another build of the web app, which differs only in the name of its script. */
+  async update() {
+    await this.kill()
+    const app = join(this.dir, 'updated')
+    cpSync(join(ROOT, 'web/dist'), app, { recursive: true })
+    const shell = join(app, 'index.html')
+    const [, script] = readFileSync(shell, 'utf8').match(/src="\/assets\/([^"]+\.js)"/)!
+    const assets = join(app, 'assets')
+    renameSync(join(assets, script), join(assets, 'updated.js'))
+    const scripts = readdirSync(assets).filter((name) => name.endsWith('.js'))
+    for (const file of [shell, ...scripts.map((name) => join(assets, name))]) {
+      const before = readFileSync(file, 'utf8')
+      if (!before.includes(script)) continue
+      writeFileSync(file, before.replaceAll(script, 'updated.js'))
+      rmSync(`${file}.br`, { force: true })
+    }
+    await this.start(app)
   }
 
   /** Stops it the hard way, as a crash would: nothing gets a chance to be saved. */

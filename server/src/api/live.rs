@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use axum::{
-    Router,
+    Json, Router,
     body::Bytes,
     extract::{
         Path, Query, State, WebSocketUpgrade,
-        ws::{Message, WebSocket},
+        ws::{CloseFrame, Message, WebSocket},
     },
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, header},
     response::Response,
     routing::{get, post},
 };
@@ -52,20 +52,43 @@ impl By {
 }
 
 /// What a page that is going away couldn't be sure had arrived: browsers finish
-/// a request after the page is gone, but not what a websocket is sending.
+/// a request after the page is gone, but not what a websocket is sending. Answers
+/// with the files that are gone, for a page that is still there to keep their text.
 async fn edits(
     State(state): State<AppState>,
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
     by: Query<By>,
     body: Bytes,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<Vec<Uuid>>, ApiError> {
     by.check(&access.user)?;
     let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
     let ctx = ctx(session_id, &repo);
-    state.collab.edits(&ctx, access.user, body.into()).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let gone = state.collab.edits(&ctx, access.user, body.into()).await?;
+    Ok(Json(gone))
 }
+
+/// The build a page came from, by the address of its script. Pages from before
+/// they sent it can't connect.
+#[derive(Deserialize)]
+struct Build {
+    build: String,
+}
+
+impl Build {
+    /// Whether it is the one served now. In development Vite serves the app, and there is only one.
+    async fn is_current(&self, state: &AppState) -> anyhow::Result<bool> {
+        let Some(dir) = &state.config.static_dir else {
+            return Ok(true);
+        };
+        let shell = tokio::fs::read_to_string(dir.join("index.html")).await?;
+        Ok(shell.contains(&format!("\"{}\"", self.build)))
+    }
+}
+
+/// Closes the websocket of a page from another build, which may not
+/// understand this one's messages. `web/src/lib/live.ts` has the same number.
+const UPDATED: u16 = 4001;
 
 /// The session's websocket: live edits and cursors for the files a browser
 /// has open, and a nudge whenever the file tree changes.
@@ -74,6 +97,7 @@ async fn live(
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
     by: Query<By>,
+    build: Query<Build>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
@@ -82,6 +106,15 @@ async fn live(
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     if origin != Some(state.config.public_url.as_str()) {
         return Err(ApiError::Forbidden);
+    }
+    if !build.is_current(&state).await? {
+        return Ok(upgrade.on_upgrade(async |mut socket| {
+            let frame = CloseFrame {
+                code: UPDATED,
+                reason: "updated".into(),
+            };
+            let _ = socket.send(Message::Close(Some(frame))).await;
+        }));
     }
     let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
     let can_edit = access.role >= Write::NEEDS;

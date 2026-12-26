@@ -93,7 +93,10 @@ impl Browser {
     /// Connects claiming to be a page on `origin`.
     pub async fn connect_from(&mut self, origin: &str) -> Result<()> {
         let url = format!("{}{}/live", self.origin.replace("http", "ws"), self.url);
-        let url = reqwest::Url::parse_with_params(&url, [("person", &self.person)])?;
+        let url = reqwest::Url::parse_with_params(
+            &url,
+            [("person", self.person.as_str()), ("build", "")],
+        )?;
         let mut request = url.as_str().into_client_request()?;
         let headers = request.headers_mut();
         headers.insert("Origin", HeaderValue::from_str(origin)?);

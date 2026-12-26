@@ -138,6 +138,7 @@ export function LiveSource({ handle, socket, file, path, base, onLiveText, onEdi
   }, [onLiveText, path, live])
 
   if (state === 'gone') return <NotText path={path} />
+  if (state === 'loading' && connection === 'updated') return <EmptyState icon={<FileText size={20} />} title="The editor was updated">Reload to open {path}.</EmptyState>
   if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
   return (
     files &&
