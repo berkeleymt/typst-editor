@@ -614,6 +614,16 @@ impl Session<'_> {
         names(&self.view().await["changes"])
     }
 
+    /// The names of the files that conflict with main and aren't rebased yet.
+    pub async fn conflicts(&self) -> Vec<String> {
+        names(&self.view().await["conflicts"])
+    }
+
+    /// The names of the files whose conflicts are in their text, waiting to be settled.
+    pub async fn unsettled(&self) -> Vec<String> {
+        names(&self.view().await["unsettled"])
+    }
+
     /// Waits for the session to show a conflict on `path`.
     pub async fn conflict(&self, path: &str) -> Value {
         let mut found = None;
@@ -626,6 +636,26 @@ impl Session<'_> {
         .await;
         assert!(reached, "{path} never showed up as a conflict");
         found.unwrap()
+    }
+
+    /// Waits until the session has taken in the commit `main`, and gives how it looks then.
+    #[track_caller]
+    pub fn follows(&self, main: impl ToString) -> impl Future<Output = Value> {
+        let caller = std::panic::Location::caller();
+        let main = main.to_string();
+        async move {
+            let mut view = Value::Null;
+            let followed = eventually(async || {
+                view = self.view().await;
+                view["main_commit"] == main
+            })
+            .await;
+            assert!(
+                followed,
+                "{caller}: the session never followed main to {main}"
+            );
+            view
+        }
     }
 
     /// The names of the session's files.

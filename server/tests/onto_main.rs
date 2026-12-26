@@ -79,9 +79,7 @@ impl<'a> Sides<'a> {
     async fn change_main(&self, script: &str) {
         run(&self.checkout, "git pull -q");
         push(&self.checkout, script);
-        let head = self.remote.head().to_string();
-        let followed = eventually(async || self.session.view().await["main_commit"] == head).await;
-        assert!(followed, "never followed main:\n{}", self.app.log());
+        self.session.follows(self.remote.head()).await;
     }
 
     /// Changes the session to what `script` makes of its files.
