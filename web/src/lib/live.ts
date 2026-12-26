@@ -259,9 +259,8 @@ export class SessionSocket extends Emitter {
 
   getConnection = () => this.connection
   /** True while the server hasn't stored everything typed here. */
-  getUnsaved = () => this.unsent().length > 0
   get unsaved() {
-    return this.getUnsaved()
+    return this.unsent().length > 0
   }
   /** Everyone in the session, this person included; as last known while offline. */
   getPeople = () => this.people
@@ -380,7 +379,7 @@ export class SessionSocket extends Emitter {
     for (const file of this.files.values()) if (!file.document) this.askFor(file)
     this.setConnection('connected')
     // Someone who may only view is connected like everyone else, but nothing they send is stored.
-    if (this.getUnsaved()) void this.checkAccess()
+    if (this.unsaved) void this.checkAccess()
     // Anything that changed while we were away.
     this.onTreeChange()
   }
@@ -425,8 +424,7 @@ export class SessionSocket extends Emitter {
       changed.add(file)
     }
     for (const file of this.files.values()) {
-      // One whose document was just given up has kept its path.
-      const to = file.document?.path ?? renamed.get(file.path) ?? file.path
+      const to = (file.document ? documents[file.document.id] : renamed.get(file.path)) ?? file.path
       if (to === file.path) continue
       this.files.delete(file.path)
       become(file, { state: 'moved', to })
@@ -462,7 +460,7 @@ export class SessionSocket extends Emitter {
     const document: Document = { id, path, doc, awareness, made: 0, stored: 0, sent: new Uint8Array() }
     doc.on('update', (update: Uint8Array, origin: unknown, _: Y.Doc, transaction: Y.Transaction) => {
       if (origin === this) return
-      if (!this.getUnsaved()) this.heardOfEdits = Date.now()
+      if (!this.unsaved) this.heardOfEdits = Date.now()
       if (unsentIn(document) === 0) document.sent = Y.encodeStateVector(transaction.beforeState)
       document.made++
       if (this.isSynced) this.sendEdit(document, 1, update)
@@ -667,7 +665,7 @@ export class SessionSocket extends Emitter {
 
   /** Whether edits could be lost with the page, although `sendLast` tries. */
   mayLose(): boolean {
-    if (!this.getUnsaved()) return false
+    if (!this.unsaved) return false
     return !this.isSynced || Date.now() - this.heardOfEdits > SLOW_MS || this.unsentEdits().length > MOST_AFTER_LEAVING
   }
 
@@ -678,7 +676,7 @@ export class SessionSocket extends Emitter {
    * arrives twice changes nothing.
    */
   sendLast() {
-    if (!this.getUnsaved()) return
+    if (!this.unsaved) return
     const [url, body] = [this.url('edits'), this.unsentEdits()]
     navigator.serviceWorker?.controller?.postMessage({ url, edits: body })
     fetch(url, { method: 'POST', body, keepalive: true }).catch(() => {})

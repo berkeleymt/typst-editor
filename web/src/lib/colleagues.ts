@@ -86,13 +86,20 @@ class CaretMarker implements LayerMarker {
   }
   draw() {
     const { user, isAtTop } = this.caret
-    const dom = this.place.draw()
-    dom.classList.toggle('cm-colleagueAtTop', isAtTop)
-    dom.style.backgroundColor = user.color
-    const name = dom.appendChild(document.createElement('div'))
-    name.className = 'cm-colleagueName'
-    name.textContent = user.name
-    return dom
+    const row = document.createElement('div')
+    row.className = `cm-colleagueRow${isAtTop ? ' cm-colleagueAtTop' : ''}`
+    row.style.top = `${this.place.top}px`
+    row.style.height = `${this.place.height}px`
+    row.style.setProperty('--left', `${this.place.left}px`)
+    row.style.setProperty('--color', user.color)
+    const add = (parent: HTMLElement, className: string) => {
+      const dom = parent.appendChild(document.createElement('div'))
+      dom.className = className
+      return dom
+    }
+    add(row, 'cm-colleague')
+    add(add(row, 'cm-colleagueLabel'), 'cm-colleagueName').textContent = user.name
+    return row
   }
 }
 
@@ -200,7 +207,7 @@ const carets = layer({
   class: 'cm-colleagues',
   update: ({ transactions }) => transactions.length > 0,
   markers: (view) =>
-    view.plugin(plugin)!.shown.carets.filter(({ at }) => !isFolded(view.state, at)).flatMap((caret) => RectangleMarker.forRange(view, 'cm-colleague', EditorSelection.cursor(caret.at, caret.side)).map((place) => new CaretMarker(caret, place))),
+    view.plugin(plugin)!.shown.carets.filter(({ at }) => !isFolded(view.state, at)).flatMap((caret) => RectangleMarker.forRange(view, '', EditorSelection.cursor(caret.at, caret.side)).map((place) => new CaretMarker(caret, place))),
 })
 
 /** Shows colleagues' cursors, and yours to them as `user`. Comes after what saves the text that is typed. */

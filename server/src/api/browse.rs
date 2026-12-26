@@ -1,7 +1,7 @@
 //! Reading a whole version of the workspace: the default branch, a commit of it,
 //! or a session as it is right now.
 
-use std::{sync::Arc, time::Duration};
+use std::{iter, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -12,7 +12,7 @@ use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{ApiError, clean_path, ctx, repo, session};
+use super::{ApiError, clean_path, flushed, repo};
 use crate::{
     AppState,
     auth::perms::{Access, Read, Workspace},
@@ -206,19 +206,16 @@ pub async fn commit_now(
 ) -> Result<(RepoHandle, Oid), ApiError> {
     let id = commit.to_owned();
     let (repo, head) = main_now(state, workspace).await?;
-    let commit = repo
-        .run(move |r| Ok(r.find_commit_by_prefix(&id).ok().map(|commit| commit.id())))
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    let known = repo
-        .run(move |r| {
-            let mut others = ops::other_branches(r)?.into_iter();
-            Ok(in_history(r, head, commit) || others.any(|(_, at)| in_history(r, at, commit)))
-        })
-        .await?;
-    if !known {
-        return Err(ApiError::NotFound);
-    }
+    let found = repo.run(move |r| {
+        let Ok(commit) = r.find_commit_by_prefix(&id) else {
+            return Ok(None);
+        };
+        let others = ops::other_branches(r)?.into_iter().map(|(_, at)| at);
+        let mut heads = iter::once(head).chain(others);
+        let is_known = heads.any(|head| in_history(r, head, commit.id()));
+        Ok(is_known.then_some(commit.id()))
+    });
+    let commit = found.await?.ok_or(ApiError::NotFound)?;
     Ok((repo, commit))
 }
 
@@ -243,13 +240,10 @@ impl Version {
         state: &AppState,
         workspace: &Workspace,
     ) -> Result<(RepoHandle, Oid), ApiError> {
-        let Some(id) = self.session else {
-            return commit_now(state, workspace, &self.commit.unwrap_or_default()).await;
-        };
-        let (session, repo, _) = session(state, workspace, id).await?;
-        state.collab.flush(&ctx(&session, &repo)).await?;
-        let commit = db::open_commit(&state.db, session.id).await?;
-        Ok((repo, commit))
+        match self.session {
+            Some(id) => flushed(state, workspace, id).await,
+            None => commit_now(state, workspace, &self.commit.unwrap_or_default()).await,
+        }
     }
 }
 

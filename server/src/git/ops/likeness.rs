@@ -1,7 +1,7 @@
 //! Which file is which in two versions of a workspace.
 
 use std::cell::RefCell;
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -118,29 +118,29 @@ impl<'r> Likeness<'r> {
 
     /// The same, or `None` if that is less than `least`.
     fn at_least(&self, a: Entry, b: Entry, least: f64) -> Result<Option<f64>> {
-        let alike = if !is_same_kind(a, b) {
-            0.
-        } else if a.0 == b.0 {
-            1.
-        } else if let (Some(x), Some(y)) = (self.read(a)?, self.read(b)?) {
-            let known = self.compared.borrow().get(&(a.0, b.0)).copied();
-            let share = |same: usize| 2. * same as f64 / (x.lines.len() + y.lines.len()) as f64;
-            match known {
-                Some(alike) => alike,
-                // Comparing line by line is slow, and most pairs have nothing in common.
-                None if share(in_both(&x.lines, &y.lines)) < least => return Ok(None),
-                None => {
-                    let hunks = line_hunks(&x.content, &y.content)?;
-                    let gone: usize = hunks.iter().map(|(old, _)| old.len()).sum();
-                    let alike = share(x.lines.len() - gone);
-                    self.compared.borrow_mut().insert((a.0, b.0), alike);
-                    alike
-                }
-            }
-        } else {
-            0.
+        let enough = |alike: f64| Ok((alike >= least).then_some(alike));
+        if !is_same_kind(a, b) {
+            return enough(0.);
+        }
+        if a.0 == b.0 {
+            return enough(1.);
+        }
+        let (Some(x), Some(y)) = (self.read(a)?, self.read(b)?) else {
+            return enough(0.);
         };
-        Ok((alike >= least).then_some(alike))
+        if let Some(alike) = self.compared.borrow().get(&(a.0, b.0)) {
+            return enough(*alike);
+        }
+        let share = |same: usize| 2. * same as f64 / (x.lines.len() + y.lines.len()) as f64;
+        // Comparing line by line is slow, and most pairs have nothing in common.
+        if share(in_both(&x.lines, &y.lines)) < least {
+            return Ok(None);
+        }
+        let hunks = line_hunks(&x.content, &y.content)?;
+        let gone: usize = hunks.iter().map(|(old, _)| old.len()).sum();
+        let alike = share(x.lines.len() - gone);
+        self.compared.borrow_mut().insert((a.0, b.0), alike);
+        enough(alike)
     }
 
     /// The files that moved between two versions: each one and its new name are
@@ -176,15 +176,10 @@ impl<'r> Likeness<'r> {
                 continue;
             };
             let mut taken = false;
-            for other in changed.iter().filter(|other| *other != path) {
+            // Nothing is closer than `path` itself, so it needn't be left out.
+            for other in &changed {
                 let alike = self.at_least(from[*other], to[name], closeness.alike)?;
-                taken |= alike.is_some_and(|alike| {
-                    match Closeness::new(alike, other, name).partial_cmp(&closeness) {
-                        Some(Ordering::Greater) => true,
-                        Some(Ordering::Equal) => other < path,
-                        _ => false,
-                    }
-                });
+                taken |= alike.is_some_and(|alike| Closeness::new(alike, other, name) > closeness);
             }
             if !taken {
                 moves.insert(path, name);
@@ -226,22 +221,26 @@ impl<'r> Likeness<'r> {
 
 /// How well a new file matches an old one.
 #[derive(PartialEq, PartialOrd)]
-struct Closeness {
+struct Closeness<'a> {
     alike: f64,
     /// How many names at the end of the two paths are the same.
     same_ending: usize,
     /// How many characters at the start of the two paths are the same, for
     /// copies of one file that all were renamed.
     same_start: usize,
+    /// Of old files that are as close, the first by name is closer, so that no
+    /// two are as close to one new file.
+    from: Reverse<&'a str>,
 }
 
-impl Closeness {
-    fn new(alike: f64, a: &str, b: &str) -> Self {
+impl<'a> Closeness<'a> {
+    fn new(alike: f64, a: &'a str, b: &str) -> Self {
         let pairs = a.rsplit('/').zip(b.rsplit('/'));
         Self {
             alike,
             same_ending: pairs.take_while(|(a, b)| a == b).count(),
             same_start: a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count(),
+            from: Reverse(a),
         }
     }
 }

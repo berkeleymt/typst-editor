@@ -43,7 +43,7 @@ pub type Draft = Shared<BoxFuture<'static, Option<String>>>;
 
 pub struct Drafter {
     model: Arc<Model>,
-    /// The latest changes described, newest last. Everyone in a session asks
+    /// The latest changes described, newest first. Everyone in a session asks
     /// about the same changes at about the same time, and often again later.
     asked: Mutex<Asked>,
     /// Told when a session may be drafted again before its time.
@@ -53,8 +53,8 @@ pub struct Drafter {
 #[derive(Default)]
 struct Asked {
     latest: VecDeque<(String, Draft)>,
-    /// When the model was last asked about these files of a session.
-    at: HashMap<(Uuid, Vec<String>), Instant>,
+    /// When the model may next be asked about these files of a session.
+    until: HashMap<(Uuid, Vec<String>), Instant>,
 }
 
 struct Model {
@@ -96,7 +96,7 @@ impl Drafter {
         self.asked
             .lock()
             .unwrap()
-            .at
+            .until
             .retain(|(s, _), _| *s != session);
         self.hurried.send_replace(());
     }
@@ -117,45 +117,38 @@ impl Drafter {
         changes: String,
     ) -> Result<Draft, Instant> {
         let mut asked = self.asked.lock().unwrap();
-        let Asked { latest, at } = &mut *asked;
-        if let Some((_, draft)) = latest
-            .iter()
-            .find(|(c, draft)| *c == changes && !matches!(draft.peek(), Some(None)))
-        {
+        let Asked { latest, until } = &mut *asked;
+        // One that came to nothing is as good as never asked.
+        latest.retain(|(_, draft)| !matches!(draft.peek(), Some(None)));
+        if let Some((_, draft)) = latest.iter().find(|(c, _)| *c == changes) {
             return Ok(draft.clone());
         }
 
         let now = Instant::now();
-        at.retain(|_, asked| *asked + EVERY > now);
+        until.retain(|_, turn| *turn > now);
         let files = (session, paths.to_vec());
-        if let Some(asked) = at.get(&files) {
-            return Err(*asked + EVERY);
+        if let Some(&turn) = until.get(&files) {
+            return Err(turn);
         }
-        at.insert(files, now);
+        until.insert(files, now + EVERY);
 
         let (model, text) = (self.model.clone(), changes.clone());
         // Its own task, so it goes on if whoever asked first goes away.
         let asking = tokio::spawn(async move { model.describe(&text).await });
         let draft = asking.map(|text| text.ok().flatten()).boxed().shared();
-        latest.retain(|(c, _)| *c != changes);
-        if latest.len() == KEPT {
-            latest.pop_front();
-        }
-        latest.push_back((changes, draft.clone()));
+        latest.push_front((changes, draft.clone()));
+        latest.truncate(KEPT);
         Ok(draft)
     }
 }
 
 impl Model {
     async fn describe(&self, changes: &str) -> Option<String> {
-        match tokio::time::timeout(TIMEOUT, self.ask(changes)).await {
-            Ok(Ok(reply)) => one_line(&reply),
-            Ok(Err(e)) => {
+        let asked = tokio::time::timeout(TIMEOUT, self.ask(changes)).await;
+        match asked.context("it took too long").flatten() {
+            Ok(reply) => one_line(&reply),
+            Err(e) => {
                 tracing::warn!("drafting a commit description: {e:#}");
-                None
-            }
-            Err(_) => {
-                tracing::warn!("drafting a commit description took too long");
                 None
             }
         }
