@@ -125,3 +125,30 @@ test('a file chosen in the changes is not scrolled back to once it was renamed',
   await expect(page.getByText('zoo.typ').first()).toBeAttached()
   await expect(line).toBeInViewport()
 })
+
+test('the preview is kept on a renamed file after a reload that only reads', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await alice.fileRow('other.typ').click()
+  await expect(alice.preview).toContainText('Main', LOADING)
+  // Stopping in another window has this one only read once it reloads.
+  const other = await page.context().newPage()
+  await other.goto(page.url())
+  await other.getByRole('button', { name: 'More', exact: true }).click()
+  await other.getByRole('menuitem', { name: 'Stop editing' }).click()
+  await expect(other.getByText('Read only')).toBeVisible()
+  await other.close()
+  await bob.rename('main.typ', 'intro.typ')
+  await expect(alice.fileRow('intro.typ')).toBeVisible()
+  await page.reload()
+  await expect(alice.fileRow('main.typ')).toBeVisible()
+  await expect(alice.preview).toContainText('Main', LOADING)
+
+  // Once it is committed, the branch has the new name too.
+  await bob.commit('Rename')
+  await page.reload()
+  await expect(alice.fileRow('intro.typ')).toBeVisible()
+  await expect(alice.preview).toContainText('Main', LOADING)
+})
