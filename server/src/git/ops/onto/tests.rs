@@ -7,7 +7,7 @@ use git2::{Oid, Repository};
 
 use super::super::likeness::{Files, files_in};
 use super::cases::{CASES, Case, HELPERS, START, Step};
-use super::{Clash, ClashSides, Document, Moved, at_or_inside, is_inside, move_onto};
+use super::{Clash, ClashSides, FileIds, Moved, at_or_inside, is_inside, move_onto};
 
 /// A checkout for each side, with one repository behind both.
 struct Sides {
@@ -39,8 +39,24 @@ impl Sides {
         files_in(&self.repo, &self.repo.find_tree(Oid::from_str(&tree)?)?)
     }
 
-    fn move_onto(&self, base: &Files, main: &Files, ours: &Files) -> Result<Moved> {
-        move_onto(&self.repo, base, main, ours, &BTreeSet::new())
+    /// The same on our side, where the files have `ids`, as a session's do.
+    fn change_ours(&self, files: &Files, ids: &FileIds, script: &str) -> Result<(Files, FileIds)> {
+        let moves = self.dir.path().join("ours.moves");
+        let ours = self.change("ours", files, script)?;
+        let mut ids = ids.clone();
+        for (from, to) in std::fs::read_to_string(moves)?
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+        {
+            ids.rename(from, to);
+        }
+        Ok((ours, ids))
+    }
+
+    /// With `ids` as from before one side of `base` and `ours` was changed.
+    fn move_onto(&self, base: &Files, main: &Files, ours: &Files, ids: &FileIds) -> Result<Moved> {
+        let ids = ids.clone().matched(base, ours);
+        move_onto(&self.repo, base, main, ours, &ids)
     }
 
     fn text_at(&self, files: &Files, path: &str) -> Option<String> {
@@ -132,14 +148,14 @@ fn check(case: &Case) -> Result<Vec<String>> {
     let sides = Sides::new()?;
     let start = format!("{START}\n{}", case.also);
     let mut main = sides.change("main", &Files::new(), &start)?;
-    let mut moved = sides.move_onto(&main, &main, &main)?;
+    let mut moved = sides.move_onto(&main, &main, &main, &FileIds::default())?;
     for step in case.steps {
-        let mut ours = moved.ours;
+        let (mut ours, mut ids) = (moved.ours, moved.ids);
         match step {
-            Step::Us(script) => ours = sides.change("ours", &ours, script)?,
+            Step::Us(script) => (ours, ids) = sides.change_ours(&ours, &ids, script)?,
             Step::Main(script) => main = sides.change("main", &main, script)?,
         }
-        moved = sides.move_onto(&moved.base, &main, &ours)?;
+        moved = sides.move_onto(&moved.base, &main, &ours, &ids)?;
         // What comes out can be saved.
         write(&sides.repo, &moved.base)?;
         write(&sides.repo, &moved.ours)?;
@@ -182,7 +198,7 @@ fn check(case: &Case) -> Result<Vec<String>> {
     for clash in &moved.clashes {
         for take_main in [true, false] {
             let (base, ours) = settled(&moved, &main, clash, take_main);
-            let after = sides.move_onto(&base, &main, &ours)?;
+            let after = sides.move_onto(&base, &main, &ours, &moved.ids)?;
             let is_settled =
                 !after.clashes.contains(clash) && after.clashes.len() < moved.clashes.len();
             let shown = show(clash);
@@ -209,52 +225,52 @@ fn each_case_comes_out_as_expected() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// What becomes of the documents of `open` when main changes and we don't.
-fn documents(on_main: &str, open: &[&str]) -> Result<Vec<(String, Document)>> {
+/// Which files those of the start are when main changes and we don't.
+fn followed(on_main: &str, files: &[&str]) -> Result<Vec<Option<String>>> {
     let sides = Sides::new()?;
     let start = sides.change("main", &Files::new(), START)?;
     let main = sides.change("main", &start, on_main)?;
-    let open = open.iter().map(|path| path.to_string()).collect();
-    let moved = move_onto(&sides.repo, &start, &main, &start, &open)?;
+    let ids = FileIds::default().matched(&start, &start);
+    let moved = move_onto(&sides.repo, &start, &main, &start, &ids)?;
     ensure!(moved.ours == main && moved.clashes.is_empty());
-    Ok(moved.documents.into_iter().collect())
+    let now = |path: &&str| Some(moved.ids.path(ids.at(path)?)?.to_owned());
+    Ok(files.iter().map(now).collect())
 }
 
 #[test]
-fn an_open_file_that_main_moves_takes_its_document_along() -> Result<()> {
-    let documents = documents("git mv forms papers", &["a.typ", "forms/cover.typ"])?;
-    let moved = Document::MovedTo("papers/cover.typ".to_owned());
-    assert_eq!(documents, [("forms/cover.typ".to_owned(), moved)]);
-    Ok(())
-}
-
-#[test]
-fn open_files_that_main_swaps_get_new_documents() -> Result<()> {
-    let documents = documents(
-        "mv a.typ t; mv b.typ a.typ; mv t b.typ",
-        &["a.typ", "b.typ"],
+fn a_file_that_main_moves_is_the_same_file() -> Result<()> {
+    let now = followed(
+        "git mv forms papers; rm b.typ",
+        &["a.typ", "forms/cover.typ", "b.typ"],
     )?;
-    let dropped = |path: &str| (path.to_owned(), Document::Dropped);
-    assert_eq!(documents, [dropped("a.typ"), dropped("b.typ")]);
+    let is = |path: &str| Some(path.to_owned());
+    assert_eq!(now, [is("a.typ"), is("papers/cover.typ"), None]);
     Ok(())
 }
 
 #[test]
 fn a_file_put_where_main_moved_one_away_does_not_follow() -> Result<()> {
-    for on_ours in ["mv a.typ t; mv b.typ a.typ; mv t b.typ", "mv b.typ a.typ"] {
+    for (on_ours, clash) in [
+        (
+            "mv a.typ t; mv b.typ a.typ; mv t b.typ",
+            "a.typ|c.typ|b.typ",
+        ),
+        ("rm a.typ; mv b.typ a.typ", "a.typ|c.typ|-"),
+    ] {
         let sides = Sides::new()?;
         let start = sides.change("main", &Files::new(), START)?;
         let main = sides.change("main", &start, "mv a.typ c.typ")?;
-        let ours = sides.change("ours", &start, on_ours)?;
-        let mut moved = sides.move_onto(&start, &main, &ours)?;
+        let ids = FileIds::default().matched(&start, &start);
+        let (ours, ids) = sides.change_ours(&start, &ids, on_ours)?;
+        let mut moved = sides.move_onto(&start, &main, &ours, &ids)?;
         for _ in 0..2 {
             let clashes: Vec<String> = moved.clashes.iter().map(show).collect();
-            assert_eq!(clashes, ["a.typ|c.typ|a.typ"]);
+            assert_eq!(clashes, [clash]);
             assert_eq!(moved.ours, ours);
-            moved = sides.move_onto(&moved.base, &main, &moved.ours)?;
+            moved = sides.move_onto(&moved.base, &main, &moved.ours, &moved.ids)?;
         }
         let (base, kept) = settled(&moved, &main, &moved.clashes[0], false);
-        let after = sides.move_onto(&base, &main, &kept)?;
+        let after = sides.move_onto(&base, &main, &kept, &moved.ids)?;
         ensure!(after.clashes.is_empty() && after.ours == ours);
     }
     Ok(())

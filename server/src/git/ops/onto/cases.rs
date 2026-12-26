@@ -38,9 +38,12 @@ const CASE: Case = Case {
 
 /// The commands that scripts have; see `Case`.
 pub const HELPERS: &str = r#"
+moves="$PWD.moves"; : > "$moves"
 txt() { mkdir -p "$(dirname "$1")"; for i in $(seq "${3:-12}"); do echo "$2 line $i"; done > "$1"; }
 line() { sed -i "${2}s/.*/$3/" "$1"; }
 png() { mkdir -p "$(dirname "$1")"; printf 'PNG\0%s %s' "$2" "${3:-6}" > "$1"; }
+mv() { echo "$1:$2" >> "$moves"; command mv "$1" "$2"; }
+git() { [ "$1" != mv ] || echo "$2:$3" >> "$moves"; command git "$@"; }
 "#;
 
 /// What both sides start from.
@@ -567,8 +570,7 @@ pub const CASES: &[Case] = &[
     Case {
         name: "we put another file at a name, main edits the first line",
         steps: &[Us("mv b.typ z.typ; mv a.typ b.typ; txt a.typ other"), Main("line a.typ 1 MAIN")],
-        conflicts: &["a.typ|a.typ|a.typ"],
-        here: &[("a.typ", "other"), ("b.typ", "alpha")],
+        here: &[("a.typ", "other"), ("b.typ", "MAIN"), ("b.typ", "alpha")],
         ..CASE
     },
     Case {

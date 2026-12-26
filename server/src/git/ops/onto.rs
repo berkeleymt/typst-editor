@@ -8,11 +8,12 @@ mod cases;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
 use git2::Repository;
 
+use super::file_ids::{FileIds, Names};
 use super::likeness::{Files, Likeness, Moves, is_same_kind, stays};
 use super::{Entry, changed_lines, folders_of, line_hunks, lines};
 
@@ -23,8 +24,8 @@ pub struct Moved {
     pub base: Files,
     pub ours: Files,
     pub clashes: Vec<Clash>,
-    /// What became of open files that don't have the same name any more.
-    pub documents: Documents,
+    /// Which of them is which.
+    pub ids: FileIds,
 }
 
 /// One conflict: where the file, or folder, is in the base and on each side.
@@ -84,66 +85,35 @@ impl Clash {
     }
 }
 
-/// What became of a shared document whose file main moved.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Document {
-    MovedTo(String),
-    /// Its name now holds another file, or nothing.
-    Dropped,
-}
-
-/// By the names files had before; those not in it still have theirs.
-pub type Documents = BTreeMap<String, Document>;
-
-/// What became of the documents after `first` and then `next` happened.
-pub fn then(mut first: Documents, mut next: Documents) -> Documents {
-    for document in first.values_mut() {
-        if let Document::MovedTo(to) = document
-            && let Some(then) = next.remove(to)
-        {
-            *document = then;
-        }
-    }
-    first.append(&mut next);
-    first
-}
-
-/// What the file `path` is called now; `None` if its document was dropped.
-pub fn name_after(documents: &Documents, path: &str) -> Option<String> {
-    match documents.get(path) {
-        None => Some(path.to_owned()),
-        Some(Document::MovedTo(to)) => Some(to.clone()),
-        Some(Document::Dropped) => None,
-    }
-}
-
 /// The conflicts of an open commit that is on `main` already.
-pub fn clashes(repo: &Repository, base: &Files, main: &Files, ours: &Files) -> Result<Vec<Clash>> {
+pub fn clashes(
+    repo: &Repository,
+    base: &Files,
+    main: &Files,
+    ours: &Files,
+    ids: &FileIds,
+) -> Result<Vec<Clash>> {
     let likeness = Likeness::new(repo);
-    Ok(Step::take(&likeness, base, main, ours, &BTreeSet::new())?.clashes)
+    Ok(Step::take(&likeness, base, main, ours, ids)?.clashes)
 }
 
-/// Moves the open commit onto `main`. `open` are the files that have a shared
-/// document, changed here or not. With the main commit it is already on, this
-/// only drops what is no longer a change or a conflict.
+/// Moves the open commit onto `main`. What we renamed is told by the `ids` of the
+/// files of `base` and `ours`, and what main renamed by what is in it. With the
+/// main commit it is already on, this only drops what is no longer a change or a
+/// conflict.
 pub fn move_onto(
     repo: &Repository,
     base: &Files,
     main: &Files,
     ours: &Files,
-    open: &BTreeSet<String>,
+    ids: &FileIds,
 ) -> Result<Moved> {
     let likeness = Likeness::new(repo);
-    let mut moved = Step::take(&likeness, base, main, ours, open)?;
+    let mut moved = Step::take(&likeness, base, main, ours, ids)?;
     // What followed main can end another clash, so again until nothing changes.
     for _ in 0..8 {
-        let open = open
-            .iter()
-            .filter_map(|path| name_after(&moved.documents, path))
-            .collect();
-        let mut next = Step::take(&likeness, &moved.base, main, &moved.ours, &open)?;
+        let next = Step::take(&likeness, &moved.base, main, &moved.ours, &moved.ids)?;
         let is_done = next.base == moved.base && next.ours == moved.ours;
-        next.documents = then(moved.documents, next.documents);
         moved = next;
         if is_done {
             return Ok(moved);
@@ -157,6 +127,7 @@ struct Step<'a> {
     base: &'a Files,
     main: &'a Files,
     ours: &'a Files,
+    ids: &'a FileIds,
     main_moved: Moves<'a>,
     we_moved: Moves<'a>,
     /// Paths that hold a file on one side and a folder on the other. All that
@@ -180,31 +151,42 @@ impl<'a> Step<'a> {
         base: &'a Files,
         main: &'a Files,
         ours: &'a Files,
-        open: &BTreeSet<String>,
+        ids: &'a FileIds,
     ) -> Result<Moved> {
-        let changed = base.keys().filter(|p| ours.get(*p) != base.get(*p));
+        let we_moved: Moves = ids
+            .iter()
+            .filter_map(|(_, names)| names.renamed())
+            .collect();
+        let changed = base
+            .keys()
+            .filter(|p| ours.get(*p) != base.get(*p) || we_moved.contains_key(p.as_str()));
         let changed: BTreeSet<&str> = changed.map(String::as_str).collect();
         let mut step = Step {
             likeness,
             base,
             main,
             ours,
+            ids,
             main_moved: likeness.moves(base, main, &changed)?,
-            we_moved: likeness.moves(base, ours, &changed)?,
+            we_moved,
             mixed: Vec::new(),
             merged: Paths::default(),
             result: Moved {
                 base: Files::new(),
                 ours: Files::new(),
                 clashes: Vec::new(),
-                documents: BTreeMap::new(),
+                ids: ids.clone(),
             },
         };
         step.merge_mixed()?;
         step.merge_moved()?;
         step.merge_the_rest()?;
-        step.find_documents(open)?;
+        step.follow_unchanged(&changed)?;
         step.result.clashes.sort();
+        step.result.ids = step
+            .result
+            .ids
+            .matched(&step.result.base, &step.result.ours);
         Ok(step.result)
     }
 
@@ -277,7 +259,7 @@ impl<'a> Step<'a> {
             moves.get(path).copied().or(stays)
         };
         let main_at = now(&self.main_moved, self.main);
-        let ours_at = now(&self.we_moved, self.ours);
+        let ours_at = now(&self.we_moved, self.ours).filter(|at| self.is_ours(path, at));
         let names = [Some(path), main_at, ours_at];
         if names.into_iter().flatten().any(|name| self.is_mixed(name)) {
             return Ok(());
@@ -306,9 +288,7 @@ impl<'a> Step<'a> {
         };
         // Main moved it, and we put another file at its name: that isn't to follow.
         let is_clash = is_clash
-            || (main_at != Some(path)
-                && ours_at == Some(path)
-                && !self.likeness.is_itself(self.base, self.ours, path)?);
+            || (main_at != Some(path) && ours_at == Some(path) && !self.is_ours(path, path));
         // The base keeps the old name in a clash, so main can't have another file there.
         if is_clash && main_at != Some(path) && !is_free(self.main, path) {
             return Ok(());
@@ -317,8 +297,7 @@ impl<'a> Step<'a> {
         let ours = ours_at.map(|at| self.ours[at]);
         let is_same_file = (self.main_moved.contains_key(path)
             || self.likeness.is_itself(self.base, self.main, path)?)
-            && (self.we_moved.contains_key(path)
-                || self.likeness.is_itself(self.base, self.ours, path)?);
+            && ours_at.is_some();
         let (new_base, new_ours) = if is_clash && (main.is_none() || ours.is_none()) {
             (Some(was), ours)
         } else {
@@ -331,11 +310,13 @@ impl<'a> Step<'a> {
         } else {
             (main_at, ours_at)
         };
-        if let (Some(from), Some(to)) = (ours_at, new_ours_at)
-            && from != to
-        {
-            let document = Document::MovedTo(to.to_owned());
-            self.result.documents.insert(from.to_owned(), document);
+        if let Some(id) = self.ids.from(path) {
+            let named = |at: Option<&str>, entry: Option<Entry>| {
+                at.filter(|_| entry.is_some()).map(str::to_owned)
+            };
+            let base = named(new_base_at, new_base);
+            let path = named(new_ours_at, new_ours);
+            self.result.ids.set(id, Names { base, path });
         }
         if is_clash || new_base != main {
             let clash = Clash::new(new_base_at, main_at, new_ours_at)?;
@@ -351,6 +332,12 @@ impl<'a> Step<'a> {
         self.merged.main.extend(main_at);
         self.merged.ours.extend(ours_at);
         Ok(())
+    }
+
+    /// Whether the base's file at `path` is our file `at`.
+    fn is_ours(&self, path: &str, at: &str) -> bool {
+        let id = self.ids.from(path);
+        id.is_some() && self.ids.at(at) == id
     }
 
     /// Whether what main has at a file's old name is mostly something else. An
@@ -379,8 +366,7 @@ impl<'a> Step<'a> {
             let (new_base, new_ours) = if base == ours || base == main || ours == main {
                 self.merge_file(base, main, ours, true)?
             } else if self.likeness.is_itself(self.base, self.main, path)? {
-                let is_same_file = self.likeness.is_itself(self.base, self.ours, path)?;
-                self.merge_file(base, main, ours, is_same_file)?
+                self.merge_file(base, main, ours, self.is_ours(path, path))?
             } else if main.is_some() && ours.is_some() {
                 // Main put another file at this name, so the two have no base. The
                 // base itself has to say so: once the other files have followed
@@ -454,37 +440,36 @@ impl<'a> Step<'a> {
         Ok((base, ours))
     }
 
-    /// An open file nobody changed here is main's file whatever happened to it,
-    /// so only its document is looked up. Doing that while merging would hide
+    /// A file that we didn't change is main's file whatever happened to it, so only
+    /// what main calls it is looked up. Doing that while merging would hide
     /// conflicts.
-    fn find_documents(&mut self, open: &BTreeSet<String>) -> Result<()> {
-        let unchanged: BTreeSet<&str> = open
-            .iter()
-            .filter(|path| {
-                let was = self.base.get(*path);
-                was.is_some() && self.ours.get(*path) == was && self.main.get(*path) != was
-            })
+    fn follow_unchanged(&mut self, changed: &BTreeSet<&str>) -> Result<()> {
+        let gone = self
+            .base
+            .keys()
             .map(String::as_str)
-            .collect();
-        let moves = self.likeness.moves(self.base, self.main, &unchanged)?;
-        for path in unchanged {
+            .filter(|path| !changed.contains(path) && !stays(self.base, self.main, path));
+        let gone: BTreeSet<&str> = gone.collect();
+        for (from, to) in self.likeness.moves(self.base, self.main, &gone)? {
             // Kept with others in a folder that main has a file for.
-            if self.result.ours.get(path) == self.ours.get(path) {
+            if self.result.ours.contains_key(from) {
                 continue;
             }
-            let is_mains = |at: &str| self.result.ours.get(at) == self.main.get(at);
-            let had_room =
-                |at: &str| is_free(self.ours, at) || self.ours.get(at) == self.base.get(at);
-            let document = match moves.get(path) {
-                Some(to) if is_mains(to) && had_room(to) => Document::MovedTo((*to).to_owned()),
-                None if stays(self.base, self.main, path)
-                    && self.likeness.is_itself(self.base, self.main, path)? =>
-                {
-                    continue;
-                }
-                _ => Document::Dropped,
-            };
-            self.result.documents.insert(path.to_owned(), document);
+            let is_mains = self.result.ours.get(to) == self.main.get(to);
+            let had_room = is_free(self.ours, to) || self.ours.get(to) == self.base.get(to);
+            if is_mains
+                && had_room
+                && let Some(id) = self.ids.from(from)
+            {
+                let to = Some(to.to_owned());
+                self.result.ids.set(
+                    id,
+                    Names {
+                        base: to.clone(),
+                        path: to,
+                    },
+                );
+            }
         }
         Ok(())
     }

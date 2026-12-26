@@ -43,11 +43,10 @@ async fn open_commit(app: &App, session: Uuid) -> (Repository, Oid) {
     assert_eq!(refs(&repo), HashMap::from([(kept, open)]));
     {
         let commit = repo.find_commit(open).unwrap();
-        // The second keeps the conflicts, also settled ones, that the files had.
-        assert!(commit.parent_count() <= 2);
-        if let Ok(conflicts) = commit.parent(1) {
-            assert_eq!(conflicts.summary().unwrap(), Some("Conflicts"));
-        }
+        // The second keeps which file is which, and the conflicts they had.
+        assert_eq!(commit.parent_count(), 2);
+        let files = commit.parent(1).unwrap();
+        assert_eq!(files.summary().unwrap(), Some("Files"));
         let base = commit.parent(0).unwrap();
         assert_eq!(base.summary().unwrap(), Some("Session base"));
         assert_eq!(base.parent_count(), 1);
@@ -677,4 +676,90 @@ async fn documents_from_before_are_brought_in_line_with_git() {
     assert_eq!(a.open("notes.typ").await, "Notes.\nTyped.\n");
     assert_eq!(a.id("notes.typ"), unsaved);
     session.saved("notes.typ", "Notes.\nTyped.\n").await;
+}
+
+/// Files from before migration 20, which had no ids: a renamed one is the same
+/// file, and one with a document has the id of that.
+#[tokio::test]
+async fn files_from_before_get_the_ids_of_their_documents() {
+    let mut app = old_app().await;
+    let old = Old::new(&app, "old").await;
+    let main = old.remote.head();
+    let session = old.session(&app, "open", main, main).await;
+    let base = old.commit(main, "Session base", &[]);
+    let open = {
+        let base = old.clone.find_commit(base).unwrap();
+        let tree = base.tree().unwrap();
+        let notes = tree.get_name("notes.typ").unwrap().id();
+        let mut update = git2::build::TreeUpdateBuilder::new();
+        update.remove("notes.typ").unwrap();
+        update
+            .upsert("diary.typ", notes, git2::FileMode::Blob)
+            .unwrap();
+        let tree = update.create_updated(&old.clone, &tree).unwrap();
+        let tree = old.clone.find_tree(tree).unwrap();
+        let sig = Signature::now("BMT Typst", "typst@berkeley.mt").unwrap();
+        let message = "Uncommitted changes";
+        let open = old.clone.commit(None, &sig, &sig, message, &tree, &[&base]);
+        open.unwrap()
+    };
+    let mut db = connect(&app).await;
+    old.converted(&mut db, session, open, 19).await;
+    let [diary, gone] = [Uuid::new_v4(), Uuid::new_v4()];
+    let doc = Doc::new();
+    doc.get_or_insert_text("content")
+        .push(&mut doc.transact_mut(), "Notes.\n");
+    let snapshot = doc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
+    for (id, path) in [(diary, "diary.typ"), (gone, "gone.typ")] {
+        sqlx::query(
+            "INSERT INTO documents (id, session_id, path, snapshot) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(session)
+        .bind(path)
+        .bind(&snapshot)
+        .execute(&mut db)
+        .await
+        .unwrap();
+    }
+    // Under both of its names, as it was then.
+    sqlx::query(
+        "INSERT INTO open_commit_authors (session_id, path, user_id)
+         VALUES ($1, 'diary.typ', 'ada'), ($1, 'notes.typ', 'ada')",
+    )
+    .bind(session)
+    .execute(&mut db)
+    .await
+    .unwrap();
+
+    // A session whose repository can't be read waits for a start where it can.
+    let clone = clone_path(&app, old.id);
+    let away = clone.with_extension("away");
+    std::fs::rename(&clone, &away).unwrap();
+    app.restart().await;
+    app.crash();
+    std::fs::remove_dir_all(&clone).unwrap();
+    std::fs::rename(&away, &clone).unwrap();
+
+    app.restart().await;
+    open_commit(&app, session).await;
+    let ada = app.staff("ada").await;
+    let changes = ada.session("old", &session.to_string()).view().await["changes"].clone();
+    let renamed = json!([
+        { "id": diary, "path": "diary.typ", "kind": "renamed", "from": "notes.typ" }
+    ]);
+    assert_eq!(changes, renamed);
+    let documents: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM documents")
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(documents, [diary]);
+    let authors: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT file_id, user_id FROM open_commit_authors")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(authors, [(diary, "ada".to_owned())]);
 }

@@ -19,7 +19,7 @@ use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
     db::{self, EditSession},
-    git::ops::{self, ChangedFile, TreeEntry},
+    git::ops::{self, TreeEntry, UncommittedFile},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -85,7 +85,7 @@ struct SessionView {
     main_commit: String,
     files: Vec<TreeEntry>,
     /// What committing would change on the default branch.
-    changes: Vec<ChangedFile>,
+    changes: Vec<UncommittedFile>,
     /// Who made those changes, by name.
     edited_by: Vec<Editor>,
     /// Files also changed on the default branch that don't merge; they block
@@ -116,9 +116,9 @@ struct ConflictView {
 async fn editors_of(
     db: &PgPool,
     session_id: Uuid,
-    paths: Option<&[String]>,
+    files: Option<&[Uuid]>,
 ) -> Result<Vec<Editor>, ApiError> {
-    let authors = db::authors_of(db, session_id, paths).await?;
+    let authors = db::authors_of(db, session_id, files).await?;
     let editors = authors.into_iter();
     Ok(editors.map(|(id, name, _)| Editor { id, name }).collect())
 }
@@ -129,19 +129,14 @@ async fn show_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
     let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
-    let (open, files, changes, conflicts, unsettled) = repo
+    let (open, ids, files, changes, conflicts, unsettled) = repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
-            let ops::Open { base, id: tip, .. } = open;
-            let renames = ops::renames(r, base, tip)?;
             Ok((
                 open,
-                ops::list_files(r, tip)?,
-                ops::with_unsettled(
-                    r,
-                    open,
-                    ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
-                )?,
+                open.file_ids(r)?,
+                ops::list_files(r, open.id)?,
+                ops::changes(r, open)?,
                 ops::conflicts(r, open)?,
                 ops::unsettled_files(r, open)?,
             ))
@@ -150,8 +145,8 @@ async fn show_session(
     let edited_by = editors_of(&state.db, session.id, None).await?;
     let mut views = Vec::new();
     for conflict in conflicts {
-        let files = std::slice::from_ref(&conflict.path);
-        let edited_by = editors_of(&state.db, session.id, Some(files)).await?;
+        let file = ids.find(&conflict.path);
+        let edited_by = editors_of(&state.db, session.id, Some(file.as_slice())).await?;
         views.push(ConflictView {
             conflict,
             edited_by,

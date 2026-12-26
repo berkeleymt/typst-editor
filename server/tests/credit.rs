@@ -81,13 +81,13 @@ async fn renaming_and_deleting_earn_credit() {
     assert_eq!(remote.read("renamed.typ").as_deref(), Some("A.\n"));
     assert!(credits_grace(&remote.log()[0].message));
 
-    // Under the old name there is something else now, and both had a part in that:
-    // Grace took away what was there.
+    // A new file under the old name takes along the one that was there, which
+    // Grace moved away.
     graces.rename("renamed.typ", "moved.typ").await.ok();
     session.write("renamed.typ", "Ada's new file.\n").await.ok();
     session.commit_only("New file", &["renamed.typ"]).await.ok();
     assert!(credits_grace(&remote.log()[0].message));
-    assert_eq!(remote.read("moved.typ"), None);
+    assert_eq!(remote.read("moved.typ").as_deref(), Some("A.\n"));
     graces.rename("moved.typ", "a.typ").await.ok();
 
     // Renamed and then deleted, it is the old name that goes: still Grace's.
