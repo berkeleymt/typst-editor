@@ -15,11 +15,11 @@ use uuid::Uuid;
 
 use super::{
     EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER, OURS_TRAILER, Open,
-    SETTLED_TRAILER, at_or_inside, changed_files, editor_signature, entry_at, file_at, is_inside,
+    SETTLED_TRAILER, at_or_inside, changed_files, editor_signature, entry_at, file_at,
     likeness::files_in,
-    moves_between, name_since,
-    replaced::{BY_TRAILER, By, REPLACED_TRAILER, quoted, saved_summary, unquoted},
-    set_ref, tree_of, with_entries, with_trailers,
+    moves_between, name_since, overlaps,
+    replaced::{By, quoted, replaced_trailers, saved_summary, unquoted},
+    set_ref, trailer, tree_of, with_entries, with_trailers,
 };
 
 /// Each of them has a ref: `refs/editor/settled/<session>/<commit>`. Never
@@ -61,11 +61,7 @@ pub fn keep_settled(
 
     let summary = saved_summary(replaced)
         .unwrap_or_else(|| format!("Before settling the conflict in {}", quoted(&side.path)));
-    let mut trailers: Vec<String> = replaced
-        .iter()
-        .map(|path| format!("{REPLACED_TRAILER}{}", quoted(path)))
-        .collect();
-    trailers.push(format!("{BY_TRAILER}{}", quoted(by.user)));
+    let mut trailers = replaced_trailers(replaced, &by);
     trailers.push(format!("{SETTLED_TRAILER}{}", quoted(&side.path)));
     if let Some(path) = &side.main_path {
         trailers.push(format!("{MAIN_PATH_TRAILER}{}", quoted(path)));
@@ -97,7 +93,7 @@ impl Kept {
     pub fn read(repo: &Repository, commit: Oid) -> Result<Self> {
         let commit = repo.find_commit(commit)?;
         let message = commit.message()?;
-        let find = |key: &str| message.lines().find_map(|line| line.strip_prefix(key));
+        let find = |key: &str| trailer(message, key);
         Ok(Self {
             commit: commit.id(),
             main: commit.parent_id(0)?,
@@ -171,32 +167,31 @@ pub(super) fn settled_with(
     if waiting.is_empty() {
         return Ok(Vec::new());
     }
-    let main = files_in(repo, &tree_of(repo, open.main)?)?;
+    let main_tree = tree_of(repo, open.main)?;
+    let main = files_in(repo, &main_tree)?;
     let now = files_in(repo, &tree_of(repo, open.id)?)?;
     let mut settled = Vec::new();
     for kept in waiting {
         // On main it is followed commit by commit: moved and rewritten over
         // several of them, it isn't like it was any more.
-        let main_path = match &kept.main_path {
-            Some(path) => {
-                let now = name_since(repo, open.main, Some(kept.main), path)?;
-                Some(now.unwrap_or_else(|| path.clone()))
-            }
-            None => None,
+        let now_on_main = |path: &String| -> Result<String> {
+            let now = name_since(repo, open.main, kept.main, path)?;
+            Ok(now.unwrap_or_else(|| path.clone()))
         };
+        let main_path = kept.main_path.as_ref().map(now_on_main).transpose()?;
         let is_mains = kept.main_path.as_ref() == Some(&kept.path);
         let ours = main_path.clone().filter(|_| is_mains);
         let ours = ours.unwrap_or_else(|| kept.path.clone());
         // Here from main with the side's files in it. Those alone could be
         // like other files that main has.
+        let mut names: BTreeSet<String> = main_path.iter().chain([&ours]).cloned().collect();
         let mut then = main.clone();
-        for path in main_path.iter().chain([&ours]) {
+        for path in &names {
             for path in at_or_inside(&main, path).keys() {
                 then.remove(path);
             }
         }
         let side = files_in(repo, &tree_of(repo, kept.commit)?)?;
-        let mut names: BTreeSet<String> = main_path.iter().chain([&ours]).cloned().collect();
         for (path, entry) in at_or_inside(&side, &kept.path) {
             let name = format!("{ours}{}", &path[kept.path.len()..]);
             then.insert(name.clone(), entry);
@@ -222,16 +217,12 @@ pub(super) fn settled_with(
                 names.insert(to);
             }
         }
-        let is_about = |name: &String, path: &String| {
-            name == path || is_inside(name, path) || is_inside(path, name)
-        };
         if left
             .iter()
-            .any(|path| names.iter().any(|name| is_about(name, path)))
+            .any(|path| names.iter().any(|name| overlaps(name, path)))
         {
             continue;
         }
-        let main_tree = tree_of(repo, open.main)?;
         let main_path = main_path.filter(|path| entry_at(&main_tree, path).is_some());
         if entry_at(tree, &path).is_none()
             && let Some(main_path) = &main_path

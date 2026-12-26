@@ -69,11 +69,11 @@ export function SearchPane(props: Props) {
   const { words: typed, matchCase, wholeWord } = props.words
   const words = useMemo(() => ({ words: typed, matchCase, wholeWord }), [typed, matchCase, wholeWord])
   const base = version.kind === 'editing' ? version.session.base_commit : ''
-  const query = foundQuery(version.url, base, words)
+  const query = useMemo(() => foundQuery(version.url, base, words), [version.url, base, words])
   const { data: found, error, isFetching, refetch } = useQuery(query)
   const client = useQueryClient()
   const key = JSON.stringify(query.queryKey)
-  const change = useCallback((next: (old: Found) => Found) => client.setQueryData(JSON.parse(key) as typeof query.queryKey, (old) => old && next(old)), [client, key])
+  const change = useCallback((next: (old: Found) => Found) => client.setQueryData(query.queryKey, (old) => old && next(old)), [client, query])
 
   /** Looks through the files again first, for matches that were typed since. */
   const replaceAll = (replacing: string) =>
@@ -276,13 +276,9 @@ function LiveMatches({ slug, session, file, words, socket, isEdited, change, onM
   const { path } = file
   // Undo still works after leaving and coming back.
   useKeptOpen(socket, isEdited ? path : undefined, onMoved)
-  const { file: live, state } = useLiveFile(socket, path, (to) => onMoved(path, to))
-  const text = state === 'ready' ? live?.text : null
-  const awareness = state === 'ready' ? live?.awareness : null
-  const document = state === 'ready' ? live?.document?.id : null
-  const now = useMemo(() => (text && awareness && document ? { id: { document }, text, awareness } : undefined), [text, awareness, document])
+  const { live, state } = useLiveFile(socket, path, (to) => onMoved(path, to))
   const common = { file, words, change, onLoaded }
-  if (state !== 'gone') return <Excerpted<LiveText> {...common} now={now} canEdit />
+  if (state !== 'gone') return <Excerpted<LiveText> {...common} now={live ?? undefined} canEdit />
   // Editing would save it as UTF-8.
   return <ReadMatches {...common} at={sessionUrl(slug, session.id)} id={{ path, blob: session.files.find((f) => f.path === path)?.blob ?? '' }} />
 }

@@ -16,7 +16,45 @@ use crate::{
 };
 
 /// The last migration before sessions had an open commit.
-pub const BEFORE: i64 = 11;
+const BEFORE_OPEN_COMMITS: i64 = 11;
+/// The last migration before replaced versions were commits.
+const BEFORE_REPLACED: i64 = 14;
+/// The last migration before our sides of settled conflicts were commits.
+const BEFORE_SETTLED: i64 = 16;
+/// The last migration before a document without updates always read the same as its file.
+const BEFORE_DOCUMENTS: i64 = 18;
+
+/// Runs all schema migrations, interleaving the git conversions that older
+/// databases need before the migrations that drop their source tables.
+pub(super) async fn migrate(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
+    let migrator = sqlx::migrate!();
+    migrator.run_to(BEFORE_OPEN_COMMITS, &mut *conn).await?;
+    if !is_past(conn, BEFORE_OPEN_COMMITS).await? {
+        make_open_commits(conn, repos).await?;
+    }
+    migrator.run_to(BEFORE_REPLACED, &mut *conn).await?;
+    if !is_past(conn, BEFORE_REPLACED).await? {
+        keep_saved_versions(conn, repos).await?;
+    }
+    migrator.run_to(BEFORE_SETTLED, &mut *conn).await?;
+    if !is_past(conn, BEFORE_SETTLED).await? {
+        keep_settled_conflicts(conn, repos).await?;
+    }
+    migrator.run_to(BEFORE_DOCUMENTS, &mut *conn).await?;
+    if !is_past(conn, BEFORE_DOCUMENTS).await? {
+        bring_documents_in_line(conn, repos).await?;
+    }
+    migrator.run(&mut *conn).await?;
+    Ok(())
+}
+
+/// Whether the tables have had a migration later than this one.
+async fn is_past(conn: &mut PgConnection, migration: i64) -> Result<bool> {
+    let is_past = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version > $1 AND success)",
+    );
+    Ok(is_past.bind(migration).fetch_one(conn).await?)
+}
 
 #[derive(sqlx::FromRow)]
 struct Session {
@@ -29,10 +67,7 @@ struct Session {
 /// Makes the commits and lists them in the temporary table `converted_sessions`,
 /// which migration 12 reads on the same connection. The sessions themselves
 /// stay as they are, so if one can't be converted, nothing has changed.
-pub async fn make_open_commits(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
-    if is_past(conn, BEFORE).await? {
-        return Ok(());
-    }
+async fn make_open_commits(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
     sqlx::query(
         "CREATE TEMPORARY TABLE converted_sessions (
              session_id   uuid PRIMARY KEY,
@@ -94,7 +129,9 @@ async fn fetch_if_gone(repos: &Repos, workspace: Uuid, repo: &str, branch: &str)
         return Ok(());
     }
     let (name, token) = (branch.to_owned(), repo.token().await?);
-    repo.run_remote(move |r| ops::fetch(r, &name, &token)).await
+    repo.run_remote(move |r| ops::fetch(r, &name, &token))
+        .await?;
+    Ok(())
 }
 
 async fn make(
@@ -120,17 +157,6 @@ async fn make(
     Ok(())
 }
 
-/// The last migration before replaced versions were commits.
-pub const BEFORE_REPLACED: i64 = 14;
-
-/// Whether the tables have had a migration later than this one.
-async fn is_past(conn: &mut PgConnection, migration: i64) -> Result<bool> {
-    let is_past = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version > $1 AND success)",
-    );
-    Ok(is_past.bind(migration).fetch_one(conn).await?)
-}
-
 #[derive(sqlx::FromRow)]
 struct SavedVersion {
     session_id: Uuid,
@@ -148,10 +174,7 @@ struct SavedVersion {
 /// same version always gives the same commit, so starting over is fine. It
 /// needs nothing that is in the clone already, so one that was lost, with the
 /// session's changes in it, doesn't take these along.
-pub async fn keep_saved_versions(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
-    if is_past(conn, BEFORE_REPLACED).await? {
-        return Ok(());
-    }
+async fn keep_saved_versions(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
     let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM saved_versions")
         .fetch_all(&mut *conn)
         .await?;
@@ -189,9 +212,6 @@ pub async fn keep_saved_versions(conn: &mut PgConnection, repos: &Repos) -> Resu
     Ok(())
 }
 
-/// The last migration before our sides of settled conflicts were commits.
-pub const BEFORE_SETTLED: i64 = 16;
-
 #[derive(sqlx::FromRow)]
 struct SettledConflict {
     session_id: Uuid,
@@ -213,10 +233,7 @@ struct SettledConflict {
 /// Makes a commit of our side of each settled conflict that is still to be
 /// committed, as migration 17 drops their table. Like `keep_saved_versions`,
 /// it can start over.
-pub async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
-    if is_past(conn, BEFORE_SETTLED).await? {
-        return Ok(());
-    }
+async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
     let all: Vec<SettledConflict> = sqlx::query_as(
         "SELECT c.session_id, s.workspace_id, w.repo, s.open_commit, c.path, c.ours, c.ours_mode,
                 c.main_commit, c.main_path, c.edited_by, c.settled_by, u.name,
@@ -277,15 +294,9 @@ pub async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> R
     Ok(())
 }
 
-/// The last migration before a document without updates always read the same as its file.
-pub const BEFORE_DOCUMENTS: i64 = 18;
-
 /// Makes each live document without updates read like its file in the open
 /// commit, and deletes those of files that aren't there or aren't text.
-pub async fn bring_documents_in_line(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
-    if is_past(conn, BEFORE_DOCUMENTS).await? {
-        return Ok(());
-    }
+async fn bring_documents_in_line(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
     let all: Vec<(Uuid, String, Uuid, String)> = sqlx::query_as(
         "SELECT d.doc_id, d.path, s.workspace_id, s.open_commit
          FROM live_docs d JOIN edit_sessions s ON s.id = d.session_id",

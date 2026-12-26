@@ -4,6 +4,7 @@ import { Button } from 'react-aria-components'
 
 import { UnfoldVertical } from './icons'
 import { type ConflictRow, conflictRows } from '../lib/conflict-rows'
+import { compareParts } from '../lib/compare'
 import { type DiffRow, diffRows, type Line } from '../lib/diff-rows'
 import { cls, shared } from './styles'
 import { KeepButtons, type Keep } from './conflicts'
@@ -113,7 +114,7 @@ type Props = {
 
 /** The two versions side by side. */
 export function Diff({ before, after, isConflict = false }: Props) {
-  const rows = useMemo(() => diffRows(before, after), [before, after])
+  const rows = useMemo(() => diffRows(before, after, compareParts), [before, after])
   const [mine, theirs] = isConflict ? (['open', 'open'] as const) : (['removed', 'added'] as const)
   return <Columns rows={rows}>{(row) => <Sides row={row} mine={mine} theirs={theirs} />}</Columns>
 }
