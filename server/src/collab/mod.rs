@@ -199,11 +199,11 @@ impl Collab {
     }
 
     /// Sends the session task a command, and waits for what it answers on `done`.
-    async fn ask<T>(
+    async fn ask<T, E: From<anyhow::Error>>(
         &self,
         ctx: &SessionCtx,
-        cmd: impl FnOnce(oneshot::Sender<Result<T>>) -> Cmd,
-    ) -> Result<T> {
+        cmd: impl FnOnce(oneshot::Sender<Result<T, E>>) -> Cmd,
+    ) -> Result<T, E> {
         let (done, result) = oneshot::channel();
         let sent = self.session(ctx).send(cmd(done)).await;
         sent.ok().context("the session task stopped")?;
@@ -222,24 +222,28 @@ impl Collab {
 
     /// Runs `f` on the session's open commit with nothing else touching it: live
     /// edits are written to git first, and no edit is applied until `f` is
-    /// done and the live documents match what it left in git.
-    pub async fn exclusive<T, Fut>(
+    /// done and the live documents match what it left in git. `f` answers with
+    /// what it replaced the open commit with, if it did.
+    pub async fn exclusive<T, E, Fut>(
         &self,
         ctx: &SessionCtx,
         f: impl FnOnce() -> Fut + Send + 'static,
-    ) -> Result<T>
+    ) -> Result<T, E>
     where
         T: Send + 'static,
-        Fut: Future<Output = (T, Option<Replaced>)> + Send + 'static,
+        E: From<anyhow::Error> + Send + 'static,
+        Fut: Future<Output = Result<(T, Option<Replaced>), E>> + Send + 'static,
     {
         self.ask(ctx, |done| {
             let job: Job = Box::new(move |flushed| {
                 Box::pin(async move {
-                    let (value, reset) = match flushed {
-                        Ok(()) => {
-                            let (value, reset) = f().await;
-                            (Ok(value), reset)
-                        }
+                    let made = match flushed {
+                        Ok(()) => f().await,
+                        Err(e) => Err(e.into()),
+                    };
+                    let (value, reset) = match made {
+                        Ok((value, reset)) => (Ok(value), reset),
+                        // What failed replaced nothing.
                         Err(e) => (Err(e), None),
                     };
                     let answer: Answer = Box::new(move || {

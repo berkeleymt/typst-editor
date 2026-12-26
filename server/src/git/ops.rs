@@ -14,8 +14,7 @@ mod settled;
 mod split;
 mod uses;
 
-use held::Held;
-pub use held::{Unsettled, unsettled_files};
+pub use held::{Held, Unsettled, unsettled_files};
 pub use history::*;
 pub use markers::mine_only;
 pub use onto::{Document, Documents, is_inside, name_after, overlaps, then};
