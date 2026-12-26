@@ -127,7 +127,7 @@ impl<'r> Names<'r> {
         if !is_old && is_here(&file)? {
             return Ok(file);
         }
-        let Some(name) = ops::name_since(self.r, self.head, Some(source), &file)? else {
+        let Some(name) = ops::name_since(self.r, self.head, source, &file)? else {
             return Ok(file);
         };
         let renamed = self.moves.iter().find(|(from, _)| *from == name);

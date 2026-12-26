@@ -175,7 +175,7 @@ pub(super) fn settled_with(
         // On main it is followed commit by commit: moved and rewritten over
         // several of them, it isn't like it was any more.
         let now_on_main = |path: &String| -> Result<String> {
-            let now = name_since(repo, open.main, Some(kept.main), path)?;
+            let now = name_since(repo, open.main, kept.main, path)?;
             Ok(now.unwrap_or_else(|| path.clone()))
         };
         let main_path = kept.main_path.as_ref().map(now_on_main).transpose()?;
