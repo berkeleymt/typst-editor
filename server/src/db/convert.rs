@@ -1,11 +1,12 @@
 //! What moved from Postgres to git: sessions from before migration 12 get their
 //! open commits, and the versions saved before migration 15 and
 //! conflicts settled before migration 17 become commits. Before migration 19, live
-//! documents are brought in line with git.
+//! documents are brought in line with git, and after migration 20 the files of
+//! open commits get ids.
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository};
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -45,7 +46,7 @@ pub(super) async fn migrate(conn: &mut PgConnection, repos: &Repos) -> Result<()
         bring_documents_in_line(conn, repos).await?;
     }
     migrator.run(&mut *conn).await?;
-    Ok(())
+    give_files_ids(conn, repos).await
 }
 
 /// Whether the tables have had a migration later than this one.
@@ -260,7 +261,7 @@ async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> Resul
                 tracing::warn!("the commits of {} are gone", settled.path);
                 return Ok(());
             }
-            let open = ops::Open::read(repo, open)?;
+            let open = ops::Open::read_old(repo, open)?;
             let main = main.unwrap_or(open.main);
             let files = match settled.ours {
                 Some(content) => {
@@ -278,6 +279,7 @@ async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> Resul
                 path: settled.path,
                 main_path: settled.main_path,
                 files,
+                ids: Vec::new(),
                 edited_by: settled.edited_by,
             };
             let by = ops::By {
@@ -356,6 +358,74 @@ async fn bring_documents_in_line(conn: &mut PgConnection, repos: &Repos) -> Resu
                 .execute(&mut *conn)
                 .await?;
         }
+    }
+    Ok(())
+}
+
+/// Makes each open commit that has none again with ids for its files, those of the
+/// documents that they have. One that fails stays as it was until the next start.
+async fn give_files_ids(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
+    let sessions: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT s.id, s.workspace_id, s.open_commit
+         FROM edit_sessions s JOIN sessions_without_ids w ON w.session_id = s.id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for (session, workspace, open) in sessions {
+        let documents: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT document_id, path FROM document_paths WHERE session_id = $1")
+                .bind(session)
+                .fetch_all(&mut *conn)
+                .await?;
+        let path = repos.path(workspace);
+        let made = tokio::task::spawn_blocking(move || {
+            let repo = Repository::open_bare(path)?;
+            let open = ops::Open::read_old(&repo, Oid::from_str(&open)?)?;
+            let open = open.with_ids(&repo, &documents)?;
+            ops::keep_open(&repo, session, open.id)?;
+            anyhow::Ok((open.id, open.file_ids(&repo)?))
+        });
+        // What is wrong with one repository must not keep the others from starting.
+        let (open, files) = match made.await? {
+            Ok(made) => made,
+            Err(e) => {
+                tracing::error!(%session, %workspace, "giving the files ids: {e:#}");
+                continue;
+            }
+        };
+        let names = files
+            .iter()
+            .flat_map(|(id, n)| n.all().map(move |path| (path, id)));
+        let (paths, ids): (Vec<&str>, Vec<Uuid>) = names.unzip();
+        let mut tx = conn.begin().await?;
+        sqlx::query("UPDATE edit_sessions SET open_commit = $2 WHERE id = $1")
+            .bind(session)
+            .bind(open.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM documents WHERE session_id = $1 AND id <> ALL($2)")
+            .bind(session)
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO open_commit_authors
+             SELECT DISTINCT a.session_id, f.id, a.user_id
+             FROM author_paths a
+             JOIN unnest($2::text[], $3::uuid[]) AS f (path, id) USING (path)
+             WHERE a.session_id = $1",
+        )
+        .bind(session)
+        .bind(&paths)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+        // What was set aside for it goes too.
+        sqlx::query("DELETE FROM sessions_without_ids WHERE session_id = $1")
+            .bind(session)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
     }
     Ok(())
 }

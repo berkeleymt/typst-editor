@@ -669,6 +669,16 @@ pub fn names(entries: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The same files without the ids they have.
+pub fn without_ids(files: &Value) -> Value {
+    let mut files = files.clone();
+    for file in files.as_array_mut().expect("a list") {
+        let id = file.as_object_mut().expect("a file").remove("id");
+        assert!(id.is_some_and(|id| id.is_string()));
+    }
+    files
+}
+
 /// Polls `check` until it holds or `SOON` passes.
 pub async fn eventually(mut check: impl AsyncFnMut() -> bool) -> bool {
     let started = Instant::now();

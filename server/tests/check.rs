@@ -190,7 +190,8 @@ async fn a_template_renamed_on_the_default_branch_is_checked() {
     remote.rename("style.typ", "theme.typ", style);
     remote.push("Follow the rename", &[("poster.typ", &poster)]);
     ada.get("/api/w/docs/main").await.ok();
-    let checked = check(&session, &["style.typ"]).await;
+    // The session may have followed already.
+    let checked = check(&session, &["style.typ", "theme.typ"]).await;
     assert_eq!(broken(&checked), ["poster.typ"]);
 }
 

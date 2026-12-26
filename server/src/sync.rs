@@ -86,21 +86,18 @@ pub async fn catch_up(
         .collab
         .exclusive(&ctx, move || async move {
             let open = db::open_commit(&db, session_id).await?;
-            let documents = db::documents(&db, session_id).await?;
-            let (open, moved, renamed) = repo
+            let (open, moved) = repo
                 .run(move |r| {
                     let open = ops::Open::read(r, open)?;
                     let head = ops::branch_head(r, &branch)?;
-                    let documents = documents.into_iter().map(|(_, path)| path).collect();
-                    let (moved, renamed, _) = open.follow(r, session_id, head, &documents)?;
-                    Ok((open, moved, renamed))
+                    let (moved, _) = open.follow(r, session_id, head)?;
+                    Ok((open, moved))
                 })
                 .await?;
             if open == moved {
                 return Ok((false, None));
             }
-            let replaced =
-                open_commit::replace(&db, &repo, session_id, open, moved, renamed, None).await?;
+            let replaced = open_commit::replace(&db, &repo, session_id, open, moved, None).await?;
             Ok((true, Some(replaced)))
         })
         .await
