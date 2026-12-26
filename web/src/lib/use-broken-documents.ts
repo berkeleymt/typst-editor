@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { checkDocuments, type SessionView, sessionUrl } from './api'
+import { versionOf } from './file-ids'
 import { typedTextArrived } from './live'
 
 type Chosen = { slug: string; session: SessionView; files: string[]; isSaving: boolean }
@@ -21,14 +22,13 @@ const pause = (signal: AbortSignal) =>
 
 /**
  * The documents that a commit of `files` would break, from the latest check
- * that finished. The same files are checked again once their contents or the
- * default branch changed.
+ * that finished. The same files are checked again once their contents, their
+ * names or the default branch changed.
  */
 export function useBrokenDocuments({ slug, session, files, isSaving }: Chosen) {
   const queryClient = useQueryClient()
   const chosen = files.toSorted()
-  const version = [session.base_commit, ...session.files.filter((f) => files.includes(f.id)).map((f) => f.blob)].join()
-  const queryKey = ['broken-documents', slug, session.id, chosen, version, isSaving]
+  const queryKey = ['broken-documents', slug, session.id, chosen, versionOf(session, chosen), isSaving]
   const [isWaiting, setIsWaiting] = useState(false)
   const { data } = useQuery({
     queryKey,
@@ -47,7 +47,7 @@ export function useBrokenDocuments({ slug, session, files, isSaving }: Chosen) {
 
   /** Whether there are broken documents that aren't in `broken` yet; they are once this answers. A check that fails finds none, but this fails if what was just typed can't be checked. */
   async function findsMore() {
-    // Text still being saved isn't in `version` yet, but the commit would have it.
+    // Text still being saved isn't in `session` yet, but the commit would have it.
     let checked = isSaving ? undefined : queryClient.getQueryData<typeof data>(queryKey)
     if (!checked) {
       setIsWaiting(true)

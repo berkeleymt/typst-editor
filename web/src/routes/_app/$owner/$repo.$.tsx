@@ -294,7 +294,9 @@ function Workspace({ slug }: { slug: string }) {
   /** What was open last as it is now. */
   const [lastNow, setLastNow] = useState<Address | null>(null)
   const [jumpedTo, setJump] = useState<Jump>(() => locate({ path: askedFile ?? '', isTab: !askedFile }))
-  const jump = useMemo(() => locate(jumpedTo), [jumpedTo, locate])
+  // Kept, as a new object is a new jump.
+  const jump = locate(jumpedTo)
+  if (jump !== jumpedTo) setJump(jump)
   /** What the history was filtered to when a commit was opened from it. */
   const [openedFor, setOpenedFor] = useState<OpenedFor | null>(() => (askedFile && openCommit ? { commit: openCommit, names: [askedFile] } : null))
   // Going back and a rename change what is open too.

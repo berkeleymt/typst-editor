@@ -75,3 +75,53 @@ test('two files that swap names keep their tabs and what undo takes back', async
   await expect.poll(() => alice.savedText('b.typ')).toBe('First')
   expect(await alice.savedText('a.typ')).toBe('Second')
 })
+
+test("the default branch's file opens after an uncommitted rename to its name", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'a.typ': 'First', 'b.typ': 'Second', 'c.typ': 'Third' }, 'Alice', 'Bob')
+  await alice.open('c.typ')
+  await bob.remove('b.typ')
+  await bob.rename('a.typ', 'b.typ')
+  await expect(alice.fileRow('a.typ')).toHaveCount(0)
+  await alice.chooseFromMore('Stop editing')
+  for (const [path, text] of [['b.typ', 'Second'], ['a.typ', 'First']]) {
+    await alice.fileRow(path).click()
+    await expect(alice.preview).toContainText(text, LOADING)
+    await expect(alice.page).toHaveURL(new RegExp(`/${path}`))
+  }
+})
+
+test('a commit warns about a document that a rename breaks, also if the file was checked before', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'poster.typ': '#import "style.typ": size\n#size', 'style.typ': '#let size = 1' }, 'Alice', 'Bob')
+  await alice.open('poster.typ')
+  await alice.replace('style.typ', '#let size = 2')
+  const checked = alice.page.waitForResponse((response) => response.url().endsWith('/check'))
+  const panel = await alice.openChanges()
+  await checked
+  const warning = panel.getByRole('button', { name: /won’t compile$/ })
+  await expect(warning).toHaveCount(0)
+  await bob.rename('style.typ', 'theme.typ')
+  await expect(warning).toHaveText('1 file won’t compile')
+})
+
+test('a file chosen in the changes is not scrolled back to once it was renamed', async ({ startSession }) => {
+  const long = (name: string) => Array.from({ length: 80 }, (_, i) => `${name} ${i}\n`).join('')
+  const [alice, bob] = await startSession({ 'a.typ': 'A', 'z.typ': 'Z' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('a.typ')
+  await bob.replace('a.typ', long('first'))
+  await bob.replace('z.typ', long('last'))
+  const panel = await alice.openChanges()
+  await panel.getByRole('row', { name: 'a.typ' }).click()
+  await page.getByRole('textbox', { name: 'Uncommitted changes' }).waitFor()
+  await bob.rename('a.typ', 'intro.typ')
+  await expect(page.getByText('intro.typ').first()).toBeVisible()
+  const line = page.locator('.cm-line', { hasText: 'last 40' })
+  await page.getByRole('textbox', { name: 'Uncommitted changes' }).hover()
+  await expect(async () => {
+    await page.mouse.wheel(0, 300)
+    await expect(line).toBeInViewport({ timeout: 500 })
+  }).toPass()
+  await bob.replace('zoo.typ', 'New')
+  await expect(page.getByText('zoo.typ').first()).toBeAttached()
+  await expect(line).toBeInViewport()
+})

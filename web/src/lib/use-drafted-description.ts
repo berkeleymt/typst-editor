@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { draftDescription, type SessionView, workspaceQuery } from './api'
+import { versionOf } from './file-ids'
 
 type Drafted = { slug: string; session: SessionView; files: string[] }
 
@@ -16,18 +17,11 @@ export function useDraftedDescription({ slug, session, files }: Drafted): { text
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const isOn = workspace?.draft_descriptions ?? false
   const chosen = files.toSorted()
-  // A file at the old name of a renamed one takes that one along, which can take others.
-  const taking = session.changes.filter((change) => change.id && chosen.includes(change.id))
-  const renamed = session.changes.filter((change) => change.kind === 'renamed')
-  const isAnyNeeded = renamed.some(({ from }) => taking.some(({ path }) => path === from || path.startsWith(`${from}/`) || from.startsWith(`${path}/`)))
-  const included = new Set([...chosen, ...(isAnyNeeded ? renamed.map(({ id }) => id) : [])])
-  const isIncluded = (f: { id: string | null }) => included.has(f.id)
-  const version = [session.base_commit, session.files.filter(isIncluded).map((f) => f.blob), session.changes.filter(isIncluded)]
   // As text, because a list in a key also matches longer lists that start with it.
   const about = ['drafted-description', slug, session.id, JSON.stringify(chosen)]
   const cache = useQueryClient().getQueryCache()
   const { data, isLoading } = useQuery({
-    queryKey: [...about, version],
+    queryKey: [...about, versionOf(session, chosen)],
     queryFn: ({ signal }) =>
       draftDescription(slug, session.id, chosen, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])),
     enabled: isOn && chosen.length > 0,
