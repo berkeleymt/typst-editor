@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::{App, STAFF, Session};
+use support::{App, Session};
 
 const FILES: &[(&str, &str)] = &[
     ("lib/colors.typ", "#let gold = orange\n"),
