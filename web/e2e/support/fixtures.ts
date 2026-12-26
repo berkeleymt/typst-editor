@@ -172,18 +172,20 @@ export class Person {
   }
 
   /** Types at the end of a line, one key at a time. */
-  async typeAtEndOf(line: number, text: string) {
-    await this.goToEndOf(line)
-    if (this.vim) await this.page.keyboard.press('A')
-    await this.type(text)
-    if (this.vim) await this.page.keyboard.press('Escape')
+  typeAtEndOf(line: number, text: string) {
+    return this.appendTo(line, () => this.type(text))
   }
 
   /** Puts this in at the end of a line all at once. Undo takes typing back in parts if it paused on the way. */
-  async insertAtEndOf(line: number, text: string) {
+  insertAtEndOf(line: number, text: string) {
+    return this.appendTo(line, () => this.page.keyboard.insertText(text))
+  }
+
+  /** Writes at the end of a line, in insert mode where there are vim keys. */
+  private async appendTo(line: number, write: () => Promise<void>) {
     await this.goToEndOf(line)
     if (this.vim) await this.page.keyboard.press('A')
-    await this.page.keyboard.insertText(text)
+    await write()
     if (this.vim) await this.page.keyboard.press('Escape')
   }
 
