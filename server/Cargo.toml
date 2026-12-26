@@ -7,7 +7,7 @@ edition = "2024"
 aes-gcm = "0.11.1"
 anyhow = "1.0.105"
 axum = { version = "0.8", features = ["ws"] }
-axum-extra = { version = "0.12.6", features = ["cookie"] }
+axum-extra = { version = "0.12.6", features = ["cookie", "query"] }
 base64 = "0.23.1"
 brotli = "9.1.6"
 comemo = "0.5.1"

@@ -8,14 +8,18 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use super::{App, eventually, free_port};
+use super::{App, Port, eventually};
 
-pub struct Daemon(Child);
+pub struct Daemon {
+    process: Child,
+    _port: Port,
+}
 
 impl Daemon {
     /// Starts the daemon, and an app with these settings that reaches its remotes through it.
     pub async fn start(settings: &[(&str, &str)]) -> (App, Self) {
-        let port = free_port();
+        let reserved = Port::reserve();
+        let port = reserved.number();
         let base = format!("git://127.0.0.1:{port}/");
         let settings = [&[("GIT_REMOTE_BASE", base.as_str())], settings].concat();
         let app = App::start_with(&settings).await;
@@ -30,7 +34,10 @@ impl Daemon {
             .stderr(Stdio::null())
             .spawn()
             .expect("git daemon runs");
-        let daemon = Self(daemon);
+        let daemon = Self {
+            process: daemon,
+            _port: reserved,
+        };
         let listening = eventually(async || TcpStream::connect(("127.0.0.1", port)).is_ok()).await;
         assert!(listening, "git daemon never listened");
         (app, daemon)
@@ -46,7 +53,7 @@ impl Daemon {
     }
 
     fn signal(&self, signal: &str) {
-        let group = format!("-{}", self.0.id());
+        let group = format!("-{}", self.process.id());
         let sent = Command::new("kill").args([signal, "--", &group]).status();
         assert!(sent.unwrap().success());
     }
@@ -55,6 +62,6 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.signal("-KILL");
-        let _ = self.0.wait();
+        let _ = self.process.wait();
     }
 }

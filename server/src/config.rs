@@ -1,6 +1,6 @@
 use std::{env, net::SocketAddr, path::PathBuf, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 pub struct Config {
@@ -46,13 +46,12 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let key = STANDARD
+        let secret_key = STANDARD
             .decode(var("SECRET_KEY")?)
-            .context("SECRET_KEY is not base64")?;
-        ensure!(
-            key.len() == 32,
-            "SECRET_KEY must be 32 bytes, base64-encoded"
-        );
+            .context("SECRET_KEY is not base64")?
+            .try_into()
+            .ok()
+            .context("SECRET_KEY must be 32 bytes, base64-encoded")?;
 
         Ok(Self {
             // The cluster is IPv6-only; `[::]` also takes IPv4 on Linux.
@@ -62,7 +61,7 @@ impl Config {
             oidc_issuer: var_or("OIDC_ISSUER", "https://id.berkeley.mt"),
             oidc_client_id: var_or("OIDC_CLIENT_ID", "typst"),
             oidc_client_secret: var("OIDC_CLIENT_SECRET")?,
-            secret_key: key.try_into().expect("length checked"),
+            secret_key,
             data_dir: env::var_os("DATA_DIR").map_or_else(|| "data".into(), PathBuf::from),
             git_remote_base: var_or("GIT_REMOTE_BASE", "https://github.com/"),
             admin_group: optional("ADMIN_GROUP"),

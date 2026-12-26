@@ -2,10 +2,9 @@ import type { Unsettled } from './generated/Unsettled'
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { encodePath } from '@/typst/files'
-import type { ChangedLines } from './diff-rows'
+import type { ChangedLines, LineCount } from './diff-rows'
 import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, main, openCommit, post, request, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
-import type { LineCount } from './generated/LineCount'
 import type { LogAuthor } from './generated/LogAuthor'
 import type { LogEntry } from './generated/LogEntry'
 import type { LogPage } from './generated/LogPage'
@@ -13,22 +12,39 @@ import type { MainView } from './generated/MainView'
 
 export type { LogAuthor, LogEntry }
 
-/** Which commits to list: every one, or a file's or folder's. */
-export type HistoryAbout = { kind: 'all' } | { kind: 'file' | 'folder'; path: string }
+/** What a listed commit has to be about: any of the files and folders, and by any of the people. */
+export type HistoryFilter = { kind: 'file' | 'folder'; path: string } | { kind: 'person'; person: LogAuthor }
+
+export function isSameFilter(a: HistoryFilter, b: HistoryFilter) {
+  if (a.kind === 'person' || b.kind === 'person') return a.kind === b.kind && 'person' in a && 'person' in b && a.person.id === b.person.id && (a.person.id !== null || a.person.name === b.person.name)
+  return a.kind === b.kind && a.path === b.path
+}
 
 /** `q` has words to find in the description, the author's name, the files or the id. */
-export const logQuery = (slug: string, about: HistoryAbout, q: string) =>
+export const logQuery = (slug: string, filters: HistoryFilter[], q: string) =>
   infiniteQueryOptions({
-    queryKey: ['log', slug, about, q],
+    queryKey: ['log', slug, filters, q],
     queryFn: ({ pageParam }) => {
       const query = new URLSearchParams({ offset: String(pageParam) })
-      if (about.kind !== 'all') query.set(about.kind === 'file' ? 'path' : 'folder', about.path)
+      for (const filter of filters) {
+        if (filter.kind !== 'person') query.append(filter.kind === 'file' ? 'path' : 'folder', filter.path)
+        else if (filter.person.id !== null) query.append('person', filter.person.id)
+        else query.append('author', filter.person.name)
+      }
       if (q) query.set('q', q)
       return json<LogPage>(`/api/w/${slug}/log?${query}`)
     },
     initialPageParam: 0,
     getNextPageParam: (page) => page.next,
   })
+
+/** Every file the history can be filtered by, deleted ones too. */
+export const logPathsQuery = (slug: string) =>
+  queryOptions({ queryKey: ['log-paths', slug], queryFn: () => json<string[]>(`/api/w/${slug}/log/paths`) })
+
+/** Everyone the history can be filtered by. */
+export const logPeopleQuery = (slug: string) =>
+  queryOptions({ queryKey: ['log-people', slug], queryFn: () => json<LogAuthor[]>(`/api/w/${slug}/log/people`) })
 
 /** One commit or saved copy, for a link to one that isn't on the pages loaded so far. */
 export const logEntryQuery = (slug: string, id: string) =>
@@ -57,7 +73,9 @@ async function readContent(url: string): Promise<Content> {
     throw e
   }
   try {
-    return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    // Like git, which takes a file with a null in it for data.
+    return text.includes('\0') ? { kind: 'binary', bytes } : { kind: 'text', text }
   } catch {
     return { kind: 'binary', bytes }
   }

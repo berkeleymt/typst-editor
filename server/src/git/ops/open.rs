@@ -24,6 +24,7 @@ use super::{
     held::{self, Held},
     likeness::{Files, files_in},
     onto::move_onto,
+    sent::forget_sent,
     set_ref, signature, tree_of, with_entries,
 };
 
@@ -146,7 +147,8 @@ impl Open {
 
     /// The same with this conflict too, in place of another in that file.
     pub fn with_held(self, repo: &Repository, held: Held) -> Result<Self> {
-        let mut all = self.without_held(repo, &held.path)?.all_held(repo)?;
+        let mut all = self.all_held(repo)?;
+        all.retain(|other| other.path != held.path);
         all.push(held);
         all.sort_by(|a, b| a.path.cmp(&b.path));
         self.holding(repo, &all)
@@ -154,8 +156,13 @@ impl Open {
 
     /// The same without the conflict in the file `path`, whatever that says.
     pub fn without_held(self, repo: &Repository, path: &str) -> Result<Self> {
+        self.without_held_in(repo, &[path])
+    }
+
+    /// The same for each of these files.
+    pub(super) fn without_held_in(self, repo: &Repository, paths: &[&str]) -> Result<Self> {
         let mut held = self.all_held(repo)?;
-        held.retain(|held| held.path != path);
+        held.retain(|held| !paths.contains(&&*held.path));
         self.holding(repo, &held)
     }
 
@@ -196,23 +203,38 @@ impl Open {
         let main_commit = repo.find_commit(main)?;
         let main_tree = main_commit.tree()?;
         let held = self.all_held(repo)?;
-        let is_same = |base: &Tree, ours: &Tree, held: &[Held]| -> Result<bool> {
-            Ok(main == self.main
-                && held::write(repo, held)? == self.held
-                && base.id() == tree_of(repo, self.base)?.id()
-                && ours.id() == tree_of(repo, self.id)?.id())
-        };
         // Usual while people type, and there is nothing to merge then.
-        if base.id() == main_tree.id() {
-            let held = held::updated(repo, held, ours);
-            let open = if is_same(base, ours, &held)? {
-                self
-            } else {
-                Self::on(repo, &main_commit, base, ours, &held)?
-            };
-            return Ok((open, Documents::new()));
-        }
-        let main_files = files_in(repo, &main_tree)?;
+        let is_on_main = base.id() == main_tree.id();
+        let (base, ours, held, documents) = if is_on_main {
+            (base.clone(), ours.clone(), held, Documents::new())
+        } else {
+            let (base, ours, documents) =
+                Self::merged(repo, &main_tree, base, ours, &held, documents)?;
+            let held = held::named_alike(held::renamed(held, &documents), &main_tree);
+            (base, ours, held, documents)
+        };
+        let held = held::updated(repo, held, &ours);
+        let is_same = main == self.main
+            && held::write(repo, &held)? == self.held
+            && base.id() == tree_of(repo, self.base)?.id()
+            && ours.id() == tree_of(repo, self.id)?.id();
+        let open = match is_same {
+            true => self,
+            false => Self::on(repo, &main_commit, &base, &ours, &held)?,
+        };
+        Ok((open, documents))
+    }
+
+    /// `base` and `ours` moved onto main's files, and what became of `documents`.
+    fn merged<'r>(
+        repo: &'r Repository,
+        main_tree: &Tree<'r>,
+        base: &Tree,
+        ours: &Tree,
+        held: &[Held],
+        documents: &BTreeSet<String>,
+    ) -> Result<(Tree<'r>, Tree<'r>, Documents)> {
+        let main_files = files_in(repo, main_tree)?;
         // Also what became of the names of files with a conflict.
         let mut followed = documents.clone();
         let there = held
@@ -239,15 +261,7 @@ impl Open {
                 .collect();
             with_entries(repo, main_tree.clone(), &differ)
         };
-        let (base, ours) = (write(&moved.base)?, write(&moved.ours)?);
-        let held = held::named_alike(held::renamed(held, &moved.documents), &main_tree);
-        let held = held::updated(repo, held, &ours);
-        let open = if is_same(&base, &ours, &held)? {
-            self
-        } else {
-            Self::on(repo, &main_commit, &base, &ours, &held)?
-        };
-        Ok((open, moved.documents))
+        Ok((write(&moved.base)?, write(&moved.ours)?, moved.documents))
     }
 }
 
@@ -279,10 +293,14 @@ pub fn let_go(repo: &Repository, session: Uuid, open: Oid) -> Result<()> {
 /// Where a session's autosaves were before it had an open commit.
 const AUTOSAVES: &str = "refs/editor/sessions/";
 
-/// Removes the refs of open commits other than `used`, given as `(session,
-/// open commit)`, which a server that died left. Returns how many there were.
-pub fn remove_unused(repo: &Repository, used: &[(Uuid, Oid)]) -> Result<usize> {
-    let used: Vec<String> = used.iter().map(|(s, open)| kept_ref(*s, *open)).collect();
+/// Removes the refs of open commits other than those of `sessions`, given as
+/// `(session, open commit)`, which a server that died left. Returns how many
+/// there were. Also forgets what those sessions sent that is of no more use.
+pub fn remove_unused(repo: &Repository, sessions: &[(Uuid, Oid)]) -> Result<usize> {
+    let used: Vec<String> = sessions
+        .iter()
+        .map(|(s, open)| kept_ref(*s, *open))
+        .collect();
     let mut unused = Vec::new();
     for pattern in [KEPT, AUTOSAVES] {
         for reference in repo.references_glob(&format!("{pattern}*"))? {
@@ -294,6 +312,9 @@ pub fn remove_unused(repo: &Repository, used: &[(Uuid, Oid)]) -> Result<usize> {
     }
     for name in &unused {
         delete_ref(repo, name)?;
+    }
+    for (session, open) in sessions {
+        forget_sent(repo, *session, Open::read(repo, *open)?.main)?;
     }
     Ok(unused.len())
 }

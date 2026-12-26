@@ -63,14 +63,15 @@ fn find_ignoring_case(line: &str, query: &str) -> Option<usize> {
 fn around(line: &str, at: usize) -> String {
     const LONGEST: usize = 200;
     const BEFORE: usize = 40;
-    let start = line.len() - line.trim_start().len();
-    let line = line.trim_end();
-    if line[start..].chars().count() <= LONGEST {
-        return line[start..].to_owned();
-    }
-    let before = line[start..at].chars().count();
-    let skipped = before.saturating_sub(BEFORE);
-    let shown: String = line[start..].chars().skip(skipped).take(LONGEST).collect();
+    let before = line[..at].trim_start().chars().count();
+    let line = line.trim();
+    let is_long = line.chars().count() > LONGEST;
+    let skipped = if is_long {
+        before.saturating_sub(BEFORE)
+    } else {
+        0
+    };
+    let shown: String = line.chars().skip(skipped).take(LONGEST).collect();
     let ellipsis = if skipped > 0 { "…" } else { "" };
     format!("{ellipsis}{shown}")
 }
@@ -84,18 +85,18 @@ pub fn search(repo: &Repository, commit: Oid, query: &str, limit: usize) -> Resu
         let Some(text) = readable(blob.content()) else {
             continue;
         };
-        for (index, line) in text.lines().enumerate() {
-            if let Some(at) = find_ignoring_case(line, &query) {
-                hits.push(SearchHit {
-                    path: file.path.clone(),
-                    line: index + 1,
-                    column: line[..at].encode_utf16().count() + 1,
-                    text: around(line, at),
-                });
-                if hits.len() >= limit {
-                    return Ok(hits);
-                }
-            }
+        let found = text.lines().enumerate().filter_map(|(index, line)| {
+            let at = find_ignoring_case(line, &query)?;
+            Some(SearchHit {
+                path: file.path.clone(),
+                line: index + 1,
+                column: line[..at].encode_utf16().count() + 1,
+                text: around(line, at),
+            })
+        });
+        hits.extend(found.take(limit - hits.len()));
+        if hits.len() == limit {
+            break;
         }
     }
     Ok(hits)
@@ -111,7 +112,7 @@ pub struct Words {
 impl Words {
     pub fn new(words: &str, match_case: bool, whole_word: bool) -> Self {
         Self {
-            chars: Self::folded(words, match_case).collect(),
+            chars: Self::folded(words, match_case),
             match_case,
             whole_word,
         }
@@ -119,32 +120,38 @@ impl Words {
 
     /// Each letter by itself, so that the browser gets the same: it finds the
     /// matches again in the text it shows (`web/src/lib/matches.ts`).
-    fn folded(text: &str, match_case: bool) -> impl Iterator<Item = char> {
-        text.chars().flat_map(move |c| {
-            // A sigma that ends a word is written `ς`, and both have the capital `Σ`.
-            let sigma = |c| if c == 'ς' { 'σ' } else { c };
-            let lower = (!match_case).then(|| c.to_lowercase().map(sigma));
-            let same = match_case.then_some(c);
-            lower.into_iter().flatten().chain(same)
-        })
+    fn folded(text: &str, match_case: bool) -> Vec<char> {
+        if match_case {
+            return text.chars().collect();
+        }
+        // A sigma that ends a word is written `ς`, and both have the capital `Σ`.
+        let sigma = |c| if c == 'ς' { 'σ' } else { c };
+        let lower = text.chars().flat_map(char::to_lowercase);
+        lower.map(sigma).collect()
     }
 
     /// How often they are in `line`, one match after another.
     fn count(&self, line: &str) -> usize {
         let words = &self.chars;
-        let line: Vec<char> = Self::folded(line, self.match_case).collect();
+        if words.is_empty() {
+            return 0;
+        }
+        let line = Self::folded(line, self.match_case);
         let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
         let joins =
             |a: Option<&char>, b: Option<&char>| a.is_some_and(is_word) && b.is_some_and(is_word);
         let mut count = 0;
         let mut at = 0;
-        while !words.is_empty() && at + words.len() <= line.len() {
-            let end = at + words.len();
-            let before = at.checked_sub(1).and_then(|i| line.get(i));
-            let is_whole = || !joins(before, words.first()) && !joins(words.last(), line.get(end));
-            if line[at..end] == words[..] && (!self.whole_word || is_whole()) {
+        while at < line.len() {
+            let (before, rest) = line.split_at(at);
+            let is_match = rest.strip_prefix(&words[..]).is_some_and(|after| {
+                let is_whole =
+                    !joins(before.last(), words.first()) && !joins(words.last(), after.first());
+                is_whole || !self.whole_word
+            });
+            if is_match {
                 count += 1;
-                at = end;
+                at += words.len();
             } else {
                 at += 1;
             }
