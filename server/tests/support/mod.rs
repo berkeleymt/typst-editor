@@ -619,16 +619,13 @@ impl Session<'_> {
 
     /// Waits for the session to show a conflict on `path`.
     pub async fn conflict(&self, path: &str) -> Value {
-        let mut found = None;
-        let reached = eventually(async || {
+        let shown = soon(async || {
             let view = self.view().await;
             let mut conflicts = view["conflicts"].as_array().unwrap().iter();
-            found = conflicts.find(|c| c["path"] == path).cloned();
-            found.is_some()
-        })
-        .await;
-        assert!(reached, "{path} never showed up as a conflict");
-        found.unwrap()
+            conflicts.find(|c| c["path"] == path).cloned()
+        });
+        let shown = shown.await;
+        shown.unwrap_or_else(|| panic!("{path} never showed up as a conflict"))
     }
 
     /// Waits until the session has taken in the commit `main`, and gives how it looks then.
@@ -637,17 +634,13 @@ impl Session<'_> {
         let caller = std::panic::Location::caller();
         let main = main.to_string();
         async move {
-            let mut view = Value::Null;
-            let followed = eventually(async || {
-                view = self.view().await;
-                view["main_commit"] == main
-            })
-            .await;
-            assert!(
-                followed,
-                "{caller}: the session never followed main to {main}"
-            );
-            view
+            let followed = soon(async || {
+                let view = self.view().await;
+                (view["main_commit"] == main).then_some(view)
+            });
+            let followed = followed.await;
+            followed
+                .unwrap_or_else(|| panic!("{caller}: the session never followed main to {main}"))
         }
     }
 
@@ -692,16 +685,19 @@ pub fn names(entries: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Polls `check` until it holds or `SOON` passes.
-pub async fn eventually(mut check: impl AsyncFnMut() -> bool) -> bool {
+/// Polls `find` until it gives something or `SOON` passes.
+pub async fn soon<T>(mut find: impl AsyncFnMut() -> Option<T>) -> Option<T> {
     let started = Instant::now();
     loop {
-        if check().await {
-            return true;
-        }
-        if started.elapsed() > SOON {
-            return false;
+        let found = find().await;
+        if found.is_some() || started.elapsed() > SOON {
+            return found;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Polls `check` until it holds or `SOON` passes.
+pub async fn eventually(mut check: impl AsyncFnMut() -> bool) -> bool {
+    soon(async || check().await.then_some(())).await.is_some()
 }

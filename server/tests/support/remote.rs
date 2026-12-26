@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use git2::{Oid, Repository, Signature, Tree};
+use git2::{FileMode, Index, Oid, Repository, Signature, Tree};
 
 pub struct Remote {
     path: PathBuf,
@@ -47,13 +47,9 @@ impl Remote {
 
     /// A commit to `main` that changes no files, with this author email and time.
     pub fn push_signed(&self, message: &str, email: &str, seconds: i64) -> Oid {
-        let repo = self.repo();
-        let main = repo.find_reference("refs/heads/main").unwrap();
-        let parent = main.peel_to_commit().unwrap();
         let time = git2::Time::new(seconds, 0);
         let who = Signature::new("Someone", email, &time).unwrap();
-        let tree = parent.tree().unwrap();
-        add_commit(&repo, &who, message, &tree)
+        self.change(&who, message, |_, _| {})
     }
 
     /// Merges a commit into `main`, keeping `main`'s files.
@@ -76,37 +72,29 @@ impl Remote {
     }
 
     fn push_bytes_as(&self, author: &str, message: &str, files: &[(&str, &[u8])]) -> Oid {
-        let repo = self.repo();
-        let parent = repo
-            .find_reference("refs/heads/main")
-            .ok()
-            .map(|r| r.peel_to_commit().unwrap());
-        let mut index = git2::Index::new().unwrap();
-        if let Some(parent) = &parent {
-            index.read_tree(&parent.tree().unwrap()).unwrap();
-        }
-        for (path, content) in files {
-            let blob = repo.blob(content).unwrap();
-            index
-                .add(&git2::IndexEntry {
-                    ctime: git2::IndexTime::new(0, 0),
-                    mtime: git2::IndexTime::new(0, 0),
-                    dev: 0,
-                    ino: 0,
-                    mode: 0o100644,
-                    uid: 0,
-                    gid: 0,
-                    file_size: 0,
-                    id: blob,
-                    flags: 0,
-                    flags_extended: 0,
-                    path: path.as_bytes().to_vec(),
-                })
-                .unwrap();
-        }
-        let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
         let who = Signature::now(author, "else@example.org").unwrap();
-        add_commit(&repo, &who, message, &tree)
+        self.change(&who, message, |repo, index| {
+            for (path, content) in files {
+                put(repo, index, path, FileMode::Blob, content);
+            }
+        })
+    }
+
+    /// Puts a commit on top of `main` that makes these changes to its files.
+    fn change(
+        &self,
+        who: &Signature,
+        message: &str,
+        change: impl FnOnce(&Repository, &mut Index),
+    ) -> Oid {
+        let repo = self.repo();
+        let mut index = Index::new().unwrap();
+        if let Ok(main) = repo.find_reference("refs/heads/main") {
+            index.read_tree(&main.peel_to_tree().unwrap()).unwrap();
+        }
+        change(&repo, &mut index);
+        let tree = index.write_tree_to(&repo).unwrap();
+        add_commit(&repo, who, message, &repo.find_tree(tree).unwrap())
     }
 
     /// Makes the message of the newest commit on `main` one that isn't UTF-8,
@@ -121,29 +109,17 @@ impl Remote {
 
     /// Someone else pushes a commit to `main` that deletes `path`.
     pub fn delete(&self, message: &str, path: &str) -> Oid {
-        let repo = self.repo();
-        let parent = repo.find_commit(self.head()).unwrap();
-        let mut index = git2::Index::new().unwrap();
-        index.read_tree(&parent.tree().unwrap()).unwrap();
-        index.remove(Path::new(path), 0).unwrap();
-        let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
-        add_commit(&repo, &someone(), message, &tree)
+        self.change(&someone(), message, |_, index| {
+            index.remove(Path::new(path), 0).unwrap();
+        })
     }
 
     /// Someone else moves a file and leaves it reading `content`.
     pub fn rename(&self, from: &str, to: &str, content: &str) -> Oid {
-        let repo = self.repo();
-        let parent = repo.find_commit(self.head()).unwrap();
-        let blob = repo.blob(content.as_bytes()).unwrap();
-        let tree = git2::build::TreeUpdateBuilder::new()
-            .remove(from)
-            .unwrap()
-            .upsert(to, blob, git2::FileMode::Blob)
-            .unwrap()
-            .create_updated(&repo, &parent.tree().unwrap())
-            .unwrap();
-        let tree = repo.find_tree(tree).unwrap();
-        add_commit(&repo, &someone(), "Rename", &tree)
+        self.change(&someone(), "Rename", |repo, index| {
+            index.remove(Path::new(from), 0).unwrap();
+            put(repo, index, to, FileMode::Blob, content.as_bytes());
+        })
     }
 
     pub fn head(&self) -> Oid {
@@ -228,15 +204,11 @@ impl Remote {
 
     /// Someone else pushes a commit to `main` that makes `path` executable.
     pub fn make_executable(&self, message: &str, path: &str) -> Oid {
-        let repo = self.repo();
-        let parent = repo.find_commit(self.head()).unwrap();
-        let mut index = git2::Index::new().unwrap();
-        index.read_tree(&parent.tree().unwrap()).unwrap();
-        let mut entry = index.get_path(Path::new(path), 0).unwrap();
-        entry.mode = 0o100755;
-        index.add(&entry).unwrap();
-        let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
-        add_commit(&repo, &someone(), message, &tree)
+        self.change(&someone(), message, |_, index| {
+            let mut entry = index.get_path(Path::new(path), 0).unwrap();
+            entry.mode = FileMode::BlobExecutable.into();
+            index.add(&entry).unwrap();
+        })
     }
 
     /// Someone else pushes a commit to `main` with the files `commit` has.
@@ -248,16 +220,9 @@ impl Remote {
 
     /// Someone else pushes a commit to `main` that makes `path` a link to `target`.
     pub fn link(&self, message: &str, path: &str, target: &str) -> Oid {
-        let repo = self.repo();
-        let parent = repo.find_commit(self.head()).unwrap();
-        let blob = repo.blob(target.as_bytes()).unwrap();
-        let tree = git2::build::TreeUpdateBuilder::new()
-            .upsert(path, blob, git2::FileMode::Link)
-            .unwrap()
-            .create_updated(&repo, &parent.tree().unwrap())
-            .unwrap();
-        let tree = repo.find_tree(tree).unwrap();
-        add_commit(&repo, &someone(), message, &tree)
+        self.change(&someone(), message, |repo, index| {
+            put(repo, index, path, FileMode::Link, target.as_bytes());
+        })
     }
 
     /// Whether `path` is a link at `commit`.
@@ -315,6 +280,25 @@ pub struct Commit {
 
 fn someone() -> Signature<'static> {
     Signature::now("Someone Else", "else@example.org").unwrap()
+}
+
+/// Puts a file with this content in the index, over whatever is at its path.
+fn put(repo: &Repository, index: &mut Index, path: &str, mode: FileMode, content: &[u8]) {
+    let entry = git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: mode.into(),
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id: repo.blob(content).unwrap(),
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_bytes().to_vec(),
+    };
+    index.add(&entry).unwrap();
 }
 
 /// Puts a commit of `tree` on top of `main`.

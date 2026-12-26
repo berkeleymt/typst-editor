@@ -178,21 +178,21 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     let (hebrew, mirrored) = (column(2, "שלום"), column(3, "Mirrored"));
     for (x, y, line, column) in [
         // Both start at their right edge.
-        (300.0, 55.0, 2, hebrew),
-        (50.0, 55.0, 2, hebrew + 4),
-        (300.0, 155.0, 3, mirrored),
-        (50.0, 155.0, 3, mirrored + 8),
-        // Just below the lowest corner of the turned letter.
-        (176.0, 316.0, 4, column(4, "M]")),
+        (300.0, 55.0, 2, Some(hebrew)),
+        (50.0, 55.0, 2, Some(hebrew + 4)),
+        (300.0, 155.0, 3, Some(mirrored)),
+        (50.0, 155.0, 3, Some(mirrored + 8)),
+        // The turned letter is one place, so only its line is checked. Just below its lowest corner.
+        (176.0, 316.0, 4, None),
         // Within reach above or below it, though its closest point is further up.
-        (220.0, 345.0, 4, column(4, "M]")),
+        (220.0, 345.0, 4, None),
         // Beside upright text, in the empty space a turned letter leaves around itself.
-        (135.0, 304.0, 5, column(5, "Beside") + 6),
+        (135.0, 304.0, 5, Some(column(5, "Beside") + 6)),
     ] {
         let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y });
         let source = ada.post(&format!("{at}/jump/source"), click).await.json();
         assert_eq!(source["line"], line, "at {x}, {y}: {source}");
-        if line != 4 {
+        if let Some(column) = column {
             assert_eq!(source["column"], column, "at {x}, {y}: {source}");
         }
     }
