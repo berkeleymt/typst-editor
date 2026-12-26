@@ -29,14 +29,14 @@ test('sections fold, and a folded heading shows that something in it changed', a
   // Someone else's change at the very end of the fold.
   await bob.open('main.typ')
   await bob.typeAtEndOf(5, '!')
-  await expect.poll(() => alice.markedLines()).toEqual(['1 changed'])
+  await expect.poll(() => alice.markedLines()).toEqual(['1 hidden'])
   await expect(lines.first()).not.toContainText('!')
   await expect(lines).toHaveCount(8)
 
   // Clicking the heading's mark opens the section at what changed.
   await alice.clickMark(1)
   expect(await alice.openedChange()).toEqual({ before: ['c'], after: ['c!'] })
-  await expect.poll(() => alice.markedLines()).toEqual(['5 changed'])
+  await expect.poll(() => alice.markedLines()).toEqual(['5 openRemoved', '6 openAdded'])
   await alice.clickMark(1)
 
   // Lines gone right after a section are not inside it.
@@ -68,16 +68,17 @@ test('the mark on a folded heading opens what is hidden, not what is next to it'
   await expect.poll(() => alice.markedLines()).toEqual(['2 removed', '4 changed', '6 removedBelow'])
 
   await fold('= One')
-  await expect.poll(() => alice.markedLines()).toEqual(['2 changed', '2 removed', '4 removedBelow'])
+  await expect.poll(() => alice.markedLines()).toEqual(['2 hidden', '2 removed', '4 removedBelow'])
   await page.locator('.cm-change-hidden').click()
   expect(await alice.openedChange()).toEqual({ before: ['b'], after: ['b!'] })
 
   await fold('= Two')
   await page.locator('.cm-change-hidden').click()
-  expect(await alice.openedChange()).toEqual({ before: ['d'], after: [] })
+  expect(await alice.openedChange()).toEqual({ before: ['b', 'd'], after: ['b!'] })
   await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'Close', exact: true }).click()
+  for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Close', exact: true }).first().click()
+  expect(await alice.openedChange()).toEqual({ before: [], after: [] })
 
   // A change that starts at the heading and goes on inside.
   await alice.typeAtEndOf(5, '!')
@@ -85,7 +86,7 @@ test('the mark on a folded heading opens what is hidden, not what is next to it'
   await fold('= Two!')
   await page.locator('.cm-change-changed').last().click()
   await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(0)
-  await expect(page.locator('.cm-newLine').last()).toHaveText('c!')
+  await expect(page.locator('.cm-diff-added').last()).toHaveText('c!')
 })
 
 test('a fold keeps to its section while someone else types at its edges', async ({ startSession }) => {

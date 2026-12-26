@@ -24,12 +24,8 @@ export function statusOf(entry: LogEntry, file: ChangedFile, { counts, isLoading
 export function useIsThere(slug: string, entry: LogEntry, files: ChangedFile[]): (file: ChangedFile) => boolean {
   const settled = files.filter((file) => isSettledIn(entry, file))
   const results = useQueries({ queries: settled.map(({ path }) => contentQuery(slug, entry.id, path)) })
-  return (file) => {
-    const at = settled.findIndex(({ path }) => path === file.path)
-    if (at === -1) return file.kind !== 'deleted'
-    const kind = results[at].data?.kind
-    return kind === 'text' || kind === 'binary'
-  }
+  const settledThere = new Map(settled.map(({ path }, i) => [path, results[i].data?.kind === 'text' || results[i].data?.kind === 'binary']))
+  return (file) => settledThere.get(file.path) ?? file.kind !== 'deleted'
 }
 
 type Props = {
@@ -48,21 +44,16 @@ type Props = {
 export function FileActions({ entry, file, isOnlyMoved, isThere, onShowFile, onRestore, onUndo, isRestoring }: Props) {
   const isSettled = isSettledIn(entry, file)
   const undo = onUndo && entry.kind === 'commit' && !isSettled && !isOnlyMoved ? () => onUndo({ path: file.path, commit: entry.id, wasAdded: file.kind === 'added' }) : undefined
-  const revertLabel = file.kind === 'deleted' ? 'Restore file' : 'Revert'
   const restore = onRestore && isThere ? () => onRestore({ path: file.path, commit: entry.id }) : undefined
+  const primary = undo ? { label: file.kind === 'deleted' ? 'Restore file' : 'Revert', run: undo } : restore ? { label: 'Restore file', run: restore } : null
   return (
     <>
       <IconButton label="Show only this file's history" size="xs" side="left" onPress={() => onShowFile(file.path)}>
         <History size={14} />
       </IconButton>
-      {undo && (
-        <PushButton size="xs" aria-label={`${revertLabel} ${file.path}`} isDisabled={isRestoring} onPress={undo}>
-          {revertLabel}
-        </PushButton>
-      )}
-      {restore && !undo && (
-        <PushButton size="xs" aria-label={`Restore file ${file.path}`} isDisabled={isRestoring} onPress={restore}>
-          Restore file
+      {primary && (
+        <PushButton size="xs" aria-label={`${primary.label} ${file.path}`} isDisabled={isRestoring} onPress={primary.run}>
+          {primary.label}
         </PushButton>
       )}
       {restore && undo && (

@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::{
     AppState,
     collab::SessionCtx,
-    db::{self, WorkspaceRepo},
+    db::{self, EditSession, WorkspaceRepo},
     git::{RepoHandle, ops},
     open_commit::{self, Replaced},
 };
@@ -18,14 +18,13 @@ pub async fn workspace(state: &AppState, workspace: &WorkspaceRepo) -> Result<()
     let branch = workspace.default_branch.clone();
     let token = repo.token().await?;
     let head = repo
-        .run_remote(move |r| {
-            ops::fetch(r, &branch, &token)?;
-            ops::branch_head(r, &branch)
-        })
+        .run_remote(move |r| ops::fetch_if_there(r, &branch, &token))
         .await?;
-    for session in db::sessions(&state.db, workspace.id).await? {
-        if let Err(e) = follow(state, &repo, workspace, session.id, head).await {
-            tracing::error!(session = %session.id, "following the default branch: {e:#}");
+    if let Some(head) = head {
+        for session in db::sessions(&state.db, workspace.id).await? {
+            if let Err(e) = follow(state, &repo, workspace, &session, head).await {
+                tracing::error!(session = %session.id, "following the default branch: {e:#}");
+            }
         }
     }
     // Only the history shows these, so they come last.
@@ -49,12 +48,9 @@ async fn follow(
     state: &AppState,
     repo: &RepoHandle,
     workspace: &WorkspaceRepo,
-    session_id: Uuid,
+    session: &EditSession,
     head: Oid,
 ) -> Result<()> {
-    let Some(session) = db::session(&state.db, workspace.id, session_id).await? else {
-        return Ok(());
-    };
     // Also if it is on a later commit: the default branch was put back since.
     // Checked first without disturbing the session: this is the usual case.
     let open = session.open_commit.0;
@@ -67,8 +63,8 @@ async fn follow(
 
     // Not while a commit is on its way.
     let _following = repo.following.lock().await;
-    if catch_up(state, repo, &workspace.default_branch, session_id).await? {
-        tracing::info!(session = %session_id, %head, "session followed the default branch");
+    if catch_up(state, repo, &workspace.default_branch, session.id).await? {
+        tracing::info!(session = %session.id, %head, "session followed the default branch");
     }
     Ok(())
 }

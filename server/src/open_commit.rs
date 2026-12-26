@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     collab::text::{self, set_text, unix_lines},
-    db::{self, Authors, DocumentNow},
+    db::{self, Authors, DocumentNow, FileNow},
     git::{
         RepoHandle, Repos,
         ops::{self, Documents},
@@ -67,14 +67,18 @@ pub async fn replace(
             documents: Vec::new(),
         });
     }
-    let edits = repo.run(move |r| {
-        let Some(by) = by else {
-            return Ok(Authors::new());
-        };
-        let changed = ops::changed_files(r, from.id, to.id)?.into_iter();
-        Ok(changed.map(|file| (file.path, by.clone())).collect())
-    });
-    let edits = edits.await?;
+    let edits = match by {
+        Some(by) => {
+            let changed = repo
+                .run(move |r| ops::changed_files(r, from.id, to.id))
+                .await?;
+            changed
+                .into_iter()
+                .map(|file| (file.path, by.clone()))
+                .collect()
+        }
+        None => Authors::new(),
+    };
     replace_with(db, repo, session, from, to, renamed, edits, HashMap::new()).await
 }
 
@@ -93,8 +97,17 @@ pub async fn replace_typed(
         edits.extend(authors.map(|user| (doc.path.clone(), user)));
         snapshots.insert(doc.id, doc.snapshot);
     }
-    let renamed = Documents::new();
-    replace_with(db, repo, session, from, to, renamed, edits, snapshots).await
+    replace_with(
+        db,
+        repo,
+        session,
+        from,
+        to,
+        Documents::new(),
+        edits,
+        snapshots,
+    )
+    .await
 }
 
 /// `edits` are by the paths in `to`, and `typed` the snapshots of the documents
@@ -111,7 +124,6 @@ async fn replace_with(
     mut typed: HashMap<Uuid, Vec<u8>>,
 ) -> Result<Replaced> {
     let had = db::documents(db, session).await?;
-    let is_typed: BTreeSet<Uuid> = typed.keys().copied().collect();
     let authors = db::open_commit_authors(db, session).await?;
     let (open, renamed, files, authors) = repo
         .run(move |r| {
@@ -127,55 +139,50 @@ async fn replace_with(
             let mut authors = carried(authors, &renamed);
             authors.extend(edits);
             let authors = carried(authors, &moved);
-            let authors = on_both_paths(authors, &ops::renames(r, open.base, open.id)?);
-            let changed = ops::changed_files(r, open.base, open.id)?;
-            let changed: BTreeSet<String> = changed.into_iter().map(|file| file.path).collect();
-            let authors: Authors = authors
+            let mut authors = on_both_paths(authors, &ops::renames(r, open.base, open.id)?);
+            let changed: BTreeSet<String> = ops::changed_files(r, open.base, open.id)?
                 .into_iter()
-                .filter(|(path, _)| changed.contains(path))
+                .map(|file| file.path)
                 .collect();
+            authors.retain(|(path, _)| changed.contains(path));
             let renamed = ops::then(renamed, moved);
             let mut files = Vec::new();
             for (id, path) in had {
+                let snapshot = typed.remove(&id);
                 // The commit whose file the document reads the same as.
-                let same = if is_typed.contains(&id) { to } else { from };
+                let same = if snapshot.is_some() { to } else { from };
                 let now = File::after(r, same.id, &path, open.id, &renamed)?;
-                if now != File::Same || is_typed.contains(&id) {
-                    files.push((id, path, now));
+                if !now.as_ref().is_some_and(|file| file.is_still(&path)) || snapshot.is_some() {
+                    files.push((id, now, snapshot));
                 }
             }
             Ok((open, renamed, files, authors))
         })
         .await?;
     let (mut stored, mut documents) = (Vec::new(), Vec::new());
-    for (id, was, file) in files {
-        let mut snapshot = typed.remove(&id);
+    for (id, file, mut snapshot) in files {
         let mut edit = None;
-        let path = match file {
-            File::Gone => None,
-            File::Same => Some(was),
-            File::At { path, text } => {
-                if let Some(text) = text {
-                    let doc = match &snapshot {
-                        Some(snapshot) => text::read(snapshot, &[])?,
-                        None => {
-                            let stored = db::load_document(db, session, id).await?;
-                            let stored = stored.context("a document went away")?;
-                            text::read(&stored.snapshot, &stored.updates)?
-                        }
-                    };
-                    edit = set_text(&doc, &text)?;
-                    if edit.is_some() {
-                        snapshot = Some(text::whole(&doc));
-                    }
+        if let Some(File {
+            text: Some(text), ..
+        }) = &file
+        {
+            let doc = match &snapshot {
+                Some(snapshot) => text::read(snapshot, &[])?,
+                None => {
+                    let stored = db::load_document(db, session, id).await?;
+                    let stored = stored.context("a document went away")?;
+                    text::read(&stored.snapshot, &stored.updates)?
                 }
-                Some(path)
+            };
+            edit = set_text(&doc, text)?;
+            if edit.is_some() {
+                snapshot = Some(text::whole(&doc));
             }
-        };
+        }
+        let path = file.map(|file| file.path);
         stored.push(DocumentNow {
             id,
-            path: path.clone(),
-            snapshot,
+            file: path.clone().map(|path| FileNow { path, snapshot }),
         });
         documents.push(Followed { id, path, edit });
     }
@@ -193,49 +200,43 @@ async fn replace_with(
     })
 }
 
-/// What became of a document's file.
-#[derive(PartialEq)]
-enum File {
-    Same,
-    /// It has this name now, and this text if that is another.
-    At {
-        path: String,
-        text: Option<String>,
-    },
-    /// It was deleted, or isn't text any more.
-    Gone,
+/// A document's file after a change to the session's files.
+struct File {
+    path: String,
+    /// What it says now, if that differs from before.
+    text: Option<String>,
 }
 
 impl File {
+    /// Whether the file is still at `path` with the same text.
+    fn is_still(&self, path: &str) -> bool {
+        self.path == path && self.text.is_none()
+    }
+
     /// What the file `path` of `before` is in `after`, where files were `renamed`.
+    /// `None` if it was deleted or is no longer text.
     fn after(
         r: &git2::Repository,
         before: Oid,
         path: &str,
         after: Oid,
         renamed: &Documents,
-    ) -> Result<Self> {
+    ) -> Result<Option<Self>> {
         let Some(now) = ops::name_after(renamed, path) else {
-            return Ok(Self::Gone);
+            return Ok(None);
         };
         let entry = ops::file_entry(r, after, &now)?;
         if entry.is_some() && entry == ops::file_entry(r, before, path)? {
-            return Ok(if now == path {
-                Self::Same
-            } else {
-                Self::At {
-                    path: now,
-                    text: None,
-                }
-            });
-        }
-        Ok(match text_file(r, after, &now)? {
-            None => Self::Gone,
-            Some(text) => Self::At {
+            return Ok(Some(Self {
                 path: now,
-                text: Some(text),
-            },
-        })
+                text: None,
+            }));
+        }
+        let text = text_file(r, after, &now)?;
+        Ok(text.map(|text| Self {
+            path: now,
+            text: Some(text),
+        }))
     }
 }
 
@@ -250,26 +251,26 @@ pub fn text_file(r: &git2::Repository, commit: Oid, path: &str) -> Result<Option
 
 /// Whoever changed a moved file counts for its new name too. They stay at the
 /// old one, as rewriting the file later can make this a deleted and an added file.
-fn carried(mut authors: Authors, moved: &Documents) -> Authors {
-    let arrived: Vec<_> = authors
-        .iter()
-        .filter_map(|(path, user)| Some((ops::name_after(moved, path)?, user.clone())))
-        .collect();
-    authors.extend(arrived);
-    authors
+fn carried(authors: Authors, moved: &Documents) -> Authors {
+    also_at(authors, |path| ops::name_after(moved, path))
 }
 
 /// Whoever changed a file that the session renamed changed what is at its old
 /// name as well: deleted later, only that one is a change.
-fn on_both_paths(mut authors: Authors, renames: &[(String, String)]) -> Authors {
-    for (from, to) in renames {
-        let of_new: Vec<_> = authors
-            .iter()
-            .filter(|(path, _)| path == to)
-            .map(|(_, user)| (from.clone(), user.clone()))
-            .collect();
-        authors.extend(of_new);
-    }
+fn on_both_paths(authors: Authors, renames: &[(String, String)]) -> Authors {
+    also_at(authors, |path| {
+        let (from, _) = renames.iter().find(|(_, to)| to == path)?;
+        Some(from.clone())
+    })
+}
+
+/// Counts whoever changed a file for its other name too, if it has one.
+fn also_at(mut authors: Authors, other_name: impl Fn(&str) -> Option<String>) -> Authors {
+    let others: Vec<_> = authors
+        .iter()
+        .filter_map(|(path, user)| Some((other_name(path)?, user.clone())))
+        .collect();
+    authors.extend(others);
     authors
 }
 

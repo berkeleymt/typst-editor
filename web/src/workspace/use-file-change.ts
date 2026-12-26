@@ -31,10 +31,10 @@ export function useFileChange(slug: string, session: SessionView, path: string, 
     placeholderData: keepPreviousData,
   })
   // A query keeps its last data also once there is no such side any more.
-  const old = change?.kind === 'added' ? undefined : base.data
-  const now = change?.kind === 'deleted' ? undefined : current.data
-  const before = change?.kind === 'added' ? '' : textOf(old)
-  const after = change?.kind === 'deleted' ? '' : textOf(now)
+  const old = change?.kind === 'added' ? MISSING : base.data
+  const now = change?.kind === 'deleted' ? MISSING : current.data
+  const before = textOf(old)
+  const after = textOf(now)
   const images = useMemo(() => {
     const [before, after] = [imageOf(old, oldPath), imageOf(now, path)]
     const isWhole = (change?.kind === 'added' || before) && (change?.kind === 'deleted' || after)
@@ -53,6 +53,8 @@ export function useFileChange(slug: string, session: SessionView, path: string, 
     error: base.error ?? current.error,
   }
 }
+
+const MISSING: Content = { kind: 'missing' }
 
 function textOf(content: Content | undefined) {
   if (content?.kind === 'missing') return ''

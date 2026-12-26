@@ -10,7 +10,10 @@ mod wire;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -108,7 +111,7 @@ type Answer = Box<dyn FnOnce() + Send>;
 pub struct Collab {
     db: PgPool,
     sessions: Mutex<HashMap<Uuid, mpsc::Sender<Cmd>>>,
-    next_conn: Mutex<ConnId>,
+    next_conn: AtomicU64,
 }
 
 /// One browser's place in a session; dropping it leaves.
@@ -161,7 +164,7 @@ impl Collab {
         Arc::new(Self {
             db,
             sessions: Mutex::default(),
-            next_conn: Mutex::new(0),
+            next_conn: AtomicU64::new(1),
         })
     }
 
@@ -179,11 +182,7 @@ impl Collab {
     }
 
     pub async fn join(&self, ctx: &SessionCtx, user: User, can_edit: bool) -> Result<Connection> {
-        let conn = {
-            let mut next = self.next_conn.lock().unwrap();
-            *next += 1;
-            *next
-        };
+        let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
         let (out_tx, out) = mpsc::channel(256);
         let session = self.session(ctx);
         session
@@ -199,23 +198,26 @@ impl Collab {
         Ok(Connection { conn, session, out })
     }
 
-    /// Stores and applies what a browser couldn't be sure had arrived.
-    pub async fn edits(&self, ctx: &SessionCtx, user: User, bytes: Vec<u8>) -> Result<()> {
+    /// Sends the session task a command, and waits for what it answers on `done`.
+    async fn ask<T>(
+        &self,
+        ctx: &SessionCtx,
+        cmd: impl FnOnce(oneshot::Sender<Result<T>>) -> Cmd,
+    ) -> Result<T> {
         let (done, result) = oneshot::channel();
-        let sent = self
-            .session(ctx)
-            .send(Cmd::Edits { user, bytes, done })
-            .await;
+        let sent = self.session(ctx).send(cmd(done)).await;
         sent.ok().context("the session task stopped")?;
         result.await.context("the session task stopped")?
     }
 
+    /// Stores and applies what a browser couldn't be sure had arrived.
+    pub async fn edits(&self, ctx: &SessionCtx, user: User, bytes: Vec<u8>) -> Result<()> {
+        self.ask(ctx, |done| Cmd::Edits { user, bytes, done }).await
+    }
+
     /// Writes every live edit to the session's open commit now.
     pub async fn flush(&self, ctx: &SessionCtx) -> Result<()> {
-        let (done, result) = oneshot::channel();
-        let sent = self.session(ctx).send(Cmd::Flush { done }).await;
-        sent.ok().context("the session task stopped")?;
-        result.await.context("the session task stopped")?
+        self.ask(ctx, |done| Cmd::Flush { done }).await
     }
 
     /// Runs `f` on the session's open commit with nothing else touching it: live
@@ -230,25 +232,25 @@ impl Collab {
         T: Send + 'static,
         Fut: Future<Output = (T, Option<Replaced>)> + Send + 'static,
     {
-        let (done, result) = oneshot::channel();
-        let job: Job = Box::new(move |flushed| {
-            Box::pin(async move {
-                let (value, reset) = match flushed {
-                    Ok(()) => {
-                        let (value, reset) = f().await;
-                        (Ok(value), reset)
-                    }
-                    Err(e) => (Err(e), None),
-                };
-                let answer: Answer = Box::new(move || {
-                    let _ = done.send(value);
-                });
-                (reset, answer)
-            })
-        });
-        let sent = self.session(ctx).send(Cmd::Exclusive { job }).await;
-        sent.ok().context("the session task stopped")?;
-        result.await.context("the session task stopped")?
+        self.ask(ctx, |done| {
+            let job: Job = Box::new(move |flushed| {
+                Box::pin(async move {
+                    let (value, reset) = match flushed {
+                        Ok(()) => {
+                            let (value, reset) = f().await;
+                            (Ok(value), reset)
+                        }
+                        Err(e) => (Err(e), None),
+                    };
+                    let answer: Answer = Box::new(move || {
+                        let _ = done.send(value);
+                    });
+                    (reset, answer)
+                })
+            });
+            Cmd::Exclusive { job }
+        })
+        .await
     }
 
     /// Tells every browser connected to the session something, as JSON text.
@@ -282,32 +284,12 @@ struct Present<'a> {
     paths: BTreeSet<&'a str>,
 }
 
-/// Whether the last autosave to git has everything in a document.
-enum Saved {
-    InGit,
-    NotYet {
-        since: Instant,
-        /// Who made the edits, first editor first. Nobody, for edits recovered after
-        /// a restart: who made those isn't known any more.
-        editors: Vec<User>,
-    },
-}
-
-impl Saved {
-    fn edited(&mut self, by: Option<User>) {
-        if let Self::InGit = self {
-            *self = Self::NotYet {
-                since: Instant::now(),
-                editors: Vec::new(),
-            };
-        }
-        if let Self::NotYet { editors, .. } = self
-            && let Some(by) = by
-            && !editors.iter().any(|user| user.id == by.id)
-        {
-            editors.push(by);
-        }
-    }
+/// The edits to a document that the last autosave to git doesn't have.
+struct Unsaved {
+    since: Instant,
+    /// Who made them, first editor first. Nobody, for edits recovered after a
+    /// restart: who made those isn't known any more.
+    editors: Vec<User>,
 }
 
 struct LiveDoc {
@@ -315,7 +297,8 @@ struct LiveDoc {
     path: String,
     doc: Doc,
     subscribers: HashSet<ConnId>,
-    saved: Saved,
+    /// None if the last autosave to git has everything in it.
+    unsaved: Option<Unsaved>,
     /// The awareness clients each person last used, by user id. Kept after
     /// they disconnect, since they come back with the same one.
     cursors: HashMap<String, VecDeque<u64>>,
@@ -330,7 +313,7 @@ impl LiveDoc {
             path,
             doc,
             subscribers: HashSet::new(),
-            saved: Saved::InGit,
+            unsaved: None,
             cursors: HashMap::new(),
         }
     }
@@ -364,7 +347,19 @@ impl LiveDoc {
     }
 
     fn is_saved(&self) -> bool {
-        matches!(self.saved, Saved::InGit)
+        self.unsaved.is_none()
+    }
+
+    fn edited(&mut self, by: Option<User>) {
+        let unsaved = self.unsaved.get_or_insert_with(|| Unsaved {
+            since: Instant::now(),
+            editors: Vec::new(),
+        });
+        if let Some(by) = by
+            && !unsaved.editors.iter().any(|user| user.id == by.id)
+        {
+            unsaved.editors.push(by);
+        }
     }
 }
 
@@ -398,15 +393,20 @@ impl Session {
         self.autosave_now("recovering live edits").await;
         loop {
             let due = self.autosave.map(|(due, _)| due);
+            // With none to come, this waits for ever.
+            let autosave_due = async {
+                match due {
+                    Some(due) => tokio::time::sleep_until(due).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 cmd = inbox.recv() => match cmd {
                     // Dropping `self` drops every browser's channel, which ends its socket.
                     None => break,
                     Some(cmd) => self.handle(cmd).await,
                 },
-                _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() => {
-                    self.autosave_now("autosave").await;
-                }
+                () = autosave_due => self.autosave_now("autosave").await,
             }
             // Again if telling them cut someone off.
             while std::mem::take(&mut self.people_changed) {
@@ -427,10 +427,8 @@ impl Session {
     /// After a restart: loads edits stored in Postgres but never autosaved to git.
     async fn recover(&mut self) -> Result<()> {
         for id in db::documents_with_updates(&self.db, self.ctx.id).await? {
-            if self.load(id).await?
-                && let Some(doc) = self.docs.get_mut(&id)
-            {
-                doc.saved.edited(None);
+            if let Some(doc) = self.load(id).await? {
+                doc.edited(None);
             }
         }
         self.recovering = false;
@@ -578,19 +576,19 @@ impl Session {
     /// Makes both sides equal: the browser gets what it lacks of the documents it
     /// has open, and what it needs to send the reverse.
     async fn connect(&mut self, conn: ConnId, versions: Vec<(Uuid, &[u8])>) -> Result<()> {
+        let db = self.db.clone();
         let versions: HashMap<Uuid, &[u8]> = versions.into_iter().collect();
         let mut documents = Vec::new();
         // Going by what is here: a browser can name any number of others.
-        for (id, _) in db::documents(&self.db, self.ctx.id).await? {
+        for (id, _) in db::documents(&db, self.ctx.id).await? {
             let Some(theirs) = versions.get(&id) else {
                 continue;
             };
-            if !self.load(id).await? {
+            let Some(doc) = self.load(id).await? else {
                 continue;
-            }
-            db::document_opened(&self.db, id).await?;
+            };
+            db::document_opened(&db, id).await?;
             let theirs = StateVector::decode_v1(theirs)?;
-            let doc = self.docs.get_mut(&id).expect("just loaded");
             doc.subscribers.insert(conn);
             let txn = doc.doc.transact();
             let ours = txn.state_vector().encode_v1();
@@ -622,12 +620,12 @@ impl Session {
 
     /// Starts sending the browser what happens in a file.
     async fn open(&mut self, conn: ConnId, path: &str) -> Result<()> {
-        let Some(id) = self.document_of(path).await? else {
+        let db = self.db.clone();
+        let Some((id, doc)) = self.document_of(path).await? else {
             self.send(conn, wire::opened(path, None));
             return Ok(());
         };
-        db::document_opened(&self.db, id).await?;
-        let doc = self.docs.get_mut(&id).expect("just loaded");
+        db::document_opened(&db, id).await?;
         doc.subscribers.insert(conn);
         let opened = wire::opened(path, Some((id, &whole(&doc.doc))));
         self.send(conn, opened);
@@ -652,9 +650,9 @@ impl Session {
         let mut result = Ok(());
         for (id, update) in wire::decode_edits(bytes)? {
             let edited = match self.load(id).await {
-                Ok(true) => self.edit(None, user.clone(), id, update).await,
+                Ok(Some(_)) => self.edit(None, user.clone(), id, update).await,
                 // Of a file that is gone, there is nobody left to tell.
-                Ok(false) => Ok(()),
+                Ok(None) => Ok(()),
                 Err(e) => Err(e),
             };
             // One that fails doesn't keep the others from being stored.
@@ -711,7 +709,7 @@ impl Session {
     fn stored(&mut self, from: Option<ConnId>, editor: User, id: Uuid, edit: &[u8]) -> Result<()> {
         let doc = self.docs.get_mut(&id).context("no such document")?;
         let is_whole = text::apply(&doc.doc, edit)?;
-        doc.saved.edited(Some(editor));
+        doc.edited(Some(editor));
         // Before relaying, which can find the last browser gone: without an autosave
         // to come, the documents are freed then.
         let now = Instant::now();
@@ -752,26 +750,25 @@ impl Session {
         Ok(())
     }
 
-    /// Makes sure the document is in memory. `false` if there is no such document.
-    async fn load(&mut self, id: Uuid) -> Result<bool> {
-        if self.docs.contains_key(&id) {
-            return Ok(true);
+    /// The document, read into memory if it isn't there yet. None if there is
+    /// no such document.
+    async fn load(&mut self, id: Uuid) -> Result<Option<&mut LiveDoc>> {
+        if !self.docs.contains_key(&id) {
+            let Some(stored) = db::load_document(&self.db, self.ctx.id, id).await? else {
+                return Ok(None);
+            };
+            let doc = text::read(&stored.snapshot, &stored.updates)?;
+            self.docs.insert(id, LiveDoc::new(stored.path, doc));
         }
-        let Some(stored) = db::load_document(&self.db, self.ctx.id, id).await? else {
-            return Ok(false);
-        };
-        let doc = text::read(&stored.snapshot, &stored.updates)?;
-        self.docs.insert(id, LiveDoc::new(stored.path, doc));
-        Ok(true)
+        Ok(self.docs.get_mut(&id))
     }
 
-    /// The document of a file, made if it has none yet, and in memory. None if
-    /// there is no such text file.
-    async fn document_of(&mut self, path: &str) -> Result<Option<Uuid>> {
+    /// The document of a file, made if it has none yet. None if there is no
+    /// such text file.
+    async fn document_of(&mut self, path: &str) -> Result<Option<(Uuid, &mut LiveDoc)>> {
         let (db, session) = (&self.db, self.ctx.id);
         if let Some(id) = db::document_at(db, session, path).await? {
-            self.load(id).await?;
-            return Ok(Some(id));
+            return Ok(self.load(id).await?.map(|doc| (id, doc)));
         }
         let open = db::open_commit(db, session).await?;
         let name = path.to_owned();
@@ -784,8 +781,8 @@ impl Session {
         doc.get_or_insert_text(TEXT)
             .insert(&mut doc.transact_mut(), 0, &text);
         let id = db::create_document(db, session, path, &whole(&doc)).await?;
-        self.docs.insert(id, LiveDoc::new(path.to_owned(), doc));
-        Ok(Some(id))
+        let doc = LiveDoc::new(path.to_owned(), doc);
+        Ok(Some((id, self.docs.entry(id).insert_entry(doc).into_mut())))
     }
 
     /// Autosaves every edited document to the session's open commit.
@@ -793,20 +790,36 @@ impl Session {
         if self.recovering {
             self.recover().await?;
         }
-        let unsaved = self.docs.values().filter(|doc| !doc.is_saved());
-        let texts: Vec<(String, String)> =
-            unsaved.map(|doc| (doc.path.clone(), doc.text())).collect();
-        if texts.is_empty() {
+        // The documents with edits that git doesn't have, the first edited first.
+        let mut unsaved: Vec<(&Uuid, &LiveDoc, &Unsaved)> = self
+            .docs
+            .iter()
+            .filter_map(|(id, doc)| Some((id, doc, doc.unsaved.as_ref()?)))
+            .collect();
+        if unsaved.is_empty() {
             self.autosave = None;
             return Ok(());
         }
+        unsaved.sort_by_key(|(_, _, unsaved)| unsaved.since);
+        let first = unsaved
+            .iter()
+            .find_map(|(_, _, unsaved)| unsaved.editors.first());
+        let texts: Vec<(String, String)> = unsaved
+            .iter()
+            .map(|(_, doc, _)| (doc.path.clone(), doc.text()))
+            .collect();
+        let typed = unsaved
+            .iter()
+            .map(|(id, doc, unsaved)| open_commit::Saved {
+                id: **id,
+                path: doc.path.clone(),
+                snapshot: whole(&doc.doc),
+                authors: unsaved.editors.iter().map(|user| user.id.clone()).collect(),
+            })
+            .collect();
+        let is_by_someone = first.is_some();
 
         // Who git says made an open commit is only for people looking into it there.
-        let edited = self.docs.values().filter_map(|doc| match &doc.saved {
-            Saved::NotYet { since, editors } => Some((since, editors.first()?)),
-            Saved::InGit => None,
-        });
-        let first = edited.min_by_key(|(since, _)| *since).map(|(_, by)| by);
         let author = first.map_or_else(
             || Author::new("BMT Typst", "typst@berkeley.mt"),
             |u| {
@@ -838,24 +851,11 @@ impl Session {
             })
             .await?;
         // Everything stored is in git with this; the snapshots alone are enough to resume.
-        let typed = self.docs.iter().filter_map(|(id, doc)| {
-            let Saved::NotYet { editors, .. } = &doc.saved else {
-                return None;
-            };
-            Some(open_commit::Saved {
-                id: *id,
-                path: doc.path.clone(),
-                snapshot: whole(&doc.doc),
-                authors: editors.iter().map(|user| user.id.clone()).collect(),
-            })
-        });
-        let typed = typed.collect();
         let (db, repo, session) = (&self.db, &self.ctx.repo, self.ctx.id);
         let now = open_commit::replace_typed(db, repo, session, open, saved, typed).await?;
 
-        let is_by_someone = first.is_some();
         for doc in self.docs.values_mut() {
-            doc.saved = Saved::InGit;
+            doc.unsaved = None;
         }
         self.autosave = None;
         // What was typed can end a conflict, and the file follows main again.
@@ -882,20 +882,20 @@ impl Session {
             let Some(doc) = self.docs.get_mut(&id) else {
                 continue;
             };
-            if let Some(edit) = edit {
-                if !text::apply(&doc.doc, &edit).unwrap_or(false) {
-                    tracing::error!(session = %self.ctx.id, %id, "a document isn't what is stored");
-                    return self.start_over();
-                }
-                self.relay(id, None, &wire::edit(id, &edit));
+            if let Some(edit) = &edit
+                && !text::apply(&doc.doc, edit).unwrap_or(false)
+            {
+                tracing::error!(session = %self.ctx.id, %id, "a document isn't what is stored");
+                return self.start_over();
             }
-            // Telling the last browser can find it gone, and then the documents are freed.
-            if let Some(path) = path {
-                if let Some(doc) = self.docs.get_mut(&id) {
-                    doc.path = path;
-                }
-            } else {
-                self.docs.remove(&id);
+            match path {
+                Some(path) => doc.path = path,
+                None => drop(self.docs.remove(&id)),
+            }
+            // Last, as telling the last browser can find it gone, and then the
+            // documents are freed.
+            if let Some(edit) = edit {
+                self.relay(id, None, &wire::edit(id, &edit));
             }
         }
         if !has_new_list {
