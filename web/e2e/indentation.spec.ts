@@ -19,6 +19,22 @@ test('lines in brackets are indented one step, and the closing bracket goes back
   await page.keyboard.press('Control+End')
   await alice.type('\nafter')
   await expect.poll(() => alice.text()).toBe('#table(\n  columns: 2,\n  [a], [b])\nafter')
+
+  // Typed itself, as none was added for it.
+  await alice.replaceText('#table(\n  columns: 2,')
+  await page.keyboard.press('Control+End')
+  await alice.type('\n)')
+  await expect.poll(() => alice.text()).toBe('#table(\n  columns: 2,\n)')
+})
+
+test('lines are indented far down in a long file too', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '\n' }, 'Alice')
+  await alice.open('main.typ')
+  const above = 'Some words\n'.repeat(400)
+  await alice.replaceText(`${above}#table(\n  columns: 2,`)
+  await alice.page.keyboard.press('Control+End')
+  await alice.type('\n[a],\n)')
+  await expect.poll(() => alice.savedText('main.typ')).toBe(`${above}#table(\n  columns: 2,\n  [a],\n)`)
 })
 
 test('text keeps the indentation of the line above', async ({ startSession }) => {

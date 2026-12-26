@@ -24,6 +24,7 @@ use super::{
     held::{self, Held},
     likeness::{Files, files_in},
     onto::move_onto,
+    sent::forget_sent,
     set_ref, signature, tree_of, with_entries,
 };
 
@@ -279,10 +280,14 @@ pub fn let_go(repo: &Repository, session: Uuid, open: Oid) -> Result<()> {
 /// Where a session's autosaves were before it had an open commit.
 const AUTOSAVES: &str = "refs/editor/sessions/";
 
-/// Removes the refs of open commits other than `used`, given as `(session,
-/// open commit)`, which a server that died left. Returns how many there were.
-pub fn remove_unused(repo: &Repository, used: &[(Uuid, Oid)]) -> Result<usize> {
-    let used: Vec<String> = used.iter().map(|(s, open)| kept_ref(*s, *open)).collect();
+/// Removes the refs of open commits other than those of `sessions`, given as
+/// `(session, open commit)`, which a server that died left. Returns how many
+/// there were. Also forgets what those sessions sent that is of no more use.
+pub fn remove_unused(repo: &Repository, sessions: &[(Uuid, Oid)]) -> Result<usize> {
+    let used: Vec<String> = sessions
+        .iter()
+        .map(|(s, open)| kept_ref(*s, *open))
+        .collect();
     let mut unused = Vec::new();
     for pattern in [KEPT, AUTOSAVES] {
         for reference in repo.references_glob(&format!("{pattern}*"))? {
@@ -294,6 +299,9 @@ pub fn remove_unused(repo: &Repository, used: &[(Uuid, Oid)]) -> Result<usize> {
     }
     for name in &unused {
         delete_ref(repo, name)?;
+    }
+    for (session, open) in sessions {
+        forget_sent(repo, *session, Open::read(repo, *open)?.main)?;
     }
     Ok(unused.len())
 }
