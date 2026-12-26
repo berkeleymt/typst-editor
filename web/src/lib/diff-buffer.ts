@@ -113,7 +113,8 @@ function allLinesOf(file: BufferFile, source: string, isOpen: (lines: ChangedLin
   for (const { same, before, after } of diffBlocks(oldTextOf(file), source)) {
     const place = { from: now, to: (now += after.length), old_from: old, old_to: (old += before.length) }
     if (same) {
-      lines.push(...after.map((line) => lineOf(line, 'same')))
+      // One at a time, as a long file can have more unchanged lines than one call takes.
+      for (const line of after) lines.push(lineOf(line, 'same'))
       continue
     }
     const change: Change = { lines: place, removed: [], isOpen: file.kind === 'deleted' || isOpen(place) }
