@@ -14,7 +14,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{ApiError, repo, session};
+use super::{ApiError, repo, session, written};
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
@@ -60,11 +60,7 @@ async fn start_session(
         })
         .await?;
 
-    let title = new
-        .title
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("Edit {}", workspace.name));
+    let title = written(new.title).unwrap_or_else(|| format!("Edit {}", workspace.name));
     db::create_edit_session(
         &mut *lock,
         id,

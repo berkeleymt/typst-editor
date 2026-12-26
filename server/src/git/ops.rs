@@ -14,8 +14,7 @@ mod settled;
 mod split;
 mod uses;
 
-use held::Held;
-pub use held::{Unsettled, unsettled_files};
+pub use held::{Held, Unsettled, unsettled_files};
 pub use history::*;
 pub use markers::mine_only;
 pub use onto::{Document, Documents, is_inside, name_after, overlaps, then};
@@ -472,7 +471,7 @@ pub fn changed_lines(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange
 }
 
 /// The same, with neighbouring lines together.
-fn line_hunks(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
+pub(super) fn line_hunks(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
     let mut options = git2::DiffOptions::new();
     options.context_lines(0).interhunk_lines(0).force_text(true);
     let patch = git2::Patch::from_buffers(old, None, new, None, Some(&mut options))?;

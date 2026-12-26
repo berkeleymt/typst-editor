@@ -1,7 +1,7 @@
 //! AES-256-GCM for values we must read back: refresh tokens and the login-flow cookie.
 
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 
 const NONCE_LEN: usize = 12;
 
@@ -17,11 +17,11 @@ pub fn seal(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
 }
 
 pub fn open(key: &[u8; 32], sealed: &[u8]) -> Result<Vec<u8>> {
-    ensure!(sealed.len() > NONCE_LEN, "sealed value too short");
-    let (nonce, ciphertext) = sealed.split_at(NONCE_LEN);
-    let nonce: [u8; NONCE_LEN] = nonce.try_into().expect("split at NONCE_LEN");
+    let (nonce, ciphertext) = sealed
+        .split_first_chunk::<NONCE_LEN>()
+        .context("sealed value too short")?;
     Aes256Gcm::new(key.into())
-        .decrypt(&Nonce::from(nonce), ciphertext)
+        .decrypt(&Nonce::from(*nonce), ciphertext)
         .map_err(|_| anyhow!("sealed value did not open"))
 }
 
