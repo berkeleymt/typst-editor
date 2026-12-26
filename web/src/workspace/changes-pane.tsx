@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
+import { type Ref, type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
 
 import type * as Y from 'yjs'
 
@@ -10,7 +10,7 @@ import type { FileMark } from '@/lib/marks'
 import type { SavedView } from '@/lib/tabs'
 import { inTreeOrder } from '@/lib/tree'
 import { typstLanguages } from '@/lsp/client'
-import { DiffBuffer } from '@/ui/diff-buffer'
+import { DiffBuffer, type DiffBufferHandle } from '@/ui/diff-buffer'
 import { EmptyState } from '@/ui/feedback'
 import { ImageDiff } from '@/ui/image-diff'
 import { ChangesHeader } from './changes-header'
@@ -25,6 +25,7 @@ type Props = {
   slug: string
   session: SessionView
   socket: SessionSocket
+  editor: Ref<DiffBufferHandle>
   jump: Jump
   /** For the menu that commits. */
   commitPanel: Omit<CommitProps, 'session' | 'autoFocus' | 'flush'>
@@ -49,7 +50,7 @@ type Props = {
 type Loaded = Map<string, BufferFile>
 
 /** Everything that isn't committed, as one text in the editor's place. */
-export function ChangesPane({ slug, session, socket, jump, commitPanel, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
+export function ChangesPane({ slug, session, socket, editor, jump, commitPanel, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved }: Props) {
   const user = useUser()
   const [language] = useState(() => typstLanguages(slug, session.id))
   const [loaded, setLoaded] = useState<Loaded>(new Map())
@@ -90,6 +91,7 @@ export function ChangesPane({ slug, session, socket, jump, commitPanel, savedVie
       <ChangesHeader session={session} counts={uncommitted.flatMap((path) => loaded.get(path)?.counts ?? [])} panel={commitPanel} />
       <DiffBuffer
         label="Uncommitted changes"
+        handle={editor}
         files={files}
         jump={jump.isTab ? undefined : jump}
         savedView={savedView}
