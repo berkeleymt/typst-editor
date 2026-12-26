@@ -5,7 +5,7 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use support::App;
+use support::{App, without_ids};
 
 const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n\nFirst line.\n")];
 
@@ -762,7 +762,7 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
 
     // They are uncommitted edits; committing them puts main back as it was.
     assert_eq!(
-        session.view().await["changes"],
+        without_ids(&session.view().await["changes"]),
         json!([
             { "path": "main.typ", "kind": "modified" },
             { "path": "new.typ", "kind": "deleted" },

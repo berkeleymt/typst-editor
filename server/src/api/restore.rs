@@ -347,12 +347,7 @@ async fn discard_file(
         if !has_conflict && !files.changed().contains(&id) {
             return Ok(((Vec::new(), None), open.into()));
         }
-        let to = ops::discard(r, open, id, &author)?.map_err(|path| {
-            ApiError::Conflict(json!({
-                "error": format!("There is a new file at {path}. Move it first. Nothing was changed."),
-                "path": path,
-            }))
-        })?;
+        let to = ops::discard(r, open, id, &author)?;
         let names = files.ids.names(id);
         let paths = names.map(|names| names.all().map(str::to_owned).collect());
         // A renamed file goes back to its old name.

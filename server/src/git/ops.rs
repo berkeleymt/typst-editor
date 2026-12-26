@@ -669,17 +669,9 @@ impl<'r> Trees<'r> {
 
 /// Undoes the changes to `chosen` files, and to those that are where one of them
 /// was. `Err` with the path of a new file that is in the way.
-pub fn discard(
-    repo: &Repository,
-    open: Open,
-    chosen: Uuid,
-    author: &Author,
-) -> Result<std::result::Result<Open, String>> {
+pub fn discard(repo: &Repository, open: Open, chosen: Uuid, author: &Author) -> Result<Open> {
     let files = Uncommitted::read(repo, open)?;
-    let chosen = match files.with_displaced([chosen].into()) {
-        Ok(chosen) => chosen,
-        Err(path) => return Ok(Err(path)),
-    };
+    let chosen = files.with_displaced([chosen].into());
     let undone = files.undone(&chosen);
     let rename = |ids: &mut FileIds| {
         for id in &chosen {
@@ -687,7 +679,7 @@ pub fn discard(
             ids.set_path(*id, base);
         }
     };
-    put_back_renamed(repo, open, &undone, rename, author).map(Ok)
+    put_back_renamed(repo, open, &undone, rename, author)
 }
 
 /// What `open` changed, with the files that have a conflict and are otherwise

@@ -92,9 +92,9 @@ impl Uncommitted {
     }
 
     /// `chosen`, with the files that have to go back along with them, as they
-    /// are where one of them was. `Err` with where a new file is in the way.
-    pub fn with_displaced(&self, chosen: BTreeSet<Uuid>) -> Result<BTreeSet<Uuid>, String> {
-        let all = closure(chosen.clone(), |id| {
+    /// are where one of them was.
+    pub fn with_displaced(&self, chosen: BTreeSet<Uuid>) -> BTreeSet<Uuid> {
+        closure(chosen, |id| {
             let names = self.ids.names(id).filter(|names| names.base != names.path);
             let base = names.and_then(|names| names.base.as_deref());
             let others = self.ids.iter().filter(move |(_, names)| {
@@ -103,17 +103,7 @@ impl Uncommitted {
                     .is_some_and(|(base, path)| overlaps(base, path))
             });
             others.map(|(id, _)| id)
-        });
-        for id in all.difference(&chosen) {
-            if let Some(Names {
-                base: None,
-                path: Some(path),
-            }) = self.ids.names(*id)
-            {
-                return Err(path.clone());
-            }
-        }
-        Ok(all)
+        })
     }
 
     /// What `files` change about the base: what is at each name that any of them

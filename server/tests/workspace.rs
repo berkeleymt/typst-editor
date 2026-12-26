@@ -11,7 +11,7 @@ use std::{
 use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{ADMINS, App, STAFF, names};
+use support::{ADMINS, App, STAFF, names, without_ids};
 
 const FILES: &[(&str, &str)] = &[
     (
@@ -710,7 +710,7 @@ async fn a_rename_is_one_change() {
     let remote = app.workspace("docs", FILES).await;
     let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let changes = async || session.view().await["changes"].clone();
+    let changes = async || without_ids(&session.view().await["changes"]);
 
     // Renamed, then edited under the new name: still a rename.
     session.rename("notes.typ", "journal.typ").await.ok();
@@ -1002,7 +1002,10 @@ async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
             session.remove("journal.typ").await.ok();
         }
         session.write("journal.typ", "New.\n").await.ok();
-        assert_eq!(session.view().await["changes"], added_and_deleted);
+        assert_eq!(
+            without_ids(&session.view().await["changes"]),
+            added_and_deleted
+        );
 
         session
             .post("discard", json!({ "path": "journal.typ" }))
