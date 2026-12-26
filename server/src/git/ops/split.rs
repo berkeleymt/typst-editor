@@ -8,8 +8,7 @@ use git2::{Oid, Repository, Tree};
 use uuid::Uuid;
 
 use super::{
-    Author, Documents, Entry, Open, Settled, Trees, changed_files, editor_signature, file_at,
-    is_inside,
+    Author, Entry, Open, Settled, Trees, changed_files, editor_signature, file_at, overlaps,
     settled::{joined, settled_with},
     signature, with_entries, with_trailers,
 };
@@ -34,10 +33,8 @@ impl<'r> Split<'r> {
         paths: Option<&[String]>,
     ) -> Result<std::result::Result<Self, Vec<String>>> {
         let trees = Trees::read(repo, open)?;
-        let touches = |path: &str| {
-            let is_same = |p: &String| p == path || is_inside(p, path) || is_inside(path, p);
-            paths.is_none_or(|paths| paths.iter().any(is_same))
-        };
+        let touches =
+            |path: &str| paths.is_none_or(|paths| paths.iter().any(|p| overlaps(p, path)));
         let (in_the_way, others): (Vec<_>, Vec<_>) = trees
             .clashes(repo)?
             .into_iter()
@@ -117,18 +114,5 @@ impl<'r> Split<'r> {
             &parents.iter().collect::<Vec<_>>(),
         )?;
         Ok(Some(commit))
-    }
-
-    /// The open commit with what wasn't chosen, on the commit `committed` that
-    /// has the rest.
-    pub fn rest(
-        &self,
-        repo: &'r Repository,
-        committed: Oid,
-        documents: &BTreeSet<String>,
-    ) -> Result<(Open, Documents)> {
-        let base = with_entries(repo, self.trees.base.clone(), &self.chosen)?;
-        self.open
-            .rebuilt(repo, committed, &base, &self.trees.ours, documents)
     }
 }

@@ -10,7 +10,7 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, browse::uses_at, ctx, session};
+use super::{ApiError, browse::uses_at, flushed};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -35,10 +35,7 @@ async fn check(
     Path((_, session_id)): Path<(String, Uuid)>,
     Json(request): Json<CheckRequest>,
 ) -> Result<Json<process::Checked>, ApiError> {
-    let (live, repo, _) = session(&state, &access.workspace, session_id).await?;
-    state.collab.flush(&ctx(&live, &repo)).await?;
-    // Read after the flush: it, or a sync, may have replaced the open commit.
-    let (_, repo, open) = session(&state, &access.workspace, session_id).await?;
+    let (repo, open) = flushed(&state, &access.workspace, session_id).await?;
     let branch = access.workspace.default_branch.clone();
     let found = repo
         .run(move |r| {
@@ -50,13 +47,10 @@ async fn check(
             let renames = ops::renames(r, open.base, open.id)?;
             let paths = ops::with_needed(request.paths, &changed, &renames);
             // As the commit does first.
-            let (open, renamed) = open.onto(r, before, &BTreeSet::new())?;
+            let (open, renamed, _) = open.follow(r, session_id, before, &BTreeSet::new())?;
             let changed = ops::changed_files(r, open.base, open.id)?;
-            let paths: Vec<String> = paths
-                .iter()
-                .filter_map(|path| ops::name_after(&renamed, path))
-                .filter(|path| changed.iter().any(|f| f.path == *path))
-                .collect();
+            let mut paths = ops::chosen_after(r, open, &paths, &renamed)?;
+            paths.retain(|path| changed.iter().any(|f| f.path == *path));
             let Ok(split) = ops::Split::new(r, open, Some(&paths))? else {
                 return Ok(None);
             };

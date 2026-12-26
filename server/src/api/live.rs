@@ -22,7 +22,7 @@ use crate::{
     AppState,
     auth::{
         self,
-        perms::{self, Access, Read, Role, Write},
+        perms::{self, Access, Action, Read, Role, Write},
     },
     collab::{Connection, Out},
     db::User,
@@ -30,15 +30,7 @@ use crate::{
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/w/{workspace}/sessions/{session}/live",
-            get(
-                async |state, access: Access<Read>, path, by: Query<By>, headers, upgrade| {
-                    by.check(&access.user)?;
-                    live(state, access, path, headers, upgrade).await
-                },
-            ),
-        )
+        .route("/api/w/{workspace}/sessions/{session}/live", get(live))
         .route("/api/w/{workspace}/sessions/{session}/edits", post(edits))
 }
 
@@ -69,8 +61,8 @@ async fn edits(
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     by.check(&access.user)?;
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    let ctx = ctx(&session, &repo);
+    let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let ctx = ctx(session_id, &repo);
     state.collab.edits(&ctx, access.user, body.into()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -81,19 +73,21 @@ async fn live(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
+    by: Query<By>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
+    by.check(&access.user)?;
     // Browsers send cookies on cross-site websocket handshakes; only our own pages may connect.
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     if origin != Some(state.config.public_url.as_str()) {
         return Err(ApiError::Forbidden);
     }
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    let can_edit = access.role >= Role::Edit;
+    let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let can_edit = access.role >= Write::NEEDS;
     let connection = state
         .collab
-        .join(&ctx(&session, &repo), access.user.clone(), can_edit)
+        .join(&ctx(session_id, &repo), access.user.clone(), can_edit)
         .await?;
     let still = Allowed {
         state: state.clone(),
