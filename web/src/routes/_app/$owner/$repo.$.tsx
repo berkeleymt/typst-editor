@@ -122,6 +122,7 @@ type Visit = {
 
 // An id of only digits is read as a number.
 const word = (value: unknown) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '') || undefined
+const flag = (value: unknown) => (value === undefined ? undefined : '')
 const count = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined)
 
 /** Reads what a finished commit's tab needs. The page says what is wrong with it. */
@@ -131,8 +132,7 @@ async function loadCommit(client: QueryClient, slug: string, commit: FinishedId)
     if (entry.kind === 'commit') await client.ensureQueryData(filesAtQuery(slug, entry.id))
   } catch {}
 }
-function isCommitLoaded(client: QueryClient, slug: string, commit: CommitId) {
-  if (commit === 'now') return true
+function isCommitLoaded(client: QueryClient, slug: string, commit: FinishedId) {
   const entry = client.getQueryData(logEntryQuery(slug, commit).queryKey)
   return !!entry && (entry.kind !== 'commit' || !!client.getQueryData(filesAtQuery(slug, entry.id).queryKey))
 }
@@ -140,10 +140,10 @@ function isCommitLoaded(client: QueryClient, slug: string, commit: CommitId) {
 export const Route = createFileRoute('/_app/$owner/$repo/$')({
   // The changes had their file in `changes` once, and the files at a commit had it in `at`.
   validateSearch: (search: Record<string, unknown>): AddressSearch & Visit => ({
-    changes: search.changes === undefined ? undefined : '',
+    changes: flag(search.changes),
     search: word(search.search),
-    case: search.case === undefined ? undefined : '',
-    word: search.word === undefined ? undefined : '',
+    case: flag(search.case),
+    word: flag(search.word),
     commit: (word(search.commit) ?? word(search.at)) as FinishedId | undefined,
     file: word(search.file) ?? word(search.changes),
     committing: search.committing === true || undefined,
@@ -184,6 +184,7 @@ const never = () => () => {}
 /** What the jump list calls a tab: its file, if it is one. */
 const jumpKey = (address: Address) => (address.show.kind === 'file' ? address.show.path : keyOf(address))
 const nobody: Present[] = []
+const isAmong = (files: { path: string }[] | undefined) => (path: string | null | undefined): path is string => !!files?.some((file) => file.path === path)
 function filtersOf(history: string): HistoryFilter[] {
   if (history === '/') return []
   return [history.endsWith('/') ? { kind: 'folder', path: history.slice(0, -1) } : { kind: 'file', path: history }]
@@ -206,10 +207,9 @@ function Workspace({ slug }: { slug: string }) {
   const { owner, _splat } = Route.useParams()
   const search = Route.useSearch()
   const { committing: isCommitOpen = false, file: askedFile, history: askedHistory, line: askedLine, column: askedColumn = 1 } = search
-  const { changes: askedChanges, search: askedWords, case: askedCase, word: askedWord, commit: askedCommit } = search
   const router = useRouter()
   /** What the page's address links to. The tabs decide what is shown, and the address follows the active one. */
-  const asked = readAddress(_splat || undefined, { changes: askedChanges, search: askedWords, case: askedCase, word: askedWord, commit: askedCommit })
+  const asked = readAddress(_splat || undefined, search)
   const [list] = useState(() => {
     const list = new TabList(slug)
     // An address with nothing in it leaves the tabs as they were.
@@ -244,7 +244,7 @@ function Workspace({ slug }: { slug: string }) {
   const sessionId = browsed ? null : joinedId
   const { version, now, missing } = useVersion(slug, joinedId, browsed)
   const joined = now?.kind === 'editing' ? now.session : undefined
-  const session = version?.kind === 'editing' ? version.session : undefined
+  const session = browsed ? undefined : joined
   const files = version?.files
   const at = version?.url
 
@@ -278,9 +278,12 @@ function Workspace({ slug }: { slug: string }) {
   const [previewWidth, setPreviewWidth] = useState(() => Math.max(320, Math.round(window.innerWidth * 0.38)))
   const [view, setView] = useState<'write' | 'split' | 'read'>('split')
   const [lastRevealed, setLastRevealed] = useState<string>()
+  /** Makes room for the source if only the preview has any. */
+  const showSource = () => setView((view) => (view === 'read' ? 'split' : view))
+  const showPreview = () => setView((view) => (view === 'write' ? 'split' : view))
   /** Only the source's place can show anything but a file with pages. */
   const showSourceOf = (next: Address | null) => {
-    if (next && view === 'read' && !(next.show.kind === 'file' && next.show.path.endsWith('.typ'))) setView('split')
+    if (next && !(next.show.kind === 'file' && next.show.path.endsWith('.typ'))) showSource()
   }
   /** What was open last as it is now. */
   const [lastNow, setLastNow] = useState<Address | null>(null)
@@ -444,21 +447,23 @@ function Workspace({ slug }: { slug: string }) {
     setHistoryQuery('')
     setHistoryFilters(filters)
   }
-  const isNow = (path: string | null | undefined) => !!path && !!now?.files.some((f) => f.path === path)
+  const isNow = isAmong(now?.files)
+  /** What to show of the files as they are now: the first of what was open that is still there. */
   function atNow(): Address | null {
-    if (file && (!now || isNow(file))) return fileIn('now', file)
-    const previewed = [lastPreviewed, 'main.typ'].find(isNow)
-    if (lastNow && (lastNow.show.kind !== 'file' || !now || isNow(lastNow.show.path))) return lastNow
-    return previewed ? fileIn('now', previewed) : null
+    if (!now) return file ? fileIn('now', file) : lastNow
+    const places = [file && fileIn('now', file), lastNow, lastPreviewed && fileIn('now', lastPreviewed), fileIn('now', 'main.typ')]
+    return places.find((place) => !!place && (place.show.kind !== 'file' || isNow(place.show.path))) || null
   }
   function backToNow() {
     go(atNow())
   }
   /** The open old file as it is now, unless it is gone. */
-  const currentFile = browsed && address?.show.kind === 'file' && isNow(address.show.path) ? fileIn('now', address.show.path) : null
+  const currentFile = browsed && isNow(file) ? fileIn('now', file) : null
 
-  const has = (path: string | null | undefined): path is string => !!path && !!files?.some((f) => f.path === path)
+  const has = isAmong(files)
   const exists = has(file)
+  /** The open file, if it is there and isn't an image. */
+  const textFile = exists && !isImage(file) ? file : undefined
   // Everyone else here, and the files they have open.
   const { data: me } = useSuspenseQuery(meQuery)
   const present = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.getPeople() ?? nobody)
@@ -469,7 +474,7 @@ function Workspace({ slug }: { slug: string }) {
     return byPath
   }, [others])
   const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => version?.kind === 'reading' && void queryClient.prefetchQuery(fileAtQuery(slug, version.commit, path)))
-  useKeptOpen(socket, sessionId && exists && !isImage(file) ? file : undefined, (from, to) => (joinedId ? followRename(joinedId, from, to) : moved(from, to)))
+  useKeptOpen(socket, sessionId ? textFile : undefined, (from, to) => (joinedId ? followRename(joinedId, from, to) : moved(from, to)))
 
   // The preview follows the open file unless it is kept on one. Beside an image or anything else without pages, it stays on the last document.
   const pinKey = `typst-editor:main:${slug}`
@@ -483,18 +488,16 @@ function Workspace({ slug }: { slug: string }) {
     if (lastPreviewed) sessionStorage.setItem(lastKey, lastPreviewed)
   }, [lastKey, lastPreviewed])
   // Changes show pages even if none of those is there.
-  const changedPaths = !areChangesOpen ? [] : openCommit ? (entry ? filesOf(entry) : []) : (session?.changes ?? [])
-  const elsewhere = areChangesOpen ? [...changedPaths, ...(files ?? [])].map(({ path }) => path) : []
+  const changed = (openCommit ? entry && filesOf(entry) : session?.changes) ?? []
+  const elsewhere = areChangesOpen ? [...changed, ...(files ?? [])].map(({ path }) => path) : []
   const compiled = chosen ?? [lastPreviewed, 'main.typ', ...elsewhere].find((path) => path?.endsWith('.typ') && has(path)) ?? null
   const hasPages = compiled !== null
   const isPreviewShown = view !== 'write' && hasPages
   const isSourceShown = view !== 'read' || !hasPages
-  // The new file list can come before word of where the file went, so a file missing from it is still followed.
-  const isFileInEditor = isSourceShown && exists
-  const areChangesMarked = areChangesOpen || (isFileInEditor && !!sessionId && !!file && !isImage(file))
-  const inChanges = has(jump.path) ? jump.path : null
-  const inSource = exists ? file : null
-  const shown = openCommit ? null : areChangesOpen ? inChanges : isSourceShown ? inSource : compiled
+  const fileInEditor = isSourceShown ? textFile : undefined
+  const areChangesMarked = areChangesOpen || (!!sessionId && !!fileInEditor)
+  const lookedAt = areChangesOpen ? jump.path : isSourceShown ? file : compiled
+  const shown = !openCommit && has(lookedAt) ? lookedAt : null
   // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
   const hasArrived = useRef(false)
   const arrive = useEffectEvent(() => {
@@ -523,12 +526,11 @@ function Workspace({ slug }: { slug: string }) {
     if (!isSameTab(list.active, before)) writeStep(list.active, visitOf, true)
     setLastNow((old) => old && movedAddress(old, now))
     setJump((old) => (now(old.path) === old.path ? old : { ...old, path: now(old.path) }))
-    setLastPreviewed((old) => old && movedPath(old, from, to))
+    setLastPreviewed((old) => old && now(old))
     if (joined) setCommitForm((old) => formAfterMove(joined, old, from, to))
     // The file list can have the new name already.
-    const path = pinned.find((path) => path === from || has(path))
-    const moved = path && now(path)
-    if (moved && moved !== path) pin([...new Set([moved, ...pinned])])
+    const old = pinned.find((path) => path === from || has(path))
+    if (old && now(old) !== old) pin([...new Set([now(old), ...pinned])])
   }
   /** Someone renamed a file that is or was open. Goes with it right away: the file list may take a while, or not come at all offline. */
   function followRename(sessionId: string, from: string, to: string) {
@@ -560,7 +562,7 @@ function Workspace({ slug }: { slug: string }) {
     const there = allTabs(tabs).filter(({ address }) => jumpKey(address) === path && (address.show.kind !== 'file' || address.commit === commit))
     const tab = there.find((tab) => tab.id === id) ?? there.find((tab) => tab.id === active?.id) ?? there[0]
     if (!tab || tab.address.show.kind === 'file') {
-      if (view === 'read') setView('split')
+      showSource()
       // An earlier place in the same file would win over the one jumped to.
       setGoTo(null)
     }
@@ -637,18 +639,17 @@ function Workspace({ slug }: { slug: string }) {
     if (!canEdit && liveId) lowered(liveId)
   }, [canEdit, liveId])
 
-  /** Runs a file operation, then reloads the tree. Says whether it worked. */
-  async function change(title: string, operation: (session: string) => Promise<unknown>) {
-    if (!sessionId) return false
-    let isDone = true
+  /** Runs a file operation, then reloads the tree. Gives what it made, or null if it didn't work. */
+  async function change<T>(title: string, operation: (session: string) => Promise<T>): Promise<{ made: T } | null> {
+    if (!sessionId) return null
     try {
-      await operation(sessionId)
+      return { made: await operation(sessionId) }
     } catch (e) {
-      isDone = false
       toastError(title, e)
+      return null
+    } finally {
+      await queryClient.invalidateQueries(sessionQuery(slug, sessionId))
     }
-    await queryClient.invalidateQueries(sessionQuery(slug, sessionId))
-    return isDone
   }
   async function createFile(path: string) {
     if (!isValidPath(path)) return void toast({ tone: 'bad', title: `${path} can't be used as a name` })
@@ -656,7 +657,7 @@ function Workspace({ slug }: { slug: string }) {
   }
 
   // The document that images can be put in.
-  const typing = sessionId && file && shown === file && isSourceShown && file.endsWith('.typ') ? file : null
+  const typing = sessionId && fileInEditor?.endsWith('.typ') ? fileInEditor : null
   const openSource = useRef<LiveSourceHandle>(null)
   const editor = useRef<DiffBufferHandle>(null)
   function insertImages(paths: string[], into: string) {
@@ -678,9 +679,9 @@ function Workspace({ slug }: { slug: string }) {
   }
 
   async function upload(dir: string, uploads: File[]) {
-    const paths = uploads.map((f) => (dir ? `${dir}/${f.name}` : f.name))
-    if (!(await change("Couldn't upload", (id) => Promise.all(uploads.map((f, i) => writeFile(slug, id, paths[i], f)))))) return
-    const images = paths.filter((path) => IMAGE.test(path))
+    const pathOf = ({ name }: File) => (dir ? `${dir}/${name}` : name)
+    if (!(await change("Couldn't upload", (id) => Promise.all(uploads.map((file) => writeFile(slug, id, pathOf(file), file)))))) return
+    const images = uploads.map(pathOf).filter((path) => IMAGE.test(path))
     toast({
       tone: 'ok',
       title: uploads.length === 1 ? `${uploads[0].name} uploaded` : `${uploads.length} files uploaded`,
@@ -690,11 +691,8 @@ function Workspace({ slug }: { slug: string }) {
   }
 
   async function duplicate(path: string) {
-    let copy = ''
-    const done = await change(`Couldn't duplicate ${path}`, async (id) => {
-      copy = await duplicateFile(slug, id, path)
-    })
-    if (done) openToStay(copy)
+    const copy = await change(`Couldn't duplicate ${path}`, (id) => duplicateFile(slug, id, path))
+    if (copy) openToStay(copy.made)
   }
   async function downloadFile(path: string) {
     if (!at) return
@@ -713,7 +711,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   function openAt(place: SourcePlace, at = commit) {
     setSideBySide(null)
-    if (view === 'read') setView('split')
+    showSource()
     const next = fileIn(at, place.path)
     if (at === commit) jumps.leaveFor(place.path, list.find(next)?.id)
     const { line, column } = place
@@ -724,12 +722,12 @@ function Workspace({ slug }: { slug: string }) {
   const hrefOfProblem = ({ place }: Problem) => place && hrefOfFile(place.path, place)
   function openUser(path: string) {
     // A pinned preview doesn't follow the file, which would stay out of sight.
-    if (view === 'read' && pinned.some(has)) setView('split')
+    if (pinned.some(has)) showSource()
     show(path)
   }
   async function showInPreview() {
     if (!compiled || !file || !at) return
-    if (view === 'write') setView('split')
+    showPreview()
     const found = await jumpToPage(at, compiled, { path: file, ...cursor.get() })
     if (found) setReveal(found)
   }
@@ -755,27 +753,31 @@ function Workspace({ slug }: { slug: string }) {
     void exportPdf()
   }
 
-  const conflicts = useMemo(() => joined?.conflicts ?? [], [joined])
+  const conflicts = joined?.conflicts ?? []
   const unsettled = joined?.unsettled ?? []
-  const changes = useMemo(() => {
-    const kinds = new Map<string, ChangeKind>()
-    for (const { path, kind } of joined?.changes ?? []) kinds.set(path, kind)
-    for (const { path } of [...(joined?.conflicts ?? []), ...(joined?.unsettled ?? [])]) kinds.set(path, 'conflict')
-    return kinds
-  }, [joined])
+  /** A conflict takes the place of how the file changed. */
+  const changes = useMemo(
+    () =>
+      new Map<string, ChangeKind>([
+        ...(joined?.changes ?? []).map(({ path, kind }) => [path, kind] as const),
+        ...[...(joined?.conflicts ?? []), ...(joined?.unsettled ?? [])].map(({ path }) => [path, 'conflict'] as const),
+      ]),
+    [joined],
+  )
   const renames = useMemo(
     () => new Map(joined?.changes.flatMap((c) => (c.kind === 'renamed' ? [[c.path, c.from] as const] : []))),
     [joined],
   )
   // A deleted file stays in the tree, crossed out, until that is committed.
-  const treeFiles = useMemo(
-    () => [...new Set([...(files ?? []).map((f) => f.path), ...[...(sessionId ? changes : [])].filter(([, kind]) => kind === 'deleted').map(([path]) => path)])],
-    [files, changes, sessionId],
-  )
+  const treeChanges = sessionId ? changes : undefined
+  const treeFiles = useMemo(() => {
+    const deleted = [...(treeChanges ?? [])].flatMap(([path, kind]) => (kind === 'deleted' ? path : []))
+    return [...new Set([...(files ?? []).map((f) => f.path), ...deleted])]
+  }, [files, treeChanges])
   const emptyFolders = useMemo(() => newFolders.filter((folder) => !treeFiles.some((path) => path.startsWith(`${folder}/`))), [newFolders, treeFiles])
   const changedCount = changes.size
   /** Nothing can be committed before a conflict is settled. */
-  const clashCount = new Set([...conflicts, ...unsettled].map(({ path }) => path)).size
+  const clashCount = [...changes.values()].filter((kind) => kind === 'conflict').length
   const isStuck = clashCount > 0 && changedCount === clashCount
   /** A file here where main has a folder stays out of it: it has to be renamed. */
   const inFoldersPlace = conflicts.filter((conflict) => conflict.kind === 'sides' && conflict.theirs.kind === 'folder')
@@ -802,7 +804,7 @@ function Workspace({ slug }: { slug: string }) {
     switchTo(true)
     // There is nothing to open of a deleted file: its bar is there whatever is open of the files as they are now.
     if (conflict.kind === 'choice' && conflict.mine !== 'file') {
-      if (view === 'read') setView('split')
+      showSource()
       if (browsed) go(atNow())
       return
     }
@@ -847,7 +849,7 @@ function Workspace({ slug }: { slug: string }) {
     // Away from macOS, Ctrl+- makes the page smaller.
     { id: 'back', title: 'Go back to where you were', shortcut: isMac ? 'ctrl+-' : 'mod+alt+-', run: () => jumps.go(-1) },
     { id: 'forward', title: 'Go forward again', shortcut: isMac ? 'ctrl+shift+-' : 'mod+alt+shift+-', run: () => jumps.go(1) },
-    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: isFileInEditor && !isImage(file), run: () => (flushSync(() => setSideBySide(null)), editor.current?.run(goToLine)) },
+    { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: !!fileInEditor, run: () => (flushSync(() => setSideBySide(null)), editor.current?.run(goToLine)) },
     { id: 'change', title: 'Show or hide the change at the cursor', shortcut: "mod+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleChangeAtCursor) },
     { id: 'every-change', title: 'Show or hide every change', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },
     { id: 'next-change', title: 'Go to the next change', shortcut: 'mod+f8', enabled: areChangesMarked, run: () => editor.current?.run(nextChange) },
@@ -868,8 +870,8 @@ function Workspace({ slug }: { slug: string }) {
   const errorFiles = useMemo(() => filesWithErrors(problems), [problems])
 
   const activeId = active?.id
-  const savedView = useMemo(() => activeId && list.savedView(activeId), [list, activeId]) || undefined
-  const tabJumps = useMemo(() => address && { list: jumps, key: jumpKey(address), tab: activeId }, [jumps, address, activeId]) ?? undefined
+  const savedView = useMemo(() => (activeId ? list.savedView(activeId) : undefined), [list, activeId])
+  const tabJumps = useMemo(() => (address ? { list: jumps, key: jumpKey(address), tab: activeId } : undefined), [jumps, address, activeId])
   const editorOptions = {
     marks,
     jumps: tabJumps,
@@ -987,41 +989,42 @@ function Workspace({ slug }: { slug: string }) {
     hrefAt: (path: string, line: number | null) => hrefTo(fileIn('now', path), line ? { line, column: 1 } : {}),
   }
 
-  function changesPane() {
-    if (!openCommit) {
-      if (!sessionId) {
-        return (
-          <EmptyState icon={<GitCommitHorizontal size={20} />} title="You aren't editing" action={canEdit && <Button isPending={edit.isPending} onPress={() => edit.mutate()}>Edit</Button>}>
-            {canEdit ? 'Press Edit to see the uncommitted changes.' : 'You can only view this workspace.'}
-          </EmptyState>
-        )
-      }
+  function uncommittedPane() {
+    if (!sessionId) {
       return (
-        session &&
-        socket && (
-          <ChangesPane
-            key={activeId}
-            editor={editor}
-            slug={slug}
-            session={session}
-            socket={socket}
-            jump={jump}
-            commitPanel={commitPanel}
-            savedView={savedView!}
-            marks={allMarks}
-            vimKeys={vim}
-            relativeNumbers={relative}
-            jumps={tabJumps}
-            onVimMode={setVimMode}
-            onEdit={keepActive}
-            onOpen={(path) => follow(fileIn('now', path))}
-            hrefOf={hrefOfFile}
-            onLiveText={setLiveText}
-            onMoved={moved}
-          />
-        )
+        <EmptyState icon={<GitCommitHorizontal size={20} />} title="You aren't editing" action={canEdit && <Button isPending={edit.isPending} onPress={() => edit.mutate()}>Edit</Button>}>
+          {canEdit ? 'Press Edit to see the uncommitted changes.' : 'You can only view this workspace.'}
+        </EmptyState>
       )
     }
+    return (
+      session &&
+      socket && (
+        <ChangesPane
+          key={activeId}
+          editor={editor}
+          slug={slug}
+          session={session}
+          socket={socket}
+          jump={jump}
+          commitPanel={commitPanel}
+          savedView={savedView!}
+          marks={allMarks}
+          vimKeys={vim}
+          relativeNumbers={relative}
+          jumps={tabJumps}
+          onVimMode={setVimMode}
+          onEdit={keepActive}
+          onOpen={(path) => follow(fileIn('now', path))}
+          hrefOf={hrefOfFile}
+          onLiveText={setLiveText}
+          onMoved={moved}
+        />
+      )
+    )
+  }
+
+  function commitPane() {
     if (unknown) return <EmptyState icon={<History size={20} />} title="Couldn't open this commit">{unknown.message}</EmptyState>
     if (!entry) return <Loading />
     return (
@@ -1047,7 +1050,7 @@ function Workspace({ slug }: { slug: string }) {
   /** The selected tab, with the one header that says which commit it is of. */
   function tabOf(show: Show | undefined): { header: ReactNode; body: ReactNode } {
     // The row of the commit is part of its changes.
-    if (show?.kind === 'changes') return { header: null, body: changesPane() }
+    if (show?.kind === 'changes') return { header: null, body: openCommit ? commitPane() : uncommittedPane() }
     const header = browsed && (
       <Banner
         action={
@@ -1124,9 +1127,9 @@ function Workspace({ slug }: { slug: string }) {
         }}
         query={historyQuery}
         onQuery={setHistoryQuery}
-        working={joinedId && joined ? { session: joined, form: commitForm } : null}
+        working={joined ? { session: joined, form: commitForm } : null}
         changes={
-          joinedId && joined && (changedCount > 0 || isUnsaved)
+          joined && (changedCount > 0 || isUnsaved)
             ? (autoFocus) => (
                 <ChangesPanel {...commitPanel} flush autoFocus={autoFocus} session={joined} />
               )
@@ -1146,18 +1149,13 @@ function Workspace({ slug }: { slug: string }) {
         }}
         hrefOf={(id, path) => hrefTo(changesOf(id as FinishedId), { file: path })}
       />
-      {joinedId ? (
-        joined && (
-          <>
-            {isStuck && (
-              <Button variant="primary" size="sm" onPress={resolve}>
-                <TriangleAlert size={14} />
-                {resolveLabel}
-              </Button>
-            )}
-          </>
-        )
-      ) : (
+      {isStuck && (
+        <Button variant="primary" size="sm" onPress={resolve}>
+          <TriangleAlert size={14} />
+          {resolveLabel}
+        </Button>
+      )}
+      {!joinedId && (
         <>
           <span {...stylex.props(styles.readOnly)}>
             <Lock size={13} />
@@ -1212,7 +1210,7 @@ function Workspace({ slug }: { slug: string }) {
                   selected={file}
                   goTo={treeGoTo}
                   onWent={() => setTreeGoTo(null)}
-                  changes={sessionId ? changes : undefined}
+                  changes={treeChanges}
                   renames={renames}
                   errors={errorFiles}
                   people={people}
@@ -1249,15 +1247,16 @@ function Workspace({ slug }: { slug: string }) {
             {sessionId && connection === 'signed-out' && (
               <StatusItem isNewWindow href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
             )}
-            {vim && (address?.show.kind === 'changes' || address?.show.kind === 'search' || (file && exists && !isImage(file))) && <VimMode mode={vimMode} />}
+            {vim && ((address && !file) || textFile) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} hrefOf={hrefOfProblem} />
             <StatusSpace />
             {file && <UsedBy users={users} onOpen={openUser} hrefOf={hrefOfFile} />}
-            {sessionId && exists && !isImage(file) && <CursorPlace cursor={cursor} />}
+            {sessionId && textFile && <CursorPlace cursor={cursor} />}
           </StatusBar>
         }
       >
-        {socket && session && file && (isImage(file) || !isFileInEditor) && (
+        {/* The new file list can come before word of where the file went, so a file missing from it is still followed. */}
+        {socket && session && file && !fileInEditor && (
           <FollowRename key={`${file} ${exists}`} socket={socket} path={file} onMoved={(to) => followRename(session.id, file, to)} />
         )}
         {socket && session && !chosen && lastPreviewed && lastPreviewed !== file && (
@@ -1273,51 +1272,55 @@ function Workspace({ slug }: { slug: string }) {
                 </IconButton>
               </div>
             </div>
-            {file && !browsed && <LeftoverTexts leftovers={unsendable.filter(({ path }) => path === file)} />}
+            {!browsed && <LeftoverTexts leftovers={unsendable.filter(({ path }) => path === file)} />}
             {tab.header}
-            {rebasable.length > 0 && !browsed && (
-              <Banner
-                tone="warn"
-                action={
-                  // While nothing else can be done, it is the main button.
-                  !isStuck && (
-                    <Button size="sm" isPending={rebaseNow.isPending} onPress={resolve}>
-                      {resolveLabel}
-                    </Button>
-                  )
-                }
-              >
-                {rebasable.length === 1 ? `${nameOf(rebasable[0].path)} has` : `${rebasable.length} files have`} conflicting changes on {branch}
-                {rebasable.length === 1 ? '' : `: ${rebasable.map(({ path }) => nameOf(path)).join(', ')}`}. Rebasing shows both versions in the text.
-              </Banner>
-            )}
-            {joinedId && !browsed && inFoldersPlace.map(({ path }) => <FolderBar key={path} slug={slug} session={joinedId} branch={branch} path={path} />)}
-            {sessionId && !browsed && shownConflicts.map((conflict) => (
-              <ConflictBar
-                key={conflict.path}
-                slug={slug}
-                session={sessionId}
-                conflict={conflict}
-                isSideBySide={!!shownBeside && conflict.path === file}
-                onSideBySide={(isOn) => {
-                  if (isOn && conflict.path !== file) openConflict(conflict)
-                  setSideBySide(isOn ? conflict.path : null)
-                }}
-              />
-            ))}
-            {conflicts.length === 0 && unsettled.length > 0 && shownConflicts.length === 0 && !browsed && (
-              <Banner
-                tone="warn"
-                action={
-                  !isStuck && (
-                    <Button size="sm" onPress={resolve}>
-                      Resolve
-                    </Button>
-                  )
-                }
-              >
-                {unsettled.length === 1 ? `${nameOf(unsettled[0].path)} has a conflict` : `${unsettled.length} files have conflicts`}. Fix {unsettled.length === 1 ? 'it' : 'them'} before committing.
-              </Banner>
+            {session && (
+              <>
+                {rebasable.length > 0 && (
+                  <Banner
+                    tone="warn"
+                    action={
+                      // While nothing else can be done, it is the main button.
+                      !isStuck && (
+                        <Button size="sm" isPending={rebaseNow.isPending} onPress={resolve}>
+                          {resolveLabel}
+                        </Button>
+                      )
+                    }
+                  >
+                    {rebasable.length === 1 ? `${nameOf(rebasable[0].path)} has` : `${rebasable.length} files have`} conflicting changes on {branch}
+                    {rebasable.length === 1 ? '' : `: ${rebasable.map(({ path }) => nameOf(path)).join(', ')}`}. Rebasing shows both versions in the text.
+                  </Banner>
+                )}
+                {inFoldersPlace.map(({ path }) => <FolderBar key={path} slug={slug} session={session.id} branch={branch} path={path} />)}
+                {shownConflicts.map((conflict) => (
+                  <ConflictBar
+                    key={conflict.path}
+                    slug={slug}
+                    session={session.id}
+                    conflict={conflict}
+                    isSideBySide={!!shownBeside && conflict.path === file}
+                    onSideBySide={(isOn) => {
+                      if (isOn && conflict.path !== file) openConflict(conflict)
+                      setSideBySide(isOn ? conflict.path : null)
+                    }}
+                  />
+                ))}
+                {conflicts.length === 0 && unsettled.length > 0 && shownConflicts.length === 0 && (
+                  <Banner
+                    tone="warn"
+                    action={
+                      !isStuck && (
+                        <Button size="sm" onPress={resolve}>
+                          Resolve
+                        </Button>
+                      )
+                    }
+                  >
+                    {unsettled.length === 1 ? `${nameOf(unsettled[0].path)} has a conflict` : `${unsettled.length} files have conflicts`}. Fix {unsettled.length === 1 ? 'it' : 'them'} before committing.
+                  </Banner>
+                )}
+              </>
             )}
             <div {...stylex.props(styles.source)}>
               {tab.body}
