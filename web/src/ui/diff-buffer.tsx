@@ -35,8 +35,6 @@ import { BESIDE, type FileLink, FileRow, FOLDS, NUMBERS, ROW_SPACE } from './fil
 import { keyRepeat, watchKeyRepeat } from './key-repeat'
 import { color, font, text } from './tokens.stylex'
 
-/** Set for a tab that lists files, where the row of the file at the top stays in sight. */
-const isList = Facet.define<boolean, boolean>({ combine: ([is]) => !!is })
 const GAP = 22
 /** How many more lines a gap shows on each side at a time. */
 const MORE = 10
@@ -75,7 +73,7 @@ class RowClass extends GutterMarker {
     this.elementClass = elementClass
   }
 }
-const rowClasses = { added: new RowClass('cm-diff-added'), removed: new RowClass('cm-diff-removed'), file: new RowClass('cm-diff-fileNumber') }
+const rowClasses: Partial<Record<BufferLine['kind'], RowClass>> = { added: new RowClass('cm-diff-added'), removed: new RowClass('cm-diff-removed'), file: new RowClass('cm-diff-fileNumber') }
 
 /** Where React draws a file's row; the same element for as long as the file is there. */
 class RowWidget extends WidgetType {
@@ -117,8 +115,8 @@ function rowsOf(sections: Section[]) {
 function gutterRows(rows: Map<number, BufferLine>) {
   const builder = new RangeSetBuilder<GutterMarker>()
   for (const [from, line] of rows) {
-    const { kind } = line
-    if (isMarked(line) && (kind === 'added' || kind === 'removed' || kind === 'file')) builder.add(from, from, rowClasses[kind])
+    const look = isMarked(line) && rowClasses[line.kind]
+    if (look) builder.add(from, from, look)
   }
   return builder.finish()
 }
@@ -146,7 +144,7 @@ const syntaxOf = ({ file, source }: Section, side: 'now' | 'before') =>
 /** Whether a line looks changed: that of a closed change only has a bar beside it. */
 const isMarked = ({ change }: BufferLine) => !change || change.isOpen
 
-const lineLooks = {
+const lineLooks: Partial<Record<BufferLine['kind'], Decoration>> = {
   added: Decoration.line({ class: 'cm-diff-added' }),
   removed: Decoration.line({ class: 'cm-diff-removed' }),
   note: Decoration.line({ class: 'cm-diff-note' }),
@@ -283,8 +281,8 @@ const drawing = (rowOf: ((path: string, isClosed?: boolean) => HTMLElement) | nu
       if (widget) all.push(section.isClosed ? Decoration.widget({ widget, side: 1 }).range(section.from) : Decoration.widget({ widget, block: true, side: -2 }).range(section.from))
       for (const { index, pos, isBelow } of gapsOf(section)) all.push(Decoration.widget({ widget: new GapWidget(section.file.path, index, showMore), block: true, side: isBelow ? 1 : -1 }).range(pos))
       for (const [pos, line] of rowsOf([section])) {
-        const { kind } = line
-        if (kind !== 'same' && isMarked(line)) all.push(lineLooks[kind].range(pos))
+        const look = isMarked(line) && lineLooks[line.kind]
+        if (look) all.push(look.range(pos))
       }
     }
     return Decoration.set(all, true)
@@ -411,8 +409,8 @@ const foldArrows = foldGutter({
 
 /** How high a file's row is. */
 const rowHeight = (editor: EditorView) => editor.defaultLineHeight + ROW_SPACE
-/** How much of the top a file's row covers. */
-const topHeight = (editor: EditorView) => (editor.state.facet(isList) ? rowHeight(editor) : 0)
+/** How much of the top a file's row covers: in a tab that lists files, the row of the file at the top stays in sight. */
+const topHeight = (editor: EditorView) => (editor.state.facet(isOneFileFacet) ? 0 : rowHeight(editor))
 /** How far from the top the cursor stays. The row of the file before a closed one covers only what is above the closed one's row. */
 function cursorMargin(editor: EditorView) {
   const { head } = editor.state.selection.main
@@ -900,7 +898,7 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
       unfolding.current = new Set(files.filter(({ isLoading }) => isLoading).map(({ path }) => path))
     }
     else if (what === 'closeAll') fold(new Set(files.map(({ path }) => path)), file.path)
-    else if (!isClosed !== (what === 'close')) return false
+    else if (!!isClosed === (what === 'close')) return false
     else toggle(file.path)
     return true
   })
@@ -911,14 +909,13 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     const sections = editor.state.field(sectionsIn)
     const top = editor.scrollDOM.scrollTop
     const { from } = editor.lineBlockAtHeight(top)
-    const at = sections.findLastIndex((s) => s.from <= from)
-    if (at < 0) return setStuck(null)
-    if (sections[at].isClosed || editor.lineBlockAt(sections[at].from).top >= top) return setStuck(null)
-    const next = sections[at + 1]
+    const section = sectionAt(sections, from)
+    if (!section || section.isClosed || editor.lineBlockAt(section.from).top >= top) return setStuck(null)
+    const next = sections.find((s) => s.from > from)
     const height = rowHeight(editor)
     const room = next ? editor.lineBlockAt(next.from).top - top : height
     const shift = Math.min(0, Math.round(room - height))
-    const { path } = sections[at].file
+    const { path } = section.file
     setStuck((old) => (old?.path === path && old.shift === shift ? old : { path, shift, scroller: editor.scrollDOM }))
   }
   const scrolled = useEffectEvent(stick)
@@ -928,9 +925,10 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     const sections = editor.state.field(sectionsIn)
     const top = back.current && posOf(sections, back.current.view.top)
     if (top === null) return
-    if (sections.some(({ from }) => from === top)) {
+    const section = sections.find(({ from }) => from === top)
+    if (section) {
       const block = editor.lineBlockAt(top)
-      const covered = sections.some(({ from, isClosed }) => isClosed && from === top) ? 0 : topHeight(editor)
+      const covered = section.isClosed ? 0 : topHeight(editor)
       // What is above the text can still be loading, and grow.
       editor.scrollDOM.scrollTop = block.top + Math.min(back.current?.view.above ?? 0, Math.max(0, block.height - covered))
       return
@@ -1009,7 +1007,6 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     takeKeys(openAtTop),
     reading.of(readOnly === undefined ? [] : readOnlyText(readOnly)),
     undoing.of(changes(() => null)),
-    isList.of(!isOneFile),
     isOneFileFacet.of(isOneFile),
     EditorView.scrollMargins.of((editor) => ({ top: cursorMargin(editor) })),
     vimMode.of(vimKeys ? vim() : []),

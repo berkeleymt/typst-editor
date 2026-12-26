@@ -87,8 +87,11 @@ export function showMoreIn(files: BufferFile[], path: string, gap: number, lines
 /** The parts after an edit in one of them, which stays all there. */
 export function partsAfter(source: string, parts: Parts, edits: { at: number; remove: number; insert: string }[]): Parts {
   if (parts === 'all') return 'all'
-  const start = (from: number, { at, remove, insert }: (typeof edits)[number]) => (from <= at ? from : Math.max(from - at - remove, 0) + at + insert.length)
-  const end = (to: number, { at, remove, insert }: (typeof edits)[number]) => (to < at ? to : Math.max(to - at - remove, 0) + at + insert.length)
+  type Edit = (typeof edits)[number]
+  const past = (pos: number, { at, remove, insert }: Edit) => at + insert.length + Math.max(pos - at - remove, 0)
+  // What is typed right at either end is in the part.
+  const start = (from: number, edit: Edit) => (from <= edit.at ? from : past(from, edit))
+  const end = (to: number, edit: Edit) => (to < edit.at ? to : past(to, edit))
   return joined(source, parts.map(({ from, to }) => ({ from: edits.reduce(start, from), to: edits.reduce(end, to) })))
 }
 

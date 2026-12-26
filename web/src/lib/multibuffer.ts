@@ -76,14 +76,12 @@ function lineChanges(old: Section[], next: Section[]): Change[] {
   }
   drop(old.length)
 
-  // The last line has no line break after it in the buffer.
-  const end = at - 1
+  // The last line has no line break after it in the buffer, so a change there takes the one above it instead. Only the first line has none above.
   const last = changes.at(-1)
-  if (at > 0 && last?.to === at) {
-    if (last.from === at) Object.assign(last, { from: end, to: end, insert: `\n${last.insert.slice(0, -1)}` })
-    else if (last.insert) Object.assign(last, { to: end, insert: last.insert.slice(0, -1) })
-    else Object.assign(last, { from: Math.max(last.from - 1, 0), to: end })
-  } else if (at === 0 && last) last.insert = last.insert.slice(0, -1)
+  if (last?.to === at) {
+    const above = last.from > 0 ? '\n' : ''
+    Object.assign(last, { from: last.from - above.length, to: Math.max(at - 1, 0), insert: last.insert && above + last.insert.slice(0, -1) })
+  }
   return changes
 }
 

@@ -11,13 +11,20 @@ const plain = (text: string): Span[] => [{ text, changed: false }]
 /** The changed lines after this many characters of them are shown without their changed words, so that a big rewritten file doesn't freeze the page. */
 const MAX_COMPARED = 200_000
 
-/** Compares two texts line by line, marking the changed words of lines that were edited. Side by side, `compareParts` keeps the most lines level. */
-export function diffRows(before: string, after: string, compare: typeof compareLines | typeof compareParts = compareLines): DiffRow[] {
-  const rows: DiffRow[] = []
+/** A run of lines that are the same on both sides, or of old ones and the new ones that took their place. */
+export type DiffBlock = { same: boolean; before: Line[]; after: Line[] }
+
+/** Compares two texts line by line, marking the changed words of lines that were edited. */
+export function diffBlocks(before: string, after: string, compare: typeof compareLines | typeof compareParts = compareLines): DiffBlock[] {
+  const blocks: DiffBlock[] = []
   const [old, next] = [linesOf(before), linesOf(after)]
   let [i, j, compared] = [0, 0, 0]
+  const add = (same: boolean, before: Span[][], after: Span[][]) => {
+    if (before.length + after.length > 0) blocks.push({ same, before: before.map((spans) => ({ number: ++i, spans })), after: after.map((spans) => ({ number: ++j, spans })) })
+  }
   const keep = (until: number) => {
-    for (; i < until; i++, j++) rows.push({ same: true, before: { number: i + 1, spans: plain(old[i]) }, after: { number: j + 1, spans: plain(next[j]) } })
+    const same = old.slice(i, until).map(plain)
+    add(true, same, same)
   }
   for (const { fromA, toA, fromB, toB } of compare(old, next)) {
     keep(fromA)
@@ -25,16 +32,15 @@ export function diffRows(before: string, after: string, compare: typeof compareL
     const isEdited = removed.length > 0 && added.length > 0
     if (isEdited) compared += [...removed, ...added].reduce((n, line) => n + line.length, 0)
     const words = isEdited && compared <= MAX_COMPARED ? compareWords(removed, added) : { before: removed.map(plain), after: added.map(plain) }
-    for (let n = 0; n < Math.max(removed.length, added.length); n++) {
-      const row: DiffRow = { same: false }
-      if (n < removed.length) row.before = { number: ++i, spans: words.before[n] }
-      if (n < added.length) row.after = { number: ++j, spans: words.after[n] }
-      rows.push(row)
-    }
+    add(false, words.before, words.after)
   }
   keep(old.length)
-  return rows
+  return blocks
 }
+
+/** The same as rows, with both sides of a block next to each other. Side by side, `compareParts` keeps the most lines level. */
+export const diffRows = (before: string, after: string, compare: typeof compareLines | typeof compareParts = compareLines): DiffRow[] =>
+  diffBlocks(before, after, compare).flatMap(({ same, before, after }) => Array.from({ length: Math.max(before.length, after.length) }, (_, n) => ({ same, before: before[n], after: after[n] })))
 
 /** Lines `from` to `to`, counted from 0 and without the last, that took the place of `old_from` to `old_to`. */
 export type ChangedLines = { from: number; to: number; old_from: number; old_to: number }

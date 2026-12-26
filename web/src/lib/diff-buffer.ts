@@ -1,7 +1,7 @@
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
-import { type ChangedLines, diffRows, type DiffRow, type Line } from './diff-rows'
+import { type ChangedLines, diffBlocks, type Line } from './diff-rows'
 import { isLive, type Parts, partsOf, type Shown } from './excerpts'
 import type { TextId } from './view'
 
@@ -110,29 +110,18 @@ function allLinesOf(file: BufferFile, source: string, isOpen: (lines: ChangedLin
   const lines: BufferLine[] = []
   const changes: Change[] = []
   let [now, old] = [0, 0]
-  let run: DiffRow[] = []
-  const endRun = () => {
-    if (run.length === 0) return
-    const [removed, added] = [run.flatMap(({ before }) => before ?? []), run.flatMap(({ after }) => after ?? [])]
-    const place = { from: now, to: (now += added.length), old_from: old, old_to: (old += removed.length) }
-    const change: Change = { lines: place, removed: [], isOpen: file.kind === 'deleted' || isOpen(place) }
-    change.removed = removed.map((line) => ({ ...lineOf(line, 'removed'), change }))
-    changes.push(change)
-    if (change.isOpen) lines.push(...change.removed)
-    lines.push(...added.map((line) => ({ ...lineOf(line, 'added'), change })))
-    run = []
-  }
-  for (const row of diffRows(oldTextOf(file), source)) {
-    if (!row.same) {
-      run.push(row)
+  for (const { same, before, after } of diffBlocks(oldTextOf(file), source)) {
+    const place = { from: now, to: (now += after.length), old_from: old, old_to: (old += before.length) }
+    if (same) {
+      lines.push(...after.map((line) => lineOf(line, 'same')))
       continue
     }
-    endRun()
-    now++
-    old++
-    if (row.after) lines.push(lineOf(row.after, 'same'))
+    const change: Change = { lines: place, removed: [], isOpen: file.kind === 'deleted' || isOpen(place) }
+    change.removed = before.map((line) => ({ ...lineOf(line, 'removed'), change }))
+    changes.push(change)
+    if (change.isOpen) lines.push(...change.removed)
+    lines.push(...after.map((line) => ({ ...lineOf(line, 'added'), change })))
   }
-  endRun()
   // After its last line break, a text has one more line to type in.
   if (file.kind !== 'deleted' && (source === '' || source.endsWith('\n'))) lines.push({ kind: 'same', text: '', number: now + 1, words: [] })
   return { lines, changes }
