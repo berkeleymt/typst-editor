@@ -135,15 +135,20 @@ const look = EditorView.theme({
   '.cm-diagnostic-warning': { color: color.warn },
 
   // Other people's cursors.
-  '.cm-colleagues': { pointerEvents: 'none' },
-  '.cm-colleague': { width: '2px', marginLeft: '-1px' },
+  '.cm-colleagues': { width: '100%', pointerEvents: 'none' },
+  '.cm-colleagueRow': { width: '100%' },
+  '.cm-colleague': { position: 'absolute', insetBlock: '0', left: 'calc(var(--left) - 1px)', width: '2px', backgroundColor: 'var(--color)' },
+  '.cm-colleagueLabel': { position: 'absolute', bottom: '100%', display: 'flex', width: '100%' },
+  // What is left of the name, which gives way to keep the name inside the editor.
+  '.cm-colleagueLabel::before': { content: '""', flex: '0 1 calc(var(--left) - 1px)' },
   '.cm-colleagueName': {
-    position: 'absolute',
-    bottom: '100%',
-    left: '0',
+    flexShrink: '0',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
     padding: '1px 5px',
     borderRadius: '4px 4px 4px 0',
-    backgroundColor: 'inherit',
+    backgroundColor: 'var(--color)',
     fontFamily: font.ui,
     fontSize: text.micro,
     fontWeight: '550',
@@ -152,7 +157,8 @@ const look = EditorView.theme({
     color: color.panel,
   },
   // Above the first line it would be cut off, or be over a file's row.
-  '.cm-colleagueAtTop > .cm-colleagueName': { top: '100%', bottom: 'auto', borderRadius: '0 4px 4px 4px' },
+  '.cm-colleagueAtTop > .cm-colleagueLabel': { top: '100%', bottom: 'auto' },
+  '.cm-colleagueAtTop .cm-colleagueName': { borderRadius: '0 4px 4px 4px' },
 })
 
 export const codeColors = HighlightStyle.define([
