@@ -147,6 +147,11 @@ export class Server {
 
   /** Pushes a commit for each of these sets of files to the repository from outside the editor; `null` deletes a file. */
   push(repo: string, ...commits: Record<string, string | Buffer | null>[]) {
+    this.pushTo(repo, 'main', commits)
+  }
+
+  /** Commits each of these sets of files on top of `main`, and pushes the last commit as this branch. */
+  private pushTo(repo: string, branch: string, commits: Record<string, string | Buffer | null>[]) {
     const work = this.workTree(repo)
     if (git(work, 'ls-remote', 'origin', 'main').length > 0) git(work, 'pull', '-q', 'origin', 'main')
     for (const files of commits) {
@@ -161,7 +166,7 @@ export class Server {
       git(work, 'add', '-A')
       git(work, 'commit', '-q', '-m', `Change ${Object.keys(files).join(', ')}`)
     }
-    git(work, 'push', '-q', 'origin', 'main')
+    git(work, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`)
   }
 
   /**
@@ -182,13 +187,8 @@ export class Server {
 
   /** Pushes a commit with these files to a new branch that starts at the head of `main`. */
   pushBranch(repo: string, name: string, files: Record<string, string>) {
-    const start = git(this.remote(repo), 'rev-parse', 'main').toString().trim()
-    this.push(repo, files)
-    git(this.remote(repo), 'branch', name, 'main')
-    git(this.remote(repo), 'update-ref', 'refs/heads/main', start)
-    const work = this.workTree(repo)
-    git(work, 'fetch', '-q', 'origin')
-    git(work, 'reset', '-q', '--hard', start)
+    this.pushTo(repo, name, [files])
+    git(this.workTree(repo), 'reset', '-q', '--hard', 'origin/main')
   }
 
   deleteBranch(repo: string, name: string) {
@@ -202,14 +202,18 @@ export class Server {
 
   /** Makes the repository refuse every push with this message, as branch protection does. */
   refusePushes(repo: string, message: string) {
-    mkdirSync(join(this.remote(repo), 'hooks'), { recursive: true })
-    writeFileSync(this.pushHook(repo), `#!/bin/sh\necho '${message}'\nexit 1\n`, { mode: 0o755 })
+    this.onPush(repo, `echo '${message}'\nexit 1`)
   }
 
   /** Makes the repository take its time over every push. */
   holdPushes(repo: string) {
+    this.onPush(repo, 'sleep 5')
+  }
+
+  /** Has the repository run this shell script before it takes a push. */
+  private onPush(repo: string, script: string) {
     mkdirSync(join(this.remote(repo), 'hooks'), { recursive: true })
-    writeFileSync(this.pushHook(repo), '#!/bin/sh\nsleep 5\n', { mode: 0o755 })
+    writeFileSync(this.pushHook(repo), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
   }
 
   acceptPushes(repo: string) {

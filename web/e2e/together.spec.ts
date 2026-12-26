@@ -362,19 +362,20 @@ test('text typed right before the page loads another file is not lost', async ({
   await expectText([alice], 'main.typ', 'Alpha new\nBravo\nCharlie')
 })
 
-for (const change of ['renamed', 'deleted'] as const) {
+const LATE = 'Alpha late\nBravo\nCharlie'
+for (const { change, make, isKept } of [
+  { change: 'renamed', make: (alice: Person) => alice.rename('main.typ', 'moved.typ'), isKept: (alice: Person) => expect.poll(() => alice.savedText('moved.typ')).toBe(LATE) },
+  // Shown to Bob, as for text typed offline.
+  { change: 'deleted', make: (alice: Person) => alice.remove('main.typ'), isKept: (_: Person, bob: Person) => expect.poll(() => bob.leftovers()).toEqual([{ path: 'main.typ', text: LATE }]) },
+]) {
   test(`text on its way when a colleague ${change} the file is not lost`, async ({ startSession }) => {
     const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
     await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
     bob.network.goSilent()
     await bob.typeAtEndOf(1, ' late')
-    if (change === 'renamed') await alice.rename('main.typ', 'moved.typ')
-    else await alice.remove('main.typ')
+    await make(alice)
     bob.network.recover()
-    const text = 'Alpha late\nBravo\nCharlie'
-    if (change === 'renamed') await expect.poll(() => alice.savedText('moved.typ')).toBe(text)
-    // Shown to Bob, as for text typed offline.
-    else await expect.poll(() => bob.leftovers()).toEqual([{ path: 'main.typ', text }])
+    await isKept(alice, bob)
   })
 }
 
@@ -516,17 +517,18 @@ test('the page says saved when the autosave happened while offline', async ({ st
   await bob.seesSaved()
 })
 
-for (const back of ['made again', 'brought back'] as const) {
+for (const { back, bring, joined } of [
+  { back: 'made again', bring: (alice: Person) => alice.replace('main.typ', 'New'), joined: /^(New offline| offlineNew)$/ },
+  { back: 'brought back', bring: (alice: Person) => alice.discard('main.typ'), joined: /^Alpha offline\nBravo\nCharlie$/ },
+]) {
   test(`edits made offline to a file that was deleted and ${back} join it, as it is the same file`, async ({ startSession }) => {
     const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
     await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
     await bob.goOffline()
     await bob.typeAtEndOf(1, ' offline')
     await alice.remove('main.typ')
-    if (back === 'made again') await alice.replace('main.typ', 'New')
-    else await alice.discard('main.typ')
+    await bring(alice)
     await bob.goOnline()
-    const joined = back === 'made again' ? /^(New offline| offlineNew)$/ : /^Alpha offline\nBravo\nCharlie$/
     await expect.poll(() => bob.text()).toMatch(joined)
     await expect.poll(() => alice.savedText('main.typ')).toMatch(joined)
     expect(await bob.leftoversHere('main.typ')).toEqual([])

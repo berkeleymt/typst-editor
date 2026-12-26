@@ -1,13 +1,8 @@
 /** Settling a file that changed both here and on main. */
 import type { Page } from '@playwright/test'
 
+import { lines } from './support/documents.ts'
 import { expect, expectText, test } from './support/fixtures.ts'
-
-const lines = (...changed: [number, string][]) => {
-  const all = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)
-  for (const [number, text] of changed) all[number - 1] = text
-  return all.join('\n')
-}
 
 const conflict = (mine: string, theirs: string) => `<<<<<<< This session\n${mine}\n=======\n${theirs}\n>>>>>>> main`
 const rebase = (page: Page) => page.getByRole('button', { name: 'Rebase onto main' }).first()
