@@ -563,7 +563,8 @@ function Workspace({ slug }: { slug: string }) {
       openTab(tab)
       return tab.id
     }
-    show(named?.files.find(({ id }) => id === key)?.path ?? key)
+    // The key is the file's id, or its name if it has none.
+    show(locate<FileRef>({ path: key, id: key }).path)
     return list.active?.id
   }
   // Before the editor of a new version takes over, so that the place in the old one is known.

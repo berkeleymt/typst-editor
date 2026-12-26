@@ -145,10 +145,36 @@ test('the preview is kept on a renamed file after a reload that only reads', asy
   await page.reload()
   await expect(alice.fileRow('main.typ')).toBeVisible()
   await expect(alice.preview).toContainText('Main', LOADING)
+})
 
-  // Once it is committed, the branch has the new name too.
+test('the preview is kept on a file whose rename is committed while only reading', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('main.typ')
+  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
+  await alice.fileRow('other.typ').click()
+  await alice.chooseFromMore('Stop editing')
+  await bob.rename('main.typ', 'intro.typ')
   await bob.commit('Rename')
   await page.reload()
   await expect(alice.fileRow('intro.typ')).toBeVisible()
+  await expect(alice.preview).toContainText('Main', LOADING)
+})
+
+test('going back while only reading opens a file by its name in the branch', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ ...FILES, 'third.typ': 'Third' }, 'Alice', 'Bob')
+  const { page } = alice
+  await alice.open('other.typ')
+  await alice.chooseFromMore('Stop editing')
+  await bob.rename('main.typ', 'intro.typ')
+  await page.reload()
+  await alice.fileRow('main.typ').click()
+  await expect(page).toHaveURL(/main\.typ/)
+  await alice.content.getByText('The last line of it.').click()
+  await alice.fileRow('third.typ').click()
+  await expect(page).toHaveURL(/third\.typ/)
+  await expect(page.getByRole('tab', { name: 'main.typ' })).toHaveCount(0)
+  await page.keyboard.press('Control+Alt+-')
+  await expect(page).toHaveURL(/main\.typ/)
   await expect(alice.preview).toContainText('Main', LOADING)
 })
