@@ -157,21 +157,14 @@ impl App {
     /// Starts the server and waits for it to come up.
     pub async fn launch(&mut self) {
         self.spawn_server();
-        let started = Instant::now();
-        loop {
-            let log = self.log();
-            if log.contains("listening on")
+        let is_up = eventually(async || {
+            self.log().contains("listening on")
                 && reqwest::get(format!("{}/readyz", self.url))
                     .await
                     .is_ok_and(|r| r.status().is_success())
-            {
-                return;
-            }
-            if started.elapsed() > SOON {
-                panic!("the server did not come up:\n{log}");
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        })
+        .await;
+        assert!(is_up, "the server did not come up:\n{}", self.log());
     }
 
     /// Kills the server without warning, as a crash or a node drain would.

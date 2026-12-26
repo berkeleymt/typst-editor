@@ -81,13 +81,12 @@ impl Remote {
             .find_reference("refs/heads/main")
             .ok()
             .map(|r| r.peel_to_commit().unwrap());
-        let mut tree = parent.as_ref().map(|c| c.tree().unwrap());
+        let mut index = git2::Index::new().unwrap();
+        if let Some(parent) = &parent {
+            index.read_tree(&parent.tree().unwrap()).unwrap();
+        }
         for (path, content) in files {
             let blob = repo.blob(content).unwrap();
-            let mut index = git2::Index::new().unwrap();
-            if let Some(tree) = &tree {
-                index.read_tree(tree).unwrap();
-            }
             index
                 .add(&git2::IndexEntry {
                     ctime: git2::IndexTime::new(0, 0),
@@ -104,12 +103,8 @@ impl Remote {
                     path: path.as_bytes().to_vec(),
                 })
                 .unwrap();
-            tree = Some(repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap());
         }
-        let tree = tree.unwrap_or_else(|| {
-            let empty = repo.treebuilder(None).unwrap().write().unwrap();
-            repo.find_tree(empty).unwrap()
-        });
+        let tree = repo.find_tree(index.write_tree_to(&repo).unwrap()).unwrap();
         let who = Signature::now(author, "else@example.org").unwrap();
         add_commit(&repo, &who, message, &tree)
     }

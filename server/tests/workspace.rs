@@ -28,8 +28,7 @@ async fn pressing_edit_puts_everyone_in_the_same_session() {
     app.workspace("docs", FILES).await;
     let mut people = Vec::new();
     for name in ["ada", "grace", "edsger", "barbara", "alan", "margaret"] {
-        app.idp.person(name, &[STAFF]);
-        people.push(app.sign_in(name).await);
+        people.push(app.staff(name).await);
     }
 
     // All six press Edit at the same moment.
@@ -1159,8 +1158,7 @@ async fn the_files_each_file_uses_are_read_from_its_source() {
         ("packages/logo/2.0.0/lib.typ", "#let logo = 1\n"),
     ];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let committed = json!({
         "guide.typ": ["data/rooms.csv", "lib/style.typ"],
         "lib/style.typ": ["lib/colors.typ"],

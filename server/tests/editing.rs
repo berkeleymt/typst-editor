@@ -58,10 +58,8 @@ async fn what_one_person_types_and_deletes_reaches_the_other_and_is_saved() {
 async fn a_duplicate_has_what_was_just_typed_and_replaces_nothing() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    app.idp.person("grace", &[STAFF]);
-    let ada = app.sign_in("ada").await;
-    let grace = app.sign_in("grace").await;
+    let ada = app.staff("ada").await;
+    let grace = app.staff("grace").await;
     let session = ada.start_session("docs").await;
     let graces = grace.session("docs", &session.id);
 
