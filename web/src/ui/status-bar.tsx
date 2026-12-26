@@ -51,7 +51,14 @@ export function StatusItem({ href, isNewWindow, children }: { href?: string; isN
 const problemText = {
   offline: 'Disconnected. Keep this tab open to send your edits.',
   'signed-out': 'You were signed out. Keep this tab open and sign in again to send your edits.',
+  updated: 'The editor was updated. Reload to send your edits.',
 }
+
+export const StatusButton = ({ onPress, children }: { onPress: () => void; children: ReactNode }) => (
+  <Button onPress={onPress} className={(s) => cls(styles.item, s.isHovered && styles.hovered, s.isFocusVisible && shared.focus)}>
+    {children}
+  </Button>
+)
 
 /** Why edits aren't being saved. */
 export const SyncProblem = ({ state }: { state: keyof typeof problemText }) => (

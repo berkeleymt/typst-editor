@@ -70,7 +70,7 @@ import { nextChange, previousChange, toggleAllChanges, toggleChangeAtCursor } fr
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
-import { Problems, StatusBar, StatusItem, StatusSpace, SyncProblem, UsedBy, VimMode } from '@/ui/status-bar'
+import { Problems, StatusBar, StatusButton, StatusItem, StatusSpace, SyncProblem, UsedBy, VimMode } from '@/ui/status-bar'
 import { shared } from '@/ui/styles'
 import { toast, toastError } from '@/ui/toast'
 import { color, radius } from '@/ui/tokens.stylex'
@@ -1234,10 +1234,11 @@ function Workspace({ slug }: { slug: string }) {
         }
         status={
           <StatusBar roomy>
-            {sessionId && (connection === 'offline' || connection === 'signed-out') && <SyncProblem state={connection} />}
+            {sessionId && (connection === 'offline' || connection === 'signed-out' || connection === 'updated') && <SyncProblem state={connection} />}
             {sessionId && connection === 'signed-out' && (
               <StatusItem isNewWindow href={`/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`}>Sign in</StatusItem>
             )}
+            {connection === 'updated' && <StatusButton onPress={() => void socket?.reload()}>Reload</StatusButton>}
             {vim && ((address && !file) || textFile) && <VimMode mode={vimMode} />}
             <Problems problems={problems} file={file} onOpen={openProblem} hrefOf={hrefOfProblem} />
             <StatusSpace />

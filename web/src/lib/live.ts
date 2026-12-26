@@ -40,12 +40,20 @@ function writeId(encoder: encoding.Encoder, id: string) {
   )
 }
 
+/** The server closes the socket of a page from another build with this. `server/src/api/live.rs` has the same number. */
+const UPDATED = 4001
+
+/** Which build this page is from. Vite names the script by its contents, so another build has another one. */
+const BUILD = document.querySelector('script[type="module"][src^="/assets/"]')?.getAttribute('src') ?? ''
+
 export type Connection =
   | 'connecting'
   | 'connected'
   | 'offline'
   /** Nobody is signed in here any more; it connects once someone is. */
   | 'signed-out'
+  /** The server has another build of the app than this page, which can't connect any more. */
+  | 'updated'
   /** This person can't edit here any more; nothing more can be sent. */
   | 'ended'
 
@@ -287,7 +295,7 @@ export class SessionSocket extends Emitter {
   }
 
   private connect() {
-    const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + this.url('live'))
+    const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + `${this.url('live')}&build=${encodeURIComponent(BUILD)}`)
     ws.binaryType = 'arraybuffer'
     this.ws = ws
 
@@ -319,8 +327,12 @@ export class SessionSocket extends Emitter {
         this.emit()
       }
     }
-    ws.onclose = () => {
+    ws.onclose = ({ code }) => {
       if (this.ws !== ws) return
+      if (code === UPDATED) {
+        this.disconnect()
+        return this.setConnection('updated')
+      }
       // Back off up to 10 s between attempts.
       this.lost(Math.min(10_000, 500 * 2 ** this.retry++))
       // The socket can't say why it closed.
@@ -550,7 +562,7 @@ export class SessionSocket extends Emitter {
       else if (!workspace.body) return
       else if (workspace.body.role === 'view') this.end('read-only')
       else if (!workspace.body.sessions.some(({ id }: { id: string }) => id === this.sessionId)) this.end('discarded')
-      else if (!this.ws) this.setConnection('offline')
+      else if (!this.ws && this.connection !== 'updated') this.setConnection('offline')
     } catch {
       // Not reachable: the next attempt to connect asks again.
     }
@@ -626,6 +638,16 @@ export class SessionSocket extends Emitter {
     const [url, body] = [this.url('edits'), this.unsentEdits()]
     navigator.serviceWorker?.controller?.postMessage({ url, edits: body })
     fetch(url, { method: 'POST', body, keepalive: true }).catch(() => {})
+  }
+
+  /** Loads the page again, for a new build. If the unsent edits can't be sent first, the browser asks before it leaves. */
+  async reload() {
+    const typed = this.unsent().map((document) => ({ document, made: document.made }))
+    if (typed.length > 0) {
+      const sent = await fetch(this.url('edits'), { method: 'POST', body: this.unsentEdits() }).catch(() => null)
+      if (sent?.ok) for (const { document, made } of typed) document.stored = made
+    }
+    location.reload()
   }
 
   /** Nothing more can be sent: what is unsent is left for the person to copy. */

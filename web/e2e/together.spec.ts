@@ -326,6 +326,36 @@ test('offline edits survive a restart and a commit of another file', async ({ st
   await expectText([bob], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })
 
+test('a page from before an update asks for a reload, and loses nothing typed there', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('other.typ')])
+  try {
+    await server.update()
+    const updated = alice.page.getByText('The editor was updated.')
+    for (const { page } of [alice, bob]) await expect(page.getByText('The editor was updated.')).toBeVisible()
+    await alice.typeAtEndOf(1, ' reloaded')
+    await bob.typeAtEndOf(1, ' closed')
+
+    let isAsked = false
+    alice.page.on('dialog', (dialog) => {
+      isAsked = true
+      void dialog.accept()
+    })
+    await alice.page.getByRole('button', { name: 'Reload', exact: true }).click()
+    await expect(updated).toHaveCount(0)
+    await expectText([alice], 'main.typ', 'Alpha reloaded\nBravo\nCharlie')
+    expect(isAsked).toBe(false)
+    await alice.typeAtEndOf(1, ' again')
+    await expectText([alice], 'main.typ', 'Alpha reloaded again\nBravo\nCharlie')
+
+    await bob.page.close()
+    await expect.poll(() => alice.savedText('other.typ')).toBe('Other closed')
+  } finally {
+    await server.kill()
+    await server.start()
+  }
+})
+
 test('offline edits sync after moving on to another file', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('other.typ')])
