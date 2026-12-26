@@ -32,12 +32,9 @@ export function conflictsIn(lines: Iterable<string>): Marked[] {
 /** The text for Typst, with this session's side of each conflict. In Typst code the rest of one is comments, so that every line keeps its number. */
 export function mineOnly(text: string, isCode: boolean): string {
   if (!text.includes('<'.repeat(SIZE))) return text
-  const raw = text.split('\n')
-  const conflicts = conflictsIn(raw)
-  if (conflicts.length === 0) return text
-  const lines: (string | null)[] = raw
+  const lines: (string | null)[] = text.split('\n')
   const instead = isCode ? '//' : null
-  for (const { mine, between, theirs } of conflicts) {
+  for (const { mine, between, theirs } of conflictsIn(text.split('\n'))) {
     lines[mine - 1] = instead
     lines.fill(instead, between - 1, theirs)
   }
