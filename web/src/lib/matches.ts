@@ -15,15 +15,16 @@ export function matchesIn(text: string, { words, matchCase, wholeWord }: Words):
   const source = matchCase ? text : lower(text)
   // `İ` becomes longer.
   const places = source.length === text.length ? null : placesIn(text)
+  const inText = (at: number) => (places ? places[at] : at)
+  const joins = (a: string | undefined, b: string | undefined) => isWord(a) && isWord(b)
+  const isWhole = (at: number, end: number) => !joins(lastOf(source.slice(Math.max(at - 2, 0), at)), firstOf(look)) && !joins(lastOf(look), firstOf(source.slice(end, end + 2)))
   const matches: FrozenRange[] = []
   let at = source.indexOf(look)
   while (at >= 0) {
     const end = at + look.length
-    const joins = (a: string | undefined, b: string | undefined) => isWord(a) && isWord(b)
-    const isWhole = () => !joins(lastOf(source.slice(Math.max(at - 2, 0), at)), firstOf(look)) && !joins(lastOf(look), firstOf(source.slice(end, end + 2)))
-    const isMatch = !wholeWord || isWhole()
-    if (isMatch) matches.push(places ? { from: places[at], to: places[end - 1] + 1 } : { from: at, to: end })
-    // Matches don't overlap; what isn't one may still have one inside it.
+    const isMatch = !wholeWord || isWhole(at, end)
+    if (isMatch) matches.push({ from: inText(at), to: inText(end - 1) + 1 })
+    // What is no whole word can have one that starts inside it.
     at = source.indexOf(look, isMatch ? end : at + 1)
   }
   return matches

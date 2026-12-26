@@ -113,12 +113,13 @@ function drawn({ state }: EditorView): { selected: DecorationSet; carets: Caret[
     const user = userFrom(sent)
     const attributes = { style: `background-color: ${user.colorLight}` }
     for (const { from, to } of selected) {
-      const last = state.doc.lineAt(to).number
-      for (let line = state.doc.lineAt(from); ; line = state.doc.line(line.number + 1)) {
+      const [first, last] = [state.doc.lineAt(from).number, state.doc.lineAt(to).number]
+      // The lines between the first and the last are selected whole.
+      for (let n = first + 1; n < last; n++) all.push(Decoration.line({ attributes, class: 'cm-colleagueLines' }).range(state.doc.line(n).from))
+      for (const n of new Set([first, last])) {
+        const line = state.doc.line(n)
         const [start, end] = [Math.max(from, line.from), Math.min(to, line.to)]
-        if (line.from > from && line.number < last) all.push(Decoration.line({ attributes, class: 'cm-colleagueLines' }).range(line.from))
-        else if (start < end) all.push(Decoration.mark({ attributes, class: 'cm-colleagueText' }).range(start, end))
-        if (line.number === last) break
+        if (start < end) all.push(Decoration.mark({ attributes, class: 'cm-colleagueText' }).range(start, end))
       }
     }
     if (head !== null) carets.push({ user, at: head, side: isForward ? -1 : 1, isAtTop: tops.has(state.doc.lineAt(head).from) })
@@ -147,10 +148,9 @@ class Colleagues {
   }
 
   private follow() {
-    const now = new Set(this.view.state.field(sectionsIn).flatMap(({ file }) => liveOf(file)?.awareness ?? []))
-    for (const awareness of this.followed) if (!now.has(awareness)) awareness.off('change', this.changed)
-    for (const awareness of now) if (!this.followed.has(awareness)) awareness.on('change', this.changed)
-    this.followed = now
+    for (const awareness of this.followed) awareness.off('change', this.changed)
+    this.followed = new Set(this.view.state.field(sectionsIn).flatMap(({ file }) => liveOf(file)?.awareness ?? []))
+    for (const awareness of this.followed) awareness.on('change', this.changed)
   }
 
   update({ view, state, startState, transactions, changes }: ViewUpdate) {
