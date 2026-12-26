@@ -32,3 +32,14 @@ export function locator(session: SessionView | undefined, isEditing: boolean): L
     return path === file.path && id === file.id ? file : { ...file, path, id }
   }
 }
+
+/** What `writeFileRef` saved. Without an id if it was saved before files had them. */
+export function readFileRef(storage: Storage, key: string): FileRef | null {
+  const [path, id] = storage.getItem(key)?.split('\n') ?? []
+  return path ? { path, id } : null
+}
+
+export function writeFileRef(storage: Storage, key: string, file: FileRef | null) {
+  if (file) storage.setItem(key, [file.path, file.id].filter(Boolean).join('\n'))
+  else storage.removeItem(key)
+}

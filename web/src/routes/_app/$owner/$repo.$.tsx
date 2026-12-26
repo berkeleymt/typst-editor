@@ -37,7 +37,7 @@ import { Loading } from '@/history/notes'
 import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, locatedAt, readAddress, searchOf, type Show, type Words, writeAddress } from '@/lib/address'
 import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
-import { type FileRef, idAt, isSameFile, locator } from '@/lib/file-ids'
+import { type FileRef, idAt, isSameFile, locator, readFileRef, writeFileRef } from '@/lib/file-ids'
 import { searchAgain } from '@/lib/found'
 import { filesAtQuery, filesOf, type HistoryFilter, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
@@ -486,28 +486,21 @@ function Workspace({ slug }: { slug: string }) {
 
   // The preview follows the open file unless it is kept on one. Beside an image or anything else without pages, it stays on the last document.
   const pinKey = `typst-editor:main:${slug}`
-  const [pinnedTo, setPinned] = useState<FileRef | null>(() => {
-    const [path, id] = localStorage.getItem(pinKey)?.split('\n') ?? []
-    return path ? { path, id } : null
-  })
-  const pinned = useMemo(() => pinnedTo && locate(pinnedTo), [pinnedTo, locate])
-  useEffect(() => {
-    if (pinned) localStorage.setItem(pinKey, [pinned.path, ...(pinned.id ? [pinned.id] : [])].join('\n'))
-    else localStorage.removeItem(pinKey)
-  }, [pinKey, pinned])
+  const [pinned, setPinned] = useState(() => readFileRef(localStorage, pinKey))
+  // One saved without an id gets it here, before the file has another name.
+  const pinnedNow = pinned && locate(pinned)
+  if (pinnedNow !== pinned) setPinned(pinnedNow)
+  useEffect(() => writeFileRef(localStorage, pinKey, pinned), [pinKey, pinned])
   const lastKey = `typst-editor:previewed:${slug}`
-  const [previewed, setPreviewed] = useState<FileRef | null>(() => {
-    const path = sessionStorage.getItem(lastKey)
-    return path ? { path } : null
-  })
-  const lastPreviewed = previewed && locate(previewed).path
+  const [previewed, setPreviewed] = useState(() => readFileRef(sessionStorage, lastKey))
+  const previewedNow = previewed && locate(previewed)
+  if (previewedNow !== previewed) setPreviewed(previewedNow)
+  const lastPreviewed = previewedNow?.path ?? null
   // Finished commits can have the name from before an uncommitted rename.
   const pinnedPath = [pinned?.path, pinned && locator(joined ?? lastJoined, false)(pinned).path].find(has) ?? null
   const chosen = pinnedPath ?? ((exists && file.endsWith('.typ') && file) || null)
   if (chosen && chosen !== lastPreviewed) setPreviewed(locate({ path: chosen }))
-  useEffect(() => {
-    if (lastPreviewed) sessionStorage.setItem(lastKey, lastPreviewed)
-  }, [lastKey, lastPreviewed])
+  useEffect(() => writeFileRef(sessionStorage, lastKey, previewed), [lastKey, previewed])
   // Changes show pages even if none of those is there.
   const changed = (openCommit ? entry && filesOf(entry) : session?.changes) ?? []
   const elsewhere = areChangesOpen ? [...changed, ...(files ?? [])].map(({ path }) => path) : []

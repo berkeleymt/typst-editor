@@ -417,12 +417,13 @@ test('typing in several files changes none of them until all have connected', as
   const [alice] = await startSession({ 'main.typ': 'Main', 'a.typ': 'Old\n', 'b.typ': 'Old\n' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
+  const id = (await alice.idsOf('b.typ')).get('b.typ')!.replaceAll('-', '')
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
   await page.routeWebSocket(/\/live\?/, (ws) => {
     const server = ws.connectToServer()
     ws.onMessage(async (message) => {
-      if (message.toString().includes('b.typ')) await released
+      if (message.toString('hex').includes(id)) await released
       server.send(message)
     })
   })
