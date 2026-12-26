@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, author, exclusive};
+use super::{ApiError, author, exclusive, in_repo};
 use crate::{
     AppState,
     db::{self, User},
@@ -113,7 +113,7 @@ pub async fn amend<T: Send + 'static>(
 ) -> Result<(T, Amended), ApiError> {
     let user = user.clone();
     exclusive(state, repo, session, move |db, repo, open| async move {
-        let (answer, amend) = repo.run(move |r| Ok(decide(r, open))).await??;
+        let (answer, amend) = in_repo(&repo, move |r| decide(r, open)).await?;
         let to = amend.to;
         if to == open {
             return Ok(((answer, Amended::Unchanged), None));

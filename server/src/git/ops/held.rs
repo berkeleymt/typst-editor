@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    Documents, Entry, Open, editor_signature, file_at, is_folder,
+    Documents, Entry, Open, editor_signature, empty_tree, file_at, is_folder,
     markers::{first_leftover, has_marker, is_broken, with_conflicts, with_mains},
     name_after, tree_of, with_entries,
 };
@@ -105,8 +105,7 @@ pub(super) fn write(repo: &Repository, held: &[Held]) -> Result<Option<Oid>> {
             files.push((format!("{i}/{side}"), entry));
         }
     }
-    let empty = repo.find_tree(repo.treebuilder(None)?.write()?)?;
-    let tree = with_entries(repo, empty, &files)?;
+    let tree = with_entries(repo, empty_tree(repo)?, &files)?;
     let editor = editor_signature()?;
     let sig = Signature::new(editor.name()?, editor.email()?, &Time::new(0, 0))?;
     Ok(Some(repo.commit(None, &sig, &sig, &message, &tree, &[])?))
@@ -211,10 +210,9 @@ pub(super) fn updated(repo: &Repository, held: Vec<Held>, ours: &Tree) -> Vec<He
             Some(versions) if held.is_settled => {
                 !has_marker(&versions, &held.name, &text(repo, now?)?)
             }
-            Some(_) => {
-                now?;
-                held.left(repo, ours).is_none()
-            }
+            // A file that is no text any more has no markers left.
+            Some(versions) => text(repo, now?)
+                .is_none_or(|now| first_leftover(&versions, &held.name, &now).is_none()),
             None => {
                 held.left(repo, ours)?;
                 false

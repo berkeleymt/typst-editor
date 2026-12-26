@@ -164,6 +164,14 @@ async fn flushed(
     Ok((repo, open))
 }
 
+/// Runs `f` on the repository, for an `f` that can refuse what was asked.
+async fn in_repo<T: Send + 'static>(
+    repo: &RepoHandle,
+    f: impl FnOnce(&Repository) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    repo.run(move |r| Ok(f(r))).await?
+}
+
 /// Runs `job` on the session's open commit, which has what was typed until now,
 /// while nothing else touches the session (see `Collab::exclusive`). It answers
 /// with what it replaced the open commit with, if it did.

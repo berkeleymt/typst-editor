@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{ApiError, flushed, session};
+use super::{ApiError, ctx, session};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -50,7 +50,8 @@ async fn save(
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    flushed(&state, &access.workspace, session_id).await?;
+    let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
+    state.collab.flush(&ctx(session_id, &repo)).await?;
     if let Some(drafter) = &state.drafter {
         drafter.hurry(session_id);
     }

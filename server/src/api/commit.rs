@@ -14,7 +14,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    ApiError, author, bad, clean_paths, email_or_placeholder, exclusive, session, written,
+    ApiError, author, bad, clean_paths, email_or_placeholder, exclusive, in_repo, session, written,
 };
 use crate::{
     AppState,
@@ -115,7 +115,7 @@ async fn make(
     // What is there as this is asked for, also if another commit is on its way.
     let there = exclusive(state, repo, session_id, move |db, repo, open| async move {
         let paths = match paths {
-            Some(paths) => Some(repo.run(move |r| Ok(chosen(r, open, paths))).await??),
+            Some(paths) => Some(in_repo(&repo, move |r| chosen(r, open, paths)).await?),
             None => None,
         };
         let editors = db::authors_of(&db, session_id, paths.as_deref()).await?;

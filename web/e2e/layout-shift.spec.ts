@@ -87,11 +87,11 @@ test('opening a change does not move the text sideways', async ({ startSession }
   await expect.poll(() => alice.markedLines()).toEqual(['2 changed'])
   const left = () => page.locator('.cm-line').first().evaluate((line) => line.getBoundingClientRect().left)
   const before = await left()
-  await page.locator('.cm-change').click()
-  await expect(page.locator('.cm-oldLine')).toHaveText('= Two')
+  await page.locator('.cm-change').first().click()
+  await expect(page.locator('.cm-line.cm-diff-removed')).toHaveText('= Two')
   expect(await left()).toBe(before)
-  await page.keyboard.press('Escape')
-  await expect(page.locator('.cm-oldLine')).toHaveCount(0)
+  await page.locator('.cm-change').first().click()
+  await expect(page.locator('.cm-line.cm-diff-removed')).toHaveCount(0)
   expect(await left()).toBe(before)
 })
 
@@ -123,8 +123,8 @@ test('nothing beside the text moves it sideways', async ({ startSession }) => {
   await expect(number).toHaveCount(1)
   const room = await number.evaluate((element) => {
     const digits = document.createRange()
-    digits.selectNodeContents(element)
-    return digits.getBoundingClientRect().left - element.getBoundingClientRect().left - parseFloat(getComputedStyle(element, '::before').width)
+    digits.selectNodeContents([...element.childNodes].find((node) => node instanceof Text)!)
+    return digits.getBoundingClientRect().left - element.getBoundingClientRect().left - element.querySelector('.cm-change')!.getBoundingClientRect().width
   })
   expect(room).toBeGreaterThanOrEqual(0)
 })
@@ -182,4 +182,23 @@ test("a colleague's cursor and selection do not move the text", async ({ startSe
   await bob.page.keyboard.press('ControlOrMeta+A')
   await expect(page.locator('.cm-colleagueLines')).toHaveCount(1)
   expect(await places()).toEqual(before)
+})
+
+test("a colleague's name at the right edge shows in full, with no sideways scrollbar", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'a'.repeat(500) }, 'Alice', 'Bob')
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  const { page } = alice
+  const scroller = page.locator('.cm-scroller')
+  await bob.page.locator('.cm-line').click()
+  await bob.page.keyboard.press('ControlOrMeta+Home')
+  // A selection's end is drawn at the end of the row.
+  await bob.page.keyboard.press('Shift+End')
+  const name = page.locator('.cm-colleagueName')
+  const right = () => scroller.evaluate((scroller) => scroller.getBoundingClientRect().left + scroller.clientWidth)
+  await expect.poll(async () => (await page.locator('.cm-colleague').boundingBox())!.x).toBeGreaterThan((await right()) - 40)
+  expect(await scroller.evaluate(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)).toBe(0)
+  const { x, width } = (await name.boundingBox())!
+  expect(x + width).toBeLessThanOrEqual(await right())
+  expect(await name.evaluate(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)).toBe(0)
 })

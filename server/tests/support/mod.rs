@@ -12,7 +12,6 @@ pub mod model;
 pub mod remote;
 
 use std::{
-    net::TcpListener,
     path::Path,
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -27,6 +26,7 @@ use reqwest::{
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use tempfile::TempDir;
+use tokio::net::TcpSocket;
 
 pub use idp::Idp;
 pub use live::Live;
@@ -45,7 +45,7 @@ pub struct App {
     pub db: String,
     dir: TempDir,
     server: Option<Child>,
-    port: u16,
+    port: Port,
     settings: Vec<(String, String)>,
 }
 
@@ -77,9 +77,9 @@ impl App {
 
         let dir = TempDir::new().unwrap();
         std::fs::create_dir_all(dir.path().join("remotes")).unwrap();
-        let port = free_port();
+        let port = Port::reserve();
         Self {
-            url: format!("http://127.0.0.1:{port}"),
+            url: format!("http://127.0.0.1:{}", port.number()),
             idp: Idp::start().await,
             db,
             dir,
@@ -90,18 +90,6 @@ impl App {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
         }
-    }
-
-    pub async fn launch(&mut self) {
-        // Another test may take the port between `free_port` and the server's start.
-        for _ in 0..5 {
-            if self.start_server().await {
-                return;
-            }
-            self.port = free_port();
-            self.url = format!("http://127.0.0.1:{}", self.port);
-        }
-        panic!("every port was taken:\n{}", self.log());
     }
 
     /// How much memory each Typst process that is still running holds, in MiB.
@@ -141,7 +129,7 @@ impl App {
         let log = std::fs::File::create(self.dir.path().join("server.log")).unwrap();
         let server = Command::new(env!("CARGO_BIN_EXE_typst-editor"))
             .env_clear()
-            .env("BIND", format!("127.0.0.1:{}", self.port))
+            .env("BIND", format!("127.0.0.1:{}", self.port.number()))
             .env("DATABASE_URL", &self.db)
             .env("PUBLIC_URL", &self.url)
             .env("OIDC_ISSUER", &self.idp.url)
@@ -166,22 +154,18 @@ impl App {
         self.server = Some(server);
     }
 
-    /// Whether the server came up; `false` if its port is taken.
-    async fn start_server(&mut self) -> bool {
+    /// Starts the server and waits for it to come up.
+    pub async fn launch(&mut self) {
         self.spawn_server();
         let started = Instant::now();
         loop {
-            // From the log, as another test's server may answer on a taken port.
             let log = self.log();
-            if log.contains("Address already in use") {
-                return false;
-            }
             if log.contains("listening on")
                 && reqwest::get(format!("{}/readyz", self.url))
                     .await
                     .is_ok_and(|r| r.status().is_success())
             {
-                return true;
+                return;
             }
             if started.elapsed() > SOON {
                 panic!("the server did not come up:\n{log}");
@@ -201,7 +185,7 @@ impl App {
         if self.server.is_some() {
             self.crash();
         }
-        assert!(self.start_server().await, "the port was taken meanwhile");
+        self.launch().await;
     }
 
     pub fn log(&self) -> String {
@@ -334,12 +318,21 @@ impl Drop for App {
     }
 }
 
-pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A port that no other test gets while this is held. Its socket never
+/// listens, so a server that sets `SO_REUSEADDR` can still listen there.
+pub struct Port(TcpSocket);
+
+impl Port {
+    pub fn reserve() -> Self {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        Self(socket)
+    }
+
+    pub fn number(&self) -> u16 {
+        self.0.local_addr().unwrap().port()
+    }
 }
 
 fn person(app_url: &str) -> Person {

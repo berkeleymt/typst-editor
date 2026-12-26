@@ -1,6 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
+import { type ReactNode, useMemo } from 'react'
 
 import { dayName, timeOfDay } from '@/lib/dates'
+import type { ChangedFile } from '@/lib/api'
 import { filesOf, type LogEntry } from '@/lib/history'
 import { Avatar } from '@/ui/avatar'
 import { LinkButton } from '@/ui/button'
@@ -8,6 +10,7 @@ import { type ChangeKind, FileTree } from '@/ui/file-tree'
 import { color, text } from '@/ui/tokens.stylex'
 import { LineCounts } from '@/ui/line-counts'
 import { personOf } from './person'
+import { useFileAt, useKnown } from './use-file-at'
 
 const styles = stylex.create({
   top: { display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0, padding: 12, borderBottomWidth: 1, borderColor: color.line },
@@ -18,6 +21,7 @@ const styles = stylex.create({
 })
 
 type Props = {
+  slug: string
   entry: LogEntry
   /** The address of its changes, with the file to show first. */
   hrefOf: (path?: string) => string
@@ -25,10 +29,10 @@ type Props = {
 }
 
 /** What a commit changed, beside the list of commits. */
-export function CommitFiles({ entry, hrefOf, onOpen }: Props) {
+export function CommitFiles({ slug, entry, hrefOf, onOpen }: Props) {
   const at = new Date(entry.time * 1000)
-  const files = filesOf(entry)
-  const lines = entry.kind === 'commit' ? entry.lines : {}
+  const files = useMemo(() => filesOf(entry), [entry])
+  const known = useKnown(slug, entry, files)
   return (
     <>
       <div {...stylex.props(styles.top)}>
@@ -48,12 +52,7 @@ export function CommitFiles({ entry, hrefOf, onOpen }: Props) {
           files={files.map((file) => file.path)}
           changes={new Map<string, ChangeKind>(files.map((file) => [file.path, file.kind]))}
           renames={new Map(files.flatMap((file) => (file.kind === 'renamed' ? [[file.path, file.from] as const] : [])))}
-          details={(path, letter) => (
-            <>
-              {lines[path] && <LineCounts {...lines[path]} />}
-              {!(lines[path] && files.find((file) => file.path === path)?.kind === 'modified') && letter}
-            </>
-          )}
+          details={(path, letter) => <Details slug={slug} entry={entry} file={files.find((file) => file.path === path)!} isCounted={known && !known.uncounted.has(path)} letter={letter} />}
           onSelect={onOpen}
           hrefOf={hrefOf}
         />
@@ -63,6 +62,18 @@ export function CommitFiles({ entry, hrefOf, onOpen }: Props) {
           Open changes
         </LinkButton>
       </div>
+    </>
+  )
+}
+
+/** The counts of a file's lines and the letter of its change, which the counts are enough without when only lines changed. */
+function Details({ slug, entry, file, isCounted, letter }: { slug: string; entry: LogEntry; file: ChangedFile; isCounted: boolean | null; letter: ReactNode }) {
+  const { counts, isLoading } = useFileAt(slug, entry, file, !!isCounted)
+  const isEnough = isCounted !== false && (isLoading || (counts && counts.added + counts.removed > 0))
+  return (
+    <>
+      {counts && <LineCounts {...counts} />}
+      {!(isEnough && file.kind === 'modified') && letter}
     </>
   )
 }

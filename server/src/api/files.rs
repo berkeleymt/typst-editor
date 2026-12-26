@@ -11,7 +11,7 @@ use git2::Repository;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, author, bad, clean_path, exclusive, session};
+use super::{ApiError, author, bad, clean_path, exclusive, in_repo, session};
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
@@ -188,7 +188,7 @@ async fn edit<T: Send + 'static>(
     let (_, repo, _) = session(state, &access.workspace, session_id).await?;
     let (author, by) = (author(&access.user), Some(access.user.id.clone()));
     let made = exclusive(state, &repo, session_id, move |db, repo, open| async move {
-        let (made, to, renamed) = repo.run(move |r| Ok(change(r, open, &author))).await??;
+        let (made, to, renamed) = in_repo(&repo, move |r| change(r, open, &author)).await?;
         let now = open_commit::replace(&db, &repo, session_id, open, to, renamed, by).await?;
         Ok((made, Some(now)))
     })
