@@ -15,7 +15,7 @@ export { expect }
 export const LOADING = { timeout: 90_000 }
 
 /** Fails with what the server said unless it answered that all is well. */
-async function ok(answer: Promise<APIResponse>): Promise<APIResponse> {
+async function ok(answer: APIResponse | Promise<APIResponse>): Promise<APIResponse> {
   const response = await answer
   expect(response.ok(), await response.text()).toBe(true)
   return response
@@ -78,6 +78,11 @@ export class Person {
     this.vim = true
   }
 
+  /** Has the pages loaded from now on see a Mac, where shortcuts use ⌘. */
+  async useMac() {
+    await this.page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  }
+
   /** Turns vim keys on or off while a file is open. */
   async toggleVim() {
     await this.page.getByRole('button', { name: 'Editor settings' }).click()
@@ -89,6 +94,27 @@ export class Person {
   async open(path: string) {
     await this.page.goto(this.session.link(path))
     await this.content.waitFor()
+  }
+
+  /** Loads the workspace showing every uncommitted change, scrolled to this file's. */
+  async showChanges(path: string) {
+    await this.page.goto(`${new URL(this.page.url()).pathname}?file=${path}&changes=${path}`)
+  }
+
+  /** Changes these files as an upload does, and shows the changes from the first of them on. */
+  async makeChanges(files: Record<string, string>) {
+    for (const [path, text] of Object.entries(files)) await this.replace(path, text)
+    const [first] = Object.keys(files)
+    await this.showChanges(first)
+    // The others can be too far down to be there.
+    await expect(this.page.getByRole('link', { name: `Edit file ${first}` })).toBeVisible()
+    await expect(this.page.getByText('Loading…')).toHaveCount(0)
+  }
+
+  /** The same, once every changed file has connected and can be typed in. */
+  async editChanges(files: Record<string, string>) {
+    await this.makeChanges(files)
+    await expect.poll(() => canType(this.page)).toBe(true)
   }
 
   /** Moves to another file without loading the page again, so it works offline. */
@@ -146,18 +172,20 @@ export class Person {
   }
 
   /** Types at the end of a line, one key at a time. */
-  async typeAtEndOf(line: number, text: string) {
-    await this.goToEndOf(line)
-    if (this.vim) await this.page.keyboard.press('A')
-    await this.type(text)
-    if (this.vim) await this.page.keyboard.press('Escape')
+  typeAtEndOf(line: number, text: string) {
+    return this.appendTo(line, () => this.type(text))
   }
 
   /** Puts this in at the end of a line all at once. Undo takes typing back in parts if it paused on the way. */
-  async insertAtEndOf(line: number, text: string) {
+  insertAtEndOf(line: number, text: string) {
+    return this.appendTo(line, () => this.page.keyboard.insertText(text))
+  }
+
+  /** Writes at the end of a line, in insert mode where there are vim keys. */
+  private async appendTo(line: number, write: () => Promise<void>) {
     await this.goToEndOf(line)
     if (this.vim) await this.page.keyboard.press('A')
-    await this.page.keyboard.insertText(text)
+    await write()
     if (this.vim) await this.page.keyboard.press('Escape')
   }
 
@@ -326,7 +354,7 @@ export class Person {
     // Not an error: one would end `expect.poll` instead of having it look again.
     const response = await this.context.request.get(`${this.session.api}/files/${path}`)
     if (response.status() === 404) return null
-    return (await ok(Promise.resolve(response))).text()
+    return (await ok(response)).text()
   }
 
   /** The texts this page shows because they couldn't be sent, each in its file's tab. */

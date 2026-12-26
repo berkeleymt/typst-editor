@@ -5,7 +5,7 @@ import { canType, expect, LOADING, test } from './support/fixtures.ts'
 test('on a Mac, only insert mode is a place to type', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
   const { page } = alice
-  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  await alice.useMac()
   await alice.useVim()
   await alice.open('main.typ')
   const content = alice.content
@@ -338,8 +338,8 @@ test('Ctrl+O finds a file that someone else renamed', async ({ startSession }) =
 
 test('Ctrl+O finds a file that was first edited in the changes, and then renamed by someone else', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'one.typ': 'one', 'two.typ': 'two' }, 'Alice', 'Bob')
-  const { page, session } = alice
-  expect((await page.context().request.put(`${session.api}/files/one.typ`, { data: 'one new' })).ok()).toBe(true)
+  const { page } = alice
+  await alice.replace('one.typ', 'one new')
   await alice.useVim()
   await alice.open('two.typ')
   await (await alice.openChanges()).getByRole('row', { name: 'one.typ', exact: true }).click()
