@@ -23,7 +23,7 @@ for (const [how, rename] of Object.entries(ways)) {
     const { page } = alice
     await bob.open('other.typ')
     await alice.open('main.typ')
-    await alice.typeAtEndOf(1, ' typed')
+    await alice.insertAtEndOf(1, ' typed')
     await expect.poll(() => alice.savedText('main.typ')).toContain('= Main typed')
     await expect(alice.preview).toContainText('Main typed', LOADING)
     await page.getByRole('button', { name: 'Keep previewing this file' }).click()
