@@ -255,6 +255,8 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   const saved = useRef(toggled)
   const open = (paths: string[]) =>
     setToggled((old) => new Set(startOpen ? [...old].filter((path) => !paths.includes(path)) : [...old, ...paths]))
+  /** Opens a folder and those it is in. At the top there is none to open. */
+  const openDir = (dir: string) => open(foldersTo(join(dir, NEW)))
   // The folders of the open file open with it, and can be closed again.
   const [revealed, setRevealed] = useState(lastRevealed)
   if (selected !== revealed) {
@@ -335,7 +337,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
   }
 
   function startNew(dir: string, kind: 'new' | 'new-folder' = 'new') {
-    open(foldersTo(join(dir, NEW)))
+    openDir(dir)
     setNaming({ id: kind === 'new' ? NEW : folderId(NEW), kind, dir })
   }
 
@@ -518,7 +520,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
       )
       if (path && isLive && (isFile || isEmpty)) remove.push({ label: 'Delete', icon: <Trash2 size={14} />, keys: DELETE_KEYS, danger: true, run: () => onDelete?.(path) })
     }
-    const entries = groups.filter((group) => group.length > 0).flatMap((group) => ['separator' as const, ...group]).slice(1)
+    const entries = groups.filter((group) => group.length > 0).flatMap((group, i) => (i > 0 ? ['separator' as const, ...group] : group))
     setMenuId(id)
     context.show(event, entries)
   }
@@ -747,7 +749,7 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
           const picked = [...(e.target.files ?? [])]
           e.target.value = ''
           if (picked.length === 0) return
-          open(foldersTo(join(dir, picked[0].name)))
+          openDir(dir)
           onUpload?.(dir, picked)
         }}
       />
