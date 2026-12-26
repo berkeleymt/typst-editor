@@ -13,6 +13,7 @@ import {
   jumpToPage,
   jumpToSource,
   mainQuery,
+  READING_INTERVAL,
   meQuery,
   type PagePlace,
   pdfUrl,
@@ -162,9 +163,12 @@ export const Route = createFileRoute('/_app/$owner/$repo/$')({
   // What is on screen stays until all of the next is here, so that it changes once.
   loader: async ({ context: { queryClient }, params: { repo: slug }, deps: { commit } }) => {
     const workspace = await queryClient.ensureQueryData(workspaceQuery(slug))
-    const session = wasEditing(slug) && workspace.role !== 'view' ? workspace.sessions[0] : undefined
+    const session = workspace.role !== 'view' ? workspace.sessions[0] : undefined
+    const names = session && sessionQuery(slug, session.id)
     await Promise.all([
-      session ? queryClient.ensureQueryData(sessionQuery(slug, session.id)) : queryClient.ensureQueryData(mainQuery(slug)),
+      names && wasEditing(slug) ? queryClient.ensureQueryData(names) : queryClient.ensureQueryData(mainQuery(slug)),
+      // Reading works without it.
+      names && queryClient.ensureQueryData(names).catch(() => undefined),
       commit && loadCommit(queryClient, slug, commit),
     ])
   },
@@ -219,12 +223,12 @@ function Workspace({ slug }: { slug: string }) {
   const kept = useSyncExternalStore(list.subscribe, list.get)
   const canEdit = workspace.role !== 'view'
   const [isEditing, setIsEditing] = useState(() => wasEditing(slug))
-  const joinedId = (canEdit && isEditing && workspace.sessions[0]?.id) || null
-  const { data: joined } = useQuery({ ...sessionQuery(slug, joinedId ?? ''), enabled: joinedId !== null })
-  // Kept after editing stops, so that what was open is still the same files.
-  const [lastJoined, setLastJoined] = useState(joined)
-  if (joined && joined !== lastJoined) setLastJoined(joined)
-  const locate = useMemo(() => locator(joined ?? lastJoined, joinedId !== null), [joined, lastJoined, joinedId])
+  const openId = workspace.sessions[0]?.id
+  const joinedId = (canEdit && isEditing && openId) || null
+  // Also for only reading, as it knows which file is which when a name changes.
+  const { data: named } = useQuery({ ...sessionQuery(slug, openId ?? ''), enabled: canEdit && !!openId, refetchInterval: joinedId ? false : READING_INTERVAL })
+  const joined = joinedId ? named : undefined
+  const locate = useMemo(() => locator(named, joinedId !== null), [named, joinedId])
   const tabs = useMemo(() => locatedTabs(kept, locate), [kept, locate])
   const active = activeTab(tabs)
   const activeAddress = active?.address ?? null
@@ -499,7 +503,7 @@ function Workspace({ slug }: { slug: string }) {
   if (previewedNow !== previewed) setPreviewed(previewedNow)
   const lastPreviewed = previewedNow?.path ?? null
   // Finished commits can have the name from before an uncommitted rename.
-  const pinnedPath = [pinned?.path, pinned && locator(joined ?? lastJoined, false)(pinned).path].find(has) ?? null
+  const pinnedPath = [pinned?.path, pinned && locator(named, false)(pinned).path].find(has) ?? null
   const chosen = pinnedPath ?? ((exists && file.endsWith('.typ') && file) || null)
   if (chosen && chosen !== lastPreviewed) setPreviewed(locate({ path: chosen }))
   useEffect(() => writeFileRef(sessionStorage, lastKey, previewed), [lastKey, previewed])
@@ -560,7 +564,8 @@ function Workspace({ slug }: { slug: string }) {
       openTab(tab)
       return tab.id
     }
-    show((joined ?? lastJoined)?.files.find(({ id }) => id === key)?.path ?? key)
+    // The key is the file's id, or its name if it has none.
+    show(locate<FileRef>({ path: key, id: key }).path)
     return list.active?.id
   }
   // Before the editor of a new version takes over, so that the place in the old one is known.

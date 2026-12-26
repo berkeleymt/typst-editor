@@ -128,12 +128,14 @@ export const pdfUrl = (at: string, main: string) => `${at}/pdf?main=${encodeURIC
 /** The default branch as it is now. */
 export const main = (slug: string) => json<MainView>(`/api/w/${slug}/main`)
 
+/** Pushes from elsewhere show up this soon while reading. */
+export const READING_INTERVAL = 30_000
+
 export const mainQuery = (slug: string) =>
   queryOptions({
     queryKey: ['main', slug],
     queryFn: () => main(slug),
-    // Pushes from elsewhere show up while reading.
-    refetchInterval: 30_000,
+    refetchInterval: READING_INTERVAL,
   })
 
 export const startSession = (slug: string, title?: string) =>
