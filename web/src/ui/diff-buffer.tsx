@@ -1031,8 +1031,8 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
           fileFolds.of({
             open: (editor) => foldFiles('open', editor),
             close: (editor) => foldFiles('close', editor),
-            openAll: () => view.current && foldFiles('openAll', view.current),
-            closeAll: () => view.current && foldFiles('closeAll', view.current),
+            openAll: (editor) => foldFiles('openAll', editor),
+            closeAll: (editor) => foldFiles('closeAll', editor),
             show: (editor) => foldFiles('show', editor),
           }),
           closedRows((editor) => foldFiles('open', editor)),

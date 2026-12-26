@@ -31,7 +31,7 @@ export type FileFolds = {
   open: (view: EditorView) => boolean
   /** Closes the file the cursor is in; false if there is none that is open. */
   close: (view: EditorView) => boolean
-  openAll: () => void
+  openAll: (view: EditorView) => void
   closeAll: (view: EditorView) => void
   /** Shows the file the cursor is in by itself. */
   show: (view: EditorView) => void
@@ -126,7 +126,7 @@ const commands = {
   zo: open,
   zM: (view: EditorView) => filesOf(view).closeAll(view),
   zR: (view: EditorView) => {
-    filesOf(view).openAll()
+    filesOf(view).openAll(view)
     unfoldAll(view)
   },
   gf: show,

@@ -58,9 +58,11 @@ export function cursorIn(sections: Section[], { anchor, head }: { anchor: number
   const pos = Math.min(Math.max(anchor, section.from), endOf(section))
   const shown = shownLines(section, 'now')
   const around = shown.findIndex(({ at, length }) => at <= place.offset && place.offset <= at + length)
-  // Lines are left out before each of these, or it is the start or the end.
-  const cuts = [...shown.flatMap(({ at }, i) => (i > 0 && shown[i - 1].at + shown[i - 1].length + 1 === at ? [] : i)), shown.length]
-  const lines = shown.slice(cuts.findLast((i) => i <= around), cuts.find((i) => i > around))
+  const isApart = (i: number) => shown[i - 1].at + shown[i - 1].length + 1 !== shown[i].at
+  let [first, end] = [around, around + 1]
+  while (first > 0 && !isApart(first)) first--
+  while (end < shown.length && !isApart(end)) end++
+  const lines = shown.slice(first, end)
   // In a removed line, the selection starts at the one after it.
   const line = pos < head ? (lines.find(({ from, length }) => from + length >= pos) ?? lines.at(-1)!) : (lines.findLast(({ from }) => from <= pos) ?? lines[0])
   const at = (offset: number) => Y.createRelativePositionFromTypeIndex(now.text, offset)
