@@ -293,26 +293,28 @@ impl Browser {
     }
 
     async fn receive(&mut self, message: Message) {
-        let bytes = match message {
-            Message::Text(text) => {
-                if text.as_str() == "pong" {
-                    self.pongs += 1;
-                    return;
-                }
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                match value["type"].as_str() {
-                    Some("tree") => {
-                        self.tree_changes += 1;
-                        self.read_files().await;
-                    }
-                    Some("people") => self.people = value["people"].clone(),
-                    _ => self.notices.push(value),
-                }
-                return;
+        match message {
+            Message::Text(text) if text.as_str() == "pong" => self.pongs += 1,
+            Message::Text(text) => self.hear(serde_json::from_str(&text).unwrap()).await,
+            Message::Binary(bytes) => self.receive_bytes(&bytes).await,
+            _ => {}
+        }
+    }
+
+    /// Handles what the server tells the whole session.
+    async fn hear(&mut self, value: serde_json::Value) {
+        match value["type"].as_str() {
+            Some("tree") => {
+                self.tree_changes += 1;
+                self.read_files().await;
             }
-            Message::Binary(bytes) => bytes,
-            _ => return,
-        };
+            Some("people") => self.people = value["people"].clone(),
+            _ => self.notices.push(value),
+        }
+    }
+
+    /// Handles what the server says of documents.
+    async fn receive_bytes(&mut self, bytes: &[u8]) {
         match bytes[0] {
             CONNECT => {
                 self.is_connected = true;
