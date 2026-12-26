@@ -96,9 +96,8 @@ export function ResizeHandle({ label, width, min, max, onResize, side }: HandleP
     onMove: ({ deltaX, pointerType }) => {
       const step = (side === 'left' ? deltaX : -deltaX) * (pointerType === 'keyboard' ? 16 : 1)
       const next = wanted.current + step
-      const allowed = Math.min(max, Math.max(min, next))
-      wanted.current = pointerType === 'keyboard' ? allowed : next
-      onResize(allowed)
+      wanted.current = next
+      onResize(Math.min(max, Math.max(min, next)))
     },
     onMoveEnd: () => setMoving(false),
   })
