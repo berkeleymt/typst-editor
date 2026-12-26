@@ -368,17 +368,20 @@ fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Slot>> {
     let known = all
         .iter()
         .position(|k| k.repo == request.repo && k.main == request.job.main);
-    let known = known.map(|i| all.remove(i));
-    let (process, memory) = known.map(|k| (k.process, k.memory)).unwrap_or_default();
-    // The last one used is first.
-    let used = Kept {
-        repo: request.repo.clone(),
-        main: request.job.main.clone(),
-        used: Instant::now(),
-        memory,
-        process: process.clone(),
+    let mut found = match known {
+        Some(i) => all.remove(i),
+        None => Kept {
+            repo: request.repo.clone(),
+            main: request.job.main.clone(),
+            used: Instant::now(),
+            memory: 0,
+            process: Arc::default(),
+        },
     };
-    all.insert(0, used);
+    found.used = Instant::now();
+    let process = found.process.clone();
+    // The last one used is first.
+    all.insert(0, found);
     all.truncate(KEPT);
     process
 }
@@ -390,6 +393,7 @@ fn measured(process: &Arc<tokio::sync::Mutex<Slot>>, memory: u64) {
     if let Some(kept) = all.iter_mut().find(|k| Arc::ptr_eq(&k.process, process)) {
         kept.memory = memory;
     }
+    // Newest first: once they hold too much, all the older ones go.
     let mut held = 0;
     all.retain(|kept| {
         held += kept.memory;
