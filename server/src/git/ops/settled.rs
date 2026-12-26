@@ -204,6 +204,10 @@ pub(super) fn settled_with(
             [] => files.find(&ours).into_iter().collect(),
             ids => ids.to_vec(),
         };
+        // It may be any of those that are left.
+        if ids.is_empty() && !left.is_empty() {
+            continue;
+        }
         let mut names: BTreeSet<String> = main_path.iter().chain([&ours]).cloned().collect();
         names.extend(
             side.keys()

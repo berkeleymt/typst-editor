@@ -1228,3 +1228,18 @@ async fn no_text_stops_the_server() {
     let broken: Vec<_> = broken.iter().map(|b| &b["path"]).collect();
     assert_eq!(broken, ["guide.typ", "notes.typ"]);
 }
+
+/// Nothing in the files on the default branch says that another one is there now.
+#[tokio::test]
+async fn a_committed_rename_onto_a_file_with_the_same_text_leaves_no_change() {
+    let app = App::start().await;
+    app.workspace("docs", &[("a.typ", "Same.\n"), ("b.typ", "Same.\n")])
+        .await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("b.typ").await.ok();
+    session.rename("a.typ", "b.typ").await.ok();
+    session.commit("Keep one").await.ok();
+    assert_eq!(session.files().await, ["b.typ"]);
+    assert_eq!(session.view().await["changes"], json!([]));
+}

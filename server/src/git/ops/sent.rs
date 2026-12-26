@@ -116,12 +116,22 @@ fn landed(repo: &Repository, session: Uuid, before: Oid, main: Oid) -> Result<Ve
             continue;
         }
         let tree = sent.tree()?;
-        let files = changed_files(repo, base, sent.id())?.into_iter();
-        let files = files.map(|file| (file.path.clone(), file_at(&tree, &file.path)));
-        let files = files.collect();
         let message = sent.message()?;
         let names = message.strip_prefix(SUMMARY).context("not a sent commit")?;
-        let names = serde_json::from_str(names)?;
+        let names: SentNames = serde_json::from_str(names)?;
+        let mut paths: BTreeSet<String> = changed_files(repo, base, sent.id())?
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        // One that took the place of another can have the same in it.
+        if let SentNames::WithIds { ids, .. } = &names {
+            paths.extend(ids.keys().cloned());
+        }
+        let files = paths.into_iter().map(|path| {
+            let file = file_at(&tree, &path);
+            (path, file)
+        });
+        let files = files.collect();
         let (since, _) = repo.graph_ahead_behind(main, commit)?;
         landed.push((
             Reverse(since),

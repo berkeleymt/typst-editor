@@ -106,6 +106,7 @@ async fn changes_to_describe(
             let ops::Open { base, id: tip, .. } = open;
             let files = ops::Uncommitted::read(r, open)?;
             let ids: BTreeSet<Uuid> = paths.iter().filter_map(|p| files.ids.find(p)).collect();
+            let ids = files.with_needed(ids);
             // Settled by taking the default branch's version, so there is no change to show.
             let taken = match ops::Split::new(r, open, Some(&ids))? {
                 Ok(split) => split.settled(r, session_id)?,

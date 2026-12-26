@@ -367,3 +367,22 @@ async fn files_that_keep_changing_are_described_every_ten_seconds() {
     assert_eq!(text, "Offer soup");
     assert!(start.elapsed() < Duration::from_secs(5));
 }
+
+/// Committing a file at the old name of a renamed one takes that one along.
+#[tokio::test]
+async fn a_draft_is_also_about_the_rename_that_a_chosen_file_needs() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("parking.typ", "venue.typ").await.ok();
+    session.write("parking.typ", "Take the bus.\n").await.ok();
+
+    model.says("Move the venue");
+    draft(&session, &["parking.typ"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(changes.contains("rename to venue.typ\n"), "{changes}");
+    assert!(changes.contains("+Take the bus."), "{changes}");
+}

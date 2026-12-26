@@ -735,6 +735,15 @@ async fn files_from_before_get_the_ids_of_their_documents() {
     .await
     .unwrap();
 
+    // A session whose repository can't be read waits for a start where it can.
+    let clone = clone_path(&app, old.id);
+    let away = clone.with_extension("away");
+    std::fs::rename(&clone, &away).unwrap();
+    app.restart().await;
+    app.crash();
+    std::fs::remove_dir_all(&clone).unwrap();
+    std::fs::rename(&away, &clone).unwrap();
+
     app.restart().await;
     open_commit(&app, session).await;
     let ada = app.staff("ada").await;
