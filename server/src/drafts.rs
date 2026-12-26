@@ -2,7 +2,7 @@
 //! Best effort: anything that goes wrong means no draft, never an error.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -54,7 +54,7 @@ pub struct Drafter {
 struct Asked {
     latest: VecDeque<(String, Draft)>,
     /// When the model may next be asked about these files of a session.
-    until: HashMap<(Uuid, Vec<String>), Instant>,
+    until: HashMap<(Uuid, BTreeSet<Uuid>), Instant>,
 }
 
 struct Model {
@@ -106,14 +106,14 @@ impl Drafter {
         self.hurried.subscribe()
     }
 
-    /// A one-line description of `changes` to `paths`, which comes to `None`
+    /// A one-line description of `changes` to `files`, which comes to `None`
     /// if the model is slow, down or makes no sense. The model is asked once
     /// about the same changes, unless it gave no answer. If it was asked about
     /// these files too recently, the error is when it may be asked again.
     pub fn describe(
         &self,
         session: Uuid,
-        paths: &[String],
+        files: &BTreeSet<Uuid>,
         changes: String,
     ) -> Result<Draft, Instant> {
         let mut asked = self.asked.lock().unwrap();
@@ -126,7 +126,7 @@ impl Drafter {
 
         let now = Instant::now();
         until.retain(|_, turn| *turn > now);
-        let files = (session, paths.to_vec());
+        let files = (session, files.clone());
         if let Some(&turn) = until.get(&files) {
             return Err(turn);
         }

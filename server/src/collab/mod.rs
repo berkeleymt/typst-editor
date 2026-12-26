@@ -82,7 +82,7 @@ enum Cmd {
     /// A browser shows this file now, or none.
     Looking {
         conn: ConnId,
-        path: Option<String>,
+        file: Option<Uuid>,
     },
     /// Edits that came in a request instead, as their page was going away.
     Edits {
@@ -153,9 +153,9 @@ impl FrameSender {
     }
 
     /// Says which file the browser shows, for the others to see.
-    pub async fn looking(&self, path: Option<String>) {
+    pub async fn looking(&self, file: Option<Uuid>) {
         let conn = self.conn;
-        let _ = self.session.send(Cmd::Looking { conn, path }).await;
+        let _ = self.session.send(Cmd::Looking { conn, file }).await;
     }
 }
 
@@ -275,7 +275,7 @@ struct Conn {
     awareness: HashMap<Uuid, (HashMap<u64, u64>, Vec<u8>)>,
     /// The file it shows. Not simply what it subscribes to: browsers also
     /// follow files they showed before.
-    looking_at: Option<String>,
+    looking_at: Option<Uuid>,
 }
 
 /// Someone in the session, as the others see them.
@@ -285,7 +285,7 @@ struct Present<'a> {
     name: &'a str,
     avatar_url: Option<&'a str>,
     /// The files they have open, one per browser at most.
-    paths: BTreeSet<&'a str>,
+    files: BTreeSet<Uuid>,
 }
 
 /// The edits to a document that the last autosave to git doesn't have.
@@ -476,11 +476,11 @@ impl Session {
                     self.leave(conn);
                 }
             }
-            Cmd::Looking { conn, path } => {
+            Cmd::Looking { conn, file } => {
                 if let Some(c) = self.conns.get_mut(&conn)
-                    && c.looking_at != path
+                    && c.looking_at != file
                 {
-                    c.looking_at = path;
+                    c.looking_at = file;
                     self.people_changed = true;
                 }
             }
@@ -497,7 +497,7 @@ impl Session {
                 let (replaced, answer) = job(flushed).await;
                 match replaced {
                     Some(replaced) => {
-                        self.follow(replaced.documents, replaced.moved).await;
+                        self.follow(replaced.documents);
                         self.broadcast_all(TREE_CHANGED);
                     }
                     // A job that failed may have changed the files before that.
@@ -524,10 +524,10 @@ impl Session {
                     id: &user.id,
                     name: &user.name,
                     avatar_url: user.avatar_url.as_deref(),
-                    paths: BTreeSet::new(),
+                    files: BTreeSet::new(),
                 })
-                .paths
-                .extend(conn.looking_at.as_deref());
+                .files
+                .extend(conn.looking_at);
         }
         let people: Vec<_> = people.into_values().collect();
         serde_json::json!({ "type": "people", "people": people }).to_string()
@@ -553,7 +553,7 @@ impl Session {
     async fn frame(&mut self, conn: ConnId, bytes: &[u8]) -> Result<()> {
         match wire::decode(bytes)? {
             FromBrowser::Connect(versions) => self.connect(conn, versions).await,
-            FromBrowser::Open(path) => self.open(conn, path).await,
+            FromBrowser::Open(id) => self.open(conn, id).await,
             FromBrowser::Edit { id, count, update } => {
                 let Some(editor) = self.editor(conn, id) else {
                     return Ok(());
@@ -590,32 +590,11 @@ impl Session {
             let ours = txn.state_vector().encode_v1();
             documents.push((id, ours, txn.encode_diff_v1(&theirs)));
         }
-        let files = self.files(BTreeMap::new()).await?;
-        self.send(conn, wire::connected(&files, &documents));
+        self.send(conn, wire::connected(&documents));
         for (id, _, _) in documents {
             self.show_cursors_to(conn, id);
         }
         Ok(())
-    }
-
-    /// The path of every document whose file is there, and which files were `moved`
-    /// just now, as the message that says so.
-    async fn files(&self, moved: BTreeMap<String, String>) -> Result<String> {
-        let documents = db::documents(&self.db, self.ctx.id).await?;
-        let documents = self.in_open_commit(move |r, open, files| {
-            let mut paths = BTreeMap::new();
-            for id in documents {
-                if let Some(path) = files.path(id)
-                    && open_commit::text_of(r, open, &files, id)?.is_some()
-                {
-                    paths.insert(id, path.to_owned());
-                }
-            }
-            Ok(paths)
-        });
-        let documents = documents.await?;
-        let files = serde_json::json!({ "type": "files", "documents": documents, "moved": moved });
-        Ok(files.to_string())
     }
 
     /// Reads something in the session's open commit, given which file is which.
@@ -632,13 +611,13 @@ impl Session {
     }
 
     /// Starts sending the browser what happens in a file.
-    async fn open(&mut self, conn: ConnId, path: &str) -> Result<()> {
-        let Some((id, doc)) = self.document_of(path).await? else {
-            self.send(conn, wire::opened(path, None));
+    async fn open(&mut self, conn: ConnId, id: Uuid) -> Result<()> {
+        let Some(doc) = self.document_of(id).await? else {
+            self.send(conn, wire::gone(id));
             return Ok(());
         };
         doc.subscribers.insert(conn);
-        let opened = wire::opened(path, Some((id, &whole(&doc.doc))));
+        let opened = wire::opened(id, &whole(&doc.doc));
         self.send(conn, opened);
         self.show_cursors_to(conn, id);
         Ok(())
@@ -781,15 +760,10 @@ impl Session {
 
     /// The document of a file, made if it has none yet. None if there is no
     /// such text file.
-    async fn document_of(&mut self, path: &str) -> Result<Option<(Uuid, &mut LiveDoc)>> {
-        let path = path.to_owned();
-        let file = self.in_open_commit(move |r, open, files| {
-            let Some(id) = files.at(&path) else {
-                return Ok(None);
-            };
-            Ok(open_commit::text_of(r, open, &files, id)?.map(|text| (id, text)))
-        });
-        let Some((id, text)) = file.await? else {
+    async fn document_of(&mut self, id: Uuid) -> Result<Option<&mut LiveDoc>> {
+        let text =
+            self.in_open_commit(move |r, open, files| open_commit::text_of(r, open, &files, id));
+        let Some(text) = text.await? else {
             return Ok(None);
         };
         if self.load(id).await?.is_none() {
@@ -799,7 +773,7 @@ impl Session {
             db::create_document(&self.db, self.ctx.id, id, &whole(&doc)).await?;
             self.docs.insert(id, LiveDoc::new(doc));
         }
-        Ok(self.docs.get_mut(&id).map(|doc| (id, doc)))
+        Ok(self.docs.get_mut(&id))
     }
 
     /// Autosaves every edited document to the session's open commit.
@@ -877,7 +851,7 @@ impl Session {
         }
         self.autosave = None;
         // What was typed can end a conflict, and the file follows main again.
-        self.follow(now.documents, now.moved).await;
+        self.follow(now.documents);
         if is_by_someone {
             db::record_edit(&self.db, self.ctx.id).await?;
         }
@@ -890,13 +864,8 @@ impl Session {
 
     /// Does to the documents in memory what was done to the stored ones, and
     /// tells whoever has them open.
-    async fn follow(&mut self, documents: Vec<Followed>, moved: BTreeMap<String, String>) {
-        let came_or_went = |followed: &Followed| followed.was_there != followed.is_there;
-        let has_new_list = !moved.is_empty() || documents.iter().any(came_or_went);
-        for Followed {
-            id, is_there, edit, ..
-        } in documents
-        {
+    fn follow(&mut self, documents: Vec<Followed>) {
+        for Followed { id, is_there, edit } in documents {
             let Some(doc) = self.docs.get_mut(&id) else {
                 continue;
             };
@@ -906,23 +875,13 @@ impl Session {
                 tracing::error!(session = %self.ctx.id, %id, "a document isn't what is stored");
                 return self.start_over();
             }
-            if !is_there {
-                self.docs.remove(&id);
-            }
             // Last, as telling the last browser can find it gone, and then the
             // documents are freed.
-            if let Some(edit) = edit {
+            if !is_there {
+                self.relay(id, None, &wire::gone(id));
+                self.docs.remove(&id);
+            } else if let Some(edit) = edit {
                 self.relay(id, None, &wire::edit(id, &edit));
-            }
-        }
-        if !has_new_list {
-            return;
-        }
-        match self.files(moved).await {
-            Ok(files) => self.broadcast_all(files),
-            Err(e) => {
-                tracing::error!(session = %self.ctx.id, "listing the files: {e:#}");
-                self.start_over();
             }
         }
     }
@@ -1048,11 +1007,10 @@ mod tests {
         let (mut session, id, edit) = with_browser_gone();
         let documents = vec![Followed {
             id,
-            was_there: true,
             is_there: true,
             edit: Some(edit),
         }];
-        session.follow(documents, BTreeMap::new()).await;
+        session.follow(documents);
         assert!(session.conns.is_empty() && session.docs.is_empty());
     }
 

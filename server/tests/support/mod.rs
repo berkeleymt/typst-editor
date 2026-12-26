@@ -572,8 +572,18 @@ impl Session<'_> {
 
     /// Commits these files and leaves the others changed.
     pub async fn commit_only(&self, message: &str, paths: &[&str]) -> Answer {
-        let body = json!({ "message": message, "paths": paths });
+        let body = json!({ "message": message, "files": self.ids(paths).await });
         self.post("commit", body).await
+    }
+
+    /// The ids of these files, also of deleted ones that aren't committed.
+    pub async fn ids(&self, paths: &[&str]) -> Value {
+        let view = self.view().await;
+        let all = ["files", "changes"].map(|list| view[list].as_array().unwrap().iter());
+        let all: Vec<_> = all.into_iter().flatten().collect();
+        let id_of =
+            |path: &&str| all.iter().find(|file| file["path"] == **path).unwrap()["id"].clone();
+        paths.iter().map(id_of).collect()
     }
 
     /// Puts main's side of every conflict into the files.

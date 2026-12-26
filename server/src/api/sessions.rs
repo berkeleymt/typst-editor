@@ -4,6 +4,7 @@
 //! them on the default branch as one commit by the person, and pushes it. A
 //! session never ends: it goes on from there with no changes.
 
+use anyhow::Context;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -83,7 +84,7 @@ struct SessionView {
     base_commit: String,
     /// The default branch's commit that the changes are on, as last merged in.
     main_commit: String,
-    files: Vec<TreeEntry>,
+    files: Vec<SessionFile>,
     /// What committing would change on the default branch.
     changes: Vec<UncommittedFile>,
     /// Who made those changes, by name.
@@ -93,6 +94,14 @@ struct SessionView {
     conflicts: Vec<ConflictView>,
     /// Files that show a conflict, which block committing them too.
     unsettled: Vec<ops::Unsettled>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SessionFile {
+    id: Uuid,
+    #[serde(flatten)]
+    file: TreeEntry,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -132,10 +141,16 @@ async fn show_session(
     let (open, ids, files, changes, conflicts, unsettled) = repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
+            let ids = open.file_ids(r)?;
+            let mut files = Vec::new();
+            for file in ops::list_files(r, open.id)? {
+                let id = ids.at(&file.path).context("a file without an id")?;
+                files.push(SessionFile { id, file });
+            }
             Ok((
                 open,
-                open.file_ids(r)?,
-                ops::list_files(r, open.id)?,
+                ids,
+                files,
                 ops::changes(r, open)?,
                 ops::conflicts(r, open)?,
                 ops::unsettled_files(r, open)?,

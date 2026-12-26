@@ -203,8 +203,9 @@ test('committing starts with a drafted description, and keeps what you type inst
   let answer = () => {}
   let held = Promise.resolve()
   await page.route('**/draft', async (route) => {
-    const { paths } = route.request().postDataJSON() as { paths: string[] }
-    const text = `Draft for ${paths.join(' and ')}`
+    const { files } = route.request().postDataJSON() as { files: string[] }
+    const named = await alice.idsOf('main.typ', 'other.typ')
+    const text = `Draft for ${[...named].flatMap(([path, id]) => (files.includes(id) ? path : [])).join(' and ')}`
     await held
     await route.fulfill({ json: { text } }).then(() => drafted.push(text), () => {})
   })

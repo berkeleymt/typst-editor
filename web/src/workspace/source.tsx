@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { type ComponentProps, type Ref, type RefObject, useCallback, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
+import { type ComponentProps, type Ref, type RefObject, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
 import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
@@ -8,6 +8,7 @@ import type { User } from '../lib/colleagues'
 import { type BufferFile, type FrozenText, type LiveText, unixLines } from '../lib/diff-buffer'
 import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
+import type { FileRef } from '../lib/file-ids'
 import type { LiveFile, SessionSocket } from '../lib/live'
 import { useDataUrl } from '../lib/use-data-url'
 import type { SavedView } from '../lib/tabs'
@@ -88,6 +89,8 @@ type LiveProps = EditorOptions & {
   sideBySide: 'whole' | 'broken' | null
   handle?: Ref<LiveSourceHandle>
   socket: SessionSocket
+  /** Its id, and what it is called now. */
+  file: string
   path: string
   /** The file on the default branch that this one is marked as different from: the commit, and its path there. */
   base: { commit: string; path: string }
@@ -95,12 +98,10 @@ type LiveProps = EditorOptions & {
   onLiveText: (live: { path: string; text: Y.Text } | null) => void
   /** This person changed something. */
   onEdit: () => void
-  /** Someone renamed the file. */
-  onMoved: (to: string) => void
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, onEdit, editor, sideBySide, ...options }: LiveProps) {
+export function LiveSource({ handle, socket, file, path, base, onLiveText, onEdit, editor, sideBySide, ...options }: LiveProps) {
   useImperativeHandle(
     handle,
     () => ({
@@ -120,7 +121,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, on
   })
   // tinymist starts when the first Typst file is opened.
   const language = useMemo(() => (path.endsWith('.typ') ? typstLanguages(socket.workspace, socket.sessionId) : []), [socket, path])
-  const { live, state } = useLiveFile(socket, path, onMoved)
+  const { live, state } = useLiveFile(socket, { id: file, path })
   const connection = useSyncExternalStore(socket.subscribe, socket.getConnection)
 
   const before = useMemo((): FrozenText | null => (typeof original === 'string' ? { id: { path: base.path, commit: base.commit }, text: unixLines(original) } : null), [original, base.path, base.commit])
@@ -177,20 +178,16 @@ function SideBySide({ text, isBroken, onKeep }: { text: Y.Text; isBroken: boolea
 const never = () => () => {}
 
 /** A file of the session, open for as long as the component is there. */
-export function useLiveFile(socket: SessionSocket, path: string | null, onMoved: (to: string) => void) {
+export function useLiveFile(socket: SessionSocket, { id, path }: FileRef) {
   const file = useResource(
-    () => (path === null ? null : socket.open(path)),
+    () => (id ? socket.open(id, path) : null),
     (file) => file && socket.release(file),
-    [socket, path],
+    [socket, id, path],
   )
   const state = useSyncExternalStore(
     file?.subscribe ?? never,
     () => file?.state ?? 'loading',
   )
-  const moved = useEffectEvent((to: string) => onMoved(to))
-  useEffect(() => {
-    if (state === 'moved' && file?.movedTo) moved(file.movedTo)
-  }, [state, file])
   const text = file?.text ?? null
   const awareness = file?.awareness ?? null
   const document = file?.document?.id ?? null
@@ -198,15 +195,9 @@ export function useLiveFile(socket: SessionSocket, path: string | null, onMoved:
   return { file, state, live }
 }
 
-/** Notices that a file is renamed while something else is in the editor's place. */
-export function FollowRename({ socket, path, onMoved }: { socket: SessionSocket; path: string; onMoved: (to: string) => void }) {
-  useLiveFile(socket, path, onMoved)
-  return null
-}
-
 /**
  * Starts loading the file someone points at, so it is there when they click.
- * Returns what to call with the path pointed at, or null once it is none.
+ * Returns what to call with the file pointed at, or null once it is none.
  */
 export function useLoadAhead(socket: SessionSocket | null, load: (path: string) => void) {
   const timer = useRef<number | undefined>(undefined)
@@ -219,13 +210,14 @@ export function useLoadAhead(socket: SessionSocket | null, load: (path: string) 
     },
     [socket],
   )
-  return (path: string | null) => {
+  return (file: FileRef | null) => {
     window.clearTimeout(timer.current)
-    if (path === null || isImage(path)) return
+    if (!file || isImage(file.path)) return
     timer.current = window.setTimeout(() => {
-      if (!socket) return load(path)
+      if (!socket) return load(file.path)
+      if (!file.id) return
       const previous = letGo.current
-      letGo.current = openAhead(socket, path)
+      letGo.current = openAhead(socket, file.id, file.path)
       previous?.()
     }, POINTED_AT_MS)
   }
@@ -234,9 +226,9 @@ export function useLoadAhead(socket: SessionSocket | null, load: (path: string) 
 /** Long enough that moving across the file list doesn't load everything on the way. */
 const POINTED_AT_MS = 50
 
-/** Opens a file until the returned function is called, or it is deleted or renamed. */
-function openAhead(socket: SessionSocket, path: string) {
-  const file = socket.open(path)
+/** Opens a file until the returned function is called, or it is deleted. */
+function openAhead(socket: SessionSocket, id: string, path: string) {
+  const file = socket.open(id, path)
   let isOpen = true
   const letGo = () => {
     if (!isOpen) return
@@ -245,7 +237,7 @@ function openAhead(socket: SessionSocket, path: string) {
     socket.release(file)
   }
   const stop = file.subscribe(() => {
-    if (file.state === 'gone' || file.state === 'moved') letGo()
+    if (file.state === 'gone') letGo()
   })
   return letGo
 }
@@ -253,28 +245,19 @@ function openAhead(socket: SessionSocket, path: string) {
 const keptOpen = new WeakMap<SessionSocket, Map<string, LiveFile>>()
 
 /** Keeps every file you visit open until you leave the session, so that undo still works when you come back to one. */
-export function useKeptOpen(socket: SessionSocket | null, path: string | undefined, onMoved: (from: string, to: string) => void) {
-  const moved = useEffectEvent(onMoved)
+export function useKeptOpen(socket: SessionSocket | null, id: string | undefined, path: string | undefined) {
   useEffect(() => {
-    if (!socket || !path) return
+    if (!socket || !id || !path) return
     const files = keptOpen.get(socket) ?? new Map<string, LiveFile>()
     keptOpen.set(socket, files)
-    const keep = (path: string) => {
-      const file = socket.open(path)
-      if (files.get(path) === file) return socket.release(file)
-      files.set(path, file)
-      const stop = file.subscribe(() => {
-        if (file.state !== 'gone' && file.state !== 'moved') return
-        // Another file can be made at this path later, or already have its name.
-        stop()
-        if (files.get(path) === file) files.delete(path)
-        if (file.movedTo) {
-          moved(path, file.movedTo)
-          keep(file.movedTo)
-        }
-        socket.release(file)
-      })
-    }
-    keep(path)
-  }, [socket, path])
+    const file = socket.open(id, path)
+    if (files.get(id) === file) return socket.release(file)
+    files.set(id, file)
+    const stop = file.subscribe(() => {
+      if (file.state !== 'gone') return
+      stop()
+      if (files.get(id) === file) files.delete(id)
+      socket.release(file)
+    })
+  }, [socket, id, path])
 }

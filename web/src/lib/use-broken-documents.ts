@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { checkDocuments, type SessionView, sessionUrl } from './api'
 import { typedTextArrived } from './live'
 
-type Chosen = { slug: string; session: SessionView; paths: string[]; isSaving: boolean }
+type Chosen = { slug: string; session: SessionView; files: string[]; isSaving: boolean }
 
 /** While people type, only a pause is checked. */
 const PAUSE_MS = 800
@@ -20,14 +20,14 @@ const pause = (signal: AbortSignal) =>
   })
 
 /**
- * The documents that a commit of `paths` would break, from the latest check
+ * The documents that a commit of `files` would break, from the latest check
  * that finished. The same files are checked again once their contents or the
  * default branch changed.
  */
-export function useBrokenDocuments({ slug, session, paths, isSaving }: Chosen) {
+export function useBrokenDocuments({ slug, session, files, isSaving }: Chosen) {
   const queryClient = useQueryClient()
-  const chosen = paths.toSorted()
-  const version = [session.base_commit, ...session.files.filter((f) => paths.includes(f.path)).map((f) => f.blob)].join()
+  const chosen = files.toSorted()
+  const version = [session.base_commit, ...session.files.filter((f) => files.includes(f.id)).map((f) => f.blob)].join()
   const queryKey = ['broken-documents', slug, session.id, chosen, version, isSaving]
   const [isWaiting, setIsWaiting] = useState(false)
   const { data } = useQuery({

@@ -17,7 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, clean_path, ctx, files::MAX_FILE_BYTES, session};
+use super::{ApiError, ctx, files::MAX_FILE_BYTES, session};
 use crate::{
     AppState,
     auth::{
@@ -163,7 +163,7 @@ const PONG: &str = "pong";
 #[serde(tag = "type", rename_all = "snake_case")]
 enum FromBrowser {
     /// It shows this file now, or none.
-    Looking { path: Option<String> },
+    Looking { file: Option<Uuid> },
 }
 
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
@@ -198,8 +198,8 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
-                        if let Ok(FromBrowser::Looking { path }) = serde_json::from_str(text.as_str()) {
-                            frames.looking(path.and_then(|p| clean_path(&p).ok())).await;
+                        if let Ok(FromBrowser::Looking { file }) = serde_json::from_str(text.as_str()) {
+                            frames.looking(file).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,

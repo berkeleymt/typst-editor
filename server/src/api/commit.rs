@@ -13,9 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{
-    ApiError, author, bad, clean_paths, email_or_placeholder, exclusive, in_repo, session, written,
-};
+use super::{ApiError, author, bad, email_or_placeholder, exclusive, in_repo, session, written};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -37,11 +35,13 @@ pub fn routes() -> Router<AppState> {
 }
 
 #[derive(Deserialize)]
+// A list under a name that isn't known here can't be taken for none, which is everything.
+#[serde(deny_unknown_fields)]
 struct CommitRequest {
     message: Option<String>,
-    /// The changed files to commit; the rest stay uncommitted in the session.
+    /// The ids of the changed files to commit; the rest stay uncommitted in the session.
     /// Everything, if left out.
-    paths: Option<Vec<String>>,
+    files: Option<BTreeSet<Uuid>>,
 }
 
 /// The commit that was made; `None` if there was nothing to commit. The paths
@@ -58,10 +58,9 @@ async fn commit(
     let (session, repo, _) = session(&state, workspace, session_id).await?;
 
     let message = written(request.message).unwrap_or(session.title);
-    if request.paths.as_ref().is_some_and(Vec::is_empty) {
+    if request.files.as_ref().is_some_and(BTreeSet::is_empty) {
         return Err(bad("choose at least one file to commit"));
     }
-    let paths = request.paths.as_deref().map(clean_paths).transpose()?;
 
     // It goes on if the browser that asked goes away.
     let (state_, branch) = (state.clone(), workspace.default_branch.clone());
@@ -73,7 +72,7 @@ async fn commit(
             &branch,
             &access.user,
             message,
-            paths,
+            request.files,
         )
         .await
     });
@@ -109,13 +108,13 @@ async fn make(
     branch: &str,
     user: &User,
     message: String,
-    paths: Option<Vec<String>>,
+    files: Option<BTreeSet<Uuid>>,
 ) -> Result<Outcome, ApiError> {
     let db = &state.db;
     // What is there as this is asked for, also if another commit is on its way.
     let there = exclusive(state, repo, session_id, move |db, repo, open| async move {
-        let files = match paths {
-            Some(paths) => Some(in_repo(&repo, move |r| chosen(r, open, paths)).await?),
+        let files = match files {
+            Some(ids) => Some(in_repo(&repo, move |r| chosen(r, open, ids)).await?),
             None => None,
         };
         let ids = files
@@ -158,19 +157,16 @@ async fn make(
     Ok(outcome)
 }
 
-/// The files to commit when those at `paths` were chosen. Only the session's
+/// The files to commit when those with `ids` were chosen. Only the session's
 /// changed files can be.
-fn chosen(r: &Repository, open: Open, paths: Vec<String>) -> Result<BTreeSet<Uuid>, ApiError> {
+fn chosen(r: &Repository, open: Open, ids: BTreeSet<Uuid>) -> Result<BTreeSet<Uuid>, ApiError> {
     let files = Uncommitted::read(r, open)?;
-    let changed = files.changed();
-    let ids = paths.iter().map(|path| files.ids.find(path));
-    let ids: Option<BTreeSet<Uuid>> = ids.collect();
-    match ids.filter(|ids| ids.is_subset(&changed)) {
-        Some(ids) => Ok(files.with_needed(ids)),
-        None => Err(bad(
-            "these files changed while you were committing. Check the list and commit again.",
-        )),
+    if ids.is_subset(&files.changed()) {
+        return Ok(files.with_needed(ids));
     }
+    Err(bad(
+        "these files changed while you were committing. Check the list and commit again.",
+    ))
 }
 
 /// Makes a commit of the `chosen` changed files of `open`, or all, and pushes it.

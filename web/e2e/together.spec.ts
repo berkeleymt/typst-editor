@@ -405,41 +405,8 @@ test('a renamed file stays open and editable while the file list is still loadin
   // The file list never arrives, as when the connection drops right after the rename.
   await bob.page.route('**/api/w/*/sessions/*', () => {})
   await alice.rename('main.typ', 'moved.typ')
-  await expect(bob.page).toHaveURL(/moved\.typ/)
   await bob.typeAtEndOf(1, ' still here')
   await expect.poll(() => alice.savedText('moved.typ')).toBe('Alpha still here\nBravo\nCharlie')
-})
-
-test('a renamed file stays open when the file list is the first to say so', async ({ startSession }) => {
-  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  const { page } = bob
-  const held: (() => void)[] = []
-  await page.routeWebSocket(/\/live\?/, (ws) => {
-    const server = ws.connectToServer()
-    server.onMessage((message) => {
-      if (typeof message === 'string' && message.includes('"moved":{"')) held.push(() => ws.send(message))
-      else ws.send(message)
-    })
-  })
-  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
-  await bob.insertAtEndOf(1, ' mine')
-  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha mine\nBravo\nCharlie')
-  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
-  await alice.rename('main.typ', 'moved.typ')
-  await expect(page.getByText("main.typ isn't in this workspace.")).toBeVisible()
-  expect(held).toHaveLength(1)
-  held[0]()
-  await expect(page).toHaveURL(/moved\.typ/)
-  await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
-  await expect(page.locator('.cm-content')).toBeVisible()
-  await bob.undo()
-  await expectText([bob], 'moved.typ', FILES['main.typ'])
-
-  // The pinned preview follows too.
-  await bob.switchTo('other.typ')
-  await alice.switchTo('moved.typ')
-  await alice.typeAtEndOf(1, ' pinned')
-  await expect(bob.preview).toContainText('pinned', LOADING)
 })
 
 for (const place of ['a commit is open', 'only the preview is shown']) {

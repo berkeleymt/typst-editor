@@ -28,7 +28,8 @@ const FILES: &[(&str, &str)] = &[
 
 async fn check(session: &Session<'_>, paths: &[&str]) -> Value {
     let url = format!("{}/check", session.path);
-    let answer = session.person.post(&url, json!({ "paths": paths })).await;
+    let body = json!({ "files": session.ids(paths).await });
+    let answer = session.person.post(&url, body).await;
     answer.json()
 }
 

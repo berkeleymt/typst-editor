@@ -316,6 +316,12 @@ export class Person {
   }
 
   /** The file as the server has saved it to the session, or null while it has no such file. */
+  /** The id of each of these files. */
+  async idsOf(...paths: string[]): Promise<Map<string, string>> {
+    const { files } = (await (await ok(this.context.request.get(this.session.api))).json()) as { files: { id: string; path: string }[] }
+    return new Map(paths.map((path) => [path, files.find((file) => file.path === path)!.id]))
+  }
+
   async savedText(path: string): Promise<string | null> {
     // Not an error: one would end `expect.poll` instead of having it look again.
     const response = await this.context.request.get(`${this.session.api}/files/${path}`)

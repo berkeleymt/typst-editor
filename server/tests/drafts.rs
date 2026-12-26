@@ -41,7 +41,8 @@ async fn save(session: &Session<'_>) {
 
 async fn draft_ahead(session: &Session<'_>, paths: &[&str]) -> Value {
     let url = format!("{}/draft", session.path);
-    let answer = session.person.post(&url, json!({ "paths": paths })).await;
+    let body = json!({ "files": session.ids(paths).await });
+    let answer = session.person.post(&url, body).await;
     answer.json()["text"].clone()
 }
 

@@ -3,7 +3,7 @@
 //! to stay before a session points at it, and goes after. A server that dies in
 //! between leaves a commit nobody uses, never a session without one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use git2::Oid;
@@ -22,8 +22,6 @@ use crate::{
 /// What a session's files are after a change.
 pub struct Replaced {
     pub open: ops::Open,
-    /// The names of files that are called something else now, with those.
-    pub moved: BTreeMap<String, String>,
     /// The documents that are different now.
     pub documents: Vec<Followed>,
 }
@@ -31,8 +29,7 @@ pub struct Replaced {
 /// A document that a change to the session's files changed.
 pub struct Followed {
     pub id: Uuid,
-    /// Whether its file was there before and is there now, as text.
-    pub was_there: bool,
+    /// Whether its file is there now, as text.
     pub is_there: bool,
     /// The edit that makes it read like its file.
     pub edit: Option<Vec<u8>>,
@@ -61,7 +58,6 @@ pub async fn replace(
     if to == from {
         return Ok(Replaced {
             open: from,
-            moved: BTreeMap::new(),
             documents: Vec::new(),
         });
     }
@@ -106,7 +102,7 @@ async fn replace_with(
     let had = db::documents(db, session).await?;
     let mut authors = db::open_commit_authors(db, session).await?;
     authors.extend(edits);
-    let (open, moved, files, authors) = repo
+    let (open, files, authors) = repo
         .run(move |r| {
             let open = to.onto(r, to.main)?;
             ops::Open::read(r, open.id)?;
@@ -128,20 +124,15 @@ async fn replace_with(
                 };
                 let is_same = entry_of(r, same, id)? == entry_of(r, (open, &now), id)?;
                 if !is_same || snapshot.is_some() || now.names(id).is_none() {
-                    let was_there = text_of(r, from, &before, id)?.is_some();
                     let text = text_of(r, open, &now, id)?;
-                    documents.push((id, now.names(id).is_some(), was_there, text, snapshot));
+                    documents.push((id, now.names(id).is_some(), text, snapshot));
                 }
             }
-            let moved = before.iter().filter_map(|(id, names)| {
-                let (from, to) = (names.path.clone()?, now.path(id)?);
-                (from != to).then(|| (from, to.to_owned()))
-            });
-            Ok((open, moved.collect(), documents, authors))
+            Ok((open, documents, authors))
         })
         .await?;
     let (mut stored, mut documents) = (Vec::new(), Vec::new());
-    for (id, is_known, was_there, text, mut snapshot) in files {
+    for (id, is_known, text, mut snapshot) in files {
         let mut edit = None;
         if let Some(text) = &text {
             let doc = match &snapshot {
@@ -164,7 +155,6 @@ async fn replace_with(
         }
         documents.push(Followed {
             id,
-            was_there,
             is_there: text.is_some(),
             edit,
         });
@@ -176,11 +166,7 @@ async fn replace_with(
             tracing::warn!(%session, "removing the ref of a replaced open commit: {e:#}");
         }
     }
-    Ok(Replaced {
-        open,
-        moved,
-        documents,
-    })
+    Ok(Replaced { open, documents })
 }
 
 /// The files that are different in `to`, or called something else.

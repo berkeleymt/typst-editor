@@ -1,6 +1,6 @@
 //! Finding what a commit would break, before it is made.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use axum::{
     Json, Router,
@@ -25,7 +25,7 @@ pub fn routes() -> Router<AppState> {
 #[derive(Deserialize)]
 struct CheckRequest {
     /// The changed files that would be committed.
-    paths: Vec<String>,
+    files: BTreeSet<Uuid>,
 }
 
 /// Finds the documents that a commit of the chosen files would break. Commits nothing.
@@ -44,8 +44,7 @@ async fn check(
             let before = ops::branch_head(r, &branch)?;
             // Read first: the default branch can already have some of it.
             let files = ops::Uncommitted::read(r, open)?;
-            let chosen = request.paths.iter().filter_map(|path| files.ids.find(path));
-            let mut chosen = files.with_needed(chosen.collect());
+            let mut chosen = files.with_needed(request.files);
             // As the commit does first.
             let (open, _) = open.follow(r, session_id, before)?;
             let files = ops::Uncommitted::read(r, open)?;
