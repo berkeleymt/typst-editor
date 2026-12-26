@@ -42,7 +42,7 @@ for (const keys of ['normal', 'vim']) {
       if (keys === 'vim') await page.keyboard.press('Escape')
     }
     await typeAtEnd('Three', ' more')
-    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '-Three', '+Two new', '+Three more', '-Beta', '+Beta new'])
+    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '-Three', '+Two new', '+Three more', ' ', '-Beta', '+Beta new', ' '])
     await typeAtEnd('Beta new', ' too')
     await expect.poll(() => alice.savedText('a.typ')).toBe('One\nTwo new\nThree more\n')
     await expect.poll(() => alice.savedText('b.typ')).toBe('Beta new too\n')
@@ -51,9 +51,9 @@ for (const keys of ['normal', 'vim']) {
     // The last edit first, whichever file it was in.
     const press = (key: string, vimKey: string) => page.keyboard.press(keys === 'vim' ? vimKey : key)
     await press('ControlOrMeta+z', 'u')
-    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '-Three', '+Two new', '+Three more', '-Beta', '+Beta new'])
+    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '-Three', '+Two new', '+Three more', ' ', '-Beta', '+Beta new', ' '])
     await press('ControlOrMeta+z', 'u')
-    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new', ' Three', '-Beta', '+Beta new'])
+    await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new', ' Three', ' ', '-Beta', '+Beta new', ' '])
     await expect.poll(() => alice.savedText('a.typ')).toBe('One\nTwo new\nThree\n')
     await press('ControlOrMeta+Shift+Z', 'Control+r')
     await expect.poll(() => alice.savedText('a.typ')).toBe('One\nTwo new\nThree more\n')
@@ -81,7 +81,7 @@ test('new lines, joined lines and selections leave removed lines out', async ({ 
   await page.keyboard.press('End')
   await page.keyboard.press('Enter')
   await page.keyboard.type('Five')
-  await expect.poll(() => alice.savedText('a.typ')).toBe('One\nNow Two new\nThree\nFour\nFive\n')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('One\nNow Two new\nThree\nFour\nFive')
 
   // From the middle of one file to the middle of the next.
   await page.locator('.cm-line').getByText('Three', { exact: true }).click()
@@ -95,7 +95,7 @@ test('new lines, joined lines and selections leave removed lines out', async ({ 
   await expect.poll(() => alice.savedText('a.typ')).toMatch(/^One\nNow Two new\nTh\n*$/)
   await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(() => alice.savedText('b.typ')).toBe('Beta new\nGamma')
-  await expect.poll(() => alice.savedText('a.typ')).toBe('One\nNow Two new\nThree\nFour\nFive\n')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('One\nNow Two new\nThree\nFour\nFive')
 })
 
 test('vim commands work on the lines that are there', async ({ startSession }) => {
@@ -327,7 +327,7 @@ test('Windows line endings, pasted lines and a rename keep working', async ({ st
   await page.evaluate(() => navigator.clipboard.writeText(' pasted\nThree'))
   await page.keyboard.press('ControlOrMeta+v')
   await expect.poll(() => alice.savedText('a.typ')).toBe('One\r\nTwo new pasted\r\nThree\r\n')
-  await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new pasted', '+Three', '-Beta', '+Beta new'])
+  await expect.poll(() => shown(page)).toEqual([' One', '-Two', '+Two new pasted', '+Three', ' ', '-Beta', '+Beta new', ' '])
 
   expect((await page.context().request.post(`${api}/rename`, { data: { from: 'b.typ', to: 'c.typ' } })).ok()).toBe(true)
   await expect(page.getByRole('link', { name: 'Edit file c.typ' })).toBeVisible()
@@ -361,7 +361,7 @@ test('undo brings back every file an edit changed, with or without changes left'
   // Leaves both files as they were committed.
   await line(page, 'Two').click()
   await page.keyboard.press('Home')
-  for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowDown')
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowDown')
   await page.keyboard.press('Delete')
   await saved('One\n', 'Beta\n', 'Gamma new\n')
   await line(page, 'Gamma new').click()
@@ -395,7 +395,7 @@ for (const keys of ['normal', 'vim']) {
     }
     await expect.poll(() => alice.savedText('a.typ')).toBe('heading = New\nEnd\n')
     await expect.poll(() => alice.savedText('b.typ')).toBe('heading = B new\n')
-    await expect.poll(() => shown(page)).toEqual(['-title = Old', '+heading = New', ' End', '-title = B', '+heading = B new'])
+    await expect.poll(() => shown(page)).toEqual(['-title = Old', '+heading = New', ' End', ' ', '-title = B', '+heading = B new', ' '])
   })
 }
 
@@ -439,12 +439,12 @@ test('typing in several files changes none of them until all have connected', as
   await page.keyboard.press('ControlOrMeta+Shift+L')
   await page.keyboard.press('x')
   await expect(page.getByText('Still connecting. Try again in a moment')).toBeVisible()
-  expect(await shown(page)).toEqual(['-Old', '+New', '-Old', '+New'])
+  expect(await shown(page)).toEqual(['-Old', '+New', ' ', '-Old', '+New', ' '])
 
   release()
   await expect(async () => {
     await page.keyboard.press('x')
-    expect(await shown(page)).toEqual(['-Old', '+x', '-Old', '+x'])
+    expect(await shown(page)).toEqual(['-Old', '+x', ' ', '-Old', '+x', ' '])
   }).toPass()
 })
 
@@ -465,7 +465,7 @@ test('typing before the file has connected says so', async ({ startSession }) =>
   await line(page, 'New').click()
   await page.keyboard.press('x')
   await expect(page.getByText('Still connecting. Try again in a moment')).toBeVisible()
-  expect(await shown(page)).toEqual(['-Old', '+New'])
+  expect(await shown(page)).toEqual(['-Old', '+New', ' '])
 
   release()
   await expect(async () => {
@@ -507,9 +507,10 @@ test('moving a line keeps it in its file', async ({ startSession }) => {
   await expect.poll(() => alice.savedText('b.typ')).toBe('Four\nThree\n')
   await expect(said).toBeHidden()
   await line(page, 'Two').click()
-  await page.keyboard.press('Alt+ArrowDown')
+  // Past the empty line at the end first.
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Alt+ArrowDown')
   await expect(said).toBeVisible()
-  await page.keyboard.press('Alt+ArrowUp')
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Alt+ArrowUp')
   await expect.poll(() => alice.savedText('a.typ')).toBe('Two\nOne\n')
   expect(await alice.savedText('b.typ')).toBe('Four\nThree\n')
 })
@@ -556,7 +557,7 @@ for (const end of ['', '\n']) {
     await page.evaluate(() => navigator.clipboard.writeText('Pasted\nlines\n'))
     await page.keyboard.press('ControlOrMeta+v')
     await expect.poll(() => alice.savedText('new.typ')).toBe('Pasted\nlines\n')
-    await expect.poll(() => shown(page)).toEqual(['+Pasted', '+lines'])
+    await expect.poll(() => shown(page)).toEqual(['+Pasted', '+lines', ' '])
   })
 }
 
@@ -654,7 +655,7 @@ for (const files of [{ 'a.typ': 'one\ntwo\n' }, { 'a.typ': 'one\n', 'b.typ': 'tw
     await openChanges(alice, files)
     const saved = async () => (await Promise.all(Object.keys(files).map((path) => alice.savedText(path)))).join('')
     await line(page, 'one').click()
-    for (const key of ['0', 'Control+Alt+ArrowDown', 'x', 'x']) await page.keyboard.press(key)
+    for (const key of ['0', 'Control+Alt+ArrowDown', 'Control+Alt+ArrowDown', 'x', 'x']) await page.keyboard.press(key)
     await expect.poll(saved).toBe('e\no\n')
     await page.keyboard.press('u')
     await expect.poll(saved).toBe('ne\nwo\n')
@@ -666,7 +667,9 @@ for (const files of [{ 'a.typ': 'one\ntwo\n' }, { 'a.typ': 'one\n', 'b.typ': 'tw
     // Undo leaves one cursor in a file.
     await page.keyboard.press('Escape')
     await line(page, 'ne').click()
-    for (const key of ['0', 'Control+Alt+ArrowDown', 'c', 'w']) await page.keyboard.press(key)
+    await page.keyboard.press('0')
+    await line(page, 'wo').click({ modifiers: ['ControlOrMeta'], position: { x: 1, y: 8 } })
+    await page.keyboard.type('cw')
     for (const typed of ['Hi', '!']) {
       await page.waitForTimeout(700)
       await page.keyboard.type(typed)
@@ -693,7 +696,7 @@ test('with vim keys, a command on a removed line says why it does nothing', asyn
     await page.keyboard.press('l')
     await expect(why).toHaveCount(0)
   }
-  expect(await shown(page)).toEqual(['-was', '+now', ' Last'])
+  expect(await shown(page)).toEqual(['-was', '+now', ' Last', ' '])
 })
 
 test('typing at several cursors leaves out those on removed lines', async ({ startSession }) => {
