@@ -471,7 +471,7 @@ pub fn changed_lines(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange
 }
 
 /// The same, with neighbouring lines together.
-fn line_hunks(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
+pub(super) fn line_hunks(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
     let mut options = git2::DiffOptions::new();
     options.context_lines(0).interhunk_lines(0).force_text(true);
     let patch = git2::Patch::from_buffers(old, None, new, None, Some(&mut options))?;
