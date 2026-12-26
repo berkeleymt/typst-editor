@@ -8,7 +8,7 @@ const FILES = {
   'other.typ': 'Other',
 }
 
-/** Drops everything this page sends from its next edit on. Resolves once that edit is dropped. */
+/** Drops everything this page sends from its next edit on. Gives what waits until that edit is dropped. */
 async function loseEdits({ page }: Person) {
   await page.evaluate(() => {
     const { send } = WebSocket.prototype
@@ -20,7 +20,7 @@ async function loseEdits({ page }: Person) {
     }
   })
   // Not a promise in the page: Chrome can garbage-collect one while Playwright waits for it.
-  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
+  return () => expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
 }
 
 test('typing at the same time reaches everyone', async ({ startSession }) => {
@@ -342,9 +342,9 @@ test('offline edits are sent again when the connection drops while they are bein
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await bob.goOffline()
   await bob.typeAtEndOf(1, ' offline')
-  const lost = loseEdits(bob)
+  const lost = await loseEdits(bob)
   await bob.goOnline()
-  await lost
+  await lost()
   await bob.goOffline()
   await bob.page.evaluate(() => (window as unknown as { sendAgain: () => void }).sendAgain())
   await bob.goOnline()
@@ -355,9 +355,9 @@ test('text typed right before the page loads another file is not lost', async ({
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   // What Chrome does when it leaves a page soon after typing, but only now and then.
-  const lost = loseEdits(bob)
+  const lost = await loseEdits(bob)
   await bob.typeAtEndOf(1, ' new')
-  await lost
+  await lost()
   await bob.open('other.typ')
   await expectText([alice], 'main.typ', 'Alpha new\nBravo\nCharlie')
 })
@@ -406,41 +406,8 @@ test('a renamed file stays open and editable while the file list is still loadin
   // The file list never arrives, as when the connection drops right after the rename.
   await bob.page.route('**/api/w/*/sessions/*', () => {})
   await alice.rename('main.typ', 'moved.typ')
-  await expect(bob.page).toHaveURL(/moved\.typ/)
   await bob.typeAtEndOf(1, ' still here')
   await expect.poll(() => alice.savedText('moved.typ')).toBe('Alpha still here\nBravo\nCharlie')
-})
-
-test('a renamed file stays open when the file list is the first to say so', async ({ startSession }) => {
-  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  const { page } = bob
-  const held: (() => void)[] = []
-  await page.routeWebSocket(/\/live\?/, (ws) => {
-    const server = ws.connectToServer()
-    server.onMessage((message) => {
-      if (typeof message === 'string' && message.includes('"moved":{"')) held.push(() => ws.send(message))
-      else ws.send(message)
-    })
-  })
-  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
-  await bob.insertAtEndOf(1, ' mine')
-  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha mine\nBravo\nCharlie')
-  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
-  await alice.rename('main.typ', 'moved.typ')
-  await expect(page.getByText("main.typ isn't in this workspace.")).toBeVisible()
-  expect(held).toHaveLength(1)
-  held[0]()
-  await expect(page).toHaveURL(/moved\.typ/)
-  await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
-  await expect(page.locator('.cm-content')).toBeVisible()
-  await bob.undo()
-  await expectText([bob], 'moved.typ', FILES['main.typ'])
-
-  // The pinned preview follows too.
-  await bob.switchTo('other.typ')
-  await alice.switchTo('moved.typ')
-  await alice.typeAtEndOf(1, ' pinned')
-  await expect(bob.preview).toContainText('pinned', LOADING)
 })
 
 for (const place of ['a commit is open', 'only the preview is shown']) {
@@ -674,7 +641,7 @@ test('replacing the open file leaves the cursor in place', async ({ startSession
   await expectText([alice, bob], 'main.typ', 'Alpha replaced\nBravo here\nCharlie')
 })
 
-test('a commit refused because its file was just renamed says so, and goes through when tried again', async ({ startSession, server }) => {
+test('a commit takes a file along that was renamed just before', async ({ startSession, server }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
   const { page, session } = alice
   await alice.replace('draft.typ', 'Draft')
@@ -685,12 +652,7 @@ test('a commit refused because its file was just renamed says so, and goes throu
   }, { times: 1 })
   const panel = await alice.openChanges()
   await panel.getByLabel('What changed').fill('Add a draft')
-  const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
-  await commit.click()
-  await expect(panel.getByRole('alert')).toHaveText("Couldn't commit: these files changed while you were committing. Check the list and commit again.")
-  await expect(panel.getByRole('row', { name: 'notes.typ' })).toBeVisible()
-  await expect(panel.getByLabel('What changed')).toHaveValue('Add a draft')
-  await commit.click()
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
   await expect(panel).toBeHidden()
   expect(server.read(session.repo, 'notes.typ')).toBe('Draft')
 })

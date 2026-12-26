@@ -3,11 +3,10 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type Dispatch, type ReactNode, type SetStateAction, useEffect, useRef, useState } from 'react'
 import { Button as Pressable, Disclosure, DisclosurePanel, Link } from 'react-aria-components'
 
-import { ApiError, type ChangedFile, commitSession, mainQuery, openCommit, type SessionView, sessionQuery } from '@/lib/api'
+import { ApiError, commitSession, mainQuery, openCommit, type SessionView, sessionQuery } from '@/lib/api'
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
 import { nameOf } from '@/lib/paths'
-import { movedPath } from '@/lib/tree'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
@@ -52,12 +51,10 @@ export const MAX_COUNTED_BYTES = 1024 * 1024
 export type CommitForm = {
   /** Null until something is typed; a draft never replaces what was. */
   typed: string | null
-  /** What was unticked, so that a file that changes later is ticked. */
+  /** The ids of what was unticked, so that a file that changes later is ticked. */
   left: Set<string>
-  /** Old paths of unticked files that moved. Their deletion is left out, but not a new file with that name. */
-  leftBehind: Set<string>
 }
-export const emptyForm: CommitForm = { typed: null, left: new Set(), leftBehind: new Set() }
+export const emptyForm: CommitForm = { typed: null, left: new Set() }
 
 export type CommitProps = {
   /** Has a bar for its title. */
@@ -89,57 +86,33 @@ export type CommitProps = {
   hrefAt: (path: string, line: number | null) => string
 }
 
-/** The session's uncommitted files, and which of them the next commit takes. */
-export function picksOf(session: SessionView, { left, leftBehind }: CommitForm) {
+/** The session's uncommitted files, and which of them the next commit takes; `ids` are those. */
+export function picksOf(session: SessionView, { left }: CommitForm) {
   const clashing = new Set([...session.conflicts, ...session.unsettled].map((c) => c.path))
-  const paths = uncommittedPaths(session)
   const allowed = session.changes.filter((c) => !clashing.has(c.path))
-  const isLeft = (c: ChangedFile) =>
-    left.has(c.path) ||
-    (c.kind === 'deleted' && leftBehind.has(c.path)) ||
-    // Someone else can rename a file after it was unticked.
-    (c.kind === 'renamed' && (left.has(c.from) || leftBehind.has(c.from)))
-  return { paths, clashing, allowed: allowed.map((c) => c.path), picked: allowed.filter((c) => !isLeft(c)).map((c) => c.path) }
-}
-
-/** The form once `from`, a file or a folder, is named `to`. The changes can be those from before that or after. */
-export function formAfterMove({ changes }: SessionView, form: CommitForm, from: string, to: string): CommitForm {
-  const kinds = new Map(changes.map((c) => [c.path, c.kind]))
-  const left = new Set<string>()
-  const leftBehind = new Set(form.leftBehind)
-  for (const path of form.left) {
-    const moved = movedPath(path, from, to)
-    // A folder's deleted files stay where they were. One that has a file at its new path isn't deleted but moved.
-    const isDeleted = kinds.get(path) === 'deleted' && (kinds.get(moved) ?? 'deleted') === 'deleted'
-    left.add(isDeleted ? path : moved)
-    if (!isDeleted && moved !== path) leftBehind.add(path)
-  }
-  return { ...form, left, leftBehind }
+  const picked = allowed.filter((c) => c.id && !left.has(c.id))
+  return { paths: uncommittedPaths(session), clashing, allowed: allowed.map((c) => c.path), picked: picked.map((c) => c.path), ids: picked.flatMap((c) => c.id ?? []) }
 }
 
 /** The files you tick go to the default branch as one commit. */
 export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, resolveLabel, onCommitted, onHeld, onOpenAt, hrefAt }: CommitProps) {
   const queryClient = useQueryClient()
   const { typed } = form
-  const tick = (paths: string[], isTicked: boolean) =>
-    onForm((old) => {
-      const origins = paths.flatMap((path) => renames.get(path) ?? [])
-      if (!isTicked) return { ...old, left: new Set([...old.left, ...paths]), leftBehind: new Set([...old.leftBehind, ...origins]) }
-      const drop = new Set([...paths, ...origins])
-      const without = (left: Set<string>) => new Set([...left].filter((path) => !drop.has(path)))
-      return { ...old, left: without(old.left), leftBehind: without(old.leftBehind) }
-    })
+  const tick = (paths: string[], isTicked: boolean) => {
+    const ids = new Set(session.changes.flatMap(({ id, path }) => (id && paths.includes(path) ? id : [])))
+    onForm((old) => ({ ...old, left: isTicked ? new Set([...old.left].filter((id) => !ids.has(id))) : new Set([...old.left, ...ids]) }))
+  }
 
-  const { paths, clashing, allowed, picked } = picksOf(session, form)
+  const { paths, clashing, allowed, picked, ids } = picksOf(session, form)
   const onlyClashing = clashing.size === 1 ? nameOf([...clashing][0]) : null
   const notes = new Map<string, string>()
   for (const change of session.changes) if (change.kind === 'renamed') notes.set(change.path, `Was ${change.from}`)
   for (const path of clashing) notes.set(path, 'Resolve its conflict first')
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 
-  const { text: draft } = useDraftedDescription({ slug, session, paths: typed === null ? picked : [] })
+  const { text: draft } = useDraftedDescription({ slug, session, files: typed === null ? ids : [] })
   const message = typed ?? draft ?? ''
-  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session, paths: picked, isSaving })
+  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session, files: ids, isSaving })
 
   // Asked again: people can have typed while the commit was on its way.
   const uncommittedNow = async () => {
@@ -147,15 +120,15 @@ export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes,
     return uncommittedPaths(await queryClient.fetchQuery({ ...sessionQuery(slug, session.id), staleTime: 0 })).length
   }
   const commit = useMutation({
-    mutationFn: async (picked: string[]) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
-    onSuccess: async (committed, picked) => {
+    mutationFn: async (ids: string[]) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, ids)),
+    onSuccess: async (committed, { length }) => {
       if (!committed) return onHeld()
       const { commit } = committed
       onForm(emptyForm)
       onCommitted()
       if (commit) {
         const rest = await uncommittedNow().catch(() => null)
-        const detail = rest === 0 ? `You're done: everything here is on ${branch}.` : rest === null ? `${countOf(picked.length)}.` : `${countOf(picked.length)}. ${countOf(rest)} still to commit.`
+        const detail = rest === 0 ? `You're done: everything here is on ${branch}.` : rest === null ? `${countOf(length)}.` : `${countOf(length)}. ${countOf(rest)} still to commit.`
         toast({ tone: 'ok', title: `Committed to ${branch}`, detail })
       } else toast({ tone: 'ok', title: 'Nothing to commit', detail: `${branch} already has these changes.` })
     },
@@ -167,7 +140,7 @@ export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes,
     },
   })
   const canCommit = picked.length > 0 && !commit.isPending
-  const commitPicked = () => commit.mutate(picked)
+  const commitPicked = () => commit.mutate(ids)
   const conflicts = commit.error instanceof ApiError ? commit.error.body?.conflicts : undefined
 
   const formRef = useRef<HTMLDivElement>(null)

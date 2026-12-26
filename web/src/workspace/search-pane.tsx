@@ -7,7 +7,8 @@ import type { Words } from '@/lib/address'
 import { commitUrl, type SessionView, sessionUrl } from '@/lib/api'
 import { type BufferFile, type FrozenText, type LiveText, liveTextOf } from '@/lib/diff-buffer'
 import { around, type Shown, showAlso, showing, showMoreIn } from '@/lib/excerpts'
-import { type Found, type FoundFile, foundQuery, foundTextQuery, MORE_MATCHES } from '@/lib/found'
+import { type Found, type FoundFile, foundQuery, foundTextQuery, locateFound, MORE_MATCHES, withFound } from '@/lib/found'
+import type { Locate } from '@/lib/file-ids'
 import type { SessionSocket } from '@/lib/live'
 import { matchesIn } from '@/lib/matches'
 import type { Jumps } from '@/lib/jumps'
@@ -57,19 +58,20 @@ type Props = {
   hrefOf: (path: string) => string
   /** Reports the live text of the file that was edited last, for the preview. */
   onLiveText: (live: { path: string; text: Y.Text } | null) => void
-  /** Someone renamed a file that is shown here. */
-  onMoved: (from: string, to: string) => void
+  /** What a file is called now. */
+  locate: Locate
 }
 
 const counted = (count: number, one: string, many: string) => `${count.toLocaleString('en')} ${count === 1 ? one : many}`
 
 /** Every place with some words, as one text in the editor's place. */
 export function SearchPane(props: Props) {
-  const { version, socket, onSearch } = props
+  const { slug, version, socket, onSearch, locate } = props
   const { words: typed, matchCase, wholeWord } = props.words
   const words = useMemo(() => ({ words: typed, matchCase, wholeWord }), [typed, matchCase, wholeWord])
   const base = version.kind === 'editing' ? version.session.base_commit : ''
-  const query = useMemo(() => foundQuery(version.url, base, words), [version.url, base, words])
+  const session = version.kind === 'editing' ? version.session.id : null
+  const query = useMemo(() => foundQuery(version.url, base, session ? { slug, id: session } : null, words), [version.url, base, slug, session, words])
   const { data: found, error, isFetching, refetch } = useQuery(query)
   const client = useQueryClient()
   const key = JSON.stringify(query.queryKey)
@@ -83,7 +85,7 @@ export function SearchPane(props: Props) {
   // The first matches, up to the limit. All of a file includes those that were typed since.
   const files: Listed[] = []
   let left = found?.limit ?? 0
-  for (const file of found?.files ?? []) {
+  for (const file of locateFound(found?.files ?? [], locate)) {
     if (left <= 0) break
     files.push({ ...file, wanted: file.matches <= left ? Infinity : left })
     left -= file.matches
@@ -178,7 +180,7 @@ type ExcerptedProps<Now extends LiveText | FrozenText> = {
 }
 
 /** Finds what to show of a file; draws nothing itself. */
-function Excerpted<Now extends LiveText | FrozenText>({ file: { path, shown, wanted }, words, now, canEdit, change, onLoaded }: ExcerptedProps<Now>) {
+function Excerpted<Now extends LiveText | FrozenText>({ file: { key, path, shown, wanted }, words, now, canEdit, change, onLoaded }: ExcerptedProps<Now>) {
   const part = now && shown && isSameText(shown.part.id, now.id) ? (shown.part as Pick<Shown<Now>, 'id' | 'excerpts'>) : null
   const count = part ? shown!.count : 0
   useEffect(() => {
@@ -187,9 +189,9 @@ function Excerpted<Now extends LiveText | FrozenText>({ file: { path, shown, wan
     const parts = around(source, matchesIn(source, words).slice(0, wanted))
     const next = part ? showAlso<Now>({ ...now, ...part } as Shown<Now>, parts) : showing<Now>(now, parts)
     // Someone took out the last match just after it was found.
-    if (!next) return change((old) => ({ ...old, files: old.files.filter((file) => file.path !== path) }))
-    change((old) => ({ ...old, files: old.files.map((file) => (file.path === path ? { ...file, shown: { count: wanted, part: { id: next.id, excerpts: next.excerpts } as never } } : file)) }))
-  }, [now, part, count, wanted, words, path, change])
+    if (!next) return change((old) => withFound(old, key, () => null))
+    change((old) => withFound(old, key, (file) => ({ ...file, shown: { count: wanted, part: { id: next.id, excerpts: next.excerpts } as never } })))
+  }, [now, part, count, wanted, words, key, change])
   useEffect(() => {
     if (now === null) onLoaded({ path, kind: 'note', note: "This file can't be shown here." })
     else onLoaded(now && part ? ({ path, kind: 'same', canEdit, now: { ...now, ...part } } as BufferFile<Now>) : loading(path))
@@ -198,16 +200,17 @@ function Excerpted<Now extends LiveText | FrozenText>({ file: { path, shown, wan
 }
 
 /** Shows more lines around a gap. */
-const widen = (change: Change, files: BufferFile[]) => (path: string, gap: number, lines: number) => {
+const widen = (change: Change, listed: Listed[], files: BufferFile[]) => (path: string, gap: number, lines: number) => {
   const more = showMoreIn(files, path, gap, lines)
-  if (!more) return
+  const key = listed.find((file) => file.path === path)?.key
+  if (!more || !key) return
   const { id, excerpts } = more
-  change((old) => ({ ...old, files: old.files.map((file) => (file.path === path && file.shown ? { ...file, shown: { ...file.shown, part: { id, excerpts } as typeof more } } : file)) }))
+  change((old) => withFound(old, key, (file) => (file.shown ? { ...file, shown: { ...file.shown, part: { id, excerpts } as typeof more } } : file)))
 }
 
 const linkWith = (hrefOf: Props['hrefOf'], onOpen: Props['onOpen']) => ({ path }: BufferFile) => ({ label: 'Open file', href: hrefOf(path), follow: () => onOpen(path) })
 
-function LiveResults({ slug, session, files, words, socket, change, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, onMoved, replacing }: ResultsProps & { session: SessionView; socket: SessionSocket; replacing?: string }) {
+function LiveResults({ slug, session, files, words, socket, change, savedView, marks, vimKeys, relativeNumbers, jumps, onVimMode, onEdit, onOpen, hrefOf, onLiveText, replacing }: ResultsProps & { session: SessionView; socket: SessionSocket; replacing?: string }) {
   const user = useUser()
   const [language] = useState(() => typstLanguages(slug, session.id))
   const { shown, onLoaded } = useLoaded<LiveText | FrozenText>(files)
@@ -243,7 +246,7 @@ function LiveResults({ slug, session, files, words, socket, change, savedView, m
   return (
     <>
       {files.map((file) => (
-        <LiveMatches key={file.path} slug={slug} session={session} file={file} words={words} socket={socket} isEdited={edited.includes(file.path)} change={change} onMoved={onMoved} onLoaded={onLoaded} />
+        <LiveMatches key={file.key} slug={slug} session={session} file={file} words={words} socket={socket} isEdited={edited.includes(file.path)} change={change} onLoaded={onLoaded} />
       ))}
       <DiffBuffer
         handle={buffer}
@@ -262,21 +265,21 @@ function LiveResults({ slug, session, files, words, socket, change, savedView, m
           setEdited((old) => (paths.length === 1 && old.at(-1) === paths[0] ? old : [...old.filter((path) => !paths.includes(path)), ...paths]))
         }}
         onVimMode={onVimMode}
-        onShowMore={widen(change, shown)}
+        onShowMore={widen(change, files, shown)}
         linkTo={linkWith(hrefOf, onOpen)}
       />
     </>
   )
 }
 
-type LiveMatchesProps = { slug: string; session: SessionView; file: Listed; words: Words; socket: SessionSocket; isEdited: boolean; change: Change; onMoved: Props['onMoved']; onLoaded: (file: BufferFile) => void }
+type LiveMatchesProps = { slug: string; session: SessionView; file: Listed; words: Words; socket: SessionSocket; isEdited: boolean; change: Change; onLoaded: (file: BufferFile) => void }
 
 /** Reads one file for the results; draws nothing itself. */
-function LiveMatches({ slug, session, file, words, socket, isEdited, change, onMoved, onLoaded }: LiveMatchesProps) {
+function LiveMatches({ slug, session, file, words, socket, isEdited, change, onLoaded }: LiveMatchesProps) {
   const { path } = file
   // Undo still works after leaving and coming back.
-  useKeptOpen(socket, isEdited ? path : undefined, onMoved)
-  const { live, state } = useLiveFile(socket, path, (to) => onMoved(path, to))
+  useKeptOpen(socket, isEdited ? file.id : undefined, path)
+  const { live, state } = useLiveFile(socket, file)
   const common = { file, words, change, onLoaded }
   if (state !== 'gone') return <Excerpted<LiveText> {...common} now={live ?? undefined} canEdit />
   // Editing would save it as UTF-8.
@@ -289,9 +292,9 @@ function ReadResults({ slug, files, words, commit, change, savedView, marks, vim
   return (
     <>
       {files.map((file) => (
-        <ReadMatches key={file.path} at={commitUrl(slug, commit)} id={{ path: file.path, commit }} file={file} words={words} change={change} onLoaded={onLoaded} />
+        <ReadMatches key={file.key} at={commitUrl(slug, commit)} id={{ path: file.path, commit }} file={file} words={words} change={change} onLoaded={onLoaded} />
       ))}
-      <DiffBuffer label="Search results" files={shown} savedView={savedView} marks={marks} vimKeys={vimKeys} relativeNumbers={relativeNumbers} jumps={jumps} find={find} readOnly={readOnly} onVimMode={onVimMode} onShowMore={widen(change, shown)} linkTo={linkWith(hrefOf, onOpen)} />
+      <DiffBuffer label="Search results" files={shown} savedView={savedView} marks={marks} vimKeys={vimKeys} relativeNumbers={relativeNumbers} jumps={jumps} find={find} readOnly={readOnly} onVimMode={onVimMode} onShowMore={widen(change, files, shown)} linkTo={linkWith(hrefOf, onOpen)} />
     </>
   )
 }

@@ -1,5 +1,6 @@
-import { type Address, isSameAddress } from './address'
+import { type Address, isSameAddress, locatedAt } from './address'
 import { Emitter } from './emitter'
+import type { Locate } from './file-ids'
 import type { View } from './view'
 
 /** `id` is its own for as long as it is open, so that two tabs can show the same. */
@@ -42,8 +43,25 @@ function stored(workspace: string): Tabs {
 
 export const allTabs = ({ kept, passing }: Pick<Tabs, 'kept' | 'passing'>) => (passing ? [...kept, passing] : kept)
 export const activeTab = (tabs: Tabs) => allTabs(tabs).find(({ id }) => id === tabs.active) ?? null
-/** Also false for a tab whose file has a new name since. */
 export const isSameTab = (a: Tab | null, b: Tab | null) => a?.id === b?.id && isSameAddress(a?.address ?? null, b?.address ?? null)
+
+/** The same tabs, each file with the name it has now. */
+export function locatedTabs(tabs: Tabs, locate: Locate): Tabs {
+  const located = (tab: Tab) => {
+    const address = locatedAt(tab.address, locate)
+    return address === tab.address ? tab : { ...tab, address }
+  }
+  const [before, after] = [allTabs(tabs), allTabs(eachTab(tabs, located))]
+  if (after.every((tab, i) => tab === before[i])) return tabs
+  // The tab of a file that is gone, whose name is another one's now, goes if that one has a tab.
+  const successorOf = (tab: Tab) => {
+    const [was, is] = [before, after].map((all) => all.find(({ id }) => id === tab.id)!.address)
+    if (isSameAddress(was, is)) return undefined
+    return after.find((other, i) => other.id !== tab.id && isSameAddress(other.address, is) && isSameAddress(before[i].address, is))
+  }
+  const active = after.find(({ id }) => id === tabs.active)
+  return { ...eachTab(tabs, (tab) => (successorOf(tab) ? null : located(tab))), active: (active && successorOf(active)?.id) ?? tabs.active }
+}
 
 /** The tabs of one workspace, which decide what is shown. Kept for this browser tab, so that they are still there after a reload. */
 export class TabList extends Emitter {
@@ -177,32 +195,8 @@ export class TabList extends Emitter {
     this.set({ ...this.tabs, ...eachTab(this.tabs, (tab) => (tab.id === id ? { ...tab, view } : tab)) })
   }
 
-  /** Files have new names: `now` gives each its new one. All at once, so that two can swap theirs. */
-  moved(now: (path: string) => string) {
-    // The editor may go before it hears of the new name.
-    this.save()
-    const before = allTabs(this.tabs)
-    const after = new Map(before.map((tab) => [tab, movedTab(tab, now)]))
-    const arrived = [...after].flatMap(([tab, next]) => (tab === next ? [] : [next]))
-    if (arrived.length === 0) return
-    // A file that moves to where another one was open takes over from it.
-    const successorOf = (tab: Tab) => (after.get(tab) === tab ? arrived.find(({ address }) => isSameAddress(address, tab.address)) : undefined)
-    const { active } = this
-    this.set({
-      ...eachTab(this.tabs, (tab) => (successorOf(tab) ? null : after.get(tab)!)),
-      active: active && (successorOf(active) ?? active).id,
-    })
+  /** Keeps the names that the files have now, for after a reload. */
+  locate(locate: Locate) {
+    this.set(locatedTabs(this.tabs, locate))
   }
-}
-
-/** Finished commits keep the names they have. */
-function movedTab(tab: Tab, now: (path: string) => string): Tab {
-  const address = movedAddress(tab.address, now)
-  return address === tab.address ? tab : { ...tab, address }
-}
-
-export function movedAddress(address: Address, now: (path: string) => string): Address {
-  const { commit, show } = address
-  if (commit !== 'now' || show.kind !== 'file' || now(show.path) === show.path) return address
-  return { commit, show: { ...show, path: now(show.path) } }
 }

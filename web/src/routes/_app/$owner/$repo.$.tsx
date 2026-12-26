@@ -34,9 +34,10 @@ import { Entry, type OpenedFor } from '@/history/entry'
 import { RestoreOpenFile } from '@/history/restore'
 import { HistoryMenu } from '@/history/history-menu'
 import { Loading } from '@/history/notes'
-import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, readAddress, searchOf, type Show, type Words, writeAddress } from '@/lib/address'
+import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, locatedAt, readAddress, searchOf, type Show, type Words, writeAddress } from '@/lib/address'
 import { type Command, isMac, useCommands } from '@/lib/commands'
 import { rememberEditing, wasEditing } from '@/lib/editing'
+import { type FileRef, idAt, isSameFile, locator, readFileRef, writeFileRef } from '@/lib/file-ids'
 import { searchAgain } from '@/lib/found'
 import { filesAtQuery, filesOf, type HistoryFilter, logEntryQuery } from '@/lib/history'
 import { Jumps } from '@/lib/jumps'
@@ -45,7 +46,7 @@ import { endEditing, foldersKey, type Present, typedTextArrived } from '@/lib/li
 import { nameOf } from '@/lib/paths'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
-import { activeTab, allTabs, isSameTab, movedAddress, type Tab, TabList } from '@/lib/tabs'
+import { activeTab, allTabs, isSameTab, locatedTabs, type Tab, TabList } from '@/lib/tabs'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { DraftAhead } from '@/lib/use-drafted-description'
 import { documentsAmong, usersOf } from '@/lib/uses'
@@ -75,7 +76,7 @@ import { toast, toastError } from '@/ui/toast'
 import { color, radius } from '@/ui/tokens.stylex'
 import { BranchButton, CommitButton } from '@/workspace/branch-button'
 import { ChangesPane, type Jump } from '@/workspace/changes-pane'
-import { ChangesPanel, type CommitForm, emptyForm, formAfterMove } from '@/workspace/changes-panel'
+import { ChangesPanel, type CommitForm, emptyForm } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
 import { LeftoverTexts, useLeftovers } from '@/workspace/leftover-texts'
@@ -84,7 +85,7 @@ import { useNoticeToasts } from '@/workspace/notices'
 import { useOpenTabs } from '@/workspace/open-tabs'
 import { useVersion } from '@/workspace/use-version'
 import { SearchPane } from '@/workspace/search-pane'
-import { CommittedSource, ImageView, FollowRename, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
+import { CommittedSource, ImageView, isImage, LiveSource, type LiveSourceHandle, useKeptOpen, useLoadAhead } from '@/workspace/source'
 import { ConflictBar, FolderBar } from '@/workspace/conflict-bar'
 import type { Unsettled } from '@/lib/generated/Unsettled'
 import { WorkspaceSettings } from '@/workspace/workspace-settings'
@@ -181,8 +182,6 @@ function saveAs(name: string, bytes: ArrayBuffer) {
 }
 const visitOf = ({ file, committing, history, line, column }: Visit): Visit => ({ file, committing, history, line, column })
 const never = () => () => {}
-/** What the jump list calls a tab: its file, if it is one. */
-const jumpKey = (address: Address) => (address.show.kind === 'file' ? address.show.path : keyOf(address))
 const nobody: Present[] = []
 const isAmong = (files: { path: string }[] | undefined) => (path: string | null | undefined): path is string => !!files?.some((file) => file.path === path)
 function filtersOf(history: string): HistoryFilter[] {
@@ -216,7 +215,17 @@ function Workspace({ slug }: { slug: string }) {
     if (asked) list.arrive(router.history.location.state.tab, asked)
     return list
   })
-  const tabs = useSyncExternalStore(list.subscribe, list.get)
+  const { data: workspace, error: refused } = useSuspenseQuery(workspaceQuery(slug))
+  const kept = useSyncExternalStore(list.subscribe, list.get)
+  const canEdit = workspace.role !== 'view'
+  const [isEditing, setIsEditing] = useState(() => wasEditing(slug))
+  const joinedId = (canEdit && isEditing && workspace.sessions[0]?.id) || null
+  const { data: joined } = useQuery({ ...sessionQuery(slug, joinedId ?? ''), enabled: joinedId !== null })
+  // Kept after editing stops, so that what was open is still the same files.
+  const [lastJoined, setLastJoined] = useState(joined)
+  if (joined && joined !== lastJoined) setLastJoined(joined)
+  const locate = useMemo(() => locator(joined ?? lastJoined, joinedId !== null), [joined, lastJoined, joinedId])
+  const tabs = useMemo(() => locatedTabs(kept, locate), [kept, locate])
   const active = activeTab(tabs)
   const activeAddress = active?.address ?? null
   /** The finished commit that the selected tab is about. */
@@ -229,21 +238,18 @@ function Workspace({ slug }: { slug: string }) {
   const browsed = isReplaced ? undefined : openCommit
   const commit: CommitId = browsed ?? 'now'
   const file = address?.show.kind === 'file' ? address.show.path : undefined
+  /** What the jump list calls a tab: its file, if it is one. */
+  const jumpKey = ({ commit, show }: Address) => (show.kind !== 'file' ? keyOf({ commit, show }) : commit === 'now' ? keyOfFile(show.path) : show.path)
+  const keyOfFile = (path: string) => locate<FileRef>({ path }).id ?? path
   const areChangesOpen = address?.show.kind === 'changes'
   const isUncommittedOpen = areChangesOpen && !openCommit
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
-  const { data: workspace, error: refused } = useSuspenseQuery(workspaceQuery(slug))
   const branch = workspace.default_branch
-  const canEdit = workspace.role !== 'view'
-
-  const [isEditing, setIsEditing] = useState(() => wasEditing(slug))
-  const joinedId = (canEdit && isEditing && workspace.sessions[0]?.id) || null
   const isCommitting = isCommitOpen && joinedId !== null
   // An older version is only read, but the session stays connected for when this comes back to it.
   const sessionId = browsed ? null : joinedId
   const { version, now, missing } = useVersion(slug, joinedId, browsed)
-  const joined = now?.kind === 'editing' ? now.session : undefined
   const session = browsed ? undefined : joined
   const files = version?.files
   const at = version?.url
@@ -287,7 +293,10 @@ function Workspace({ slug }: { slug: string }) {
   }
   /** What was open last as it is now. */
   const [lastNow, setLastNow] = useState<Address | null>(null)
-  const [jump, setJump] = useState<Jump>({ path: askedFile ?? '', isTab: !askedFile })
+  const [jumpedTo, setJump] = useState<Jump>(() => locate({ path: askedFile ?? '', isTab: !askedFile }))
+  // Kept, as a new object is a new jump.
+  const jump = locate(jumpedTo)
+  if (jump !== jumpedTo) setJump(jump)
   /** What the history was filtered to when a commit was opened from it. */
   const [openedFor, setOpenedFor] = useState<OpenedFor | null>(() => (askedFile && openCommit ? { commit: openCommit, names: [askedFile] } : null))
   // Going back and a rename change what is open too.
@@ -296,7 +305,7 @@ function Workspace({ slug }: { slug: string }) {
     setLastShown(active)
     const left = lastShown?.address ?? null
     // A jump is for one visit to the changes, however they are left.
-    if (isSameAddress(left, changesOf('now'))) setJump(({ path }) => ({ path, isTab: true }))
+    if (isSameAddress(left, changesOf('now'))) setJump((jump) => ({ ...jump, isTab: true }))
     if (openedFor && isSameAddress(left, changesOf(openedFor.commit))) setOpenedFor({ ...openedFor, isTab: true })
     showSourceOf(address)
     if (address?.commit === 'now') setLastNow(address)
@@ -396,7 +405,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   const unsendable = useLeftovers(slug)
   // Its tab shows it, and stays until it is dismissed: nothing else leads there once the file is gone.
-  useEffect(() => unsendable.forEach(({ path }) => list.hold(fileIn('now', path))), [unsendable, list, tabs])
+  useEffect(() => unsendable.forEach(({ path, document }) => list.hold({ commit: 'now', show: { kind: 'file', ...locate<FileRef>({ path, id: document }) } })), [unsendable, list, tabs, locate])
   const show = (path: string) => open(fileIn(commit, path))
   const anyCase = (words: string) => ({ words, matchCase: false, wholeWord: false })
   const allMatchesOf = (words: string) => searchOf(commit, anyCase(words))
@@ -424,7 +433,7 @@ function Workspace({ slug }: { slug: string }) {
   function showChanges(path: string) {
     setHistoryFilters(null)
     open(changesOf('now'))
-    setJump({ path })
+    setJump(locate({ path }))
   }
   /** Opens History at what isn't committed, also while only conflicts are left: what settles them is there too. */
   function openUncommittedList() {
@@ -450,8 +459,9 @@ function Workspace({ slug }: { slug: string }) {
   const isNow = isAmong(now?.files)
   /** What to show of the files as they are now: the first of what was open that is still there. */
   function atNow(): Address | null {
-    if (!now) return file ? fileIn('now', file) : lastNow
-    const places = [file && fileIn('now', file), lastNow, lastPreviewed && fileIn('now', lastPreviewed), fileIn('now', 'main.typ')]
+    const last = lastNow && locatedAt(lastNow, locate)
+    if (!now) return file ? fileIn('now', file) : last
+    const places = [file && fileIn('now', file), last, lastPreviewed && fileIn('now', lastPreviewed), fileIn('now', 'main.typ')]
     return places.find((place) => !!place && (place.show.kind !== 'file' || isNow(place.show.path))) || null
   }
   function backToNow() {
@@ -467,26 +477,32 @@ function Workspace({ slug }: { slug: string }) {
   // Everyone else here, and the files they have open.
   const { data: me } = useSuspenseQuery(meQuery)
   const present = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.getPeople() ?? nobody)
-  const others = useMemo(() => present.filter((p) => p.id !== me?.id).map((p) => ({ id: p.id, name: p.name, avatarUrl: p.avatar_url, paths: p.paths })), [present, me])
+  const others = useMemo(() => present.filter((p) => p.id !== me?.id).map((p) => ({ id: p.id, name: p.name, avatarUrl: p.avatar_url, paths: joined?.files.flatMap(({ id, path }) => (p.files.includes(id) ? path : [])) ?? [] })), [present, me, joined])
   const people = useMemo(() => {
     const byPath = new Map<string, Person[]>()
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
   const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => version?.kind === 'reading' && void queryClient.prefetchQuery(fileAtQuery(slug, version.commit, path)))
-  useKeptOpen(socket, sessionId ? textFile : undefined, (from, to) => (joinedId ? followRename(joinedId, from, to) : moved(from, to)))
+  useKeptOpen(socket, sessionId && textFile ? joined && idAt(joined, textFile) : undefined, textFile)
 
   // The preview follows the open file unless it is kept on one. Beside an image or anything else without pages, it stays on the last document.
   const pinKey = `typst-editor:main:${slug}`
-  // A renamed file has its new name only here until it is committed, so its earlier ones are kept too.
-  const [pinned, setPinned] = useState(() => localStorage.getItem(pinKey)?.split('\n') ?? [])
+  const [pinned, setPinned] = useState(() => readFileRef(localStorage, pinKey))
+  // One saved without an id gets it here, before the file has another name.
+  const pinnedNow = pinned && locate(pinned)
+  if (pinnedNow !== pinned) setPinned(pinnedNow)
+  useEffect(() => writeFileRef(localStorage, pinKey, pinned), [pinKey, pinned])
   const lastKey = `typst-editor:previewed:${slug}`
-  const [lastPreviewed, setLastPreviewed] = useState(() => sessionStorage.getItem(lastKey))
-  const chosen = pinned.find(has) || (exists && file.endsWith('.typ') && file) || null
-  if (chosen && chosen !== lastPreviewed) setLastPreviewed(chosen)
-  useEffect(() => {
-    if (lastPreviewed) sessionStorage.setItem(lastKey, lastPreviewed)
-  }, [lastKey, lastPreviewed])
+  const [previewed, setPreviewed] = useState(() => readFileRef(sessionStorage, lastKey))
+  const previewedNow = previewed && locate(previewed)
+  if (previewedNow !== previewed) setPreviewed(previewedNow)
+  const lastPreviewed = previewedNow?.path ?? null
+  // Finished commits can have the name from before an uncommitted rename.
+  const pinnedPath = [pinned?.path, pinned && locator(joined ?? lastJoined, false)(pinned).path].find(has) ?? null
+  const chosen = pinnedPath ?? ((exists && file.endsWith('.typ') && file) || null)
+  if (chosen && chosen !== lastPreviewed) setPreviewed(locate({ path: chosen }))
+  useEffect(() => writeFileRef(sessionStorage, lastKey, previewed), [lastKey, previewed])
   // Changes show pages even if none of those is there.
   const changed = (openCommit ? entry && filesOf(entry) : session?.changes) ?? []
   const elsewhere = areChangesOpen ? [...changed, ...(files ?? [])].map(({ path }) => path) : []
@@ -511,46 +527,20 @@ function Workspace({ slug }: { slug: string }) {
     hasArrived.current = true
     arrive()
   }, [isLoaded])
-  useEffect(() => socket?.lookAt(shown), [socket, shown])
-  function pin(next: string[]) {
-    if (next.length > 0) localStorage.setItem(pinKey, next.join('\n'))
-    else localStorage.removeItem(pinKey)
-    setPinned(next)
-  }
-  /** Tabs and the preview follow a file, or a folder's files, to a new name. */
-  function moved(from: string, to: string) {
-    const now = (path: string) => movedPath(path, from, to)
-    jumps.moved(now)
+  const shownId = shown && joined ? (idAt(joined, shown) ?? null) : null
+  useEffect(() => socket?.lookAt(shownId), [socket, shownId])
+  // The address and what is kept for after a reload have the names of now.
+  const nameTabs = useEffectEvent(() => {
     const before = list.active
-    list.moved(now)
-    if (!isSameTab(list.active, before)) writeStep(list.active, visitOf, true)
-    setLastNow((old) => old && movedAddress(old, now))
-    setJump((old) => (now(old.path) === old.path ? old : { ...old, path: now(old.path) }))
-    setLastPreviewed((old) => old && now(old))
-    if (joined) setCommitForm((old) => formAfterMove(joined, old, from, to))
-    // The file list can have the new name already.
-    const old = pinned.find((path) => path === from || has(path))
-    if (old && now(old) !== old) pin([...new Set([now(old), ...pinned])])
-  }
-  /** Someone renamed a file that is or was open. Goes with it right away: the file list may take a while, or not come at all offline. */
-  function followRename(sessionId: string, from: string, to: string) {
-    const query = sessionQuery(slug, sessionId)
-    queryClient.setQueryData(
-      query.queryKey,
-      (old) =>
-        old && {
-          ...old,
-          // Another file can have the new name in the old list, when the two were swapped.
-          files: old.files.some((f) => f.path === to) ? old.files : old.files.map((f) => (f.path === from ? { ...f, path: to } : f)),
-        },
-    )
-    moved(from, to)
-    void queryClient.invalidateQueries(query)
-  }
+    list.locate(locate)
+    const { active } = list
+    if (before && active && hrefTo(before.address) !== hrefTo(active.address)) writeStep(active, visitOf, true)
+  })
+  useEffect(() => nameTabs(), [kept, locate])
   const { data: uses } = useQuery({ ...usesQuery(at ?? '', files ?? []), enabled: !!at && !!files })
   const users = useMemo(() => (uses && file ? usersOf(uses, file) : []), [uses, file])
   const previewable = useMemo(() => (uses && compiled ? documentsAmong(uses, usersOf(uses, compiled)).slice(0, 3) : []), [uses, compiled])
-  const togglePin = () => pin(pinned.length > 0 || !compiled ? [] : [compiled])
+  const togglePin = () => setPinned(pinned || !compiled ? null : locate({ path: compiled }))
 
   // After every render: the server starts only once a Typst file is on screen,
   // and going to a definition needs the current `openAt`.
@@ -558,8 +548,8 @@ function Workspace({ slug }: { slug: string }) {
     if (sessionId && session) updateLanguage(slug, sessionId, { files: session.files, open: (place) => (active && list.keep(active.id), openAt(place)) })
   })
 
-  function jumpTo(path: string, id: string | undefined) {
-    const there = allTabs(tabs).filter(({ address }) => jumpKey(address) === path && (address.show.kind !== 'file' || address.commit === commit))
+  function jumpTo(key: string, id: string | undefined) {
+    const there = allTabs(tabs).filter(({ address }) => jumpKey(address) === key && (address.show.kind !== 'file' || address.commit === commit))
     const tab = there.find((tab) => tab.id === id) ?? there.find((tab) => tab.id === active?.id) ?? there[0]
     if (!tab || tab.address.show.kind === 'file') {
       showSource()
@@ -570,7 +560,7 @@ function Workspace({ slug }: { slug: string }) {
       openTab(tab)
       return tab.id
     }
-    show(path)
+    show((joined ?? lastJoined)?.files.find(({ id }) => id === key)?.path ?? key)
     return list.active?.id
   }
   // Before the editor of a new version takes over, so that the place in the old one is known.
@@ -579,7 +569,8 @@ function Workspace({ slug }: { slug: string }) {
       version: browsed,
       shown: address ? jumpKey(address) : undefined,
       tab: active?.id,
-      has: (key) => has(key) || allTabs(tabs).some(({ address }) => jumpKey(address) === key),
+      keyOf: browsed ? (key) => key : keyOfFile,
+      has: (key) => files?.some((f) => (browsed ? f.path : keyOfFile(f.path)) === key) || allTabs(tabs).some(({ address }) => jumpKey(address) === key),
       isOpen: (id) => allTabs(tabs).some((tab) => tab.id === id),
       open: jumpTo,
     }),
@@ -670,7 +661,6 @@ function Workspace({ slug }: { slug: string }) {
     const isEmptyFolder = !treeFiles.some((path) => inFolder(path, from))
     if (!isEmptyFolder && !(await change(`Couldn't rename ${from}`, (id) => renamePath(slug, id, from, to)))) return false
     setNewFolders((old) => old.map((path) => movedPath(path, from, to)))
-    moved(from, to)
     return true
   }
   function remove(path: string) {
@@ -713,7 +703,7 @@ function Workspace({ slug }: { slug: string }) {
     setSideBySide(null)
     showSource()
     const next = fileIn(at, place.path)
-    if (at === commit) jumps.leaveFor(place.path, list.find(next)?.id)
+    if (at === commit) jumps.leaveFor(jumpKey(next), list.find(next)?.id)
     const { line, column } = place
     if (active && isSameAddress(next, address)) setGoTo({ tab: active, place: { line, column } })
     else go(next, {}, { line, column })
@@ -722,7 +712,7 @@ function Workspace({ slug }: { slug: string }) {
   const hrefOfProblem = ({ place }: Problem) => place && hrefOfFile(place.path, place)
   function openUser(path: string) {
     // A pinned preview doesn't follow the file, which would stay out of sight.
-    if (pinned.some(has)) showSource()
+    if (pinnedPath) showSource()
     show(path)
   }
   async function showInPreview() {
@@ -843,7 +833,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'reveal', title: 'Show the cursor in the preview', shortcut: 'mod+enter', ex: ['preview'], enabled: !!compiled && exists && !isCommitting && palette !== 'files' && palette !== 'text', run: () => void showInPreview() },
     { id: 'preview', title: isPreviewShown ? 'Hide the preview' : 'Show the preview', shortcut: 'mod+alt+b', enabled: hasPages, run: togglePreview },
     { id: 'pdf', title: 'Export PDF', ex: ['pdf'], enabled: !!pdf, run: () => void exportPdf() },
-    { id: 'pin', title: pinned.length > 0 ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
+    { id: 'pin', title: pinned ? 'Preview the open file' : `Keep previewing ${compiled}`, ex: ['pin'], enabled: !!compiled, run: togglePin },
     { id: 'files', title: isTreeShown ? 'Hide the files' : 'Show the files', shortcut: 'mod+b', run: () => setIsTreeShown(!isTreeShown) },
     { id: 'in-tree', title: 'Go to the open file in the file tree', shortcut: 'mod+shift+e', enabled: !!file && treeFiles.includes(file), run: goToInTree },
     // Away from macOS, Ctrl+- makes the page smaller.
@@ -871,7 +861,8 @@ function Workspace({ slug }: { slug: string }) {
 
   const activeId = active?.id
   const savedView = useMemo(() => (activeId ? list.savedView(activeId) : undefined), [list, activeId])
-  const tabJumps = useMemo(() => (address ? { list: jumps, key: jumpKey(address), tab: activeId } : undefined), [jumps, address, activeId])
+  const shownKey = address && jumpKey(address)
+  const tabJumps = useMemo(() => (shownKey ? { list: jumps, key: shownKey, tab: activeId } : undefined), [jumps, shownKey, activeId])
   const editorOptions = {
     marks,
     jumps: tabJumps,
@@ -904,18 +895,19 @@ function Workspace({ slug }: { slug: string }) {
     return (
       socket && (
         <LiveSource
-          key={activeKey}
+          // Its language server knows a file by its path.
+          key={`${activeKey} ${file}`}
           {...editorOptions}
           savedView={savedView}
           editor={editor}
           handle={openSource}
           sideBySide={shownBeside}
           socket={socket}
+          file={idAt(version.session, file)!}
           path={file}
           base={{ commit: version.session.base_commit, path: renames.get(file) ?? file }}
           onLiveText={setLiveText}
           onEdit={keepActive}
-          onMoved={(to) => followRename(version.session.id, file, to)}
         />
       )
     )
@@ -951,7 +943,7 @@ function Workspace({ slug }: { slug: string }) {
         onOpen={(path) => follow(fileIn(commit, path))}
         hrefOf={hrefOfFile}
         onLiveText={setLiveText}
-        onMoved={moved}
+        locate={locate}
       />
     )
   }
@@ -1018,7 +1010,6 @@ function Workspace({ slug }: { slug: string }) {
           onOpen={(path) => follow(fileIn('now', path))}
           hrefOf={hrefOfFile}
           onLiveText={setLiveText}
-          onMoved={moved}
         />
       )
     )
@@ -1220,7 +1211,7 @@ function Workspace({ slug }: { slug: string }) {
                   onReveal={setLastRevealed}
                   onSelect={show}
                   hrefOf={hrefOfFile}
-                  onPoint={(path) => loadAhead(has(path) ? path : null)}
+                  onPoint={(path) => loadAhead(has(path) ? { path, id: joined && idAt(joined, path) } : null)}
                   onKeep={(path) => {
                     const tab = list.find(fileIn(commit, path))
                     if (tab) list.keep(tab.id)
@@ -1255,13 +1246,6 @@ function Workspace({ slug }: { slug: string }) {
           </StatusBar>
         }
       >
-        {/* The new file list can come before word of where the file went, so a file missing from it is still followed. */}
-        {socket && session && file && !fileInEditor && (
-          <FollowRename key={`${file} ${exists}`} socket={socket} path={file} onMoved={(to) => followRename(session.id, file, to)} />
-        )}
-        {socket && session && !chosen && lastPreviewed && lastPreviewed !== file && (
-          <FollowRename key={`previewed ${lastPreviewed} ${has(lastPreviewed)}`} socket={socket} path={lastPreviewed} onMoved={(to) => moved(lastPreviewed, to)} />
-        )}
         {isSourceShown && (
           <Pane raised>
             <div {...stylex.props(styles.tabRow)}>
@@ -1272,7 +1256,7 @@ function Workspace({ slug }: { slug: string }) {
                 </IconButton>
               </div>
             </div>
-            {!browsed && <LeftoverTexts leftovers={unsendable.filter(({ path }) => path === file)} />}
+            {!browsed && <LeftoverTexts leftovers={unsendable.filter(({ path, document }) => address?.show.kind === 'file' && isSameFile(address.show, locate<FileRef>({ path, id: document })))} />}
             {tab.header}
             {session && (
               <>
@@ -1348,7 +1332,7 @@ function Workspace({ slug }: { slug: string }) {
                       icon={<FileText size={20} />}
                       title={`${nameOf(compiled)} has no pages of its own`}
                       action={previewable.map((path) => (
-                        <Button key={path} size="sm" onPress={() => pin([path])}>
+                        <Button key={path} size="sm" onPress={() => setPinned(locate({ path }))}>
                           <Pin size={14} />
                           <span {...stylex.props(shared.truncate)}>Preview {path}</span>
                         </Button>
@@ -1371,7 +1355,7 @@ function Workspace({ slug }: { slug: string }) {
                           <Download size={15} />
                         </IconLink>
                       </span>
-                      <IconToggle label="Keep previewing this file" size="sm" isSelected={pinned.length > 0} onChange={togglePin}>
+                      <IconToggle label="Keep previewing this file" size="sm" isSelected={!!pinned} onChange={togglePin}>
                         <Pin size={14} />
                       </IconToggle>
                     </span>

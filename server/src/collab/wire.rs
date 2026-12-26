@@ -1,19 +1,17 @@
 //! The session websocket's binary messages, `[kind u8][fields]`. They name a
 //! document by its id (16 bytes). Integers, strings and byte arrays use lib0's
 //! encoding, like the Yjs payloads they carry.
-//!
-//! Lists of files are JSON text: see `Session::files`.
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 /// Browser: the version of each document it has open, as `[id][state vector]`s.
-/// Server: the list of files, then for each of those that are still there
-/// `[id][its own version][what the browser lacks]`.
+/// Server: `[id][its own version][what the browser lacks]` for each of those
+/// whose file is still there.
 const CONNECT: u8 = 0;
-/// Browser: a path. Server: the path, then the document's id and all of it, or
-/// nothing if that is no text file.
+/// Browser: a file's id. Server: the id, then all of the document, or nothing if
+/// that is no text file, which it also says once an open one goes.
 const OPEN: u8 = 1;
 /// `[id][update]`; from a browser `[id][how many edits it holds][update]`.
 const EDIT: u8 = 2;
@@ -28,7 +26,7 @@ const STORED: u8 = 5;
 #[derive(Debug, PartialEq, Eq)]
 pub enum FromBrowser<'a> {
     Connect(Vec<(Uuid, &'a [u8])>),
-    Open(&'a str),
+    Open(Uuid),
     Edit {
         id: Uuid,
         count: u64,
@@ -48,7 +46,7 @@ pub fn decode(bytes: &[u8]) -> Result<FromBrowser<'_>> {
     let mut reader = Reader(rest);
     Ok(match kind {
         CONNECT => FromBrowser::Connect(reader.by_document()?),
-        OPEN => FromBrowser::Open(reader.string()?),
+        OPEN => FromBrowser::Open(reader.id()?),
         EDIT => FromBrowser::Edit {
             id: reader.id()?,
             count: reader.varuint()?,
@@ -69,9 +67,8 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<(Uuid, &[u8])>> {
 }
 
 /// The answer to `Connect`. `documents` are `(id, version, what is missing)`.
-pub fn connected(files: &str, documents: &[(Uuid, Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+pub fn connected(documents: &[(Uuid, Vec<u8>, Vec<u8>)]) -> Vec<u8> {
     let mut out = vec![CONNECT];
-    write_string(&mut out, files);
     for (id, version, missing) in documents {
         out.extend_from_slice(id.as_bytes());
         write_bytes(&mut out, version);
@@ -80,14 +77,13 @@ pub fn connected(files: &str, documents: &[(Uuid, Vec<u8>, Vec<u8>)]) -> Vec<u8>
     out
 }
 
-pub fn opened(path: &str, document: Option<(Uuid, &[u8])>) -> Vec<u8> {
-    let mut out = vec![OPEN];
-    write_string(&mut out, path);
-    if let Some((id, text)) = document {
-        out.extend_from_slice(id.as_bytes());
-        out.extend_from_slice(text);
-    }
-    out
+pub fn opened(id: Uuid, text: &[u8]) -> Vec<u8> {
+    [&[OPEN], &id.as_bytes()[..], text].concat()
+}
+
+/// Says that the file isn't there, or isn't text.
+pub fn gone(id: Uuid) -> Vec<u8> {
+    opened(id, &[])
 }
 
 pub fn edit(id: Uuid, update: &[u8]) -> Vec<u8> {

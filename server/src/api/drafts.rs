@@ -34,7 +34,7 @@ pub fn routes() -> Router<AppState> {
 #[derive(Deserialize)]
 struct DraftRequest {
     /// The changed files that would be committed.
-    paths: Vec<String>,
+    files: BTreeSet<Uuid>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -67,22 +67,21 @@ async fn draft_description(
     State(state): State<AppState>,
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
-    Json(mut request): Json<DraftRequest>,
+    Json(request): Json<DraftRequest>,
 ) -> Result<Json<DraftedDescription>, ApiError> {
     let none = Json(DraftedDescription { text: None });
     let Some(drafter) = &state.drafter else {
         return Ok(none);
     };
-    request.paths.sort();
     let mut hurried = drafter.hurried();
     loop {
         hurried.mark_unchanged();
-        let changes = changes_to_describe(&state, &access, session_id, &request.paths).await?;
+        let changes = changes_to_describe(&state, &access, session_id, &request.files).await?;
         // Asked right before sending: an admin may have turned drafts off meanwhile.
         if changes.is_empty() || !db::draft_descriptions(&state.db, access.workspace.id).await? {
             return Ok(none);
         }
-        match drafter.describe(session_id, &request.paths, changes) {
+        match drafter.describe(session_id, &request.files, changes) {
             Ok(draft) => return Ok(Json(DraftedDescription { text: draft.await })),
             // By then there may be newer changes, so they are read again.
             Err(turn) => {
@@ -96,16 +95,15 @@ async fn changes_to_describe(
     state: &AppState,
     access: &Access<Write>,
     session_id: Uuid,
-    paths: &[String],
+    ids: &BTreeSet<Uuid>,
 ) -> Result<String, ApiError> {
-    let paths = paths.to_vec();
+    let ids = ids.clone();
     let (_, repo, open) = session(state, &access.workspace, session_id).await?;
     Ok(repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
             let ops::Open { base, id: tip, .. } = open;
             let files = ops::Uncommitted::read(r, open)?;
-            let ids: BTreeSet<Uuid> = paths.iter().filter_map(|p| files.ids.find(p)).collect();
             let ids = files.with_needed(ids);
             // Settled by taking the default branch's version, so there is no change to show.
             let taken = match ops::Split::new(r, open, Some(&ids))? {

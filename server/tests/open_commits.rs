@@ -740,7 +740,8 @@ async fn files_from_before_get_the_ids_of_their_documents() {
     std::fs::rename(&clone, &away).unwrap();
     app.restart().await;
     app.crash();
-    std::fs::remove_dir_all(&clone).unwrap();
+    // The start can have made an empty one by now.
+    let _ = std::fs::remove_dir_all(&clone);
     std::fs::rename(&away, &clone).unwrap();
 
     app.restart().await;

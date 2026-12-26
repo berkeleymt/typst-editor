@@ -83,9 +83,14 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
 
     // Not a changed file, or no files at all: nothing is committed.
     let before = remote.head();
-    for paths in [json!(["main.typ", "nonexistent.typ"]), json!([])] {
+    let mut files = session.ids(&["main.typ"]).await;
+    files
+        .as_array_mut()
+        .unwrap()
+        .push(json!(uuid::Uuid::new_v4()));
+    for files in [files, json!([])] {
         session
-            .post("commit", json!({ "message": "x", "paths": paths }))
+            .post("commit", json!({ "message": "x", "files": files }))
             .await
             .expect(StatusCode::BAD_REQUEST);
     }
@@ -750,10 +755,10 @@ async fn a_rename_is_one_change() {
         json!(["essay.typ", "notes.typ", "shared/style.typ"])
     );
 
-    // Committing a rename by either name takes both sides.
+    // Committing a rename takes both sides.
     assert!(
         session
-            .commit_only("Move the styles", &["lib/style.typ"])
+            .commit_only("Move the styles", &["shared/style.typ"])
             .await
             .json()["commit"]
             .is_string()
@@ -1220,7 +1225,7 @@ async fn no_text_stops_the_server() {
     session.write("notes.typ", parens.as_str()).await.ok();
     let uses = ada.get(&format!("{}/uses", session.path)).await.json();
     assert_eq!(uses, used);
-    let body = json!({ "paths": ["notes.typ"] });
+    let body = json!({ "files": session.ids(&["notes.typ"]).await });
     let checked = session.post("check", body).await.json();
     let broken = checked["broken"].as_array().unwrap();
     let broken: Vec<_> = broken.iter().map(|b| &b["path"]).collect();

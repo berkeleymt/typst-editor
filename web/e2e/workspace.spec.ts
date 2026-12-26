@@ -203,8 +203,9 @@ test('committing starts with a drafted description, and keeps what you type inst
   let answer = () => {}
   let held = Promise.resolve()
   await page.route('**/draft', async (route) => {
-    const { paths } = route.request().postDataJSON() as { paths: string[] }
-    const text = `Draft for ${paths.join(' and ')}`
+    const { files } = route.request().postDataJSON() as { files: string[] }
+    const named = await alice.idsOf('main.typ', 'other.typ')
+    const text = `Draft for ${[...named].flatMap(([path, id]) => (files.includes(id) ? path : [])).join(' and ')}`
     await held
     await route.fulfill({ json: { text } }).then(() => drafted.push(text), () => {})
   })
@@ -1241,10 +1242,15 @@ test('a file that opens late leaves the focus in the name being typed', async ({
   const { page } = alice
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
+  const main = (await alice.idsOf('main.typ')).get('main.typ')!.replaceAll('-', '')
+  let isHeld = false
   await page.routeWebSocket(/\/live\?/, (ws) => {
     const server = ws.connectToServer()
     server.onMessage(async (message) => {
-      if (typeof message !== 'string' && message.includes('late.typ')) await released
+      if (typeof message !== 'string' && message[0] === 1 && message.subarray(1, 17).toString('hex') !== main) {
+        isHeld = true
+        await released
+      }
       ws.send(message)
     })
   })
@@ -1258,6 +1264,7 @@ test('a file that opens late leaves the focus in the name being typed', async ({
   await page.getByRole('button', { name: 'New folder' }).click()
   const name = page.getByLabel('Folder name')
   await name.pressSequentially('spon')
+  await expect.poll(() => isHeld).toBe(true)
   release()
   await expect(page.locator('.cm-content')).toBeVisible()
   await page.keyboard.type('sors')
