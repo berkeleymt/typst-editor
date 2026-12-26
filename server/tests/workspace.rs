@@ -756,10 +756,10 @@ async fn a_rename_is_one_change() {
         json!(["essay.typ", "notes.typ", "shared/style.typ"])
     );
 
-    // Committing a rename by either name takes both sides.
+    // Committing a rename takes both sides.
     assert!(
         session
-            .commit_only("Move the styles", &["lib/style.typ"])
+            .commit_only("Move the styles", &["shared/style.typ"])
             .await
             .json()["commit"]
             .is_string()

@@ -98,9 +98,12 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
         })
     );
 
-    // Nothing was committed, and files that aren't changed give nothing to describe.
+    // Nothing was committed, and files that aren't there give nothing to describe.
     assert_eq!(remote.log().len(), 1);
-    assert_eq!(draft(&session, &["nonexistent.typ"]).await, Value::Null);
+    let url = format!("{}/draft", session.path);
+    let unknown = json!({ "files": [uuid::Uuid::new_v4()] });
+    let drafted = ada.post(&url, unknown).await.json();
+    assert_eq!(drafted["text"], Value::Null);
     assert_eq!(draft(&session, &[]).await, Value::Null);
     assert!(model.asked().is_empty());
 }
