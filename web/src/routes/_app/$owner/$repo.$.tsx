@@ -167,7 +167,8 @@ export const Route = createFileRoute('/_app/$owner/$repo/$')({
     const names = session && sessionQuery(slug, session.id)
     await Promise.all([
       names && wasEditing(slug) ? queryClient.ensureQueryData(names) : queryClient.ensureQueryData(mainQuery(slug)),
-      names && queryClient.prefetchQuery(names),
+      // Reading works without it.
+      names && queryClient.ensureQueryData(names).catch(() => undefined),
       commit && loadCommit(queryClient, slug, commit),
     ])
   },
