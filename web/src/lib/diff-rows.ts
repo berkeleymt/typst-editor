@@ -22,8 +22,9 @@ export function diffRows(before: string, after: string, compare: typeof compareL
   for (const { fromA, toA, fromB, toB } of compare(old, next)) {
     keep(fromA)
     const [removed, added] = [old.slice(fromA, toA), next.slice(fromB, toB)]
-    if (removed.length > 0 && added.length > 0) compared += [...removed, ...added].reduce((n, line) => n + line.length, 0)
-    const words = removed.length > 0 && added.length > 0 && compared <= MAX_COMPARED ? compareWords(removed, added) : { before: removed.map(plain), after: added.map(plain) }
+    const isEdited = removed.length > 0 && added.length > 0
+    if (isEdited) compared += [...removed, ...added].reduce((n, line) => n + line.length, 0)
+    const words = isEdited && compared <= MAX_COMPARED ? compareWords(removed, added) : { before: removed.map(plain), after: added.map(plain) }
     for (let n = 0; n < Math.max(removed.length, added.length); n++) {
       const row: DiffRow = { same: false }
       if (n < removed.length) row.before = { number: ++i, spans: words.before[n] }

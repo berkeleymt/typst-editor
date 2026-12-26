@@ -16,7 +16,7 @@ export type Parts = 'all' | FrozenRange[]
 /** How many lines around a match are shown. */
 const CONTEXT = 2
 
-const isLive = (text: LiveText | FrozenText): text is LiveText => typeof text.text !== 'string'
+export const isLive = (text: LiveText | FrozenText): text is LiveText => typeof text.text !== 'string'
 
 const lineStart = (source: string, at: number) => (at === 0 ? 0 : source.lastIndexOf('\n', at - 1) + 1)
 function lineEnd(source: string, at: number) {

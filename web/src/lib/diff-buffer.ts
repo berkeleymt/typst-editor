@@ -2,7 +2,7 @@ import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
 import { type ChangedLines, diffRows, type DiffRow, type Line } from './diff-rows'
-import { type Parts, partsOf, type Shown } from './excerpts'
+import { isLive, type Parts, partsOf, type Shown } from './excerpts'
 import type { TextId } from './view'
 
 /** A text that can be typed in, shared with everyone who has it open. `awareness` has their cursors in it. */
@@ -33,9 +33,9 @@ export type BufferFile<Now extends LiveText | FrozenText = LiveText | FrozenText
   images?: { before: Blob | null; after: Blob | null }
 }
 
-const isLive = (text: LiveText | FrozenText): text is LiveText => typeof text.text !== 'string'
-
 export const liveOf = (file: BufferFile): LiveText | null => ('now' in file && isLive(file.now) ? file.now : null)
+/** A file's text before the change. One that wasn't there had none. */
+export const oldTextOf = (file: BufferFile): string => ('before' in file ? file.before.text : '')
 export const liveTextOf = (file: BufferFile): Y.Text | null => liveOf(file)?.text ?? null
 
 /** Without carriage returns, which editors and shared texts don't have. */
@@ -122,7 +122,7 @@ function allLinesOf(file: BufferFile, source: string, isOpen: (lines: ChangedLin
     lines.push(...added.map((line) => ({ ...lineOf(line, 'added'), change })))
     run = []
   }
-  for (const row of diffRows('before' in file ? file.before.text : '', source)) {
+  for (const row of diffRows(oldTextOf(file), source)) {
     if (!row.same) {
       run.push(row)
       continue
@@ -156,20 +156,18 @@ export function quietRuns(lines: BufferLine[], changes: Change[]): { first: numb
   // A closed change without lines of its own is between two lines.
   const between = new Set(changes.flatMap(({ lines: { from, to }, isOpen }) => (from === to && !isOpen ? [from + 1] : [])))
   const count = lines.length > 1 && lines.at(-1)!.text === '' ? lines.length - 1 : lines.length
-  let start = 0
-  let isAtTop = true
+  // The top and the bottom are as changes just far enough away to have none of their lines around them in here.
+  let start = -CONTEXT
   const end = (stop: number, next: number) => {
-    const first = isAtTop ? 0 : start + CONTEXT
-    const last = stop === count ? stop - 1 : stop - 1 - CONTEXT
+    const [first, last] = [start + CONTEXT, stop - 1 - CONTEXT]
     // Folding a line or two saves nothing.
     if (last - first >= 3) runs.push({ first, last })
     start = next
-    isAtTop = false
   }
   for (let i = 0; i < count; i++) {
     if (lines[i].kind !== 'same') end(i, i + 1)
     else if (between.has(lines[i].number!)) end(i, i)
   }
-  end(count, count)
+  end(count + CONTEXT, count)
   return runs
 }
