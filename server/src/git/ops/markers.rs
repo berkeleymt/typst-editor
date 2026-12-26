@@ -98,24 +98,27 @@ pub(super) fn first_leftover(versions: &[String], name: &str, text: &str) -> Opt
         let is_between = line.len() > 2 && line.chars().all(|c| c == '=');
         is_cut('<', MINE) || is_cut('>', &name) || is_between || line == MINE || line == name.trim()
     };
-    let known = |line: &str| versions.iter().any(|text| text.lines().any(|l| l == line));
     let at = text
         .lines()
-        .position(|line| is_leftover(line) && !known(line))?;
+        .position(|line| is_leftover(line) && !is_known(versions, line))?;
     Some(at + 1)
+}
+
+/// Whether a version of the file has this line, so that nobody left it.
+fn is_known(versions: &[String], line: &str) -> bool {
+    versions.iter().any(|text| text.lines().any(|l| l == line))
 }
 
 /// Whether `text` has a whole marker line of a conflict with `name` that no
 /// version of the file has.
 pub(super) fn has_marker(versions: &[String], name: &str, text: &str) -> bool {
     let name = name.replace(char::is_control, " ");
-    let known = |line: &str| versions.iter().any(|text| text.lines().any(|l| l == line));
     text.lines().any(|line| {
         let is = |mark: char, name: &str| {
             let size = run(line, mark);
             size >= SIZE && line[size..].trim() == name.trim()
         };
-        (is('<', MINE) || is('>', &name)) && !known(line)
+        (is('<', MINE) || is('>', &name)) && !is_known(versions, line)
     })
 }
 

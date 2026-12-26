@@ -1,6 +1,9 @@
 import { type EditorState, Facet, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 
+import { closestPlace } from './buffer-edit'
+import { sectionsIn } from './multibuffer'
+
 /** `path` can also be the key of a tab that shows several files. `tab` is the id of the one it was in, which may be closed by now. */
 type Jump = { path: string; offset: number; tab?: string }
 /**
@@ -21,6 +24,8 @@ export class Jumps {
   private path = ''
   private tab: string | undefined
   private isTab = false
+  /** Whether the places in the open file are ready for its next editor. */
+  private areKept = false
   private view: EditorView | undefined
   /** The place in another file that is being opened. */
   private next: Jump | null = null
@@ -33,7 +38,8 @@ export class Jumps {
     const { version } = this.files
     this.files = files
     if (files.version !== version) {
-      const left = this.view && { path: this.path, tab: this.tab, offset: this.view.state.selection.main.head }
+      this.keepPlaces()
+      const left = this.view && { path: this.path, tab: this.tab, offset: this.isTab ? this.view.state.selection.main.head : this.offsetIn(this.view.state) }
       this.others.set(version, { list: this.list, index: this.index, left })
       const back = this.others.get(files.version)
       this.others.delete(files.version)
@@ -62,6 +68,7 @@ export class Jumps {
     this.path = path
     this.tab = tab
     this.isTab = isTab
+    this.areKept = false
     return isJump
   }
 
@@ -90,13 +97,29 @@ export class Jumps {
 
   /** `path` is about to be shown instead of the open file, in `tab` unless it gets a new one. */
   leaveFor(path: string | undefined, tab: string | undefined) {
-    if (this.next && this.next.path === path) return
+    if (this.next && this.next.path === path) return this.keepPlaces()
     this.next = null
     if (!this.view || (path === this.path && tab === this.tab)) return
-    const { head } = this.view.state.selection.main
+    const { state } = this.view
+    const { head } = state.selection.main
     // Its files can be others when it comes back, so only how it was left is a place to go to.
     if (this.isTab) this.put(head, () => true)
-    else this.add(this.view.state, head)
+    else {
+      if (!this.areKept) this.add(state, head)
+      this.keepPlaces()
+    }
+  }
+
+  /** The places in the open file as ones in its own text, as another editor for it has other changes open. */
+  private keepPlaces() {
+    if (!this.view || this.isTab || this.areKept) return
+    const { state } = this.view
+    this.list = this.list.map((jump) => (jump.path === this.path ? { ...jump, offset: this.offsetIn(state, jump.offset) } : jump))
+    this.areKept = true
+  }
+
+  private offsetIn(state: EditorState, pos = state.selection.main.head) {
+    return closestPlace(state.field(sectionsIn), pos)?.offset ?? 0
   }
 
   /** Goes `by` places forward, or back when negative. Gives the offset when that is in the open file, and otherwise opens the other one. */

@@ -228,10 +228,7 @@ impl<'a> Step<'a> {
             };
             if let Some(at) = at
                 && is_free(self.ours, at)
-                && !self
-                    .mixed
-                    .iter()
-                    .any(|m| *m == at || is_inside(at, m) || is_inside(m, at))
+                && !self.mixed.iter().any(|m| overlaps(m, at))
             {
                 self.mixed.push(at);
             }
@@ -305,7 +302,6 @@ impl<'a> Step<'a> {
         }
         let is_clash = match (main_at, ours_at) {
             (Some(main), Some(ours)) => main != path && ours != path && main != ours,
-            (None, None) => return Ok(()),
             _ => true,
         };
         // Main moved it, and we put another file at its name: that isn't to follow.
@@ -315,10 +311,6 @@ impl<'a> Step<'a> {
                 && !self.likeness.is_itself(self.base, self.ours, path)?);
         // The base keeps the old name in a clash, so main can't have another file there.
         if is_clash && main_at != Some(path) && !is_free(self.main, path) {
-            return Ok(());
-        }
-        // Main left it alone and we deleted it.
-        if main_at == Some(path) && ours_at.is_none() {
             return Ok(());
         }
         let main = main_at.map(|at| self.main[at]);
@@ -434,24 +426,23 @@ impl<'a> Step<'a> {
         {
             return Ok((Some(main), Some(main)));
         }
+        // Only one file that both changed is put together.
+        let (true, Some(was), Some(main), Some(mine)) = (is_same_file, base, main, ours) else {
+            return Ok((base, ours));
+        };
         // What the file holds and whether it can run are changes of their own.
-        if is_same_file
-            && let (Some(base), Some(main), Some(ours)) = (base, main, ours)
-            && is_same_kind(base, main)
-            && is_same_kind(base, ours)
-            && (ours.0 == main.0 || ours.0 == base.0 || main.0 == base.0)
+        let mode = if mine.1 == was.1 { main.1 } else { mine.1 };
+        if is_same_kind(was, main)
+            && is_same_kind(was, mine)
+            && (mine.0 == main.0 || mine.0 == was.0 || main.0 == was.0)
         {
-            let content = if ours.0 == base.0 { main.0 } else { ours.0 };
-            let mode = if ours.1 == base.1 { main.1 } else { ours.1 };
+            let content = if mine.0 == was.0 { main.0 } else { mine.0 };
             return Ok((Some(main), Some((content, mode))));
         }
-        if is_same_file
-            && let (Some(base), Some(main), Some(ours)) = (base, main, ours)
-            && let Some(base_text) = self.likeness.text(base)?
+        if let Some(base_text) = self.likeness.text(was)?
             && let Some(main_text) = self.likeness.text(main)?
-            && let Some(our_text) = self.likeness.text(ours)?
+            && let Some(our_text) = self.likeness.text(mine)?
         {
-            let mode = if ours.1 == base.1 { main.1 } else { ours.1 };
             let (new_base, new_ours) = merge_lines(&base_text, &main_text, &our_text)?;
             let repo = self.likeness.repo;
             let new_ours = (repo.blob(&new_ours)?, mode);
@@ -481,20 +472,17 @@ impl<'a> Step<'a> {
             if self.result.ours.get(path) == self.ours.get(path) {
                 continue;
             }
-            let document = if let Some(to) = moves.get(path) {
-                let is_mains = self.result.ours.get(*to) == self.main.get(*to);
-                let had_room = is_free(self.ours, to) || self.ours.get(*to) == self.base.get(*to);
-                if is_mains && had_room {
-                    Document::MovedTo((*to).to_owned())
-                } else {
-                    Document::Dropped
+            let is_mains = |at: &str| self.result.ours.get(at) == self.main.get(at);
+            let had_room =
+                |at: &str| is_free(self.ours, at) || self.ours.get(at) == self.base.get(at);
+            let document = match moves.get(path) {
+                Some(to) if is_mains(to) && had_room(to) => Document::MovedTo((*to).to_owned()),
+                None if stays(self.base, self.main, path)
+                    && self.likeness.is_itself(self.base, self.main, path)? =>
+                {
+                    continue;
                 }
-            } else if stays(self.base, self.main, path)
-                && self.likeness.is_itself(self.base, self.main, path)?
-            {
-                continue;
-            } else {
-                Document::Dropped
+                _ => Document::Dropped,
             };
             self.result.documents.insert(path.to_owned(), document);
         }
@@ -543,17 +531,15 @@ fn merge_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<(Vec<u8>, Vec<u8
 
     let (mut new_base, mut new_ours) = (Vec::new(), Vec::new());
     let mut done = 0;
-    let mut edits = edits.as_slice();
-    while let Some((first, ..)) = edits.first() {
-        // Edits that overlap or touch are settled together.
-        let (start, mut end) = (first.start, first.end);
-        let mut count = 1;
-        while let Some((next, ..)) = edits.get(count).filter(|(next, ..)| next.start <= end) {
-            end = end.max(next.end);
-            count += 1;
-        }
-        let (group, rest) = edits.split_at(count);
-        edits = rest;
+    // Edits that overlap or touch are settled together.
+    let mut reached = 0;
+    let groups = edits.chunk_by(|(before, ..), (next, ..)| {
+        reached = reached.max(before.end);
+        next.start <= reached
+    });
+    for group in groups {
+        let start = group[0].0.start;
+        let end = group.iter().map(|(old, ..)| old.end).max().unwrap_or(start);
         let version = |side: By| {
             let (mut text, mut at) = (Vec::new(), start);
             for (old, _, new) in group.iter().filter(|(_, by, _)| *by == side) {
@@ -564,22 +550,20 @@ fn merge_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<(Vec<u8>, Vec<u8
             text.extend_from_slice(&base[at..end]);
             text
         };
-        let is_by = |side: By| group.iter().any(|(_, by, _)| *by == side);
-        let (mains, our) = (version(By::Main), version(By::Us));
+        let (was, mains, our) = (&base[start..end], version(By::Main), version(By::Us));
         for text in [&mut new_base, &mut new_ours] {
             text.extend_from_slice(&base[done..start]);
         }
-        if !is_by(By::Us) || mains == our {
-            new_base.extend_from_slice(&mains);
-            new_ours.extend_from_slice(&mains);
-        } else {
-            new_base.extend_from_slice(&base[start..end]);
-            new_ours.extend_from_slice(&our);
-        }
+        // As for whole files: what we left alone, or made what main made, is main's.
+        let is_settled = our == was || our == mains;
+        new_base.extend_from_slice(if is_settled { &mains } else { was });
+        new_ours.extend_from_slice(if is_settled { &mains } else { &our });
         done = end;
     }
-    new_base.extend_from_slice(&base[done..]);
-    new_ours.extend_from_slice(&base[done..]);
+    // The rest, which nobody changed.
+    for text in [&mut new_base, &mut new_ours] {
+        text.extend_from_slice(&base[done..]);
+    }
     Ok((new_base.concat(), new_ours.concat()))
 }
 
@@ -593,6 +577,11 @@ fn put(files: &mut Files, path: &str, entry: Entry) -> Result<()> {
 pub fn is_inside(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether one is the other, or inside it.
+pub fn overlaps(a: &str, b: &str) -> bool {
+    a == b || is_inside(a, b) || is_inside(b, a)
 }
 
 fn has_folder(files: &Files, path: &str) -> bool {

@@ -12,8 +12,8 @@ use super::held::{self, Held};
 use super::settled::Kept;
 use super::{
     ChangeKind, ChangedFile, EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER,
-    OURS_TRAILER, Open, Replaced, SETTLED_TRAILER, are_trailers, content_entry, entry_at, file_at,
-    file_entry, goes_on, is_inside, list_files, tree_of, unquoted,
+    OURS_TRAILER, Open, Replaced, SETTLED_TRAILER, are_trailers, entry_at, file_at, file_entry,
+    goes_on, is_inside, list_files, tree_of, unquoted,
 };
 use crate::git::parts;
 
@@ -47,6 +47,45 @@ pub struct ResolvedConflict {
     pub theirs_by: Vec<String>,
 }
 
+/// What the trailers of a commit say about one file it settled.
+struct SettledFile {
+    path: String,
+    main_path: Option<String>,
+    ours_path: Option<String>,
+    ours: Vec<Oid>,
+    edited_by: Vec<String>,
+}
+
+/// Each file's trailers start with its path. Of two of a kind, the later
+/// counts.
+fn settled_files(message: &str) -> Vec<SettledFile> {
+    let lines: Vec<&str> = message.lines().collect();
+    lines
+        .chunk_by(|_, next| !next.starts_with(SETTLED_TRAILER))
+        .filter_map(|trailers| {
+            let all = |key| {
+                trailers
+                    .iter()
+                    .filter_map(move |line| line.strip_prefix(key))
+            };
+            let last = |key| all(key).next_back().map(unquoted);
+            Some(SettledFile {
+                path: last(SETTLED_TRAILER)?,
+                main_path: last(MAIN_PATH_TRAILER),
+                ours_path: last(OURS_PATH_TRAILER),
+                ours: all(OURS_TRAILER)
+                    .filter_map(|id| Oid::from_str(id).ok())
+                    .collect(),
+                edited_by: all(EDITED_BY_TRAILER)
+                    .flat_map(|names| names.split("; "))
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
 /// The conflict `commit` settled, if it is one of the editor's merges; only
 /// in `among`, if any are given.
 fn resolved_conflict(
@@ -58,121 +97,123 @@ fn resolved_conflict(
         return None;
     }
     let (parent, joined) = (commit.parent(0).ok()?, commit.parent(1).ok()?);
-    let mut paths: Vec<String> = Vec::new();
-    let mut ours_by: Vec<String> = Vec::new();
-    let mut main_paths: BTreeMap<String, String> = BTreeMap::new();
-    let mut ours: BTreeMap<String, KeptSide> = BTreeMap::new();
-    let mut theirs: BTreeMap<String, KeptSide> = BTreeMap::new();
-    let mut wanted = false;
-    for line in commit.message().ok()?.lines() {
-        if let Some(settled) = line.strip_prefix(SETTLED_TRAILER) {
-            let settled = unquoted(settled);
-            wanted = among.is_empty() || among.contains(&settled);
-            if wanted {
-                let side = KeptSide {
-                    commit: joined.id().to_string(),
-                    path: settled.clone(),
-                };
-                ours.insert(settled.clone(), side);
-                theirs.remove(&settled);
-                paths.retain(|path| *path != settled);
-                paths.push(settled);
-            }
-        } else if let Some(main_path) = line.strip_prefix(MAIN_PATH_TRAILER)
-            && wanted
-            && let Some(path) = paths.last()
-        {
-            main_paths.insert(path.clone(), unquoted(main_path));
-        } else if let Some(named) = line.strip_prefix(OURS_PATH_TRAILER)
-            && wanted
-            && let Some(side) = paths.last().and_then(|path| ours.get_mut(path))
-        {
-            side.path = unquoted(named);
-        } else if let Some(kept) = line.strip_prefix(OURS_TRAILER)
-            && wanted
-            && let Some(path) = paths.last()
-            && let Some(side) = ours.get_mut(path)
-            && let Ok(kept) = Oid::from_str(kept)
-            && (kept == joined.id() || repo.graph_descendant_of(joined.id(), kept).unwrap_or(false))
-            && let Ok(kept) = Kept::read(repo, kept)
-        {
-            side.commit = kept.commit.to_string();
-            // Not as it is before this commit: earlier ones can have taken
-            // part of what it was settled with.
-            let main = KeptSide {
-                commit: kept.main.to_string(),
-                path: kept.main_path.unwrap_or(kept.path),
-            };
-            theirs.insert(path.clone(), main);
-        } else if let Some(names) = line.strip_prefix(EDITED_BY_TRAILER)
-            && wanted
-        {
-            for name in names.split("; ").filter(|name| !name.is_empty()) {
-                if !ours_by.iter().any(|n| n == name) {
-                    ours_by.push(name.to_owned());
-                }
-            }
-        }
-    }
-    if paths.is_empty() {
+    let mut files = settled_files(commit.message().ok()?);
+    files.retain(|file| among.is_empty() || among.contains(&file.path));
+    if files.is_empty() {
         return None;
     }
 
-    // Older commits only say what the branch calls it, or not even that: it
-    // still has it under the name the session renamed it from.
-    let renamed = commit_changes_of(repo, &joined).unwrap_or_default();
-    let mut theirs_by: Vec<String> = Vec::new();
-    for path in &paths {
-        let ours = &ours[path];
-        let theirs = theirs.entry(path.clone()).or_insert_with(|| {
-            let file = renamed.iter().find(|file| file.path == ours.path);
-            let from = file.and_then(ChangedFile::renamed_from);
-            let main_path = main_paths.get(path).map(String::as_str).or(from);
-            KeptSide {
+    let mut resolved = ResolvedConflict {
+        paths: Vec::new(),
+        ours: BTreeMap::new(),
+        theirs: BTreeMap::new(),
+        ours_by: Vec::new(),
+        theirs_by: Vec::new(),
+    };
+    let is_joined = |id: &Oid| {
+        *id == joined.id() || repo.graph_descendant_of(joined.id(), *id).unwrap_or(false)
+    };
+    for (i, file) in files.iter().enumerate() {
+        add_new(&mut resolved.ours_by, file.edited_by.iter().cloned());
+        // Of a file settled twice, the last time counts.
+        if files[i + 1..].iter().any(|later| later.path == file.path) {
+            continue;
+        }
+        let kept = file.ours.iter().rev().filter(|id| is_joined(id));
+        let kept = kept.copied().find_map(|id| Kept::read(repo, id).ok());
+        let ours = KeptSide {
+            commit: kept
+                .as_ref()
+                .map_or(joined.id(), |kept| kept.commit)
+                .to_string(),
+            path: file.ours_path.as_ref().unwrap_or(&file.path).clone(),
+        };
+        let theirs = match kept {
+            // Not as it is before this commit: earlier ones can have taken
+            // part of what it was settled with.
+            Some(kept) => KeptSide {
+                commit: kept.main.to_string(),
+                path: kept.main_path.unwrap_or(kept.path),
+            },
+            // Older commits only say what the branch calls it, or not even that:
+            // it still has it under the name the session renamed it from.
+            None => KeptSide {
                 commit: parent.id().to_string(),
-                path: main_path.unwrap_or(path).to_owned(),
-            }
-        });
-        for name in authors_since(repo, theirs, ours).ok()? {
-            if !theirs_by.contains(&name) {
-                theirs_by.push(name);
-            }
+                path: file
+                    .main_path
+                    .clone()
+                    .or_else(|| name_before(repo, &joined, &ours.path).ok()?)
+                    .unwrap_or_else(|| file.path.clone()),
+            },
+        };
+        add_new(
+            &mut resolved.theirs_by,
+            authors_since(repo, &theirs, &ours).ok()?,
+        );
+        resolved.paths.push(file.path.clone());
+        resolved.ours.insert(file.path.clone(), ours);
+        resolved.theirs.insert(file.path.clone(), theirs);
+    }
+    Some(resolved)
+}
+
+/// Adds those of `more` that aren't in `names` yet.
+fn add_new(names: &mut Vec<String>, more: impl IntoIterator<Item = String>) {
+    for name in more {
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
-    Some(ResolvedConflict {
-        paths,
-        ours,
-        theirs,
-        ours_by,
-        theirs_by,
-    })
+}
+
+/// The commits of a branch from `from` back to its first one: of a merge, the
+/// branch's own side.
+fn first_parents<'r>(
+    repo: &'r Repository,
+    from: Oid,
+) -> Result<impl Iterator<Item = git2::Commit<'r>>> {
+    let newest = repo.find_commit(from)?;
+    Ok(std::iter::successors(Some(newest), |commit| {
+        commit.parent(0).ok()
+    }))
+}
+
+/// What the branch had before `commit`; `None` if that is its first one.
+fn tree_before<'r>(commit: &git2::Commit<'r>) -> Result<Option<git2::Tree<'r>>> {
+    let parent = commit.parent(0).ok();
+    Ok(parent.map(|parent| parent.tree()).transpose()?)
+}
+
+/// The name and email of who wrote a commit.
+fn author_of(commit: &git2::Commit) -> (String, String) {
+    let author = commit.author();
+    (
+        author.name().unwrap_or("Unknown").to_owned(),
+        author.email().unwrap_or_default().to_owned(),
+    )
 }
 
 /// The authors of the branch's commits to this file since the one the session's
 /// side is on, which it was in conflict with: if none, that of the last one
 /// until there.
 fn authors_since(repo: &Repository, theirs: &KeptSide, ours: &KeptSide) -> Result<Vec<String>> {
-    let mut at = repo.find_commit(Oid::from_str(&theirs.commit)?)?;
-    let fork = repo.merge_base(at.id(), Oid::from_str(&ours.commit)?)?;
+    let newest = Oid::from_str(&theirs.commit)?;
+    let fork = repo.merge_base(newest, Oid::from_str(&ours.commit)?)?;
     let version = |commit: &git2::Commit| -> Option<Oid> {
         let tree = commit.tree().ok()?;
         Some(tree.get_path(Path::new(&theirs.path)).ok()?.id())
     };
     let mut authors: Vec<String> = Vec::new();
     let mut is_past_fork = false;
-    for _ in 0..FORK_SEARCH {
-        is_past_fork |= at.id() == fork;
+    for commit in first_parents(repo, newest)?.take(FORK_SEARCH) {
+        is_past_fork |= commit.id() == fork;
         if is_past_fork && !authors.is_empty() {
             break;
         }
-        let Ok(parent) = at.parent(0) else { break };
-        if version(&at) != version(&parent) {
-            let name = at.author().name().unwrap_or("Unknown").to_owned();
-            if !authors.contains(&name) {
-                authors.push(name);
-            }
+        let Ok(parent) = commit.parent(0) else { break };
+        if version(&commit) != version(&parent) {
+            add_new(&mut authors, [author_of(&commit).0]);
         }
-        at = parent;
     }
     Ok(authors)
 }
@@ -253,17 +294,25 @@ pub struct ChangesCache {
     replaced: Mutex<HashMap<Oid, Arc<Replaced>>>,
 }
 
+/// What `cache` has for `commit`, worked out first if it has nothing yet.
+fn cached<T: Clone>(
+    cache: &Mutex<HashMap<Oid, T>>,
+    commit: Oid,
+    work_out: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if let Some(known) = cache.lock().unwrap().get(&commit) {
+        return Ok(known.clone());
+    }
+    let found = work_out()?;
+    cache.lock().unwrap().insert(commit, found.clone());
+    Ok(found)
+}
+
 impl ChangesCache {
     fn of(&self, repo: &Repository, commit: &git2::Commit) -> Result<Arc<[ChangedFile]>> {
-        if let Some(files) = self.files.lock().unwrap().get(&commit.id()) {
-            return Ok(files.clone());
-        }
-        let files: Arc<[ChangedFile]> = commit_changes_of(repo, commit)?.into();
-        self.files
-            .lock()
-            .unwrap()
-            .insert(commit.id(), files.clone());
-        Ok(files)
+        cached(&self.files, commit.id(), || {
+            Ok(commit_changes_of(repo, commit)?.into())
+        })
     }
 
     pub(super) fn replaced(
@@ -271,85 +320,65 @@ impl ChangesCache {
         commit: Oid,
         read: impl FnOnce() -> Result<Replaced>,
     ) -> Result<Arc<Replaced>> {
-        if let Some(replaced) = self.replaced.lock().unwrap().get(&commit) {
-            return Ok(replaced.clone());
-        }
-        let replaced = Arc::new(read()?);
-        let mut known = self.replaced.lock().unwrap();
-        known.insert(commit, replaced.clone());
-        Ok(replaced)
+        cached(&self.replaced, commit, || Ok(Arc::new(read()?)))
     }
 }
 
 /// What the file called `path` at `head` was called at `commit`, an earlier
 /// commit on the branch. `None` if it wasn't there yet.
 pub fn name_at(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<Option<String>> {
-    let has = |commit: &git2::Commit, name: &str| -> Result<bool> {
-        Ok(file_entry(repo, commit.id(), name)?.is_some())
-    };
     let mut name = path.to_owned();
-    let mut at = repo.find_commit(head)?;
-    while at.id() != commit {
-        let Ok(parent) = at.parent(0) else {
-            return Ok(None);
-        };
-        if has(&at, &name)? && !has(&parent, &name)? {
-            let changes = commit_changes_of(repo, &at)?;
-            let Some(from) = changes
-                .iter()
-                .find(|file| file.path == name)
-                .and_then(ChangedFile::renamed_from)
-            else {
-                return Ok(None);
-            };
-            name = from.to_owned();
+    for at in first_parents(repo, head)? {
+        if at.id() == commit {
+            return Ok(Some(name));
         }
-        at = parent;
+        let Ok(parent) = at.parent(0) else { break };
+        if has_file(repo, &at, &name)? && !has_file(repo, &parent, &name)? {
+            let Some(before) = name_before(repo, &at, &name)? else {
+                break;
+            };
+            name = before;
+        }
     }
-    Ok(Some(name))
+    Ok(None)
+}
+
+fn has_file(repo: &Repository, commit: &git2::Commit, path: &str) -> Result<bool> {
+    Ok(file_entry(repo, commit.id(), path)?.is_some())
+}
+
+/// What the file that `commit` renamed to `path` was called before it.
+fn name_before(repo: &Repository, commit: &git2::Commit, path: &str) -> Result<Option<String>> {
+    let files = commit_changes_of(repo, commit)?;
+    let file = files.iter().find(|file| file.path == path);
+    Ok(file.and_then(ChangedFile::renamed_from).map(str::to_owned))
 }
 
 /// What a file that isn't at `head` any more is called there: `path` is its name
-/// at `commit`, or its last one if `commit` is `None` or not on the branch
-/// itself. `None` if it was deleted.
-pub fn name_since(
-    repo: &Repository,
-    head: Oid,
-    commit: Option<Oid>,
-    path: &str,
-) -> Result<Option<String>> {
-    // The commits after the one to start from, latest first.
-    let mut later = Vec::new();
-    let mut since_last = None;
-    let mut at = repo.find_commit(head)?;
-    loop {
-        if since_last.is_none() && file_entry(repo, at.id(), path)?.is_some() {
-            since_last = Some(later.len());
-            if commit.is_none() {
-                break;
-            }
+/// at `commit`, or its last one if `commit` isn't on the branch itself. `None` if
+/// it was deleted.
+pub fn name_since(repo: &Repository, head: Oid, commit: Oid, path: &str) -> Result<Option<String>> {
+    let mut since = None;
+    for (i, at) in first_parents(repo, head)?.enumerate() {
+        if since.is_none() && has_file(repo, &at, path)? {
+            since = Some(i);
         }
-        if Some(at.id()) == commit {
-            since_last = Some(later.len());
+        if at.id() == commit {
+            since = Some(i);
             break;
         }
-        let Ok(parent) = at.parent(0) else {
-            break;
-        };
-        later.push(std::mem::replace(&mut at, parent));
     }
-    later.truncate(since_last.unwrap_or(0));
+    let later: Vec<_> = first_parents(repo, head)?
+        .take(since.unwrap_or(0))
+        .collect();
 
     let mut name = path.to_owned();
     for commit in later.iter().rev() {
-        if file_entry(repo, commit.id(), &name)?.is_some() {
+        if has_file(repo, commit, &name)? {
             continue;
         }
-        let changes = commit_changes_of(repo, commit)?;
-        let Some(renamed) = changes
-            .into_iter()
-            .find(|file| file.renamed_from() == Some(&*name))
-        else {
+        let mut files = commit_changes_of(repo, commit)?.into_iter();
+        let Some(renamed) = files.find(|file| file.renamed_from() == Some(&*name)) else {
             return Ok(None);
         };
         name = renamed.path;
@@ -360,29 +389,25 @@ pub fn name_since(
 /// What `commit` changed relative to the commit before it on the branch. A
 /// file moved without much editing is one renamed file.
 pub fn commit_changes_of(repo: &Repository, commit: &git2::Commit) -> Result<Vec<ChangedFile>> {
-    let old = match commit.parent(0) {
-        Ok(parent) => Some(parent.tree()?),
-        Err(_) => None,
-    };
+    let old = tree_before(commit)?;
     let mut diff = repo.diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
     diff.find_similar(Some(git2::DiffFindOptions::new().renames(true)))?;
     let mut files = Vec::new();
     for delta in diff.deltas() {
         let name = |file: git2::DiffFile| file.path().and_then(Path::to_str).map(str::to_owned);
-        let (path, kind) = match delta.status() {
-            git2::Delta::Added => (name(delta.new_file()), ChangeKind::Added),
-            git2::Delta::Deleted => (name(delta.old_file()), ChangeKind::Deleted),
-            git2::Delta::Renamed => (
-                name(delta.new_file()),
-                // An old name that isn't text can't be told.
-                name(delta.old_file())
-                    .map_or(ChangeKind::Added, |from| ChangeKind::Renamed { from }),
-            ),
-            _ => (name(delta.new_file()), ChangeKind::Modified),
+        // A deleted file is its own new file too.
+        let Some(path) = name(delta.new_file()) else {
+            continue;
         };
-        if let Some(path) = path {
-            files.push(ChangedFile { path, kind });
-        }
+        let kind = match delta.status() {
+            git2::Delta::Added => ChangeKind::Added,
+            git2::Delta::Deleted => ChangeKind::Deleted,
+            // An old name that isn't text can't be told.
+            git2::Delta::Renamed => name(delta.old_file())
+                .map_or(ChangeKind::Added, |from| ChangeKind::Renamed { from }),
+            _ => ChangeKind::Modified,
+        };
+        files.push(ChangedFile { path, kind });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
@@ -423,21 +448,15 @@ pub fn undo(
         return Ok(None);
     };
     let after = file_entry(repo, commit.id(), asked)?;
-    let before = match (&file.kind, commit.parent(0)) {
-        (ChangeKind::Added, _) | (_, Err(_)) => None,
-        (_, Ok(parent)) => {
-            let name = file.renamed_from().unwrap_or(asked);
-            file_entry(repo, parent.id(), name)?
-        }
-    };
+    let name = file.renamed_from().unwrap_or(asked);
+    let before = tree_before(&commit)?.and_then(|tree| file_at(&tree, name));
     let now = file_entry(repo, tip, path)?;
-    if change.is_none() && (now == after || now == before) {
-        return Ok(Some(Undone::To(before)));
-    }
-    let mode = |entry: Option<Entry>| entry.map(|(_, mode)| mode);
-    let (mode_before, mode_after, mode_now) = (mode(before), mode(after), mode(now));
-    let clash = |theirs: Option<Entry>| -> Result<Undone> {
-        Ok(Undone::Clashes(Held {
+    let read = |entry: Option<Entry>| {
+        let (id, mode) = entry?;
+        Some((held::text(repo, (id, mode))?, mode))
+    };
+    let clash = |theirs: Option<Entry>| -> Result<Option<Undone>> {
+        Ok(Some(Undone::Clashes(Held {
             path: path.to_owned(),
             name: format!("Before “{}”", commit.summary()?.unwrap_or_default()),
             is_main: false,
@@ -446,41 +465,40 @@ pub fn undo(
             mine: now,
             theirs,
             is_settled: false,
-        }))
+        })))
     };
-    let text = |entry: Option<Entry>| held::text(repo, entry?);
-    let (Some(before_text), Some(after_text)) = (text(before), text(after)) else {
-        return clash(before).map(Some);
-    };
+    // The version that `commit` would have made without what is undone.
     let without = match change {
-        Some(change) => match put_lines_back(&before_text, &after_text, change) {
-            Some(text) => text,
-            None => return Ok(None),
-        },
-        None => before_text,
+        Some(change) => {
+            let (Some((old, _)), Some((new, mode))) = (read(before), read(after)) else {
+                return clash(before);
+            };
+            let Some(text) = put_lines_back(&old, &new, change) else {
+                return Ok(None);
+            };
+            Some((repo.blob(text.as_bytes())?, mode))
+        }
+        None => before,
     };
-    let mode_without = if change.is_some() {
-        mode_after
-    } else {
-        mode_before
-    };
-    let theirs = Some((
-        repo.blob(without.as_bytes())?,
-        mode_without.unwrap_or(git2::FileMode::Blob.into()),
-    ));
-    let Some(now_text) = text(now) else {
-        return clash(theirs).map(Some);
-    };
-    let Some(undone) = parts::also(&after_text, &now_text, &without)? else {
-        return clash(theirs).map(Some);
-    };
-    let mut entry = content_entry(repo, tip, path, undone.as_bytes())?;
-    if let (None, Some(mode)) = (change, mode_before)
-        && mode_now == mode_after
-    {
-        entry.1 = mode;
+    if now == after || now == without {
+        return Ok(Some(Undone::To(without)));
     }
-    Ok(Some(Undone::To(Some(entry))))
+    let (Some((after, after_mode)), Some((now, now_mode)), Some((text, mode))) =
+        (read(after), read(now), read(without))
+    else {
+        return clash(without);
+    };
+    let Some(undone) = parts::also(&after, &now, &text)? else {
+        return clash(without);
+    };
+    // The mode merges like the text: undone unless it was changed since.
+    let mode = if now_mode == after_mode {
+        mode
+    } else {
+        now_mode
+    };
+    let undone = (repo.blob(undone.as_bytes())?, mode);
+    Ok(Some(Undone::To(Some(undone))))
 }
 
 /// `after` with one change taken back; `None` if there are no such lines.
@@ -500,12 +518,12 @@ fn log_commit(
     commit: &git2::Commit,
     among: &[String],
 ) -> Result<LogCommit> {
-    let author = commit.author();
+    let (author, email) = author_of(commit);
     Ok(LogCommit {
         commit: commit.id().to_string(),
         parent: commit.parent_id(0).ok().map(|id| id.to_string()),
-        author: author.name().unwrap_or("Unknown").to_owned(),
-        email: author.email().unwrap_or_default().to_owned(),
+        author,
+        email,
         time: commit.time().seconds(),
         summary: commit
             .summary()
@@ -544,16 +562,14 @@ pub fn log(
     let mut following = filter.paths.clone();
     let mut names = following.clone();
     let mut commits = Vec::new();
-    let mut next = Some(repo.find_commit(from)?);
     let mut seen = 0;
-    while let Some(commit) = next {
+    for commit in first_parents(repo, from)? {
         if seen == limit {
             break;
         }
-        next = commit.parent(0).ok();
         if !filter.is_anywhere() {
             let tree = commit.tree()?;
-            let before = next.as_ref().map(|parent| parent.tree()).transpose()?;
+            let before = tree_before(&commit)?;
             let is_touched = |path: &String| {
                 let before = before.as_ref().and_then(|tree| entry_at(tree, path));
                 entry_at(&tree, path) != before
@@ -603,15 +619,8 @@ pub fn first_listed(
     from: &str,
     listed: &HashSet<&str>,
 ) -> Result<Option<String>> {
-    let mut next = Some(repo.find_commit(Oid::from_str(from)?)?);
-    while let Some(commit) = next {
-        let id = commit.id().to_string();
-        if listed.contains(id.as_str()) {
-            return Ok(Some(id));
-        }
-        next = commit.parent(0).ok();
-    }
-    Ok(None)
+    let mut ids = first_parents(repo, Oid::from_str(from)?)?.map(|commit| commit.id().to_string());
+    Ok(ids.find(|id| listed.contains(id.as_str())))
 }
 
 /// Each other branch's own commits, newest first: from its newest back to one
@@ -626,8 +635,7 @@ pub fn branch_logs(
     let mut logs = Vec::new();
     for (_, head) in super::other_branches(repo)? {
         let mut log = Vec::new();
-        let mut next = Some(repo.find_commit(head)?);
-        while let Some(commit) = next {
+        for commit in first_parents(repo, head)? {
             let id = commit.id();
             if seen.len() == limit
                 || id == main
@@ -637,7 +645,6 @@ pub fn branch_logs(
                 break;
             }
             log.push(log_commit(repo, changes, &commit, &[])?);
-            next = commit.parent(0).ok();
         }
         logs.push(log);
     }
@@ -648,21 +655,10 @@ pub fn branch_logs(
 /// leading up to `from`, latest first.
 pub fn authors(repo: &Repository, from: Oid, limit: usize) -> Result<Vec<(String, String)>> {
     let mut seen = HashSet::new();
-    let mut authors = Vec::new();
-    let mut next = Some(repo.find_commit(from)?);
-    for _ in 0..limit {
-        let Some(commit) = next else { break };
-        let author = commit.author();
-        let who = (
-            author.name().unwrap_or("Unknown").to_owned(),
-            author.email().unwrap_or_default().to_owned(),
-        );
-        if seen.insert(who.clone()) {
-            authors.push(who);
-        }
-        next = commit.parent(0).ok();
-    }
-    Ok(authors)
+    let authors = first_parents(repo, from)?
+        .take(limit)
+        .map(|commit| author_of(&commit));
+    Ok(authors.filter(|who| seen.insert(who.clone())).collect())
 }
 
 /// Which of `paths` are something else in the open commit than at `seen`, with
@@ -696,7 +692,7 @@ pub fn changed_since(
             let is_about =
                 |file: &ChangedFile| file.path == *path || file.renamed_from() == Some(path);
             if files.iter().any(is_about) {
-                let names = people(&commit)?.into_iter();
+                let names = people(&commit).into_iter();
                 by.extend(names.filter(|name| !by.contains(name)).collect::<Vec<_>>());
             }
         }
@@ -729,33 +725,32 @@ pub fn body_of(message: &str) -> String {
     if !are_trailers(last) {
         return body.to_owned();
     }
-    let mut is_kept = true;
-    let kept: Vec<&str> = last
-        .lines()
-        .filter(|line| {
-            if !goes_on(line) {
-                is_kept = !FOR_PROGRAMS.iter().any(|start| {
-                    line.get(..start.len())
-                        .is_some_and(|key| key.eq_ignore_ascii_case(start))
-                });
-            }
-            is_kept
+    let is_for_programs = |trailer: &[&str]| {
+        FOR_PROGRAMS.iter().any(|start| {
+            let key = trailer[0].get(..start.len());
+            key.is_some_and(|key| key.eq_ignore_ascii_case(start))
         })
+    };
+    // A trailer is a line and those that go on with its value.
+    let lines: Vec<&str> = last.lines().collect();
+    let trailers = lines.chunk_by(|_, next| goes_on(next));
+    let kept: Vec<&[&str]> = trailers
+        .filter(|trailer| !is_for_programs(trailer))
         .collect();
-    format!("{text}\n\n{}", kept.join("\n"))
+    format!("{text}\n\n{}", kept.concat().join("\n"))
         .trim_matches('\n')
         .to_owned()
 }
 
 /// The names of everyone a commit is by.
-fn people(commit: &git2::Commit) -> Result<Vec<String>> {
+fn people(commit: &git2::Commit) -> Vec<String> {
     let author = String::from_utf8_lossy(commit.author().name_bytes()).into_owned();
     let message = String::from_utf8_lossy(commit.message_bytes());
     let others = message.lines().filter_map(|line| {
         let (name, _) = line.strip_prefix("Co-authored-by: ")?.split_once(" <")?;
         Some(name.to_owned())
     });
-    Ok([author].into_iter().chain(others).collect())
+    [author].into_iter().chain(others).collect()
 }
 
 /// Every path a file has had in the branch's last `limit` commits leading up
@@ -770,10 +765,7 @@ pub fn paths(
         .into_iter()
         .map(|file| file.path)
         .collect();
-    let mut next = Some(repo.find_commit(from)?);
-    for _ in 0..limit {
-        let Some(commit) = next else { break };
-        next = commit.parent(0).ok();
+    for commit in first_parents(repo, from)?.take(limit) {
         for file in changes.of(repo, &commit)?.iter() {
             paths.insert(file.path.clone());
             paths.extend(file.renamed_from().map(str::to_owned));

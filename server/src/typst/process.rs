@@ -5,10 +5,9 @@
 
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
     io::{BufRead, Write},
-    path::PathBuf,
-    process::Stdio,
+    path::{Path, PathBuf},
+    process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -25,7 +24,7 @@ use tokio::{
 
 use super::{
     PackageCache,
-    export::{self, Compiled, ExportError, PagePlace, SourcePlace},
+    export::{self, Compiled, Diagnostic, ExportError, PagePlace, SourcePlace},
 };
 
 /// The server's first argument when it is started to read Typst.
@@ -85,13 +84,13 @@ pub struct Job {
 #[derive(Serialize, Deserialize)]
 enum Reply {
     Done(Value),
-    Document(Value),
+    Document(Vec<Diagnostic>),
     Failed(String),
 }
 
 pub enum Failure {
     /// The document has these errors.
-    Document(Value),
+    Document(Vec<Diagnostic>),
     /// The document can't be compiled within the limits; the message is for the person.
     Limit(&'static str),
     Other(anyhow::Error),
@@ -111,11 +110,11 @@ struct Process {
 }
 
 impl Process {
-    fn start(request: &Request) -> Result<Self> {
+    fn start(repo: &Path, packages: &Path) -> Result<Self> {
         let mut child = Command::new(std::env::current_exe()?)
             .arg(COMMAND)
-            .arg(&request.repo)
-            .arg(&request.packages)
+            .arg(repo)
+            .arg(packages)
             .env_clear()
             .envs(
                 ENVIRONMENT
@@ -146,38 +145,56 @@ impl Process {
         read().unwrap_or(MEMORY_LIMIT)
     }
 
-    /// The reply to one job, or `None` if the process ended instead.
-    async fn ask(&mut self, job: &Job) -> Result<Option<Reply>> {
+    async fn ask(&mut self, job: &Job) -> Result<Reply, Failure> {
         let mut line = serde_json::to_vec(job)?;
         line.push(b'\n');
         // When this fails the process has ended, and so has its output.
         let _ = self.jobs.write_all(&line).await;
         let mut reply = Vec::new();
         self.replies.read_until(b'\n', &mut reply).await?;
-        if reply.last() != Some(&b'\n') {
-            let status = self.child.wait().await?;
-            tracing::warn!(main = %job.main, "the Typst process ended with {status}");
-            return Ok(None);
+        if !reply.ends_with(b"\n") {
+            return Err(ended_early(job, self.child.wait().await?));
         }
-        Ok(Some(serde_json::from_slice(&reply)?))
+        Ok(serde_json::from_slice(&reply)?)
     }
 }
 
-async fn within<T>(timeout: Duration, work: impl Future<Output = Result<T>>) -> Result<T, Failure> {
-    match tokio::time::timeout(timeout, work).await {
-        Ok(done) => Ok(done?),
-        Err(_) => Err(Failure::Limit("the document takes too long to compile")),
+/// Where a process waits for its next job. Empty until the first one, and again
+/// after a job it didn't answer: one that was given up on must not get another.
+#[derive(Default)]
+struct Slot(Option<Process>);
+
+impl Slot {
+    async fn ask(&mut self, repo: &Path, packages: &Path, job: &Job) -> Result<Reply, Failure> {
+        let mut process = match self.0.take() {
+            Some(process) => process,
+            None => Process::start(repo, packages)?,
+        };
+        let reply = process.ask(job).await?;
+        self.0 = Some(process);
+        Ok(reply)
     }
 }
 
-fn answer<T: DeserializeOwned>(reply: Option<Reply>) -> Result<T, Failure> {
+fn ended_early(job: &Job, status: ExitStatus) -> Failure {
+    tracing::warn!(main = %job.main, "the Typst process ended with {status}");
+    Failure::Limit("the document is nested too deeply or needs too much memory to compile")
+}
+
+async fn within<T>(
+    timeout: Duration,
+    work: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    let too_long = Failure::Limit("the document takes too long to compile");
+    let done = tokio::time::timeout(timeout, work).await;
+    done.unwrap_or(Err(too_long))
+}
+
+fn answer<T: DeserializeOwned>(reply: Reply) -> Result<T, Failure> {
     match reply {
-        Some(Reply::Done(value)) => Ok(serde_json::from_value(value)?),
-        Some(Reply::Document(diagnostics)) => Err(Failure::Document(diagnostics)),
-        Some(Reply::Failed(message)) => Err(Failure::Other(anyhow::anyhow!(message))),
-        None => Err(Failure::Limit(
-            "the document is nested too deeply or needs too much memory to compile",
-        )),
+        Reply::Done(value) => Ok(serde_json::from_value(value)?),
+        Reply::Document(diagnostics) => Err(Failure::Document(diagnostics)),
+        Reply::Failed(message) => Err(Failure::Other(anyhow::anyhow!(message))),
     }
 }
 
@@ -186,26 +203,27 @@ static RUNNING: Semaphore = Semaphore::const_new(AT_ONCE);
 /// Compiles to PDF, in a process that ends with it.
 pub async fn pdf(request: &Request, timeout: Duration) -> Result<Vec<u8>, Failure> {
     let _running = RUNNING.acquire().await?;
-    let mut process = Process::start(request)?;
+    let mut process = Process::start(&request.repo, &request.packages)?;
     within(timeout, async {
         let reply = process.ask(&request.job).await?;
+        answer::<()>(reply)?;
+        // The PDF goes on until the process ends, which it does without more jobs.
+        let Process {
+            mut child,
+            jobs,
+            mut replies,
+        } = process;
+        drop(jobs);
         let mut pdf = Vec::new();
-        if let Some(Reply::Done(_)) = reply {
-            // The PDF goes on until the process ends, which it does without more jobs.
-            process.jobs.shutdown().await?;
-            drop(process.jobs);
-            process.replies.read_to_end(&mut pdf).await?;
-            // Ended early, it left only part of the PDF.
-            let status = process.child.wait().await?;
-            if !status.success() {
-                tracing::warn!(main = %request.job.main, "the Typst process ended with {status}");
-                return Ok((None, pdf));
-            }
+        replies.read_to_end(&mut pdf).await?;
+        let status = child.wait().await?;
+        if !status.success() {
+            // What there is of the PDF is only part of it.
+            return Err(ended_early(&request.job, status));
         }
-        Ok((reply, pdf))
+        Ok(pdf)
     })
     .await
-    .and_then(|(reply, pdf)| answer::<Value>(reply).map(|_| pdf))
 }
 
 /// One check at a time, so that PDFs and jumps never wait for more than one of its documents.
@@ -218,8 +236,7 @@ const CHECK_FOR: Duration = Duration::from_secs(20);
 #[ts(export)]
 pub struct BrokenDocument {
     pub path: String,
-    #[ts(as = "super::export::Diagnostic")]
-    pub error: Value,
+    pub error: Diagnostic,
 }
 
 #[derive(Default, Serialize, ts_rs::TS)]
@@ -246,67 +263,53 @@ pub async fn check(
     timeout: Duration,
 ) -> Result<Checked> {
     let _checking = CHECKING.acquire().await?;
-    let until = Instant::now() + CHECK_FOR;
-    let mut process = None;
-    let mut checked = Checked::default();
-    for Document { path, was } in documents {
-        let mut compile = async |commit: Oid, main: &str| -> Result<Option<Result<(), Value>>> {
-            let request = Request {
-                repo: repo.clone(),
-                packages: packages.clone(),
-                job: Job {
-                    commit: commit.to_string(),
-                    main: main.to_owned(),
-                    utc_offset: 0,
-                    task: Task::Prepare,
-                },
-            };
-            let _running = RUNNING.acquire().await?;
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            let compiled = within(timeout.min(left), async {
-                // Only goes back once it has answered: one given up on must not get another job.
-                let mut running = match process.take() {
-                    Some(running) => running,
-                    None => Process::start(&request)?,
-                };
-                let reply = running.ask(&request.job).await?;
-                if reply.is_some() && running.memory() < MEMORY_LIMIT / 2 {
-                    process = Some(running);
-                }
-                Ok(reply)
-            });
-            match compiled.await.and_then(answer::<Value>) {
-                Ok(_) => Ok(Some(Ok(()))),
-                Err(Failure::Document(errors)) => {
-                    let errors = errors.as_array().cloned().unwrap_or_default();
-                    let first = errors.into_iter().find(|e| e["severity"] == "error");
-                    Ok(Some(Err(first.unwrap_or_default())))
-                }
-                Err(Failure::Limit(_)) if Instant::now() >= until => Ok(None),
-                Err(Failure::Limit(message)) => Ok(Some(Err(serde_json::json!({
-                    "severity": "error", "path": null, "line": null, "message": message, "hints": [],
-                })))),
-                Err(Failure::Other(e)) => Err(e),
-            }
+    let mut slot = Slot::default();
+    let mut first_error = async |commit: Oid, main: String| -> Result<Option<Diagnostic>> {
+        let job = Job {
+            commit: commit.to_string(),
+            main,
+            utc_offset: 0,
+            task: Task::Prepare,
         };
-        let error = match compile(after, &path).await? {
-            Some(Ok(())) => continue,
-            Some(Err(error)) => error,
-            None => {
-                checked.unchecked += 1;
-                continue;
-            }
-        };
-        match compile(before, &was).await? {
-            Some(Ok(())) => checked.broken.push(BrokenDocument { path, error }),
-            Some(Err(_)) => {}
-            None => checked.unchecked += 1,
+        let _running = RUNNING.acquire().await?;
+        let compiled = within(timeout, async {
+            let reply = slot.ask(&repo, &packages, &job).await?;
+            slot.0
+                .take_if(|process| process.memory() >= MEMORY_LIMIT / 2);
+            answer::<()>(reply)
+        });
+        match compiled.await {
+            Ok(()) => Ok(None),
+            Err(Failure::Document(errors)) => Ok(errors.into_iter().next()),
+            Err(Failure::Limit(message)) => Ok(Some(Diagnostic {
+                severity: "error".to_owned(),
+                path: None,
+                line: None,
+                message: message.to_owned(),
+                hints: Vec::new(),
+            })),
+            Err(Failure::Other(e)) => Err(e),
         }
+    };
+
+    let mut broken = Vec::new();
+    let mut unchecked = documents.len();
+    let all = async {
+        for Document { path, was } in documents {
+            if let Some(error) = first_error(after, path.clone()).await?
+                && first_error(before, was).await?.is_none()
+            {
+                broken.push(BrokenDocument { path, error });
+            }
+            unchecked -= 1;
+        }
+        anyhow::Ok(())
+    };
+    // Out of time, it keeps what it found so far.
+    if let Ok(done) = tokio::time::timeout(CHECK_FOR, all).await {
+        done?;
     }
-    Ok(checked)
+    Ok(Checked { broken, unchecked })
 }
 
 /// Not `RUNNING`, so that reading files never waits for a document to compile.
@@ -322,33 +325,28 @@ pub async fn strings(
 ) -> Result<BTreeMap<String, Vec<String>>, Failure> {
     let _reading = READING.acquire().await?;
     let replies = within(timeout, async {
-        let mut process = None;
+        let mut slot = Slot::default();
         let mut replies = BTreeMap::new();
         for path in paths {
-            let request = Request {
-                repo: repo.clone(),
-                packages: packages.clone(),
-                job: Job {
-                    commit: commit.to_string(),
-                    main: path,
-                    utc_offset: 0,
-                    task: Task::Strings,
-                },
+            let job = Job {
+                commit: commit.to_string(),
+                main: path,
+                utc_offset: 0,
+                task: Task::Strings,
             };
-            let mut running = match process.take() {
-                Some(running) => running,
-                None => Process::start(&request)?,
-            };
-            if let Some(reply) = running.ask(&request.job).await? {
-                process = Some(running);
-                replies.insert(request.job.main, reply);
+            match slot.ask(&repo, &packages, &job).await {
+                Ok(reply) => {
+                    replies.insert(job.main, reply);
+                }
+                Err(Failure::Limit(_)) => {}
+                Err(failure) => return Err(failure),
             }
         }
         Ok(replies)
     });
     let replies = replies.await?.into_iter();
     replies
-        .map(|(path, reply)| Ok((path, answer(Some(reply))?)))
+        .map(|(path, reply)| Ok((path, answer(reply)?)))
         .collect()
 }
 
@@ -360,12 +358,12 @@ struct Kept {
     used: Instant,
     /// What the process held after its last job, in bytes.
     memory: u64,
-    process: Arc<tokio::sync::Mutex<Option<Process>>>,
+    process: Arc<tokio::sync::Mutex<Slot>>,
 }
 
 static ALL_KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 
-fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Option<Process>>> {
+fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Slot>> {
     let mut all = ALL_KEPT.lock().unwrap();
     let known = all
         .iter()
@@ -382,51 +380,30 @@ fn kept(request: &Request) -> Arc<tokio::sync::Mutex<Option<Process>>> {
     };
     found.used = Instant::now();
     let process = found.process.clone();
-    // The last one used is at the end.
-    all.push(found);
-    if all.len() > KEPT {
-        all.remove(0);
-    }
+    // The last one used is first.
+    all.insert(0, found);
+    all.truncate(KEPT);
     process
 }
 
 /// Notes what a process holds after a job, and ends the ones used longest ago
 /// when all of them together hold too much.
-fn measured(process: &Arc<tokio::sync::Mutex<Option<Process>>>, memory: u64) {
+fn measured(process: &Arc<tokio::sync::Mutex<Slot>>, memory: u64) {
     let mut all = ALL_KEPT.lock().unwrap();
     if let Some(kept) = all.iter_mut().find(|k| Arc::ptr_eq(&k.process, process)) {
         kept.memory = memory;
     }
-    let mut held: u64 = all.iter().map(|k| k.memory).sum();
-    while held > KEPT_MEMORY {
-        held -= all.remove(0).memory;
-    }
+    // Newest first: once they hold too much, all the older ones go.
+    let mut held = 0;
+    all.retain(|kept| {
+        held += kept.memory;
+        held <= KEPT_MEMORY
+    });
 }
 
 /// What the task found, from a process that stays for the next one.
 pub async fn ask<T: DeserializeOwned>(request: &Request, timeout: Duration) -> Result<T, Failure> {
     let kept = kept(request);
-    let mut slot = kept.lock().await;
-    let _running = RUNNING.acquire().await?;
-    let reply = within(timeout, async {
-        // Out of its slot meanwhile: one that is given up on must not get another job.
-        if let Some(mut process) = slot.take()
-            && let Some(reply) = process.ask(&request.job).await?
-        {
-            return Ok(Some((process, reply)));
-        }
-        // It may have ended because of the jobs before this one.
-        let mut process = Process::start(request)?;
-        let reply = process.ask(&request.job).await?;
-        Ok(reply.map(|reply| (process, reply)))
-    })
-    .await?;
-    let reply = reply.map(|(process, reply)| {
-        let memory = process.memory();
-        *slot = Some(process);
-        measured(&kept, memory);
-        reply
-    });
     tokio::spawn(async {
         tokio::time::sleep(KEEP_FOR).await;
         ALL_KEPT
@@ -434,6 +411,19 @@ pub async fn ask<T: DeserializeOwned>(request: &Request, timeout: Duration) -> R
             .unwrap()
             .retain(|k| k.used.elapsed() < KEEP_FOR);
     });
+    let mut slot = kept.lock().await;
+    let _running = RUNNING.acquire().await?;
+    let was_used = slot.0.is_some();
+    let reply = within(timeout, async {
+        let (repo, packages) = (&request.repo, &request.packages);
+        match slot.ask(repo, packages, &request.job).await {
+            // It may have ended because of the jobs before this one.
+            Err(Failure::Limit(_)) if was_used => slot.ask(repo, packages, &request.job).await,
+            answered => answered,
+        }
+    })
+    .await?;
+    measured(&kept, slot.0.as_ref().map_or(0, Process::memory));
     answer(reply)
 }
 
@@ -442,18 +432,18 @@ pub async fn ask<T: DeserializeOwned>(request: &Request, timeout: Duration) -> R
 pub fn main(args: std::env::ArgsOs) -> Result<()> {
     limit(libc::RLIMIT_DATA, MEMORY_LIMIT)?;
     limit(libc::RLIMIT_CORE, 0)?;
-    let args: Vec<_> = args.collect();
+    let mut args = args.map(PathBuf::from);
+    let (Some(repo), Some(packages)) = (args.next(), args.next()) else {
+        bail!("missing argument");
+    };
     std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn(move || work(args))?
+        .spawn(move || work(&repo, packages))?
         .join()
         .unwrap_or_else(|_| bail!("the compiler panicked"))
 }
 
-fn work(args: Vec<OsString>) -> Result<()> {
-    let mut args = args.into_iter();
-    let mut next = || args.next().context("missing argument");
-    let (repo, packages) = (PathBuf::from(next()?), PathBuf::from(next()?));
+fn work(repo: &Path, packages: PathBuf) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -463,7 +453,7 @@ fn work(args: Vec<OsString>) -> Result<()> {
     for line in std::io::stdin().lock().lines() {
         let request: Job = serde_json::from_str(&line?)?;
         let job = export::Job {
-            repo: &repo,
+            repo,
             commit: request.commit.parse()?,
             main: request.main,
             utc_offset: request.utc_offset,
@@ -473,9 +463,7 @@ fn work(args: Vec<OsString>) -> Result<()> {
         let mut pdf = Vec::new();
         let reply = match answer_to(&job, &request.task, &mut compiled, &mut pdf) {
             Ok(value) => Reply::Done(value),
-            Err(ExportError::Document(diagnostics)) => {
-                Reply::Document(serde_json::json!(diagnostics))
-            }
+            Err(ExportError::Document(diagnostics)) => Reply::Document(diagnostics),
             Err(ExportError::Other(e)) => Reply::Failed(format!("{e:#}")),
         };
         let mut out = std::io::stdout().lock();
@@ -518,14 +506,13 @@ fn compiled<'l, 'a>(
     last: &'l mut Last<'a>,
 ) -> Result<&'l Compiled<'a>, ExportError> {
     let of = (job.commit, job.main.clone(), job.utc_offset);
-    let compiled = match last.take() {
-        Some((from, compiled)) if from == of => compiled,
-        old => {
-            drop(old);
-            job.compile()?
-        }
+    // A document made from something else goes before the new one takes up memory.
+    let known = last.take().filter(|(from, _)| *from == of);
+    let made = match known {
+        Some(made) => made,
+        None => (of, job.compile()?),
     };
-    Ok(&last.insert((of, compiled)).1)
+    Ok(&last.insert(made).1)
 }
 
 /// Lowers a limit to `value`; one that is lower already stays.

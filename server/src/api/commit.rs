@@ -13,11 +13,12 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{ApiError, author, bad, clean_path, email_or_placeholder, open_now, session};
+use super::{
+    ApiError, author, bad, clean_paths, email_or_placeholder, exclusive, in_repo, session, written,
+};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
-    collab::SessionCtx,
     db::{self, User},
     git::{
         RepoHandle,
@@ -56,22 +57,11 @@ async fn commit(
     let workspace = &access.workspace;
     let (session, repo, _) = session(&state, workspace, session_id).await?;
 
-    let message = request
-        .message
-        .map(|m| m.trim().to_owned())
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| session.title.clone());
-
-    let paths = match request.paths {
-        Some(paths) if paths.is_empty() => return Err(bad("choose at least one file to commit")),
-        Some(paths) => Some(
-            paths
-                .iter()
-                .map(|p| clean_path(p))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        None => None,
-    };
+    let message = written(request.message).unwrap_or(session.title);
+    if request.paths.as_ref().is_some_and(Vec::is_empty) {
+        return Err(bad("choose at least one file to commit"));
+    }
+    let paths = request.paths.as_deref().map(clean_paths).transpose()?;
 
     // It goes on if the browser that asked goes away.
     let (state_, branch) = (state.clone(), workspace.default_branch.clone());
@@ -89,25 +79,24 @@ async fn commit(
     });
     let outcome = made.await.context("committing")??;
 
-    match outcome {
-        Ok(Some(commit)) => {
-            // Other sessions pick the commit up like any outside push.
-            sync::workspace_soon(
-                &state,
-                db::WorkspaceRepo {
-                    id: workspace.id,
-                    repo: workspace.repo.clone(),
-                    default_branch: workspace.default_branch.clone(),
-                },
-            );
-            Ok(Json(json!({ "commit": commit.to_string() })))
-        }
-        Ok(None) => Ok(Json(json!({ "commit": null }))),
-        Err(paths) => Err(ApiError::Conflict(json!({
+    let commit = outcome.map_err(|paths| {
+        ApiError::Conflict(json!({
             "error": "these files were also changed outside this session",
             "conflicts": paths,
-        }))),
+        }))
+    })?;
+    if commit.is_some() {
+        // Other sessions pick the commit up like any outside push.
+        sync::workspace_soon(
+            &state,
+            db::WorkspaceRepo {
+                id: workspace.id,
+                repo: workspace.repo.clone(),
+                default_branch: workspace.default_branch.clone(),
+            },
+        );
     }
+    Ok(Json(json!({ "commit": commit.map(|id| id.to_string()) })))
 }
 
 /// Commits what the session has now, holding nobody up: people go on editing
@@ -123,42 +112,16 @@ async fn make(
     paths: Option<Vec<String>>,
 ) -> Result<Outcome, ApiError> {
     let db = &state.db;
-    let ctx = SessionCtx {
-        id: session_id,
-        repo: repo.clone(),
-    };
-    // Only the session's changed files can be chosen; a renamed one goes with
-    // both its old and new path.
-    let choose = move |r: &Repository, open: Open| {
-        let Some(paths) = paths else {
-            return Ok(Some(None));
-        };
-        let changed = ops::changed_files(r, open.base, open.id)?;
-        let known = |p: &String| changed.iter().any(|f| f.path == *p);
-        if !paths.iter().all(known) {
-            return Ok(None);
-        }
-        let renames = ops::renames(r, open.base, open.id)?;
-        Ok(Some(Some(ops::with_needed(paths, &changed, &renames))))
-    };
-    let (db_, repo_) = (db.clone(), repo.clone());
-    let read = async move || -> anyhow::Result<_> {
-        let open = open_now(&db_, &repo_, session_id).await?;
-        let Some(paths) = repo_.run(move |r| choose(r, open)).await? else {
-            return Ok(None);
-        };
-        let editors = db::authors_of(&db_, session_id, paths.as_deref()).await?;
-        Ok(Some((open, paths, editors)))
-    };
     // What is there as this is asked for, also if another commit is on its way.
-    let there = state
-        .collab
-        .exclusive(&ctx, move || async move { (read().await, None) });
-    let Some((open, paths, editors)) = there.await?? else {
-        return Err(bad(
-            "these files changed while you were committing. Check the list and commit again.",
-        ));
-    };
+    let there = exclusive(state, repo, session_id, move |db, repo, open| async move {
+        let paths = match paths {
+            Some(paths) => Some(in_repo(&repo, move |r| chosen(r, open, paths)).await?),
+            None => None,
+        };
+        let editors = db::authors_of(&db, session_id, paths.as_deref()).await?;
+        Ok(((open, paths, editors), None))
+    });
+    let (open, paths, editors) = there.await?;
 
     // Credit everyone who edited the files being committed, not only whoever
     // clicked commit.
@@ -190,6 +153,20 @@ async fn make(
         tracing::warn!(session = %session_id, "noting a commit: {e:#}");
     }
     Ok(outcome)
+}
+
+/// The files to commit when `paths` were chosen: a renamed one goes with both
+/// its old and new path. Only the session's changed files can be chosen.
+fn chosen(r: &Repository, open: Open, paths: Vec<String>) -> Result<Vec<String>, ApiError> {
+    let changed = ops::changed_files(r, open.base, open.id)?;
+    let is_changed = |path: &String| changed.iter().any(|f| f.path == *path);
+    if !paths.iter().all(is_changed) {
+        return Err(bad(
+            "these files changed while you were committing. Check the list and commit again.",
+        ));
+    }
+    let renames = ops::renames(r, open.base, open.id)?;
+    Ok(ops::with_needed(paths, &changed, &renames))
 }
 
 /// Makes a commit of the changed files `paths` of `open`, or all, and pushes it.
@@ -230,10 +207,10 @@ fn send(
         {
             return Err(e);
         }
-        let paths_now = match &paths {
-            Some(paths) => Some(ops::chosen_after(r, now, paths, &renamed)?),
-            None => None,
-        };
+        let paths_now = paths
+            .as_ref()
+            .map(|paths| ops::chosen_after(r, now, paths, &renamed))
+            .transpose()?;
         let split = match ops::Split::new(r, now, paths_now.as_deref())? {
             Ok(split) => split,
             Err(in_the_way) => return Ok(Err(in_the_way)),

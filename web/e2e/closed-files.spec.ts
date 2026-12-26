@@ -572,14 +572,14 @@ test('changing lines across a closed file leaves the cursor in the text above it
   }
   // What is typed in one file is a step after the change in both.
   const cases = [
-    { keys: 'Vjjc', c: 'fourth\n', undo: 'uu' },
-    { keys: 'Vjc', c: files['c.typ'], undo: 'u' },
-    { keys: 'Vjjjc', c: '', undo: 'uu' },
+    { keys: 'Vjjjc', c: 'fourth\n', undo: 'uu' },
+    { keys: 'Vjjc', c: files['c.typ'], undo: 'u' },
+    { keys: 'Vjjjjc', c: '', undo: 'uu' },
   ]
   for (const { keys, c, undo } of cases) {
     await line(page, 'second').click()
     await page.keyboard.type(`${keys}new`)
-    await expect.poll(() => alice.savedText('a.typ')).toBe('first\nnew\n')
+    await expect.poll(() => alice.savedText('a.typ')).toBe('first\nnew')
     await expect.poll(() => alice.savedText('c.typ')).toBe(c)
     expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
     await page.keyboard.press('Escape')
@@ -590,10 +590,10 @@ test('changing lines across a closed file leaves the cursor in the text above it
   await alice.toggleVim()
   await line(page, 'second').click()
   await page.keyboard.press('Home')
-  for (const key of ['ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${key}`)
+  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${key}`)
   await page.keyboard.press('Backspace')
   await page.keyboard.type('new')
-  await expect.poll(() => alice.savedText('a.typ')).toBe('first\nnew\n')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('first\nnew')
   await expect.poll(() => alice.savedText('c.typ')).toBe('fourth\n')
   expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
 })
@@ -611,7 +611,7 @@ test('deleting across a closed file leaves an empty last line that is not select
   await alice.toggleVim()
   await line(page, 'second').click()
   await page.keyboard.press('Home')
-  for (const key of ['ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${key}`)
+  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${key}`)
   await page.keyboard.press('Backspace')
   await expect.poll(() => alice.savedText('c.typ')).toBe('\n')
   expect(await alice.savedText('b.typ')).toBe(files['b.typ'])
@@ -704,10 +704,10 @@ test('copying lines down to a closed file at the end keeps an empty one, and dra
   await page.keyboard.type('zc')
   await expect(closed(page)).toHaveCount(1)
   await line(page, 'two').click()
-  await page.keyboard.type('Vjjy')
+  await page.keyboard.type('Vjjjy')
   await line(page, 'one').click()
   await page.keyboard.type('P')
-  await expect.poll(() => alice.savedText('a.typ')).toBe('two\n\none\ntwo\n\n')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('two\n\n\none\ntwo\n\n')
   await page.keyboard.type('u')
   await expect.poll(() => alice.savedText('a.typ')).toBe(files['a.typ'])
 
@@ -755,7 +755,7 @@ test('no command that is used on or across a closed file changes the text beside
   const before = await shown()
   for (const keys of onIt) {
     await line(page, 'second').click()
-    await page.keyboard.type('j')
+    await page.keyboard.type('jj')
     await expect(active(page)).toContainText('b.typ')
     for (const key of keys.match(/<C-v>|./g)!) await (key === '<C-v>' ? page.keyboard.press('Control+v') : page.keyboard.type(key))
     await page.keyboard.press('Escape')
@@ -771,7 +771,7 @@ test('no command that is used on or across a closed file changes the text beside
   for (const keys of ['dwj', '3wj', 'd2wj', 'viwj<Esc>', 'v3wj<Esc>', 'vi<Esc><Esc>j', 'di<Esc>j', 'Onew<Esc>j', 'onew<Esc>j']) {
     for (const each of [`qq${keys}q`, '@q']) {
       await line(page, 'second').click()
-      await page.keyboard.type('j')
+      await page.keyboard.type('jj')
       for (const key of each.match(/<Esc>|./g)!) await (key === '<Esc>' ? page.keyboard.press('Escape') : page.keyboard.type(key))
       expect.soft(await shown(), `${keys} ${each}`).toBe(before)
       await expect(active(page)).toContainText('third')
@@ -780,7 +780,7 @@ test('no command that is used on or across a closed file changes the text beside
   // Enter opens the file from insert mode too, also in a macro.
   for (const each of ['qqi<Enter>q', '@q']) {
     await line(page, 'second').click()
-    await page.keyboard.type('j')
+    await page.keyboard.type('jj')
     for (const key of each.match(/<Enter>|./g)!) await (key === '<Enter>' ? page.keyboard.press('Enter') : page.keyboard.type(key))
     await expect(closed(page)).toHaveCount(0)
     await line(page, 'shut').click()
@@ -790,7 +790,7 @@ test('no command that is used on or across a closed file changes the text beside
   await expect.poll(shown).toBe(before)
   // Nor is its register used for what comes next.
   await line(page, 'second').click()
-  await page.keyboard.type('yyj"adw')
+  await page.keyboard.type('yyjj"adw')
   await line(page, 'last').click()
   await page.keyboard.type('p')
   await expect.poll(shown).toBe(before.replace('last', 'last\nsecond'))
@@ -856,17 +856,17 @@ test('a closed file has no text to macros, deleting or copying, and its arrow ca
   await page.keyboard.type('u')
   await expect.poll(() => alice.savedText('a.typ')).toBe(files['a.typ'])
   await line(page, 'second').click()
-  await page.keyboard.type('j@q')
+  await page.keyboard.type('jj@q')
   await expect(active(page)).toContainText('b.typ')
   await expect(line(page, 'third line here')).toBeVisible()
 
   await line(page, 'second').click()
-  await page.keyboard.type('Vjjd')
+  await page.keyboard.type('Vjjjd')
   await expect.poll(() => alice.savedText('a.typ')).toBe('one two three\n')
   await expect.poll(() => alice.savedText('c.typ')).toBe('\nlast\n')
   await line(page, 'last').click()
   await page.keyboard.type('p')
-  await expect.poll(() => alice.savedText('c.typ')).toBe('\nlast\nsecond\n\nthird line here\n')
+  await expect.poll(() => alice.savedText('c.typ')).toBe('\nlast\nsecond\n\n\nthird line here\n')
 
   await alice.toggleVim()
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -876,7 +876,7 @@ test('a closed file has no text to macros, deleting or copying, and its arrow ca
   await expect(closed(page)).toHaveCount(1)
   await expect(page.locator('.cm-diff-selected')).toHaveCount(1)
   await page.keyboard.press('ControlOrMeta+c')
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('one two three\n')
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('one two three\n\n')
   await line(page, 'one two three').click()
   await page.keyboard.press('ControlOrMeta+Alt+ArrowDown')
   await expect(page.locator('.cm-activeLine')).toHaveCount(2)

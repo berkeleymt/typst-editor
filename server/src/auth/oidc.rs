@@ -2,7 +2,7 @@
 
 use std::sync::RwLock;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
@@ -10,7 +10,7 @@ use openidconnect::{
     RedirectUrl, RefreshToken, RequestTokenError, Scope, TokenResponse,
     core::{
         CoreAuthenticationFlow, CoreClient, CoreErrorResponseType, CoreIdToken,
-        CoreProviderMetadata,
+        CoreProviderMetadata, CoreTokenResponse,
     },
     reqwest,
 };
@@ -169,12 +169,7 @@ impl Oidc {
             .request_async(&self.http)
             .await
             .context("redeeming the sign-in code")?;
-        let id_token = response.id_token().ok_or_else(|| anyhow!("no ID token"))?;
-        self.verify(id_token, Some(&Nonce::new(nonce))).await?;
-        Ok(Tokens {
-            claims: user_claims(id_token)?,
-            refresh_token: response.refresh_token().map(|t| t.secret().clone()),
-        })
+        self.tokens(&response, Some(&Nonce::new(nonce))).await
     }
 
     /// Reads the person's claims again. The refresh token returned replaces the one given.
@@ -196,13 +191,16 @@ impl Oidc {
                 }
                 _ => unknown(e.into()),
             })?;
-        let id_token = response
-            .id_token()
-            .ok_or_else(|| unknown(anyhow!("no ID token")))?;
         // A refreshed token carries no nonce of ours to compare.
-        self.verify(id_token, None).await.map_err(unknown)?;
+        self.tokens(&response, None).await.map_err(unknown)
+    }
+
+    /// Reads the issuer's answer, once its ID token is checked.
+    async fn tokens(&self, response: &CoreTokenResponse, nonce: Option<&Nonce>) -> Result<Tokens> {
+        let id_token = response.id_token().context("no ID token")?;
+        self.verify(id_token, nonce).await?;
         Ok(Tokens {
-            claims: user_claims(id_token).map_err(unknown)?,
+            claims: user_claims(id_token)?,
             refresh_token: response.refresh_token().map(|t| t.secret().clone()),
         })
     }
@@ -222,10 +220,7 @@ fn user_claims(id_token: &CoreIdToken) -> Result<UserClaims> {
     }
 
     let jwt = id_token.to_string();
-    let payload = jwt
-        .split('.')
-        .nth(1)
-        .ok_or_else(|| anyhow!("malformed ID token"))?;
+    let payload = jwt.split('.').nth(1).context("malformed ID token")?;
     let p: Payload = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
     Ok(UserClaims {
         name: p
