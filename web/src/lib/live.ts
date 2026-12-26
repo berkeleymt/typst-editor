@@ -640,12 +640,20 @@ export class SessionSocket extends Emitter {
     fetch(url, { method: 'POST', body, keepalive: true }).catch(() => {})
   }
 
-  /** Loads the page again, for a new build. If the unsent edits can't be sent first, the browser asks before it leaves. */
+  /**
+   * Loads the page again, for a new build, once the unsent edits are sent. It stays for the
+   * person to copy those of a deleted file. If sending fails, the browser asks before it leaves.
+   */
   async reload() {
     const typed = this.unsent().map((document) => ({ document, made: document.made }))
     if (typed.length > 0) {
       const sent = await fetch(this.url('edits'), { method: 'POST', body: this.unsentEdits() }).catch(() => null)
-      if (sent?.ok) for (const { document, made } of typed) document.stored = made
+      if (sent?.ok) {
+        const gone: string[] = await sent.json()
+        for (const id of gone) this.lose(id)
+        for (const { document, made } of typed) document.stored = made
+        if (gone.length > 0) return
+      }
     }
     location.reload()
   }

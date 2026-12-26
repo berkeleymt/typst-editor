@@ -88,7 +88,7 @@ enum Cmd {
     Edits {
         user: User,
         bytes: Vec<u8>,
-        done: oneshot::Sender<Result<()>>,
+        done: oneshot::Sender<Result<Vec<Uuid>>>,
     },
     Flush {
         done: oneshot::Sender<Result<()>>,
@@ -211,7 +211,7 @@ impl Collab {
     }
 
     /// Stores and applies what a browser couldn't be sure had arrived.
-    pub async fn edits(&self, ctx: &SessionCtx, user: User, bytes: Vec<u8>) -> Result<()> {
+    pub async fn edits(&self, ctx: &SessionCtx, user: User, bytes: Vec<u8>) -> Result<Vec<Uuid>> {
         self.ask(ctx, |done| Cmd::Edits { user, bytes, done }).await
     }
 
@@ -636,19 +636,23 @@ impl Session {
 
     /// Unsent edits from a page that is going away. Its connection may have
     /// brought some of them already.
-    async fn edits(&mut self, user: &User, bytes: &[u8]) -> Result<()> {
+    /// Answers with the files that are gone, whose edits were not stored.
+    async fn edits(&mut self, user: &User, bytes: &[u8]) -> Result<Vec<Uuid>> {
         let mut result = Ok(());
+        let mut gone = Vec::new();
         for (id, update) in wire::decode_edits(bytes)? {
             let edited = match self.load(id).await {
                 Ok(Some(_)) => self.edit(None, user.clone(), id, update).await,
-                // Of a file that is gone, there is nobody left to tell.
-                Ok(None) => Ok(()),
+                Ok(None) => {
+                    gone.push(id);
+                    Ok(())
+                }
                 Err(e) => Err(e),
             };
             // One that fails doesn't keep the others from being stored.
             result = result.and(edited);
         }
-        result
+        result.map(|()| gone)
     }
 
     /// Stops sending the browser what happens in a document.

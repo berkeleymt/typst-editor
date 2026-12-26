@@ -356,6 +356,24 @@ test('a page from before an update asks for a reload, and loses nothing typed th
   }
 })
 
+test('reloading after an update keeps the text typed in a file deleted meanwhile', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  try {
+    await server.update()
+    await expect(bob.page.getByText('The editor was updated.')).toBeVisible()
+    await bob.typeAtEndOf(1, ' unsent')
+    await alice.page.reload()
+    await alice.remove('main.typ')
+    await bob.page.getByRole('button', { name: 'Reload', exact: true }).click()
+    await expect(bob.page.getByText("Your last edits to main.typ couldn't be sent. The file was deleted.")).toBeVisible()
+    expect(await bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
+  } finally {
+    await server.kill()
+    await server.start()
+  }
+})
+
 test('offline edits sync after moving on to another file', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('other.typ')])
