@@ -6,7 +6,7 @@ const FILES = {
   'main.typ': '= Main\n\nThe first line of a file that is long enough to tell apart.\n\nThe last line of it.\n',
   'other.typ': '= Other\n',
 }
-const tabs = (person: Person) => person.page.getByRole('tablist', { name: 'Open files' }).getByRole('tab')
+const tabs = (person: Person) => person.page.getByRole('tab')
 
 const ways: Record<string, (bob: Person, server: Server) => Promise<void>> = {
   'by a colleague': async (bob) => {

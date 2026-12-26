@@ -27,9 +27,12 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 async fn check(session: &Session<'_>, paths: &[&str]) -> Value {
+    check_ids(session, session.ids(paths).await).await
+}
+
+async fn check_ids(session: &Session<'_>, ids: Value) -> Value {
     let url = format!("{}/check", session.path);
-    let body = json!({ "files": session.ids(paths).await });
-    let answer = session.person.post(&url, body).await;
+    let answer = session.person.post(&url, json!({ "files": ids })).await;
     answer.json()
 }
 
@@ -186,13 +189,14 @@ async fn a_template_renamed_on_the_default_branch_is_checked() {
     let session = ada.start_session("docs").await;
     let edited = style.replace("gold", "amber");
     session.write("style.typ", edited).await.ok();
+    let ids = session.ids(&["style.typ"]).await;
 
     let poster = poster.replace("style", "theme");
     remote.rename("style.typ", "theme.typ", style);
     remote.push("Follow the rename", &[("poster.typ", &poster)]);
     ada.get("/api/w/docs/main").await.ok();
-    // The session may have followed already.
-    let checked = check(&session, &["style.typ", "theme.typ"]).await;
+    // The same file, whether the session has followed already or not.
+    let checked = check_ids(&session, ids).await;
     assert_eq!(broken(&checked), ["poster.typ"]);
 }
 

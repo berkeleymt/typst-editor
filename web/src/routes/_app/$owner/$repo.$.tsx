@@ -403,7 +403,7 @@ function Workspace({ slug }: { slug: string }) {
   }
   const unsendable = useLeftovers(slug)
   // Its tab shows it, and stays until it is dismissed: nothing else leads there once the file is gone.
-  useEffect(() => unsendable.forEach(({ path, document }) => list.hold({ commit: 'now', show: { kind: 'file', path, id: document } })), [unsendable, list, tabs])
+  useEffect(() => unsendable.forEach(({ path, document }) => list.hold({ commit: 'now', show: { kind: 'file', ...locate<FileRef>({ path, id: document }) } })), [unsendable, list, tabs, locate])
   const show = (path: string) => open(fileIn(commit, path))
   const anyCase = (words: string) => ({ words, matchCase: false, wholeWord: false })
   const allMatchesOf = (words: string) => searchOf(commit, anyCase(words))
@@ -1261,7 +1261,7 @@ function Workspace({ slug }: { slug: string }) {
                 </IconButton>
               </div>
             </div>
-            {!browsed && <LeftoverTexts leftovers={unsendable.filter(({ path, document }) => address?.show.kind === 'file' && isSameFile(address.show, { path, id: document }))} />}
+            {!browsed && <LeftoverTexts leftovers={unsendable.filter(({ path, document }) => address?.show.kind === 'file' && isSameFile(address.show, locate<FileRef>({ path, id: document })))} />}
             {tab.header}
             {session && (
               <>
