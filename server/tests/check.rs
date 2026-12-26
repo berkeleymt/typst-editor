@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::{App, STAFF, Session};
+use support::{App, Session};
 
 const FILES: &[(&str, &str)] = &[
     ("lib/colors.typ", "#let gold = orange\n"),
@@ -44,8 +44,7 @@ fn broken(checked: &Value) -> Vec<&str> {
 async fn documents_that_a_commit_would_break_are_found() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     // One that didn't compile before isn't this change's doing.
@@ -82,8 +81,7 @@ async fn documents_that_a_commit_would_break_are_found() {
 async fn deleting_a_file_breaks_what_uses_it() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.remove("lib/style.typ").await.ok();
     let checked = check(&session, &["lib/style.typ"]).await;

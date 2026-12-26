@@ -129,20 +129,16 @@ fn settled(moved: &Moved, main: &Files, clash: &Clash, take_main: bool) -> (File
         }
     };
     let (mut base, mut ours) = (moved.base.clone(), moved.ours.clone());
+    // What main has where it clashes: nothing, when it deleted the file.
+    let mains_files = mains
+        .map(|path| at_or_inside(main, path))
+        .unwrap_or_default();
     remove(&mut base, clash.base.as_ref());
     remove(&mut base, mains);
-    base.extend(
-        mains
-            .map(|path| at_or_inside(main, path))
-            .unwrap_or_default(),
-    );
+    base.extend(mains_files.clone());
     if take_main {
         remove(&mut ours, our);
-        ours.extend(
-            mains
-                .map(|path| at_or_inside(main, path))
-                .unwrap_or_default(),
-        );
+        ours.extend(mains_files);
     }
     (base, ours)
 }

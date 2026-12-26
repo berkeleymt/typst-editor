@@ -119,8 +119,7 @@ async fn losing_access_ends_an_open_editor() {
 #[tokio::test]
 async fn a_group_recheck_never_signs_anyone_out() {
     let app = App::start().await;
-    app.idp.person("ada", &[STAFF]);
-    let laptop = app.sign_in("ada").await;
+    let laptop = app.staff("ada").await;
     let phone = app.sign_in("ada").await;
     let due = || tokio::time::sleep(Duration::from_millis(1200));
     // Several rechecks, so a token lost in the first would be noticed.

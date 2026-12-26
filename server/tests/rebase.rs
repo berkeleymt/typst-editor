@@ -4,7 +4,7 @@ mod support;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use support::{Answer, App, Session};
+use support::App;
 
 fn text(one: &str, two: &str, three: &str) -> String {
     format!("Rules\n\n{one}\n\nBreak.\n\n{two}\n\nBreak.\n\n{three}\n")
@@ -12,23 +12,6 @@ fn text(one: &str, two: &str, three: &str) -> String {
 
 fn clash(mine: &str, theirs: &str) -> String {
     format!("<<<<<<< This session\n{mine}\n=======\n{theirs}\n>>>>>>> main")
-}
-
-async fn rebase(session: &Session<'_>) -> Answer {
-    session.post("rebase", json!({})).await
-}
-
-async fn settle(session: &Session<'_>, path: &str, keep: &str) -> Answer {
-    let body = json!({ "path": path, "keep": keep });
-    session.post("settle", body).await
-}
-
-async fn listed(session: &Session<'_>, what: &str) -> Vec<String> {
-    let view = session.view().await;
-    let files = view[what].as_array().unwrap().iter();
-    files
-        .map(|file| file["path"].as_str().unwrap().to_owned())
-        .collect()
 }
 
 const NONE: [&str; 0] = [];
@@ -56,24 +39,24 @@ async fn a_conflict_is_in_the_text_once_rebased() {
     // Only what doesn't clash comes in by itself.
     let before = text("One, mine.", "Two.", "Three, theirs.");
     session.saved("main.typ", &before).await;
-    let done = rebase(&session).await.json();
+    let done = session.rebase().await.json();
     let saved = ada.saved_file("docs", done["saved"].as_str().unwrap(), "main.typ");
     assert_eq!(saved.await, before);
     let conflict = clash("One, mine.", "One, theirs.");
     let marked = text(&conflict, "Two.", "Three, theirs.");
     session.saved("main.typ", &marked).await;
-    assert_eq!(listed(&session, "conflicts").await, NONE);
+    assert_eq!(session.conflicts().await, NONE);
     app.restart().await;
     let session = ada.session("docs", &id);
-    assert_eq!(listed(&session, "unsettled").await, ["main.typ"]);
+    assert_eq!(session.unsettled().await, ["main.typ"]);
     let refused = session.commit_only("All", &["main.typ"]).await;
     refused.refused(StatusCode::CONFLICT);
     session.commit_only("The other", &["other.typ"]).await.ok();
-    assert_eq!(listed(&session, "unsettled").await, ["main.typ"]);
+    assert_eq!(session.unsettled().await, ["main.typ"]);
 
     let settled = text("One, both.", "Two.", "Three, theirs.");
     session.write("main.typ", &*settled).await.ok();
-    assert_eq!(listed(&session, "unsettled").await, NONE);
+    assert_eq!(session.unsettled().await, NONE);
     session.commit("Settle").await.ok();
     assert_eq!(remote.read("main.typ").as_deref(), Some(&*settled));
 }
@@ -94,7 +77,7 @@ async fn main_changing_the_lines_again_updates_its_side() {
     };
     push("One, theirs.", "Two, theirs.");
     session.conflict("main.typ").await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
 
     // Typed in one conflict, with the other settled.
     let now = text(
@@ -106,30 +89,30 @@ async fn main_changing_the_lines_again_updates_its_side() {
     push("One, theirs again.", "Two, theirs.");
     session.conflict("main.typ").await;
     session.saved("main.typ", &now).await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     let now = now.replace("One, theirs.", "One, theirs again.");
     session.saved("main.typ", &now).await;
-    assert_eq!(listed(&session, "conflicts").await, NONE);
-    assert_eq!(listed(&session, "unsettled").await, ["main.typ"]);
+    assert_eq!(session.conflicts().await, NONE);
+    assert_eq!(session.unsettled().await, ["main.typ"]);
 
     // With a broken marker nobody can tell the sides apart, so the text stays.
     let broken = now.replace("=======\n", "");
     session.write("main.typ", &*broken).await.ok();
     push("One, thrice.", "Two, theirs.");
     session.conflict("main.typ").await;
-    let refused = rebase(&session).await.refused(StatusCode::CONFLICT);
+    let refused = session.rebase().await.refused(StatusCode::CONFLICT);
     assert_eq!(refused["paths"], json!(["main.typ"]));
     session.saved("main.typ", &broken).await;
-    assert_eq!(listed(&session, "conflicts").await, ["main.typ"]);
-    settle(&session, "main.typ", "current").await.ok();
+    assert_eq!(session.conflicts().await, ["main.typ"]);
+    session.settle("main.typ", "current").await.ok();
     session.saved("main.typ", &broken).await;
-    rebase(&session).await.ok();
-    assert_eq!(listed(&session, "conflicts").await, NONE);
+    session.rebase().await.ok();
+    assert_eq!(session.conflicts().await, NONE);
     // What was marked as resolved is ordinary text, so that can clash too.
     let text = session.read("main.typ").await.text();
     assert!(text.contains("One, mine, longer."), "{text}");
     assert!(text.contains("One, thrice."), "{text}");
-    assert_eq!(listed(&session, "unsettled").await, ["main.typ"]);
+    assert_eq!(session.unsettled().await, ["main.typ"]);
 }
 
 /// Markers can't show these, so a version is chosen.
@@ -150,16 +133,16 @@ async fn images_and_deleted_files_are_chosen_between() {
     for path in ["logo.png", "kept.typ", "gone.typ"] {
         session.conflict(path).await;
     }
-    rebase(&session).await.ok();
-    assert_eq!(listed(&session, "conflicts").await, NONE);
+    session.rebase().await.ok();
+    assert_eq!(session.conflicts().await, NONE);
     let all = ["gone.typ", "kept.typ", "logo.png"];
-    assert_eq!(listed(&session, "unsettled").await, all);
+    assert_eq!(session.unsettled().await, all);
     session.saved("gone.typ", "Gone, mine.\n").await;
 
-    settle(&session, "logo.png", "current").await.ok();
-    settle(&session, "gone.typ", "theirs").await.ok();
-    settle(&session, "kept.typ", "theirs").await.ok();
-    assert_eq!(listed(&session, "unsettled").await, NONE);
+    session.settle("logo.png", "current").await.ok();
+    session.settle("gone.typ", "theirs").await.ok();
+    session.settle("kept.typ", "theirs").await.ok();
+    assert_eq!(session.unsettled().await, NONE);
     session.saved("kept.typ", "Kept, theirs.\n").await;
     session.read("gone.typ").await.expect(StatusCode::NOT_FOUND);
     assert_eq!(session.changes().await, ["logo.png"]);
@@ -175,13 +158,13 @@ async fn a_file_renamed_twice_gets_one_of_the_names() {
     session.rename("draft.typ", "mine.typ").await.ok();
     remote.rename("draft.typ", "theirs.typ", &old);
     session.conflict("mine.typ").await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     let view = session.view().await;
     assert_eq!(view["unsettled"][0]["kind"], "name");
     assert_eq!(view["unsettled"][0]["theirs_path"], "theirs.typ");
-    settle(&session, "mine.typ", "theirs").await.ok();
+    session.settle("mine.typ", "theirs").await.ok();
     assert_eq!(session.files().await, ["theirs.typ"]);
-    assert_eq!(listed(&session, "unsettled").await, NONE);
+    assert_eq!(session.unsettled().await, NONE);
 }
 
 #[tokio::test]
@@ -204,12 +187,12 @@ async fn a_reverts_conflict_is_settled_before_one_with_main() {
         &[("main.typ", &text("One, again.", "Two.", "Three."))],
     );
     session.conflict("main.typ").await;
-    rebase(&session).await.refused(StatusCode::CONFLICT);
+    session.rebase().await.refused(StatusCode::CONFLICT);
     session
         .write("main.typ", text("One, mine.", "Two.", "Three."))
         .await
         .ok();
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     let marked = text(&clash("One, mine.", "One, again."), "Two.", "Three.");
     session.saved("main.typ", &marked).await;
 }
@@ -224,15 +207,15 @@ async fn a_name_is_only_taken_if_it_is_free_and_keeps_later_edits() {
     session.rename("draft.typ", "mine.typ").await.ok();
     remote.rename("draft.typ", "theirs.typ", &old);
     session.conflict("mine.typ").await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     let edited = text("One, edited.", "Two.", "Three.");
     session.write("mine.typ", &*edited).await.ok();
     session.write("theirs.typ", "New.\n").await.ok();
-    let refused = settle(&session, "mine.typ", "theirs").await;
+    let refused = session.settle("mine.typ", "theirs").await;
     refused.refused(StatusCode::CONFLICT);
     session.saved("theirs.typ", "New.\n").await;
     session.remove("theirs.typ").await.ok();
-    settle(&session, "mine.typ", "theirs").await.ok();
+    session.settle("mine.typ", "theirs").await.ok();
     assert_eq!(session.files().await, ["theirs.typ"]);
     session.saved("theirs.typ", &edited).await;
 }
@@ -247,12 +230,12 @@ async fn names_no_longer_clash_once_main_has_ours() {
     session.rename("draft.typ", "mine.typ").await.ok();
     remote.rename("draft.typ", "theirs.typ", &old);
     session.conflict("mine.typ").await;
-    rebase(&session).await.ok();
-    let main = remote.rename("theirs.typ", "mine.typ", &old).to_string();
-    let followed = async || session.view().await["main_commit"] == main;
-    assert!(support::eventually(followed).await);
-    assert_eq!(listed(&session, "conflicts").await, NONE);
-    assert_eq!(listed(&session, "unsettled").await, NONE);
+    session.rebase().await.ok();
+    session
+        .follows(remote.rename("theirs.typ", "mine.typ", &old))
+        .await;
+    assert_eq!(session.conflicts().await, NONE);
+    assert_eq!(session.unsettled().await, NONE);
     assert_eq!(session.files().await, ["mine.typ"]);
 }
 
@@ -268,13 +251,13 @@ async fn what_was_typed_on_mains_side_stays_when_main_deletes_the_file() {
     let theirs = text("One, theirs.", "Two.", "Three.");
     remote.push("Theirs", &[("main.typ", &theirs)]);
     session.conflict("main.typ").await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     let typed = clash("One, mine.", "One, theirs, typed.");
     let typed = text(&typed, "Two.", "Three.");
     session.write("main.typ", &*typed).await.ok();
     remote.delete("Gone", "main.typ");
     session.conflict("main.typ").await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     let both = text("One, mine.\nOne, theirs, typed.", "Two.", "Three.");
     session.saved("main.typ", &both).await;
     assert_eq!(session.view().await["unsettled"][0]["kind"], "choice");
@@ -292,12 +275,12 @@ async fn spaces_typed_on_mains_side_stay() {
     let push = |one: &str| remote.push("Theirs", &[("a.md", &text(one, "Two.", "Three."))]);
     push("One, theirs.");
     session.conflict("a.md").await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     let typed = text(&clash("One, mine.", "One, theirs.  "), "Two.", "Three.");
     session.write("a.md", &*typed).await.ok();
     push("One, again.");
     session.conflict("a.md").await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     let now = clash("One, mine.\nOne, theirs.  ", "One, again.");
     session.saved("a.md", &text(&now, "Two.", "Three.")).await;
 }
@@ -312,7 +295,7 @@ async fn a_clash_in_an_svg_is_settled_by_choosing() {
     session.write("a.svg", "<svg id='2'/>\n").await.ok();
     remote.push("Three", &[("a.svg", "<svg id='3'/>\n")]);
     session.conflict("a.svg").await;
-    rebase(&session).await.ok();
+    session.rebase().await.ok();
     assert_eq!(session.view().await["unsettled"][0]["kind"], "choice");
     session.saved("a.svg", "<svg id='2'/>\n").await;
 }
