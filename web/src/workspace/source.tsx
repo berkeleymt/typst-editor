@@ -127,10 +127,11 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, on
   const awareness = state === 'ready' ? file?.awareness : null
   const document = state === 'ready' ? file?.document?.id : null
 
+  const before = useMemo((): FrozenText | null => (typeof original === 'string' ? { id: { path: base.path, commit: base.commit }, text: unixLines(original) } : null), [original, base.path, base.commit])
   const user = useUser()
   const files = useMemo(
-    (): BufferFile[] | null => (text && awareness && document ? [{ path, kind: 'same', canEdit: true, now: { id: { document }, text, awareness, excerpts: 'all' } }] : null),
-    [path, text, awareness, document],
+    (): BufferFile[] | null => (text && awareness && document ? [{ path, canEdit: true, now: { id: { document }, text, awareness, excerpts: 'all' }, ...(before ? { kind: 'changed', before } : { kind: 'same' }) }] : null),
+    [path, text, awareness, document, before],
   )
 
   useEffect(() => {
@@ -146,7 +147,7 @@ export function LiveSource({ handle, socket, path, base, onLiveText, onMoved, on
       <div {...stylex.props(styles.live)}>
         {/* Kept, as picking a side is an edit there, and to come back to it as it was. */}
         <div {...stylex.props(styles.fill, sideBySide && styles.hidden)}>
-          <DiffBuffer key={document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} original={original ?? null} onEdit={onEdit} />
+          <DiffBuffer key={document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} onEdit={onEdit} />
         </div>
         {sideBySide && text && (
           <div {...stylex.props(styles.fill)}>

@@ -69,8 +69,6 @@ enum LogEntry {
         /// What the files asked about that it changed were called in it, or
         /// what they were moved away from.
         paths: Vec<String>,
-        /// How many lines it added to and removed from each text file, by path.
-        lines: ops::LineCounts,
         resolved: Option<Box<ops::ResolvedConflict>>,
         /// The other branches whose newest commit this is.
         branches: Vec<String>,
@@ -182,7 +180,6 @@ fn commit_entry(commit: ops::LogCommit, ids: &HashMap<String, String>) -> LogEnt
         message: commit.message,
         files: commit.files,
         paths: commit.paths,
-        lines: ops::LineCounts::new(),
         resolved: commit.resolved.map(Box::new),
         branches: Vec::new(),
         aside: false,
@@ -333,23 +330,12 @@ async fn log(
     entries.retain(|(_, entry)| entry.matches(&words));
 
     let total = entries.len();
-    let mut entries: Vec<LogEntry> = entries
+    let entries: Vec<LogEntry> = entries
         .into_iter()
         .skip(query.offset)
         .take(limit)
         .map(|(_, entry)| entry)
         .collect();
-    // Only for the page: it reads the content of every file they changed.
-    let entries = repo
-        .read_history(move |r, changes| {
-            for entry in &mut entries {
-                if let LogEntry::Commit { id, lines, .. } = entry {
-                    *lines = changes.lines_of(r, git2::Oid::from_str(id)?)?;
-                }
-            }
-            Ok(entries)
-        })
-        .await?;
     let end = query.offset + entries.len();
     Ok(Json(LogPage {
         entries,
@@ -420,25 +406,20 @@ async fn log_entry(
     let (repo, commit) = commit_now(&state, &access.workspace, &entry).await?;
     let ids = author_ids(&state).await?;
     let (_, head) = main_now(&state, &access.workspace).await?;
-    let (details, is_aside, names, counts) = repo
-        .read_history(move |r, changes| {
+    let (details, is_aside, names) = repo
+        .read_history(move |r, _| {
             let is_aside = commit != head && !r.graph_descendant_of(head, commit)?;
             let heads = ops::other_branches(r)?.into_iter();
             let names = heads.filter(|(_, at)| *at == commit).map(|(name, _)| name);
-            let counts = changes.lines_of(r, commit)?;
             let details = ops::commit_details(r, commit)?;
-            Ok((details, is_aside, names.collect(), counts))
+            Ok((details, is_aside, names.collect()))
         })
         .await?;
     let mut entry = commit_entry(details, &ids);
     if let LogEntry::Commit {
-        aside,
-        branches,
-        lines,
-        ..
+        aside, branches, ..
     } = &mut entry
     {
-        *lines = counts;
         *aside = is_aside;
         *branches = names;
     }

@@ -65,7 +65,7 @@ import { BarGroup, Frame, Where } from '@/ui/frame'
 import { Collapse, Controls, Download, Expand, Eye, FileText, GitCommitHorizontal, History, Lock, MoreHorizontal, PanelLeft, PanelRight, Pencil, Pin, Search, Settings, TriangleAlert } from '@/ui/icons'
 import { Menu, type MenuEntry } from '@/ui/menu'
 import { Palette, type PaletteMode } from '@/ui/palette'
-import { nextChange, previousChange, toggleAllChanges, toggleChangeAtCursor } from '@/ui/open-change'
+import { nextChange, previousChange, toggleAllChanges, toggleChangeAtCursor } from '@/ui/changes'
 import { Pane, ResizeHandle } from '@/ui/pane'
 import type { Person } from '@/ui/person'
 import { Popover } from '@/ui/popover'
@@ -495,7 +495,7 @@ function Workspace({ slug }: { slug: string }) {
   const isPreviewShown = view !== 'write' && hasPages
   const isSourceShown = view !== 'read' || !hasPages
   const fileInEditor = isSourceShown ? textFile : undefined
-  const areChangesMarked = !!sessionId && !!fileInEditor
+  const areChangesMarked = areChangesOpen || (!!sessionId && !!fileInEditor)
   const lookedAt = areChangesOpen ? jump.path : isSourceShown ? file : compiled
   const shown = !openCommit && has(lookedAt) ? lookedAt : null
   // Arriving without a file opens the one in the preview. Closing every tab later leaves none open.
@@ -851,7 +851,7 @@ function Workspace({ slug }: { slug: string }) {
     { id: 'forward', title: 'Go forward again', shortcut: isMac ? 'ctrl+shift+-' : 'mod+alt+shift+-', run: () => jumps.go(1) },
     { id: 'line', title: 'Go to line', shortcut: 'ctrl+g', enabled: !!fileInEditor, run: () => (flushSync(() => setSideBySide(null)), editor.current?.run(goToLine)) },
     { id: 'change', title: 'Show or hide the change at the cursor', shortcut: "mod+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleChangeAtCursor) },
-    { id: 'every-change', title: 'Show or hide every change in this file', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },
+    { id: 'every-change', title: 'Show or hide every change', shortcut: "mod+shift+'", enabled: areChangesMarked, run: () => editor.current?.run(toggleAllChanges) },
     { id: 'next-change', title: 'Go to the next change', shortcut: 'mod+f8', enabled: areChangesMarked, run: () => editor.current?.run(nextChange) },
     { id: 'previous-change', title: 'Go to the previous change', shortcut: 'mod+shift+f8', enabled: areChangesMarked, run: () => editor.current?.run(previousChange) },
     { id: 'close', title: 'Close this tab', ex: ['q', 'quit', 'wq', 'x'], enabled: !!active, run: () => active && closeTabs([active.id]) },
@@ -1002,6 +1002,7 @@ function Workspace({ slug }: { slug: string }) {
       socket && (
         <ChangesPane
           key={activeId}
+          editor={editor}
           slug={slug}
           session={session}
           socket={socket}
@@ -1029,6 +1030,7 @@ function Workspace({ slug }: { slug: string }) {
     return (
       <Entry
         key={activeId}
+        editor={editor}
         slug={slug}
         entry={entry}
         openedFor={openedFor?.commit === openCommit ? openedFor : null}
