@@ -480,10 +480,13 @@ test('the cursor stays beside the text of a removed line, and jumps come back to
 
   // Its changes are closed again when it comes back.
   const files = page.getByRole('treegrid')
-  for (const path of ['other.typ', 'main.typ']) {
+  for (const [path, first] of [
+    ['other.typ', 'Other'],
+    ['main.typ', 'One'],
+  ]) {
     await files.getByRole('row', { name: path }).click()
     await expect(page).toHaveURL(new RegExp(path))
-    await expect(page.locator('.cm-line').first()).toHaveText(path === 'main.typ' ? 'One' : 'Other')
+    await expect(page.locator('.cm-line').first()).toHaveText(first)
   }
   await alice.clickMark(1)
   await expect(removed).toHaveCount(2)

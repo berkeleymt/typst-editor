@@ -34,7 +34,6 @@ async function press(person: Person, ...keys: string[]) {
   for (const key of keys) await person.page.keyboard.press(key)
 }
 
-
 for (const keys of ['normal', 'vim']) {
   const isVim = keys === 'vim'
   /** With vim keys, replaces what is selected and goes back to normal mode. */

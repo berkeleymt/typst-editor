@@ -629,11 +629,9 @@ test('what was unfolded in the changes stays so while others edit, and nothing n
   const lines = Array.from({ length: 40 }, (_, i) => `Row ${i + 1}.`)
   const [alice] = await startSession({ 'a.typ': 'Alpha', 'b.typ': lines.join('\r\n'), 'c.typ': 'Gamma old' }, 'Alice')
   const { page } = alice
-  const save = async (path: string, data: string) =>
-    await alice.replace(path, data)
   lines[1] = 'Row 2 edited.'
-  await save('b.typ', lines.join('\r\n'))
-  await save('c.typ', 'Gamma new')
+  await alice.replace('b.typ', lines.join('\r\n'))
+  await alice.replace('c.typ', 'Gamma new')
   await alice.open('c.typ')
   await page.setViewportSize({ width: 1400, height: 400 })
   await (await alice.openChanges()).getByRole('row', { name: 'b.typ', exact: true }).click()
@@ -641,12 +639,12 @@ test('what was unfolded in the changes stays so while others edit, and nothing n
   await expect(buffer.getByText('35 unchanged lines')).toBeVisible()
   await expect(page.locator('.cm-line.cm-diff-added', { hasText: 'Gamma new' })).toBeVisible()
 
-  await save('b.typ', lines.filter((line) => line !== 'Row 20.').join('\r\n'))
+  await alice.replace('b.typ', lines.filter((line) => line !== 'Row 20.').join('\r\n'))
   await expect(page.locator('.cm-line.cm-diff-removed', { hasText: 'Row 20.' })).toBeVisible()
 
   await buffer.getByText('17 unchanged lines').click()
   await expect(buffer.getByText('Row 30.')).toBeAttached()
-  await save('a.typ', 'Alpha edited')
+  await alice.replace('a.typ', 'Alpha edited')
   await expect(page.getByRole('button', { name: 'main 3 uncommitted changes, history' })).toBeVisible()
   await buffer.getByText('Row 40.').click()
   await page.keyboard.press('ControlOrMeta+f')

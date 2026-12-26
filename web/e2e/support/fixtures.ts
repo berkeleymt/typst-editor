@@ -15,7 +15,7 @@ export { expect }
 export const LOADING = { timeout: 90_000 }
 
 /** Fails with what the server said unless it answered that all is well. */
-async function ok(answer: Promise<APIResponse>): Promise<APIResponse> {
+async function ok(answer: APIResponse | Promise<APIResponse>): Promise<APIResponse> {
   const response = await answer
   expect(response.ok(), await response.text()).toBe(true)
   return response
@@ -348,7 +348,7 @@ export class Person {
     // Not an error: one would end `expect.poll` instead of having it look again.
     const response = await this.context.request.get(`${this.session.api}/files/${path}`)
     if (response.status() === 404) return null
-    return (await ok(Promise.resolve(response))).text()
+    return (await ok(response)).text()
   }
 
   /** The texts this page shows because they couldn't be sent, each in its file's tab. */
