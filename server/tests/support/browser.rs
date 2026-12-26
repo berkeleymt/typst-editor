@@ -275,24 +275,26 @@ impl Browser {
     }
 
     async fn receive(&mut self, message: Message) {
-        let bytes = match message {
-            Message::Text(text) => {
-                if text.as_str() == "pong" {
-                    self.pongs += 1;
-                    return;
-                }
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                match value["type"].as_str() {
-                    Some("files") => self.list(&value),
-                    Some("tree") => self.tree_changes += 1,
-                    Some("people") => self.people = value["people"].clone(),
-                    _ => self.notices.push(value),
-                }
-                return;
-            }
-            Message::Binary(bytes) => bytes,
-            _ => return,
-        };
+        match message {
+            Message::Text(text) if text.as_str() == "pong" => self.pongs += 1,
+            Message::Text(text) => self.hear(serde_json::from_str(&text).unwrap()),
+            Message::Binary(bytes) => self.receive_bytes(&bytes).await,
+            _ => {}
+        }
+    }
+
+    /// Handles what the server tells the whole session.
+    fn hear(&mut self, value: serde_json::Value) {
+        match value["type"].as_str() {
+            Some("files") => self.list(&value),
+            Some("tree") => self.tree_changes += 1,
+            Some("people") => self.people = value["people"].clone(),
+            _ => self.notices.push(value),
+        }
+    }
+
+    /// Handles what the server says of documents.
+    async fn receive_bytes(&mut self, bytes: &[u8]) {
         match bytes[0] {
             CONNECT => {
                 let (files, mut rest) = read_bytes(&bytes[1..]);

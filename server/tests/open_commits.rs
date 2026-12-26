@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::PathBuf, process::Command};
 use git2::{Oid, Repository, Signature, build::RepoBuilder};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use support::{App, Remote, STAFF, browser, eventually};
+use support::{App, Remote, STAFF, browser};
 use uuid::Uuid;
 use yrs::{Doc, ReadTxn, StateVector, Text, Transact};
 
@@ -412,8 +412,7 @@ async fn an_open_commit_has_the_one_ref_that_keeps_it() {
     session.rename("notes.typ", "renamed.typ").await.ok();
     open_commit(&app, id).await;
     let theirs = remote.push("Theirs", &[("main.typ", "= Theirs\n")]);
-    let followed = async || session.view().await["main_commit"] == theirs.to_string();
-    assert!(eventually(followed).await);
+    session.follows(theirs).await;
     open_commit(&app, id).await;
     session.resolve("main.typ", "mine").await.ok();
     open_commit(&app, id).await;
