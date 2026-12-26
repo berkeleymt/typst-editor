@@ -22,12 +22,18 @@ export function compareParts(old: string[], next: string[]): readonly Change[] {
   return diff(a, b, { scanLimit: 2000 }).filter(({ fromA, toA, fromB, toB }) => fromA < toA || fromB < toB)
 }
 
-/** The same for lists with more different parts than there are characters, without what both start and end with. */
-function compareMiddle(old: string[], next: string[]): readonly Change[] {
+/** How much two texts, or two lists of parts, both start with and then both end with. */
+export function sameEnds(old: ArrayLike<string>, next: ArrayLike<string>): { start: number; end: number } {
   const most = Math.min(old.length, next.length)
   let [start, end] = [0, 0]
   while (start < most && old[start] === next[start]) start++
   while (end < most - start && old[old.length - 1 - end] === next[next.length - 1 - end]) end++
+  return { start, end }
+}
+
+/** The same for lists with more different parts than there are characters, without what both start and end with. */
+function compareMiddle(old: string[], next: string[]): readonly Change[] {
+  const { start, end } = sameEnds(old, next)
   const [toA, toB] = [old.length - end, next.length - end]
   if (start + end === 0) return [new Change(0, toA, 0, toB)]
   return compareParts(old.slice(start, toA), next.slice(start, toB)).map(({ fromA, toA, fromB, toB }) => new Change(fromA + start, toA + start, fromB + start, toB + start))

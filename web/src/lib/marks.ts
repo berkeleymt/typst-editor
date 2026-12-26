@@ -5,7 +5,7 @@ import { type EditorState, type Extension, StateEffect, StateField, Text } from 
 import { activateHover, type Command, EditorView, tooltips } from '@codemirror/view'
 
 import { rangeOf, type Section, shownLines } from './buffer-edit'
-import { foldsIn, sectionsIn, textIn } from './multibuffer'
+import { foldsOnto, sectionsIn, textIn } from './multibuffer'
 import { isSameText, offsetIn, type Point, pointIn, type ShownText } from './view'
 import { defineJump } from './vim'
 
@@ -39,7 +39,7 @@ const goToMark = (by: 1 | -1): Command => (view) => {
   const mark = by > 0 ? (marks.find(({ from }) => from > head) ?? marks[0]) : (marks.findLast(({ from }) => from < head) ?? marks.at(-1))
   if (!mark) return false
   const { from, to } = mark
-  const folds = foldsIn(view.state, from, to).filter((fold) => fold.from < to && fold.to > from)
+  const folds = foldsOnto(view.state, from, to)
   view.dispatch({ selection: { anchor: from }, effects: folds.map((fold) => unfoldEffect.of(fold)), scrollIntoView: true, userEvent: 'select' })
   activateHover(view, from, 1, { until: (tr) => tr.docChanged || tr.newSelection.main.head < from || tr.newSelection.main.head > to })
   return true
