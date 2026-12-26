@@ -1,5 +1,7 @@
 //! Drafting the description of a commit.
 
+use std::collections::BTreeSet;
+
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -102,18 +104,19 @@ async fn changes_to_describe(
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
             let ops::Open { base, id: tip, .. } = open;
-            let changed = ops::changed_files(r, base, tip)?;
-            let renames = ops::renames(r, base, tip)?;
-            let paths = ops::with_both_sides(paths, &renames);
+            let files = ops::Uncommitted::read(r, open)?;
+            let ids: BTreeSet<Uuid> = paths.iter().filter_map(|p| files.ids.find(p)).collect();
             // Settled by taking the default branch's version, so there is no change to show.
-            let taken = match ops::Split::new(r, open, Some(&paths))? {
+            let taken = match ops::Split::new(r, open, Some(&ids))? {
                 Ok(split) => split.settled(r, session_id)?,
                 Err(_) => Vec::new(),
             };
             let mut taken: Vec<String> = taken.into_iter().map(|side| side.path).collect();
-            taken.retain(|path| !changed.iter().any(|f| f.path == *path));
-            let mut chosen = ops::with_renames(changed, &renames);
-            chosen.retain(|f| paths.contains(&f.path));
+            let changed = files.list();
+            taken.retain(|path| !changed.iter().any(|f| f.file.path == *path));
+            let chosen = changed.into_iter();
+            let chosen = chosen.filter(|f| f.id.is_some_and(|id| ids.contains(&id)));
+            let chosen: Vec<_> = chosen.map(|f| f.file).collect();
             let mut text = ops::describe_changes(r, base, tip, &chosen, MAX_DRAFT_BYTES)?;
             for path in taken {
                 text.push_str(&format!(

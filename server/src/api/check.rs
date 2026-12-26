@@ -1,6 +1,6 @@
 //! Finding what a commit would break, before it is made.
 
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 
 use axum::{
     Json, Router,
@@ -42,30 +42,35 @@ async fn check(
             let open = ops::Open::read(r, open)?;
             // Compared on the default branch, which can have changes the session doesn't.
             let before = ops::branch_head(r, &branch)?;
-            // Read first: the default branch can already have one side of a rename.
-            let changed = ops::changed_files(r, open.base, open.id)?;
-            let renames = ops::renames(r, open.base, open.id)?;
-            let paths = ops::with_needed(request.paths, &changed, &renames);
+            // Read first: the default branch can already have some of it.
+            let files = ops::Uncommitted::read(r, open)?;
+            let chosen = request.paths.iter().filter_map(|path| files.ids.find(path));
+            let mut chosen = files.with_needed(chosen.collect());
             // As the commit does first.
-            let (open, renamed, _) = open.follow(r, session_id, before, &BTreeSet::new())?;
-            let changed = ops::changed_files(r, open.base, open.id)?;
-            let mut paths = ops::chosen_after(r, open, &paths, &renamed)?;
-            paths.retain(|path| changed.iter().any(|f| f.path == *path));
-            let Ok(split) = ops::Split::new(r, open, Some(&paths))? else {
+            let (open, _) = open.follow(r, session_id, before)?;
+            let files = ops::Uncommitted::read(r, open)?;
+            let changed = files.changed();
+            chosen.retain(|id| changed.contains(id));
+            let Ok(split) = ops::Split::new(r, open, Some(&chosen))? else {
                 return Ok(None);
             };
             let after = split.unpublished(r)?;
-            let moved = ops::renames(r, open.base, open.id)?;
+            let names = chosen.iter().filter_map(|id| files.ids.names(*id));
+            let moved: HashMap<String, String> = names
+                .clone()
+                .filter_map(|names| names.renamed())
+                .map(|(from, to)| (to.to_owned(), from.to_owned()))
+                .collect();
             // An edit to a file the default branch renamed lands under its new name.
             let mut edited: Vec<String> = ops::changed_files(r, before, after)?
                 .into_iter()
                 .map(|f| f.path)
                 .collect();
-            edited.extend(paths.iter().cloned());
-            Ok(Some((before, after, edited, moved, paths)))
+            edited.extend(names.flat_map(|names| names.all().map(str::to_owned)));
+            Ok(Some((before, after, edited, moved)))
         })
         .await?;
-    let Some((before, after, edited, moved, paths)) = found else {
+    let Some((before, after, edited, moved)) = found else {
         return Ok(Json(process::Checked::default()));
     };
     // A deleted file is only used by what still names it, which the earlier uses tell.
@@ -80,11 +85,7 @@ async fn check(
                 if !path.ends_with(".typ") || ops::read_file(r, after, &path)?.is_none() {
                     continue;
                 }
-                let was = moved
-                    .iter()
-                    .find(|(_, to)| *to == path && paths.contains(to))
-                    .map_or(&path, |(from, _)| from)
-                    .clone();
+                let was = moved.get(&path).unwrap_or(&path).clone();
                 if ops::read_file(r, before, &was)?.is_some() {
                     documents.push(process::Document { path, was });
                 }

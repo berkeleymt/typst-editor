@@ -16,8 +16,9 @@ use uuid::Uuid;
 use super::{
     EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER, OURS_TRAILER, Open,
     SETTLED_TRAILER, at_or_inside, changed_files, editor_signature, entry_at, file_at,
+    file_ids::Names,
     likeness::files_in,
-    moves_between, name_since, overlaps,
+    name_since, overlaps,
     replaced::{By, quoted, replaced_trailers, saved_summary, unquoted},
     set_ref, trailer, tree_of, with_entries, with_trailers,
 };
@@ -25,6 +26,9 @@ use super::{
 /// Each of them has a ref: `refs/editor/settled/<session>/<commit>`. Never
 /// pushed, nor removed.
 pub(super) const SETTLED: &str = "refs/editor/settled/";
+
+/// Names a file of the session's side by its id (see `FileIds`).
+const FILE_TRAILER: &str = "Session-file: ";
 
 /// Our side of a conflict that is being settled.
 pub struct OurSide {
@@ -36,6 +40,8 @@ pub struct OurSide {
     pub main_path: Option<String>,
     /// What is there; nothing, if we deleted it.
     pub files: Vec<(String, Entry)>,
+    /// Which files those are, or which one we deleted.
+    pub ids: Vec<Uuid>,
     /// The names of those who edited it.
     pub edited_by: Vec<String>,
 }
@@ -67,6 +73,7 @@ pub fn keep_settled(
         trailers.push(format!("{MAIN_PATH_TRAILER}{}", quoted(path)));
     }
     trailers.push(format!("{EDITED_BY_TRAILER}{}", side.edited_by.join("; ")));
+    trailers.extend(side.ids.iter().map(|id| format!("{FILE_TRAILER}{id}")));
 
     let at = at.unwrap_or(editor_signature()?.when());
     let sig = Signature::new(&by.author.name, &by.author.email, &at)?;
@@ -86,6 +93,8 @@ pub(super) struct Kept {
     pub path: String,
     /// What main called it there; `None` if it had deleted it.
     pub main_path: Option<String>,
+    /// The files it is about; none if it is from before files had ids.
+    ids: Vec<Uuid>,
     edited_by: String,
 }
 
@@ -94,7 +103,11 @@ impl Kept {
         let commit = repo.find_commit(commit)?;
         let message = commit.message()?;
         let find = |key: &str| trailer(message, key);
+        let ids = message
+            .lines()
+            .filter_map(|line| line.strip_prefix(FILE_TRAILER));
         Ok(Self {
+            ids: ids.map(Uuid::parse_str).collect::<Result<_, _>>()?,
             commit: commit.id(),
             main: commit.parent_id(0)?,
             path: find(SETTLED_TRAILER).map(unquoted).unwrap_or_default(),
@@ -153,6 +166,10 @@ pub struct Settled {
     main_path: Option<String>,
 }
 
+fn names_of(names: &Names) -> Vec<String> {
+    names.all().map(str::to_owned).collect()
+}
+
 /// The settled sides that can go with a commit of `tree` on the open commit's
 /// main: those with none of their files among the changes that are `left`.
 /// Before that, they would show others what nobody has committed.
@@ -168,8 +185,7 @@ pub(super) fn settled_with(
         return Ok(Vec::new());
     }
     let main_tree = tree_of(repo, open.main)?;
-    let main = files_in(repo, &main_tree)?;
-    let now = files_in(repo, &tree_of(repo, open.id)?)?;
+    let files = open.file_ids(repo)?;
     let mut settled = Vec::new();
     for kept in waiting {
         // On main it is followed commit by commit: moved and rewritten over
@@ -182,41 +198,28 @@ pub(super) fn settled_with(
         let is_mains = kept.main_path.as_ref() == Some(&kept.path);
         let ours = main_path.clone().filter(|_| is_mains);
         let ours = ours.unwrap_or_else(|| kept.path.clone());
-        // Here from main with the side's files in it. Those alone could be
-        // like other files that main has.
-        let mut names: BTreeSet<String> = main_path.iter().chain([&ours]).cloned().collect();
-        let mut then = main.clone();
-        for path in &names {
-            for path in at_or_inside(&main, path).keys() {
-                then.remove(path);
-            }
-        }
         let side = files_in(repo, &tree_of(repo, kept.commit)?)?;
-        for (path, entry) in at_or_inside(&side, &kept.path) {
-            let name = format!("{ours}{}", &path[kept.path.len()..]);
-            then.insert(name.clone(), entry);
-            names.insert(name);
-        }
-        let mut path = ours.clone();
-        for (from, to) in moves_between(repo, &then, &now)? {
-            if names.contains(&from) {
-                if from == ours {
-                    path = to.clone();
-                }
-                names.insert(to);
-            }
-        }
-        // Settled with what main has, it is like that and not like our side.
-        if path == ours
-            && at_or_inside(&now, &ours).is_empty()
-            && let Some(main_path) = &main_path
-        {
-            let moved = moves_between(repo, &main, &now)?.into_iter();
-            for (_, to) in moved.filter(|(from, _)| from == main_path) {
-                path = to.clone();
-                names.insert(to);
-            }
-        }
+        let side = at_or_inside(&side, &kept.path);
+        let ids = match &*kept.ids {
+            [] => files.find(&ours).into_iter().collect(),
+            ids => ids.to_vec(),
+        };
+        let mut names: BTreeSet<String> = main_path.iter().chain([&ours]).cloned().collect();
+        names.extend(
+            side.keys()
+                .map(|path| format!("{ours}{}", &path[kept.path.len()..])),
+        );
+        names.extend(
+            ids.iter()
+                .filter_map(|id| files.names(*id))
+                .flat_map(names_of),
+        );
+        // A folder has no id, so it is called what it was.
+        let one = ids
+            .first()
+            .filter(|_| side.is_empty() || side.contains_key(&kept.path));
+        let now = one.and_then(|id| files.path(*id));
+        let mut path = now.map_or(ours, str::to_owned);
         if left
             .iter()
             .any(|path| names.iter().any(|name| overlaps(name, path)))

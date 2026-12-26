@@ -14,7 +14,7 @@ use crate::{
     db::{self, User},
     git::{
         RepoHandle,
-        ops::{self, Documents, Entry, Open},
+        ops::{self, Entry, FileIds, Open},
     },
     open_commit,
 };
@@ -22,8 +22,6 @@ use crate::{
 /// What to make of an open commit.
 pub struct Amend {
     pub to: Open,
-    /// Files that `to` has under another name.
-    pub renamed: Documents,
     /// The conflicts with main whose session side this replaces.
     pub settles: Vec<Settles>,
 }
@@ -32,7 +30,6 @@ impl From<Open> for Amend {
     fn from(to: Open) -> Self {
         Self {
             to,
-            renamed: Documents::new(),
             settles: Vec::new(),
         }
     }
@@ -131,26 +128,27 @@ pub async fn amend<T: Send + 'static>(
         }
         let mut settled = Vec::new();
         for settles in amend.settles {
-            let files = std::slice::from_ref(&settles.path);
-            let authors = db::authors_of(&db, session, Some(files)).await?;
+            let path = settles.path.clone();
+            let ids = repo.run(move |r| Ok(ids_at(&open.file_ids(r)?, &path)));
+            let ids = ids.await?;
+            let authors = db::authors_of(&db, session, Some(&ids)).await?;
             let edited_by = authors.into_iter().map(|(_, name, _)| name).collect();
-            settled.push((settles, edited_by));
+            settled.push((settles, ids, edited_by));
         }
         // Before anything is kept, and not after the files are replaced: failing
         // there would leave the old text in open documents.
         db::record_edit(&db, session).await?;
-        let (renamed, by) = (amend.renamed.clone(), user.id.clone());
+        let by = user.id.clone();
         let (kept, replaced) = repo
             .run(move |r| {
                 let by = ops::By {
                     author: &author(&user),
                     user: &user.id,
                 };
-                keep(r, session, (open, to), &renamed, settled, by)
+                keep(r, session, (open, to), settled, by)
             })
             .await?;
-        let renamed = amend.renamed;
-        let now = open_commit::replace(&db, &repo, session, open, to, renamed, Some(by)).await?;
+        let now = open_commit::replace(&db, &repo, session, open, to, Some(by)).await?;
         let done = Done {
             open: now.open.id,
             paths,
@@ -162,21 +160,31 @@ pub async fn amend<T: Send + 'static>(
     .await
 }
 
+/// The files at `path`: the one there or that was, or all in that folder.
+fn ids_at(files: &FileIds, path: &str) -> Vec<Uuid> {
+    let is_inside = |id: &Uuid| files.path(*id).is_some_and(|p| ops::is_inside(p, path));
+    let inside = files.iter().map(|(id, _)| id).filter(is_inside);
+    inside.chain(files.find(path)).collect()
+}
+
 /// Keeps what is replaced when `open` becomes `to`. `settled` are the conflicts
-/// that this ends, each with who edited the session's side. Answers with the
+/// that this ends, each with the ids of its files and who edited the session's side. Answers with the
 /// commit that has it, if there is something, and the files, by the names they had.
 fn keep(
     r: &Repository,
     session: Uuid,
     (open, to): (Open, Open),
-    renamed: &Documents,
-    settled: Vec<(Settles, Vec<String>)>,
+    settled: Vec<(Settles, Vec<Uuid>, Vec<String>)>,
     by: ops::By,
 ) -> anyhow::Result<(Option<Oid>, Vec<String>)> {
-    let name_now = |path: &str| ops::name_after(renamed, path).unwrap_or(path.to_owned());
+    let (files, files_now) = (open.file_ids(r)?, to.file_ids(r)?);
+    let name_now = |path: &str| {
+        let now = files.at(path).and_then(|id| files_now.path(id));
+        now.unwrap_or(path).to_owned()
+    };
     let (mut last_kept, mut all_replaced) = (None, Vec::new());
     let mut done = BTreeSet::new();
-    for (settles, edited_by) in settled {
+    for (settles, ids, edited_by) in settled {
         // What the session had: its file, or every file in its folder. Taking
         // main's side can give it main's name.
         let had = ops::files_at(r, open.id, &settles.path)?;
@@ -195,6 +203,7 @@ fn keep(
             path: name_now(&settles.path),
             main_path: settles.main_path,
             files,
+            ids,
             edited_by,
         };
         let kept = ops::keep_settled(r, session, side, &replaced_now, by, None)?;
@@ -238,9 +247,11 @@ async fn changed_since(
 ) -> anyhow::Result<Vec<Changed>> {
     let changed =
         repo.read_history(move |r, changes| ops::changed_since(r, changes, seen, open, paths));
+    let files = repo.run(move |r| open.file_ids(r)).await?;
     let mut all = Vec::new();
     for (path, mut edited_by) in changed.await? {
-        for (_, name, _) in db::authors_of(db, session, Some(std::slice::from_ref(&path))).await? {
+        let id = files.find(&path);
+        for (_, name, _) in db::authors_of(db, session, Some(id.as_slice())).await? {
             if !edited_by.contains(&name) {
                 edited_by.push(name);
             }

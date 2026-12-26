@@ -57,11 +57,10 @@ async fn settle(
     let take_theirs = matches!(request.keep, Settle::Theirs);
     let file = path.clone();
     let decide = move |r: &Repository, open: Open| {
-        let Some((to, renamed)) = ops::settle(r, open, &file, take_theirs, &author)? else {
+        let Some(to) = ops::settle(r, open, &file, take_theirs, &author)? else {
             if take_theirs && let Some(taken) = ops::take_folder(r, open, &file)? {
                 let amend = Amend {
                     to: taken.open,
-                    renamed: taken.renamed,
                     settles: vec![Settles {
                         path: file,
                         main_path: taken.main_path,
@@ -87,9 +86,7 @@ async fn settle(
                 })));
             }
         }
-        let mut amend = Amend::from(to);
-        amend.renamed = renamed;
-        Ok(((), amend))
+        Ok(((), to.into()))
     };
     let ((), amended) = amend(&state, (session_id, &repo), &access.user, None, decide).await?;
     let saved = match amended {
@@ -113,7 +110,6 @@ async fn rebase(
         let settles = rebased.put_in.into_iter();
         let amend = Amend {
             to: rebased.open,
-            renamed: rebased.renamed,
             settles: settles
                 .map(|(path, main_path)| Settles { path, main_path })
                 .collect(),

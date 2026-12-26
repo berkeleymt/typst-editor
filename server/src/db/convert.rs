@@ -1,7 +1,8 @@
 //! What moved from Postgres to git: sessions from before migration 12 get their
 //! open commits, and the versions saved before migration 15 and
 //! conflicts settled before migration 17 become commits. Before migration 19, live
-//! documents are brought in line with git.
+//! documents are brought in line with git, and before migration 20 the files of
+//! open commits get ids.
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository};
@@ -23,6 +24,8 @@ const BEFORE_REPLACED: i64 = 14;
 const BEFORE_SETTLED: i64 = 16;
 /// The last migration before a document without updates always read the same as its file.
 const BEFORE_DOCUMENTS: i64 = 18;
+/// The last migration before files had ids.
+const BEFORE_FILE_IDS: i64 = 19;
 
 /// Runs all schema migrations, interleaving the git conversions that older
 /// databases need before the migrations that drop their source tables.
@@ -43,6 +46,10 @@ pub(super) async fn migrate(conn: &mut PgConnection, repos: &Repos) -> Result<()
     migrator.run_to(BEFORE_DOCUMENTS, &mut *conn).await?;
     if !is_past(conn, BEFORE_DOCUMENTS).await? {
         bring_documents_in_line(conn, repos).await?;
+    }
+    migrator.run_to(BEFORE_FILE_IDS, &mut *conn).await?;
+    if !is_past(conn, BEFORE_FILE_IDS).await? {
+        give_files_ids(conn, repos).await?;
     }
     migrator.run(&mut *conn).await?;
     Ok(())
@@ -260,7 +267,7 @@ async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> Resul
                 tracing::warn!("the commits of {} are gone", settled.path);
                 return Ok(());
             }
-            let open = ops::Open::read(repo, open)?;
+            let open = ops::Open::read_old(repo, open)?;
             let main = main.unwrap_or(open.main);
             let files = match settled.ours {
                 Some(content) => {
@@ -278,6 +285,7 @@ async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> Resul
                 path: settled.path,
                 main_path: settled.main_path,
                 files,
+                ids: Vec::new(),
                 edited_by: settled.edited_by,
             };
             let by = ops::By {
@@ -356,6 +364,66 @@ async fn bring_documents_in_line(conn: &mut PgConnection, repos: &Repos) -> Resu
                 .execute(&mut *conn)
                 .await?;
         }
+    }
+    Ok(())
+}
+
+/// Makes each open commit again with ids for its files, those of the documents that
+/// they have. Lists them in temporary tables, which migration 20 reads on the same
+/// connection: the commits, and the ids by each name that the files have.
+async fn give_files_ids(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
+    let tables = "CREATE TEMPORARY TABLE converted_open_commits (
+             session_id  uuid PRIMARY KEY,
+             open_commit text NOT NULL
+         );
+         CREATE TEMPORARY TABLE converted_files (
+             session_id uuid NOT NULL,
+             path       text NOT NULL,
+             file_id    uuid NOT NULL
+         );";
+    sqlx::raw_sql(tables).execute(&mut *conn).await?;
+
+    let sessions: Vec<(Uuid, Uuid, String)> =
+        sqlx::query_as("SELECT id, workspace_id, open_commit FROM edit_sessions")
+            .fetch_all(&mut *conn)
+            .await?;
+    for (session, workspace, open) in sessions {
+        let documents: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT id, path FROM documents WHERE session_id = $1")
+                .bind(session)
+                .fetch_all(&mut *conn)
+                .await?;
+        let path = repos.path(workspace);
+        let made = tokio::task::spawn_blocking(move || {
+            let repo = Repository::open_bare(path)?;
+            let open = ops::Open::read_old(&repo, Oid::from_str(&open)?)?;
+            let open = open.with_ids(&repo, &documents)?;
+            ops::keep_open(&repo, session, open.id)?;
+            anyhow::Ok((open.id, open.file_ids(&repo)?))
+        });
+        // What is wrong with one repository must not keep the others from starting.
+        let (open, files) = match made.await? {
+            Ok(made) => made,
+            Err(e) => {
+                tracing::error!(%session, %workspace, "giving the files ids: {e:#}");
+                continue;
+            }
+        };
+        sqlx::query("INSERT INTO converted_open_commits VALUES ($1, $2)")
+            .bind(session)
+            .bind(open.to_string())
+            .execute(&mut *conn)
+            .await?;
+        let names = files
+            .iter()
+            .flat_map(|(id, n)| n.all().map(move |path| (path, id)));
+        let (paths, ids): (Vec<&str>, Vec<Uuid>) = names.unzip();
+        sqlx::query("INSERT INTO converted_files SELECT $1, * FROM unnest($2::text[], $3::uuid[])")
+            .bind(session)
+            .bind(&paths)
+            .bind(&ids)
+            .execute(&mut *conn)
+            .await?;
     }
     Ok(())
 }

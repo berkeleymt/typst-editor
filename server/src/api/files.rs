@@ -16,7 +16,7 @@ use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
     db,
-    git::ops::{self, Author, Change, Document, Documents, Open},
+    git::ops::{self, Author, Change, Open},
     open_commit,
 };
 
@@ -131,9 +131,7 @@ async fn duplicate(
 ) -> Result<Json<String>, ApiError> {
     let path = clean_path(&request.path)?;
     let copy = edit(&state, &access, session_id, move |r, open, author| {
-        let (copy, with_copy) =
-            ops::duplicate_file(r, open, &path, author)?.ok_or(ApiError::NotFound)?;
-        Ok((copy, with_copy, Documents::new()))
+        ops::duplicate_file(r, open, &path, author)?.ok_or(ApiError::NotFound)
     });
     Ok(Json(copy.await?))
 }
@@ -147,32 +145,17 @@ async fn autosave(
     change: Change,
 ) -> Result<(), ApiError> {
     edit(state, access, session_id, move |r, open, author| {
-        let renamed = match &change {
-            Change::Rename { from, to } => moved(r, open, from, to)?,
-            Change::Put { .. } | Change::Delete { .. } => Documents::new(),
-        };
         // The only ways this fails are ones the person caused: a missing
         // source or an existing target.
         let changed = ops::change_files(r, open, &[change], author);
         let changed = changed.map_err(|why| bad(&why.to_string()))?;
-        Ok(((), changed, renamed))
+        Ok(((), changed))
     })
     .await
 }
 
-/// The files that move with `from`: itself, or everything in it if it is a folder.
-fn moved(r: &Repository, open: Open, from: &str, to: &str) -> anyhow::Result<Documents> {
-    let files = ops::files_at(r, open.id, from)?.into_iter();
-    let moved = files.map(|(path, _)| {
-        let now = format!("{to}{}", &path[from.len()..]);
-        (path, Document::MovedTo(now))
-    });
-    Ok(moved.collect())
-}
-
 /// Replaces the session's open commit with what `change` makes of it. That is
-/// something for the caller, the new commit, and the files it has under another
-/// name.
+/// something for the caller and the new commit.
 ///
 /// Live edits go to git first, so a move carries them along; afterwards the
 /// live documents follow what git has: moved with the file, or brought in
@@ -181,15 +164,13 @@ async fn edit<T: Send + 'static>(
     state: &AppState,
     access: &Access<Write>,
     session_id: Uuid,
-    change: impl FnOnce(&Repository, Open, &Author) -> Result<(T, Open, Documents), ApiError>
-    + Send
-    + 'static,
+    change: impl FnOnce(&Repository, Open, &Author) -> Result<(T, Open), ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let (_, repo, _) = session(state, &access.workspace, session_id).await?;
     let (author, by) = (author(&access.user), Some(access.user.id.clone()));
     let made = exclusive(state, &repo, session_id, move |db, repo, open| async move {
-        let (made, to, renamed) = in_repo(&repo, move |r| change(r, open, &author)).await?;
-        let now = open_commit::replace(&db, &repo, session_id, open, to, renamed, by).await?;
+        let (made, to) = in_repo(&repo, move |r| change(r, open, &author)).await?;
+        let now = open_commit::replace(&db, &repo, session_id, open, to, by).await?;
         Ok((made, Some(now)))
     })
     .await?;

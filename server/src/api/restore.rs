@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{
     ApiError,
-    amend::{Amend, amend},
+    amend::amend,
     author, bad,
     browse::{commit_now, in_history, session_ids},
     clean_path, flushed, has_others, session,
@@ -20,7 +20,7 @@ use super::{
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
-    git::ops::{self, Author, Document, Open},
+    git::ops::{self, Author, FileIds, Open},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -100,8 +100,7 @@ struct Names<'r> {
     /// The default branch's newest commit.
     head: Oid,
     open: Open,
-    /// The session's renames, from the old name to the new one.
-    moves: Vec<(String, String)>,
+    files: FileIds,
 }
 
 impl<'r> Names<'r> {
@@ -110,7 +109,7 @@ impl<'r> Names<'r> {
             r,
             head: ops::branch_head(r, branch)?,
             open,
-            moves: ops::moves(r, open.base, open.id)?,
+            files: open.file_ids(r)?,
         })
     }
 
@@ -130,8 +129,8 @@ impl<'r> Names<'r> {
         let Some(name) = ops::name_since(self.r, self.head, source, &file)? else {
             return Ok(file);
         };
-        let renamed = self.moves.iter().find(|(from, _)| *from == name);
-        let name = renamed.map_or(name, |(_, to)| to.clone());
+        let now = self.files.from(&name).and_then(|id| self.files.path(id));
+        let name = now.map_or(name.clone(), str::to_owned);
         Ok(if is_here(&name)? { name } else { file })
     }
 
@@ -149,8 +148,10 @@ impl<'r> Names<'r> {
         file: &str,
         sessions: &[Uuid],
     ) -> anyhow::Result<Option<ops::Entry>> {
-        let renamed = self.moves.iter().find(|(_, to)| to == file);
-        let name = renamed.map_or(file, |(from, _)| from);
+        let names = self.files.at(file).and_then(|id| self.files.names(id));
+        let name = names
+            .and_then(|names| names.base.as_deref())
+            .unwrap_or(file);
         if !self.in_history(commit) {
             let Some(replaced) = ops::replaced(self.r, sessions, commit)? else {
                 return Ok(None);
@@ -338,22 +339,27 @@ async fn discard_file(
     let author = author(&access.user);
     let file = path.clone();
     let decide = move |r: &Repository, open: Open| {
-        let changed = ops::changed_files(r, open.base, open.id)?;
+        let files = ops::Uncommitted::read(r, open)?;
         let has_conflict = open.held(r)?.iter().any(|held| held.path == file);
-        if !has_conflict && !changed.iter().any(|f| f.path == file) {
+        let Some(id) = files.ids.find(&file) else {
+            return Ok(((Vec::new(), None), open.without_held(r, &file)?.into()));
+        };
+        if !has_conflict && !files.changed().contains(&id) {
             return Ok(((Vec::new(), None), open.into()));
         }
-        let renames = ops::renames(r, open.base, open.id)?;
-        let paths = ops::with_both_sides(vec![file], &renames);
+        let to = ops::discard(r, open, id, &author)?.map_err(|path| {
+            ApiError::Conflict(json!({
+                "error": format!("There is a new file at {path}. Move it first. Nothing was changed."),
+                "path": path,
+            }))
+        })?;
+        let names = files.ids.names(id);
+        let paths = names.map(|names| names.all().map(str::to_owned).collect());
         // A renamed file goes back to its old name.
-        let renamed = renames.into_iter().find(|(_, to)| paths.contains(to));
-        let mut amend = Amend::from(ops::discard(r, open, &paths, &author)?);
-        if let Some((from, to)) = renamed.clone() {
-            amend.renamed.insert(to, Document::MovedTo(from));
-        }
-        Ok(((paths, renamed.map(|(from, _)| from)), amend))
+        let from = names.and_then(|names| Some(names.renamed()?.0.to_owned()));
+        Ok(((paths.unwrap_or_default(), from), to.into()))
     };
-    let ((paths, renamed_from), amended) =
+    let ((paths, renamed_from), amended): ((Vec<String>, _), _) =
         amend(&state, (session_id, &repo), &access.user, seen, decide).await?;
     let done = amended.done(json!({
         "error": "this file has changed since you looked at it",
