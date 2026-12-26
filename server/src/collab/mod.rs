@@ -37,7 +37,7 @@ use crate::{
     db::{self, User},
     git::{
         RepoHandle,
-        ops::{self, Author, Change, Document, Documents},
+        ops::{self, Author, Change},
     },
     open_commit::{self, Followed, Replaced},
 };
@@ -297,8 +297,6 @@ struct Unsaved {
 }
 
 struct LiveDoc {
-    /// What its file is called now.
-    path: String,
     doc: Doc,
     subscribers: HashSet<ConnId>,
     /// None if the last autosave to git has everything in it.
@@ -312,9 +310,8 @@ struct LiveDoc {
 const CURSORS_KEPT: usize = 32;
 
 impl LiveDoc {
-    fn new(path: String, doc: Doc) -> Self {
+    fn new(doc: Doc) -> Self {
         Self {
-            path,
             doc,
             subscribers: HashSet::new(),
             unsaved: None,
@@ -471,10 +468,6 @@ impl Session {
                 );
                 self.tell_if_saved(conn);
                 self.people_changed = true;
-                let in_use: Vec<Uuid> = self.docs.keys().copied().collect();
-                if let Err(e) = db::delete_unopened(&self.db, self.ctx.id, &in_use).await {
-                    tracing::warn!(session = %self.ctx.id, "deleting unused documents: {e:#}");
-                }
             }
             Cmd::Leave { conn } => self.leave(conn),
             Cmd::Frame { conn, bytes } => {
@@ -504,7 +497,7 @@ impl Session {
                 let (replaced, answer) = job(flushed).await;
                 match replaced {
                     Some(replaced) => {
-                        self.follow(replaced.documents, &replaced.renamed).await;
+                        self.follow(replaced.documents, replaced.moved).await;
                         self.broadcast_all(TREE_CHANGED);
                     }
                     // A job that failed may have changed the files before that.
@@ -584,21 +577,20 @@ impl Session {
         let versions: HashMap<Uuid, &[u8]> = versions.into_iter().collect();
         let mut documents = Vec::new();
         // Going by what is here: a browser can name any number of others.
-        for (id, _) in db::documents(&db, self.ctx.id).await? {
+        for id in db::documents(&db, self.ctx.id).await? {
             let Some(theirs) = versions.get(&id) else {
                 continue;
             };
             let Some(doc) = self.load(id).await? else {
                 continue;
             };
-            db::document_opened(&db, id).await?;
             let theirs = StateVector::decode_v1(theirs)?;
             doc.subscribers.insert(conn);
             let txn = doc.doc.transact();
             let ours = txn.state_vector().encode_v1();
             documents.push((id, ours, txn.encode_diff_v1(&theirs)));
         }
-        let files = self.files(&Documents::new()).await?;
+        let files = self.files(BTreeMap::new()).await?;
         self.send(conn, wire::connected(&files, &documents));
         for (id, _, _) in documents {
             self.show_cursors_to(conn, id);
@@ -606,30 +598,45 @@ impl Session {
         Ok(())
     }
 
-    /// The path of every document of the session, and which files were `renamed`
+    /// The path of every document whose file is there, and which files were `moved`
     /// just now, as the message that says so.
-    async fn files(&self, renamed: &Documents) -> Result<String> {
-        let documents: HashMap<Uuid, String> =
-            HashMap::from_iter(db::documents(&self.db, self.ctx.id).await?);
-        let moved: BTreeMap<&String, &String> = renamed
-            .iter()
-            .filter_map(|(from, document)| match document {
-                Document::MovedTo(to) => Some((from, to)),
-                Document::Dropped => None,
-            })
-            .collect();
+    async fn files(&self, moved: BTreeMap<String, String>) -> Result<String> {
+        let documents = db::documents(&self.db, self.ctx.id).await?;
+        let documents = self.in_open_commit(move |r, open, files| {
+            let mut paths = BTreeMap::new();
+            for id in documents {
+                if let Some(path) = files.path(id)
+                    && open_commit::text_of(r, open, &files, id)?.is_some()
+                {
+                    paths.insert(id, path.to_owned());
+                }
+            }
+            Ok(paths)
+        });
+        let documents = documents.await?;
         let files = serde_json::json!({ "type": "files", "documents": documents, "moved": moved });
         Ok(files.to_string())
     }
 
+    /// Reads something in the session's open commit, given which file is which.
+    async fn in_open_commit<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&git2::Repository, ops::Open, ops::FileIds) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let open = db::open_commit(&self.db, self.ctx.id).await?;
+        let read = move |r: &git2::Repository| {
+            let open = ops::Open::read(r, open)?;
+            read(r, open, open.file_ids(r)?)
+        };
+        self.ctx.repo.run(read).await
+    }
+
     /// Starts sending the browser what happens in a file.
     async fn open(&mut self, conn: ConnId, path: &str) -> Result<()> {
-        let db = self.db.clone();
         let Some((id, doc)) = self.document_of(path).await? else {
             self.send(conn, wire::opened(path, None));
             return Ok(());
         };
-        db::document_opened(&db, id).await?;
         doc.subscribers.insert(conn);
         let opened = wire::opened(path, Some((id, &whole(&doc.doc))));
         self.send(conn, opened);
@@ -755,14 +762,19 @@ impl Session {
     }
 
     /// The document, read into memory if it isn't there yet. None if there is
-    /// no such document.
+    /// no such document, or its file isn't there as text.
     async fn load(&mut self, id: Uuid) -> Result<Option<&mut LiveDoc>> {
         if !self.docs.contains_key(&id) {
             let Some(stored) = db::load_document(&self.db, self.ctx.id, id).await? else {
                 return Ok(None);
             };
+            let text = self
+                .in_open_commit(move |r, open, files| open_commit::text_of(r, open, &files, id));
+            if text.await?.is_none() {
+                return Ok(None);
+            }
             let doc = text::read(&stored.snapshot, &stored.updates)?;
-            self.docs.insert(id, LiveDoc::new(stored.path, doc));
+            self.docs.insert(id, LiveDoc::new(doc));
         }
         Ok(self.docs.get_mut(&id))
     }
@@ -770,23 +782,24 @@ impl Session {
     /// The document of a file, made if it has none yet. None if there is no
     /// such text file.
     async fn document_of(&mut self, path: &str) -> Result<Option<(Uuid, &mut LiveDoc)>> {
-        let (db, session) = (&self.db, self.ctx.id);
-        if let Some(id) = db::document_at(db, session, path).await? {
-            return Ok(self.load(id).await?.map(|doc| (id, doc)));
-        }
-        let open = db::open_commit(db, session).await?;
-        let name = path.to_owned();
-        let repo = &self.ctx.repo;
-        let text = repo.run(move |r| open_commit::text_file(r, open, &name));
-        let Some(text) = text.await? else {
+        let path = path.to_owned();
+        let file = self.in_open_commit(move |r, open, files| {
+            let Some(id) = files.at(&path) else {
+                return Ok(None);
+            };
+            Ok(open_commit::text_of(r, open, &files, id)?.map(|text| (id, text)))
+        });
+        let Some((id, text)) = file.await? else {
             return Ok(None);
         };
-        let doc = Doc::new();
-        doc.get_or_insert_text(TEXT)
-            .insert(&mut doc.transact_mut(), 0, &text);
-        let id = db::create_document(db, session, path, &whole(&doc)).await?;
-        let doc = LiveDoc::new(path.to_owned(), doc);
-        Ok(Some((id, self.docs.entry(id).insert_entry(doc).into_mut())))
+        if self.load(id).await?.is_none() {
+            let doc = Doc::new();
+            doc.get_or_insert_text(TEXT)
+                .insert(&mut doc.transact_mut(), 0, &text);
+            db::create_document(&self.db, self.ctx.id, id, &whole(&doc)).await?;
+            self.docs.insert(id, LiveDoc::new(doc));
+        }
+        Ok(self.docs.get_mut(&id).map(|doc| (id, doc)))
     }
 
     /// Autosaves every edited document to the session's open commit.
@@ -808,15 +821,14 @@ impl Session {
         let first = unsaved
             .iter()
             .find_map(|(_, _, unsaved)| unsaved.editors.first());
-        let texts: Vec<(String, String)> = unsaved
+        let texts: Vec<(Uuid, String)> = unsaved
             .iter()
-            .map(|(_, doc, _)| (doc.path.clone(), doc.text()))
+            .map(|(id, doc, _)| (**id, doc.text()))
             .collect();
         let typed = unsaved
             .iter()
             .map(|(id, doc, unsaved)| open_commit::Saved {
                 id: **id,
-                path: doc.path.clone(),
                 snapshot: whole(&doc.doc),
                 authors: unsaved.editors.iter().map(|user| user.id.clone()).collect(),
             })
@@ -837,9 +849,11 @@ impl Session {
             .repo
             .run(move |r| {
                 let open = ops::Open::read(r, open)?;
+                let files = open.file_ids(r)?;
                 let mut changes = Vec::new();
-                for (path, text) in texts {
-                    let crlf = ops::read_file(r, open.id, &path)?
+                for (id, text) in texts {
+                    let path = files.path(id).context("an edited file isn't there")?;
+                    let crlf = ops::read_file(r, open.id, path)?
                         .is_some_and(|old| old.windows(2).any(|w| w == b"\r\n"));
                     let text = if crlf {
                         unix_lines(&text).replace('\n', "\r\n")
@@ -847,7 +861,7 @@ impl Session {
                         text
                     };
                     changes.push(Change::Put {
-                        path,
+                        path: path.to_owned(),
                         content: text.into_bytes(),
                     });
                 }
@@ -863,7 +877,7 @@ impl Session {
         }
         self.autosave = None;
         // What was typed can end a conflict, and the file follows main again.
-        self.follow(now.documents, &now.renamed).await;
+        self.follow(now.documents, now.moved).await;
         if is_by_someone {
             db::record_edit(&self.db, self.ctx.id).await?;
         }
@@ -876,13 +890,13 @@ impl Session {
 
     /// Does to the documents in memory what was done to the stored ones, and
     /// tells whoever has them open.
-    async fn follow(&mut self, documents: Vec<Followed>, renamed: &Documents) {
-        let is_listed = |followed: &Followed| match self.docs.get(&followed.id) {
-            Some(doc) => followed.path.as_ref() != Some(&doc.path),
-            None => followed.path.is_none(),
-        };
-        let has_new_list = !renamed.is_empty() || documents.iter().any(is_listed);
-        for Followed { id, path, edit } in documents {
+    async fn follow(&mut self, documents: Vec<Followed>, moved: BTreeMap<String, String>) {
+        let came_or_went = |followed: &Followed| followed.was_there != followed.is_there;
+        let has_new_list = !moved.is_empty() || documents.iter().any(came_or_went);
+        for Followed {
+            id, is_there, edit, ..
+        } in documents
+        {
             let Some(doc) = self.docs.get_mut(&id) else {
                 continue;
             };
@@ -892,9 +906,8 @@ impl Session {
                 tracing::error!(session = %self.ctx.id, %id, "a document isn't what is stored");
                 return self.start_over();
             }
-            match path {
-                Some(path) => doc.path = path,
-                None => drop(self.docs.remove(&id)),
+            if !is_there {
+                self.docs.remove(&id);
             }
             // Last, as telling the last browser can find it gone, and then the
             // documents are freed.
@@ -905,7 +918,7 @@ impl Session {
         if !has_new_list {
             return;
         }
-        match self.files(renamed).await {
+        match self.files(moved).await {
             Ok(files) => self.broadcast_all(files),
             Err(e) => {
                 tracing::error!(session = %self.ctx.id, "listing the files: {e:#}");
@@ -970,7 +983,7 @@ mod tests {
 
     #[test]
     fn a_cursor_in_use_is_never_forgotten_to_make_room() {
-        let mut doc = LiveDoc::new(String::new(), Doc::new());
+        let mut doc = LiveDoc::new(Doc::new());
         let none = HashSet::new();
         assert!(doc.claim_cursor("grace", 7, &none));
         assert!(doc.claim_cursor("grace", 7, &none));
@@ -1021,7 +1034,7 @@ mod tests {
         session.conns.insert(1, conn);
         let id = Uuid::new_v4();
         let doc = text::read(&text::whole(&Doc::new()), &[]).unwrap();
-        let mut doc = LiveDoc::new("main.typ".into(), doc);
+        let mut doc = LiveDoc::new(doc);
         doc.subscribers.insert(1);
         session.docs.insert(id, doc);
 
@@ -1033,10 +1046,13 @@ mod tests {
     #[tokio::test]
     async fn the_last_browser_can_go_while_it_is_told_of_a_new_text() {
         let (mut session, id, edit) = with_browser_gone();
-        let edit = Some(edit);
-        let path = Some("main.typ".into());
-        let documents = vec![Followed { id, path, edit }];
-        session.follow(documents, &Documents::new()).await;
+        let documents = vec![Followed {
+            id,
+            was_there: true,
+            is_there: true,
+            edit: Some(edit),
+        }];
+        session.follow(documents, BTreeMap::new()).await;
         assert!(session.conns.is_empty() && session.docs.is_empty());
     }
 

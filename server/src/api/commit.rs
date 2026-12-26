@@ -22,7 +22,7 @@ use crate::{
     db::{self, User},
     git::{
         RepoHandle,
-        ops::{self, Author, Open, RemoteError},
+        ops::{self, Author, Open, RemoteError, Uncommitted},
     },
     sync,
 };
@@ -114,14 +114,17 @@ async fn make(
     let db = &state.db;
     // What is there as this is asked for, also if another commit is on its way.
     let there = exclusive(state, repo, session_id, move |db, repo, open| async move {
-        let paths = match paths {
+        let files = match paths {
             Some(paths) => Some(in_repo(&repo, move |r| chosen(r, open, paths)).await?),
             None => None,
         };
-        let editors = db::authors_of(&db, session_id, paths.as_deref()).await?;
-        Ok(((open, paths, editors), None))
+        let ids = files
+            .as_ref()
+            .map(|ids| Vec::from_iter(ids.iter().copied()));
+        let editors = db::authors_of(&db, session_id, ids.as_deref()).await?;
+        Ok(((open, files, editors), None))
     });
-    let (open, paths, editors) = there.await?;
+    let (open, files, editors) = there.await?;
 
     // Credit everyone who edited the files being committed, not only whoever
     // clicked commit.
@@ -139,7 +142,7 @@ async fn make(
     let (author, token) = (author(user), repo.token().await?);
     let to = branch.to_owned();
     let outcome = repo
-        .run_remote(move |r| send(r, session_id, open, paths, &author, &message, &to, &token))
+        .run_remote(move |r| send(r, session_id, open, files, &author, &message, &to, &token))
         .await?;
     let is_made = matches!(outcome, Ok(Some(_)));
     if let Err(e) = sync::catch_up(state, repo, branch, session_id).await {
@@ -155,35 +158,34 @@ async fn make(
     Ok(outcome)
 }
 
-/// The files to commit when `paths` were chosen: a renamed one goes with both
-/// its old and new path. Only the session's changed files can be chosen.
-fn chosen(r: &Repository, open: Open, paths: Vec<String>) -> Result<Vec<String>, ApiError> {
-    let changed = ops::changed_files(r, open.base, open.id)?;
-    let is_changed = |path: &String| changed.iter().any(|f| f.path == *path);
-    if !paths.iter().all(is_changed) {
-        return Err(bad(
+/// The files to commit when those at `paths` were chosen. Only the session's
+/// changed files can be.
+fn chosen(r: &Repository, open: Open, paths: Vec<String>) -> Result<BTreeSet<Uuid>, ApiError> {
+    let files = Uncommitted::read(r, open)?;
+    let changed = files.changed();
+    let ids = paths.iter().map(|path| files.ids.find(path));
+    let ids: Option<BTreeSet<Uuid>> = ids.collect();
+    match ids.filter(|ids| ids.is_subset(&changed)) {
+        Some(ids) => Ok(files.with_needed(ids)),
+        None => Err(bad(
             "these files changed while you were committing. Check the list and commit again.",
-        ));
+        )),
     }
-    let renames = ops::renames(r, open.base, open.id)?;
-    Ok(ops::with_needed(paths, &changed, &renames))
 }
 
-/// Makes a commit of the changed files `paths` of `open`, or all, and pushes it.
+/// Makes a commit of the `chosen` changed files of `open`, or all, and pushes it.
 /// Again if the push fails and the commit isn't on the branch then.
 #[allow(clippy::too_many_arguments)]
 fn send(
     r: &Repository,
     session: Uuid,
     open: Open,
-    paths: Option<Vec<String>>,
+    chosen: Option<BTreeSet<Uuid>>,
     author: &Author,
     message: &str,
     branch: &str,
     token: &ops::Token,
 ) -> anyhow::Result<Outcome> {
-    let changed = ops::changed_files(r, open.base, open.id)?.into_iter();
-    let changed: BTreeSet<String> = changed.map(|file| file.path).collect();
     let mut sent = Vec::new();
     let mut failed = None;
     loop {
@@ -198,7 +200,7 @@ fn send(
                 });
             }
         };
-        let (now, renamed, landed) = open.follow(r, session, head, &changed)?;
+        let (now, landed) = open.follow(r, session, head)?;
         if landed.is_some_and(|commit| sent.contains(&commit)) {
             return Ok(Ok(landed));
         }
@@ -207,11 +209,7 @@ fn send(
         {
             return Err(e);
         }
-        let paths_now = paths
-            .as_ref()
-            .map(|paths| ops::chosen_after(r, now, paths, &renamed))
-            .transpose()?;
-        let split = match ops::Split::new(r, now, paths_now.as_deref())? {
+        let split = match ops::Split::new(r, now, chosen.as_ref())? {
             Ok(split) => split,
             Err(in_the_way) => return Ok(Err(in_the_way)),
         };
@@ -219,7 +217,7 @@ fn send(
             // An earlier commit that nobody heard back about may have it all.
             return Ok(Ok(landed));
         };
-        ops::keep_sent(r, session, open, paths.as_deref(), &renamed, commit)?;
+        ops::keep_sent(r, session, open, chosen.as_ref(), now, commit)?;
         match ops::push(r, branch, commit, token) {
             Ok(()) => return Ok(Ok(Some(commit))),
             Err(e) => {

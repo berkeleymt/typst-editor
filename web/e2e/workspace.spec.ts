@@ -950,7 +950,7 @@ test('renaming a folder leaves its unticked deleted file unticked', async ({ sta
   await expect(gone).not.toBeChecked()
 })
 
-test('an unticked file that is moved and rewritten stays off main, also as a deletion and a new file', async ({ startSession, server }) => {
+test('an unticked file that is moved and rewritten stays off main', async ({ startSession, server }) => {
   const [alice] = await startSession({ 'main.typ': 'Main', 'guides/a.typ': 'The first guide', 'guides/b.typ': 'The second guide' }, 'Alice')
   const { page, session: { api, repo } } = alice
   const write = async (path: string, data: string) => expect((await page.context().request.put(`${api}/files/${path}`, { data })).ok()).toBe(true)
@@ -970,14 +970,12 @@ test('an unticked file that is moved and rewritten stays off main, also as a del
   await expect(page.getByRole('row', { name: 'docs', exact: true })).toBeVisible()
   await alice.openChanges()
   await expect(box('docs/a.typ')).not.toBeChecked()
-  await expect(box('guides/a.typ')).not.toBeChecked()
-
-  // This one is still one change when it is unticked, and becomes two after that.
-  await expect(box('guides/b.typ')).toBeHidden()
+  // However much is rewritten, it is one change.
+  await expect(box('guides/a.typ')).toBeHidden()
   await tick(panel, 'docs/b.typ')
   await write('docs/b.typ', 'Also rewritten')
-  await expect(box('guides/b.typ')).not.toBeChecked()
   await expect(box('docs/b.typ')).not.toBeChecked()
+  await expect(box('guides/b.typ')).toBeHidden()
 
   await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
   await expect(page.getByText('Committed to main').last()).toBeVisible()
@@ -1007,7 +1005,7 @@ test('renaming a folder unticks neither a new file at an old path nor what was d
   await page.keyboard.press('Enter')
   await alice.openChanges()
   await expect(box('docs/a.typ')).not.toBeChecked()
-  await expect(box('guides/a.typ')).not.toBeChecked()
+  await expect(box('guides/a.typ')).toBeHidden()
   await expect(box('guides/gone.typ')).not.toBeChecked()
   await expect(box('docs/gone.typ')).toBeChecked()
 

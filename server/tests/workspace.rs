@@ -11,7 +11,7 @@ use std::{
 use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{ADMINS, App, STAFF, names};
+use support::{ADMINS, App, STAFF, names, without_ids};
 
 const FILES: &[(&str, &str)] = &[
     (
@@ -710,7 +710,7 @@ async fn a_rename_is_one_change() {
     let remote = app.workspace("docs", FILES).await;
     let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let changes = async || session.view().await["changes"].clone();
+    let changes = async || without_ids(&session.view().await["changes"]);
 
     // Renamed, then edited under the new name: still a rename.
     session.rename("notes.typ", "journal.typ").await.ok();
@@ -1002,7 +1002,10 @@ async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
             session.remove("journal.typ").await.ok();
         }
         session.write("journal.typ", "New.\n").await.ok();
-        assert_eq!(session.view().await["changes"], added_and_deleted);
+        assert_eq!(
+            without_ids(&session.view().await["changes"]),
+            added_and_deleted
+        );
 
         session
             .post("discard", json!({ "path": "journal.typ" }))
@@ -1224,4 +1227,19 @@ async fn no_text_stops_the_server() {
     let broken = checked["broken"].as_array().unwrap();
     let broken: Vec<_> = broken.iter().map(|b| &b["path"]).collect();
     assert_eq!(broken, ["guide.typ", "notes.typ"]);
+}
+
+/// Nothing in the files on the default branch says that another one is there now.
+#[tokio::test]
+async fn a_committed_rename_onto_a_file_with_the_same_text_leaves_no_change() {
+    let app = App::start().await;
+    app.workspace("docs", &[("a.typ", "Same.\n"), ("b.typ", "Same.\n")])
+        .await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("b.typ").await.ok();
+    session.rename("a.typ", "b.typ").await.ok();
+    session.commit("Keep one").await.ok();
+    assert_eq!(session.files().await, ["b.typ"]);
+    assert_eq!(session.view().await["changes"], json!([]));
 }

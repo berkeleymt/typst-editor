@@ -7,19 +7,20 @@
 //! Never pushed. The server drops those of no more use as it starts, when no
 //! commit is waiting that was asked for before they got in. It names a commit with
 //! the session's base and the files that were sent, as the session had them,
-//! whose parents are that base and the commit sent. Its message ends with what
-//! someone else had renamed of them on the branch, as JSON.
+//! whose parents are that base and the commit sent. Its message ends with which
+//! files those are and what someone else had renamed of them on the branch, as JSON.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository, Tree};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Document, Documents, Entry, Open, changed_files, delete_ref, editor_signature, entry_at,
-    file_at, folders_of, name_after, set_ref, then, tree_of, with_entries,
+    Entry, Open, Uncommitted, changed_files, delete_ref, editor_signature, entry_at, file_at,
+    folders_of, set_ref, tree_of, with_entries,
 };
 
 const SENT: &str = "refs/editor/sent/";
@@ -28,33 +29,58 @@ const SUMMARY: &str = "Sent files\n\n";
 struct Sent {
     commit: Oid,
     files: Vec<(String, Option<Entry>)>,
-    /// Those that someone else had renamed on the branch by then, with their names there.
-    moved: Vec<(String, String)>,
+    names: SentNames,
 }
 
-/// Notes that `commit` is about to be pushed with the changed files `paths` of
-/// `open`, or all, some of which are `renamed` in it.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SentNames {
+    WithIds {
+        /// The files by the paths they were sent with.
+        ids: BTreeMap<String, Uuid>,
+        moved: Vec<(String, String)>,
+    },
+    /// From before files had ids.
+    Moved(Vec<(String, String)>),
+}
+
+impl SentNames {
+    /// The files that someone else had renamed on the branch by then, with
+    /// their names there.
+    fn moved(&self) -> &[(String, String)] {
+        match self {
+            Self::WithIds { moved, .. } | Self::Moved(moved) => moved,
+        }
+    }
+}
+
+/// Notes that `commit` is about to be pushed with the changes to `chosen` files
+/// of `open`, or all, which was moved onto the branch as `now` for that.
 pub fn keep_sent(
     repo: &Repository,
     session: Uuid,
     open: Open,
-    paths: Option<&[String]>,
-    renamed: &Documents,
+    chosen: Option<&BTreeSet<Uuid>>,
+    now: Open,
     commit: Oid,
 ) -> Result<()> {
-    let ours = tree_of(repo, open.id)?;
-    let changed = changed_files(repo, open.base, open.id)?.into_iter();
-    let files: Vec<_> = changed
-        .map(|file| file.path)
-        .filter(|path| paths.is_none_or(|paths| paths.contains(path)))
-        .map(|path| (path.clone(), file_at(&ours, &path)))
-        .collect();
-    let moved = files.iter().filter_map(|(path, _)| {
-        let to = name_after(renamed, path).filter(|to| to != path)?;
-        Some((path.clone(), to))
+    let sent = Uncommitted::read(repo, open)?;
+    let now = now.file_ids(repo)?;
+    let mut chosen = chosen.cloned().unwrap_or_else(|| sent.changed());
+    chosen.retain(|id| sent.ids.names(*id).is_some());
+    let files = sent.entries(&chosen);
+    let paths = chosen
+        .iter()
+        .filter_map(|id| Some((*id, sent.ids.path(*id)?)));
+    let moved = paths.clone().filter_map(|(id, path)| {
+        let to = now.path(id).filter(|to| *to != path)?;
+        Some((path.to_owned(), to.to_owned()))
     });
-    let moved: Vec<(String, String)> = moved.collect();
-    let message = format!("{SUMMARY}{}", serde_json::to_string(&moved)?);
+    let names = SentNames::WithIds {
+        moved: moved.collect(),
+        ids: paths.map(|(id, path)| (path.to_owned(), id)).collect(),
+    };
+    let message = format!("{SUMMARY}{}", serde_json::to_string(&names)?);
     let tree = with_entries(repo, tree_of(repo, open.base)?, &files)?;
     let sig = editor_signature()?;
     let parents = [&repo.find_commit(open.base)?, &repo.find_commit(commit)?];
@@ -90,19 +116,29 @@ fn landed(repo: &Repository, session: Uuid, before: Oid, main: Oid) -> Result<Ve
             continue;
         }
         let tree = sent.tree()?;
-        let files = changed_files(repo, base, sent.id())?.into_iter();
-        let files = files.map(|file| (file.path.clone(), file_at(&tree, &file.path)));
-        let files = files.collect();
         let message = sent.message()?;
-        let moved = message.strip_prefix(SUMMARY).context("not a sent commit")?;
-        let moved = serde_json::from_str(moved)?;
+        let names = message.strip_prefix(SUMMARY).context("not a sent commit")?;
+        let names: SentNames = serde_json::from_str(names)?;
+        let mut paths: BTreeSet<String> = changed_files(repo, base, sent.id())?
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        // One that took the place of another can have the same in it.
+        if let SentNames::WithIds { ids, .. } = &names {
+            paths.extend(ids.keys().cloned());
+        }
+        let files = paths.into_iter().map(|path| {
+            let file = file_at(&tree, &path);
+            (path, file)
+        });
+        let files = files.collect();
         let (since, _) = repo.graph_ahead_behind(main, commit)?;
         landed.push((
             Reverse(since),
             Sent {
                 commit,
                 files,
-                moved,
+                names,
             },
         ));
     }
@@ -148,31 +184,43 @@ impl Open {
         repo: &Repository,
         session: Uuid,
         main: Oid,
-        documents: &BTreeSet<String>,
-    ) -> Result<(Self, Documents, Option<Oid>)> {
+    ) -> Result<(Self, Option<Oid>)> {
         let landed = landed(repo, session, self.main, main)?;
         let (mut base, mut ours) = (tree_of(repo, self.base)?, tree_of(repo, self.id)?);
-        let mut renamed = Documents::new();
+        let mut ids = self.file_ids(repo)?;
         for sent in &landed {
             base = with_entries(repo, base, &sent.files)?;
-            for (from, to) in &sent.moved {
-                let is_here = file_at(&ours, from).is_some();
+            for (path, entry) in &sent.files {
+                let id = match &sent.names {
+                    SentNames::WithIds { ids, .. } => ids.get(path).copied(),
+                    SentNames::Moved(_) => ids.at(path),
+                };
+                match (entry, id.filter(|id| ids.names(*id).is_some())) {
+                    (Some(_), Some(id)) => ids.set_base(id, Some(path.clone())),
+                    (Some(_), None) => {}
+                    (None, _) => {
+                        if let Some(id) = ids.from(path) {
+                            ids.set_base(id, None);
+                        }
+                    }
+                }
+            }
+            for (from, to) in sent.names.moved() {
+                let Some(id) = ids.from(from) else { continue };
+                let is_here = ids.path(id) == Some(from);
                 // Something else has the name by now: that is for the merge to settle.
                 if is_here && !is_free(&ours, to, from) {
                     continue;
                 }
                 base = with_moved(repo, base, from, to)?;
+                ids.set_base(id, Some(to.clone()));
                 if is_here {
                     ours = with_moved(repo, ours, from, to)?;
-                    let step = Documents::from([(from.clone(), Document::MovedTo(to.clone()))]);
-                    renamed = then(renamed, step);
+                    ids.set_path(id, Some(to.clone()));
                 }
             }
         }
-        let name_now = |path: &String| name_after(&renamed, path);
-        let documents = documents.iter().filter_map(name_now).collect();
-        let (open, step) = self.rebuilt(repo, main, &base, &ours, &documents)?;
-        let commit = landed.last().map(|sent| sent.commit);
-        Ok((open, then(renamed, step), commit))
+        let open = self.rebuilt(repo, main, &base, &ours, ids)?;
+        Ok((open, landed.last().map(|sent| sent.commit)))
     }
 }

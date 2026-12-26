@@ -207,75 +207,28 @@ async fn a_document_is_the_same_until_its_file_is_deleted() {
     app.workspace("docs", FILES).await;
     let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let mut db = PgConnection::connect(&app.db).await.unwrap();
-    let ids = async |db: &mut PgConnection| -> Vec<(String, String)> {
-        let documents = "SELECT path, id::text FROM documents ORDER BY path";
-        sqlx::query_as(documents).fetch_all(db).await.unwrap()
-    };
     let mut a = session.live().await;
     a.open("main.typ").await;
     a.open("notes/a.typ").await;
+    let (main, note) = (a.id("main.typ"), a.id("notes/a.typ"));
     a.vanish();
-    let before = ids(&mut db).await;
-    let [(_, main), (_, note)] = &before[..] else {
-        panic!("{before:?}")
-    };
 
     // The two swap names.
     session.write("main.typ", "Other text.\n").await.ok();
     session.rename("main.typ", "tmp.typ").await.ok();
     session.rename("notes/a.typ", "main.typ").await.ok();
     session.rename("tmp.typ", "notes/a.typ").await.ok();
-    let swapped = [
-        ("main.typ".to_owned(), note.clone()),
-        ("notes/a.typ".to_owned(), main.clone()),
-    ];
-    assert_eq!(ids(&mut db).await, swapped);
     let mut a = session.live().await;
     assert_eq!(a.open("notes/a.typ").await, "Other text.\n");
     assert_eq!(a.open("main.typ").await, "A\n");
+    assert_eq!((a.id("main.typ"), a.id("notes/a.typ")), (note, main));
 
     session.remove("main.typ").await.ok();
     assert!(a.until(|a| !a.lists("main.typ")).await);
-    assert_eq!(ids(&mut db).await, swapped[1..]);
     session.write("main.typ", "A\n").await.ok();
     let mut a = session.live().await;
     a.open("main.typ").await;
-    let after = ids(&mut db).await;
-    assert!(after[0].1 != *note && after[0].1 != *main, "{after:?}");
-}
-
-/// Nobody has opened a file for a month: its document goes, and the next one to
-/// open it gets another with the same text.
-#[tokio::test]
-async fn a_document_nobody_opens_for_a_month_is_deleted() {
-    let app = App::start().await;
-    app.workspace("docs", FILES).await;
-    let ada = app.staff("ada").await;
-    let session = ada.start_session("docs").await;
-    let mut a = session.live().await;
-    let text = a.open("main.typ").await;
-    a.open("notes/a.typ").await;
-    let old = a.id("main.typ");
-    a.vanish();
-    let mut db = PgConnection::connect(&app.db).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    sqlx::raw_sql(
-        "UPDATE documents SET opened_at = now() - interval '31 days' WHERE path = 'main.typ'",
-    )
-    .execute(&mut db)
-    .await
-    .unwrap();
-
-    let mut a = session.live().await;
-    a.listen(Duration::from_millis(500)).await;
-    let left: Vec<String> = sqlx::query_scalar("SELECT path FROM documents")
-        .fetch_all(&mut db)
-        .await
-        .unwrap();
-    assert_eq!(left, ["notes/a.typ"]);
-    assert_eq!(a.open("main.typ").await, text);
-    assert_ne!(a.id("main.typ"), old);
+    assert!(![main, note].contains(&a.id("main.typ")));
 }
 
 /// Postgres is still refusing when the autosave comes, and then the server

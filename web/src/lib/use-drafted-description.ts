@@ -17,8 +17,12 @@ export function useDraftedDescription({ slug, session, paths }: Drafted): { text
   const { data: workspace } = useQuery(workspaceQuery(slug))
   const isOn = workspace?.draft_descriptions ?? false
   const chosen = paths.toSorted()
-  const isChosen = (f: { path: string }) => chosen.includes(f.path)
-  const version = [session.base_commit, session.files.filter(isChosen).map((f) => f.blob), session.changes.filter(isChosen)]
+  // A file at the old name of a renamed one takes that one along, which can take others.
+  const renamed = session.changes.filter((change) => change.kind === 'renamed')
+  const isAnyNeeded = renamed.some(({ from }) => chosen.some((path) => path === from || path.startsWith(`${from}/`) || from.startsWith(`${path}/`)))
+  const included = new Set([...chosen, ...(isAnyNeeded ? renamed.map(({ path }) => path) : [])])
+  const isIncluded = (f: { path: string }) => included.has(f.path)
+  const version = [session.base_commit, session.files.filter(isIncluded).map((f) => f.blob), session.changes.filter(isIncluded)]
   // As text, because a list in a key also matches longer lists that start with it.
   const about = ['drafted-description', slug, session.id, JSON.stringify(chosen)]
   const cache = useQueryClient().getQueryCache()

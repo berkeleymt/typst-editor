@@ -517,11 +517,11 @@ test('the page says saved when the autosave happened while offline', async ({ st
   await bob.seesSaved()
 })
 
-for (const { back, bring, now } of [
-  { back: 'made again', bring: (alice: Person) => alice.replace('main.typ', 'New'), now: 'New' },
-  { back: 'brought back', bring: (alice: Person) => alice.discard('main.typ'), now: FILES['main.typ'] },
+for (const { back, bring, joined } of [
+  { back: 'made again', bring: (alice: Person) => alice.replace('main.typ', 'New'), joined: /^(New offline| offlineNew)$/ },
+  { back: 'brought back', bring: (alice: Person) => alice.discard('main.typ'), joined: /^Alpha offline\nBravo\nCharlie$/ },
 ]) {
-  test(`edits made offline to a file that was deleted and ${back} stay out of the new one`, async ({ startSession }) => {
+  test(`edits made offline to a file that was deleted and ${back} join it, as it is the same file`, async ({ startSession }) => {
     const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
     await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
     await bob.goOffline()
@@ -529,11 +529,9 @@ for (const { back, bring, now } of [
     await alice.remove('main.typ')
     await bring(alice)
     await bob.goOnline()
-    await expect.poll(() => bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text: 'Alpha offline\nBravo\nCharlie' }])
-    // The new one is below it, to edit.
-    await expect.poll(() => bob.text()).toBe(now)
-    await bob.typeAtEndOf(1, '!')
-    await expect.poll(() => alice.savedText('main.typ')).toBe(now.replace(/^\w+/, '$&!'))
+    await expect.poll(() => bob.text()).toMatch(joined)
+    await expect.poll(() => alice.savedText('main.typ')).toMatch(joined)
+    expect(await bob.leftoversHere('main.typ')).toEqual([])
   })
 }
 
