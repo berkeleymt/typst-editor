@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
 pub struct StoredDocument {
     pub path: String,
     pub snapshot: Vec<u8>,
@@ -28,26 +29,17 @@ pub async fn load_document(
     session_id: Uuid,
     id: Uuid,
 ) -> Result<Option<StoredDocument>> {
-    let row: Option<(String, Vec<u8>)> =
-        sqlx::query_as("SELECT path, snapshot FROM documents WHERE session_id = $1 AND id = $2")
-            .bind(session_id)
-            .bind(id)
-            .fetch_optional(db)
-            .await?;
-    let Some((path, snapshot)) = row else {
-        return Ok(None);
-    };
-    let updates = sqlx::query_scalar(
-        "SELECT update FROM document_updates WHERE document_id = $1 ORDER BY id",
+    Ok(sqlx::query_as(
+        "SELECT d.path, d.snapshot,
+                ARRAY(SELECT u.update FROM document_updates u
+                      WHERE u.document_id = d.id ORDER BY u.id) AS updates
+         FROM documents d
+         WHERE d.session_id = $1 AND d.id = $2",
     )
+    .bind(session_id)
     .bind(id)
-    .fetch_all(db)
-    .await?;
-    Ok(Some(StoredDocument {
-        path,
-        snapshot,
-        updates,
-    }))
+    .fetch_optional(db)
+    .await?)
 }
 
 /// Starts a document for a file that has none, and answers with its id.

@@ -60,7 +60,7 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>> {
     };
     let (old, new) = (with_newline(&current), with_newline(text));
     let parts = changed_parts(&old, &new)?;
-    if old != current {
+    if !current.ends_with('\n') {
         shared.insert(&mut txn, current.len() as u32, "\n");
     }
     // One delta, because finding each part's place from the start again takes
@@ -104,7 +104,7 @@ pub fn set_text(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>> {
         done = start + removed.len();
     }
     shared.apply_delta(&mut txn, delta);
-    if new != text {
+    if !text.ends_with('\n') {
         shared.remove_range(&mut txn, text.len() as u32, 1);
     }
     Ok(Some(txn.encode_diff_v1(&before)))

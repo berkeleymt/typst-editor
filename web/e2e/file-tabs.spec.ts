@@ -10,7 +10,7 @@ test('a file has its own text and line numbers, no header, and marks beside what
   await expect(text.locator('.cm-line')).toHaveText(['One', 'Two', 'New', 'Three', ''])
   await expect(page.locator('.cm-diff-numbers .cm-gutterElement').filter({ visible: true })).toHaveText(['1', '2', '3', '4', '5'])
   await expect(page.locator('.cm-diff-header')).toHaveCount(0)
-  await expect(page.locator('.cm-changeGutter .cm-change-added')).toHaveCount(1)
+  await expect(page.locator('.cm-diff-numbers .cm-change-added')).toHaveCount(1)
   await expect.poll(() => alice.savedText('main.typ')).toBe('One\nTwo\nNew\nThree\n')
 
   await alice.fileRow('empty.typ').click()

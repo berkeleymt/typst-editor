@@ -1,7 +1,7 @@
 //! Which file is which in two versions of a workspace.
 
 use std::cell::RefCell;
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -176,15 +176,10 @@ impl<'r> Likeness<'r> {
                 continue;
             };
             let mut taken = false;
-            for other in changed.iter().filter(|other| *other != path) {
+            // Nothing is closer than `path` itself, so it needn't be left out.
+            for other in &changed {
                 let alike = self.at_least(from[*other], to[name], closeness.alike)?;
-                taken |= alike.is_some_and(|alike| {
-                    match Closeness::new(alike, other, name).partial_cmp(&closeness) {
-                        Some(Ordering::Greater) => true,
-                        Some(Ordering::Equal) => other < path,
-                        _ => false,
-                    }
-                });
+                taken |= alike.is_some_and(|alike| Closeness::new(alike, other, name) > closeness);
             }
             if !taken {
                 moves.insert(path, name);
@@ -226,22 +221,26 @@ impl<'r> Likeness<'r> {
 
 /// How well a new file matches an old one.
 #[derive(PartialEq, PartialOrd)]
-struct Closeness {
+struct Closeness<'a> {
     alike: f64,
     /// How many names at the end of the two paths are the same.
     same_ending: usize,
     /// How many characters at the start of the two paths are the same, for
     /// copies of one file that all were renamed.
     same_start: usize,
+    /// Of old files that are as close, the first by name is closer, so that no
+    /// two are as close to one new file.
+    from: Reverse<&'a str>,
 }
 
-impl Closeness {
-    fn new(alike: f64, a: &str, b: &str) -> Self {
+impl<'a> Closeness<'a> {
+    fn new(alike: f64, a: &'a str, b: &str) -> Self {
         let pairs = a.rsplit('/').zip(b.rsplit('/'));
         Self {
             alike,
             same_ending: pairs.take_while(|(a, b)| a == b).count(),
             same_start: a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count(),
+            from: Reverse(a),
         }
     }
 }

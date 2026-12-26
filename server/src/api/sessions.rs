@@ -11,9 +11,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{ApiError, repo, session};
+use super::{ApiError, repo, session, written};
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
@@ -53,18 +54,13 @@ async fn start_session(
     let token = repo.token().await?;
     let open = repo
         .run_remote(move |r| {
-            ops::fetch(r, &branch, &token)?;
-            let open = ops::Open::new(r, ops::branch_head(r, &branch)?)?;
+            let open = ops::Open::new(r, ops::fetch(r, &branch, &token)?)?;
             ops::keep_open(r, id, open.id)?;
             Ok(open)
         })
         .await?;
 
-    let title = new
-        .title
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("Edit {}", workspace.name));
+    let title = written(new.title).unwrap_or_else(|| format!("Edit {}", workspace.name));
     db::create_edit_session(
         &mut *lock,
         id,
@@ -90,6 +86,8 @@ struct SessionView {
     files: Vec<TreeEntry>,
     /// What committing would change on the default branch.
     changes: Vec<ChangedFile>,
+    /// Who made those changes, by name.
+    edited_by: Vec<Editor>,
     /// Files also changed on the default branch that don't merge; they block
     /// committing them.
     conflicts: Vec<ConflictView>,
@@ -112,6 +110,17 @@ struct ConflictView {
     /// Who in the session edited the file since it was last committed: whose
     /// lines `mine` holds. Not known line by line.
     edited_by: Vec<Editor>,
+}
+
+/// Who made the uncommitted changes to these files, or to all if `None`.
+async fn editors_of(
+    db: &PgPool,
+    session_id: Uuid,
+    paths: Option<&[String]>,
+) -> Result<Vec<Editor>, ApiError> {
+    let authors = db::authors_of(db, session_id, paths).await?;
+    let editors = authors.into_iter();
+    Ok(editors.map(|(id, name, _)| Editor { id, name }).collect())
 }
 
 async fn show_session(
@@ -138,14 +147,14 @@ async fn show_session(
             ))
         })
         .await?;
+    let edited_by = editors_of(&state.db, session.id, None).await?;
     let mut views = Vec::new();
     for conflict in conflicts {
         let files = std::slice::from_ref(&conflict.path);
-        let authors = db::authors_of(&state.db, session.id, Some(files)).await?;
-        let edited_by = authors.into_iter().map(|(id, name, _)| Editor { id, name });
+        let edited_by = editors_of(&state.db, session.id, Some(files)).await?;
         views.push(ConflictView {
             conflict,
-            edited_by: edited_by.collect(),
+            edited_by,
         });
     }
     Ok(Json(SessionView {
@@ -154,6 +163,7 @@ async fn show_session(
         main_commit: open.main.to_string(),
         files,
         changes,
+        edited_by,
         conflicts: views,
         unsettled,
     }))
