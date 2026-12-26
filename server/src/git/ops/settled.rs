@@ -204,8 +204,11 @@ pub(super) fn settled_with(
             [] => files.find(&ours).into_iter().collect(),
             ids => ids.to_vec(),
         };
-        // It may be any of those that are left.
-        if ids.is_empty() && !left.is_empty() {
+        // It may be any of those that are left. A folder has no id, but is still there.
+        let is_known = files
+            .iter()
+            .any(|(_, names)| names.all().any(|path| overlaps(path, &ours)));
+        if !is_known && kept.ids.is_empty() && !left.is_empty() {
             continue;
         }
         let mut names: BTreeSet<String> = main_path.iter().chain([&ours]).cloned().collect();
