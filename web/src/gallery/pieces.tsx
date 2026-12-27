@@ -71,7 +71,7 @@ export function Pieces() {
                 selected={file}
                 changes={changes}
                 errors={new Set(['handbook/arrival.typ'])}
-                people={new Map([['handbook/closing.typ', [priya]], ['handbook/arrival.typ', people.slice(0, 2)]])}
+                people={new Map([['handbook/closing.typ', [priya]], ['handbook/arrival.typ', people.slice(0, 2)], ['letters/welcome.typ', people.slice(0, 3)], ['letters/thanks.typ', people]])}
                 canEdit
                 onSelect={setFile}
                 onCreate={(path) => setList([...list, path])}
