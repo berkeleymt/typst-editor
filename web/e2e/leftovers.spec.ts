@@ -70,7 +70,8 @@ async function saveOldEdit(person: Person, { isMarkOld = false } = {}) {
   Y.applyUpdate(doc, text)
   doc.getText('content').insert('Alpha'.length, ' unsent')
   const [sessionId] = await person.sessionIds()
-  await page.goto('/')
+  // The app would send them as it starts, so not on a page of it.
+  await page.goto('/api/me')
   await page.evaluate(
     async ({ workspace, sessionId, docId, update, isMarkOld }) => {
       localStorage.setItem(`typst-editor:doc:${sessionId}:main.typ`, docId)
@@ -110,7 +111,7 @@ for (const isMarkOld of [false, true]) {
     const [bob] = await startSession(FILES, 'Bob')
     await saveOldEdit(bob, { isMarkOld })
     // Any page sends them.
-    await bob.page.reload()
+    await bob.page.goto('/')
     await expect.poll(() => bob.savedText('main.typ')).toBe('Alpha unsent\nBravo\nCharlie')
     await expect.poll(() => oldStorage(bob)).toEqual([])
   })
