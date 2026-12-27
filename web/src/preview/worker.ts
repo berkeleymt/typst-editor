@@ -50,11 +50,12 @@ class WorkspaceFiles implements FsAccessModel {
   readAll(path: string) {
     if (inUniverse(path)) return universe.files.get(path)
     const own = path.slice(1)
-    if (!tree.has(own)) return undefined
+    const blob = tree.get(own)
+    if (blob === undefined) return undefined
     const saved = upToDate(own)
     if (saved) return saved.data
     const { data } = fetchSync(urlOf(own))
-    if (data) return keep(own, data).data
+    if (data) return keep(own, blob, data).data
     // Typst remembers what it read; ask for it to be read again after a failure.
     this.missing.add(path)
     return undefined
@@ -83,9 +84,9 @@ function upToDate(path: string): Saved | undefined {
   return saved?.blob === tree.get(path) ? saved : undefined
 }
 
-function keep(path: string, downloaded: Uint8Array): Saved {
+function keep(path: string, blob: string, downloaded: Uint8Array): Saved {
   const data = forTypst(path, downloaded)
-  const saved = { blob: tree.get(path)!, data, quoted: quotedIn(path, () => new TextDecoder().decode(data)) }
+  const saved = { blob, data, quoted: quotedIn(path, () => new TextDecoder().decode(data)) }
   cache.set(path, saved)
   return saved
 }
@@ -94,8 +95,9 @@ function keep(path: string, downloaded: Uint8Array): Saved {
 async function load(path: string, download: (url: string, blob: string) => Promise<Uint8Array>): Promise<Saved | undefined> {
   const saved = upToDate(path)
   if (saved) return saved
-  const data = await download(urlOf(path), tree.get(path)!).catch(() => null)
-  return data ? keep(path, data) : undefined
+  const blob = tree.get(path)!
+  const data = await download(urlOf(path), blob).catch(() => null)
+  return data ? keep(path, blob, data) : undefined
 }
 
 /** What Typst is to read for this file. */

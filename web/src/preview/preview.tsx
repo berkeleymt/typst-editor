@@ -225,7 +225,7 @@ type Showing = {
   target: Target
   /** Not compiled yet, compiled, or with errors. */
   state: 'waiting' | 'drawn' | 'broken'
-  /** From when it last compiled, if it has. */
+  /** From when it last compiled: always there once `drawn`, never while `waiting`. */
   sheets: Sheet[] | null
   problems: Problem[]
 }
