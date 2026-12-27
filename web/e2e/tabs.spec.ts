@@ -282,3 +282,22 @@ test("a commit's buttons are all in sight in a narrow pane", async ({ startSessi
   await expect.poll(async () => (await article.boundingBox())!.width).toBeLessThan(200)
   await expect(article.getByRole('button', { name: 'More actions' }).first()).toBeInViewport({ ratio: 1 })
 })
+
+test("a tab's name has the color of the file's change until that is undone", async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B' }, 'Alice')
+  const { page } = alice
+  const colorOf = (name: string) => tabs(page).getByText(name, { exact: true }).evaluate((el) => getComputedStyle(el).color)
+  await alice.open('b.typ')
+  await tabs(page).last().dblclick()
+  await alice.open('a.typ')
+  await alice.insertAtEndOf(1, '!')
+  const mark = alice.fileRow('a.typ').getByRole('img', { name: 'changed', exact: true })
+  await expect(mark).toBeVisible()
+  const changed = await mark.evaluate((el) => getComputedStyle(el).color)
+  await expect.poll(() => colorOf('a.typ')).toBe(changed)
+  expect(await colorOf('b.typ')).not.toBe(changed)
+
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(mark).toBeHidden()
+  await expect.poll(() => colorOf('a.typ')).not.toBe(changed)
+})

@@ -10,7 +10,7 @@ const DATA = /\.(csv|json|ya?ml|toml|xml|cbor|txt|bib)$/i
 /** What comes right before the quote, and which files make sense there. */
 const PLACES: [RegExp, RegExp][] = [
   [/\bimage\(\s*$/, IMAGE],
-  [/#?\b(include|import)\s+$/, TYPST],
+  [/\b(include|import)\s+$/, TYPST],
   [/\b(csv|json|yaml|toml|xml|cbor|read|bibliography)\(\s*$/, DATA],
 ]
 

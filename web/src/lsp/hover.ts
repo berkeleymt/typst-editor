@@ -37,9 +37,8 @@ function readDocs(markdown: string): Docs {
   const line = all.findLastIndex((token) => token.type === 'hr')
   const end = line >= 0 && /^\[Open [^\n]*$/.test(source(all.slice(line + 1))) ? line : all.length
   const tokens = all.slice(0, end).filter((token) => token.type !== 'hr')
-  const about: Token[] = []
-  const parameters: { name: string; about: Token[] }[] = []
-  let section = about
+  // What comes before the first parameter is about the whole name.
+  const sections: { name: string; tokens: Token[] }[] = [{ name: '', tokens: [] }]
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
     if (token.type === 'heading') {
@@ -48,18 +47,18 @@ function readDocs(markdown: string): Docs {
       const next = tokens[i + 1]?.type === 'space' ? i + 2 : i + 1
       const type = tokens[next]
       if (token.depth === 2 && isCode(type, 'typc') && /^type:/.test((type as { text: string }).text)) {
-        section = []
-        parameters.push({ name: token.text.replace(/ \((positional|named|rest)\)$/, ''), about: section })
+        sections.push({ name: token.text.replace(/ \((positional|named|rest)\)$/, ''), tokens: [] })
         i = next
         continue
       }
     }
-    section.push(token)
+    sections.at(-1)!.tokens.push(token)
   }
+  const [whole, ...parameters] = sections.map(({ name, tokens }) => ({ name, about: source(tokens) }))
   return {
     signature,
-    about: source(about),
-    parameters: parameters.map(({ name, about }) => ({ name, about: source(about) })).filter(({ about }) => about !== ''),
+    about: whole.about,
+    parameters: parameters.filter(({ about }) => about !== ''),
     links: source(all.slice(end + 1)),
   }
 }
