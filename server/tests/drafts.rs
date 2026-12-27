@@ -41,7 +41,8 @@ async fn save(session: &Session<'_>) {
 
 async fn draft_ahead(session: &Session<'_>, paths: &[&str]) -> Value {
     let url = format!("{}/draft", session.path);
-    let answer = session.person.post(&url, json!({ "paths": paths })).await;
+    let body = json!({ "files": session.ids(paths).await });
+    let answer = session.person.post(&url, body).await;
     answer.json()["text"].clone()
 }
 
@@ -97,9 +98,12 @@ async fn a_draft_is_made_from_the_chosen_files_only() {
         })
     );
 
-    // Nothing was committed, and files that aren't changed give nothing to describe.
+    // Nothing was committed, and files that aren't there give nothing to describe.
     assert_eq!(remote.log().len(), 1);
-    assert_eq!(draft(&session, &["nonexistent.typ"]).await, Value::Null);
+    let url = format!("{}/draft", session.path);
+    let unknown = json!({ "files": [uuid::Uuid::new_v4()] });
+    let drafted = ada.post(&url, unknown).await.json();
+    assert_eq!(drafted["text"], Value::Null);
     assert_eq!(draft(&session, &[]).await, Value::Null);
     assert!(model.asked().is_empty());
 }
@@ -366,4 +370,23 @@ async fn files_that_keep_changing_are_described_every_ten_seconds() {
     });
     assert_eq!(text, "Offer soup");
     assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+/// Committing a file at the old name of a renamed one takes that one along.
+#[tokio::test]
+async fn a_draft_is_also_about_the_rename_that_a_chosen_file_needs() {
+    let model = Model::start().await;
+    let app = app(&model).await;
+    app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.rename("parking.typ", "venue.typ").await.ok();
+    session.write("parking.typ", "Take the bus.\n").await.ok();
+
+    model.says("Move the venue");
+    draft(&session, &["parking.typ"]).await;
+    let asked = model.asked();
+    let changes = sent(&asked[0]);
+    assert!(changes.contains("rename to venue.typ\n"), "{changes}");
+    assert!(changes.contains("+Take the bus."), "{changes}");
 }

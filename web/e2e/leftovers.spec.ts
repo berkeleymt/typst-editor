@@ -54,20 +54,20 @@ for (const role of ['view', null] as const) {
 /** Saves an edit in the browser as earlier versions of the app did, and returns the address to load next. */
 async function saveOldEdit(person: Person, { isMarkOld = false } = {}) {
   const { page, session } = person
-  // The server's answer to opening a file: its path, then the document's id and all of it.
+  // The server's answer to opening a file: its id and all of it.
+  const id = (await person.idsOf('main.typ')).get('main.typ')!.replaceAll('-', '')
   const received = new Promise<Buffer>((resolve) =>
     page.on('websocket', (ws) =>
       ws.on('framereceived', ({ payload }) => {
-        if (typeof payload !== 'string' && payload[0] === 1 && payload.includes('main.typ')) resolve(payload)
+        if (typeof payload !== 'string' && payload[0] === 1 && payload.subarray(1, 17).toString('hex') === id) resolve(payload)
       }),
     ),
   )
   await person.open('main.typ')
   const address = page.url()
-  const rest = (await received).subarray(2 + 'main.typ'.length)
-  const docId = rest.subarray(0, 16).toString('hex')
+  const text = (await received).subarray(17)
   const doc = new Y.Doc()
-  Y.applyUpdate(doc, rest.subarray(16))
+  Y.applyUpdate(doc, text)
   doc.getText('content').insert('Alpha'.length, ' unsent')
   const [sessionId] = await person.sessionIds()
   await page.goto('/')
@@ -93,7 +93,7 @@ async function saveOldEdit(person: Person, { isMarkOld = false } = {}) {
         }
       })
     },
-    { workspace: session.workspace, sessionId, docId, update: [...Y.encodeStateAsUpdate(doc)], isMarkOld },
+    { workspace: session.workspace, sessionId, docId: id, update: [...Y.encodeStateAsUpdate(doc)], isMarkOld },
   )
   return address
 }

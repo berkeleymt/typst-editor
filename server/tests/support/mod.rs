@@ -12,7 +12,6 @@ pub mod model;
 pub mod remote;
 
 use std::{
-    net::TcpListener,
     path::Path,
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -27,6 +26,7 @@ use reqwest::{
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use tempfile::TempDir;
+use tokio::net::TcpSocket;
 
 pub use idp::Idp;
 pub use live::Live;
@@ -45,7 +45,7 @@ pub struct App {
     pub db: String,
     dir: TempDir,
     server: Option<Child>,
-    port: u16,
+    port: Port,
     settings: Vec<(String, String)>,
 }
 
@@ -77,9 +77,9 @@ impl App {
 
         let dir = TempDir::new().unwrap();
         std::fs::create_dir_all(dir.path().join("remotes")).unwrap();
-        let port = free_port();
+        let port = Port::reserve();
         Self {
-            url: format!("http://127.0.0.1:{port}"),
+            url: format!("http://127.0.0.1:{}", port.number()),
             idp: Idp::start().await,
             db,
             dir,
@@ -90,18 +90,6 @@ impl App {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
         }
-    }
-
-    pub async fn launch(&mut self) {
-        // Another test may take the port between `free_port` and the server's start.
-        for _ in 0..5 {
-            if self.start_server().await {
-                return;
-            }
-            self.port = free_port();
-            self.url = format!("http://127.0.0.1:{}", self.port);
-        }
-        panic!("every port was taken:\n{}", self.log());
     }
 
     /// How much memory each Typst process that is still running holds, in MiB.
@@ -141,7 +129,7 @@ impl App {
         let log = std::fs::File::create(self.dir.path().join("server.log")).unwrap();
         let server = Command::new(env!("CARGO_BIN_EXE_typst-editor"))
             .env_clear()
-            .env("BIND", format!("127.0.0.1:{}", self.port))
+            .env("BIND", format!("127.0.0.1:{}", self.port.number()))
             .env("DATABASE_URL", &self.db)
             .env("PUBLIC_URL", &self.url)
             .env("OIDC_ISSUER", &self.idp.url)
@@ -166,28 +154,17 @@ impl App {
         self.server = Some(server);
     }
 
-    /// Whether the server came up; `false` if its port is taken.
-    async fn start_server(&mut self) -> bool {
+    /// Starts the server and waits for it to come up.
+    pub async fn launch(&mut self) {
         self.spawn_server();
-        let started = Instant::now();
-        loop {
-            // From the log, as another test's server may answer on a taken port.
-            let log = self.log();
-            if log.contains("Address already in use") {
-                return false;
-            }
-            if log.contains("listening on")
+        let is_up = eventually(async || {
+            self.log().contains("listening on")
                 && reqwest::get(format!("{}/readyz", self.url))
                     .await
                     .is_ok_and(|r| r.status().is_success())
-            {
-                return true;
-            }
-            if started.elapsed() > SOON {
-                panic!("the server did not come up:\n{log}");
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        })
+        .await;
+        assert!(is_up, "the server did not come up:\n{}", self.log());
     }
 
     /// Kills the server without warning, as a crash or a node drain would.
@@ -201,7 +178,7 @@ impl App {
         if self.server.is_some() {
             self.crash();
         }
-        assert!(self.start_server().await, "the port was taken meanwhile");
+        self.launch().await;
     }
 
     pub fn log(&self) -> String {
@@ -334,12 +311,21 @@ impl Drop for App {
     }
 }
 
-pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A port that no other test gets while this is held. Its socket never
+/// listens, so a server that sets `SO_REUSEADDR` can still listen there.
+pub struct Port(TcpSocket);
+
+impl Port {
+    pub fn reserve() -> Self {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        Self(socket)
+    }
+
+    pub fn number(&self) -> u16 {
+        self.0.local_addr().unwrap().port()
+    }
 }
 
 fn person(app_url: &str) -> Person {
@@ -416,7 +402,7 @@ impl Answer {
 }
 
 impl Person {
-    async fn redirect(&self, url: &str) -> String {
+    pub async fn redirect(&self, url: &str) -> String {
         let response = self.http.get(url).send().await.unwrap();
         assert!(
             response.status().is_redirection(),
@@ -579,8 +565,18 @@ impl Session<'_> {
 
     /// Commits these files and leaves the others changed.
     pub async fn commit_only(&self, message: &str, paths: &[&str]) -> Answer {
-        let body = json!({ "message": message, "paths": paths });
+        let body = json!({ "message": message, "files": self.ids(paths).await });
         self.post("commit", body).await
+    }
+
+    /// The ids of these files, also of deleted ones that aren't committed.
+    pub async fn ids(&self, paths: &[&str]) -> Value {
+        let view = self.view().await;
+        let all = ["files", "changes"].map(|list| view[list].as_array().unwrap().iter());
+        let all: Vec<_> = all.into_iter().flatten().collect();
+        let id_of =
+            |path: &&str| all.iter().find(|file| file["path"] == **path).unwrap()["id"].clone();
+        paths.iter().map(id_of).collect()
     }
 
     /// Puts main's side of every conflict into the files.
@@ -621,18 +617,41 @@ impl Session<'_> {
         names(&self.view().await["changes"])
     }
 
+    /// The names of the files that conflict with main and aren't rebased yet.
+    pub async fn conflicts(&self) -> Vec<String> {
+        names(&self.view().await["conflicts"])
+    }
+
+    /// The names of the files whose conflicts are in their text, waiting to be settled.
+    pub async fn unsettled(&self) -> Vec<String> {
+        names(&self.view().await["unsettled"])
+    }
+
     /// Waits for the session to show a conflict on `path`.
     pub async fn conflict(&self, path: &str) -> Value {
-        let mut found = None;
-        let reached = eventually(async || {
+        let shown = soon(async || {
             let view = self.view().await;
             let mut conflicts = view["conflicts"].as_array().unwrap().iter();
-            found = conflicts.find(|c| c["path"] == path).cloned();
-            found.is_some()
-        })
-        .await;
-        assert!(reached, "{path} never showed up as a conflict");
-        found.unwrap()
+            conflicts.find(|c| c["path"] == path).cloned()
+        });
+        let shown = shown.await;
+        shown.unwrap_or_else(|| panic!("{path} never showed up as a conflict"))
+    }
+
+    /// Waits until the session has taken in the commit `main`, and gives how it looks then.
+    #[track_caller]
+    pub fn follows(&self, main: impl ToString) -> impl Future<Output = Value> {
+        let caller = std::panic::Location::caller();
+        let main = main.to_string();
+        async move {
+            let followed = soon(async || {
+                let view = self.view().await;
+                (view["main_commit"] == main).then_some(view)
+            });
+            let followed = followed.await;
+            followed
+                .unwrap_or_else(|| panic!("{caller}: the session never followed main to {main}"))
+        }
     }
 
     /// The names of the session's files.
@@ -676,16 +695,29 @@ pub fn names(entries: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Polls `check` until it holds or `SOON` passes.
-pub async fn eventually(mut check: impl AsyncFnMut() -> bool) -> bool {
+/// The same files without the ids they have.
+pub fn without_ids(files: &Value) -> Value {
+    let mut files = files.clone();
+    for file in files.as_array_mut().expect("a list") {
+        let id = file.as_object_mut().expect("a file").remove("id");
+        assert!(id.is_some_and(|id| id.is_string()));
+    }
+    files
+}
+
+/// Polls `find` until it gives something or `SOON` passes.
+pub async fn soon<T>(mut find: impl AsyncFnMut() -> Option<T>) -> Option<T> {
     let started = Instant::now();
     loop {
-        if check().await {
-            return true;
-        }
-        if started.elapsed() > SOON {
-            return false;
+        let found = find().await;
+        if found.is_some() || started.elapsed() > SOON {
+            return found;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Polls `check` until it holds or `SOON` passes.
+pub async fn eventually(mut check: impl AsyncFnMut() -> bool) -> bool {
+    soon(async || check().await.then_some(())).await.is_some()
 }

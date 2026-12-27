@@ -11,7 +11,7 @@ use std::{
 use futures_util::future::join_all;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{ADMINS, App, STAFF, names};
+use support::{ADMINS, App, STAFF, names, without_ids};
 
 const FILES: &[(&str, &str)] = &[
     (
@@ -28,8 +28,7 @@ async fn pressing_edit_puts_everyone_in_the_same_session() {
     app.workspace("docs", FILES).await;
     let mut people = Vec::new();
     for name in ["ada", "grace", "edsger", "barbara", "alan", "margaret"] {
-        app.idp.person(name, &[STAFF]);
-        people.push(app.sign_in(name).await);
+        people.push(app.staff(name).await);
     }
 
     // All six press Edit at the same moment.
@@ -84,9 +83,14 @@ async fn committing_chosen_files_leaves_the_rest_in_the_session() {
 
     // Not a changed file, or no files at all: nothing is committed.
     let before = remote.head();
-    for paths in [json!(["main.typ", "nonexistent.typ"]), json!([])] {
+    let mut files = session.ids(&["main.typ"]).await;
+    files
+        .as_array_mut()
+        .unwrap()
+        .push(json!(uuid::Uuid::new_v4()));
+    for files in [files, json!([])] {
         session
-            .post("commit", json!({ "message": "x", "paths": paths }))
+            .post("commit", json!({ "message": "x", "files": files }))
             .await
             .expect(StatusCode::BAD_REQUEST);
     }
@@ -179,21 +183,21 @@ async fn clicks_beside_turned_and_right_to_left_text_find_its_source() {
     let (hebrew, mirrored) = (column(2, "שלום"), column(3, "Mirrored"));
     for (x, y, line, column) in [
         // Both start at their right edge.
-        (300.0, 55.0, 2, hebrew),
-        (50.0, 55.0, 2, hebrew + 4),
-        (300.0, 155.0, 3, mirrored),
-        (50.0, 155.0, 3, mirrored + 8),
-        // Just below the lowest corner of the turned letter.
-        (176.0, 316.0, 4, column(4, "M]")),
+        (300.0, 55.0, 2, Some(hebrew)),
+        (50.0, 55.0, 2, Some(hebrew + 4)),
+        (300.0, 155.0, 3, Some(mirrored)),
+        (50.0, 155.0, 3, Some(mirrored + 8)),
+        // The turned letter is one place, so only its line is checked. Just below its lowest corner.
+        (176.0, 316.0, 4, None),
         // Within reach above or below it, though its closest point is further up.
-        (220.0, 345.0, 4, column(4, "M]")),
+        (220.0, 345.0, 4, None),
         // Beside upright text, in the empty space a turned letter leaves around itself.
-        (135.0, 304.0, 5, column(5, "Beside") + 6),
+        (135.0, 304.0, 5, Some(column(5, "Beside") + 6)),
     ] {
         let click = json!({ "main": "main.typ", "page": 1, "x": x, "y": y });
         let source = ada.post(&format!("{at}/jump/source"), click).await.json();
         assert_eq!(source["line"], line, "at {x}, {y}: {source}");
-        if line != 4 {
+        if let Some(column) = column {
             assert_eq!(source["column"], column, "at {x}, {y}: {source}");
         }
     }
@@ -710,7 +714,7 @@ async fn a_rename_is_one_change() {
     let remote = app.workspace("docs", FILES).await;
     let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
-    let changes = async || session.view().await["changes"].clone();
+    let changes = async || without_ids(&session.view().await["changes"]);
 
     // Renamed, then edited under the new name: still a rename.
     session.rename("notes.typ", "journal.typ").await.ok();
@@ -751,10 +755,10 @@ async fn a_rename_is_one_change() {
         json!(["essay.typ", "notes.typ", "shared/style.typ"])
     );
 
-    // Committing a rename by either name takes both sides.
+    // Committing a rename takes both sides.
     assert!(
         session
-            .commit_only("Move the styles", &["lib/style.typ"])
+            .commit_only("Move the styles", &["shared/style.typ"])
             .await
             .json()["commit"]
             .is_string()
@@ -827,6 +831,8 @@ async fn a_conflict_says_who_edited_our_side() {
     by.sort();
     assert_eq!(by, ["Ada", "Grace"]);
     assert!(conflict["edited_by"][0]["id"].is_string());
+    // All the changes are to this file.
+    assert_eq!(session.view().await["edited_by"], conflict["edited_by"]);
 }
 
 /// A document that can't be compiled within the limits is refused, and
@@ -1000,7 +1006,10 @@ async fn a_new_file_where_a_renamed_one_was_deleted_is_not_a_rename() {
             session.remove("journal.typ").await.ok();
         }
         session.write("journal.typ", "New.\n").await.ok();
-        assert_eq!(session.view().await["changes"], added_and_deleted);
+        assert_eq!(
+            without_ids(&session.view().await["changes"]),
+            added_and_deleted
+        );
 
         session
             .post("discard", json!({ "path": "journal.typ" }))
@@ -1157,8 +1166,7 @@ async fn the_files_each_file_uses_are_read_from_its_source() {
         ("packages/logo/2.0.0/lib.typ", "#let logo = 1\n"),
     ];
     let remote = app.workspace("docs", &files).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let committed = json!({
         "guide.typ": ["data/rooms.csv", "lib/style.typ"],
         "lib/style.typ": ["lib/colors.typ"],
@@ -1217,9 +1225,24 @@ async fn no_text_stops_the_server() {
     session.write("notes.typ", parens.as_str()).await.ok();
     let uses = ada.get(&format!("{}/uses", session.path)).await.json();
     assert_eq!(uses, used);
-    let body = json!({ "paths": ["notes.typ"] });
+    let body = json!({ "files": session.ids(&["notes.typ"]).await });
     let checked = session.post("check", body).await.json();
     let broken = checked["broken"].as_array().unwrap();
     let broken: Vec<_> = broken.iter().map(|b| &b["path"]).collect();
     assert_eq!(broken, ["guide.typ", "notes.typ"]);
+}
+
+/// Nothing in the files on the default branch says that another one is there now.
+#[tokio::test]
+async fn a_committed_rename_onto_a_file_with_the_same_text_leaves_no_change() {
+    let app = App::start().await;
+    app.workspace("docs", &[("a.typ", "Same.\n"), ("b.typ", "Same.\n")])
+        .await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.remove("b.typ").await.ok();
+    session.rename("a.typ", "b.typ").await.ok();
+    session.commit("Keep one").await.ok();
+    assert_eq!(session.files().await, ["b.typ"]);
+    assert_eq!(session.view().await["changes"], json!([]));
 }

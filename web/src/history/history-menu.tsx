@@ -1,31 +1,37 @@
 import * as stylex from '@stylexjs/stylex'
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query'
-import { type ReactNode, useDeferredValue, useMemo, useRef } from 'react'
-import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem, Input, SearchField } from 'react-aria-components'
+import { type ReactNode, useDeferredValue, useMemo, useRef, useState } from 'react'
+import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem } from 'react-aria-components'
 
 import type { SessionView } from '@/lib/api'
 import { dayName, timeOfDay } from '@/lib/dates'
-import { type HistoryAbout, type LogEntry, logQuery, totalLines } from '@/lib/history'
-import { useDraftedDescription } from '@/lib/use-drafted-description'
+import { filesOf, type HistoryFilter, type LogEntry, logQuery } from '@/lib/history'
 import { Avatar } from '@/ui/avatar'
-import { Button, IconButton } from '@/ui/button'
+import { Button } from '@/ui/button'
 import { EmptyState, Spinner } from '@/ui/feedback'
-import { GitBranch, Search, X } from '@/ui/icons'
+import { ChevronRight, GitBranch } from '@/ui/icons'
 import { RowLink } from '@/ui/link'
 import { Floating } from '@/ui/menu'
 import { cls, shared } from '@/ui/styles'
 import { color, radius, text } from '@/ui/tokens.stylex'
-import { type CommitForm, picksOf } from '@/workspace/changes-panel'
-import { LineCounts } from '@/ui/line-counts'
+import type { CommitForm } from '@/workspace/changes-panel'
 import { uncommittedPaths } from '@/workspace/use-file-change'
+import { CommitFiles } from './commit-files'
 import { type GraphRow, layOut } from './graph'
+import { HistorySearch } from './history-search'
 import { personOf } from './person'
 
+/** Too little room for both sides, so only one of them shows. */
+const narrow = '@media (max-width: 800px)'
+
 const styles = stylex.create({
-  box: { display: 'flex', flexDirection: 'column', width: 520, maxWidth: '92vw', height: 420, maxHeight: 'inherit', outline: 'none' },
-  search: { display: 'flex', alignItems: 'center', gap: 8, height: 40, flexShrink: 0, paddingInline: 12, borderBottomWidth: 1, borderColor: color.line, color: color.ink3 },
-  input: { flexGrow: 1, minWidth: 0, height: '100%', color: color.ink, outline: 'none', '::-webkit-search-cancel-button': { display: 'none' } },
-  only: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, maxWidth: 220, height: 24, paddingInlineStart: 8, borderRadius: radius.inner, backgroundColor: color.pressed, color: color.ink2, fontSize: text.small },
+  box: { display: 'flex', width: { default: 900, [narrow]: 520 }, maxWidth: '92vw', height: 520, maxHeight: 'inherit', overflow: 'hidden', borderRadius: radius.float, outline: 'none' },
+  side: { display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, minHeight: 0 },
+  detail: { display: 'flex', flexDirection: 'column', width: { default: 'min(380px, 42%)', [narrow]: '100%' }, flexShrink: 0, minHeight: 0, overflowY: 'auto', borderInlineStartWidth: { default: 1, [narrow]: 0 }, borderColor: color.line },
+  /** The side that isn't shown when there is room for one. */
+  behind: { display: { default: 'flex', [narrow]: 'none' } },
+  back: { display: { default: 'none', [narrow]: 'flex' }, flexShrink: 0, padding: 6, borderBottomWidth: 1, borderColor: color.line },
+  backIcon: { rotate: '180deg' },
   list: { flexGrow: 1, minHeight: 0, overflow: 'auto', padding: 4, outline: 'none' },
   row: { display: 'flex', alignItems: 'center', height: 30, borderRadius: radius.control, cursor: 'default', userSelect: 'none', outline: 'none' },
   content: { display: 'flex', alignItems: 'center', gap: 8, height: '100%', minWidth: 0, paddingInlineEnd: 8 },
@@ -68,28 +74,6 @@ export type WorkingCopy = {
   form: CommitForm
 }
 
-/** What the next commit would be called: what was typed, or a draft of it. */
-function useDescription(slug: string, { session, form }: WorkingCopy) {
-  const renames = new Map(session.changes.flatMap((c) => (c.kind === 'renamed' ? [[c.path, c.from] as const] : [])))
-  const { picked } = picksOf(session, renames, form)
-  const typed = firstLine(form.typed)
-  const { text } = useDraftedDescription({ slug, session, paths: typed ? [] : picked })
-  return { typed, draft: firstLine(text) }
-}
-
-type LogCommit = Extract<LogEntry, { kind: 'commit' }>
-
-const firstLine = (text: string | null) => text?.trim().split('\n')[0] ?? ''
-
-function WorkingTitle({ slug, working }: { slug: string; working: WorkingCopy }) {
-  const { typed, draft } = useDescription(slug, working)
-  return (
-    <span title={typed || draft || undefined} {...stylex.props(shared.grow, shared.truncate, !typed && !!draft && styles.quiet)}>
-      {typed || draft || 'Uncommitted changes'}
-    </span>
-  )
-}
-
 const WORKING_COPY = 'working-copy'
 
 type Props = {
@@ -99,70 +83,96 @@ type Props = {
   /** A `BranchButton` or `CommitButton`. */
   trigger: ReactNode
   /** Null while it is closed. */
-  about: HistoryAbout | null
-  onAbout: (about: HistoryAbout | null) => void
+  filters: HistoryFilter[] | null
+  onFilters: (filters: HistoryFilter[]) => void
+  onOpenChange: (isOpen: boolean) => void
   query: string
   onQuery: (query: string) => void
   /** Listed above the commits. Null while not editing. */
   working: WorkingCopy | null
-  /** Of one file, if its history is what is open. */
-  onOpenWorking: (path?: string) => void
-  hrefOfWorking: (path?: string) => string
+  /** The files and message of the next commit. Null while there is nothing to commit. */
+  changes: ((autoFocus: boolean) => ReactNode) | null
+  /** Whether `changes` is what the list shows the files of. */
+  isCommitting: boolean
+  onCommitting: (isCommitting: boolean) => void
+  hrefOfWorking: string
   /** The entry open in a tab. */
   selected?: string
-  /** With every name the file has had, if these are a file's. */
-  onOpen: (entry: LogEntry, names: string[]) => void
-  hrefOf: (id: string) => string
+  /** `paths` are the files to show first. */
+  onOpen: (entry: LogEntry, paths: string[]) => void
+  hrefOf: (id: string, path?: string) => string
 }
 
-/** The commits, opened from what the bottom bar says is on screen. */
-export function HistoryMenu({ about, onAbout, trigger, ...list }: Props) {
+/** The commits, and beside them the files of one of them or of the next one. */
+export function HistoryMenu({ filters, onOpenChange, trigger, ...list }: Props) {
   return (
-    <DialogTrigger isOpen={about !== null} onOpenChange={(isOpen) => onAbout(isOpen ? { kind: 'all' } : null)}>
+    <DialogTrigger isOpen={filters !== null} onOpenChange={onOpenChange}>
       {trigger}
       <Floating placement="bottom end">
         <Dialog aria-label="History" className={cls(styles.box)}>
-          {about && <Commits {...list} about={about} onAll={() => onAbout({ kind: 'all' })} onClose={() => onAbout(null)} />}
+          {filters && <Commits {...list} filters={filters} onClose={() => onOpenChange(false)} />}
         </Dialog>
       </Floating>
     </DialogTrigger>
   )
 }
 
-type CommitsProps = Omit<Props, 'about' | 'onAbout' | 'trigger'> & { about: HistoryAbout; onAll: () => void; onClose: () => void }
+type CommitsProps = Omit<Props, 'filters' | 'onOpenChange' | 'trigger'> & { filters: HistoryFilter[]; onClose: () => void }
 
-function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, hrefOfWorking, selected, onAll, onClose, onOpen, hrefOf }: CommitsProps) {
-  const q = useDeferredValue(query.trim())
-  const log = useInfiniteQuery({ ...logQuery(slug, about, q), placeholderData: keepPreviousData })
+function Commits({ slug, branch, filters, onFilters, query, onQuery, working, changes, isCommitting, onCommitting, hrefOfWorking, selected, onClose, onOpen, hrefOf }: CommitsProps) {
+  const [words, setWords] = useState(query)
+  const q = useDeferredValue(words.trim())
+  const log = useInfiniteQuery({ ...logQuery(slug, filters, q), placeholderData: keepPreviousData })
   // Something new shifts the pages after it, which can repeat an entry.
   const entries = useMemo(() => [...new Map(log.data?.pages.flatMap((page) => page.entries).map((entry) => [entry.id, entry])).values()], [log.data])
   const list = useRef<HTMLDivElement>(null)
-  const open = (entry: LogEntry) => {
+  const input = useRef<HTMLInputElement>(null)
+  /** The entry whose files are shown, until then the one open in a tab or the newest. */
+  const [chosen, setChosen] = useState<string | null>(null)
+  // Someone who searched is still typing there when the search is cleared.
+  const [hasSearched, setHasSearched] = useState(false)
+  const [isDetailShown, setIsDetailShown] = useState(isCommitting)
+  const open = (entry: LogEntry, path?: string) => {
     onClose()
-    onOpen(entry, names)
+    onOpen(entry, path ? [path] : places.length > 0 ? filesAbout(entry).map((file) => file.path) : [])
+  }
+  const choose = (entry: LogEntry) => {
+    setChosen(entry.id)
+    setIsDetailShown(true)
+    if (isCommitting) onCommitting(false)
+  }
+  const chooseWorking = () => {
+    if (!changes) return
+    setHasSearched(false)
+    setIsDetailShown(true)
+    onCommitting(true)
   }
 
-  // Like a commit, it is listed when it matches: any search is for commits, and a file's or folder's history has only what changed it.
-  const isAll = about.kind === 'all'
-  const isAbout = (changed: string) => isAll || (about.kind === 'folder' ? changed.startsWith(`${about.path}/`) : changed === about.path)
+  // Like a commit, it is listed when it matches: any search is for commits, as is someone's work, and a file's or folder's history has only what changed it.
+  const isAll = filters.length === 0
+  const places = filters.filter((filter) => filter.kind !== 'person')
+  const isAbout = (changed: string) => places.length === 0 || places.some(({ kind, path }) => (kind === 'folder' ? changed.startsWith(`${path}/`) : changed === path))
   const names = log.data?.pages[0].names ?? []
-  /** What a commit did to what the history is of, summed. */
-  const linesOf = ({ files, lines, path: name }: LogCommit) => {
+  /** The files of an entry that the history is of. */
+  const filesAbout = (entry: LogEntry) => {
+    const files = filesOf(entry)
+    if (places.length === 0) return files
+    // A name from another time can be another file's here, so a commit says which it had.
+    const paths = entry.kind === 'commit' ? entry.paths : names
     // A commit that moves the file away can put another one in its place.
-    const shown = name ? [files.find((file) => file.path === name) ?? files.find((file) => file.kind === 'renamed' && file.from === name)] : files.filter((file) => isAbout(file.path) || (file.kind === 'renamed' && isAbout(file.from)))
-    const counts = shown.flatMap((file) => (file && lines[file.path]) ?? [])
-    return totalLines(counts)
+    const followed = paths.map((name) => files.find((file) => file.path === name) ?? files.find((file) => file.kind === 'renamed' && file.from === name))
+    const folders = places.filter((place) => place.kind === 'folder')
+    const isInside = (path: string) => folders.some((folder) => path.startsWith(`${folder.path}/`))
+    return files.filter((file) => followed.includes(file) || isInside(file.path) || (file.kind === 'renamed' && isInside(file.from)))
   }
-  const top = working && !q && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap((c) => (c.kind === 'renamed' ? c.from : []))].some(isAbout)) ? working : null
+  const top = working && !q && places.length === filters.length && (isAll || [...uncommittedPaths(working.session), ...working.session.changes.flatMap((c) => (c.kind === 'renamed' ? c.from : []))].some(isAbout)) ? working : null
   // What is left out between the found ones would make the lines untrue.
   const graph = !q && isAll ? layOut(entries, top?.session.main_commit, log.hasNextPage) : undefined
   const lanes = Math.max(2, ...(graph?.rows.map((row) => Math.max(row.lane, ...row.above, ...row.below) + 1) ?? []))
   const width = laneX(lanes - 1) + 6
   const newest = graph && entries.find((entry) => entry.kind === 'commit' && !entry.aside)?.id
-  const openWorking = () => {
-    onClose()
-    onOpenWorking(about.kind === 'file' ? about.path : undefined)
-  }
+  const isWorkingShown = isCommitting && !!top && !!changes
+  const shown = isWorkingShown ? undefined : (entries.find((entry) => entry.id === chosen) ?? entries.find((entry) => entry.id === selected) ?? entries[0])
 
   function workingRow(working: WorkingCopy) {
     const paths = uncommittedPaths(working.session)
@@ -171,15 +181,15 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
       <GridListItem
         id={WORKING_COPY}
         textValue={title}
-        onAction={openWorking}
-        className={(s) => cls(styles.row, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusRow)}
+        onAction={chooseWorking}
+        className={(s) => cls(styles.row, s.isHovered && !!changes && styles.hovered, isWorkingShown && styles.selected, s.isFocusVisible && shared.focusRow)}
       >
-        <RowLink href={hrefOfWorking(about.kind === 'file' ? about.path : undefined)} styles={[shared.grow, styles.content]}>
+        <RowLink href={hrefOfWorking} styles={[shared.grow, styles.content]}>
           <svg aria-hidden width={width} height={30} fill="none" stroke="currentColor" strokeWidth={1.5} {...stylex.props(styles.graph, styles.working)}>
             {graph?.hasLine && <path d={`M${laneX(graph.start)} 19V30`} />}
             <circle cx={laneX(graph?.start ?? 0)} cy={15} r={4} />
           </svg>
-          {paths.length > 0 ? <WorkingTitle slug={slug} working={working} /> : <span {...stylex.props(shared.grow, shared.truncate, styles.quiet)}>{title}</span>}
+          <span {...stylex.props(shared.grow, shared.truncate, paths.length === 0 && styles.quiet)}>{title}</span>
           {paths.length > 0 && isAll && <span {...stylex.props(styles.count)}>{paths.length === 1 ? '1 file' : `${paths.length} files`}</span>}
         </RowLink>
       </GridListItem>
@@ -194,8 +204,8 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
         key={entry.id}
         id={entry.id}
         textValue={entry.summary}
-        onAction={() => open(entry)}
-        className={(s) => cls(styles.row, s.isHovered && styles.hovered, entry.id === selected && styles.selected, s.isFocusVisible && shared.focusRow)}
+        onAction={() => choose(entry)}
+        className={(s) => cls(styles.row, s.isHovered && styles.hovered, entry.id === shown?.id && styles.selected, s.isFocusVisible && shared.focusRow)}
       >
         <RowLink href={hrefOf(entry.id)} styles={[shared.grow, styles.content]}>
           <Graph entry={entry} row={graph?.rows[i]} width={width} />
@@ -206,7 +216,6 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
               <span {...stylex.props(shared.truncate)}>{name}</span>
             </span>
           ))}
-          {entry.kind === 'commit' && <LineCounts {...linesOf(entry)} />}
           <Avatar person={personOf(entry.author)} size={16} />
           <span title={`${entry.author.name}, ${dayName(at)} at ${timeOfDay(at)}`} {...stylex.props(styles.when)}>
             {shortTime(at)}
@@ -261,34 +270,42 @@ function Commits({ slug, branch, about, query, onQuery, working, onOpenWorking, 
 
   return (
     <>
-      <SearchField
-        aria-label="Find a commit"
-        autoFocus
-        value={query}
-        onChange={onQuery}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') list.current?.querySelector<HTMLElement>('[role=row]')?.focus()
-          else if (e.key === 'Enter' && top) openWorking()
-          else if (e.key === 'Enter' && entries[0] && !log.isPlaceholderData) open(entries[0])
-          // React Aria's own Escape would only empty the box.
-          else if (e.key === 'Escape') onClose()
-        }}
-        className={cls(styles.search)}
-      >
-        <Search size={15} />
-        {!isAll && (
-          <span {...stylex.props(styles.only)}>
-            <span title={about.path} {...stylex.props(shared.truncate)}>
-              {about.path.split('/').at(-1)}
-            </span>
-            <IconButton slot={null} label="Show every commit" size="sm" onPress={onAll}>
-              <X size={11} />
-            </IconButton>
-          </span>
-        )}
-        <Input placeholder="Find by words, person, file or commit" className={cls(styles.input)} />
-      </SearchField>
-      {found()}
+      <div {...stylex.props(styles.side, isDetailShown && styles.behind)}>
+        <HistorySearch
+          slug={slug}
+          input={input}
+          autoFocus={!isWorkingShown}
+          filters={filters}
+          onFilters={(filters) => {
+            setHasSearched(true)
+            onFilters(filters)
+          }}
+          query={query}
+          onQuery={(query) => {
+            setHasSearched(true)
+            onQuery(query)
+          }}
+          onWords={setWords}
+          onArrowDown={() => list.current?.querySelector<HTMLElement>('[role=row]')?.focus()}
+          onEnter={() => {
+            if (isWorkingShown) chooseWorking()
+            else if (shown && !log.isPlaceholderData) open(shown)
+          }}
+          onClose={onClose}
+        >
+          {found()}
+        </HistorySearch>
+      </div>
+      {/* A checkbox keeps the keys pressed on it to itself, Escape too. */}
+      <div role="group" aria-label={isWorkingShown ? 'Changes' : 'Commit'} onKeyDownCapture={(e) => e.key === 'Escape' && !e.nativeEvent.isComposing && onClose()} {...stylex.props(styles.detail, !isDetailShown && styles.behind)}>
+        <div {...stylex.props(styles.back)}>
+          <Button size="sm" variant="ghost" onPress={() => setIsDetailShown(false)}>
+            <ChevronRight size={14} {...stylex.props(styles.backIcon)} />
+            History
+          </Button>
+        </div>
+        {isWorkingShown ? changes(!hasSearched) : shown && <CommitFiles key={shown.id} slug={slug} entry={shown} hrefOf={(path) => hrefOf(shown.id, path)} onOpen={(path) => open(shown, path)} />}
+      </div>
     </>
   )
 }

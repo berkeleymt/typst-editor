@@ -50,8 +50,11 @@ const named = (lines: { line: number; text: string }[]): Conflict[] =>
 /** Takes the markers of a conflict away, and the lines that aren't kept. */
 function settle(view: EditorView, conflict: Conflict, keep: Keep) {
   const { doc } = view.state
-  const gone = conflict.filter(({ is }) => (is === 'mine' || is === 'theirs' ? keep !== 'both' && keep !== is : true))
-  const changes = gone.map(({ line }) => ({ from: doc.line(line).from, to: line < doc.lines ? doc.line(line + 1).from : doc.length }))
+  // The markers are never kept.
+  const kept: string[] = keep === 'both' ? ['mine', 'theirs'] : [keep]
+  const gone = conflict.filter(({ is }) => !kept.includes(is)).map(({ line }) => doc.line(line))
+  // With the line's break, which the last line of the text doesn't have.
+  const changes = gone.map(({ from, to }) => ({ from, to: Math.min(to + 1, doc.length) }))
   asOwnStep(view, () => view.dispatch({ changes, userEvent: 'conflict' }))
 }
 
@@ -125,7 +128,11 @@ const looks = {
   theirs: line('cm-conflictTheirs'),
   close: line('cm-conflictMarker cm-conflictTheirs'),
 }
-const buttons = { mine: Decoration.widget({ widget: new Buttons('mine'), side: 1 }), theirs: Decoration.widget({ widget: new Buttons('theirs'), side: 1 }) }
+/** The buttons for each side are at the end of the marker that the side is next to. */
+const buttons: Partial<Record<Conflict[number]['is'], Decoration>> = {
+  open: Decoration.widget({ widget: new Buttons('mine'), side: 1 }),
+  close: Decoration.widget({ widget: new Buttons('theirs'), side: 1 }),
+}
 
 function drawn(state: EditorState): DecorationSet {
   const { doc, readOnly } = state
@@ -134,8 +141,7 @@ function drawn(state: EditorState): DecorationSet {
     for (const { line, is } of conflict) {
       const { from, to } = doc.line(line)
       all.push(looks[is].range(from))
-      if (!readOnly && is === 'open') all.push(buttons.mine.range(to))
-      if (!readOnly && is === 'close') all.push(buttons.theirs.range(to))
+      if (!readOnly && buttons[is]) all.push(buttons[is].range(to))
     }
   }
   return Decoration.set(all, true)

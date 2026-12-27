@@ -64,7 +64,7 @@ test('clicking a mark shows the change, and reverting it leaves the others', asy
 
   await alice.clickMark(1)
   expect(await alice.openedChange()).toEqual({ before: ['One'], after: ['One more'] })
-  await expect(alice.page.locator('.cm-newText')).toHaveText(' more')
+  await expect(alice.page.locator('.cm-diff-added .cm-diff-word')).toHaveText(' more')
   await alice.clickMark(1)
   await expect(revert).toBeHidden()
 
@@ -106,15 +106,15 @@ test('reverting the last change puts the final newline back too', async ({ start
 })
 
 test('reverting at the end of the file leaves blank lines alone', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'One\n\n', 'gone.typ': 'One\nTwo\n\n' }, 'Alice')
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\n\n', 'gone.typ': 'One\nTwo\n\n' }, 'Alice')
   const revert = alice.page.getByRole('button', { name: 'Revert' })
   await alice.open('main.typ')
   await alice.typeAtEndOf(1, '!')
-  await alice.typeAtEndOf(3, 'Extra')
+  await alice.typeAtEndOf(4, 'Extra')
   await alice.clickMark(2)
   expect(await alice.openedChange()).toEqual({ before: [], after: ['Extra'] })
   await revert.click()
-  await expect.poll(() => alice.savedText('main.typ')).toBe('One!\n\n')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('One!\nTwo\n\n')
   expect(await alice.markedLines()).toEqual(['1 changed'])
 
   await alice.open('gone.typ')
@@ -127,6 +127,19 @@ test('reverting at the end of the file leaves blank lines alone', async ({ start
   await expect.poll(() => alice.savedText('gone.typ')).toBe('One!\nTwo\n\n')
 })
 
+test('changes with one blank line between them are one', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\n\nTwo\n\nThree\nFour\nFive\n' }, 'Alice')
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  await alice.typeAtEndOf(3, '!')
+  await alice.typeAtEndOf(6, '!')
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '2 changed', '3 changed', '6 changed'])
+  await alice.clickMark(1)
+  expect(await alice.openedChange()).toEqual({ before: ['One', '', 'Two'], after: ['One!', '', 'Two!'] })
+  await alice.page.getByRole('button', { name: 'Revert' }).click()
+  await expect.poll(() => alice.savedText('main.typ')).toBe('One\n\nTwo\n\nThree\nFour!\nFive\n')
+})
+
 test('an open change stays open while any of it is left', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\n' }, 'Alice')
   await alice.open('main.typ')
@@ -134,12 +147,12 @@ test('an open change stays open while any of it is left', async ({ startSession 
   await alice.typeAtEndOf(2, '!')
   await alice.clickMark(1)
   expect(await alice.openedChange()).toEqual({ before: ['One', 'Two'], after: ['One!', 'Two!'] })
-  await alice.deleteLastCharacters(1, 1)
+  await alice.deleteLastCharacters(3, 1)
   await expect.poll(() => alice.openedChange()).toEqual({ before: ['Two'], after: ['Two!'] })
 })
 
 test('fewer lines in place of others are marked as one change, apart from lines deleted after them', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'A\nB1\nB2\nB3\n\nGone\nEnd' }, 'Alice')
+  const [alice] = await startSession({ 'main.typ': 'A\nB1\nB2\nB3\nKept\nGone\nEnd' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
   await alice.deleteLastCharacters(6, '\nGone'.length)
@@ -150,7 +163,7 @@ test('fewer lines in place of others are marked as one change, apart from lines 
   await expect.poll(() => alice.openedChange()).toEqual({ before: ['B1', 'B2', 'B3'], after: ['New'] })
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press("Control+'")
-  await expect.poll(() => alice.openedChange()).toEqual({ before: ['Gone'], after: [] })
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['B1', 'B2', 'B3', 'Gone'], after: ['New'] })
 })
 
 test('typing deleted lines back closes only their change', async ({ startSession }) => {
@@ -168,133 +181,244 @@ test('typing deleted lines back closes only their change', async ({ startSession
   await expect.poll(() => alice.markedLines()).toEqual(['5 removed'])
 })
 
-test('the original lines in an open change can be selected and copied', async ({ startSession }) => {
+test('deleted lines in an open change can be selected and copied, and typing leaves them alone', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\n' }, 'Alice', 'Bob')
   const { page } = alice
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-  await alice.open('main.typ')
-  await bob.open('main.typ')
-  await bob.typeAtEndOf(5, '!')
-  await expect(alice.content).toContainText('Five!')
+  await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await alice.deleteLastCharacters(3, '\nTwo\nThree'.length)
   await alice.clickMark(1)
-  const old = page.locator('.cm-oldLine')
+  const old = page.locator('.cm-line.cm-diff-removed')
   await expect(old).toHaveText(['Two', 'Three'])
-  const edge = async (n: number, side: 'left' | 'right') => {
-    const box = await old.nth(n).evaluate((line) => {
-      const range = document.createRange()
-      range.selectNodeContents(line)
-      const { left, right, top, height } = range.getBoundingClientRect()
-      return { left, right, y: top + height / 2 }
-    })
-    return [box[side], box.y] as const
+  const copied = async () => {
+    await page.keyboard.press('ControlOrMeta+c')
+    return page.evaluate(() => navigator.clipboard.readText())
   }
-  /** Drags across the first two of the lines. */
-  const select = async (expected: string) => {
-    await page.mouse.move(...(await edge(0, 'left')))
-    await page.mouse.down()
-    await page.mouse.move(...(await edge(1, 'right')), { steps: 5 })
-    await page.mouse.up()
-    expect(await page.evaluate(() => String(getSelection()).trim())).toBe(expected)
-  }
-  await page.waitForTimeout(300)
-  await select('Two\nThree')
+
+  // With the keyboard, from the line above.
+  await alice.goToEndOf(1)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+End')
   // Someone else typing leaves the selection alone.
   await bob.typeAtEndOf(3, '!')
-  await expect(alice.content).toContainText('Five!!')
-  await page.keyboard.press('ControlOrMeta+c')
-  expect((await page.evaluate(() => navigator.clipboard.readText())).trim()).toBe('Two\nThree')
+  await expect(alice.content).toContainText('Five!')
+  expect(await copied()).toBe('Two\nThree')
 
-  // The cursor is elsewhere, so keys must not edit there.
-  const text = await alice.text()
-  for (const key of ['ArrowLeft', 'Backspace', 'Delete', 'Enter', 'x', 'ControlOrMeta+a', 'Backspace']) await page.keyboard.press(key)
-  expect(await alice.text()).toBe(text)
+  for (const key of ['x', 'Backspace', 'Enter']) await page.keyboard.press(key)
+  await expect(old).toHaveText(['Two', 'Three'])
+  await expect.poll(() => alice.savedText('main.typ')).toBe('One\nFour\nFive!\n')
 
-  await page.keyboard.press('Escape')
-  await expect(old).toHaveCount(0)
-  await page.keyboard.type('?')
-  await expect(alice.content).toContainText('One?')
+  // With the mouse.
+  await old.first().dblclick({ position: { x: 12, y: 10 } })
+  expect(await copied()).toBe('Two')
 
-  await alice.clickMark(1)
-  await old.last().click()
-  await page.keyboard.type('?')
-  await expect(alice.content).toContainText('One??')
-
-  // Typing reaches the text again after closing it from its bar, too.
-  await select('One\nTwo')
-  await page.locator('.cm-oldBar').click()
-  await expect(old).toHaveCount(0)
-  await page.keyboard.type('?')
-  await expect(alice.content).toContainText('One???')
+  // Only the text that is there comes along from a selection that has some of it.
+  await page.keyboard.press('ControlOrMeta+a')
+  expect(await copied()).toBe('One\nFour\nFive!\n')
 })
 
-test('original lines stay selected while someone else edits the lines that replaced them', async ({ startSession }) => {
-  const [alice, bob] = await startSession({ 'main.typ': 'Start\nred green blue\nEnd\n' }, 'Alice', 'Bob')
-  const { page } = alice
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-  await alice.open('main.typ')
-  await bob.open('main.typ')
-  await alice.deleteLastCharacters(2, 'blue'.length)
-  await alice.typeAtEndOf(2, 'pink')
-  await expect(bob.content).toContainText('pink')
-  await alice.clickMark(1)
-  const old = page.locator('.cm-oldLine')
-  await expect(old).toHaveText('red green blue')
-  await expect(page.locator('.cm-oldText')).toHaveText('blue')
-  await old.dblclick({ position: { x: 45, y: 10 } })
-  const selected = () => page.evaluate(() => String(getSelection()).trim())
-  expect(await selected()).toBe('green')
-
-  // Too little is the same now for the words that differ to be picked out, so the lines are drawn again.
-  await bob.deleteLastCharacters(2, 'green pink'.length)
-  await expect(page.locator('.cm-oldText')).toHaveCount(0)
-  expect(await selected()).toBe('green')
-  await page.keyboard.press('ControlOrMeta+c')
-  expect((await page.evaluate(() => navigator.clipboard.readText())).trim()).toBe('green')
-
-  // Closing it from afar gives the text the focus back.
-  await bob.typeAtEndOf(2, 'green blue')
-  await expect(old).toHaveCount(0)
-  await page.keyboard.type('!')
-  await expect(alice.content).toContainText('!')
-})
-
-test('Escape closes an open change', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'one\ntwo\n' }, 'Alice')
+test('Escape closes the open changes of a file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree\n' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  await alice.typeAtEndOf(1, '!')
-  const opened = { before: ['one'], after: ['one!'] }
-  const closed = { before: [], after: [] }
+  await alice.replace('main.typ', 'one!\ntwo\nthree!\n')
+  await expect.poll(() => alice.markedLines()).toEqual(['1 changed', '3 changed'])
+  await alice.goToEndOf(2)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  const openBoth = async () => {
+    await page.keyboard.press("ControlOrMeta+Shift+'")
+    await expect(removed).toHaveText(['one', 'three'])
+  }
 
-  await page.evaluate(() => (document.activeElement as HTMLElement).blur())
-  await alice.clickMark(1)
-  await expect.poll(() => alice.openedChange()).toEqual(opened)
+  await openBoth()
   await page.keyboard.press('Escape')
-  await expect.poll(() => alice.openedChange()).toEqual(closed)
+  await expect(removed).toHaveCount(0)
 
-  await alice.clickMark(1)
-  await page.getByRole('button', { name: 'Revert' }).focus()
+  // From a selection in the removed text too.
+  await openBoth()
+  await removed.first().dblclick()
   await page.keyboard.press('Escape')
-  await expect.poll(() => alice.openedChange()).toEqual(closed)
+  await expect(removed).toHaveCount(0)
+
+  await openBoth()
+  await page.getByRole('button', { name: 'Revert' }).first().focus()
+  // Its tooltip is closed first.
+  await expect(page.getByRole('tooltip')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('tooltip')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(removed).toHaveCount(0)
+  await expect(alice.content).toBeFocused()
 
   // Find is closed first.
-  await alice.clickMark(1)
+  await openBoth()
   await page.keyboard.press('Control+f')
   await page.locator('.cm-line').first().click()
   await page.keyboard.press('Escape')
   await expect(page.locator('.cm-search')).toHaveCount(0)
-  expect(await alice.openedChange()).toEqual(opened)
+  await expect(removed).toHaveCount(2)
   await page.keyboard.press('Escape')
-  await expect.poll(() => alice.openedChange()).toEqual(closed)
+  await expect(removed).toHaveCount(0)
 
+  // Vim leaves its mode first.
   await alice.toggleVim()
+  await alice.content.click()
+  for (const mode of ['i', 'v']) {
+    await openBoth()
+    await page.keyboard.press(mode)
+    await page.keyboard.press('Escape')
+    await expect(removed).toHaveCount(2)
+    await page.keyboard.press('Escape')
+    await expect(removed).toHaveCount(0)
+  }
+})
+
+test('Escape leaves changes open where they are open at first', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('main.typ')
+  await alice.typeAtEndOf(1, '!')
+  const panel = await alice.openChanges()
+  await panel.getByRole('row', { name: 'main.typ', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('textbox', { name: 'Uncommitted changes' })).toBeVisible()
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  await removed.click()
+  await page.keyboard.press('Escape')
+  await expect(removed).toHaveText(['one'])
+})
+
+test('duplicating and deleting lines around a removed one leaves it out', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'a1\na2\na3\na4\n' }, 'Alice')
+  const { page } = alice
+  const start = 'a1\na3\na4\n'
+  await alice.open('a.typ')
+  await alice.replace('a.typ', start)
   await alice.clickMark(1)
-  await page.keyboard.press('i')
-  await page.keyboard.press('Escape')
-  await expect.poll(() => alice.openedChange()).toEqual(opened)
-  await page.keyboard.press('Escape')
-  await expect.poll(() => alice.openedChange()).toEqual(closed)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  await expect(removed).toHaveText(['a2'])
+  const goTo = (text: string) => alice.content.locator('.cm-line').filter({ hasText: text }).first().click()
+  const saved = (text: string) => expect.poll(() => alice.savedText('a.typ')).toBe(text)
+  const undo = async () => {
+    await page.keyboard.press('ControlOrMeta+z')
+    await saved(start)
+    await expect(removed).toHaveText(['a2'])
+  }
+
+  for (const key of ['ArrowDown', 'ArrowUp']) {
+    await goTo('a1')
+    await page.keyboard.press('Home')
+    for (const more of ['ArrowDown', 'ArrowDown', 'End']) await page.keyboard.press(`Shift+${more}`)
+    await page.keyboard.press(`Shift+Alt+${key}`)
+    await saved('a1\na3\na1\na3\na4\n')
+    await undo()
+  }
+
+  await goTo('a2')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+End')
+  await page.keyboard.press('Shift+Alt+ArrowDown')
+  await saved('a1\na3\na3\na4\n')
+  await undo()
+
+  await goTo('a1')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+End')
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na1\na3\na4\n')
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na1\na1\na3\na4\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('a1\na1\na3\na4\n')
+  await undo()
+
+  // Selected from the end of a line, only that place is left.
+  await goTo('a1')
+  await page.keyboard.press('End')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na1\na3\na4\n')
+  await page.keyboard.type('X')
+  await saved('a1X\na1\na3\na4\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('a1\na1\na3\na4\n')
+  await undo()
+
+  // Whole lines, with a cursor in the line below them.
+  await goTo('a1')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await removed.click({ modifiers: ['ControlOrMeta'] })
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na1\na3\na4\n')
+  await page.keyboard.type('X')
+  await saved('X\na1\na3\na4\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('a1\na1\na3\na4\n')
+  await undo()
+
+  await removed.click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await alice.content.locator('.cm-line').filter({ hasText: 'a3' }).click({ modifiers: ['ControlOrMeta'] })
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na3\na3\na4\n')
+  await page.keyboard.type('X')
+  await saved('a1\na3X\na3\na4\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('a1\na3\na3\na4\n')
+  await undo()
+
+  // A cursor of its own in the removed line stays there.
+  await goTo('a1')
+  await page.keyboard.press('Home')
+  await removed.click({ modifiers: ['ControlOrMeta'] })
+  await page.keyboard.press('Shift+Alt+ArrowUp')
+  await saved('a1\na1\na3\na4\n')
+  await page.keyboard.type('X')
+  await saved('Xa1\na1\na3\na4\n')
+  await page.keyboard.press('ControlOrMeta+z')
+  await saved('a1\na1\na3\na4\n')
+  await undo()
+
+  await goTo('a3')
+  await page.keyboard.press('ControlOrMeta+Shift+k')
+  await saved('a1\na4\n')
+  await undo()
+})
+
+test('a whole line that was duplicated down stays selected with its line break', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'a1\na2\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await alice.goToEndOf(1)
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+ArrowDown')
+  await page.keyboard.press('Shift+Alt+ArrowDown')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('a1\na1\na2\n')
+  await page.keyboard.press('Backspace')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('a1\na2\n')
+})
+
+test('duplicating a blank line below a removed one leaves that out', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'a1\na2\n\na3\n' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await alice.replace('a.typ', 'a1\n\na3\n')
+  await alice.clickMark(1)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  for (const [key, after] of [['ArrowDown', 'a1\n\n\na3\n'], ['ArrowUp', 'a1\n\n\n\na3\n']]) {
+    await removed.click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Shift+ArrowDown')
+    await page.keyboard.press('Shift+ArrowDown')
+    await page.keyboard.press(`Shift+Alt+${key}`)
+    await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+  }
 })
 
 test('an open change closes when the default branch gets it too', async ({ startSession, server }) => {
@@ -325,9 +449,50 @@ test('with every change open, each is closed, reverted and followed on its own',
   await expect.poll(() => alice.openedChange()).toEqual({ before: ['One', 'Five'], after: ['One!', 'Five!'] })
   await bob.typeAtEndOf(5, '?')
   await expect.poll(() => alice.openedChange()).toEqual({ before: ['One', 'Five'], after: ['One!', 'Five!?'] })
-  await alice.page.locator('.cm-oldBar').first().click()
-  await expect.poll(() => alice.openedChange()).toEqual({ before: ['Five'], after: ['Five!?'] })
-  // A mark shows its change alone.
   await alice.clickMark(1)
-  await expect.poll(() => alice.openedChange()).toEqual({ before: ['One'], after: ['One!'] })
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['Five'], after: ['Five!?'] })
+  // The others stay as they are.
+  await alice.clickMark(1)
+  await expect.poll(() => alice.openedChange()).toEqual({ before: ['One', 'Five'], after: ['One!', 'Five!?'] })
+})
+
+test('the cursor stays beside the text of a removed line, and jumps come back to the right one', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\nSix', 'other.typ': 'Other' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.replace('main.typ', 'One\nFour\nFive\nSix')
+  await alice.clickMark(1)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  await expect(removed).toHaveText(['Two', 'Three'])
+
+  await alice.toggleVim()
+  await removed.first().click()
+  for (const key of ['Home', 'Shift+End', 'ArrowRight']) await page.keyboard.press(key)
+  // The preview goes by this place too, so it is one in the current text.
+  await expect(page.getByText('Ln 2, Col 1', { exact: true })).toBeVisible()
+  const left = async () => Math.round((await page.locator('.cm-cursor-primary').boundingBox())!.x)
+  const atEnd = await left()
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(left).toBeLessThan(atEnd)
+  expect(atEnd - (await left())).toBeLessThan(20)
+  await alice.toggleVim()
+
+  // Its changes are closed again when it comes back.
+  const files = page.getByRole('treegrid')
+  for (const [path, first] of [
+    ['other.typ', 'Other'],
+    ['main.typ', 'One'],
+  ]) {
+    await files.getByRole('row', { name: path }).click()
+    await expect(page).toHaveURL(new RegExp(path))
+    await expect(page.locator('.cm-line').first()).toHaveText(first)
+  }
+  await alice.clickMark(1)
+  await expect(removed).toHaveCount(2)
+  await page.locator('.cm-line').filter({ hasText: 'Five' }).click()
+  await page.keyboard.press('Control+o')
+  await expect(page).toHaveURL(/other\.typ/)
+  await page.keyboard.press('Control+i')
+  await expect(page.locator('.cm-activeLine')).toHaveText('Five')
 })

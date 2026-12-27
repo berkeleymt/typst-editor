@@ -5,7 +5,7 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use support::App;
+use support::{App, without_ids};
 
 const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n\nFirst line.\n")];
 
@@ -445,16 +445,8 @@ async fn the_workspace_has_one_history() {
         json!({ "id": null, "name": "Outsider" })
     );
     assert_eq!(find("Initial files")["parent"], Value::Null);
-    assert_eq!(
-        title["lines"],
-        json!({ "main.typ": { "added": 1, "removed": 3 } })
-    );
-    assert_eq!(
-        find("Initial files")["lines"]["main.typ"],
-        json!({ "added": 3, "removed": 0 })
-    );
     let one = ada.get(&format!("/api/w/docs/log/{}", remote.head())).await;
-    assert_eq!(one.json()["lines"], title["lines"]);
+    assert_eq!(&one.json(), title);
     let saved: Vec<&Value> = entries
         .as_array()
         .unwrap()
@@ -493,7 +485,7 @@ async fn the_workspace_has_one_history() {
     assert_eq!(all["names"], json!([]));
     let called = |log: &Value| -> Vec<Value> {
         let entries = log["entries"].as_array().unwrap();
-        entries.iter().map(|e| e["path"].clone()).collect()
+        entries.iter().map(|e| e["paths"][0].clone()).collect()
     };
     assert_eq!(
         called(&journal),
@@ -534,6 +526,21 @@ async fn the_workspace_has_one_history() {
     assert_eq!(
         summaries(&log("?path=journal.typ&author=Outsider").await["entries"]),
         ["Add chapters"]
+    );
+    // Any of several files, folders or people, and both of a place and a person.
+    let several = log("?path=notes.typ&path=main.typ&folder=chapters&author=Outsider").await;
+    assert_eq!(summaries(&several["entries"]), ["Add chapters"]);
+    let both = format!("?person={ada_id}&author=Outsider");
+    assert_eq!(
+        summaries(&log(&both).await["entries"]),
+        ["Title", "Edit journal", "Rename notes", "Add chapters"]
+    );
+    let places = log("?path=main.typ&path=journal.typ").await;
+    let places = summaries(&places["entries"]);
+    assert!(
+        ["Title", "Rename notes"]
+            .iter()
+            .all(|summary| places.iter().any(|place| place == summary))
     );
     // The rename is Ada's, but the file's earlier name still comes along.
     assert_eq!(
@@ -755,7 +762,7 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
 
     // They are uncommitted edits; committing them puts main back as it was.
     assert_eq!(
-        session.view().await["changes"],
+        without_ids(&session.view().await["changes"]),
         json!([
             { "path": "main.typ", "kind": "modified" },
             { "path": "new.typ", "kind": "deleted" },
@@ -883,6 +890,32 @@ async fn the_history_shows_other_branches() {
     assert_eq!(summaries(&page["entries"]), ["On main", "Initial files"]);
     assert_eq!(page["entries"][1]["branches"], json!(["same", "trial/two"]));
     ada.get(&file).await.refused(StatusCode::NOT_FOUND);
+}
+
+/// With main renamed, a push to its new name is still listed, with a session
+/// open and without.
+#[tokio::test]
+async fn the_history_shows_other_branches_when_main_is_gone() {
+    let app = App::start().await;
+    let ada = app.staff("ada").await;
+    for name in ["read", "edited"] {
+        let remote = app.workspace(name, FILES).await;
+        let log = format!("/api/w/{name}/log");
+        ada.get(&log).await.expect(StatusCode::OK);
+        if name == "edited" {
+            ada.start_session(name).await;
+        }
+        let start = remote.head();
+        let tip = remote.push("After the rename", &[("main.typ", "= New\n")]);
+        remote.force(start);
+        remote.branch("renamed", tip);
+        remote.delete_branch("main");
+        let listed = support::eventually(async || {
+            let page = ada.get(&log).await.expect(StatusCode::OK).json();
+            summaries(&page["entries"]) == ["After the rename", "Initial files"]
+        });
+        assert!(listed.await, "{name}");
+    }
 }
 
 /// A branch that starts from a commit a merge brought in, which isn't listed,

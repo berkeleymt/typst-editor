@@ -1,22 +1,28 @@
-//! Conflicts that the session's files show. The versions that clash are kept in
-//! a commit that is the open commit's second parent; the markers in a file's
-//! text only show them, so one that someone breaks doesn't end the conflict.
+//! What git has no place for in the open commit itself: which file is which
+//! (see `FileIds`), and the conflicts that the files show. Both are kept in a
+//! commit that is the open commit's second parent. It has the versions that
+//! clash; the markers in a file's text only show them, so one that someone
+//! breaks doesn't end the conflict.
 //!
-//! That commit only depends on what it holds, so the same conflicts are the
-//! same commit.
+//! That commit only depends on what it holds, so typing makes no new one.
 
 use anyhow::{Context, Result, ensure};
-use git2::{Oid, Repository, Signature, Time, Tree};
+use git2::{FileMode, Oid, Repository, Signature, Time, Tree};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    Documents, Entry, Open, editor_signature, file_at, is_folder,
+    Entry, FileIds, Open, editor_signature, empty_tree, file_at, is_folder,
     markers::{first_leftover, has_marker, is_broken, with_conflicts, with_mains},
-    name_after, tree_of, with_entries,
+    tree_of, with_entries,
 };
 
-const HELD: &str = "Conflicts";
+/// The summary of each such commit, and of those from before files had ids.
+const SIDE: &str = "Files";
+const OLD_SIDE: &str = "Conflicts";
+
+/// The blob in it that has the ids.
+const IDS: &str = "files";
 
 /// A conflict in one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,15 +55,21 @@ struct Line {
     is_settled: bool,
 }
 
-/// The conflicts kept in `commit`.
-pub(super) fn read(repo: &Repository, commit: Option<Oid>) -> Result<Vec<Held>> {
-    let Some(commit) = commit else {
-        return Ok(Vec::new());
+/// The ids kept in `commit`; `None` if it is from before files had any.
+pub(super) fn read_ids(repo: &Repository, commit: Oid) -> Result<Option<FileIds>> {
+    let Some((ids, _)) = file_at(&tree_of(repo, commit)?, IDS) else {
+        return Ok(None);
     };
+    let ids = repo.find_blob(ids)?;
+    FileIds::from_text(std::str::from_utf8(ids.content())?).map(Some)
+}
+
+/// The conflicts kept in `commit`.
+pub(super) fn read(repo: &Repository, commit: Oid) -> Result<Vec<Held>> {
     let commit = repo.find_commit(commit)?;
     ensure!(
-        commit.summary()? == Some(HELD),
-        "{} holds no conflicts",
+        [Some(SIDE), Some(OLD_SIDE)].contains(&commit.summary()?),
+        "{} holds no files and conflicts",
         commit.id()
     );
     let tree = commit.tree()?;
@@ -80,13 +92,11 @@ pub(super) fn read(repo: &Repository, commit: Option<Oid>) -> Result<Vec<Held>> 
         .collect()
 }
 
-/// Keeps `held` in a commit; `None` if there are none.
-pub(super) fn write(repo: &Repository, held: &[Held]) -> Result<Option<Oid>> {
-    if held.is_empty() {
-        return Ok(None);
-    }
-    let mut message = format!("{HELD}\n\n");
-    let mut files = Vec::new();
+/// Keeps both in a commit.
+pub(super) fn write(repo: &Repository, ids: &FileIds, held: &[Held]) -> Result<Oid> {
+    let mut message = format!("{SIDE}\n\n");
+    let ids = repo.blob(ids.to_text()?.as_bytes())?;
+    let mut files = vec![(IDS.to_owned(), Some((ids, FileMode::Blob.into())))];
     for (i, held) in held.iter().enumerate() {
         let line = Line {
             path: held.path.clone(),
@@ -105,18 +115,20 @@ pub(super) fn write(repo: &Repository, held: &[Held]) -> Result<Option<Oid>> {
             files.push((format!("{i}/{side}"), entry));
         }
     }
-    let empty = repo.find_tree(repo.treebuilder(None)?.write()?)?;
-    let tree = with_entries(repo, empty, &files)?;
+    let tree = with_entries(repo, empty_tree(repo)?, &files)?;
     let editor = editor_signature()?;
     let sig = Signature::new(editor.name()?, editor.email()?, &Time::new(0, 0))?;
-    Ok(Some(repo.commit(None, &sig, &sig, &message, &tree, &[])?))
+    Ok(repo.commit(None, &sig, &sig, &message, &tree, &[])?)
 }
 
-/// `held` once files have other names. One whose file is gone goes too.
-pub(super) fn renamed(held: Vec<Held>, names: &Documents) -> Vec<Held> {
+/// `held` once the files `before` are `after`. One whose file is no more goes too.
+pub(super) fn renamed(held: Vec<Held>, before: &FileIds, after: &FileIds) -> Vec<Held> {
     held.into_iter()
         .filter_map(|held| {
-            let path = name_after(names, &held.path)?;
+            let Some(id) = before.at(&held.path) else {
+                return Some(held);
+            };
+            let path = after.names(id)?.path.clone().unwrap_or(held.path);
             Some(Held { path, ..held })
         })
         .collect()
@@ -211,10 +223,9 @@ pub(super) fn updated(repo: &Repository, held: Vec<Held>, ours: &Tree) -> Vec<He
             Some(versions) if held.is_settled => {
                 !has_marker(&versions, &held.name, &text(repo, now?)?)
             }
-            Some(_) => {
-                now?;
-                held.left(repo, ours).is_none()
-            }
+            // A file that is no text any more has no markers left.
+            Some(versions) => text(repo, now?)
+                .is_none_or(|now| first_leftover(&versions, &held.name, &now).is_none()),
             None => {
                 held.left(repo, ours)?;
                 false

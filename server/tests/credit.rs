@@ -77,17 +77,17 @@ async fn renaming_and_deleting_earn_credit() {
     };
 
     graces.rename("a.typ", "renamed.typ").await.ok();
-    session.commit_only("Rename", &["a.typ"]).await.ok();
+    session.commit_only("Rename", &["renamed.typ"]).await.ok();
     assert_eq!(remote.read("renamed.typ").as_deref(), Some("A.\n"));
     assert!(credits_grace(&remote.log()[0].message));
 
-    // Under the old name there is something else now, and both had a part in that:
-    // Grace took away what was there.
+    // A new file under the old name takes along the one that was there, which
+    // Grace moved away.
     graces.rename("renamed.typ", "moved.typ").await.ok();
     session.write("renamed.typ", "Ada's new file.\n").await.ok();
     session.commit_only("New file", &["renamed.typ"]).await.ok();
     assert!(credits_grace(&remote.log()[0].message));
-    assert_eq!(remote.read("moved.typ"), None);
+    assert_eq!(remote.read("moved.typ").as_deref(), Some("A.\n"));
     graces.rename("moved.typ", "a.typ").await.ok();
 
     // Renamed and then deleted, it is the old name that goes: still Grace's.
@@ -263,17 +263,15 @@ async fn a_deleted_file_keeps_its_credit_when_another_takes_its_name() {
 /// one. Who edited it before counts for both.
 #[tokio::test]
 async fn credit_goes_along_with_a_file_that_is_moved_and_rewritten() {
-    for chosen in ["a.typ", "moved.typ"] {
-        let two = Two::start(&[("a.typ", "One.\nTwo.\nThree.\nFour.\n")]).await;
-        let edited = "One.\nTwo.\nThree.\nFour.\nGrace's.\n";
-        two.grace().write("a.typ", edited).await.ok();
-        two.ada().rename("a.typ", "moved.typ").await.ok();
-        two.ada()
-            .write("moved.typ", "Nothing like it.\n")
-            .await
-            .ok();
-        assert!(two.credits_grace(Some(&[chosen])).await, "{chosen}");
-    }
+    let two = Two::start(&[("a.typ", "One.\nTwo.\nThree.\nFour.\n")]).await;
+    let edited = "One.\nTwo.\nThree.\nFour.\nGrace's.\n";
+    two.grace().write("a.typ", edited).await.ok();
+    two.ada().rename("a.typ", "moved.typ").await.ok();
+    two.ada()
+        .write("moved.typ", "Nothing like it.\n")
+        .await
+        .ok();
+    assert!(two.credits_grace(Some(&["moved.typ"])).await);
 }
 
 /// Text typed in a file that main moves meanwhile is credited where it went.

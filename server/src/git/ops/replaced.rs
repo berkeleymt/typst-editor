@@ -10,8 +10,8 @@ use git2::{Commit, FileMode, Oid, Repository, Signature, Time};
 use uuid::Uuid;
 
 use super::{
-    Author, ChangesCache, Entry, Open, file_entry, mode_for_content, set_ref, settled::SETTLED,
-    tree_of, with_entries, with_trailers,
+    Author, ChangesCache, Entry, Open, empty_tree, file_entry, mode_for_content, set_ref,
+    settled::SETTLED, trailer, tree_of, with_entries, with_trailers,
 };
 
 /// Names a file that was replaced. One that is the same on the default branch
@@ -101,11 +101,7 @@ fn keep(
 ) -> Result<Oid> {
     let paths: Vec<String> = files.iter().map(|(path, _)| path.clone()).collect();
     let summary = saved_summary(&paths).context("nothing was replaced")?;
-    let mut trailers: Vec<String> = paths
-        .iter()
-        .map(|path| format!("{REPLACED_TRAILER}{}", quoted(path)))
-        .collect();
-    trailers.push(format!("{BY_TRAILER}{}", quoted(by.user)));
+    let mut trailers = replaced_trailers(&paths, &by);
     trailers.extend(saved_version.map(|id| format!("{SAVED_VERSION_TRAILER}{id}")));
     let files: Vec<_> = files
         .into_iter()
@@ -113,7 +109,7 @@ fn keep(
         .collect();
     let before = match main {
         Some(main) => main.tree()?,
-        None => repo.find_tree(repo.treebuilder(None)?.write()?)?,
+        None => empty_tree(repo)?,
     };
     let tree = with_entries(repo, before, &files)?;
     let sig = Signature::new(&by.author.name, &by.author.email, &at)?;
@@ -122,6 +118,16 @@ fn keep(
     let commit = repo.commit(None, &sig, &sig, &message, &tree, &parents)?;
     set_ref(repo, &replaced_ref(session, commit), commit, "replaced")?;
     Ok(commit)
+}
+
+/// How a commit says which files were replaced, and by whom.
+pub(super) fn replaced_trailers(paths: &[String], by: &By) -> Vec<String> {
+    let replaced = paths
+        .iter()
+        .map(|path| format!("{REPLACED_TRAILER}{}", quoted(path)));
+    replaced
+        .chain([format!("{BY_TRAILER}{}", quoted(by.user))])
+        .collect()
 }
 
 fn replaced_ref(session: Uuid, commit: Oid) -> String {
@@ -142,18 +148,15 @@ impl Replaced {
         if !self.has(path) {
             return Ok(None);
         }
-        let entry = file_entry(repo, self.commit, path)?;
+        let Some((id, mode)) = file_entry(repo, self.commit, path)? else {
+            return Ok(None);
+        };
         // Nobody knows whether it could be run, so that stays as it is.
-        let is_old = self.saved_version.is_some();
-        entry
-            .map(|(id, mode)| {
-                let mode = match is_old {
-                    true => mode_for_content(&tree_of(repo, now)?, at).into(),
-                    false => mode,
-                };
-                Ok((id, mode))
-            })
-            .transpose()
+        let mode = match self.saved_version {
+            Some(_) => mode_for_content(&tree_of(repo, now)?, at).into(),
+            None => mode,
+        };
+        Ok(Some((id, mode)))
     }
 
     /// Whether this file was replaced.
@@ -171,13 +174,11 @@ pub(super) fn saved_summary(paths: &[String]) -> Option<String> {
     }
 }
 
-/// Whether `commit` has the replaced files of one of these sessions, or its
-/// side of a settled conflict.
-fn is_replaced(repo: &Repository, sessions: &[Uuid], commit: Oid) -> bool {
-    let mut names = sessions
-        .iter()
-        .flat_map(|session| [REPLACED, SETTLED].map(|kind| format!("{kind}{session}/{commit}")));
-    names.any(|name| repo.refname_to_id(&name).is_ok())
+/// Whether `commit` has the replaced files of this session, or its side of a
+/// settled conflict.
+fn is_replaced(repo: &Repository, session: Uuid, commit: Oid) -> bool {
+    let names = [REPLACED, SETTLED].map(|kind| format!("{kind}{session}/{commit}"));
+    names.iter().any(|name| repo.refname_to_id(name).is_ok())
 }
 
 /// All that was ever replaced in the workspace, in no order.
@@ -204,10 +205,10 @@ pub fn all_replaced(repo: &Repository, known: &ChangesCache) -> Result<Vec<Arc<R
 
 /// The replaced files that `commit` has.
 pub fn replaced(repo: &Repository, sessions: &[Uuid], commit: Oid) -> Result<Option<Replaced>> {
-    let mut sessions = sessions.iter();
-    let session = sessions.find(|session| is_replaced(repo, &[**session], commit));
+    let mut sessions = sessions.iter().copied();
+    let session = sessions.find(|session| is_replaced(repo, *session, commit));
     session
-        .map(|session| read(repo, *session, commit))
+        .map(|session| read(repo, session, commit))
         .transpose()
 }
 
@@ -218,14 +219,15 @@ fn read(repo: &Repository, session: Uuid, commit: Oid) -> Result<Replaced> {
     let paths = message
         .lines()
         .filter_map(|line| line.strip_prefix(REPLACED_TRAILER));
-    let find = |key: &str| message.lines().find_map(|line| line.strip_prefix(key));
-    let saved_version = find(SAVED_VERSION_TRAILER).map(Uuid::parse_str);
+    let saved_version = trailer(message, SAVED_VERSION_TRAILER).map(Uuid::parse_str);
     Ok(Replaced {
         commit: commit.id(),
         session,
         paths: paths.map(unquoted).collect(),
         name: by.name().unwrap_or("Unknown").to_owned(),
-        user: find(BY_TRAILER).map(unquoted).unwrap_or_default(),
+        user: trailer(message, BY_TRAILER)
+            .map(unquoted)
+            .unwrap_or_default(),
         saved_version: saved_version.transpose()?,
         time: commit.time().seconds(),
         summary: message.lines().next().unwrap_or_default().to_owned(),

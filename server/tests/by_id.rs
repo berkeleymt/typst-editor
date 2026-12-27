@@ -156,7 +156,7 @@ async fn what_a_page_sends_as_it_goes_away_is_stored_once_and_as_that_person() {
 
     // Someone else signed in in another tab.
     assert_eq!(a.leave_page(&grace).await, StatusCode::FORBIDDEN);
-    assert_eq!(a.leave_page(&ada).await, StatusCode::NO_CONTENT);
+    assert_eq!(a.leave_page(&ada).await, StatusCode::OK);
     g.shows(main, "Start.\nBoth ways. Last.").await;
     session.saved("main.typ", "Start.\nBoth ways. Last.").await;
     session.saved("notes/a.typ", "A\nAlso.").await;

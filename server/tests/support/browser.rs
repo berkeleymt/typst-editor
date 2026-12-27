@@ -40,10 +40,10 @@ pub struct Browser {
     origin: String,
     socket: Option<WebSocketStream<MaybeTlsStream<TcpStream>>>,
     pub open: HashMap<Uuid, Document>,
-    /// The server's list of files: every document's path.
+    /// The path of every file, as last read.
     pub files: HashMap<Uuid, String>,
-    is_listed: bool,
-    /// Renames the server named, in order.
+    is_connected: bool,
+    /// The files whose paths changed between two reads, in order.
     pub moved: Vec<(String, String)>,
     /// The answer to the last `open`.
     opened: Option<Option<Uuid>>,
@@ -74,7 +74,7 @@ impl Browser {
             socket: None,
             open: HashMap::new(),
             files: HashMap::new(),
-            is_listed: false,
+            is_connected: false,
             moved: Vec::new(),
             opened: None,
             cursors: Vec::new(),
@@ -93,7 +93,10 @@ impl Browser {
     /// Connects claiming to be a page on `origin`.
     pub async fn connect_from(&mut self, origin: &str) -> Result<()> {
         let url = format!("{}{}/live", self.origin.replace("http", "ws"), self.url);
-        let url = reqwest::Url::parse_with_params(&url, [("person", &self.person)])?;
+        let url = reqwest::Url::parse_with_params(
+            &url,
+            [("person", self.person.as_str()), ("build", "")],
+        )?;
         let mut request = url.as_str().into_client_request()?;
         let headers = request.headers_mut();
         headers.insert("Origin", HeaderValue::from_str(origin)?);
@@ -107,9 +110,10 @@ impl Browser {
                 &document.doc.transact().state_vector().encode_v1(),
             );
         }
-        self.is_listed = false;
+        self.is_connected = false;
         self.send(message).await;
-        assert!(self.until(|b| b.is_listed || b.open.is_empty()).await);
+        assert!(self.until(|b| b.is_connected || b.open.is_empty()).await);
+        self.read_files().await;
         Ok(())
     }
 
@@ -119,14 +123,12 @@ impl Browser {
 
     /// Opens a file, and gives its document's id if there is such a text file.
     pub async fn open(&mut self, path: &str) -> Option<Uuid> {
+        self.read_files().await;
+        let (&id, _) = self.files.iter().find(|(_, at)| *at == path)?;
         self.opened = None;
-        let mut message = vec![OPEN];
-        write_bytes(&mut message, path.as_bytes());
-        self.send(message).await;
+        self.send([&[OPEN], &id.as_bytes()[..]].concat()).await;
         assert!(self.until(|b| b.opened.is_some()).await, "no answer");
-        let id = self.opened.unwrap()?;
-        self.files.insert(id, path.to_owned());
-        Some(id)
+        self.opened.unwrap()
     }
 
     pub fn text(&self, id: Uuid) -> String {
@@ -236,7 +238,10 @@ impl Browser {
 
     /// Says which file this browser shows.
     pub async fn look_at(&mut self, path: Option<&str>) {
-        let message = serde_json::json!({ "type": "looking", "path": path });
+        self.read_files().await;
+        let file = path.and_then(|path| self.files.iter().find(|(_, at)| *at == path));
+        let file = file.map(|(id, _)| id);
+        let message = serde_json::json!({ "type": "looking", "file": file });
         self.send_text(&message.to_string()).await;
     }
 
@@ -246,7 +251,9 @@ impl Browser {
         people
             .iter()
             .map(|p| {
-                let paths = serde_json::from_value(p["paths"].clone()).unwrap();
+                let files: Vec<Uuid> = serde_json::from_value(p["files"].clone()).unwrap();
+                let mut paths: Vec<_> = files.iter().map(|id| self.files[id].clone()).collect();
+                paths.sort();
                 (p["id"].as_str().unwrap().to_owned(), paths)
             })
             .collect()
@@ -266,37 +273,55 @@ impl Browser {
         self.until(|b| b.socket.is_none()).await
     }
 
-    fn list(&mut self, files: &serde_json::Value) {
-        self.is_listed = true;
-        self.files = serde_json::from_value(files["documents"].clone()).unwrap();
-        let moved: HashMap<String, String> =
-            serde_json::from_value(files["moved"].clone()).unwrap();
-        self.moved.extend(moved);
+    async fn read_files(&mut self) {
+        let url = format!("{}{}", self.origin, self.url);
+        let request = reqwest::Client::new().get(url);
+        let answer = request.header("Cookie", &self.cookies).send().await;
+        let view: serde_json::Value = answer.unwrap().json().await.unwrap();
+        // The session may be over.
+        let Some(files) = view["files"].as_array() else {
+            return;
+        };
+        let files = files.iter().map(|file| {
+            let id = file["id"].as_str().unwrap().parse().unwrap();
+            (id, file["path"].as_str().unwrap().to_owned())
+        });
+        let files: HashMap<Uuid, String> = files.collect();
+        for (id, from) in &self.files {
+            if let Some(to) = files.get(id).filter(|to| *to != from) {
+                self.moved.push((from.clone(), to.clone()));
+            }
+        }
+        self.files = files;
     }
 
     async fn receive(&mut self, message: Message) {
-        let bytes = match message {
-            Message::Text(text) => {
-                if text.as_str() == "pong" {
-                    self.pongs += 1;
-                    return;
-                }
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                match value["type"].as_str() {
-                    Some("files") => self.list(&value),
-                    Some("tree") => self.tree_changes += 1,
-                    Some("people") => self.people = value["people"].clone(),
-                    _ => self.notices.push(value),
-                }
-                return;
+        match message {
+            Message::Text(text) if text.as_str() == "pong" => self.pongs += 1,
+            Message::Text(text) => self.hear(serde_json::from_str(&text).unwrap()).await,
+            Message::Binary(bytes) => self.receive_bytes(&bytes).await,
+            _ => {}
+        }
+    }
+
+    /// Handles what the server tells the whole session.
+    async fn hear(&mut self, value: serde_json::Value) {
+        match value["type"].as_str() {
+            Some("tree") => {
+                self.tree_changes += 1;
+                self.read_files().await;
             }
-            Message::Binary(bytes) => bytes,
-            _ => return,
-        };
+            Some("people") => self.people = value["people"].clone(),
+            _ => self.notices.push(value),
+        }
+    }
+
+    /// Handles what the server says of documents.
+    async fn receive_bytes(&mut self, bytes: &[u8]) {
         match bytes[0] {
             CONNECT => {
-                let (files, mut rest) = read_bytes(&bytes[1..]);
-                self.list(&serde_json::from_slice(files).unwrap());
+                self.is_connected = true;
+                let mut rest = &bytes[1..];
                 while !rest.is_empty() {
                     let id = Uuid::from_slice(&rest[..16]).unwrap();
                     let (version, after) = read_bytes(&rest[16..]);
@@ -314,18 +339,17 @@ impl Browser {
                 }
             }
             OPEN => {
-                let (_, rest) = read_bytes(&bytes[1..]);
+                let (id, rest) = (Uuid::from_slice(&bytes[1..17]).unwrap(), &bytes[17..]);
                 if rest.is_empty() {
                     self.opened = Some(None);
                     return;
                 }
-                let id = Uuid::from_slice(&rest[..16]).unwrap();
                 let document = self.open.entry(id).or_insert_with(|| Document {
                     doc: Doc::new(),
                     unsent: 0,
                     confirmed: StateVector::default(),
                 });
-                apply(&document.doc, &rest[16..]);
+                apply(&document.doc, rest);
                 document.confirmed = document.doc.transact().state_vector();
                 self.opened = Some(Some(id));
             }

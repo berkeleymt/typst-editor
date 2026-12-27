@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::{App, STAFF, Session};
+use support::{App, Session};
 
 const FILES: &[(&str, &str)] = &[
     ("lib/colors.typ", "#let gold = orange\n"),
@@ -27,8 +27,12 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 async fn check(session: &Session<'_>, paths: &[&str]) -> Value {
+    check_ids(session, session.ids(paths).await).await
+}
+
+async fn check_ids(session: &Session<'_>, ids: Value) -> Value {
     let url = format!("{}/check", session.path);
-    let answer = session.person.post(&url, json!({ "paths": paths })).await;
+    let answer = session.person.post(&url, json!({ "files": ids })).await;
     answer.json()
 }
 
@@ -44,8 +48,7 @@ fn broken(checked: &Value) -> Vec<&str> {
 async fn documents_that_a_commit_would_break_are_found() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
 
     // One that didn't compile before isn't this change's doing.
@@ -82,8 +85,7 @@ async fn documents_that_a_commit_would_break_are_found() {
 async fn deleting_a_file_breaks_what_uses_it() {
     let app = App::start().await;
     app.workspace("docs", FILES).await;
-    app.idp.person("ada", &[STAFF]);
-    let ada = app.sign_in("ada").await;
+    let ada = app.staff("ada").await;
     let session = ada.start_session("docs").await;
     session.remove("lib/style.typ").await.ok();
     let checked = check(&session, &["lib/style.typ"]).await;
@@ -185,12 +187,14 @@ async fn a_template_renamed_on_the_default_branch_is_checked() {
     let session = ada.start_session("docs").await;
     let edited = style.replace("gold", "amber");
     session.write("style.typ", edited).await.ok();
+    let ids = session.ids(&["style.typ"]).await;
 
     let poster = poster.replace("style", "theme");
     remote.rename("style.typ", "theme.typ", style);
     remote.push("Follow the rename", &[("poster.typ", &poster)]);
     ada.get("/api/w/docs/main").await.ok();
-    let checked = check(&session, &["style.typ"]).await;
+    // The same file, whether the session has followed already or not.
+    let checked = check_ids(&session, ids).await;
     assert_eq!(broken(&checked), ["poster.typ"]);
 }
 
