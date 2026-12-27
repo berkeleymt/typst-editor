@@ -30,7 +30,7 @@ test('text for a deleted file can be read, copied and dismissed', async ({ start
   await tab.click()
   await expect(page.getByText("Your last edits to main.typ couldn't be sent. The file was deleted.")).toBeVisible()
   const text = 'Alpha unsent\nBravo\nCharlie'
-  expect(await bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text }])
+  expect(await bob.leftoversHere()).toEqual([{ path: 'main.typ', text }])
   await page.getByRole('button', { name: 'Copy', exact: true }).click()
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text)
   await page.getByRole('button', { name: 'Dismiss' }).click()
@@ -47,7 +47,7 @@ for (const role of ['view', null] as const) {
     server.setOthersRole(bob.session.workspace, role)
     await bob.goOnline()
     if (!role) await expect(page.getByText('You no longer have access', { exact: true })).toBeVisible()
-    await expect.poll(() => bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
+    await expect.poll(() => bob.leftoversHere()).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
   })
 }
 
@@ -123,7 +123,7 @@ test('edits saved by an older version of the app are shown until dismissed if th
   const left = [{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }]
   for (let i = 0; i < 2; i++) {
     await bob.page.goto(address)
-    await expect.poll(() => bob.leftoversHere('main.typ')).toEqual(left)
+    await expect.poll(() => bob.leftoversHere()).toEqual(left)
   }
   await bob.page.getByRole('button', { name: 'Dismiss' }).click()
   await expect.poll(() => oldStorage(bob)).toEqual([])
@@ -137,7 +137,7 @@ test('text set aside by an older version of the app is shown until dismissed', a
   await bob.page.evaluate(([key, value]) => localStorage.setItem(key, value), [`typst-editor:kept:${sessionId}`, JSON.stringify([kept])])
   await bob.page.reload()
   await bob.page.getByRole('tab', { name: 'gone.typ' }).click()
-  expect(await bob.leftoversHere('gone.typ')).toEqual([{ path: 'gone.typ', text: 'Old text' }])
+  expect(await bob.leftoversHere()).toEqual([{ path: 'gone.typ', text: 'Old text' }])
   await bob.page.getByRole('button', { name: 'Dismiss' }).click()
   await expect.poll(() => oldStorage(bob)).toEqual([])
 })

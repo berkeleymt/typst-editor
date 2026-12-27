@@ -98,7 +98,7 @@ test('losing access twice leaves the unsent text of both times', async ({ startS
     await expect(lowered.first()).toBeVisible()
   }
   await loseAccess(' first')
-  await expect.poll(() => bob.leftoversHere('main.typ')).toHaveLength(1)
+  await expect.poll(() => bob.leftoversHere()).toHaveLength(1)
   server.setOthersRole(bob.session.workspace, 'edit')
   const edit = bob.page.getByRole('button', { name: 'Edit', exact: true })
   // As coming back to the window does, which asks for the workspace again.
@@ -112,7 +112,7 @@ test('losing access twice leaves the unsent text of both times', async ({ startS
   await expect.poll(() => bob.text()).toBe(FILES['main.typ'])
   await loseAccess(' second')
   await expect
-    .poll(() => bob.leftoversHere('main.typ'))
+    .poll(() => bob.leftoversHere())
     .toEqual([
       { path: 'main.typ', text: 'Alpha first\nBravo\nCharlie' },
       { path: 'main.typ', text: 'Alpha second\nBravo\nCharlie' },
@@ -129,7 +129,7 @@ test("unsent edits are not sent as someone else's who signs in", async ({ startS
   const signedIn = await page.context().request.get('/auth/login', { headers: { 'X-Remote-User': 'Carol' } })
   expect(signedIn.ok()).toBe(true)
   await bob.goOnline()
-  await expect.poll(() => bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
+  await expect.poll(() => bob.leftoversHere()).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
   await expect(page.getByText('Someone else signed in.')).toBeVisible()
   await alice.typeAtEndOf(3, ' later')
   await expectText([alice], 'main.typ', 'Alpha\nBravo\nCharlie later')

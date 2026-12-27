@@ -372,17 +372,20 @@ export class Person {
     }
     for (const path of paths) {
       await goTo(session.page(path))
-      found.push(...(await this.leftoversHere(path)))
+      found.push(...(await this.leftoversHere()))
     }
     await goTo(before)
     return found
   }
 
-  /** Those of one file, where the page is now. */
-  async leftoversHere(path: string) {
-    const shown = this.page.getByRole('region', { name: `Your text of ${path}` })
-    const texts = await shown.evaluateAll((all) => all.map((text) => [...text.children[0].children].map((line) => line.children[2].textContent).join('\n')))
-    return texts.map((text) => ({ path, text }))
+  /** Those in the open tab, whose name can differ from theirs: deleting a renamed file gives its tab the committed name again. */
+  leftoversHere(): Promise<{ path: string; text: string }[]> {
+    return this.page.getByRole('region', { name: /^Your text of / }).evaluateAll((all) =>
+      all.map((shown) => ({
+        path: shown.ariaLabel!.replace('Your text of ', ''),
+        text: [...shown.children[0].children].map((line) => line.children[2].textContent).join('\n'),
+      })),
+    )
   }
 }
 
