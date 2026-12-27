@@ -27,8 +27,8 @@ const styles = stylex.create({
   // The next circle covers this one's edge but not its letters. The gap is cut out, so any row color shows through.
   covered: (size: number) => ({
     display: 'grid',
-    marginRight: -size / 6,
-    maskImage: `radial-gradient(circle at ${(size * 4) / 3}px 50%, transparent ${size / 2 + 0.75}px, #000 ${size / 2 + 1.25}px)`,
+    marginRight: -size / 9,
+    maskImage: `radial-gradient(circle at ${(size * 25) / 18}px 50%, transparent ${size / 2 + 0.75}px, #000 ${size / 2 + 1.25}px)`,
   }),
   top: { display: 'grid' },
   image: { width: '100%', height: '100%', objectFit: 'cover' },
