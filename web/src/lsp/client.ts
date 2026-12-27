@@ -121,7 +121,7 @@ function start(key: string, filesUrl: string): Server {
   const send = (message: string | Setup | Refresh | Closed) => void turn.then(() => worker.postMessage(message))
   send({ setup: { filesUrl } })
   const handlers = new Set<(message: string) => void>()
-  worker.onmessage = ({ data }: MessageEvent<string>) => handlers.forEach((handler) => handler(data))
+  worker.addEventListener('message', ({ data }: MessageEvent<string>) => handlers.forEach((handler) => handler(data)))
   const transport: Transport = {
     send,
     subscribe: (handler) => void handlers.add(handler),
