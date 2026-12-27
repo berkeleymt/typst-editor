@@ -1,7 +1,7 @@
 /** Typing right in the "Uncommitted changes" tab. */
 import type { Page } from '@playwright/test'
 
-import { canType, expect, namesIn, type Person, saying, test } from './support/fixtures.ts'
+import { expect, namesIn, type Person, saying, test } from './support/fixtures.ts'
 
 const shown = (page: Page) =>
   page.locator('.cm-line').evaluateAll((lines) =>
@@ -9,18 +9,6 @@ const shown = (page: Page) =>
   )
 
 /** Opens the changes with these texts saved over the committed ones. */
-async function openChanges({ page, session }: Person, files: Record<string, string>, { isOffline = false } = {}) {
-  for (const [path, data] of Object.entries(files)) {
-    expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
-  }
-  const [first] = Object.keys(files)
-  await page.goto(`${new URL(page.url()).pathname}?file=${first}&changes=${first}`)
-  const buffer = page.getByRole('textbox', { name: 'Uncommitted changes' })
-  for (const path of Object.keys(files)) await expect(page.getByRole('link', { name: `Edit file ${path}` })).toBeVisible()
-  await expect(page.getByText('Loading…')).toHaveCount(0)
-  if (!isOffline) await expect.poll(() => canType(page)).toBe(true)
-  return buffer
-}
 
 const line = (page: Page, text: string, kind = 'added') => page.locator(`.cm-line.cm-diff-${kind}`).filter({ hasText: saying(text) })
 
@@ -30,7 +18,7 @@ for (const keys of ['normal', 'vim']) {
     const { page } = alice
     if (keys === 'vim') await alice.useVim()
     await alice.open('a.typ')
-    await openChanges(alice, { 'a.typ': 'One\nTwo new\nThree\n', 'b.typ': 'Beta new\n' })
+    await alice.editChanges({ 'a.typ': 'One\nTwo new\nThree\n', 'b.typ': 'Beta new\n' })
     await bob.open('b.typ')
 
     const typeAtEnd = async (text: string, more: string) => {
@@ -65,7 +53,7 @@ test('new lines, joined lines and selections leave removed lines out', async ({ 
   const [alice] = await startSession({ 'a.typ': 'One\nTwo\nThree\nFour', 'b.typ': 'Beta\nGamma' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'One\nTwo new\nThree\nFour', 'b.typ': 'Beta new\nGamma' })
+  await alice.editChanges({ 'a.typ': 'One\nTwo new\nThree\nFour', 'b.typ': 'Beta new\nGamma' })
 
   await line(page, 'Two new').click()
   await page.keyboard.press('Home')
@@ -103,7 +91,7 @@ test('vim commands work on the lines that are there', async ({ startSession }) =
   const { page } = alice
   await alice.useVim()
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'One\nTwo new\nThree\nFour\n', 'b.typ': 'Beta new\n' })
+  await alice.editChanges({ 'a.typ': 'One\nTwo new\nThree\nFour\n', 'b.typ': 'Beta new\n' })
   const saved = (text: string) => expect.poll(() => alice.savedText('a.typ')).toBe(text)
 
   await line(page, 'Two new').click()
@@ -136,7 +124,7 @@ test("a colleague's typing moves neither the cursor nor what is folded", async (
   const [alice, bob] = await startSession({ 'a.typ': `Old\n${rows.join('\n')}\nEnd` }, 'Alice', 'Bob')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': `New\n${rows.join('\n')}\nEnd` })
+  await alice.editChanges({ 'a.typ': `New\n${rows.join('\n')}\nEnd` })
   await bob.open('a.typ')
   await line(page, 'New').click()
   await page.keyboard.press('End')
@@ -160,7 +148,7 @@ test("colleagues' cursors show in the changes, and yours to them", async ({ star
   const [alice, bob] = await startSession({ 'a.typ': 'One\nTwo\n', 'b.typ': 'Beta\n' }, 'Alice', 'Bob')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'One\nTwo new\n', 'b.typ': 'Beta new\n' })
+  await alice.editChanges({ 'a.typ': 'One\nTwo new\n', 'b.typ': 'Beta new\n' })
   const names = (person: Person) => person.page.locator('.cm-colleagueName')
   await bob.open('b.typ')
   await bob.goToEndOf(1)
@@ -209,7 +197,7 @@ test('changes from elsewhere in two places move neither the cursor nor what is f
   const [alice] = await startSession({ 'a.typ': around('Old', 'Old end') }, 'Alice')
   const { page, session: { api } } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': around('New', 'New end') })
+  await alice.editChanges({ 'a.typ': around('New', 'New end') })
   const fold = page.getByRole('button', { name: 'unchanged lines' })
   await expect(fold).toHaveText('24 unchanged lines')
   await page.locator('.cm-line').getByText('Row 1', { exact: true }).click()
@@ -226,7 +214,7 @@ for (const last of ['End', 'New end']) {
     const [alice] = await startSession({ 'a.typ': 'Old\nKeep\nMore\nEnd' }, 'Alice')
     const { page, session: { api } } = alice
     await alice.open('a.typ')
-    await openChanges(alice, { 'a.typ': 'New\nKeep\nMore\nEnd' })
+    await alice.editChanges({ 'a.typ': 'New\nKeep\nMore\nEnd' })
     await page.locator('.cm-line').getByText('Keep', { exact: true }).click()
     await page.keyboard.press('Home')
     await page.keyboard.press('Shift+End')
@@ -241,7 +229,7 @@ test('a selection of a whole line leaves out the next one when someone else join
   const [alice, bob] = await startSession({ 'a.typ': '' }, 'Alice', 'Bob')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'Alpha\nBravo\nCharlie' })
+  await alice.editChanges({ 'a.typ': 'Alpha\nBravo\nCharlie' })
   await line(page, 'Alpha').click()
   await page.keyboard.press('Home')
   await page.keyboard.press('Shift+ArrowDown')
@@ -258,7 +246,7 @@ test('a section folds past removed headings and lines that only look like one', 
   const [alice] = await startSession({ 'a.typ': '= First\n= Second\nBody\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': '= First\nBody\n```\n= Raw\n```\nMore\n= Third\n' })
+  await alice.editChanges({ 'a.typ': '= First\nBody\n```\n= Raw\n```\nMore\n= Third\n' })
   await page.locator('.cm-line').getByText('= First', { exact: true }).click()
   await page.keyboard.press('Control+Shift+BracketLeft')
   await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1)
@@ -290,7 +278,7 @@ test('the cursor in an empty file stays at its start when text comes in', async 
   const [alice] = await startSession({ 'a.typ': 'Old' }, 'Alice')
   const { page, session: { api } } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': '' })
+  await alice.editChanges({ 'a.typ': '' })
   await line(page, 'Old', 'removed').click()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.type('x')
@@ -307,7 +295,7 @@ test('unchanged lines stay folded when a reload shows a saved older text first',
   const [alice] = await startSession({ 'a.typ': around('Old', 'Old end'), 'main.typ': 'Main' }, 'Alice')
   const { page, session: { api } } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': around('New', 'New end') })
+  await alice.editChanges({ 'a.typ': around('New', 'New end') })
   await line(page, 'New end').click()
   await page.goto('about:blank')
   expect((await page.context().request.put(`${api}/files/a.typ`, { data: around('Newer', 'Newer end') })).ok()).toBe(true)
@@ -321,7 +309,7 @@ test('Windows line endings, pasted lines and a rename keep working', async ({ st
   const { page, session: { api } } = alice
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'One\r\nTwo new\r\n', 'b.typ': 'Beta new\n' })
+  await alice.editChanges({ 'a.typ': 'One\r\nTwo new\r\n', 'b.typ': 'Beta new\n' })
   await line(page, 'Two new').click()
   await page.keyboard.press('End')
   await page.evaluate(() => navigator.clipboard.writeText(' pasted\nThree'))
@@ -341,7 +329,7 @@ test('deleting on both sides of a removed line joins the lines once', async ({ s
   const [alice] = await startSession({ 'a.typ': 'One\nTwo\nThree\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'One\nTwo new\nThree\n' })
+  await alice.editChanges({ 'a.typ': 'One\nTwo new\nThree\n' })
   await page.locator('.cm-line').getByText('One', { exact: true }).click()
   await page.keyboard.press('End')
   await line(page, 'Two', 'removed').click({ modifiers: ['ControlOrMeta'], position: { x: 300, y: 8 } })
@@ -354,7 +342,7 @@ test('undo brings back every file an edit changed, with or without changes left'
   const [alice] = await startSession({ 'a.typ': 'One\n', 'b.typ': 'Beta\n', 'c.typ': 'Gamma\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'One\nTwo\n', 'b.typ': 'New\nBeta\n', 'c.typ': 'Gamma new\n' })
+  await alice.editChanges({ 'a.typ': 'One\nTwo\n', 'b.typ': 'New\nBeta\n', 'c.typ': 'Gamma new\n' })
   const saved = async (a: string, b: string, c: string) => {
     await expect.poll(async () => [await alice.savedText('a.typ'), await alice.savedText('b.typ'), await alice.savedText('c.typ')]).toEqual([a, b, c])
   }
@@ -382,7 +370,7 @@ for (const keys of ['normal', 'vim']) {
     const { page } = alice
     if (keys === 'vim') await alice.useVim()
     await alice.open('a.typ')
-    await openChanges(alice, { 'a.typ': 'title = New\nEnd\n', 'b.typ': 'title = B new\n' })
+    await alice.editChanges({ 'a.typ': 'title = New\nEnd\n', 'b.typ': 'title = B new\n' })
     await line(page, 'title = New').click()
     if (keys === 'vim') {
       await page.keyboard.type(':%s/title/heading/g')
@@ -403,7 +391,7 @@ test("replacing all of a file's text neither drops nor adds a line break at its 
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  await openChanges(alice, { 'a.typ': 'old\n', 'b.typ': 'old', 'c.typ': 'old\n' })
+  await alice.editChanges({ 'a.typ': 'old\n', 'b.typ': 'old', 'c.typ': 'old\n' })
   await line(page, 'old').first().click()
   await page.keyboard.press('ControlOrMeta+f')
   await page.getByRole('textbox', { name: 'Find' }).fill('old')
@@ -417,16 +405,17 @@ test('typing in several files changes none of them until all have connected', as
   const [alice] = await startSession({ 'main.typ': 'Main', 'a.typ': 'Old\n', 'b.typ': 'Old\n' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
+  const id = (await alice.idsOf('b.typ')).get('b.typ')!.replaceAll('-', '')
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
   await page.routeWebSocket(/\/live\?/, (ws) => {
     const server = ws.connectToServer()
     ws.onMessage(async (message) => {
-      if (message.toString().includes('b.typ')) await released
+      if (message.toString('hex').includes(id)) await released
       server.send(message)
     })
   })
-  await openChanges(alice, { 'a.typ': 'New\n', 'b.typ': 'New\n' }, { isOffline: true })
+  await alice.makeChanges({ 'a.typ': 'New\n', 'b.typ': 'New\n' })
   await line(page, 'New').first().click()
   await page.keyboard.press('End')
   // The first file has connected.
@@ -461,7 +450,7 @@ test('typing before the file has connected says so', async ({ startSession }) =>
       ws.send(message)
     })
   })
-  await openChanges(alice, { 'a.typ': 'New\n' }, { isOffline: true })
+  await alice.makeChanges({ 'a.typ': 'New\n' })
   await line(page, 'New').click()
   await page.keyboard.press('x')
   await expect(page.getByText('Still connecting. Try again in a moment')).toBeVisible()
@@ -482,7 +471,7 @@ test('moving many lines at once moves them all, unless a removed line is in the 
   const { page } = alice
   await alice.open('a.typ')
   const pairs = (a: string, b: string) => Array.from({ length: 30 }, () => `${a}\n${b}\n`).join('')
-  await openChanges(alice, { 'a.typ': pairs('pick', 'skip') })
+  await alice.editChanges({ 'a.typ': pairs('pick', 'skip') })
   await line(page, 'pick').first().dblclick()
   await page.keyboard.press('ControlOrMeta+Shift+L')
   await page.keyboard.press('Alt+ArrowUp')
@@ -498,7 +487,7 @@ test('moving a line keeps it in its file', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'Main' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  await openChanges(alice, { 'a.typ': 'One\nTwo\n', 'b.typ': 'Three\nFour\n' })
+  await alice.editChanges({ 'a.typ': 'One\nTwo\n', 'b.typ': 'Three\nFour\n' })
   const said = page.getByText("Lines can't be moved to another file")
   await line(page, 'Three').click()
   await page.keyboard.press('Alt+ArrowUp')
@@ -519,7 +508,7 @@ test('replacing one by one skips removed lines', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'title = Old\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'title = New\n' })
+  await alice.editChanges({ 'a.typ': 'title = New\n' })
   await line(page, 'title = Old', 'removed').click()
   await page.keyboard.press('Home')
   await page.keyboard.press('ControlOrMeta+f')
@@ -536,7 +525,7 @@ for (const end of ['', '\n']) {
     const { page } = alice
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     await alice.open('a.typ')
-    await openChanges(alice, { 'a.typ': `New${end}` })
+    await alice.editChanges({ 'a.typ': `New${end}` })
     await line(page, 'New').click()
     await page.keyboard.press('ControlOrMeta+a')
     await page.evaluate(() => navigator.clipboard.writeText('Pasted\n'))
@@ -551,7 +540,7 @@ for (const end of ['', '\n']) {
     const { page } = alice
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     await alice.open('a.typ')
-    await openChanges(alice, { 'new.typ': `One\nTwo${end}` })
+    await alice.editChanges({ 'new.typ': `One\nTwo${end}` })
     await line(page, 'One').click()
     await page.keyboard.press('ControlOrMeta+a')
     await page.evaluate(() => navigator.clipboard.writeText('Pasted\nlines\n'))
@@ -565,7 +554,7 @@ test('an escaped dollar gets no closing one', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'One\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'New\n' })
+  await alice.editChanges({ 'a.typ': 'New\n' })
   await line(page, 'New').click()
   await page.keyboard.press('End')
   await page.keyboard.type(' \\$5')
@@ -578,7 +567,7 @@ test('what undo leaves without changes can be redone', async ({ startSession }) 
   await alice.open('a.typ')
   await alice.insertAtEndOf(1, ' more')
   await expect.poll(() => alice.savedText('a.typ')).toBe('One more\n')
-  expect((await page.context().request.put(`${alice.session.api}/files/b.typ`, { data: 'Beta new\n' })).ok()).toBe(true)
+  await alice.replace('b.typ', 'Beta new\n')
   // Without loading the page again, which would lose what can be undone.
   await (await alice.openChanges()).getByRole('row', { name: 'a.typ' }).click()
   await line(page, 'One more').click()
@@ -593,7 +582,7 @@ test('undo keeps to the order of edits made in quick succession', async ({ start
   const [alice] = await startSession({ 'a.typ': 'One\n', 'b.typ': 'Beta\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'A\n', 'b.typ': 'B\n' })
+  await alice.editChanges({ 'a.typ': 'A\n', 'b.typ': 'B\n' })
   await line(page, 'A').click()
   await page.keyboard.press('End')
   // All in one go, so well within the time that joins edits.
@@ -618,7 +607,7 @@ test("replacing thousands of matches doesn't hold up the page", async ({ startSe
   const [alice] = await startSession({ 'a.typ': `Old\n${rows('title')}\n` }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': `New\n${rows('title')}\n` })
+  await alice.editChanges({ 'a.typ': `New\n${rows('title')}\n` })
   await line(page, 'New').click()
   await page.keyboard.press('ControlOrMeta+f')
   await page.getByRole('textbox', { name: 'Find' }).fill('title')
@@ -633,7 +622,7 @@ for (const cursor of ['new', 'was']) {
     const [alice] = await startSession({ 'a.typ': 'old', 'b.typ': 'was' }, 'Alice')
     const { page } = alice
     await alice.open('a.typ')
-    await openChanges(alice, { 'a.typ': 'new', 'b.typ': 'now\nlast' })
+    await alice.editChanges({ 'a.typ': 'new', 'b.typ': 'now\nlast' })
     await line(page, cursor, cursor === 'was' ? 'removed' : 'added').click()
     await page.keyboard.press('Home')
     await page.keyboard.press('ControlOrMeta+f')
@@ -652,7 +641,7 @@ for (const files of [{ 'a.typ': 'one\ntwo\n' }, { 'a.typ': 'one\n', 'b.typ': 'tw
     const { page } = alice
     await alice.useVim()
     await alice.open('main.typ')
-    await openChanges(alice, files)
+    await alice.editChanges(files)
     const saved = async () => (await Promise.all(Object.keys(files).map((path) => alice.savedText(path)))).join('')
     await line(page, 'one').click()
     for (const key of ['0', 'Control+Alt+ArrowDown', 'Control+Alt+ArrowDown', 'x', 'x']) await page.keyboard.press(key)
@@ -686,7 +675,7 @@ test('with vim keys, a command on a removed line says why it does nothing', asyn
   const { page } = alice
   await alice.useVim()
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'now\nLast\n' })
+  await alice.editChanges({ 'a.typ': 'now\nLast\n' })
   const why = page.getByText("Removed lines can't be changed")
   await line(page, 'was', 'removed').click()
   await page.keyboard.press('0')
@@ -703,7 +692,7 @@ test('typing at several cursors leaves out those on removed lines', async ({ sta
   const [alice] = await startSession({ 'a.typ': 'foo was\nLast\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'foo now\nLast foo\n' })
+  await alice.editChanges({ 'a.typ': 'foo now\nLast foo\n' })
   await line(page, 'foo now').click()
   await page.keyboard.press('Home')
   await page.keyboard.press('ControlOrMeta+Shift+L')
@@ -725,7 +714,7 @@ for (const { does, select, press, gives } of mixed) {
     const [alice] = await startSession({ 'a.typ': 'First\nwas here\nLast\n' }, 'Alice')
     const { page } = alice
     await alice.open('a.typ')
-    await openChanges(alice, { 'a.typ': 'First\nnow here\nLast\n' })
+    await alice.editChanges({ 'a.typ': 'First\nnow here\nLast\n' })
     await line(page, 'now here').click()
     await page.locator('.cm-content').evaluate((dom, places) => {
       const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
@@ -743,7 +732,7 @@ for (const others of [0, 1]) {
     const [alice] = await startSession({ 'a.typ': '/* First\nold */\n\n/* Last */\n' }, 'Alice')
     const { page } = alice
     await alice.open('a.typ')
-    await openChanges(alice, { 'a.typ': '/* First\nnew */\n\n/* Last */\n' })
+    await alice.editChanges({ 'a.typ': '/* First\nnew */\n\n/* Last */\n' })
     await line(page, 'new */').click()
     await page.locator('.cm-content').evaluate((dom, others) => {
       const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
@@ -762,7 +751,7 @@ test("undoing a commit's change while someone types in the changes keeps their t
   const [alice, bob] = await startSession({ 'a.typ': notes('No phones.', 'Be on time.') }, 'Alice', 'Bob')
   await alice.replace('a.typ', notes('No watches.', 'Be on time.'))
   await alice.commit('Ban watches')
-  await openChanges(alice, { 'a.typ': notes('No watches.', 'Be early.') })
+  await alice.editChanges({ 'a.typ': notes('No watches.', 'Be early.') })
   await line(alice.page, 'Be early.').click()
   await alice.page.keyboard.press('End')
   await alice.page.keyboard.insertText(' Please.')
@@ -840,7 +829,7 @@ test('going to a line in the changes counts the lines of the file the cursor is 
   // Not a.typ: its older text, saved in the browser, would show first, and the lines folded away would come back.
   await alice.open('e.typ')
   expect((await page.context().request.delete(`${alice.session.api}/files/d.typ`)).ok()).toBe(true)
-  await openChanges(alice, { 'a.typ': `One new\n${rows.join('\n')}\nEnd new\n`, 'b.typ': 'Beta new\nGamma\nDelta\n', 'c.typ': 'E\nF\nG new\nH\n' })
+  await alice.editChanges({ 'a.typ': `One new\n${rows.join('\n')}\nEnd new\n`, 'b.typ': 'Beta new\nGamma\nDelta\n', 'c.typ': 'E\nF\nG new\nH\n' })
   const field = page.getByRole('textbox', { name: 'Go to line' })
   const goTo = async (typed: string, text: string) => {
     await page.keyboard.press('Control+g')
@@ -914,7 +903,7 @@ test('the header says who changed how much, and commits from its menu', async ({
   const { page } = alice
   await bob.replace('notes.typ', 'Two!\n')
   await alice.open('main.typ')
-  await openChanges(alice, { 'main.typ': 'One.\nMore.\n' })
+  await alice.editChanges({ 'main.typ': 'One.\nMore.\n' })
   const header = page.locator('header').filter({ hasText: 'changed file' })
   await expect(header).toContainText('Alice and Bob')
   await expect(header).toContainText('2 changed files')
@@ -943,7 +932,7 @@ test('the header says who changed how much, and commits from its menu', async ({
   await expect(page.getByText('Committed to main')).toBeVisible()
 
   await bob.open('notes.typ')
-  await openChanges(bob, { 'notes.typ': 'Two!\n' })
+  await bob.editChanges({ 'notes.typ': 'Two!\n' })
   const rest = bob.page.locator('header').filter({ hasText: '1 changed file' })
   await expect(rest).toContainText('Bob')
   await expect(rest).not.toContainText('Alice')
@@ -953,6 +942,6 @@ test('new line endings are not counted as changed lines', async ({ startSession 
   const [alice] = await startSession({ 'main.typ': 'One.\r\nTwo.\r\n' }, 'Alice')
   const { page } = alice
   await alice.open('main.typ')
-  await openChanges(alice, { 'main.typ': 'One.\nTwo.\nThree.\n' })
+  await alice.editChanges({ 'main.typ': 'One.\nTwo.\nThree.\n' })
   await expect(page.locator('header').filter({ hasText: '1 changed file' }).getByRole('img', { name: '1 added, 0 removed' })).toBeVisible()
 })

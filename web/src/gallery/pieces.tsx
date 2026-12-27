@@ -48,7 +48,7 @@ export function Pieces() {
   const [vim, setVim] = useState(true)
   const [mode, setMode] = useState('normal')
   const [palette, setPalette] = useState<'files' | 'commands' | null>(null)
-  const [sync, setSync] = useState<'connected' | 'offline' | 'signed-out'>('connected')
+  const [sync, setSync] = useState<'connected' | 'offline' | 'signed-out' | 'updated'>('connected')
   const doc = useResource(
     () => sampleDoc(mineText, { person: theo, after: 'pick up' }),
     (doc) => doc.dispose(),
@@ -125,6 +125,7 @@ export function Pieces() {
               { value: 'connected', label: 'Connected' },
               { value: 'offline', label: 'Offline' },
               { value: 'signed-out', label: 'Signed out' },
+              { value: 'updated', label: 'Updated' },
             ]}
           />
         </Row>

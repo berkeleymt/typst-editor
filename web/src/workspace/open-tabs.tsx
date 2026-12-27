@@ -13,12 +13,13 @@ export function useOpenTabs(slug: string, tabs: Tabs, changed: { has: (path: str
   const paths = new Set(all.flatMap(({ address: { show } }) => (show.kind === 'file' ? show.path : [])))
   const commits = [...new Set(all.flatMap(({ address: { commit, show } }) => (commit !== 'now' && show.kind === 'changes' ? commit : [])))]
   const entries = useQueries({ queries: commits.map((id) => logEntryQuery(slug, id)) })
+  const summaries = new Map(commits.map((id, i) => [id, entries[i].data?.summary]))
   return all.map(({ id, address }) => {
     const { commit, show } = address
     const tab = { id, href: hrefOf(address), isPassing: id === tabs.passing?.id }
     if (show.kind === 'changes') {
       if (commit === 'now') return { ...tab, name: 'Uncommitted changes', icon: <GitCommitHorizontal size={14} /> }
-      return { ...tab, name: entries[commits.indexOf(commit)].data?.summary ?? commit.slice(0, 7), icon: <History size={13} /> }
+      return { ...tab, name: summaries.get(commit) ?? commit.slice(0, 7), icon: <History size={13} /> }
     }
     if (show.kind === 'search') return { ...tab, name: show.words, detail: commit === 'now' ? undefined : commit.slice(0, 7), icon: <Search size={13} /> }
     const name = nameOf(show.path)

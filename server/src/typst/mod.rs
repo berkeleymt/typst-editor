@@ -5,7 +5,10 @@
 pub mod export;
 pub mod process;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use anyhow::{Context, Result, bail};
 use openidconnect::reqwest;
@@ -23,13 +26,13 @@ pub fn fonts() -> Vec<&'static [u8]> {
 /// keep one forever and still get the new file when the fonts change.
 pub fn named_fonts() -> &'static [(String, &'static [u8])] {
     use sha2::{Digest, Sha256};
-    static FONTS: std::sync::OnceLock<Vec<(String, &'static [u8])>> = std::sync::OnceLock::new();
-    FONTS.get_or_init(|| {
+    static FONTS: LazyLock<Vec<(String, &'static [u8])>> = LazyLock::new(|| {
         fonts()
             .into_iter()
             .map(|font| (hex::encode(&Sha256::digest(font)[..12]), font))
             .collect()
-    })
+    });
+    &FONTS
 }
 
 /// The emoji font's name among `named_fonts`.
@@ -70,7 +73,8 @@ impl PackageCache {
             bail!("invalid package {name}:{version}");
         }
         let file = format!("{name}-{version}.tar.gz");
-        let path = self.dir.join("preview").join(&file);
+        let dir = self.dir.join("preview");
+        let path = dir.join(&file);
         if let Some(bytes) = read_if_exists(&path).await? {
             return Ok(Some(bytes));
         }
@@ -88,7 +92,7 @@ impl PackageCache {
         let bytes = response.error_for_status()?.bytes().await?.to_vec();
 
         // Write beside the target, then rename, so a reader never sees half a file.
-        tokio::fs::create_dir_all(path.parent().expect("has a parent")).await?;
+        tokio::fs::create_dir_all(&dir).await?;
         let partial = path.with_extension(format!("partial-{}", uuid::Uuid::new_v4()));
         tokio::fs::write(&partial, &bytes).await?;
         tokio::fs::rename(&partial, &path).await?;
@@ -111,18 +115,14 @@ pub fn parse_archive_name(file: &str) -> Option<(&str, &str)> {
 }
 
 fn is_package_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
+    (1..=64).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn is_version(s: &str) -> bool {
-    let mut parts = s.split('.');
-    let number = |p: Option<&str>| {
-        p.is_some_and(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()))
-    };
-    number(parts.next()) && number(parts.next()) && number(parts.next()) && parts.next().is_none()
+    let is_number = |n: &str| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
+    s.split('.').count() == 3 && s.split('.').all(is_number)
 }
 
 #[cfg(test)]

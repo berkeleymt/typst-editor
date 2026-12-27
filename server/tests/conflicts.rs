@@ -914,9 +914,8 @@ async fn a_conflict_in_a_renamed_file_is_one_conflict_under_its_new_name() {
     session.write("c2.typ", both.as_str()).await.ok();
     assert_eq!(session.view().await["conflicts"], json!([]));
 
-    // Only one of them: the commit still records both sides. It is chosen by both
-    // names, as main's versions are all the same and don't tell which file moved here.
-    let chosen = session.commit_only("Mine", &["b.typ", "b2.typ"]).await;
+    // Only one of them: the commit still records both sides.
+    let chosen = session.commit_only("Mine", &["b2.typ"]).await;
     assert!(chosen.json()["commit"].is_string());
     let history = ada.log("docs", "commit", "path=b2.typ").await;
     let resolved = &history[0]["resolved"];
@@ -990,12 +989,7 @@ async fn a_session_loaded_while_it_follows_main_shows_no_false_conflict() {
     assert_eq!(list().await, json!(["a.typ"]));
 
     drop(held);
-    let mut after = Value::Null;
-    let followed = support::eventually(async || {
-        after = session.view().await;
-        after["main_commit"] == head.to_string()
-    });
-    assert!(followed.await, "the session never followed main");
+    let after = session.follows(head).await;
     assert_eq!(support::names(&after["files"]), ["moved.typ"]);
     assert_eq!(support::names(&after["conflicts"]), ["moved.typ"]);
     assert_eq!(support::names(&after["changes"]), ["moved.typ"]);
@@ -1129,7 +1123,7 @@ async fn a_settled_side_waits_for_its_file_through_moves() {
     session.resolve("a.typ", "mine").await.ok();
 
     let head = remote.rename("a.typ", "main/a.typ", &page("A", "Theirs."));
-    support::eventually(async || session.view().await["main_commit"] == head.to_string()).await;
+    session.follows(head).await;
     session.rename("main/a.typ", "ours.typ").await.ok();
     session.write("b.typ", page("B", "Changed.")).await.ok();
 
@@ -1246,8 +1240,7 @@ async fn a_settled_side_does_not_undo_a_force_push() {
     session.conflict("main.typ").await;
     session.resolve("main.typ", "mine").await.ok();
     remote.force(start);
-    let is_back = async || session.view().await["main_commit"] == start.to_string();
-    assert!(support::eventually(is_back).await);
+    session.follows(start).await;
     // Main took its change back, which is another conflict.
     session.conflict("main.typ").await;
     session.resolve("main.typ", "mine").await.ok();

@@ -7,7 +7,6 @@ import { ApiError, commitSession, mainQuery, openCommit, type SessionView, sessi
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
 import { nameOf } from '@/lib/paths'
-import { movedPath } from '@/lib/tree'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
 import { Button } from '@/ui/button'
@@ -52,12 +51,10 @@ export const MAX_COUNTED_BYTES = 1024 * 1024
 export type CommitForm = {
   /** Null until something is typed; a draft never replaces what was. */
   typed: string | null
-  /** What was unticked, so that a file that changes later is ticked. */
+  /** The ids of what was unticked, so that a file that changes later is ticked. */
   left: Set<string>
-  /** Old paths of unticked files that moved. Their deletion is left out, but not a new file with that name. */
-  leftBehind: Set<string>
 }
-export const emptyForm: CommitForm = { typed: null, left: new Set(), leftBehind: new Set() }
+export const emptyForm: CommitForm = { typed: null, left: new Set() }
 
 export type CommitProps = {
   /** Has a bar for its title. */
@@ -89,57 +86,33 @@ export type CommitProps = {
   hrefAt: (path: string, line: number | null) => string
 }
 
-/** The session's uncommitted files, and which of them the next commit takes. */
-export function picksOf(session: SessionView, renames: ReadonlyMap<string, string>, { left, leftBehind }: CommitForm) {
+/** The session's uncommitted files, and which of them the next commit takes; `ids` are those. */
+export function picksOf(session: SessionView, { left }: CommitForm) {
   const clashing = new Set([...session.conflicts, ...session.unsettled].map((c) => c.path))
-  const paths = uncommittedPaths(session)
-  const allowed = paths.filter((path) => !clashing.has(path))
-  const deleted = new Set(session.changes.filter((c) => c.kind === 'deleted').map((c) => c.path))
-  const isLeft = (path: string) => {
-    // Someone else can rename a file after it was unticked.
-    const old = renames.get(path)
-    return left.has(path) || (deleted.has(path) && leftBehind.has(path)) || (!!old && (left.has(old) || leftBehind.has(old)))
-  }
-  const picked = allowed.filter((path) => !isLeft(path))
-  return { paths, clashing, allowed, picked }
-}
-
-/** The form once `from`, a file or a folder, is named `to`. The changes can be those from before that or after. */
-export function formAfterMove({ changes }: SessionView, form: CommitForm, from: string, to: string): CommitForm {
-  const kinds = new Map(changes.map((c) => [c.path, c.kind]))
-  const left = new Set<string>()
-  const leftBehind = new Set(form.leftBehind)
-  for (const path of form.left) {
-    const moved = movedPath(path, from, to)
-    // A folder's deleted files stay where they were. One that has a file at its new path isn't deleted but moved.
-    const isDeleted = kinds.get(path) === 'deleted' && (kinds.get(moved) ?? 'deleted') === 'deleted'
-    left.add(isDeleted ? path : moved)
-    if (!isDeleted && moved !== path) leftBehind.add(path)
-  }
-  return { ...form, left, leftBehind }
+  const allowed = session.changes.filter((c) => !clashing.has(c.path))
+  const picked = allowed.filter((c) => c.id && !left.has(c.id))
+  return { paths: uncommittedPaths(session), clashing, allowed: allowed.map((c) => c.path), picked: picked.map((c) => c.path), ids: picked.flatMap((c) => c.id ?? []) }
 }
 
 /** The files you tick go to the default branch as one commit. */
 export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, resolveLabel, onCommitted, onHeld, onOpenAt, hrefAt }: CommitProps) {
   const queryClient = useQueryClient()
   const { typed } = form
-  const tick = (paths: string[], isTicked: boolean) =>
-    onForm((old) => {
-      const origins = paths.flatMap((path) => renames.get(path) ?? [])
-      if (!isTicked) return { ...old, left: new Set([...old.left, ...paths]), leftBehind: new Set([...old.leftBehind, ...origins]) }
-      const without = (left: Set<string>) => new Set([...left].filter((path) => !paths.includes(path) && !origins.includes(path)))
-      return { ...old, left: without(old.left), leftBehind: without(old.leftBehind) }
-    })
+  const tick = (paths: string[], isTicked: boolean) => {
+    const ids = new Set(session.changes.flatMap(({ id, path }) => (id && paths.includes(path) ? id : [])))
+    onForm((old) => ({ ...old, left: isTicked ? new Set([...old.left].filter((id) => !ids.has(id))) : new Set([...old.left, ...ids]) }))
+  }
 
-  const { paths, clashing, allowed, picked } = picksOf(session, renames, form)
+  const { paths, clashing, allowed, picked, ids } = picksOf(session, form)
+  const onlyClashing = clashing.size === 1 ? nameOf([...clashing][0]) : null
   const notes = new Map<string, string>()
   for (const change of session.changes) if (change.kind === 'renamed') notes.set(change.path, `Was ${change.from}`)
   for (const path of clashing) notes.set(path, 'Resolve its conflict first')
   const suggested = picked.length === 1 ? `Update ${nameOf(picked[0])}` : `Update ${countOf(picked.length)}`
 
-  const { text: draft } = useDraftedDescription({ slug, session, paths: typed === null ? picked : [] })
+  const { text: draft } = useDraftedDescription({ slug, session, files: typed === null ? ids : [] })
   const message = typed ?? draft ?? ''
-  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session, paths: picked, isSaving })
+  const { broken, isWaiting, findsMore } = useBrokenDocuments({ slug, session, files: ids, isSaving })
 
   // Asked again: people can have typed while the commit was on its way.
   const uncommittedNow = async () => {
@@ -147,15 +120,15 @@ export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes,
     return uncommittedPaths(await queryClient.fetchQuery({ ...sessionQuery(slug, session.id), staleTime: 0 })).length
   }
   const commit = useMutation({
-    mutationFn: async (picked: string[]) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, picked)),
-    onSuccess: async (committed, picked) => {
+    mutationFn: async (ids: string[]) => ((await findsMore()) ? null : commitSession(slug, session.id, message.trim() || suggested, ids)),
+    onSuccess: async (committed, { length }) => {
       if (!committed) return onHeld()
       const { commit } = committed
       onForm(emptyForm)
       onCommitted()
       if (commit) {
         const rest = await uncommittedNow().catch(() => null)
-        const detail = rest === 0 ? `You're done: everything here is on ${branch}.` : rest === null ? `${countOf(picked.length)}.` : `${countOf(picked.length)}. ${countOf(rest)} still to commit.`
+        const detail = rest === 0 ? `You're done: everything here is on ${branch}.` : rest === null ? `${countOf(length)}.` : `${countOf(length)}. ${countOf(rest)} still to commit.`
         toast({ tone: 'ok', title: `Committed to ${branch}`, detail })
       } else toast({ tone: 'ok', title: 'Nothing to commit', detail: `${branch} already has these changes.` })
     },
@@ -167,7 +140,7 @@ export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes,
     },
   })
   const canCommit = picked.length > 0 && !commit.isPending
-  const commitPicked = () => commit.mutate(picked)
+  const commitPicked = () => commit.mutate(ids)
   const conflicts = commit.error instanceof ApiError ? commit.error.body?.conflicts : undefined
 
   const formRef = useRef<HTMLDivElement>(null)
@@ -228,9 +201,9 @@ export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes,
       {clashing.size > 0 && (
         <Banner tone="warn" action={allowed.length > 0 && <Button size="sm" onPress={onResolve}>{resolveLabel}</Button>}>
           {session.unsettled.length === 0
-            ? `${clashing.size === 1 ? `${nameOf([...clashing][0])} was` : `${clashing.size} files were`} also changed on ${branch}.`
-            : clashing.size === 1
-              ? `${nameOf([...clashing][0])} has a conflict.`
+            ? `${onlyClashing ? `${onlyClashing} was` : `${clashing.size} files were`} also changed on ${branch}.`
+            : onlyClashing
+              ? `${onlyClashing} has a conflict.`
               : `${clashing.size} files have conflicts.`}
         </Banner>
       )}
@@ -279,13 +252,7 @@ export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes,
 /** One line, which opens to show each error once, with every file it stops. */
 function Broken({ documents, has, onOpenAt, hrefAt }: { documents: BrokenDocument[]; has: (path: string) => boolean } & Pick<CommitProps, 'onOpenAt' | 'hrefAt'>) {
   const [isOpen, setIsOpen] = useState(false)
-  const errors = new Map<string, { error: BrokenDocument['error']; paths: string[] }>()
-  for (const { path, error } of documents) {
-    const key = JSON.stringify([error.path ?? path, error.line, error.message])
-    const known = errors.get(key)
-    if (known) known.paths.push(path)
-    else errors.set(key, { error, paths: [path] })
-  }
+  const byError = Map.groupBy(documents, ({ path, error }) => JSON.stringify([error.path ?? path, error.line, error.message]))
   return (
     <Disclosure isExpanded={isOpen} onExpandedChange={setIsOpen} className={cls(styles.broken)}>
       <Pressable slot="trigger" className={(s) => cls(styles.brokenTitle, s.isHovered && styles.hovered, s.isFocusVisible && shared.focusInset)}>
@@ -297,7 +264,9 @@ function Broken({ documents, has, onOpenAt, hrefAt }: { documents: BrokenDocumen
       </Pressable>
       <DisclosurePanel>
         <ul aria-label="Errors this causes" {...stylex.props(styles.errors)}>
-          {[...errors].map(([key, { error, paths }]) => {
+          {[...byError].map(([key, stopped]) => {
+            const [{ error }] = stopped
+            const paths = stopped.map(({ path }) => path)
             // Not a file here, like one of a package from Typst Universe.
             const isElsewhere = !error.path || !has(error.path)
             const place = error.path && (error.line ? `${error.path}:${error.line}` : error.path)

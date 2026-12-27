@@ -6,13 +6,13 @@ test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } })
 
 test("nothing in a file's row moves when it is opened or closed", async ({ startSession }) => {
   const [alice] = await startSession({ 'notes/a.typ': '' }, 'Alice')
-  const { page, session } = alice
+  const { page } = alice
   await alice.useVim()
   await alice.open('notes/a.typ')
   // Only the heading has a fold arrow beside it, and is out of sight after scrolling.
   const text = `= Heading\n${Array.from({ length: 200 }, (_, i) => `${i % 30 === 0 ? '\n' : ''}a${i}`).join('\n')}`
-  expect((await page.context().request.put(`${session.api}/files/notes/a.typ`, { data: text })).ok()).toBe(true)
-  await page.goto(`${new URL(page.url()).pathname}?file=notes/a.typ&changes=notes/a.typ`)
+  await alice.replace('notes/a.typ', text)
+  await alice.showChanges('notes/a.typ')
   await expect.poll(() => canType(page)).toBe(true)
 
   const shown = page.locator('.cm-diff-row')
@@ -46,14 +46,14 @@ test("nothing in a file's row moves when it is opened or closed", async ({ start
 
 test('closing a file with the keyboard keeps its row at the top', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': '', 'b.typ': '' }, 'Alice')
-  const { page, session } = alice
+  const { page } = alice
   await alice.useVim()
   await alice.open('a.typ')
   for (const name of ['a', 'b']) {
     const data = Array.from({ length: 80 }, (_, i) => `${name}${i}`).join('\n')
-    expect((await page.context().request.put(`${session.api}/files/${name}.typ`, { data })).ok()).toBe(true)
+    await alice.replace(`${name}.typ`, data)
   }
-  await page.goto(`${new URL(page.url()).pathname}?file=b.typ&changes=b.typ`)
+  await alice.showChanges('b.typ')
   await expect.poll(() => canType(page)).toBe(true)
   const row = page.locator('.cm-diff-row:visible').filter({ hasText: 'b.typ' })
   const top = async () => (await row.boundingBox())!.y
@@ -97,7 +97,7 @@ test('opening a change does not move the text sideways', async ({ startSession }
 
 test('nothing beside the text moves it sideways', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'One', 'other.typ': '' }, 'Alice')
-  const { page, session } = alice
+  const { page } = alice
   const data = Array.from({ length: 12001 }, (_, i) => `a${i}`).join('\n')
   await alice.open('main.typ')
   const place = () =>
@@ -107,7 +107,7 @@ test('nothing beside the text moves it sideways', async ({ startSession }) => {
     })
   const before = await place()
   await alice.open('other.typ')
-  expect((await page.context().request.put(`${session.api}/files/other.typ`, { data })).ok()).toBe(true)
+  await alice.replace('other.typ', data)
   await expect(page.locator('.cm-line').filter({ hasText: /^a1$/ })).toHaveCount(1)
   // With a scrollbar, and line numbers of more digits.
   expect(await place()).toEqual(before)
@@ -116,7 +116,7 @@ test('nothing beside the text moves it sideways', async ({ startSession }) => {
   await expect(number).toHaveCount(1)
   expect(await place()).toEqual(before)
   // Nor is a long number under the bar of an added line.
-  await page.goto(`${new URL(page.url()).pathname}?file=other.typ&changes=other.typ`)
+  await alice.showChanges('other.typ')
   await expect(page.locator('.cm-diff-row').first()).toContainText('+')
   await page.locator('.cm-line').first().click()
   await page.keyboard.press('ControlOrMeta+End')
@@ -182,4 +182,23 @@ test("a colleague's cursor and selection do not move the text", async ({ startSe
   await bob.page.keyboard.press('ControlOrMeta+A')
   await expect(page.locator('.cm-colleagueLines')).toHaveCount(1)
   expect(await places()).toEqual(before)
+})
+
+test("a colleague's name at the right edge shows in full, with no sideways scrollbar", async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'a'.repeat(500) }, 'Alice', 'Bob')
+  await alice.open('main.typ')
+  await bob.open('main.typ')
+  const { page } = alice
+  const scroller = page.locator('.cm-scroller')
+  await bob.page.locator('.cm-line').click()
+  await bob.page.keyboard.press('ControlOrMeta+Home')
+  // A selection's end is drawn at the end of the row.
+  await bob.page.keyboard.press('Shift+End')
+  const name = page.locator('.cm-colleagueName')
+  const right = () => scroller.evaluate((scroller) => scroller.getBoundingClientRect().left + scroller.clientWidth)
+  await expect.poll(async () => (await page.locator('.cm-colleague').boundingBox())!.x).toBeGreaterThan((await right()) - 40)
+  expect(await scroller.evaluate(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)).toBe(0)
+  const { x, width } = (await name.boundingBox())!
+  expect(x + width).toBeLessThanOrEqual(await right())
+  expect(await name.evaluate(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)).toBe(0)
 })

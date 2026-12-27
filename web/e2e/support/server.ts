@@ -2,7 +2,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -71,7 +71,7 @@ export class Server {
     psql('postgres', `DROP DATABASE IF EXISTS ${this.database} WITH (FORCE)`, `CREATE DATABASE ${this.database}`)
   }
 
-  async start() {
+  async start(app = join(ROOT, 'web/dist')) {
     if (await fetch(this.url).then(() => true, () => false)) throw new Error(`something is already running on ${this.url}`)
     this.daemon ??= await this.takePushes()
     const log = openSync(this.log, 'a')
@@ -82,7 +82,7 @@ export class Server {
         HOME: process.env.HOME,
         BIND: `[::]:${this.port}`,
         PUBLIC_URL: this.url,
-        STATIC_DIR: join(ROOT, 'web/dist'),
+        STATIC_DIR: app,
         DATABASE_URL: `postgres://typst:typst@localhost:5432/${this.database}`,
         OIDC_ISSUER: OIDC_URL,
         OIDC_CLIENT_ID: 'typst',
@@ -125,6 +125,25 @@ export class Server {
     return daemon
   }
 
+  /** Starts it again with another build of the web app, which differs only in the name of its script. */
+  async update() {
+    await this.kill()
+    const app = join(this.dir, 'updated')
+    cpSync(join(ROOT, 'web/dist'), app, { recursive: true })
+    const shell = join(app, 'index.html')
+    const [, script] = readFileSync(shell, 'utf8').match(/src="\/assets\/([^"]+\.js)"/)!
+    const assets = join(app, 'assets')
+    renameSync(join(assets, script), join(assets, 'updated.js'))
+    const scripts = readdirSync(assets).filter((name) => name.endsWith('.js'))
+    for (const file of [shell, ...scripts.map((name) => join(assets, name))]) {
+      const before = readFileSync(file, 'utf8')
+      if (!before.includes(script)) continue
+      writeFileSync(file, before.replaceAll(script, 'updated.js'))
+      rmSync(`${file}.br`, { force: true })
+    }
+    await this.start(app)
+  }
+
   /** Stops it the hard way, as a crash would: nothing gets a chance to be saved. */
   async kill() {
     const child = this.process
@@ -147,6 +166,11 @@ export class Server {
 
   /** Pushes a commit for each of these sets of files to the repository from outside the editor; `null` deletes a file. */
   push(repo: string, ...commits: Record<string, string | Buffer | null>[]) {
+    this.pushTo(repo, 'main', commits)
+  }
+
+  /** Commits each of these sets of files on top of `main`, and pushes the last commit as this branch. */
+  private pushTo(repo: string, branch: string, commits: Record<string, string | Buffer | null>[]) {
     const work = this.workTree(repo)
     if (git(work, 'ls-remote', 'origin', 'main').length > 0) git(work, 'pull', '-q', 'origin', 'main')
     for (const files of commits) {
@@ -161,7 +185,7 @@ export class Server {
       git(work, 'add', '-A')
       git(work, 'commit', '-q', '-m', `Change ${Object.keys(files).join(', ')}`)
     }
-    git(work, 'push', '-q', 'origin', 'main')
+    git(work, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`)
   }
 
   /**
@@ -182,13 +206,8 @@ export class Server {
 
   /** Pushes a commit with these files to a new branch that starts at the head of `main`. */
   pushBranch(repo: string, name: string, files: Record<string, string>) {
-    const start = git(this.remote(repo), 'rev-parse', 'main').toString().trim()
-    this.push(repo, files)
-    git(this.remote(repo), 'branch', name, 'main')
-    git(this.remote(repo), 'update-ref', 'refs/heads/main', start)
-    const work = this.workTree(repo)
-    git(work, 'fetch', '-q', 'origin')
-    git(work, 'reset', '-q', '--hard', start)
+    this.pushTo(repo, name, [files])
+    git(this.workTree(repo), 'reset', '-q', '--hard', 'origin/main')
   }
 
   deleteBranch(repo: string, name: string) {
@@ -202,14 +221,18 @@ export class Server {
 
   /** Makes the repository refuse every push with this message, as branch protection does. */
   refusePushes(repo: string, message: string) {
-    mkdirSync(join(this.remote(repo), 'hooks'), { recursive: true })
-    writeFileSync(this.pushHook(repo), `#!/bin/sh\necho '${message}'\nexit 1\n`, { mode: 0o755 })
+    this.onPush(repo, `echo '${message}'\nexit 1`)
   }
 
   /** Makes the repository take its time over every push. */
   holdPushes(repo: string) {
+    this.onPush(repo, 'sleep 5')
+  }
+
+  /** Has the repository run this shell script before it takes a push. */
+  private onPush(repo: string, script: string) {
     mkdirSync(join(this.remote(repo), 'hooks'), { recursive: true })
-    writeFileSync(this.pushHook(repo), '#!/bin/sh\nsleep 5\n', { mode: 0o755 })
+    writeFileSync(this.pushHook(repo), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
   }
 
   acceptPushes(repo: string) {

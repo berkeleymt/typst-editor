@@ -138,7 +138,7 @@ test('errors are underlined in the changes and in search results, and stay at th
   await bob.replaceText('Hours\n#include "gate.typ"\n')
 
   await expect.poll(() => bob.savedText('main.typ')).toContain('Hours')
-  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=main.typ`)
+  await alice.showChanges('main.typ')
   await expect(page.locator('.cm-diff-header')).toHaveCount(2)
   const underlined = page.locator('.cm-lintRange-error')
   await expect(underlined).toHaveText('late', LOADING)
@@ -179,7 +179,7 @@ test('in the changes, F8 opens the fold an error is at the end of, and one up to
   await bob.open('main.typ')
   await bob.typeAtEndOf(1, '!')
   await expect.poll(() => bob.savedText('main.typ')).toContain('Top!')
-  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=main.typ`)
+  await alice.showChanges('main.typ')
   const underlined = page.locator('.cm-lintRange-error')
   const top = page.locator('.cm-line:not(.cm-diff-removed)').filter({ hasText: 'Top!' })
   await expect(page.locator('.cm-foldPlaceholder')).toHaveCount(1)

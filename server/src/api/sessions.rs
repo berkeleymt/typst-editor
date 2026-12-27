@@ -4,6 +4,7 @@
 //! them on the default branch as one commit by the person, and pushes it. A
 //! session never ends: it goes on from there with no changes.
 
+use anyhow::Context;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -14,12 +15,12 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{ApiError, repo, session};
+use super::{ApiError, repo, session, written};
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
     db::{self, EditSession},
-    git::ops::{self, ChangedFile, TreeEntry},
+    git::ops::{self, TreeEntry, UncommittedFile},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -60,11 +61,7 @@ async fn start_session(
         })
         .await?;
 
-    let title = new
-        .title
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("Edit {}", workspace.name));
+    let title = written(new.title).unwrap_or_else(|| format!("Edit {}", workspace.name));
     db::create_edit_session(
         &mut *lock,
         id,
@@ -87,9 +84,9 @@ struct SessionView {
     base_commit: String,
     /// The default branch's commit that the changes are on, as last merged in.
     main_commit: String,
-    files: Vec<TreeEntry>,
+    files: Vec<SessionFile>,
     /// What committing would change on the default branch.
-    changes: Vec<ChangedFile>,
+    changes: Vec<UncommittedFile>,
     /// Who made those changes, by name.
     edited_by: Vec<Editor>,
     /// Files also changed on the default branch that don't merge; they block
@@ -97,6 +94,14 @@ struct SessionView {
     conflicts: Vec<ConflictView>,
     /// Files that show a conflict, which block committing them too.
     unsettled: Vec<ops::Unsettled>,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SessionFile {
+    id: Uuid,
+    #[serde(flatten)]
+    file: TreeEntry,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -120,9 +125,9 @@ struct ConflictView {
 async fn editors_of(
     db: &PgPool,
     session_id: Uuid,
-    paths: Option<&[String]>,
+    files: Option<&[Uuid]>,
 ) -> Result<Vec<Editor>, ApiError> {
-    let authors = db::authors_of(db, session_id, paths).await?;
+    let authors = db::authors_of(db, session_id, files).await?;
     let editors = authors.into_iter();
     Ok(editors.map(|(id, name, _)| Editor { id, name }).collect())
 }
@@ -133,19 +138,20 @@ async fn show_session(
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
     let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
-    let (open, files, changes, conflicts, unsettled) = repo
+    let (open, ids, files, changes, conflicts, unsettled) = repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
-            let ops::Open { base, id: tip, .. } = open;
-            let renames = ops::renames(r, base, tip)?;
+            let ids = open.file_ids(r)?;
+            let mut files = Vec::new();
+            for file in ops::list_files(r, open.id)? {
+                let id = ids.at(&file.path).context("a file without an id")?;
+                files.push(SessionFile { id, file });
+            }
             Ok((
                 open,
-                ops::list_files(r, tip)?,
-                ops::with_unsettled(
-                    r,
-                    open,
-                    ops::with_renames(ops::changed_files(r, base, tip)?, &renames),
-                )?,
+                ids,
+                files,
+                ops::changes(r, open)?,
                 ops::conflicts(r, open)?,
                 ops::unsettled_files(r, open)?,
             ))
@@ -154,8 +160,8 @@ async fn show_session(
     let edited_by = editors_of(&state.db, session.id, None).await?;
     let mut views = Vec::new();
     for conflict in conflicts {
-        let files = std::slice::from_ref(&conflict.path);
-        let edited_by = editors_of(&state.db, session.id, Some(files)).await?;
+        let file = ids.find(&conflict.path);
+        let edited_by = editors_of(&state.db, session.id, Some(file.as_slice())).await?;
         views.push(ConflictView {
             conflict,
             edited_by,

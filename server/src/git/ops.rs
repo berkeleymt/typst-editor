@@ -1,5 +1,6 @@
 //! Git operations on one bare repository. Blocking; run through `RepoHandle`.
 
+mod file_ids;
 mod held;
 mod history;
 mod likeness;
@@ -12,13 +13,14 @@ mod search;
 mod sent;
 mod settled;
 mod split;
+mod uncommitted;
 mod uses;
 
-use held::Held;
-pub use held::{Unsettled, unsettled_files};
+pub use file_ids::FileIds;
+pub use held::{Held, Unsettled, unsettled_files};
 pub use history::*;
 pub use markers::mine_only;
-pub use onto::{Document, Documents, is_inside, name_after, then};
+pub use onto::{is_inside, overlaps};
 pub use open::*;
 pub use remote::*;
 use replaced::unquoted;
@@ -27,6 +29,7 @@ pub use search::*;
 pub use sent::{drop_sent, keep_sent};
 pub use settled::{OurSide, Settled, keep_settled};
 pub use split::Split;
+pub use uncommitted::{Uncommitted, UncommittedFile};
 pub use uses::*;
 
 use std::path::Path;
@@ -37,9 +40,10 @@ use git2::{
     build::TreeUpdateBuilder,
 };
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::parts::{Part, parts};
-use likeness::{Files, Likeness, files_in};
+use likeness::files_in;
 use onto::{Clash, at_or_inside, clashes};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -87,123 +91,6 @@ impl ChangedFile {
             ChangeKind::Added | ChangeKind::Modified | ChangeKind::Deleted => None,
         }
     }
-}
-
-/// The files that went to another name between `base` and `session`, as `(from, to)`,
-/// told by what is in them (see `Likeness::moves`). Another file can have `from` now,
-/// but not the same one edited: then `to` is a copy.
-pub fn moves(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<(String, String)>> {
-    let old = files_in(repo, &tree_of(repo, base)?)?;
-    let new = files_in(repo, &tree_of(repo, session)?)?;
-    moves_between(repo, &old, &new)
-}
-
-fn moves_between(repo: &Repository, old: &Files, new: &Files) -> Result<Vec<(String, String)>> {
-    let all = old.keys().map(String::as_str).collect();
-    let likeness = Likeness::new(repo);
-    let mut moves = Vec::new();
-    for (from, to) in likeness.moves(old, new, &all)? {
-        let is_copy = match new.get(from) {
-            Some(now) => {
-                likeness.of(old[from], *now)? >= 0.5 && likeness.is_itself(old, new, from)?
-            }
-            None => false,
-        };
-        if !is_copy {
-            moves.push((from.to_owned(), to.to_owned()));
-        }
-    }
-    Ok(moves)
-}
-
-/// Those of them that are one change: no file is at `from` any more, and none was at `to`.
-pub fn renames(repo: &Repository, base: Oid, session: Oid) -> Result<Vec<(String, String)>> {
-    let (old, new) = (tree_of(repo, base)?, tree_of(repo, session)?);
-    let is_free = |tree: &git2::Tree, path: &str| file_at(tree, path).is_none();
-    let mut renames = moves(repo, base, session)?;
-    renames.retain(|(from, to)| is_free(&new, from) && is_free(&old, to));
-    Ok(renames)
-}
-
-/// `changed` with each renamed file as one change instead of a deleted file
-/// and an added one.
-pub fn with_renames(changed: Vec<ChangedFile>, renames: &[(String, String)]) -> Vec<ChangedFile> {
-    changed
-        .iter()
-        .filter(|f| !renames.iter().any(|(from, _)| *from == f.path))
-        .map(|f| match renames.iter().find(|(_, to)| *to == f.path) {
-            Some((from, _)) => ChangedFile {
-                path: f.path.clone(),
-                kind: ChangeKind::Renamed { from: from.clone() },
-            },
-            None => f.clone(),
-        })
-        .collect()
-}
-
-/// `paths`, with the other side of every renamed file among them added, so
-/// that half a rename is never committed or discarded.
-pub fn with_both_sides(mut paths: Vec<String>, renames: &[(String, String)]) -> Vec<String> {
-    for (from, to) in renames {
-        match (paths.contains(from), paths.contains(to)) {
-            (true, false) => paths.push(to.clone()),
-            (false, true) => paths.push(from.clone()),
-            _ => {}
-        }
-    }
-    paths
-}
-
-/// `paths`, with everything that has to be committed along with them: the
-/// other side of renamed files, and deletions that make room for a chosen file
-/// (of a file named like a folder it is in, or of files in a folder that had
-/// its name).
-pub fn with_needed(
-    mut paths: Vec<String>,
-    changed: &[ChangedFile],
-    renames: &[(String, String)],
-) -> Vec<String> {
-    let inside = |path: &str, folder: &str| {
-        path.strip_prefix(folder)
-            .is_some_and(|rest| rest.starts_with('/'))
-    };
-    loop {
-        let before = paths.len();
-        paths = with_both_sides(paths, renames);
-        for file in changed {
-            let makes_room = matches!(file.kind, ChangeKind::Deleted)
-                && !paths.contains(&file.path)
-                && changed.iter().any(|put| {
-                    !matches!(put.kind, ChangeKind::Deleted)
-                        && paths.contains(&put.path)
-                        && (inside(&put.path, &file.path) || inside(&file.path, &put.path))
-                });
-            if makes_room {
-                paths.push(file.path.clone());
-            }
-        }
-        if paths.len() == before {
-            return paths;
-        }
-    }
-}
-
-/// The files `paths`, chosen before the open commit became `open` and files were
-/// `renamed` by that. What has to go along with them can be more than before.
-pub fn chosen_after(
-    repo: &Repository,
-    open: Open,
-    paths: &[String],
-    renamed: &Documents,
-) -> Result<Vec<String>> {
-    let now = |path: &String| name_after(renamed, path).unwrap_or_else(|| path.clone());
-    let changed = changed_files(repo, open.base, open.id)?;
-    let renames = renames(repo, open.base, open.id)?;
-    Ok(with_needed(
-        paths.iter().map(now).collect(),
-        &changed,
-        &renames,
-    ))
 }
 
 /// Who git says made a commit. Shown as `Name <email>`.
@@ -334,7 +221,14 @@ pub fn change_files(
     author: &Author,
 ) -> Result<Open> {
     let files = with_changes(repo, &tree_of(repo, open.id)?, changes)?;
-    open.amended(repo, &files, author)
+    let rename = |ids: &mut FileIds| {
+        for change in changes {
+            if let Change::Rename { from, to } = change {
+                ids.rename(from, to);
+            }
+        }
+    };
+    open.amended(repo, &files, rename, author)
 }
 
 fn with_changes<'r>(
@@ -423,12 +317,21 @@ pub fn put_back(
     files: &[(String, Option<Entry>)],
     author: &Author,
 ) -> Result<Open> {
-    let mut open = open;
-    for (path, _) in files {
-        open = open.without_held(repo, path)?;
-    }
+    put_back_renamed(repo, open, files, |_| {}, author)
+}
+
+/// The same, where `rename` says which of the files were renamed.
+fn put_back_renamed(
+    repo: &Repository,
+    open: Open,
+    files: &[(String, Option<Entry>)],
+    rename: impl FnOnce(&mut FileIds),
+    author: &Author,
+) -> Result<Open> {
+    let paths: Vec<&str> = files.iter().map(|(path, _)| &**path).collect();
+    let open = open.without_held_in(repo, &paths)?;
     let files = with_entries(repo, tree_of(repo, open.id)?, files)?;
-    open.amended(repo, &files, author)
+    open.amended(repo, &files, rename, author)
 }
 
 /// Copies the file `path` beside itself, under a name that is free, and returns
@@ -478,7 +381,7 @@ pub fn changed_lines(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange
 }
 
 /// The same, with neighbouring lines together.
-fn line_hunks(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
+pub(super) fn line_hunks(old: &[u8], new: &[u8]) -> Result<Vec<(LineRange, LineRange)>> {
     let mut options = git2::DiffOptions::new();
     options.context_lines(0).interhunk_lines(0).force_text(true);
     let patch = git2::Patch::from_buffers(old, None, new, None, Some(&mut options))?;
@@ -594,6 +497,11 @@ pub fn with_trailers(message: &str, trailers: &[String]) -> String {
     format!("{message}{gap}{}", trailers.join("\n"))
 }
 
+/// The value of the first `key` line of `message`.
+fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
+    message.lines().find_map(|line| line.strip_prefix(key))
+}
+
 /// Whether a line of a trailer goes on with the value of the one above.
 fn goes_on(line: &str) -> bool {
     line.starts_with([' ', '\t'])
@@ -667,7 +575,11 @@ pub enum Side {
 /// The files that main changed as well, in a way that doesn't merge.
 pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
     let trees = Trees::read(repo, open)?;
-    let side = |tree: &git2::Tree, path: &str| -> Result<Side> {
+    // A side that has no name for the file deleted it.
+    let side = |tree: &git2::Tree, path: Option<&str>| -> Result<Side> {
+        let Some(path) = path else {
+            return Ok(Side::Deleted);
+        };
         let Some((id, _)) = entry_at(tree, path) else {
             return Ok(Side::Deleted);
         };
@@ -687,8 +599,8 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
         .into_iter()
         .map(|clash| {
             let (mine_at, theirs_at) = (clash.ours(), clash.main());
-            let mine = mine_at.map_or(Ok(Side::Deleted), |path| side(&trees.ours, path))?;
-            let theirs = theirs_at.map_or(Ok(Side::Deleted), |path| side(&trees.main, path))?;
+            let mine = side(&trees.ours, mine_at)?;
+            let theirs = side(&trees.main, theirs_at)?;
             let is_linked = mine_at.is_some_and(|path| is_link(&trees.ours, path))
                 || theirs_at.is_some_and(|path| is_link(&trees.main, path));
             let theirs_path = theirs_path(&clash);
@@ -696,11 +608,7 @@ pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
                 (Side::Text { text: mine }, Side::Text { text: theirs })
                     if !is_linked && !(theirs_path.is_some() && mine == theirs) =>
                 {
-                    let base = match &clash.base {
-                        Some(path) => side(&trees.base, path)?,
-                        None => Side::Deleted,
-                    };
-                    let base = match base {
+                    let base = match side(&trees.base, clash.base.as_deref())? {
                         Side::Text { text } => Some(text),
                         _ => None,
                     };
@@ -730,6 +638,7 @@ struct Trees<'r> {
     main: git2::Tree<'r>,
     base: git2::Tree<'r>,
     ours: git2::Tree<'r>,
+    ids: FileIds,
 }
 
 impl<'r> Trees<'r> {
@@ -738,6 +647,7 @@ impl<'r> Trees<'r> {
             main: tree_of(repo, open.main)?,
             base: tree_of(repo, open.base)?,
             ours: tree_of(repo, open.id)?,
+            ids: open.file_ids(repo)?,
         })
     }
 
@@ -752,37 +662,44 @@ impl<'r> Trees<'r> {
             &files(&self.base)?,
             &files(&self.main)?,
             &files(&self.ours)?,
+            &self.ids,
         )
     }
 }
 
-/// Undoes the changes to `paths`, given with both names of moved files.
-pub fn discard(repo: &Repository, open: Open, paths: &[String], author: &Author) -> Result<Open> {
-    let base = tree_of(repo, open.base)?;
-    let before: Vec<(String, Option<Entry>)> = paths
-        .iter()
-        .map(|path| (path.clone(), file_at(&base, path)))
-        .collect();
-    put_back(repo, open, &before, author)
+/// Undoes the changes to `chosen` files, and to those that are where one of them
+/// was. `Err` with the path of a new file that is in the way.
+pub fn discard(repo: &Repository, open: Open, chosen: Uuid, author: &Author) -> Result<Open> {
+    let files = Uncommitted::read(repo, open)?;
+    let chosen = files.with_displaced([chosen].into());
+    let undone = files.undone(&chosen);
+    let rename = |ids: &mut FileIds| {
+        for id in &chosen {
+            let base = files.ids.names(*id).and_then(|names| names.base.clone());
+            ids.set_path(*id, base);
+        }
+    };
+    put_back_renamed(repo, open, &undone, rename, author)
 }
 
-/// `changed` with the files that have a conflict and are otherwise unchanged.
-pub fn with_unsettled(
-    repo: &Repository,
-    open: Open,
-    mut changed: Vec<ChangedFile>,
-) -> Result<Vec<ChangedFile>> {
+/// What `open` changed, with the files that have a conflict and are otherwise
+/// unchanged.
+pub fn changes(repo: &Repository, open: Open) -> Result<Vec<UncommittedFile>> {
+    let files = Uncommitted::read(repo, open)?;
+    let mut changed = files.list();
     for Held { path, .. } in open.held(repo)? {
-        if changed.iter().any(|file| file.path == path) {
+        if changed.iter().any(|changed| changed.file.path == path) {
             continue;
         }
-        let kind = match file_entry(repo, open.id, &path)? {
+        let id = files.ids.find(&path);
+        let kind = match files.ids.at(&path) {
             Some(_) => ChangeKind::Modified,
             None => ChangeKind::Deleted,
         };
-        changed.push(ChangedFile { path, kind });
+        let file = ChangedFile { path, kind };
+        changed.push(UncommittedFile { id, file });
     }
-    changed.sort_by(|a, b| a.path.cmp(&b.path));
+    changed.sort_by(|a, b| a.file.path.cmp(&b.file.path));
     Ok(changed)
 }
 
@@ -794,31 +711,31 @@ pub fn settle(
     path: &str,
     take_theirs: bool,
     author: &Author,
-) -> Result<Option<(Open, Documents)>> {
+) -> Result<Option<Open>> {
     let mut held = open.held(repo)?.into_iter();
     let Some(held) = held.find(|held| held.path == path) else {
         return Ok(None);
     };
-    let mut renamed = Documents::new();
     if !take_theirs {
-        return Ok(Some((open.without_held(repo, path)?, renamed)));
+        return Ok(Some(open.without_held(repo, path)?));
     }
-    let mut files = vec![(held.path.clone(), held.theirs)];
+    let is_about_name = held.is_about_name();
+    let Some(to) = held.theirs_path.filter(|to| *to != held.path) else {
+        let files = [(held.path, held.theirs)];
+        return put_back(repo, open, &files, author).map(Some);
+    };
     // Only the name clashes then, so what the file says by now stays.
-    let theirs = match held.is_about_name() {
+    let theirs = match is_about_name {
         true => file_entry(repo, open.id, &held.path)?,
         false => held.theirs,
     };
-    if let Some(to) = held.theirs_path.filter(|to| *to != held.path) {
-        files = vec![(held.path.clone(), None), (to.clone(), theirs)];
-        renamed.insert(held.path, Document::MovedTo(to));
-    }
-    Ok(Some((put_back(repo, open, &files, author)?, renamed)))
+    let files = [(held.path.clone(), None), (to.clone(), theirs)];
+    let rename = |ids: &mut FileIds| ids.rename(&held.path, &to);
+    put_back_renamed(repo, open, &files, rename, author).map(Some)
 }
 
 pub struct Rebased {
     pub open: Open,
-    pub renamed: Documents,
     /// The files whose conflicts are new, each with main's name for it.
     pub put_in: Vec<(String, Option<String>)>,
 }
@@ -842,7 +759,7 @@ pub fn rebase(
     let trees = Trees::read(repo, open)?;
     let mut all_held = open.all_held(repo)?;
     let (mut base, mut ours) = (trees.base.clone(), trees.ours.clone());
-    let (mut renamed, mut put_in) = (Documents::new(), Vec::new());
+    let (mut ids, mut put_in) = (trees.ids.clone(), Vec::new());
     let (mut broken, mut other) = (Vec::new(), Vec::new());
     for clash in trees.clashes(repo)? {
         let (ours_at, main_at) = (clash.ours(), clash.main());
@@ -850,6 +767,9 @@ pub fn rebase(
             continue;
         }
         let path = clash.path().to_owned();
+        let was = clash.base.as_deref();
+        let was = was.and_then(|path| file_at(&trees.base, path));
+        let theirs_path = theirs_path(&clash).map(str::to_owned);
         let theirs = main_at.and_then(|path| file_at(&trees.main, path));
         let mut mine = ours_at.and_then(|path| file_at(&trees.ours, path));
         let had = all_held.iter().position(|held| held.path == path);
@@ -864,16 +784,14 @@ pub fn rebase(
             Some(had) => {
                 let mut text = None;
                 if let Some(versions) = had.texts(repo)
-                    && let Some(now) = mine.and_then(|now| held::text(repo, now))
+                    && let Some((id, mode)) = mine
+                    && let Some(now) = held::text(repo, (id, mode))
                 {
                     let without = mine_only(&now, false);
                     if markers::first_leftover(&versions, &had.name, &without).is_some() {
                         broken.push(path);
                         continue;
                     }
-                    let mode = mine.map_or(FileMode::Blob.into(), |(_, mode)| mode);
-                    let was = clash.base.as_deref();
-                    let was = was.and_then(|path| file_at(&trees.base, path));
                     let was = was.and_then(|was| held::text(repo, was));
                     let new = theirs.and_then(|theirs| held::text(repo, theirs));
                     let mut session = without;
@@ -888,7 +806,6 @@ pub fn rebase(
                     }
                     mine = Some((repo.blob(session.as_bytes())?, mode));
                 }
-                let theirs_path = theirs_path(&clash).map(str::to_owned);
                 (
                     Held {
                         mine,
@@ -900,13 +817,12 @@ pub fn rebase(
                 )
             }
             None => {
-                let was = clash.base.as_deref();
                 let held = Held {
                     path: path.clone(),
                     name: main_name.to_owned(),
                     is_main: true,
-                    theirs_path: theirs_path(&clash).map(str::to_owned),
-                    base: was.and_then(|path| file_at(&trees.base, path)),
+                    theirs_path,
+                    base: was,
                     mine,
                     theirs,
                     is_settled: false,
@@ -917,13 +833,10 @@ pub fn rebase(
             }
         };
         let (held, text) = held;
-        // What we deleted is the file at main's name from here on, unless we put
-        // another at its old one.
-        if let (None, Some(from), Some(to)) = (ours_at, clash.base.as_deref(), main_at)
-            && from != to
-            && entry_at(&trees.ours, from).is_none()
-        {
-            renamed.insert(from.to_owned(), Document::MovedTo(to.to_owned()));
+        let base_at = clash.base.as_deref();
+        let file = base_at.map_or_else(|| ids.at(&path), |path| ids.from(path));
+        if let Some(file) = file {
+            ids.set_base(file, main_at.map(str::to_owned));
         }
         let was = clash.base.iter().map(|path| (path.clone(), None));
         let is = main_at.map(|path| (path.to_owned(), theirs));
@@ -952,8 +865,7 @@ pub fn rebase(
     let held = held::updated(repo, all_held, &ours);
     let main = repo.find_commit(open.main)?;
     Ok(Ok(Rebased {
-        open: Open::on(repo, &main, &base, &ours, &held)?,
-        renamed,
+        open: Open::on(repo, &main, &base, &ours, ids, &held)?,
         put_in,
     }))
 }
@@ -961,8 +873,6 @@ pub fn rebase(
 pub struct Resolved {
     /// The session's new one, with the settled version.
     pub open: Open,
-    /// Our file's new name if it took main's.
-    pub renamed: Documents,
     /// What main calls the file; `None` if it deleted it.
     pub main_path: Option<String>,
 }
@@ -987,8 +897,7 @@ pub fn take_folder(repo: &Repository, open: Open, path: &str) -> Result<Option<R
     let ours = with_mains(trees.ours.clone(), clash.ours())?;
     let main = repo.find_commit(open.main)?;
     Ok(Some(Resolved {
-        open: Open::on(repo, &main, &base, &ours, &open.all_held(repo)?)?,
-        renamed: Documents::new(),
+        open: Open::on(repo, &main, &base, &ours, trees.ids, &open.all_held(repo)?)?,
         main_path: Some(main_at),
     }))
 }
@@ -1005,14 +914,16 @@ fn with_entry<'r>(
     fn set(
         repo: &Repository,
         tree: Option<&git2::Tree>,
-        parts: &[&str],
+        path: &str,
         entry: Option<Entry>,
     ) -> Result<Option<Oid>> {
         let mut builder = repo.treebuilder(tree)?;
-        let name = parts[0];
-        let inside = if parts.len() == 1 {
-            entry
-        } else {
+        // A path is a name, or a folder's name and a path in it.
+        let (name, rest) = match path.split_once('/') {
+            Some((folder, rest)) => (folder, Some(rest)),
+            None => (path, None),
+        };
+        let inside = if let Some(rest) = rest {
             let folder = builder
                 .get(name)?
                 .filter(|e| e.kind() == Some(ObjectType::Tree))
@@ -1022,8 +933,9 @@ fn with_entry<'r>(
                 return Ok(tree.map(|tree| tree.id()));
             }
             let folder = folder.map(|id| repo.find_tree(id)).transpose()?;
-            set(repo, folder.as_ref(), &parts[1..], entry)?
-                .map(|id| (id, i32::from(FileMode::Tree)))
+            set(repo, folder.as_ref(), rest, entry)?.map(|id| (id, i32::from(FileMode::Tree)))
+        } else {
+            entry
         };
         match inside {
             Some((id, mode)) => {
@@ -1034,12 +946,15 @@ fn with_entry<'r>(
         }
         Ok((!builder.is_empty()).then(|| builder.write()).transpose()?)
     }
-    let parts: Vec<&str> = path.split('/').collect();
-    let id = match set(repo, Some(tree), &parts, entry)? {
-        Some(id) => id,
-        None => repo.treebuilder(None)?.write()?,
-    };
-    Ok(repo.find_tree(id)?)
+    match set(repo, Some(tree), path, entry)? {
+        Some(id) => Ok(repo.find_tree(id)?),
+        None => empty_tree(repo),
+    }
+}
+
+/// The tree with nothing in it.
+fn empty_tree(repo: &Repository) -> Result<git2::Tree<'_>> {
+    Ok(repo.find_tree(repo.treebuilder(None)?.write()?)?)
 }
 
 /// `with_entry` for each file.
@@ -1099,10 +1014,6 @@ fn signature(author: &Author) -> Result<Signature<'static>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
-    use uuid::Uuid;
-
     use super::*;
 
     pub fn author() -> Author {
@@ -1194,7 +1105,7 @@ mod tests {
     /// The open commit on what main has now.
     fn follow(repo: &Repository, open: Open) -> Open {
         let head = branch_head(repo, "main").unwrap();
-        open.onto(repo, head, &BTreeSet::new()).unwrap().0
+        open.onto(repo, head).unwrap()
     }
 
     /// Commits everything the session changed, on what main has now.
