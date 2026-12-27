@@ -57,20 +57,15 @@ test('files only pointed at are not kept open, and one deleted meanwhile can be 
   await alice.open('main.typ')
   await bob.open('main.typ')
   const frames: string[] = []
-  // Opening goes by path, and the answer has the id that everything after goes by.
-  const paths = new Map<string, string>()
-  alice.page.on('websocket', (ws) => {
-    ws.on('framereceived', ({ payload }) => {
-      if (typeof payload === 'string' || payload[0] !== 1) return
-      const end = 2 + payload[1]
-      paths.set(payload.subarray(end, end + 16).toString('hex'), payload.subarray(2, end).toString())
-    })
+  const names = new Map([...(await alice.idsOf('main.typ', 'a.typ', 'b.typ'))].map(([path, id]) => [id.replaceAll('-', ''), path]))
+  alice.page.on('websocket', (ws) =>
     ws.on('framesent', ({ payload }) => {
       if (typeof payload === 'string') return
-      if (payload[0] === 1) frames.push(`open ${payload.subarray(2).toString()}`)
-      if (payload[0] === 4) frames.push(`close ${paths.get(payload.subarray(1).toString('hex'))}`)
-    })
-  })
+      const name = names.get(payload.subarray(1).toString('hex'))
+      if (payload[0] === 1) frames.push(`open ${name}`)
+      if (payload[0] === 4) frames.push(`close ${name}`)
+    }),
+  )
   await alice.page.reload()
   await alice.content.waitFor()
   await alice.fileRow('a.typ').hover()

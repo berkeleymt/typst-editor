@@ -1,21 +1,23 @@
 /** Many files as one text to read and edit: what an editor's state holds of them, and what a change to it does. */
-import { foldedRanges, foldEffect, unfoldEffect } from '@codemirror/language'
-import { ChangeSet, EditorSelection, EditorState, MapMode, type SelectionRange, StateEffect, StateField, type Text, Transaction, type TransactionSpec } from '@codemirror/state'
-import type { DecorationSet } from '@codemirror/view'
+import { ensureSyntaxTree, foldedRanges, foldEffect, indentUnit, unfoldEffect } from '@codemirror/language'
+import { ChangeSet, EditorSelection, EditorState, Facet, MapMode, type SelectionRange, StateEffect, StateField, type Text, Transaction, type TransactionSpec } from '@codemirror/state'
+import { type DecorationSet, EditorView } from '@codemirror/view'
 import type * as Y from 'yjs'
 
-import { afterEdit, applyEdits, closedIn, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, isSameSource, moverBetween, moveThrough, type Place, placeAt, positionOf, removedAt, removedPosition, type Section, sectionsOf, wholeEdits } from './buffer-edit'
-import { compareLines } from './compare-lines'
-import { type BufferFile, type BufferLine, liveTextOf, type Source, sourceOf } from './diff-buffer'
+import { afterEdit, applyEdits, closedIn, type Edit, editBetween, editIn, editInPlace, endOf, excerptsIn, type Fold, foldsAfter, foldsOver, isEdge, isSameFile, isSameSource, moverBetween, moveThrough, type Place, placeAt, placeOfLine, positionOf, removedAt, removedPosition, type Section, sectionAt, sectionOf, sectionsBetween, sectionsOf, shownLines, wholeEdits, withOpen } from './buffer-edit'
+import { compareParts } from './compare'
+import { type BufferFile, type BufferLine, type Change as FileChange, liveTextOf, type Source, sourceOf } from './diff-buffer'
 import { partsAfter } from './excerpts'
 import { sayAtCursor } from './read-only'
 import { isChangingLines, isRedrawn, type Typed, typed } from './redrawn'
 import { foldOfSection } from './typst-folding'
-import { typstTokens } from './typst-syntax'
+import { typstSyntax, typstTokens } from './typst-syntax'
 import type { UndoAcross } from './undo'
 import { isSameText, type Left, offsetIn, type Point, pointIn, type ShownText } from './view'
 
 const setSections = StateEffect.define<Section[]>()
+/** Whether this shows one file by itself, which starts with its changes closed and has nothing folded. */
+export const isOneFile = Facet.define<boolean, boolean>({ combine: ([is]) => !!is })
 /** The files, and where each is in the text. */
 export const sectionsIn = StateField.define<Section[]>({
   create: () => [],
@@ -59,30 +61,27 @@ function lineChanges(old: Section[], next: Section[]): Change[] {
     }
     drop(match)
     const before = linesIn(old[i])
-    const parts = compareLines(before, lines, 100) ?? [
-      { removed: true, added: false, value: before },
-      { removed: false, added: true, value: lines },
-    ]
-    for (const { added, removed, value } of parts) {
-      const text = textIn(value)
-      if (added) replace(at, at, text)
-      else {
-        if (removed) replace(at, at + text.length, '')
-        at += text.length
-      }
+    let done = 0
+    const skip = (until: number) => {
+      at += textIn(before.slice(done, until)).length
+      done = until
     }
+    for (const { fromA, toA, fromB, toB } of compareParts(before, lines)) {
+      skip(fromA)
+      replace(at, at + textIn(before.slice(fromA, toA)).length, textIn(lines.slice(fromB, toB)))
+      skip(toA)
+    }
+    skip(before.length)
     i++
   }
   drop(old.length)
 
-  // The last line has no line break after it in the buffer.
-  const end = at - 1
+  // The last line has no line break after it in the buffer, so a change there takes the one above it instead. Only the first line has none above.
   const last = changes.at(-1)
-  if (at > 0 && last?.to === at) {
-    if (last.from === at) Object.assign(last, { from: end, to: end, insert: `\n${last.insert.slice(0, -1)}` })
-    else if (last.insert) Object.assign(last, { to: end, insert: last.insert.slice(0, -1) })
-    else Object.assign(last, { from: Math.max(last.from - 1, 0), to: end })
-  } else if (at === 0 && last) last.insert = last.insert.slice(0, -1)
+  if (last?.to === at) {
+    const above = last.from > 0 ? '\n' : ''
+    Object.assign(last, { from: last.from - above.length, to: Math.max(at - 1, 0), insert: last.insert && above + last.insert.slice(0, -1) })
+  }
   return changes
 }
 
@@ -96,11 +95,11 @@ function trimmed(doc: Text, { from, to, insert }: Change): Change {
 const isUnderHeading = ({ doc }: EditorState, { from }: Fold) => from > doc.lineAt(from).from
 
 /** Shows `files` in place of what is there. `move` says where each end of the selection goes, if it isn't where the text around it goes; `isEnd` is for the end of selected whole lines. `edit` is what was done to the text, if that is known: which of two equal lines is new can't be told by comparing. */
-function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, sourceNow = sourceOf, edit = null as Change | null, closed = closedIn(state.field(sectionsIn)) } = {}): TransactionSpec {
+function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isEnd: boolean) => Place | null, { selection = state.selection, sourceNow = sourceOf, edit = null as Change | null, closed = closedIn(state.field(sectionsIn)), sections = null as Section[] | null } = {}): TransactionSpec {
   const old = state.field(sectionsIn)
   // Only the shared text knows where the ends of its excerpts are after typing.
   const isGuess = ({ source }: Section) => sourceNow !== sourceOf && source !== undefined && source.parts !== 'all'
-  const next = sectionsOf(files, old, sourceNow, closed).map((section) => (isGuess(section) ? { ...section, isTyped: true } : section))
+  const next = (sections ?? sectionsOf(files, old, sourceNow, closed, !state.facet(isOneFile))).map((section) => (isGuess(section) ? { ...section, isTyped: true } : section))
   const compared = ChangeSet.of(lineChanges(old, next).map((change) => trimmed(state.doc, change)), state.doc.length)
   const edited = edit && ChangeSet.of(edit, state.doc.length)
   const changes = edited?.newLength === compared.newLength && edited.apply(state.doc).eq(compared.apply(state.doc)) ? edited : compared
@@ -108,12 +107,12 @@ function redraw(state: EditorState, files: BufferFile[], move: (pos: number, isE
   // Those under headings go along with the text by themselves.
   const runs = foldsIn(state, 0, state.doc.length).filter((fold) => !isUnderHeading(state, fold))
   const folded = runs.map(({ from, to }) => ({ from: changes.mapPos(from, 1), to: changes.mapPos(to, -1) })).filter(({ from, to }) => from < to)
-  const folds = foldsAfter(old, next, runs)
+  const folds = state.facet(isOneFile) ? [] : foldsAfter(old, next, runs)
   const isIn = (some: Fold[], { from, to }: Fold) => some.some((f) => f.from === from && f.to === to)
   const to = (pos: number, other: number) => {
     const at = Math.min(pos, state.doc.length)
-    const was = old.findLast(({ from }) => from <= at)
-    const is = was && next.find(({ file }) => file.path === was.file.path)
+    const was = sectionAt(old, at)
+    const is = was && sectionOf(next, was.file.path)
     // Opened or closed, which leaves nothing of the line it was in.
     if (is && !was.isClosed !== !is.isClosed) return is.from
     const isStart = at < state.doc.length && at === state.doc.lineAt(at).from
@@ -152,7 +151,7 @@ function follow(sections: Section[], files: BufferFile[], known: [path: string, 
   const movers = new Map(known)
   return (pos: number, isEnd: boolean) => {
     const place = isEnd ? null : placeAt(sections, pos)
-    const section = place && sections.find((s) => s.file.path === place.path)
+    const section = place && sectionOf(sections, place.path)
     const old = section?.source
     const file = section && files.find((f) => isSameFile(section.file, f))
     const now = file && sourceOf(file)
@@ -206,7 +205,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
       const { file } = excerpt.section
       const { path } = file
       const end = !isLeavingLine ? to : excerpt.from === first.from ? Math.min(to, excerpt.to) : to + 1
-      const whole = editIn(excerpt, from, end, left, end === to && excerpt.to === doc.length, tr.isUserEvent('input.replace'))
+      const whole = editIn(excerpt, from, end, left, end === to && excerpt.to === doc.length)
       if (!liveTextOf(file)) {
         if (whole && file.canEdit) connecting = excerpt.section
         continue
@@ -248,7 +247,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     if (dropped.size > 0 && i > 0 && isMark('/*', changes[i - 1]) && isMark('*/', c)) together([changes[i - 1], c])
   })
   const kept = changes.filter((c) => !dropped.has(c))
-  if (ranges.length > 1 && !tr.isUserEvent('move.line') && kept.length > 0 && kept.length < changes.length) {
+  if (!tr.isUserEvent('move.line') && kept.length > 0 && kept.length < changes.length) {
     const back = ChangeSet.of([...dropped].toSorted((a, b) => a.start - b.start).map(({ from, to, start, end }) => ({ from: start, to: end, insert: doc.slice(from, to) })), tr.newDoc.length)
     // The cursors that can't change anything here go away, and the others go on.
     const canGoOn = ({ from, to }: SelectionRange) => {
@@ -271,7 +270,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
     )
   }
   if (changes.some((c) => c.edits.length === 0 && c.insert) || kept.length === 0) {
-    const section = sections.findLast((s) => s.from <= head)
+    const section = sectionAt(sections, head)
     const effects = sayAtCursor(whyNot(section))
     // Replace goes on to the next match.
     return tr.isUserEvent('input.replace') ? { effects, selection: tr.newSelection.map(tr.changes.invertedDesc), scrollIntoView: true } : { effects }
@@ -294,7 +293,7 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
 
   let inPlace: Section[] | null = isClipped || changes.length > MOST_IN_PLACE ? null : sections
   for (const { from, to, insert, edits } of inPlace ? changes.toReversed() : []) {
-    const section = edits.length === 1 && sections.find((s) => s.file.path === edits[0].path)
+    const section = edits.length === 1 && sectionOf(sections, edits[0].path)
     inPlace = section && inPlace ? editInPlace(inPlace, from, to, insert, sourceNow(section)) : null
   }
   if (inPlace) return [tr, { effects: [setSections.of(inPlace), effect] }]
@@ -320,8 +319,94 @@ function asEdits(tr: Transaction): TransactionSpec | readonly TransactionSpec[] 
   return { ...rest, effects: [...(effects as StateEffect<unknown>[]), effect], scrollIntoView: tr.scrollIntoView, userEvent: event }
 }
 
+/** The text of a range without its removed lines, unless there is nothing else in it: what is copied or changed is the files' text now. */
+export function textBetween(state: EditorState, from: number, to: number): string {
+  const all = state.sliceDoc(from, to)
+  const sections = state.field(sectionsIn, false)
+  if (!sections || !all.includes('\n')) return all
+  const removed = sectionsBetween(sections, from, to).flatMap((section) => shownLines(section, 'before')).filter((line) => line.from < to && line.from + line.length >= from)
+  const { doc } = state
+  const count = doc.lineAt(to).from === to ? doc.lineAt(to).number - doc.lineAt(from).number : doc.lineAt(to).number - doc.lineAt(from).number + 1
+  if (removed.length === 0 || removed.length === count) return all
+  let text = ''
+  let at = from
+  for (const line of removed) {
+    text += state.sliceDoc(at, Math.max(at, line.from))
+    at = Math.min(line.from + line.length + 1, to)
+  }
+  text += state.sliceDoc(at, to)
+  return all.endsWith('\n') ? text : text.replace(/\n$/, '')
+}
+
+/** What is cut or copied has no removed lines, unless only those were selected. */
+export const copying = EditorView.clipboardOutputFilter.of((text, state) => {
+  const ranges = state.selection.ranges.filter(({ empty }) => !empty)
+  // Dragging takes only one of the selections.
+  const dragged = ranges.length > 1 && ranges.find(({ from, to }) => state.sliceDoc(from, to) === text)
+  const taken = dragged ? [dragged] : ranges
+  return taken.length > 0 ? taken.map(({ from, to }) => textBetween(state, from, to)).join(state.lineBreak) : text
+})
+
+/** Like CodeMirror's own, which copies removed lines too. */
+const copyLines = (isDown: boolean) => (view: EditorView) => {
+  const { state } = view
+  if (state.readOnly) return false
+  const blocks: Fold[] = []
+  for (const range of state.selection.ranges) {
+    const [first, last] = [state.doc.lineAt(range.from), state.doc.lineAt(range.to)]
+    // Up to the start of a line, that line isn't selected.
+    const to = !range.empty && range.to === last.from ? last.from - 1 : last.to
+    const before = blocks.at(-1)
+    if (before && first.from <= before.to + 1) before.to = Math.max(before.to, to)
+    else blocks.push({ from: first.from, to })
+  }
+  const copies = blocks.map(({ from, to }) => {
+    const [first, last] = [state.doc.lineAt(from).number, state.doc.lineAt(to).number]
+    const lines = Array.from({ length: last - first + 1 }, (_, i) => state.doc.line(first + i))
+    const current = lines.filter(({ number }) => placeOfLine(state.field(sectionsIn), number))
+    return current.length > 0 ? current : lines
+  })
+  const changes = state.changes(
+    copies.map((lines) => {
+      const text = lines.map((line) => line.text).join(state.lineBreak)
+      return isDown ? { from: lines[0].from, insert: text + state.lineBreak } : { from: lines.at(-1)!.to, insert: state.lineBreak + text }
+    }),
+  )
+  // The copy goes beside the current lines, so a selection of those can't reach past them. One in only removed lines stays there.
+  const ranges = state.selection.ranges.map((range) => {
+    const lines = copies[blocks.findLastIndex(({ from }) => from <= range.from)]
+    const own = lines.filter(({ number, from, to }) => (range.empty ? from <= range.to : from < range.to) && to >= range.from && placeOfLine(state.field(sectionsIn), number))
+    if (own.length === 0) return range
+    const [{ from }, { to }] = [own[0], own.at(-1)!]
+    // A copy above leaves the last line break selected, and one below goes before it.
+    const inText = (pos: number) => (isDown && pos === to + 1 ? pos : Math.min(Math.max(pos, from), to))
+    return EditorSelection.range(inText(range.anchor), inText(range.head))
+  })
+  view.dispatch({ changes, selection: EditorSelection.create(ranges, state.selection.mainIndex).map(changes, isDown ? 1 : -1), scrollIntoView: true, userEvent: 'input.copyline' })
+  return true
+}
+export const copyLineUp = copyLines(false)
+export const copyLineDown = copyLines(true)
+
+/** The Typst file that a position is in, by itself: the lines around it here can be from another one or removed. Its syntax is read up to there, or to the end. */
+export function typstFileAt(state: EditorState, pos: number, isWhole = false): { file: EditorState; path: string; offset: number } | null {
+  const sections = state.field(sectionsIn)
+  const line = state.doc.lineAt(pos)
+  const start = placeOfLine(sections, line.number)
+  if (!start?.path.endsWith('.typ')) return null
+  const text = sectionOf(sections, start.path)?.source?.text ?? ''
+  // What is being typed isn't in the sections yet.
+  const end = text.indexOf('\n', start.offset)
+  const doc = text.slice(0, start.offset) + line.text + (end < 0 ? '' : text.slice(end))
+  const offset = start.offset + pos - line.from
+  const file = EditorState.create({ doc, extensions: [typstSyntax, indentUnit.of(state.facet(indentUnit)), EditorState.tabSize.of(state.tabSize)] })
+  ensureSyntaxTree(file, isWhole ? doc.length : offset, 100)
+  // Only the next state has the syntax that was just read.
+  return { file: file.update({}).state, path: start.path, offset }
+}
+
 export const typstData = EditorState.languageData.of((state, pos) => {
-  const section = state.field(sectionsIn).findLast((s) => s.from <= pos)
+  const section = sectionAt(state.field(sectionsIn), pos)
   return section?.file.path.endsWith('.typ') ? [typstTokens] : []
 })
 
@@ -331,12 +416,14 @@ function rangesIn(set: DecorationSet, from: number, to: number) {
   return found
 }
 export const foldsIn = (state: EditorState, from: number, to: number) => rangesIn(foldedRanges(state), from, to)
+/** The folds that hide some of a stretch, which those that end where it starts or start where it ends don't. */
+export const foldsOnto = (state: EditorState, from: number, to: number) => foldsIn(state, from, to).filter((fold) => fold.from < to && fold.to > from)
 
 // A fold only opens by itself for a cursor strictly inside it, which a match at its end doesn't have.
 export const showMatches = EditorState.transactionExtender.of((tr) => {
   if (!tr.selection || !tr.isUserEvent('select.search')) return null
   const { from, to } = tr.selection.main
-  return { effects: foldsIn(tr.startState, from, to).filter((fold) => fold.from < to && fold.to > from).map((fold) => unfoldEffect.of(fold)) }
+  return { effects: foldsOnto(tr.startState, from, to).map((fold) => unfoldEffect.of(fold)) }
 })
 
 /** The text of a section as it is now, if it has one. */
@@ -354,7 +441,7 @@ const oldTextIn = ({ file }: Section) => ('before' in file ? file.before.id : 'i
 
 /** The place in a file's text that a position shows, or else in its old text. */
 export function pointAt(sections: Section[], pos: number, side?: number): Point {
-  const section = sections.findLast(({ from }) => from <= pos)!
+  const section = sectionAt(sections, pos)!
   if (section.isClosed) return { closed: section.file.path }
   const text = textIn(section)
   const place = text && placeAt(sections, pos)
@@ -364,7 +451,7 @@ export function pointAt(sections: Section[], pos: number, side?: number): Point 
 
 /** Null if it isn't there, or not yet. The line of its file if that is closed. */
 export function posOf(sections: Section[], point: Point): number | null {
-  if ('closed' in point) return sections.find(({ file }) => file.path === point.closed)?.from ?? null
+  if ('closed' in point) return sectionOf(sections, point.closed)?.from ?? null
   for (const section of sections) {
     const { path, isLoading } = section.file
     if (isLoading) continue
@@ -414,10 +501,16 @@ export function showFiles(state: EditorState, files: BufferFile[], closed: Reado
   return redraw(state, files, follow(state.field(sectionsIn), files), { closed })
 }
 
+/** Opens or closes changes. A cursor in a removed line that goes away is then beside it. */
+export function openChanges(state: EditorState, isOpen: (section: Section, change: FileChange) => boolean): TransactionSpec {
+  const old = state.field(sectionsIn)
+  return redraw(state, old.map(({ file }) => file), (pos) => placeAt(old, pos), { sections: withOpen(old, isOpen) })
+}
+
 /** Makes what was typed in the files' shared texts, as one step to undo, or part of the step that `command` began. */
 export function save(state: EditorState, all: Typed[], undo: UndoAcross, command?: object) {
   const changed = all.flatMap(({ path, edits }) => {
-    const section = state.field(sectionsIn).find((s) => s.file.path === path)
+    const section = sectionOf(state.field(sectionsIn), path)
     const text = section && liveTextOf(section.file)
     return text ? [{ text, edits }] : []
   })

@@ -86,13 +86,20 @@ class CaretMarker implements LayerMarker {
   }
   draw() {
     const { user, isAtTop } = this.caret
-    const dom = this.place.draw()
-    dom.classList.toggle('cm-colleagueAtTop', isAtTop)
-    dom.style.backgroundColor = user.color
-    const name = dom.appendChild(document.createElement('div'))
-    name.className = 'cm-colleagueName'
-    name.textContent = user.name
-    return dom
+    const row = document.createElement('div')
+    row.className = `cm-colleagueRow${isAtTop ? ' cm-colleagueAtTop' : ''}`
+    row.style.top = `${this.place.top}px`
+    row.style.height = `${this.place.height}px`
+    row.style.setProperty('--left', `${this.place.left}px`)
+    row.style.setProperty('--color', user.color)
+    const add = (parent: HTMLElement, className: string) => {
+      const dom = parent.appendChild(document.createElement('div'))
+      dom.className = className
+      return dom
+    }
+    add(row, 'cm-colleague')
+    add(add(row, 'cm-colleagueLabel'), 'cm-colleagueName').textContent = user.name
+    return row
   }
 }
 
@@ -106,12 +113,13 @@ function drawn({ state }: EditorView): { selected: DecorationSet; carets: Caret[
     const user = userFrom(sent)
     const attributes = { style: `background-color: ${user.colorLight}` }
     for (const { from, to } of selected) {
-      const last = state.doc.lineAt(to).number
-      for (let line = state.doc.lineAt(from); ; line = state.doc.line(line.number + 1)) {
+      const [first, last] = [state.doc.lineAt(from).number, state.doc.lineAt(to).number]
+      // The lines between the first and the last are selected whole.
+      for (let n = first + 1; n < last; n++) all.push(Decoration.line({ attributes, class: 'cm-colleagueLines' }).range(state.doc.line(n).from))
+      for (const n of new Set([first, last])) {
+        const line = state.doc.line(n)
         const [start, end] = [Math.max(from, line.from), Math.min(to, line.to)]
-        if (line.from > from && line.number < last) all.push(Decoration.line({ attributes, class: 'cm-colleagueLines' }).range(line.from))
-        else if (start < end) all.push(Decoration.mark({ attributes, class: 'cm-colleagueText' }).range(start, end))
-        if (line.number === last) break
+        if (start < end) all.push(Decoration.mark({ attributes, class: 'cm-colleagueText' }).range(start, end))
       }
     }
     if (head !== null) carets.push({ user, at: head, side: isForward ? -1 : 1, isAtTop: tops.has(state.doc.lineAt(head).from) })
@@ -140,10 +148,9 @@ class Colleagues {
   }
 
   private follow() {
-    const now = new Set(this.view.state.field(sectionsIn).flatMap(({ file }) => liveOf(file)?.awareness ?? []))
-    for (const awareness of this.followed) if (!now.has(awareness)) awareness.off('change', this.changed)
-    for (const awareness of now) if (!this.followed.has(awareness)) awareness.on('change', this.changed)
-    this.followed = now
+    for (const awareness of this.followed) awareness.off('change', this.changed)
+    this.followed = new Set(this.view.state.field(sectionsIn).flatMap(({ file }) => liveOf(file)?.awareness ?? []))
+    for (const awareness of this.followed) awareness.on('change', this.changed)
   }
 
   update({ view, state, startState, transactions, changes }: ViewUpdate) {
@@ -200,7 +207,7 @@ const carets = layer({
   class: 'cm-colleagues',
   update: ({ transactions }) => transactions.length > 0,
   markers: (view) =>
-    view.plugin(plugin)!.shown.carets.filter(({ at }) => !isFolded(view.state, at)).flatMap((caret) => RectangleMarker.forRange(view, 'cm-colleague', EditorSelection.cursor(caret.at, caret.side)).map((place) => new CaretMarker(caret, place))),
+    view.plugin(plugin)!.shown.carets.filter(({ at }) => !isFolded(view.state, at)).flatMap((caret) => RectangleMarker.forRange(view, '', EditorSelection.cursor(caret.at, caret.side)).map((place) => new CaretMarker(caret, place))),
 })
 
 /** Shows colleagues' cursors, and yours to them as `user`. Comes after what saves the text that is typed. */

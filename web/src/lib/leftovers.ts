@@ -16,7 +16,7 @@ export type Leftover = {
 }
 
 /** Someone without access may have come by an address in another capitalization, and the server won't say which is right. */
-const isSameWorkspace = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+export const isSameWorkspace = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 /** What couldn't be sent, until the person dismisses it. */
 class Leftovers extends Emitter {

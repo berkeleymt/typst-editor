@@ -128,12 +128,14 @@ export const pdfUrl = (at: string, main: string) => `${at}/pdf?main=${encodeURIC
 /** The default branch as it is now. */
 export const main = (slug: string) => json<MainView>(`/api/w/${slug}/main`)
 
+/** Pushes from elsewhere show up this soon while reading. */
+export const READING_INTERVAL = 30_000
+
 export const mainQuery = (slug: string) =>
   queryOptions({
     queryKey: ['main', slug],
     queryFn: () => main(slug),
-    // Pushes from elsewhere show up while reading.
-    refetchInterval: 30_000,
+    refetchInterval: READING_INTERVAL,
   })
 
 export const startSession = (slug: string, title?: string) =>
@@ -170,16 +172,16 @@ export const duplicateFile = (slug: string, session: string, path: string) =>
 /** Saves everyone's live edits to the session now, instead of a moment after they stop typing. */
 export const saveSession = (slug: string, session: string) => json<void>(`${sessionUrl(slug, session)}/save`, post({}))
 
-/** A description of a commit of `paths` as last saved, drafted by a model; null if there is none. */
-export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
-  json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ paths }), signal })
+/** A description of a commit of `files` as last saved, drafted by a model; null if there is none. */
+export const draftDescription = (slug: string, session: string, files: string[], signal?: AbortSignal) =>
+  json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ files }), signal })
 
-/** Compiles everything a commit of `paths` could affect; finds what works now and wouldn't after it. */
-export const checkDocuments = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
-  json<Checked>(`${sessionUrl(slug, session)}/check`, { ...post({ paths }), signal })
+/** Compiles everything a commit of `files` could affect; finds what works now and wouldn't after it. */
+export const checkDocuments = (slug: string, session: string, files: string[], signal?: AbortSignal) =>
+  json<Checked>(`${sessionUrl(slug, session)}/check`, { ...post({ files }), signal })
 
-export const commitSession = (slug: string, session: string, message: string, paths: string[]) =>
-  json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, paths }))
+export const commitSession = (slug: string, session: string, message: string, files: string[]) =>
+  json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, files }))
 
 /** The file's text at a commit, or null if it didn't exist then or isn't text. */
 export const fileAtQuery = (slug: string, commit: string, path: string) =>

@@ -117,19 +117,6 @@ async fn a_fully_clashing_revert_only_adds_conflicts() {
     assert_eq!(session.changes().await, [""; 0]);
 }
 
-async fn settle(session: &Session<'_>, path: &str, keep: &str) -> support::Answer {
-    let body = json!({ "path": path, "keep": keep });
-    session.post("settle", body).await
-}
-
-async fn unsettled(session: &Session<'_>) -> Vec<String> {
-    let view = session.view().await;
-    let files = view["unsettled"].as_array().unwrap().iter();
-    files
-        .map(|file| file["path"].as_str().unwrap().to_owned())
-        .collect()
-}
-
 /// It takes more than breaking the markers, a restart or a rename to end one.
 #[tokio::test]
 async fn a_broken_marker_is_still_a_conflict() {
@@ -146,23 +133,23 @@ async fn a_broken_marker_is_still_a_conflict() {
 
     let broken = text("<<<< This\nOne, later.\nOne.", "Two.", "Three.");
     session.write("main.typ", &*broken).await.ok();
-    assert_eq!(unsettled(&session).await, ["main.typ"]);
+    assert_eq!(session.unsettled().await, ["main.typ"]);
     session.rename("main.typ", "guide.typ").await.ok();
-    assert_eq!(unsettled(&session).await, ["guide.typ"]);
+    assert_eq!(session.unsettled().await, ["guide.typ"]);
     let pushed = text("One, later.", "Two, edited.", "Three, pushed.");
     remote.push("Three", &[("main.typ", &pushed)]);
     let broken = broken.replace("Three.", "Three, pushed.");
     session.saved("guide.typ", &broken).await;
     app.restart().await;
     let session = ada.session("docs", &id);
-    assert_eq!(unsettled(&session).await, ["guide.typ"]);
+    assert_eq!(session.unsettled().await, ["guide.typ"]);
     session
         .commit("Too early")
         .await
         .refused(StatusCode::CONFLICT);
 
-    settle(&session, "guide.typ", "current").await.ok();
-    assert_eq!(unsettled(&session).await, [""; 0]);
+    session.settle("guide.typ", "current").await.ok();
+    assert_eq!(session.unsettled().await, [""; 0]);
     session.saved("guide.typ", &broken).await;
     session.commit("As it is").await.ok();
 }
@@ -183,9 +170,9 @@ async fn discarding_or_restoring_the_file_ends_its_conflict() {
         ("restore", restore),
     ] {
         revert(&session, "main.typ", commit).await.ok();
-        assert_eq!(unsettled(&session).await, ["main.typ"]);
+        assert_eq!(session.unsettled().await, ["main.typ"]);
         session.post(how, body).await.ok();
-        assert_eq!(unsettled(&session).await, [""; 0]);
+        assert_eq!(session.unsettled().await, [""; 0]);
         session.saved("main.typ", &later).await;
     }
 }
@@ -207,18 +194,18 @@ async fn markers_that_come_back_are_a_conflict_again() {
 
     let quoted = text("One, later.", "Two.", ">> Three.");
     session.write("main.typ", &*quoted).await.ok();
-    assert_eq!(unsettled(&session).await, [""; 0]);
+    assert_eq!(session.unsettled().await, [""; 0]);
     session.write("main.typ", &*marked).await.ok();
-    assert_eq!(unsettled(&session).await, ["main.typ"]);
+    assert_eq!(session.unsettled().await, ["main.typ"]);
     session
         .commit("Too early")
         .await
         .refused(StatusCode::CONFLICT);
 
-    settle(&session, "main.typ", "current").await.ok();
+    session.settle("main.typ", "current").await.ok();
     session.write("main.typ", &*quoted).await.ok();
     session.write("main.typ", &*marked).await.ok();
-    assert_eq!(unsettled(&session).await, [""; 0]);
+    assert_eq!(session.unsettled().await, [""; 0]);
     session.commit("As it is").await.ok();
 }
 
@@ -243,9 +230,9 @@ async fn markers_that_come_back_after_another_revert_are_a_conflict_again() {
     revert(&session, "main.typ", second).await.ok();
     let reverted = text("One, later.", "Two.", "Three.");
     session.saved("main.typ", &reverted).await;
-    assert_eq!(unsettled(&session).await, [""; 0]);
+    assert_eq!(session.unsettled().await, [""; 0]);
     session.write("main.typ", &*marked("Three.")).await.ok();
-    assert_eq!(unsettled(&session).await, ["main.typ"]);
+    assert_eq!(session.unsettled().await, ["main.typ"]);
 }
 
 /// Markers can't show these, so the file stays as it is until a version is chosen.
@@ -268,10 +255,10 @@ async fn reverting_an_added_or_deleted_file() {
         .commit("Too early")
         .await
         .refused(StatusCode::CONFLICT);
-    settle(&session, "new.typ", "current").await.ok();
+    session.settle("new.typ", "current").await.ok();
     session.saved("new.typ", "New.\nMore.\n").await;
     revert(&session, "new.typ", added).await.ok();
-    let done = settle(&session, "new.typ", "theirs").await.json();
+    let done = session.settle("new.typ", "theirs").await.json();
     session.read("new.typ").await.expect(StatusCode::NOT_FOUND);
     let saved = ada.saved_file("docs", done["saved"].as_str().unwrap(), "new.typ");
     assert_eq!(saved.await, "New.\nMore.\n");
@@ -279,10 +266,10 @@ async fn reverting_an_added_or_deleted_file() {
     session.remove("main.typ").await.ok();
     let done = revert(&session, "main.typ", commit).await.json();
     assert_eq!(done["conflict"]["mine"], "deleted");
-    assert_eq!(unsettled(&session).await, ["main.typ"]);
-    settle(&session, "main.typ", "theirs").await.ok();
+    assert_eq!(session.unsettled().await, ["main.typ"]);
+    session.settle("main.typ", "theirs").await.ok();
     session.saved("main.typ", &old).await;
-    assert_eq!(unsettled(&session).await, [""; 0]);
+    assert_eq!(session.unsettled().await, [""; 0]);
 }
 
 /// Its file is as in that version already, but which one it is was still to be chosen.
@@ -300,9 +287,9 @@ async fn restoring_what_the_file_already_is_ends_its_conflict() {
         ("restore-all", json!({ "commit": commit })),
     ] {
         revert(&session, "new.typ", added).await.ok();
-        assert_eq!(unsettled(&session).await, ["new.typ"]);
+        assert_eq!(session.unsettled().await, ["new.typ"]);
         session.post(how, body).await.ok();
-        assert_eq!(unsettled(&session).await, [""; 0]);
+        assert_eq!(session.unsettled().await, [""; 0]);
     }
 }
 
@@ -318,6 +305,6 @@ async fn a_clash_in_an_svg_is_settled_by_choosing() {
     let done = revert(&session, "a.svg", commit).await.json();
     assert_eq!(done["conflict"]["kind"], "choice");
     session.saved("a.svg", "<svg id='3'/>\n").await;
-    settle(&session, "a.svg", "theirs").await.ok();
+    session.settle("a.svg", "theirs").await.ok();
     session.saved("a.svg", "<svg id='1'/>\n").await;
 }

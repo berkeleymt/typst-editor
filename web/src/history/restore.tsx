@@ -5,6 +5,7 @@ import { ApiError, startSession, workspaceQuery } from '@/lib/api'
 import type { ChangedLines } from '@/lib/diff-rows'
 import { restoreFile, restoreWorkspace, seenQuery, undoInFile } from '@/lib/history'
 import type { Unsettled } from '@/lib/generated/Unsettled'
+import { nameOf } from '@/lib/paths'
 import { Button } from '@/ui/button'
 import { ConfirmDialog } from '@/ui/dialog'
 import { toast } from '@/ui/toast'
@@ -13,8 +14,6 @@ import { toast } from '@/ui/toast'
 export type Target = { path?: string; of?: string; commit: string }
 /** What a commit did to a file, or one `change` of it. A file that it added goes away. */
 export type Undo = { path: string; commit: string; change?: ChangedLines; wasAdded?: boolean }
-
-const nameOf = (path: string) => path.split('/').at(-1)
 
 /** Why a restore was refused, if it is that the files changed since the version was opened. `into` is the file it is about now. */
 type Newer = { files: { path: string; edited_by: string[] }[]; into?: string }

@@ -1,15 +1,6 @@
 /** Vim keys where several files are one text. */
 import { canType, expect, LOADING, type Person, saying, test } from './support/fixtures.ts'
 
-async function openChanges({ page, session }: Person, files: Record<string, string>) {
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
-  const [first] = Object.keys(files)
-  await page.goto(`${new URL(page.url()).pathname}?file=${first}&changes=${first}`)
-  // The others can be too far down to be there.
-  await expect(page.getByRole('link', { name: `Edit file ${first}` })).toBeVisible()
-  await expect(page.getByText('Loading…')).toHaveCount(0)
-  await expect.poll(() => canType(page)).toBe(true)
-}
 const line = ({ page }: Person, text: string) => page.locator('.cm-line:not(.cm-diff-removed)').filter({ hasText: saying(text) })
 const active = ({ page }: Person) => page.locator('.cm-activeLine')
 const numbers = ({ page }: Person) => page.locator('.cm-diff-numbers .cm-gutterElement:visible').allTextContents().then((all) => all.filter((text) => text && text !== '999'))
@@ -25,7 +16,7 @@ test("line numbers in vim commands are those of the cursor's file", async ({ sta
   const { page } = alice
   await alice.useVim()
   await alice.open('a.typ')
-  await openChanges(alice, FILES)
+  await alice.editChanges(FILES)
   await line(alice, 'b1').click()
   await page.keyboard.type('4G')
   await expect(active(alice)).toHaveText('b4')
@@ -39,10 +30,10 @@ test("line numbers in vim commands are those of the cursor's file", async ({ sta
   await expect(page.locator('.cm-vim-panel input')).toHaveValue('3,4d')
   await page.keyboard.press('Escape')
   await colon(alice, '$')
-  await expect(active(alice)).toHaveText('b5')
+  await expect(active(alice)).toHaveText('')
   await page.keyboard.type('gg')
   await expect(active(alice)).toHaveText('a1')
-  await page.keyboard.type('G')
+  await page.keyboard.type('Gk')
   await expect(active(alice)).toHaveText('b5')
   expect(await alice.savedText('a.typ')).toBe(FILES['a.typ'])
 })
@@ -52,7 +43,7 @@ test('commands with line numbers are repeated in the same file, and :g runs on t
   const { page } = alice
   await alice.useVim()
   await alice.open('a.typ')
-  await openChanges(alice, FILES)
+  await alice.editChanges(FILES)
   await line(alice, 'b1').click()
   await colon(alice, '2d')
   await expect.poll(() => alice.savedText('b.typ')).toBe('b1\nb3\nb4\nb5\n')
@@ -95,15 +86,15 @@ test('line numbers can count from the cursor through all the files', async ({ st
   const { page } = alice
   await alice.useVim()
   await alice.open('a.typ')
-  await openChanges(alice, FILES)
+  await alice.editChanges(FILES)
   await page.getByRole('button', { name: 'Editor settings' }).click()
   await page.getByText('Relative line numbers').click()
   await page.keyboard.press('Escape')
   await line(alice, 'a3').click()
-  await expect.poll(() => numbers(alice)).toEqual(['2', '1', '3', '1', '2', '3', '4', '5', '6'])
-  await page.keyboard.type('3j')
+  await expect.poll(() => numbers(alice)).toEqual(['2', '1', '3', '1', '2', '3', '4', '5', '6', '7', '8'])
+  await page.keyboard.type('4j')
   await expect(active(alice)).toHaveText('b2')
-  await expect.poll(() => numbers(alice)).toEqual(['5', '4', '3', '2', '1', '2', '1', '2', '3'])
+  await expect.poll(() => numbers(alice)).toEqual(['6', '5', '4', '3', '2', '1', '2', '1', '2', '3', '4'])
 })
 
 test('zt, H and folding keep to what is below the header and in the file', async ({ startSession }) => {
@@ -112,7 +103,7 @@ test('zt, H and folding keep to what is below the header and in the file', async
   await alice.useVim()
   await alice.open('a.typ')
   const rows = (name: string) => Array.from({ length: 60 }, (_, i) => `${name}${i + 1}\n`).join('')
-  await openChanges(alice, { 'a.typ': `= Title\n${rows('a')}`, 'b.typ': rows('b') })
+  await alice.editChanges({ 'a.typ': `= Title\n${rows('a')}`, 'b.typ': rows('b') })
   await line(alice, 'a1').click()
   await page.keyboard.type('30Gzt')
   await expect.poll(async () => {
@@ -136,10 +127,10 @@ test('undo puts back several cursors, and "." leaves out what a colleague typed'
   const { page } = alice
   await alice.useVim()
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'one\n', 'b.typ': 'two\nlast\n' })
+  await alice.editChanges({ 'a.typ': 'one\n', 'b.typ': 'two\nlast\n' })
   const saved = async () => `${await alice.savedText('a.typ')}${await alice.savedText('b.typ')}`
   await line(alice, 'one').click()
-  for (const key of ['0', 'Control+Alt+ArrowDown', 'x']) await page.keyboard.press(key)
+  for (const key of ['0', 'Control+Alt+ArrowDown', 'Control+Alt+ArrowDown', 'x']) await page.keyboard.press(key)
   await expect.poll(saved).toBe('ne\nwo\nlast\n')
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('u')
@@ -166,7 +157,7 @@ test('Ctrl+O goes back to the changes and to search results from a definition', 
   const { page } = alice
   await alice.useVim()
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': 'a1\n', 'b.typ': '#import "lib.typ": *\n#far\nb3\n' })
+  await alice.editChanges({ 'a.typ': 'a1\n', 'b.typ': '#import "lib.typ": *\n#far\nb3\n' })
   const goThere = async () => {
     const there = page.locator('.cm-activeLine').getByText('#let far = 2')
     await expect(async () => {
@@ -212,7 +203,7 @@ test('in the changes, ]d and [d go through the errors of every file and open the
   await bob.replaceText('Other\nSee @gone\n')
   await expect.poll(() => bob.savedText('main.typ')).toContain('Top!')
   await expect.poll(() => bob.savedText('other.typ')).toContain('gone')
-  await page.goto(`${new URL(page.url()).pathname}?file=main.typ&changes=main.typ`)
+  await alice.showChanges('main.typ')
   const folds = page.locator('.cm-foldPlaceholder')
   await expect(folds).toHaveCount(1)
   await expect(page.locator('.cm-lintRange-error')).toHaveText('@gone', LOADING)
@@ -230,4 +221,192 @@ test('in the changes, ]d and [d go through the errors of every file and open the
   await expect(active(alice)).toHaveText('See @gone')
   await page.keyboard.type('[d')
   await expect(active(alice)).toHaveText('See @lost')
+})
+
+for (const view of ['the changes', 'a file']) {
+  test(`in ${view}, commands on lines around a removed one never put it in the file`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'a1\na2\na3\na4\n', 'b.typ': '' }, 'Alice')
+    const { page } = alice
+    const start = 'a1\na3\na4\n'
+    await alice.useVim()
+    await alice.open('a.typ')
+    if (view === 'the changes') await alice.editChanges({ 'a.typ': start })
+    else {
+      await alice.replace('a.typ', start)
+      await alice.clickMark(1)
+    }
+    const removed = page.locator('.cm-line.cm-diff-removed')
+    await expect(removed).toHaveText(['a2'])
+    const saved = (text: string) => expect.poll(() => alice.savedText('a.typ')).toBe(text)
+
+    for (const [keys, after] of [
+      ['gUj', 'A1\na3\na4\n'],
+      ['g~j', 'A1\na3\na4\n'],
+      ['cjq', 'q\na3\na4\n'],
+      ['dj', 'a3\na4\n'],
+      // It counts what is there to see.
+      ['3dd', 'a4\n'],
+      ['ddp', 'a3\na1\na4\n'],
+      ['yjP', 'a1\na1\na3\na4\n'],
+      ['Vj>', '  a1\na3\na4\n'],
+      ['$vjd', 'a\na3\na4\n'],
+    ]) {
+      await test.step(keys, async () => {
+        await line(alice, 'a1').click()
+        await page.keyboard.type(`0${keys}`)
+        if (keys.startsWith('c')) await page.keyboard.press('Escape')
+        await saved(after)
+        for (let i = 0; i < 3 && (await alice.savedText('a.typ')) !== start; i++) {
+          await page.keyboard.press('u')
+          await page.waitForTimeout(300)
+        }
+        await saved(start)
+        await expect(removed).toHaveText(['a2'])
+      })
+    }
+
+    // Nor does repeating what was refused.
+    await removed.click()
+    await page.keyboard.type('Ax')
+    await page.keyboard.press('Escape')
+    await page.keyboard.type('.')
+    await expect(removed).toHaveText(['a2'])
+    await saved(start)
+
+    // The cursor can go in, and take its text along.
+    await page.keyboard.type('yy')
+    await line(alice, 'a4').click()
+    await page.keyboard.type('p')
+    await saved('a1\na3\na4\na2\n')
+    await page.keyboard.type('u')
+    await saved(start)
+
+    await colon(alice, '%s/a/b/')
+    await expect(page.locator('.cm-vim-message').last()).toHaveText('3 substitutions on 3 lines')
+    await saved('b1\nb3\nb4\n')
+  })
+}
+
+test('in a file, joining lines and going to a bracket pass over removed lines', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '#f(\n  old)\n  new)\nend\n' }, 'Alice')
+  const { page } = alice
+  const start = '#f(\n  new)\nend\n'
+  await alice.useVim()
+  await alice.open('a.typ')
+  await alice.replace('a.typ', start)
+  await alice.clickMark(1)
+  const removed = page.locator('.cm-line.cm-diff-removed')
+  await expect(removed).toHaveText(['  old)'])
+  for (const [keys, after] of [
+    ['J', '#f( new)\nend\n'],
+    ['3J', '#f( new) end\n'],
+    ['VjjJ', '#f( new)\nend\n'],
+    ['gJ', '#f(  new)\nend\n'],
+    ['$d%', '#f\nend\n'],
+    ['jj0di(', '#f()\nend\n'],
+  ]) {
+    await test.step(keys, async () => {
+      await line(alice, '#f(').click()
+      await page.keyboard.type(`0${keys}`)
+      await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+      for (let i = 0; i < 3 && (await alice.savedText('a.typ')) !== start; i++) {
+        await page.keyboard.press('u')
+        await page.waitForTimeout(300)
+      }
+      await expect.poll(() => alice.savedText('a.typ')).toBe(start)
+      await expect(removed).toHaveText(['  old)'])
+    })
+  }
+})
+
+test('in the changes, text in brackets ends in its own file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '#f(\n  old)\n', 'b.typ': 'b1\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const files = { 'a.typ': '#f(\n  new\n', 'b.typ': 'b2)\n' }
+  await alice.editChanges(files)
+  await line(alice, '  new').click()
+  await page.keyboard.type('di(')
+  // Something that is saved after it.
+  await line(alice, 'b2)').click()
+  await page.keyboard.type('0x')
+  await expect.poll(() => alice.savedText('b.typ')).toBe('2)\n')
+  expect(await alice.savedText('a.typ')).toBe(files['a.typ'])
+})
+
+test('joining lines leaves the cursor on a character, and visual mode', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': '\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  for (const [text, keys, after] of [
+    ['ab\n\ncd\n', 'Jx', 'a\ncd\n'],
+    ['a😀\n\ncd\n', 'Jx', 'a\ncd\n'],
+    ['ab\ncd\nef\n', 'VJx', 'b\ncd\nef\n'],
+    ['ab\ncd\nef\n', 'VjJx', 'abcd\nef\n'],
+  ]) {
+    await test.step(keys, async () => {
+      await alice.replace('a.typ', text)
+      await expect.poll(() => alice.text()).toBe(text)
+      await alice.content.locator('.cm-line').first().click()
+      await page.keyboard.type(`gg0${keys}`)
+      await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+      await expect(page.getByText('NORMAL')).toBeVisible()
+    })
+  }
+})
+
+for (const view of ['the changes', 'a file']) {
+  test(`in ${view}, ddp on a removed line pastes it into the file`, async ({ startSession }) => {
+    const [alice] = await startSession({ 'a.typ': 'a1\na2\na3\na4\n', 'b.typ': '' }, 'Alice')
+    const { page } = alice
+    const start = 'a1\na3\na4\n'
+    await alice.useVim()
+    await alice.open('a.typ')
+    if (view === 'the changes') await alice.editChanges({ 'a.typ': start })
+    else {
+      await alice.replace('a.typ', start)
+      await alice.clickMark(1)
+    }
+    const removed = page.locator('.cm-line.cm-diff-removed')
+    await removed.filter({ hasText: 'a2' }).click()
+    await expect(active(alice)).toHaveText('a2')
+
+    // Deleting it changes nothing, as it isn't in the file.
+    await page.keyboard.type('dd')
+    await expect(removed).toHaveText(['a2'])
+    expect(await alice.savedText('a.typ')).toBe(start)
+    await page.keyboard.type('p')
+    await expect.poll(() => alice.savedText('a.typ')).toBe('a1\na2\na3\na4\n')
+    await page.keyboard.type('u')
+    await expect.poll(() => alice.savedText('a.typ')).toBe(start)
+  })
+}
+
+test('Enter at the end of a file adds one line break in both views', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'one', 'b.typ': '' }, 'Alice')
+  const { page } = alice
+  await alice.open('a.typ')
+  await alice.typeAtEndOf(1, '\n')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('one\n')
+  await alice.editChanges({ 'a.typ': 'two' })
+  await line(alice, 'two').click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('two\n')
+})
+
+test('cc works at every cursor in a file', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'one\ntwo\nthree\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await line(alice, 'one').click()
+  await line(alice, 'three').click({ modifiers: ['ControlOrMeta'] })
+  await page.keyboard.type('ccnew')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\n')
+  await page.keyboard.type('u')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('one\ntwo\nthree\n')
 })

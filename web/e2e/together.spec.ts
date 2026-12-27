@@ -8,7 +8,7 @@ const FILES = {
   'other.typ': 'Other',
 }
 
-/** Drops everything this page sends from its next edit on. Resolves once that edit is dropped. */
+/** Drops everything this page sends from its next edit on. Gives what waits until that edit is dropped. */
 async function loseEdits({ page }: Person) {
   await page.evaluate(() => {
     const { send } = WebSocket.prototype
@@ -20,7 +20,7 @@ async function loseEdits({ page }: Person) {
     }
   })
   // Not a promise in the page: Chrome can garbage-collect one while Playwright waits for it.
-  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
+  return () => expect.poll(() => page.evaluate(() => document.documentElement.dataset.lostEdit)).toBe('')
 }
 
 test('typing at the same time reaches everyone', async ({ startSession }) => {
@@ -94,6 +94,7 @@ test("undo still works after a look at the file's history", async ({ startSessio
   await alice.page.getByRole('button', { name: 'File history' }).click()
   const commit = alice.page.getByRole('row', { name: 'Change main.typ, other.typ' })
   await commit.click()
+  await alice.page.getByRole('link', { name: 'Open changes' }).click()
   await alice.page.getByRole('tab', { name: /^main.typ/ }).click()
   await alice.goToEndOf(2)
   await alice.undo()
@@ -325,6 +326,54 @@ test('offline edits survive a restart and a commit of another file', async ({ st
   await expectText([bob], 'main.typ', 'Alpha offline\nBravo\nCharlie')
 })
 
+test('a page from before an update asks for a reload, and loses nothing typed there', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await Promise.all([alice.open('main.typ'), bob.open('other.typ')])
+  try {
+    await server.update()
+    const updated = alice.page.getByText('The editor was updated.')
+    for (const { page } of [alice, bob]) await expect(page.getByText('The editor was updated.')).toBeVisible()
+    await alice.typeAtEndOf(1, ' reloaded')
+    await bob.typeAtEndOf(1, ' closed')
+
+    let isAsked = false
+    alice.page.on('dialog', (dialog) => {
+      isAsked = true
+      void dialog.accept()
+    })
+    await alice.page.getByRole('button', { name: 'Reload', exact: true }).click()
+    await expect(updated).toHaveCount(0)
+    await expectText([alice], 'main.typ', 'Alpha reloaded\nBravo\nCharlie')
+    expect(isAsked).toBe(false)
+    await alice.typeAtEndOf(1, ' again')
+    await expectText([alice], 'main.typ', 'Alpha reloaded again\nBravo\nCharlie')
+
+    await bob.page.close()
+    await expect.poll(() => alice.savedText('other.typ')).toBe('Other closed')
+  } finally {
+    await server.kill()
+    await server.start()
+  }
+})
+
+test('reloading after an update keeps the text typed in a file deleted meanwhile', async ({ startSession, server }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  try {
+    await server.update()
+    await expect(bob.page.getByText('The editor was updated.')).toBeVisible()
+    await bob.typeAtEndOf(1, ' unsent')
+    await alice.page.reload()
+    await alice.remove('main.typ')
+    await bob.page.getByRole('button', { name: 'Reload', exact: true }).click()
+    await expect(bob.page.getByText("Your last edits to main.typ couldn't be sent. The file was deleted.")).toBeVisible()
+    expect(await bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
+  } finally {
+    await server.kill()
+    await server.start()
+  }
+})
+
 test('offline edits sync after moving on to another file', async ({ startSession }) => {
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('other.typ')])
@@ -341,9 +390,9 @@ test('offline edits are sent again when the connection drops while they are bein
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   await bob.goOffline()
   await bob.typeAtEndOf(1, ' offline')
-  const lost = loseEdits(bob)
+  const lost = await loseEdits(bob)
   await bob.goOnline()
-  await lost
+  await lost()
   await bob.goOffline()
   await bob.page.evaluate(() => (window as unknown as { sendAgain: () => void }).sendAgain())
   await bob.goOnline()
@@ -354,26 +403,27 @@ test('text typed right before the page loads another file is not lost', async ({
   const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
   await Promise.all([alice.open('main.typ'), bob.open('main.typ')])
   // What Chrome does when it leaves a page soon after typing, but only now and then.
-  const lost = loseEdits(bob)
+  const lost = await loseEdits(bob)
   await bob.typeAtEndOf(1, ' new')
-  await lost
+  await lost()
   await bob.open('other.typ')
   await expectText([alice], 'main.typ', 'Alpha new\nBravo\nCharlie')
 })
 
-for (const change of ['renamed', 'deleted'] as const) {
+const LATE = 'Alpha late\nBravo\nCharlie'
+for (const { change, make, isKept } of [
+  { change: 'renamed', make: (alice: Person) => alice.rename('main.typ', 'moved.typ'), isKept: (alice: Person) => expect.poll(() => alice.savedText('moved.typ')).toBe(LATE) },
+  // Shown to Bob, as for text typed offline.
+  { change: 'deleted', make: (alice: Person) => alice.remove('main.typ'), isKept: (_: Person, bob: Person) => expect.poll(() => bob.leftovers()).toEqual([{ path: 'main.typ', text: LATE }]) },
+]) {
   test(`text on its way when a colleague ${change} the file is not lost`, async ({ startSession }) => {
     const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
     await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
     bob.network.goSilent()
     await bob.typeAtEndOf(1, ' late')
-    if (change === 'renamed') await alice.rename('main.typ', 'moved.typ')
-    else await alice.remove('main.typ')
+    await make(alice)
     bob.network.recover()
-    const text = 'Alpha late\nBravo\nCharlie'
-    if (change === 'renamed') await expect.poll(() => alice.savedText('moved.typ')).toBe(text)
-    // Shown to Bob, as for text typed offline.
-    else await expect.poll(() => bob.leftovers()).toEqual([{ path: 'main.typ', text }])
+    await isKept(alice, bob)
   })
 }
 
@@ -404,41 +454,8 @@ test('a renamed file stays open and editable while the file list is still loadin
   // The file list never arrives, as when the connection drops right after the rename.
   await bob.page.route('**/api/w/*/sessions/*', () => {})
   await alice.rename('main.typ', 'moved.typ')
-  await expect(bob.page).toHaveURL(/moved\.typ/)
   await bob.typeAtEndOf(1, ' still here')
   await expect.poll(() => alice.savedText('moved.typ')).toBe('Alpha still here\nBravo\nCharlie')
-})
-
-test('a renamed file stays open when the file list is the first to say so', async ({ startSession }) => {
-  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
-  const { page } = bob
-  const held: (() => void)[] = []
-  await page.routeWebSocket(/\/live\?/, (ws) => {
-    const server = ws.connectToServer()
-    server.onMessage((message) => {
-      if (typeof message === 'string' && message.includes('"moved":{"')) held.push(() => ws.send(message))
-      else ws.send(message)
-    })
-  })
-  await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
-  await bob.insertAtEndOf(1, ' mine')
-  await expect.poll(() => alice.savedText('main.typ')).toBe('Alpha mine\nBravo\nCharlie')
-  await page.getByRole('button', { name: 'Keep previewing this file' }).click()
-  await alice.rename('main.typ', 'moved.typ')
-  await expect(page.getByText("main.typ isn't in this workspace.")).toBeVisible()
-  expect(held).toHaveLength(1)
-  held[0]()
-  await expect(page).toHaveURL(/moved\.typ/)
-  await expect(page.getByRole('tab', { name: 'main.typ' })).toBeHidden()
-  await expect(page.locator('.cm-content')).toBeVisible()
-  await bob.undo()
-  await expectText([bob], 'moved.typ', FILES['main.typ'])
-
-  // The pinned preview follows too.
-  await bob.switchTo('other.typ')
-  await alice.switchTo('moved.typ')
-  await alice.typeAtEndOf(1, ' pinned')
-  await expect(bob.preview).toContainText('pinned', LOADING)
 })
 
 for (const place of ['a commit is open', 'only the preview is shown']) {
@@ -449,6 +466,7 @@ for (const place of ['a commit is open', 'only the preview is shown']) {
     if (place === 'a commit is open') {
       await page.getByRole('button', { name: 'File history' }).click()
       await page.getByRole('row', { name: 'Change main.typ, other.typ' }).click()
+      await page.getByRole('link', { name: 'Open changes' }).click()
       await expect(page.getByRole('article')).toBeVisible()
     } else {
       await page.getByRole('button', { name: 'Show only the preview' }).click()
@@ -514,22 +532,21 @@ test('the page says saved when the autosave happened while offline', async ({ st
   await bob.seesSaved()
 })
 
-for (const back of ['made again', 'brought back'] as const) {
-  test(`edits made offline to a file that was deleted and ${back} stay out of the new one`, async ({ startSession }) => {
+for (const { back, bring, joined } of [
+  { back: 'made again', bring: (alice: Person) => alice.replace('main.typ', 'New'), joined: /^(New offline| offlineNew)$/ },
+  { back: 'brought back', bring: (alice: Person) => alice.discard('main.typ'), joined: /^Alpha offline\nBravo\nCharlie$/ },
+]) {
+  test(`edits made offline to a file that was deleted and ${back} join it, as it is the same file`, async ({ startSession }) => {
     const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
     await Promise.all([alice.open('other.typ'), bob.open('main.typ')])
     await bob.goOffline()
     await bob.typeAtEndOf(1, ' offline')
     await alice.remove('main.typ')
-    if (back === 'made again') await alice.replace('main.typ', 'New')
-    else await alice.discard('main.typ')
-    const now = back === 'made again' ? 'New' : FILES['main.typ']
+    await bring(alice)
     await bob.goOnline()
-    await expect.poll(() => bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text: 'Alpha offline\nBravo\nCharlie' }])
-    // The new one is below it, to edit.
-    await expect.poll(() => bob.text()).toBe(now)
-    await bob.typeAtEndOf(1, '!')
-    await expect.poll(() => alice.savedText('main.typ')).toBe(now.replace(/^\w+/, '$&!'))
+    await expect.poll(() => bob.text()).toMatch(joined)
+    await expect.poll(() => alice.savedText('main.typ')).toMatch(joined)
+    expect(await bob.leftoversHere('main.typ')).toEqual([])
   })
 }
 
@@ -672,7 +689,7 @@ test('replacing the open file leaves the cursor in place', async ({ startSession
   await expectText([alice, bob], 'main.typ', 'Alpha replaced\nBravo here\nCharlie')
 })
 
-test('a commit refused because its file was just renamed says so, and goes through when tried again', async ({ startSession, server }) => {
+test('a commit takes a file along that was renamed just before', async ({ startSession, server }) => {
   const [alice, bob] = await startSession({ 'main.typ': 'Main' }, 'Alice', 'Bob')
   const { page, session } = alice
   await alice.replace('draft.typ', 'Draft')
@@ -683,12 +700,7 @@ test('a commit refused because its file was just renamed says so, and goes throu
   }, { times: 1 })
   const panel = await alice.openChanges()
   await panel.getByLabel('What changed').fill('Add a draft')
-  const commit = panel.getByRole('button', { name: 'Commit 1 file to main' })
-  await commit.click()
-  await expect(panel.getByRole('alert')).toHaveText("Couldn't commit: these files changed while you were committing. Check the list and commit again.")
-  await expect(panel.getByRole('row', { name: 'notes.typ' })).toBeVisible()
-  await expect(panel.getByLabel('What changed')).toHaveValue('Add a draft')
-  await commit.click()
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
   await expect(panel).toBeHidden()
   expect(server.read(session.repo, 'notes.typ')).toBe('Draft')
 })

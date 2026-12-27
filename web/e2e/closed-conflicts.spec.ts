@@ -19,7 +19,7 @@ test('a conflict between closed files is settled without changing them, and is t
   const both = `${conflict(1)}\nb2\n${conflict(3)}\n`
   await expect.poll(() => alice.savedText('b.typ')).toBe(both)
 
-  await page.goto(`${new URL(page.url()).pathname}?file=a.typ&changes=a.typ`)
+  await alice.showChanges('a.typ')
   await expect.poll(() => canType(page)).toBe(true)
   await expect(ours).toHaveCount(2)
   for (const path of ['a.typ', 'c.typ']) await row(path).click({ position: { x: 90, y: 8 } })
@@ -49,12 +49,11 @@ test('a conflict between closed files is settled without changing them, and is t
     await side.first().getByRole('button', { name: button }).click()
     await settled(`${first}\nb2\n${last}\n`)
     await expect(ours).toHaveCount(0)
-    if (side === others) break
+    await expect(page.getByText(/has a conflict/)).toHaveCount(0)
     await page.keyboard.press('ControlOrMeta+z')
     await settled(`${conflict(1)}\nb2\n${last}\n`)
     await page.keyboard.press('ControlOrMeta+z')
     await settled(both)
     await expect(ours).toHaveCount(2)
   }
-  await expect(page.getByText(/has a conflict/)).toHaveCount(0)
 })

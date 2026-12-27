@@ -4,6 +4,7 @@ import { Button } from 'react-aria-components'
 
 import { UnfoldVertical } from './icons'
 import { type ConflictRow, conflictRows } from '../lib/conflict-rows'
+import { compareParts } from '../lib/compare'
 import { type DiffRow, diffRows, type Line } from '../lib/diff-rows'
 import { cls, shared } from './styles'
 import { KeepButtons, type Keep } from './conflicts'
@@ -93,12 +94,12 @@ type Block<Row> = { start: number; rows: Row[]; folded: boolean }
 
 /** Cuts the rows into changes with some lines around them, and the long unchanged runs between. */
 function cutBlocks<Row extends DiffRow>(rows: Row[]): Block<Row>[] {
-  const near = rows.map((_, i) => rows.slice(Math.max(0, i - CONTEXT), i + CONTEXT + 1).some((r) => !r.same))
+  const isFar = rows.map((_, i) => rows.slice(Math.max(0, i - CONTEXT), i + CONTEXT + 1).every(({ same }) => same))
   const found: Block<Row>[] = []
   rows.forEach((row, i) => {
     const last = found.at(-1)
-    if (last && last.folded === !near[i]) last.rows.push(row)
-    else found.push({ start: i, rows: [row], folded: !near[i] })
+    if (last && last.folded === isFar[i]) last.rows.push(row)
+    else found.push({ start: i, rows: [row], folded: isFar[i] })
   })
   // Folding a line or two saves nothing.
   return found.map((b) => (b.rows.length < 4 ? { ...b, folded: false } : b))
@@ -113,7 +114,7 @@ type Props = {
 
 /** The two versions side by side. */
 export function Diff({ before, after, isConflict = false }: Props) {
-  const rows = useMemo(() => diffRows(before, after), [before, after])
+  const rows = useMemo(() => diffRows(before, after, compareParts), [before, after])
   const [mine, theirs] = isConflict ? (['open', 'open'] as const) : (['removed', 'added'] as const)
   return <Columns rows={rows}>{(row) => <Sides row={row} mine={mine} theirs={theirs} />}</Columns>
 }

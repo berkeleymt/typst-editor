@@ -33,6 +33,39 @@ async fn signing_in_keeps_working_when_the_issuer_rotates_its_keys() {
     assert!(promoted, "Ada's new group never showed up");
 }
 
+/// The server starts while the issuer is down. Whoever is signed in works on,
+/// and once the issuer is back people can sign in without another restart.
+#[tokio::test]
+async fn the_server_starts_and_keeps_people_signed_in_while_the_issuer_is_down() {
+    let mut app = App::start().await;
+    app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+
+    app.idp.set_down(true);
+    app.restart().await;
+    // Longer than between two rechecks of her groups, which can't be done.
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        ada.get("/api/me").await.expect(StatusCode::OK);
+    }
+    session.write("main.typ", "= Mine\n").await.ok();
+    session.commit("Mine").await.ok();
+    let login = format!("{}/auth/login?return_to=/w/docs", app.url);
+    let sent_to = app.anonymous().redirect(&login).await;
+    assert!(sent_to.starts_with("/login?error="), "{sent_to}");
+    assert!(sent_to.ends_with("&return_to=%2Fw%2Fdocs"), "{sent_to}");
+
+    app.idp.set_down(false);
+    app.staff("grace").await;
+    app.idp.person("ada", &[STAFF, ADMINS]);
+    let rechecked = support::eventually(async || {
+        let me = ada.get("/api/me").await.expect(StatusCode::OK).json();
+        me["groups"].as_array().unwrap().iter().any(|g| g == ADMINS)
+    });
+    assert!(rechecked.await, "Ada's groups weren't read again");
+}
+
 /// An open editor is let go once its person may no longer do what it was
 /// opened for, however that came about, and what it sends after is dropped.
 #[tokio::test]
@@ -86,8 +119,7 @@ async fn losing_access_ends_an_open_editor() {
 #[tokio::test]
 async fn a_group_recheck_never_signs_anyone_out() {
     let app = App::start().await;
-    app.idp.person("ada", &[STAFF]);
-    let laptop = app.sign_in("ada").await;
+    let laptop = app.staff("ada").await;
     let phone = app.sign_in("ada").await;
     let due = || tokio::time::sleep(Duration::from_millis(1200));
     // Several rechecks, so a token lost in the first would be noticed.

@@ -41,6 +41,13 @@ const searchKeys = searchKeymap.filter(({ run }) => run !== gotoLine)
 /** Goes before `closeBrackets` and its keys. */
 const escapes: Extension = [plainEscapes, keymap.of([{ key: 'Backspace', run: deleteEscaped }])]
 
+/**
+ * On focus, CodeMirror scrolls from the top back to the last place it heard
+ * of. The browser tells about scrolling a frame late, so a press right after
+ * scrolling to the top moved the text under the mouse, and selected up to there.
+ */
+const pressWhereScrolled = EditorView.domEventObservers({ mousedown: (_, view) => void view.scrollDOM.dispatchEvent(new Event('scroll')) })
+
 /** CodeMirror's basicSetup without what is beside the text, and without its undo history, which counts other people's edits as yours. See `sharedUndo`. */
 export const editorSetup: Extension = [
   highlightSpecialChars(),
@@ -55,6 +62,7 @@ export const editorSetup: Extension = [
   autocompletion(),
   rectangularSelection(),
   crosshairCursor(),
+  pressWhereScrolled,
   highlightActiveLine(),
   highlightSelectionMatches(),
   keymap.of([...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, ...completionKeymap]),
