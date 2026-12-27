@@ -1,17 +1,18 @@
 import { type QueryClient, queryOptions } from '@tanstack/react-query'
 
 import type { Words } from './address'
-import { fileUrlAt, json, request, sessionUrl } from './api'
+import { fileUrlAt, json, request, sessionQuery, sessionUrl } from './api'
 import type { LiveText, FrozenText } from './diff-buffer'
 import type { Shown } from './excerpts'
+import { type FileRef, idAt, isSameFile, type Locate } from './file-ids'
 import type { FileMatches } from './generated/FileMatches'
-import type { SessionSocket } from './live'
 
 type Part<T extends LiveText | FrozenText> = Pick<Shown<T>, 'id' | 'excerpts'>
 
 /** A file in a list of results. */
-export type FoundFile = {
-  path: string
+export type FoundFile = FileRef & {
+  /** What it was called when it was found, which tells it from the others in the list. */
+  key: string
   /** How many matches it had. */
   matches: number
   /** What is shown of it, once it was opened: the first `count` matches, and whatever else was asked for. */
@@ -32,14 +33,15 @@ export const MORE_MATCHES = 200
 
 const KEY = 'found'
 
-/** The files at `at`, a `sessionUrl` or a `commitUrl`, that have the words. After a commit, `base` is another one, and so is the list. */
-export const foundQuery = (at: string, base: string, { words, matchCase, wholeWord }: Words, socket: SessionSocket | null) =>
+/** The files at `at`, a `sessionUrl` or a `commitUrl`, that have the words. After a commit, `base` is another one, and so is the list. `session` is the one that `at` is. */
+export const foundQuery = (at: string, base: string, session: { slug: string; id: string } | null, { words, matchCase, wholeWord }: Words) =>
   queryOptions({
-    queryKey: [KEY, at, base, words, matchCase, wholeWord],
-    queryFn: async (): Promise<Found> => {
-      await socket?.allArrived()
+    queryKey: [KEY, at, words, matchCase, wholeWord, base],
+    queryFn: async ({ client }): Promise<Found> => {
       const search = new URLSearchParams({ q: words, case: String(matchCase), word: String(wholeWord) })
-      return { files: await json<FileMatches[]>(`${at}/matches?${search}`), limit: MORE_MATCHES }
+      const files = await json<FileMatches[]>(`${at}/matches?${search}`)
+      const view = session && (await client.ensureQueryData(sessionQuery(session.slug, session.id)))
+      return { files: files.map((file) => ({ ...file, key: file.path, id: view ? idAt(view, file.path) : undefined })), limit: MORE_MATCHES }
     },
     staleTime: Infinity,
     gcTime: Infinity,
@@ -81,13 +83,16 @@ export const findAgain = (client: QueryClient, slug: string, session: string) =>
 
 /** Makes one of its lists again, for someone who searches for the same words again. */
 export const searchAgain = (client: QueryClient, slug: string, session: string, { words, matchCase, wholeWord }: Words) =>
-  client.invalidateQueries({ queryKey: [KEY, sessionUrl(slug, session)], predicate: ({ queryKey: [, , , ...of] }) => of[0] === words && of[1] === matchCase && of[2] === wholeWord })
+  client.invalidateQueries({ queryKey: [KEY, sessionUrl(slug, session), words, matchCase, wholeWord] })
 
-/** Its files have new names. */
-export const moveFound = (client: QueryClient, slug: string, session: string, now: (path: string) => string) =>
-  client.setQueriesData<Found>({ queryKey: [KEY, sessionUrl(slug, session)] }, (old) => {
-    if (!old || old.files.every(({ path }) => now(path) === path)) return old
-    const arrived = new Set(old.files.flatMap(({ path }) => (now(path) === path ? [] : now(path))))
-    // A file that moves to where another one was takes over from it.
-    return { ...old, files: old.files.filter(({ path }) => now(path) !== path || !arrived.has(path)).map((file) => ({ ...file, path: now(file.path) })) }
-  })
+/** The files with the names they have now. One that is gone isn't listed beside another that has its name. */
+export function locateFound(files: FoundFile[], locate: Locate): FoundFile[] {
+  const located = files.map(locate)
+  return located.filter((file, i) => file.id === files[i].id || !located.some((other) => other !== file && isSameFile(other, file)))
+}
+
+/** The same list with another version of one of its files. */
+export const withFound = (found: Found, key: string, change: (old: FoundFile) => FoundFile | null): Found => ({
+  ...found,
+  files: found.files.flatMap((old) => (old.key === key ? (change(old) ?? []) : old)),
+})

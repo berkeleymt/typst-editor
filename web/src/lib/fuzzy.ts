@@ -37,9 +37,10 @@ function wordsScore(query: string, text: string): number | null {
 
 /** The items matching every word of `query`, best first; all of them, as they are, when it is empty. */
 export function fuzzyFilter<T>(items: T[], query: string, text: (item: T) => string): T[] {
-  if (!query.trim()) return items
+  const trimmed = query.trim()
+  if (!trimmed) return items
   return items
-    .map((item) => ({ item, score: wordsScore(query.trim(), text(item)) }))
+    .map((item) => ({ item, score: wordsScore(trimmed, text(item)) }))
     .filter((scored): scored is { item: T; score: number } => scored.score !== null)
     .sort((a, b) => b.score - a.score)
     .map(({ item }) => item)

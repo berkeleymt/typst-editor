@@ -101,14 +101,14 @@ function useScroller(selected: string | undefined) {
     })
     observer.observe(scroller)
     observer.observe(scroller.firstElementChild!)
-    scroller.addEventListener('scroll', fade, { passive: true })
-    scroller.addEventListener('wheel', leave, { passive: true })
-    scroller.addEventListener('touchmove', leave, { passive: true })
+    const listening = new AbortController()
+    const options = { passive: true, signal: listening.signal }
+    scroller.addEventListener('scroll', fade, options)
+    scroller.addEventListener('wheel', leave, options)
+    scroller.addEventListener('touchmove', leave, options)
     return () => {
       observer.disconnect()
-      scroller.removeEventListener('scroll', fade)
-      scroller.removeEventListener('wheel', leave)
-      scroller.removeEventListener('touchmove', leave)
+      listening.abort()
     }
   }, [selected])
   return ref

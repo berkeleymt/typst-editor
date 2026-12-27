@@ -46,7 +46,7 @@ test('a commit shows the images it added, and old and new of those it changed', 
   await alice.replace('main.typ', 'More')
   await alice.commit('Change the pixel')
   await openNewest(alice)
-  const file = (name: string) => page.getByRole('article').getByRole('heading', { name })
+  const file = (name: string) => page.getByRole('article').locator('.cm-diff-row').filter({ hasText: name })
   await expect(file('new.png')).toContainText('Changed')
   await expect(file('main.typ').getByRole('img', { name: '1 added, 1 removed' })).toBeVisible()
   await expect(file('main.typ')).not.toContainText('Changed')

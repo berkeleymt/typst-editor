@@ -1,7 +1,7 @@
 /** A tab comes back as it was left: the cursor, the row at the top and what is folded. */
 import type { Page } from '@playwright/test'
 
-import { expect, test } from './support/fixtures.ts'
+import { canType, expect, test } from './support/fixtures.ts'
 
 const LINES = Array.from({ length: 200 }, (_, i) => `Line ${i + 1}`)
 const LONG = ['= Folded', 'hidden', '= Rest', ...LINES].join('\n')
@@ -97,11 +97,11 @@ test('a file has a place of its own at each commit', async ({ startSession }) =>
   const { entries } = await (await page.request.get(`${session.workspaceApi}/log?limit=1`)).json()
   await alice.fileRow('long.typ').dblclick()
   await page.goto(`${session.page('long.typ')}?commit=${entries[0].id}`)
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open current file' })).toBeVisible()
   await expect.poll(() => topLine(page)).toBe('= Folded')
   await scrollTo(page, 'Line 50')
   await page.getByRole('tab').first().click()
-  await expect(page.getByRole('link', { name: 'Back to now' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Open current file' })).toHaveCount(0)
   await expect.poll(() => topLine(page)).toBe('Line 100')
   await page.getByRole('tab').last().click()
   await expect.poll(() => topLine(page)).toBe('Line 50')
@@ -124,11 +124,11 @@ test('the changes come back as they were left, also after a reload and with what
   await removed.click()
   await page.keyboard.press('Home')
   // A file's header covers the first lines.
-  const top = await topLine(page, 30)
+  const top = await topLine(page, 36)
 
   const isAsLeft = async () => {
     await expect(page.locator('.cm-line.cm-diff-removed.cm-activeLine')).toHaveText('Line 100')
-    await expect.poll(() => topLine(page, 30)).toBe(top)
+    await expect.poll(() => topLine(page, 36)).toBe(top)
     await expect(folds(page)).toHaveCount(1)
   }
   await alice.fileRow('c.typ').click()
@@ -186,13 +186,13 @@ test('a jump to a line is for the version it was made in', async ({ startSession
   await alice.open('long.typ')
   await alice.fileRow('long.typ').dblclick()
   await page.goto(`${session.page('long.typ')}?commit=${entries[0].id}`)
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open current file' })).toBeVisible()
   await scrollTo(page, 'Line 50')
   await alice.fileRow('long.typ').dblclick()
   await page.goto(`${session.page('long.typ')}?line=103`)
   await expect(activeLine(page)).toHaveText('Line 100')
   await page.getByRole('tab').last().click()
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open current file' })).toBeVisible()
   await expect.poll(() => topLine(page)).toBe('Line 50')
 })
 
@@ -204,6 +204,8 @@ test('the changes come back with every cursor when their files load one after th
   await page.goto(`${alice.session.workspacePage}?changes`)
   const lines = page.locator('.cm-line:not(.cm-diff-removed)', { hasText: /needle|found/ })
   await expect(lines).toHaveText(['needle', 'needle'])
+  // Until the files have connected, typing is refused with a message.
+  await expect.poll(() => canType(page)).toBe(true)
   await lines.first().dblclick()
   await page.keyboard.press('ControlOrMeta+Shift+L')
   await page.keyboard.type('found')
@@ -220,7 +222,10 @@ test('the changes come back with every cursor when their files load one after th
   await expect(lines).toHaveText(['found'])
   load()
   await expect(lines).toHaveText(['found', 'found'])
+  await expect.poll(() => canType(page)).toBe(true)
   await page.locator('.cm-content').focus()
+  // The editor puts the browser's own cursor in the text some milliseconds after it gets the focus.
+  await expect.poll(() => page.evaluate(() => getSelection()?.rangeCount)).toBe(1)
   await page.keyboard.type('!')
   await expect(lines).toHaveText(['found!', 'found!'])
 })
@@ -238,11 +243,11 @@ test('a file chosen in the list of changes is only shown first on that visit', a
   await page.mouse.wheel(0, 10)
   await scrollTo(page, 'Line 100')
   // A file's header covers the first lines.
-  const top = await topLine(page, 30)
+  const top = await topLine(page, 36)
   await page.goBack()
   await expect(editor(page)).toHaveText('Other')
   await page.goForward()
-  await expect.poll(() => topLine(page, 30)).toBe(top)
+  await expect.poll(() => topLine(page, 36)).toBe(top)
 })
 
 test("a commit's changes come back as they were left, also after a reload", async ({ startSession }) => {
@@ -257,17 +262,17 @@ test("a commit's changes come back as they were left, also after a reload", asyn
   await page.goto(`${session.workspacePage}?commit=${entries[0].id}`)
   await expect(folds(page)).toHaveCount(4)
 
-  const toggle = (name: string) => page.getByRole('article').getByRole('button', { name, expanded: name === 'a.typ' })
+  const toggle = (name: string) => page.getByRole('article').getByRole('button', { name, exact: true, expanded: name === 'a.typ' })
   await toggle('a.typ').first().click()
   await expect(folds(page)).toHaveCount(2)
   await folds(page).first().click()
   await scrollTo(page, 'Line 90')
-  const top = await topLine(page, 30)
+  const top = await topLine(page, 36)
   await page.locator('.cm-line.cm-diff-removed').click()
 
   const isAsLeft = async () => {
     await expect(page.locator('.cm-line.cm-diff-removed.cm-activeLine')).toHaveText('Line 100')
-    await expect.poll(() => topLine(page, 30)).toBe(top)
+    await expect.poll(() => topLine(page, 36)).toBe(top)
     await expect(folds(page)).toHaveCount(1)
   }
   await page.getByRole('tab', { name: 'c.typ' }).click()
@@ -277,7 +282,7 @@ test("a commit's changes come back as they were left, also after a reload", asyn
   await page.reload()
   await isAsLeft()
   await page.locator('.cm-scroller').first().evaluate((scroller) => scroller.scrollTo(0, 0))
-  await expect(page.getByRole('article').getByRole('heading', { name: 'a.typ' }).getByRole('button')).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByRole('article').getByRole('button', { name: 'a.typ', exact: true })).toHaveAttribute('aria-expanded', 'false')
 })
 
 test("a commit opened from a file's history keeps that file first after a reload", async ({ startSession }) => {
@@ -289,7 +294,8 @@ test("a commit opened from a file's history keeps that file first after a reload
   await alice.open('b.typ')
   await page.getByRole('button', { name: 'File history' }).click()
   await page.getByRole('row', { name: 'Change two files' }).click()
-  const header = (path: string) => page.getByRole('article').getByRole('heading', { level: 3 }).getByRole('button', { name: path })
+  await page.getByRole('link', { name: 'Open changes' }).click()
+  const header = (path: string) => page.getByRole('article').getByRole('button', { name: path, exact: true })
   const isAsLeft = async () => {
     // Nothing is saved before the text is there.
     await expect(editor(page)).toContainText('B, more')

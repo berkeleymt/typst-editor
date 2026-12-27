@@ -30,7 +30,7 @@ export type ListedProblem = {
 
 function PlaceName({ place, file, starts }: { place: Place; file?: string; starts?: boolean }) {
   if (!place.package && place.path === file) return `${starts ? 'Line' : 'line'} ${place.line}`
-  return <span {...stylex.props(shared.inlineCode)}>{`${place.package ? `${place.package}: ` : ''}${place.path}:${place.line}`}</span>
+  return `${place.package ? `${place.package}: ` : ''}${place.path}:${place.line}`
 }
 
 type Props<P> = {

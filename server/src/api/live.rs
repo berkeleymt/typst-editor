@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use axum::{
-    Router,
+    Json, Router,
     body::Bytes,
     extract::{
         Path, Query, State, WebSocketUpgrade,
-        ws::{Message, WebSocket},
+        ws::{CloseFrame, Message, WebSocket},
     },
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, header},
     response::Response,
     routing::{get, post},
 };
@@ -17,35 +17,20 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, clean_path, ctx, files::MAX_FILE_BYTES, session};
+use super::{ApiError, ctx, files::MAX_FILE_BYTES, session};
 use crate::{
     AppState,
     auth::{
         self,
-        perms::{self, Access, Read, Role, Write},
+        perms::{self, Access, Action, Read, Role, Write},
     },
-    collab::{Connection, Names, Out},
+    collab::{Connection, Out},
     db::User,
 };
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/w/{workspace}/sessions/{session}/live",
-            get(
-                async |state, access: Access<Read>, path, by: Query<By>, headers, upgrade| {
-                    by.check(&access.user)?;
-                    live(state, access, path, headers, upgrade, Names::Ids).await
-                },
-            ),
-        )
-        // For tabs from before documents were known by their ids.
-        .route(
-            "/api/w/{workspace}/sessions/{session}/ws",
-            get(async |state, access, path, headers, upgrade| {
-                live(state, access, path, headers, upgrade, Names::Paths).await
-            }),
-        )
+        .route("/api/w/{workspace}/sessions/{session}/live", get(live))
         .route("/api/w/{workspace}/sessions/{session}/edits", post(edits))
 }
 
@@ -67,20 +52,43 @@ impl By {
 }
 
 /// What a page that is going away couldn't be sure had arrived: browsers finish
-/// a request after the page is gone, but not what a websocket is sending.
+/// a request after the page is gone, but not what a websocket is sending. Answers
+/// with the files that are gone, for a page that is still there to keep their text.
 async fn edits(
     State(state): State<AppState>,
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
     by: Query<By>,
     body: Bytes,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<Vec<Uuid>>, ApiError> {
     by.check(&access.user)?;
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    let ctx = ctx(&session, &repo);
-    state.collab.edits(&ctx, access.user, body.into()).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let ctx = ctx(session_id, &repo);
+    let gone = state.collab.edits(&ctx, access.user, body.into()).await?;
+    Ok(Json(gone))
 }
+
+/// The build a page came from, by the address of its script. Pages from before
+/// they sent it can't connect.
+#[derive(Deserialize)]
+struct Build {
+    build: String,
+}
+
+impl Build {
+    /// Whether it is the one served now. In development Vite serves the app, and there is only one.
+    async fn is_current(&self, state: &AppState) -> anyhow::Result<bool> {
+        let Some(dir) = &state.config.static_dir else {
+            return Ok(true);
+        };
+        let shell = tokio::fs::read_to_string(dir.join("index.html")).await?;
+        Ok(shell.contains(&format!("\"{}\"", self.build)))
+    }
+}
+
+/// Closes the websocket of a page from another build, which may not
+/// understand this one's messages. `web/src/lib/live.ts` has the same number.
+const UPDATED: u16 = 4001;
 
 /// The session's websocket: live edits and cursors for the files a browser
 /// has open, and a nudge whenever the file tree changes.
@@ -88,20 +96,31 @@ async fn live(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
+    by: Query<By>,
+    build: Query<Build>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
-    names: Names,
 ) -> Result<Response, ApiError> {
+    by.check(&access.user)?;
     // Browsers send cookies on cross-site websocket handshakes; only our own pages may connect.
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     if origin != Some(state.config.public_url.as_str()) {
         return Err(ApiError::Forbidden);
     }
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    let can_edit = access.role >= Role::Edit;
+    if !build.is_current(&state).await? {
+        return Ok(upgrade.on_upgrade(async |mut socket| {
+            let frame = CloseFrame {
+                code: UPDATED,
+                reason: "updated".into(),
+            };
+            let _ = socket.send(Message::Close(Some(frame))).await;
+        }));
+    }
+    let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let can_edit = access.role >= Write::NEEDS;
     let connection = state
         .collab
-        .join(&ctx(&session, &repo), access.user.clone(), can_edit, names)
+        .join(&ctx(session_id, &repo), access.user.clone(), can_edit)
         .await?;
     let still = Allowed {
         state: state.clone(),
@@ -172,16 +191,12 @@ const PING: &str = "ping";
 
 const PONG: &str = "pong";
 
-/// A browser asking whether its edits arrived. Unlike a heartbeat, which must
-/// be answered at once, this waits its turn behind them.
-const RECEIVED: &str = "received?";
-
 /// What else a browser says, as JSON.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum FromBrowser {
     /// It shows this file now, or none.
-    Looking { path: Option<String> },
+    Looking { file: Option<Uuid> },
 }
 
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
@@ -215,12 +230,9 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                             break;
                         }
                     }
-                    Some(Ok(Message::Text(text))) if text.as_str() == RECEIVED => {
-                        frames.confirm().await;
-                    }
                     Some(Ok(Message::Text(text))) => {
-                        if let Ok(FromBrowser::Looking { path }) = serde_json::from_str(text.as_str()) {
-                            frames.looking(path.and_then(|p| clean_path(&p).ok())).await;
+                        if let Ok(FromBrowser::Looking { file }) = serde_json::from_str(text.as_str()) {
+                            frames.looking(file).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,

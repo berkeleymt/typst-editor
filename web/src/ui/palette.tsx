@@ -12,7 +12,7 @@ import { Overlay } from './dialog'
 import { Kbd } from './kbd'
 import { follow, RowLink } from './link'
 import { cls, shared } from './styles'
-import { color, font, radius, text } from './tokens.stylex'
+import { color, radius, text } from './tokens.stylex'
 
 const styles = stylex.create({
   dialog: { display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 },
@@ -26,7 +26,7 @@ const styles = stylex.create({
   icon: { display: 'grid', color: color.ink3 },
   name: { display: 'flex', alignItems: 'baseline', gap: 8 },
   folder: { color: color.ink3, fontSize: text.small },
-  ex: { fontFamily: font.inline, fontSize: text.micro, color: color.ink3 },
+  ex: { fontSize: text.micro, color: color.ink3 },
   none: { padding: 32, textAlign: 'center', color: color.ink3 },
   footer: { display: 'flex', flexShrink: 0, gap: 16, paddingBlock: 8, paddingInline: 16, borderTopWidth: 1, borderColor: color.line, fontSize: text.small, color: color.ink3 },
   hint: { display: 'inline-flex', gap: 6 },
@@ -80,8 +80,12 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
   useEffect(announceTyping, [input])
 
   const label = isOnlyText ? 'Search text in every file' : 'Search files and text, or type > for commands'
+  const asksForCommands = (typed: string) => typed.startsWith('>') && !isOnlyText
+  /** What to look for in files: nothing while commands are listed. */
+  const textOf = (typed: string) => (asksForCommands(typed) ? '' : typed)
+  const words = textOf(input).trim()
   let rows: Row[]
-  if (input.startsWith('>') && !isOnlyText) {
+  if (asksForCommands(input)) {
     const available = commands.filter((c) => c.enabled !== false)
     rows = fuzzyFilter(available, input.slice(1).trim(), (c) => c.title).map((c) => ({
       id: c.id,
@@ -91,7 +95,7 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
       run: c.run,
     }))
   } else {
-    const typed = input.trim().replace(/^\/+|\/+$/g, '')
+    const typed = words.replace(/^\/+|\/+$/g, '')
     rows = (isOnlyText ? [] : fuzzyFilter(files, typed, (path) => path))
       .slice(0, 50)
       .map((path) => ({
@@ -103,7 +107,7 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
         href: hrefOf?.(path),
         run: () => onOpenFile(path),
       }))
-    if (input.trim().length > 1 && onOpenLine) {
+    if (words.length > 1 && onOpenLine) {
       rows.push(
         ...lines.slice(0, 50).map(({ path, line, column, text }) => ({
           id: `${path}:${line}`,
@@ -130,11 +134,10 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
     row.run()
   }
 
-  const all = input.startsWith('>') && !isOnlyText ? '' : input.trim()
   function showAll() {
-    if (!all || !onShowAll) return
+    if (!words || !onShowAll) return
     flushSync(onClose)
-    onShowAll(all)
+    onShowAll(words)
   }
 
   return (
@@ -142,14 +145,14 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
       inputValue={input}
       onInputChange={(text) => {
         setInput(text)
-        onType?.(text.startsWith('>') && !isOnlyText ? '' : text)
+        onType?.(textOf(text))
       }}
     >
       <SearchField aria-label={label} autoFocus className={cls(styles.search)}>
         <Search size={16} />
         <PaletteInput placeholder={label} onEnter={() => choose(rows[0]?.id)} onAll={showAll} onEscape={onClose} />
       </SearchField>
-      <Rows rows={rows} none={isSearching ? 'Searching…' : isOnlyText && input.trim().length < 2 ? 'Type what to look for.' : 'Nothing matches.'} onChoose={choose} />
+      <Rows rows={rows} none={isSearching ? 'Searching…' : isOnlyText && words.length < 2 ? 'Type what to look for.' : 'Nothing matches.'} onChoose={choose} />
       <div {...stylex.props(styles.footer)}>
         <span {...stylex.props(styles.hint)}>
           <Kbd keys="enter" /> to open
@@ -159,8 +162,8 @@ function Contents({ start, isOnlyText, files, commands, lines = [], isSearching 
             <Kbd keys=">" /> for commands
           </span>
         )}
-        {all && onShowAll && (
-          <Link href={hrefOfAll?.(all)} onClickCapture={follow(showAll)} className={cls(styles.hint, styles.all)}>
+        {words && onShowAll && (
+          <Link href={hrefOfAll?.(words)} onClickCapture={follow(showAll)} className={cls(styles.hint, styles.all)}>
             <Kbd keys="mod+enter" /> to show every match in a tab
           </Link>
         )}

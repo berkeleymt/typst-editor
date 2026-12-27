@@ -2,7 +2,7 @@
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{Path, State},
     routing::post,
 };
 use git2::Repository;
@@ -13,88 +13,129 @@ use uuid::Uuid;
 use super::{
     ApiError,
     amend::{Amend, Amended, Settles, amend},
-    bad, clean_path,
-    files::MAX_FILE_BYTES,
-    session,
+    author, clean_path, has_others, session,
 };
 use crate::{
     AppState,
     auth::perms::{Access, Write},
-    git::ops::{self, Open, Unresolved},
+    git::ops::{self, CantRebase, Open},
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/w/{workspace}/sessions/{session}/resolve",
-        // As JSON, a text can take twice its size: a line break is two characters.
-        post(resolve).layer(DefaultBodyLimit::max(2 * MAX_FILE_BYTES)),
-    )
+    Router::new()
+        .route("/api/w/{workspace}/sessions/{session}/rebase", post(rebase))
+        .route("/api/w/{workspace}/sessions/{session}/settle", post(settle))
+}
+
+/// Which version of a file ends the conflict that it shows.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Settle {
+    /// The file as it is now, even with markers in it.
+    Current,
+    /// The one that the session's clashes with.
+    Theirs,
 }
 
 #[derive(Deserialize)]
-struct Resolve {
+struct SettleFile {
     path: String,
-    /// The versions the choice was made on, as the conflict was shown with.
-    mine_version: String,
-    theirs_version: String,
-    #[serde(flatten)]
-    keep: ops::Keep,
+    keep: Settle,
 }
 
-/// Settles a file changed both in the session and on the default branch.
-async fn resolve(
+/// Ends the conflict that a file shows. Taking the markers out of its text does
+/// that as well.
+async fn settle(
     State(state): State<AppState>,
     access: Access<Write>,
     Path((_, session_id)): Path<(String, Uuid)>,
-    Json(request): Json<Resolve>,
+    Json(request): Json<SettleFile>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let workspace = &access.workspace;
     let path = clean_path(&request.path)?;
-    let (session, repo, _) = session(&state, workspace, session_id).await?;
-    let Resolve {
-        keep,
-        mine_version,
-        theirs_version,
-        ..
-    } = request;
+    let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let author = author(&access.user);
+    let take_theirs = matches!(request.keep, Settle::Theirs);
+    let file = path.clone();
     let decide = move |r: &Repository, open: Open| {
-        let seen = ops::Seen {
-            mine: &mine_version,
-            theirs: &theirs_version,
-        };
-        Ok(match ops::resolve(r, open, &path, keep, seen)? {
-            Ok(resolved) => {
-                let main_path = resolved.main_path;
+        let Some(to) = ops::settle(r, open, &file, take_theirs, &author)? else {
+            if take_theirs && let Some(taken) = ops::take_folder(r, open, &file)? {
                 let amend = Amend {
-                    to: resolved.open,
-                    renamed: resolved.renamed,
-                    settles: Some(Settles { path, main_path }),
+                    to: taken.open,
+                    settles: vec![Settles {
+                        path: file,
+                        main_path: taken.main_path,
+                    }],
                 };
-                Ok(((), amend))
+                return Ok(((), amend));
             }
-            Err(why) => Err(why),
-        })
-    };
-    // Whether both sides are still what was seen is asked here already.
-    let resolved = amend(&state, (&session, &repo), &access.user, None, decide).await?;
-    match resolved {
-        Ok(((), amended)) => {
-            let kept = match amended {
-                Amended::Done(done) => done.kept.map(|commit| commit.to_string()),
-                Amended::Unchanged | Amended::Changed(_) => None,
-            };
-            Ok(Json(json!({ "saved": kept })))
+            // Someone else may have settled it, which is as good.
+            return Ok(((), open.into()));
+        };
+        if take_theirs {
+            // Under our name for it, main's file goes where a folder of ours is: that is what clashes.
+            let held = open.held(r)?.into_iter().find(|held| held.path == file);
+            let to_name = held.and_then(|held| {
+                let ours = (!held.is_main).then_some(held.path);
+                held.theirs_path.or(ours)
+            });
+            if let Some(name) = to_name
+                && has_others(r, open, &name, &file)?
+            {
+                return Err(ApiError::Conflict(json!({
+                    "error": format!("There are other files at {name}. Nothing was changed."),
+                })));
+            }
         }
-        // The session view has the new versions to merge again.
-        Err(Unresolved::Stale) => Err(ApiError::Conflict(json!({
-            "error": "the file changed since this was decided, or no longer conflicts; look again",
-            "stale": true,
-        }))),
-        Err(Unresolved::Folder) => Err(bad(
-            "main has a folder with this name; rename the file, or take main's version",
-        )),
-        Err(Unresolved::NotText) => Err(bad(
-            "a deleted file, a link or one that isn't text can only be settled by keeping one side",
-        )),
+        Ok(((), to.into()))
+    };
+    let ((), amended) = amend(&state, (session_id, &repo), &access.user, None, decide).await?;
+    let saved = match amended {
+        Amended::Done(done) => done.kept(&path),
+        Amended::Unchanged | Amended::Changed(_) => None,
+    };
+    Ok(Json(json!({ "saved": saved })))
+}
+
+/// Puts main's side of every conflict into the files. The text stays as it is
+/// if any of them can't have it.
+async fn rebase(
+    State(state): State<AppState>,
+    access: Access<Write>,
+    Path((_, session_id)): Path<(String, Uuid)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let main = access.workspace.default_branch.clone();
+    let decide = move |r: &Repository, open: Open| {
+        let rebased = ops::rebase(r, open, &main)??;
+        let settles = rebased.put_in.into_iter();
+        let amend = Amend {
+            to: rebased.open,
+            settles: settles
+                .map(|(path, main_path)| Settles { path, main_path })
+                .collect(),
+        };
+        Ok(((), amend))
+    };
+    let ((), amended) = amend(&state, (session_id, &repo), &access.user, None, decide).await?;
+    let saved = match amended {
+        Amended::Done(done) => done.kept.map(|commit| commit.to_string()),
+        Amended::Unchanged | Amended::Changed(_) => None,
+    };
+    Ok(Json(json!({ "saved": saved })))
+}
+
+impl From<CantRebase> for ApiError {
+    fn from(refused: CantRebase) -> Self {
+        let (error, paths) = match refused {
+            CantRebase::Broken(paths) => (
+                "Fix the conflict markers first, or press “Mark as resolved”.",
+                paths,
+            ),
+            CantRebase::Other(paths) => ("Settle the conflict from the revert first.", paths),
+        };
+        Self::Conflict(json!({
+            "error": format!("{error} Nothing was changed: {}.", paths.join(", ")),
+            "paths": paths,
+        }))
     }
 }

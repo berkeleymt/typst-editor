@@ -1,7 +1,6 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, deleteCharBackward, selectLine } from '@codemirror/commands'
-import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language'
-import { nextDiagnostic } from '@codemirror/lint'
+import { bracketMatching, defaultHighlightStyle, foldKeymap, indentOnInput, syntaxHighlighting } from '@codemirror/language'
 import { gotoLine, highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { EditorState, type Extension } from '@codemirror/state'
 import {
@@ -10,10 +9,8 @@ import {
   dropCursor,
   EditorView,
   highlightActiveLine,
-  highlightActiveLineGutter,
   highlightSpecialChars,
   keymap,
-  lineNumbers,
   rectangularSelection,
 } from '@codemirror/view'
 
@@ -39,17 +36,21 @@ const deleteEscaped = (view: EditorView) => {
 
 /** CodeMirror's keys, with selecting a line where Zed and VS Code have it. Going to a line is a command of the workspace. */
 export const defaultKeys = [{ key: 'Mod-l', run: selectLine }, ...defaultKeymap.filter(({ run }) => run !== selectLine)]
-export const searchKeys = searchKeymap.filter(({ run }) => run !== gotoLine)
+const searchKeys = searchKeymap.filter(({ run }) => run !== gotoLine)
 
 /** Goes before `closeBrackets` and its keys. */
-export const escapes: Extension = [plainEscapes, keymap.of([{ key: 'Backspace', run: deleteEscaped }])]
+const escapes: Extension = [plainEscapes, keymap.of([{ key: 'Backspace', run: deleteEscaped }])]
 
-/** CodeMirror's basicSetup without its undo history, which counts other people's edits as yours. See `sharedUndo`. */
+/**
+ * On focus, CodeMirror scrolls from the top back to the last place it heard
+ * of. The browser tells about scrolling a frame late, so a press right after
+ * scrolling to the top moved the text under the mouse, and selected up to there.
+ */
+const pressWhereScrolled = EditorView.domEventObservers({ mousedown: (_, view) => void view.scrollDOM.dispatchEvent(new Event('scroll')) })
+
+/** CodeMirror's basicSetup without what is beside the text, and without its undo history, which counts other people's edits as yours. See `sharedUndo`. */
 export const editorSetup: Extension = [
-  lineNumbers(),
-  highlightActiveLineGutter(),
   highlightSpecialChars(),
-  foldGutter(),
   drawSelection(),
   dropCursor(),
   EditorState.allowMultipleSelections.of(true),
@@ -61,7 +62,8 @@ export const editorSetup: Extension = [
   autocompletion(),
   rectangularSelection(),
   crosshairCursor(),
+  pressWhereScrolled,
   highlightActiveLine(),
   highlightSelectionMatches(),
-  keymap.of([...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, ...completionKeymap, { key: 'F8', run: nextDiagnostic }]),
+  keymap.of([...closeBracketsKeymap, ...defaultKeys, ...matchKeymap, ...searchKeys, ...foldKeymap, ...completionKeymap]),
 ]

@@ -28,12 +28,12 @@ const PUNCTUATION: Record<number, string> = { 173: '-', 189: '-', 222: "'" }
 const unmodified = (keyCode: number) => PUNCTUATION[keyCode] ?? (/^[A-Z0-9]$/.test(String.fromCharCode(keyCode)) ? String.fromCharCode(keyCode).toLowerCase() : null)
 
 export function matches(event: Pick<KeyboardEvent, 'key' | 'keyCode' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>, shortcut: string): boolean {
-  const parts = shortcut.split('+')
+  const parts = shortcut.replace('mod', isMac ? 'meta' : 'ctrl').split('+')
   const key = parts.pop()!
   return (
     (event.key.toLowerCase() === key || unmodified(event.keyCode) === key) &&
-    event.metaKey === (isMac && parts.includes('mod')) &&
-    event.ctrlKey === (parts.includes('ctrl') || (!isMac && parts.includes('mod'))) &&
+    event.metaKey === parts.includes('meta') &&
+    event.ctrlKey === parts.includes('ctrl') &&
     event.shiftKey === parts.includes('shift') &&
     event.altKey === parts.includes('alt')
   )

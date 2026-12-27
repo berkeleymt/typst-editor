@@ -101,8 +101,8 @@ export function Basics() {
 
       <Section title="Fields">
         <div {...stylex.props(styles.fields)}>
-          <TextField label="Repository" code placeholder="berkeleymt/handbook" hint="The workspace goes by its name." />
-          <TextField label="Repository, misspelled" code defaultValue="berkeleymt/hanbook" error="No repository has this name." />
+          <TextField label="Repository" placeholder="berkeleymt/handbook" hint="The workspace goes by its name." />
+          <TextField label="Repository, misspelled" defaultValue="berkeleymt/hanbook" error="No repository has this name." />
           <Select
             label="Staff can"
             value={role}
@@ -194,7 +194,7 @@ export function Basics() {
             </>
           }
         >
-          <TextField label="Repository" placeholder="berkeleymt/handbook" code autoFocus />
+          <TextField label="Repository" placeholder="berkeleymt/handbook" autoFocus />
         </Dialog>
         <ConfirmDialog
           isOpen={confirm}

@@ -7,16 +7,17 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+use git2::Repository;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ApiError, author, bad, clean_path, ctx, open_now, session};
+use super::{ApiError, author, bad, clean_path, exclusive, in_repo, session};
 use crate::{
     AppState,
     auth::perms::{Access, Read, Write},
     db,
-    git::ops::{self, Change, Document, Documents, Open},
-    open_commit::{self, Replaced},
+    git::ops::{self, Author, Change, Open},
+    open_commit,
 };
 
 /// Uploads (images, fonts) go through the same route as text.
@@ -85,7 +86,7 @@ async fn write_file(
         path,
         content: content.to_vec(),
     };
-    autosave(&state, &access, session_id, change, Vec::new()).await?;
+    autosave(&state, &access, session_id, change).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -96,7 +97,7 @@ async fn delete_file(
 ) -> Result<StatusCode, ApiError> {
     let path = clean_path(&path)?;
     let change = Change::Delete { path };
-    autosave(&state, &access, session_id, change, Vec::new()).await?;
+    autosave(&state, &access, session_id, change).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -113,26 +114,11 @@ async fn rename(
     Path((_, session_id)): Path<(String, Uuid)>,
     Json(rename): Json<Rename>,
 ) -> Result<StatusCode, ApiError> {
-    let (from, to) = (clean_path(&rename.from)?, clean_path(&rename.to)?);
-    // The files that move: `from` itself, or everything in it if it is a folder.
-    let (_, repo, open) = session(&state, &access.workspace, session_id).await?;
-    let moved: Vec<(String, String)> = {
-        let (from, to) = (from.clone(), to.clone());
-        repo.run(move |r| {
-            let folder = format!("{from}/");
-            Ok(ops::list_files(r, open)?
-                .into_iter()
-                .filter(|f| f.path == from || f.path.starts_with(&folder))
-                .map(|f| {
-                    let now = format!("{to}{}", &f.path[from.len()..]);
-                    (f.path, now)
-                })
-                .collect())
-        })
-        .await?
+    let change = Change::Rename {
+        from: clean_path(&rename.from)?,
+        to: clean_path(&rename.to)?,
     };
-    let change = Change::Rename { from, to };
-    autosave(&state, &access, session_id, change, moved).await?;
+    autosave(&state, &access, session_id, change).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -144,98 +130,50 @@ async fn duplicate(
     Json(request): Json<FileQuery>,
 ) -> Result<Json<String>, ApiError> {
     let path = clean_path(&request.path)?;
-    let (session, repo, _) = session(&state, &access.workspace, session_id).await?;
-    let (ctx, db) = (ctx(&session, &repo), state.db.clone());
-    let (author, by) = (author(&access.user), access.user.id.clone());
-    let copy = state
-        .collab
-        .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Option<(String, Replaced)>> = async {
-                let open = open_now(&db, &repo, session_id).await?;
-                let copied = repo
-                    .run(move |r| ops::duplicate_file(r, open, &path, &author))
-                    .await?;
-                let Some((copy, with_copy)) = copied else {
-                    return Ok(None);
-                };
-                let renamed = Documents::new();
-                let now = open_commit::replace(
-                    &db,
-                    &repo,
-                    session_id,
-                    open,
-                    with_copy,
-                    renamed,
-                    Some(by),
-                )
-                .await?;
-                Ok(Some((copy, now)))
-            }
-            .await;
-            match done {
-                Ok(Some((copy, now))) => (Ok(Some(copy)), Some(now)),
-                Ok(None) => (Ok(None), None),
-                Err(e) => (Err(e), None),
-            }
-        })
-        .await??
-        .ok_or(ApiError::NotFound)?;
-    db::record_edit(&state.db, session.id).await?;
-    Ok(Json(copy))
+    let copy = edit(&state, &access, session_id, move |r, open, author| {
+        ops::duplicate_file(r, open, &path, author)?.ok_or(ApiError::NotFound)
+    });
+    Ok(Json(copy.await?))
 }
 
 /// Makes one file operation in the session's open commit.
 /// Text is edited live instead; this is for new files, uploads, moves and deletes.
-/// `moved` is the `(from, to)` of each file that a rename moves.
 async fn autosave(
     state: &AppState,
     access: &Access<Write>,
     session_id: Uuid,
     change: Change,
-    moved: Vec<(String, String)>,
 ) -> Result<(), ApiError> {
-    let (session, repo, _) = session(state, &access.workspace, session_id).await?;
-    let ctx = ctx(&session, &repo);
-    let author = author(&access.user);
-    let (db, by) = (state.db.clone(), access.user.id.clone());
-    // Live edits go to git first, so a move carries them along; afterwards the
-    // live documents follow what git has: moved with the file, or brought in
-    // line with its new content.
-    // Why it can't be done, if it can't.
-    let refused: Option<anyhow::Error> = state
-        .collab
-        .exclusive(&ctx, move || async move {
-            let done: anyhow::Result<Result<Replaced, anyhow::Error>> = async {
-                let open = open_now(&db, &repo, session_id).await?;
-                let changed = repo
-                    .run(move |r| ops::change_files(r, open, &[change], &author))
-                    .await;
-                // The only ways this fails are ones the person caused: a
-                // missing source or an existing target.
-                let changed = match changed {
-                    Ok(changed) => changed,
-                    Err(e) => return Ok(Err(e)),
-                };
-                let renamed = moved
-                    .iter()
-                    .map(|(from, to)| (from.clone(), Document::MovedTo(to.clone())))
-                    .collect();
-                let now =
-                    open_commit::replace(&db, &repo, session_id, open, changed, renamed, Some(by))
-                        .await?;
-                Ok(Ok(now))
-            }
-            .await;
-            match done {
-                Ok(Ok(now)) => (Ok(None), Some(now)),
-                Ok(Err(refused)) => (Ok(Some(refused)), None),
-                Err(e) => (Err(e), None),
-            }
-        })
-        .await??;
-    if let Some(why) = refused {
-        return Err(bad(&why.to_string()));
-    }
-    db::record_edit(&state.db, session.id).await?;
-    Ok(())
+    edit(state, access, session_id, move |r, open, author| {
+        // The only ways this fails are ones the person caused: a missing
+        // source or an existing target.
+        let changed = ops::change_files(r, open, &[change], author);
+        let changed = changed.map_err(|why| bad(&why.to_string()))?;
+        Ok(((), changed))
+    })
+    .await
+}
+
+/// Replaces the session's open commit with what `change` makes of it. That is
+/// something for the caller and the new commit.
+///
+/// Live edits go to git first, so a move carries them along; afterwards the
+/// live documents follow what git has: moved with the file, or brought in
+/// line with its new content.
+async fn edit<T: Send + 'static>(
+    state: &AppState,
+    access: &Access<Write>,
+    session_id: Uuid,
+    change: impl FnOnce(&Repository, Open, &Author) -> Result<(T, Open), ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let (_, repo, _) = session(state, &access.workspace, session_id).await?;
+    let (author, by) = (author(&access.user), Some(access.user.id.clone()));
+    let made = exclusive(state, &repo, session_id, move |db, repo, open| async move {
+        let (made, to) = in_repo(&repo, move |r| change(r, open, &author)).await?;
+        let now = open_commit::replace(&db, &repo, session_id, open, to, by).await?;
+        Ok((made, Some(now)))
+    })
+    .await?;
+    db::record_edit(&state.db, session_id).await?;
+    Ok(made)
 }

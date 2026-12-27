@@ -148,12 +148,8 @@ async fn show(
                     // A session whose open commit can't be read is still listed.
                     let changed = (|| -> anyhow::Result<Vec<String>> {
                         let open = ops::Open::read(r, session.open_commit.0)?;
-                        let changed = ops::changed_files(r, open.base, open.id)?;
-                        let renames = ops::renames(r, open.base, open.id)?;
-                        Ok(ops::with_renames(changed, &renames)
-                            .into_iter()
-                            .map(|f| f.path)
-                            .collect())
+                        let changed = ops::Uncommitted::read(r, open)?.list();
+                        Ok(changed.into_iter().map(|f| f.file.path).collect())
                     })()
                     .unwrap_or_default();
                     Ok(SessionSummary { session, changed })

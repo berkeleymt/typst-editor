@@ -5,9 +5,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    hash::Hash,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use ::typst::{
@@ -25,7 +26,7 @@ use ::typst::{
     utils::LazyHash,
 };
 use git2::{Oid, Repository};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tokio::runtime::Handle;
 use typst_ide::{IdeWorld, Jump};
@@ -33,10 +34,10 @@ use typst_ide::{IdeWorld, Jump};
 use super::PackageCache;
 use crate::git::ops;
 
-#[derive(Debug, Serialize, ts_rs::TS)]
+#[derive(Debug, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct Diagnostic {
-    pub severity: &'static str,
+    pub severity: String,
     pub path: Option<String>,
     /// Counted from 1.
     #[ts(type = "number | null")]
@@ -77,17 +78,11 @@ pub struct Compiled<'a> {
 impl<'a> Job<'a> {
     /// Blocking.
     pub fn compile(&self) -> Result<Compiled<'a>, ExportError> {
-        let world = self.world()?;
-        let document = compile(&world)?;
-        Ok(Compiled { world, document })
-    }
-
-    fn world(&self) -> Result<SessionWorld<'a>, ExportError> {
         // Our own handle on the clone: reading objects doesn't need the repository's worker.
         let repo = Repository::open_bare(self.repo)?;
-        Ok(SessionWorld {
+        let world = SessionWorld {
             main: file_id(&self.main),
-            fonts: Fonts::with_workspace(&repo, self.commit)?,
+            fonts: Fonts::new(&repo, self.commit)?,
             repo: Mutex::new(repo),
             commit: self.commit,
             utc_offset: self.utc_offset,
@@ -95,28 +90,35 @@ impl<'a> Job<'a> {
             runtime: self.runtime,
             files: Mutex::default(),
             archives: Mutex::default(),
-        })
+        };
+        let compiled = ::typst::compile::<PagedDocument>(&world);
+        // Typst memoizes across compiles; keep only what recent ones used.
+        comemo::evict(10);
+        let document = compiled
+            .output
+            .map_err(|errors| document_errors(&world, &errors))?;
+        Ok(Compiled { world, document })
     }
+}
+
+fn document_errors(world: &SessionWorld, errors: &[SourceDiagnostic]) -> ExportError {
+    ExportError::Document(errors.iter().map(|e| diagnostic(world, e)).collect())
 }
 
 fn file_id(path: &str) -> FileId {
     FileId::new(None, ::typst::syntax::VirtualPath::new(path))
 }
 
-fn compile(world: &SessionWorld) -> Result<PagedDocument, ExportError> {
-    let compiled = ::typst::compile::<PagedDocument>(world);
-    // Typst memoizes across compiles; keep only what recent ones used.
-    comemo::evict(10);
-    compiled.output.map_err(|errors| {
-        ExportError::Document(errors.iter().map(|e| diagnostic(world, e)).collect())
-    })
+/// The file's path in the workspace or, for a package's file, in the package.
+fn path_of(id: FileId) -> String {
+    let path = id.vpath().as_rootless_path();
+    path.to_string_lossy().into_owned()
 }
 
 /// Blocking.
 pub fn pdf(Compiled { world, document }: &Compiled) -> Result<Vec<u8>, ExportError> {
-    typst_pdf::pdf(document, &typst_pdf::PdfOptions::default()).map_err(|errors| {
-        ExportError::Document(errors.iter().map(|e| diagnostic(world, e)).collect())
-    })
+    typst_pdf::pdf(document, &typst_pdf::PdfOptions::default())
+        .map_err(|errors| document_errors(world, &errors))
 }
 
 /// The strings in the file the job names. Blocking.
@@ -131,9 +133,7 @@ pub fn strings(job: &Job) -> Result<HashSet<String>, ExportError> {
 }
 
 fn strings_in(node: &SyntaxNode, found: &mut HashSet<String>) {
-    if node.kind() == SyntaxKind::Str
-        && let Some(string) = node.cast::<ast::Str>()
-    {
+    if let Some(string) = node.cast::<ast::Str>() {
         found.insert(string.get().to_string());
     }
     for child in node.children() {
@@ -143,7 +143,7 @@ fn strings_in(node: &SyntaxNode, found: &mut HashSet<String>) {
 
 /// A place in a source file; line and column counted from 1. Columns count
 /// UTF-16 units, as the editor does, so an emoji takes up two.
-#[derive(Debug, Serialize, serde::Deserialize, ts_rs::TS)]
+#[derive(Debug, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct SourcePlace {
     pub path: String,
@@ -154,7 +154,7 @@ pub struct SourcePlace {
 }
 
 /// A place on a page: the page counted from 1, `x` and `y` in points from its top left.
-#[derive(Debug, Serialize, serde::Deserialize, ts_rs::TS)]
+#[derive(Debug, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct PagePlace {
     #[ts(type = "number")]
@@ -177,12 +177,12 @@ pub fn source_at(
         _ => None,
     };
     let (id, offset) = exact.or_else(|| nearest_text(world, &page.frame, click))?;
-    let source = world.source(id).ok()?;
-    let (line, column) = line_column(source.lines(), offset)?;
+    let (lines, mark) = world.as_edited(id)?;
+    let (line, column) = line_column(&lines, mark + offset)?;
     Some(SourcePlace {
-        path: id.vpath().as_rootless_path().to_string_lossy().into_owned(),
+        path: path_of(id),
         line: line + 1,
-        column: column + 1 + if line == 0 { world.mark(id) } else { 0 },
+        column: column + 1,
     })
 }
 
@@ -311,17 +311,15 @@ fn letters_near<'a>(
 fn gaps(click: Point, corners: [Point; 4]) -> (f64, f64) {
     let click = (click.x.to_pt(), click.y.to_pt());
     let corners = corners.map(|corner| (corner.x.to_pt(), corner.y.to_pt()));
-    let low = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
-    let high = corners
-        .iter()
-        .map(|c| c.1)
-        .fold(f64::NEG_INFINITY, f64::max);
+    let heights = corners.map(|corner| corner.1);
+    let low = heights.into_iter().fold(f64::INFINITY, f64::min);
+    let high = heights.into_iter().fold(f64::NEG_INFINITY, f64::max);
     let row = click.1.clamp(low, high);
 
     // Where the box starts and ends at that height.
     let (mut start, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
-    for (i, &a) in corners.iter().enumerate() {
-        let b = corners[(i + 1) % corners.len()];
+    let [a, b, c, d] = corners;
+    for (a, b) in [(a, b), (b, c), (c, d), (d, a)] {
         if row < a.1.min(b.1) || row > a.1.max(b.1) {
             continue;
         }
@@ -359,28 +357,25 @@ pub fn page_of(Compiled { world, document }: &Compiled, place: &SourcePlace) -> 
         return None;
     }
     let source = world.source(id).ok()?;
-    let line = place.line.saturating_sub(1);
-    let before = 1 + if line == 0 { world.mark(id) } else { 0 };
-    let cursor = byte_at(source.lines(), line, place.column.saturating_sub(before))?;
+    let (lines, mark) = world.as_edited(id)?;
+    let (line, column) = (place.line.saturating_sub(1), place.column.saturating_sub(1));
+    let cursor = byte_at(&lines, line, column)?.saturating_sub(mark);
     let span = text_span(&source, cursor)?;
     // A heading or a caption is also shown in the table of contents, and maybe in
     // page headers. The one meant is where the element itself is.
     let mut search = Search {
         span,
-        element: outlined_at(document, &source, span),
-        caption: None,
+        elements: Vec::from_iter(outlined_at(document, &source, span)),
         inside: 0,
         entry: None,
-        found: None,
+        found: Vec::new(),
     };
     for (page, number) in document.pages.iter().zip(1..) {
         search.look(&page.frame, number, Transform::identity());
     }
-    search.found.map(|(_, page, point)| PagePlace {
-        page,
-        x: point.x.to_pt(),
-        y: point.y.to_pt(),
-    })
+    // Of equally good ones, this is the first.
+    let best = search.found.into_iter().min_by_key(|(shown, _)| *shown);
+    best.map(|(_, place)| place)
 }
 
 /// The text at the cursor.
@@ -396,20 +391,19 @@ fn text_span(source: &Source, cursor: usize) -> Option<Span> {
 /// Finds where the text from `span` starts on the pages, looking in order.
 struct Search {
     span: Span,
-    /// The heading or figure that has the text.
-    element: Option<Location>,
-    /// The figure's caption; a floating one is laid out away from its figure.
-    caption: Option<Location>,
-    /// How many of the two the look is in.
+    /// The heading or figure that has the text, and the figure's caption: a floating
+    /// one is laid out away from its figure.
+    elements: Vec<Location>,
+    /// How many of these the look is in.
     inside: usize,
     /// The entry of a table of contents or list of figures the look is in.
     entry: Option<Location>,
-    /// The first of the best kind so far, with its page.
-    found: Option<(Shown, usize, Point)>,
+    /// Everywhere the text starts.
+    found: Vec<(Shown, PagePlace)>,
 }
 
 /// Where text is shown, best first.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Shown {
     InElement,
     Elsewhere,
@@ -418,33 +412,30 @@ enum Shown {
 
 impl Search {
     fn pass(&mut self, tag: &Tag) {
-        if self.entry.is_some() {
+        let at = tag.location();
+        if let Some(entry) = self.entry {
             // An entry can show the whole caption, tags and all.
-            if matches!(tag, Tag::End(..)) && self.entry == Some(tag.location()) {
+            if matches!(tag, Tag::End(..)) && entry == at {
                 self.entry = None;
             }
             return;
         }
-        if let Tag::Start(content, _) = tag
-            && content.is::<OutlineEntry>()
-        {
-            self.entry = Some(tag.location());
-            return;
-        }
-        if self.element.is_none() {
-            return;
-        }
-        if let Tag::Start(content, _) = tag
-            && let Some(caption) = content.to_packed::<FigureCaption>()
-            && caption.figure_location.flatten() == self.element
-        {
-            self.caption = Some(tag.location());
-        }
-        if [self.element, self.caption].contains(&Some(tag.location())) {
-            match tag {
-                Tag::Start(..) => self.inside += 1,
-                Tag::End(..) => self.inside = self.inside.saturating_sub(1),
+        match tag {
+            Tag::Start(content, _) if content.is::<OutlineEntry>() => self.entry = Some(at),
+            Tag::Start(content, _) => {
+                let caption = content.to_packed::<FigureCaption>();
+                let figure = caption.and_then(|caption| caption.figure_location.flatten());
+                if figure.is_some_and(|figure| self.elements.contains(&figure)) {
+                    self.elements.push(at);
+                }
+                if self.elements.contains(&at) {
+                    self.inside += 1;
+                }
             }
+            Tag::End(..) if self.elements.contains(&at) => {
+                self.inside = self.inside.saturating_sub(1);
+            }
+            Tag::End(..) => {}
         }
     }
 
@@ -457,22 +448,24 @@ impl Search {
                 }
                 FrameItem::Tag(tag) => self.pass(tag),
                 FrameItem::Text(text) => {
-                    let mut x = Abs::zero();
-                    for glyph in &text.glyphs {
-                        if glyph.span.0 == self.span {
-                            let shown = match (self.entry, self.inside) {
-                                (Some(_), _) => Shown::InOutline,
-                                (None, 0) => Shown::Elsewhere,
-                                (None, _) => Shown::InElement,
-                            };
-                            if self.found.is_none_or(|(best, ..)| shown < best) {
-                                let point = Point::new(at.x + x, at.y).transform(to_page);
-                                self.found = Some((shown, page, point));
-                            }
-                            break;
-                        }
-                        x += glyph.x_advance.at(text.size);
-                    }
+                    let starts = |glyph: &Glyph| glyph.span.0 == self.span;
+                    let Some(start) = text.glyphs.iter().position(starts) else {
+                        continue;
+                    };
+                    let before = text.glyphs[..start].iter();
+                    let x: Abs = before.map(|glyph| glyph.x_advance.at(text.size)).sum();
+                    let point = Point::new(at.x + x, at.y).transform(to_page);
+                    let shown = match (self.entry, self.inside) {
+                        (Some(_), _) => Shown::InOutline,
+                        (None, 0) => Shown::Elsewhere,
+                        (None, _) => Shown::InElement,
+                    };
+                    let place = PagePlace {
+                        page,
+                        x: point.x.to_pt(),
+                        y: point.y.to_pt(),
+                    };
+                    self.found.push((shown, place));
                 }
                 _ => {}
             }
@@ -521,24 +514,26 @@ fn diagnostic(world: &SessionWorld, d: &SourceDiagnostic) -> Diagnostic {
                 source.lines().byte_to_line(source.range(d.span)?.start)
             }
         };
-        let path = id.vpath().as_rootless_path().to_string_lossy().into_owned();
+        let path = path_of(id);
         let path = match id.package() {
             // These are files of the workspace too.
             Some(package) if package.namespace == "local" => {
-                format!("{}/{path}", world.local_package_dir(package).ok()?.0)
+                format!("{}/{path}", world.local_package_dir(package).ok()?)
             }
             Some(package) => format!("{package}: {path}"),
             None => path,
         };
         Some((path, line.map(|line| line + 1)))
     });
+    let (path, line) = location.unzip();
     Diagnostic {
         severity: match d.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
-        },
-        path: location.as_ref().map(|(p, _)| p.clone()),
-        line: location.and_then(|(_, l)| l),
+        }
+        .to_owned(),
+        path,
+        line: line.flatten(),
         message: d.message.to_string(),
         hints: d.hints.iter().map(|h| h.to_string()).collect(),
     }
@@ -553,60 +548,59 @@ struct Fonts {
 }
 
 impl Fonts {
-    fn new(fonts: Vec<Font>) -> Self {
-        Self {
-            book: LazyHash::new(FontBook::from_fonts(&fonts)),
-            fonts,
-        }
-    }
-
-    /// The bundled fonts, parsed once.
-    fn bundled() -> Arc<Self> {
-        static FONTS: OnceLock<Arc<Fonts>> = OnceLock::new();
-        FONTS
-            .get_or_init(|| {
-                let files = super::fonts().into_iter().map(Bytes::new);
-                Arc::new(Self::new(files.flat_map(Font::iter).collect()))
-            })
-            .clone()
-    }
-
     /// Every font file in the workspace, then the bundled fonts: of two that match equally
     /// well Typst takes the first.
-    fn with_workspace(repo: &Repository, commit: Oid) -> anyhow::Result<Arc<Self>> {
-        let bundled = Self::bundled();
+    fn new(repo: &Repository, commit: Oid) -> anyhow::Result<Self> {
+        /// Parsed once.
+        static BUNDLED: LazyLock<Vec<Font>> = LazyLock::new(|| {
+            let files = super::fonts().into_iter().map(Bytes::new);
+            files.flat_map(Font::iter).collect()
+        });
         let mut fonts = Vec::new();
         for data in ops::read_files(repo, commit, super::is_font)? {
             let data = Bytes::new(data);
             // `Font::iter` trusts the number of faces the file claims to have.
             fonts.extend((0..MAX_FACES).filter_map(|face| Font::new(data.clone(), face)));
         }
-        if fonts.is_empty() {
-            return Ok(bundled);
-        }
-        fonts.extend(bundled.fonts.iter().cloned());
-        Ok(Arc::new(Self::new(fonts)))
+        fonts.extend_from_slice(&BUNDLED);
+        Ok(Self {
+            book: LazyHash::new(FontBook::from_fonts(&fonts)),
+            fonts,
+        })
     }
-}
-
-fn library() -> &'static LazyHash<Library> {
-    static LIBRARY: OnceLock<LazyHash<Library>> = OnceLock::new();
-    LIBRARY.get_or_init(|| LazyHash::new(Library::default()))
 }
 
 type Archive = HashMap<PathBuf, Vec<u8>>;
 
 struct SessionWorld<'a> {
     main: FileId,
-    fonts: Arc<Fonts>,
+    fonts: Fonts,
     repo: Mutex<Repository>,
     commit: Oid,
     utc_offset: i16,
     packages: &'a PackageCache,
     runtime: &'a Handle,
     files: Mutex<HashMap<FileId, FileResult<Bytes>>>,
-    /// Unpacked `@preview` packages, by `name-version`.
-    archives: Mutex<HashMap<String, Result<Arc<Archive>, PackageError>>>,
+    /// Unpacked `@preview` packages.
+    archives: Mutex<HashMap<PackageSpec, Result<Arc<Archive>, PackageError>>>,
+}
+
+/// What `known` has for `key`, loaded the first time.
+fn cached<K: Eq + Hash, V: Clone>(
+    known: &Mutex<HashMap<K, V>>,
+    key: K,
+    load: impl FnOnce() -> V,
+) -> V {
+    if let Some(value) = known.lock().unwrap().get(&key) {
+        return value.clone();
+    }
+    let value = load();
+    known.lock().unwrap().insert(key, value.clone());
+    value
+}
+
+fn unreadable(e: anyhow::Error) -> FileError {
+    FileError::Other(Some(e.to_string().into()))
 }
 
 impl SessionWorld<'_> {
@@ -615,14 +609,13 @@ impl SessionWorld<'_> {
         match id.package() {
             None => self.read_from_repo(path),
             Some(spec) if spec.namespace == "local" => {
-                let (dir, _) = self
-                    .local_package_dir(spec)
-                    .map_err(|e| FileError::Other(Some(e.to_string().into())))?;
+                let dir = self.local_package_dir(spec).map_err(unreadable)?;
                 self.read_from_repo(&Path::new(&dir).join(path))
             }
             Some(spec) if spec.namespace == "preview" => {
-                let archive = self.archive(spec).map_err(FileError::Package)?;
-                archive
+                let load = || self.load_archive(spec).map(Arc::new);
+                cached(&self.archives, spec.clone(), load)
+                    .map_err(FileError::Package)?
                     .get(path)
                     .map(|data| Bytes::new(data.clone()))
                     .ok_or_else(|| FileError::NotFound(path.to_owned()))
@@ -631,27 +624,19 @@ impl SessionWorld<'_> {
         }
     }
 
-    fn local_package_dir(&self, spec: &PackageSpec) -> anyhow::Result<(String, Option<Vec<u8>>)> {
-        ops::local_package_dir(&self.repo.lock().unwrap(), self.commit, spec)
+    fn local_package_dir(&self, spec: &PackageSpec) -> anyhow::Result<String> {
+        let repo = self.repo.lock().unwrap();
+        let (dir, _manifest) = ops::local_package_dir(&repo, self.commit, spec)?;
+        Ok(dir)
     }
 
     fn read_from_repo(&self, path: &Path) -> FileResult<Bytes> {
         let not_found = || FileError::NotFound(path.to_owned());
         let repo = self.repo.lock().unwrap();
         ops::read_file(&repo, self.commit, path.to_str().ok_or_else(not_found)?)
-            .map_err(|e| FileError::Other(Some(e.to_string().into())))?
-            .map(Bytes::new)
+            .map_err(unreadable)?
+            .map(|data| Bytes::new(one_side(path, data)))
             .ok_or_else(not_found)
-    }
-
-    fn archive(&self, spec: &PackageSpec) -> Result<Arc<Archive>, PackageError> {
-        let key = format!("{}-{}", spec.name, spec.version);
-        if let Some(known) = self.archives.lock().unwrap().get(&key) {
-            return known.clone();
-        }
-        let loaded = self.load_archive(spec).map(Arc::new);
-        self.archives.lock().unwrap().insert(key, loaded.clone());
-        loaded
     }
 
     fn load_archive(&self, spec: &PackageSpec) -> Result<Archive, PackageError> {
@@ -691,17 +676,30 @@ impl IdeWorld for SessionWorld<'_> {
 const BYTE_ORDER_MARK: &str = "\u{feff}";
 
 impl SessionWorld<'_> {
-    /// How many columns a byte order mark takes up on the file's first line.
-    fn mark(&self, id: FileId) -> usize {
-        self.file(id)
-            .is_ok_and(|bytes| bytes.starts_with(BYTE_ORDER_MARK.as_bytes()))
-            .into()
+    /// The file's lines as the editor has them, and how many bytes at their start
+    /// Typst's source doesn't have.
+    fn as_edited(&self, id: FileId) -> Option<(Lines<String>, usize)> {
+        let bytes = self.file(id).ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let source = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+        Some((Lines::new(text.to_owned()), text.len() - source.len()))
+    }
+}
+
+/// A file for Typst, which knows no conflicts.
+fn one_side(path: &Path, data: Vec<u8>) -> Vec<u8> {
+    let is_code = path.extension().is_some_and(|extension| extension == "typ");
+    match String::from_utf8(data) {
+        Ok(text) => ops::mine_only(&text, is_code).into_bytes(),
+        Err(not_text) => not_text.into_bytes(),
     }
 }
 
 impl World for SessionWorld<'_> {
     fn library(&self) -> &LazyHash<Library> {
-        library()
+        static LIBRARY: LazyLock<LazyHash<Library>> =
+            LazyLock::new(|| LazyHash::new(Library::default()));
+        &LIBRARY
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
@@ -720,12 +718,7 @@ impl World for SessionWorld<'_> {
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
-        if let Some(known) = self.files.lock().unwrap().get(&id) {
-            return known.clone();
-        }
-        let loaded = self.read(id);
-        self.files.lock().unwrap().insert(id, loaded.clone());
-        loaded
+        cached(&self.files, id, || self.read(id))
     }
 
     fn font(&self, index: usize) -> Option<Font> {

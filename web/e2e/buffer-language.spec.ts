@@ -1,25 +1,17 @@
 /** Completions, documentation and definitions where several files are one text: the changes and search results. */
-import { canType, withoutNames, expect, LOADING, test, type Person } from './support/fixtures.ts'
+import { expect, LOADING, test, type Person } from './support/fixtures.ts'
 
 const LIB = '#let zebra-one = 1\n/// Greets someone.\n#let greet(name, loud: false) = [Hello #name]\n'
 const FILES = { 'a.typ': '#import "lib.typ": *\nFirst\n', 'b.txt': 'Notes\n', 'c.typ': '#import "lib.typ": *\n#greet("Ann")\nThird\n', 'lib.typ': '#let old = 1\n' }
 
-async function openChanges({ page, session }: Person, files: Record<string, string>) {
-  for (const [path, data] of Object.entries(files)) expect((await page.context().request.put(`${session.api}/files/${path}`, { data })).ok()).toBe(true)
-  const [first] = Object.keys(files)
-  await page.goto(`${new URL(page.url()).pathname}?file=${first}&changes=${first}`)
-  for (const path of Object.keys(files)) await expect(page.getByRole('link', { name: `Edit file ${path}` })).toBeVisible()
-  await expect(page.getByText('Loading…')).toHaveCount(0)
-  await expect.poll(() => canType(page)).toBe(true)
-}
 const line = ({ page }: Person, text: string) => page.locator('.cm-line').getByText(text, { exact: true })
-const shown = async ({ page }: Person) => (await page.locator('.cm-line').allTextContents()).map(withoutNames)
+const shown = ({ page }: Person) => page.locator('.cm-line').allTextContents()
 
 test('names complete, are explained and open where they are defined, in each file of the changes', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'x\n', 'b.txt': 'x\n', 'c.typ': 'x\n', 'lib.typ': 'x\n', 'other.typ': '#let far = 2\n' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { ...FILES, 'c.typ': `#import "other.typ": *\n${FILES['c.typ']}#far\n`, 'lib.typ': LIB })
+  await alice.editChanges({ ...FILES, 'c.typ': `#import "other.typ": *\n${FILES['c.typ']}#far\n`, 'lib.typ': LIB })
   const options = page.locator('.cm-tooltip-autocomplete')
   await expect(async () => {
     await line(alice, 'Third').click()
@@ -73,7 +65,7 @@ test('names complete, are explained and open where they are defined, in each fil
   // One that isn't shown here opens by itself.
   await page.locator('.cm-line', { hasText: '#far' }).getByText('far').click()
   await page.keyboard.press('F12')
-  await expect(page.getByRole('textbox', { name: 'other.typ' }).or(page.locator('.cm-line').filter({ hasText: '#let far = 2' }))).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'other.typ' })).toContainText('#let far = 2')
   await expect(page.getByRole('textbox', { name: 'Uncommitted changes' })).toHaveCount(0)
 })
 
@@ -110,7 +102,7 @@ test('file names complete below a removed line, and definitions are found after 
   const [alice] = await startSession({ 'a.typ': '#image(\n  "old.png",\n)\n', 'b.typ': 'x\n', 'new.png': 'x' }, 'Alice')
   const { page } = alice
   await alice.open('a.typ')
-  await openChanges(alice, { 'a.typ': '#image(\n  "ne",\n)\n', 'b.typ': `${'Row of words\n'.repeat(100)}😀 #let value = 1\n#value\n` })
+  await alice.editChanges({ 'a.typ': '#image(\n  "ne",\n)\n', 'b.typ': `${'Row of words\n'.repeat(100)}😀 #let value = 1\n#value\n` })
   await line(alice, '  "ne",').click()
   await page.keyboard.press('End')
   for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowLeft')

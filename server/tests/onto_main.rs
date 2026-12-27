@@ -13,8 +13,7 @@ use std::{
 use cases::{CASES, Case, HELPERS, START, Step};
 use futures_util::{StreamExt, stream};
 use git2::{ObjectType, Oid, Repository, TreeWalkMode, TreeWalkResult};
-use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use support::{App, Person, Remote, Session, eventually, names};
 
@@ -80,27 +79,43 @@ impl<'a> Sides<'a> {
     async fn change_main(&self, script: &str) {
         run(&self.checkout, "git pull -q");
         push(&self.checkout, script);
-        let head = self.remote.head().to_string();
-        let followed = eventually(async || self.session.view().await["main_commit"] == head).await;
-        assert!(followed, "never followed main:\n{}", self.app.log());
+        self.session.follows(self.remote.head()).await;
     }
 
     /// Changes the session to what `script` makes of its files.
     async fn change_ours(&self, script: &str) {
-        let (repo, open) = self.open_commit().await;
+        let (repo, start) = self.open_commit().await;
         let clone = repo.path().display();
         let ours = self.checkout.with_extension("ours");
         std::fs::create_dir_all(&ours).unwrap();
         let checkout = format!(
-            "find . -mindepth 1 -delete; git clone -qn {clone} .; git fetch -q {clone} {open}"
+            "find . -mindepth 1 -delete; git clone -qn {clone} .; git fetch -q {clone} {start}"
         );
-        run(&ours, &format!("{checkout}; git checkout -q {open}"));
+        run(&ours, &format!("{checkout}; git checkout -q {start}"));
         run(&ours, &format!("{HELPERS}{script}\ngit add -A"));
         let after = Oid::from_str(&run(&ours, "git write-tree")).unwrap();
-        let (before, after) = (
-            files_of(&repo, open),
-            files_of(&Repository::open(&ours).unwrap(), after),
-        );
+
+        let moves = std::fs::read_to_string(self.checkout.with_extension("ours.moves")).unwrap();
+        let mut before = files_of(&repo, start);
+        for (from, to) in moves.lines().filter_map(|line| line.split_once(':')) {
+            let is_moved = |path: &str| Path::new(path).starts_with(from);
+            // The script may have made it only just before.
+            if !before.keys().any(|path| is_moved(path)) {
+                continue;
+            }
+            if before.remove(to).is_some() {
+                self.session.remove(to).await.ok();
+            }
+            self.session.rename(from, to).await.ok();
+            let renamed = before
+                .into_iter()
+                .map(|(path, file)| match is_moved(&path) {
+                    true => (format!("{to}{}", &path[from.len()..]), file),
+                    false => (path, file),
+                });
+            before = renamed.collect();
+        }
+        let after = files_of(&Repository::open(&ours).unwrap(), after);
         let is_in_the_way = |path: &str| {
             let inside = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|a| a.starts_with('/'));
             after.keys().any(|to| inside(to, path) || inside(path, to))
@@ -279,34 +294,30 @@ async fn an_open_file_that_main_moves_keeps_its_document() {
     let sides = Sides::new(&app, &ada, "docs", START).await;
     let mut live = sides.session.live().await;
     let text = live.open("forms/cover.typ").await;
-    let document = live.doc_id("forms/cover.typ").unwrap().to_vec();
+    let document = live.id("forms/cover.typ");
 
     sides.change_main("git mv forms papers").await;
     assert!(
-        live.until(|l| l.moved.contains_key("forms/cover.typ"))
+        live.until(|l| l.moved_to("forms/cover.typ").is_some())
             .await
     );
-    assert_eq!(live.moved["forms/cover.typ"], "papers/cover.typ");
-    let copy = live.take("forms/cover.typ");
-    live.reopen("papers/cover.typ", copy, &document).await;
-    assert_eq!(live.doc_id("papers/cover.typ"), Some(&document[..]));
+    assert_eq!(live.moved_to("forms/cover.typ"), Some("papers/cover.typ"));
+    assert_eq!(live.id("papers/cover.typ"), document);
     live.append("papers/cover.typ", "Ours.\n").await;
     let after = format!("{text}Ours.\n");
     sides.session.saved("papers/cover.typ", &after).await;
     assert_eq!(sides.session.changes().await, ["papers/cover.typ"]);
 }
 
-/// Neither document is the other file's: an edit made before the swap must not
-/// end up in the wrong file.
+/// Git doesn't say that they were renamed, so each is still the file it was.
 #[tokio::test]
-async fn open_files_that_main_swaps_both_get_a_new_document() {
+async fn open_files_that_main_swaps_get_each_others_text() {
     let app = App::start().await;
     let ada = app.staff("ada").await;
     let sides = Sides::new(&app, &ada, "docs", START).await;
     let mut live = sides.session.live().await;
     let texts = [live.open("a.typ").await, live.open("b.typ").await];
-    let id = |live: &support::live::Live, path| live.doc_id(path).unwrap().to_vec();
-    let before = [id(&live, "a.typ"), id(&live, "b.typ")];
+    let before = [live.id("a.typ"), live.id("b.typ")];
 
     sides
         .change_main("mv a.typ t; mv b.typ a.typ; mv t b.typ")
@@ -315,8 +326,8 @@ async fn open_files_that_main_swaps_both_get_a_new_document() {
     let mut live = sides.session.live().await;
     assert_eq!(live.open("a.typ").await, texts[1]);
     assert_eq!(live.open("b.typ").await, texts[0]);
-    let after = [id(&live, "a.typ"), id(&live, "b.typ")];
-    assert!(after.iter().all(|id| !before.contains(id)));
+    let after = [live.id("a.typ"), live.id("b.typ")];
+    assert_eq!(after, before);
 }
 
 /// Whoever edited a file is credited for it under the name main gave it.
@@ -355,8 +366,8 @@ async fn a_session_that_cannot_move_onto_main_stays_as_it_was() {
     let mut db = PgConnection::connect(&app.db).await.unwrap();
     let kept = async |db: &mut PgConnection| -> Vec<String> {
         let paths = "SELECT open_commit FROM edit_sessions
-             UNION ALL (SELECT path FROM documents ORDER BY path)
-             UNION ALL (SELECT path FROM open_commit_authors ORDER BY path)";
+             UNION ALL (SELECT id::text FROM documents ORDER BY id)
+             UNION ALL (SELECT file_id::text FROM open_commit_authors ORDER BY file_id)";
         sqlx::query_scalar(paths).fetch_all(db).await.unwrap()
     };
     let before = kept(&mut db).await;
@@ -386,16 +397,13 @@ async fn a_session_that_cannot_move_onto_main_stays_as_it_was() {
     sides.change_main("").await;
     let after = kept(&mut db).await;
     assert_ne!(after[0], before[0]);
-    assert_eq!(
-        after[1..],
-        ["a.typ", "papers/cover.typ", "papers/waiver.typ"]
-    );
+    assert_eq!(after[1..], before[1..]);
+    assert_eq!(sides.session.changes().await, ["papers/waiver.typ"]);
 }
 
-/// Whether a file was renamed is told by what is in it, also in what the
-/// session shows: rewriting most of it makes it another file.
+/// A file renamed in the session stays that file, whatever is in it.
 #[tokio::test]
-async fn a_moved_file_that_is_rewritten_is_another_file() {
+async fn a_moved_file_that_is_rewritten_is_the_same_file() {
     let app = App::start().await;
     let ada = app.staff("ada").await;
     let sides = Sides::new(&app, &ada, "docs", START).await;
@@ -417,13 +425,14 @@ async fn a_moved_file_that_is_rewritten_is_another_file() {
     assert_eq!(shown().await, std::slice::from_ref(&renamed));
 
     sides.session.write("c.typ", "Ours.\n").await.ok();
-    let gone = ("a.typ".into(), "deleted".into(), Value::Null);
-    let new = ("c.typ".into(), "added".into(), Value::Null);
-    assert_eq!(shown().await, [gone, new]);
-
-    // Making a file by hand that has what a deleted one had is moving it.
-    sides.session.write("c.typ", text).await.ok();
     assert_eq!(shown().await, [renamed]);
+
+    // Making a file by hand that has what a deleted one had isn't moving it.
+    sides.session.remove("c.typ").await.ok();
+    sides.session.write("d.typ", text).await.ok();
+    let gone = ("a.typ".into(), "deleted".into(), Value::Null);
+    let new = ("d.typ".into(), "added".into(), Value::Null);
+    assert_eq!(shown().await, [gone, new]);
 }
 
 /// Both renamed a file: the conflict says so, and either name can be taken.
@@ -467,17 +476,15 @@ async fn a_name_that_main_changes_again_has_to_be_picked_again() {
     sides.session.rename("a.typ", "a2.typ").await.ok();
     sides.change_main("git mv a.typ a3.typ").await;
     let shown = sides.session.conflict("a2.typ").await;
+    assert_eq!(shown["theirs_path"], "a3.typ");
+    sides.session.rebase().await.ok();
     sides.change_main("git mv a3.typ a4.typ").await;
-    let answer = json!({
-        "path": "a2.typ",
-        "keep": "theirs",
-        "mine_version": shown["mine_version"],
-        "theirs_version": shown["theirs_version"],
-    });
-    let refused = sides.session.post("resolve", answer).await;
-    assert_eq!(refused.refused(StatusCode::CONFLICT)["stale"], true);
     let now = sides.session.conflict("a2.typ").await;
     assert_eq!(now["theirs_path"], "a4.typ");
+    sides.session.rebase().await.ok();
+    sides.session.settle("a2.typ", "theirs").await.ok();
+    let files = sides.session.files().await;
+    assert!(files.contains(&"a4.typ".to_owned()), "{files:?}");
 }
 
 /// Main puts a file where the session has a folder with a changed file: the
@@ -500,7 +507,7 @@ async fn an_open_file_in_a_folder_that_is_kept_stays_open() {
     live.append("forms/cover.typ", "Ours.\n").await;
     let after = format!("{text}Ours.\n");
     sides.session.saved("forms/cover.typ", &after).await;
-    assert!(!live.closed.contains("forms/cover.typ"));
+    assert!(live.lists("forms/cover.typ"));
 }
 
 /// The name main gave a file goes along with the one that was picked instead,

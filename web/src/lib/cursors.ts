@@ -3,9 +3,8 @@ import { SearchCursor } from '@codemirror/search'
 import { CharCategory, EditorSelection, type EditorState, findClusterBreak, type SelectionRange } from '@codemirror/state'
 import { type Command, EditorView, type KeyBinding, type ViewUpdate } from '@codemirror/view'
 import { CodeMirror, Vim } from '@replit/codemirror-vim'
-import { ySyncAnnotation } from 'y-codemirror.next'
 
-import { isOnlyRedrawn } from './multibuffer'
+import { isOnlyRedrawn } from './redrawn'
 
 /** The word at `pos`, or the punctuation there if there is no word, as in Zed. */
 function wordOrPunctuationAt(state: EditorState, pos: number): SelectionRange | null {
@@ -77,7 +76,7 @@ CodeMirror.prototype.on = function (type, listener) {
 // Vim takes every change in insert mode as typed, so `.` repeated what colleagues had typed meanwhile too.
 CodeMirror.prototype.onChange = function (update: ViewUpdate) {
   onChange.call(this, update)
-  if (this.curOp && update.transactions.some((transaction) => transaction.annotation(ySyncAnnotation) || isOnlyRedrawn(transaction))) {
+  if (this.curOp && update.transactions.some((transaction) => isOnlyRedrawn(transaction))) {
     this.curOp.change = this.curOp.lastChange = undefined
   }
 }

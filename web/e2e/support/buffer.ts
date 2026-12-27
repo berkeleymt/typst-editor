@@ -5,7 +5,8 @@ import * as Y from 'yjs'
 import { endOf, gapsOf, placeAt, positionOf } from '../../src/lib/buffer-edit.ts'
 import type { BufferFile, FrozenText, LiveText } from '../../src/lib/diff-buffer.ts'
 import { type Shown, showing } from '../../src/lib/excerpts.ts'
-import { editing, liveTexts, save, sectionsIn, settle, showChanged, showFiles, typed } from '../../src/lib/multibuffer.ts'
+import { editing, editsOf, liveTexts, save, sectionsIn, settle, showChanged, showFiles } from '../../src/lib/multibuffer.ts'
+import { typed } from '../../src/lib/redrawn.ts'
 import { UndoAcross } from '../../src/lib/undo.ts'
 
 export function live(text: string, doc = new Y.Doc()): Shown<LiveText> {
@@ -22,7 +23,7 @@ export function part<T extends LiveText | FrozenText>(text: T, ...parts: [first:
   return showing(text, parts.map(([first, last]) => ({ from: startOf(first), to: startOf(last) })))!
 }
 
-const signs = { same: ' ', added: '+', removed: '-', note: '', closed: '' }
+const signs = { same: ' ', added: '+', removed: '-', note: '', file: '' }
 
 /** The multibuffer's state with shared texts, put together as its component does but without a page. */
 export class Buffer {
@@ -40,8 +41,8 @@ export class Buffer {
     for (const text of liveTexts(this.state)) {
       if (this.followed.has(text)) continue
       this.followed.add(text)
-      text.observe(({ transaction }) => {
-        const spec = showChanged(this.state, text, transaction.origin instanceof Y.UndoManager)
+      text.observe(({ transaction, delta }) => {
+        const spec = showChanged(this.state, text, transaction.origin instanceof Y.UndoManager, false, editsOf(delta))
         if (spec) this.dispatch(spec)
       })
     }

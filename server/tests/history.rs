@@ -5,7 +5,7 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use support::App;
+use support::{App, without_ids};
 
 const FILES: &[(&str, &str)] = &[("main.typ", "= Title\n\nFirst line.\n")];
 
@@ -140,7 +140,7 @@ async fn restoring_goes_ahead_unwarned_when_nobody_has_edited_since() {
 }
 
 /// A commit is undone in a file, whole or one change at a time, and what was
-/// edited since stays, unless it is in the same lines.
+/// edited since stays.
 #[tokio::test]
 async fn undoing_a_change_keeps_later_edits() {
     let app = App::start().await;
@@ -171,11 +171,6 @@ async fn undoing_a_change_keeps_later_edits() {
     undo(Value::Null).await.ok();
     session.saved("main.typ", &text("a\n", "c\n", "E")).await;
 
-    write(text("Other\n", "", "e")).await;
-    let refused = undo(Value::Null).await.refused(StatusCode::CONFLICT);
-    assert_eq!(refused["overlaps"], true);
-    session.saved("main.typ", &text("Other\n", "", "e")).await;
-
     let nowhere = json!({ "from": 90, "to": 91, "old_from": 0, "old_to": 0 });
     undo(nowhere).await.expect(StatusCode::NOT_FOUND);
 }
@@ -190,12 +185,6 @@ async fn undoing_an_added_or_deleted_file() {
     let session = ada.start_session("docs").await;
     let undo = json!({ "path": "new.typ", "commit": added, "undo": true });
 
-    session.write("new.typ", "New.\nMore.\n").await.ok();
-    session
-        .post("restore", undo.clone())
-        .await
-        .refused(StatusCode::CONFLICT);
-    session.write("new.typ", "New.\n").await.ok();
     let done = session.post("restore", undo.clone()).await.json();
     assert!(done["saved"].is_string());
     session.read("new.typ").await.expect(StatusCode::NOT_FOUND);
@@ -342,22 +331,22 @@ async fn a_document_goes_back_with_a_discarded_rename() {
     let session = ada.start_session("docs").await;
     let mut live = session.live().await;
     live.open("a.typ").await;
-    let document = live.doc_id("a.typ").unwrap().to_vec();
+    let document = live.id("a.typ");
     session.rename("a.typ", "b.typ").await.ok();
     live.open("b.typ").await;
-    assert_eq!(live.doc_id("b.typ").unwrap(), document);
+    assert_eq!(live.id("b.typ"), document);
     live.append("b.typ", "More.\n").await;
     session.saved("b.typ", "One.\nTwo.\nMore.\n").await;
 
     let discard = json!({ "path": "b.typ" });
     session.post("discard", discard).await.ok();
     let told = live
-        .until(|live| live.moved.get("b.typ").is_some_and(|now| now == "a.typ"))
+        .until(|live| live.moved_to("b.typ") == Some("a.typ"))
         .await;
     assert!(told);
     let mut live = session.live().await;
     assert_eq!(live.open("a.typ").await, "One.\nTwo.\n");
-    assert_eq!(live.doc_id("a.typ").unwrap(), document);
+    assert_eq!(live.id("a.typ"), document);
 }
 
 fn summaries(entries: &Value) -> Vec<String> {
@@ -456,16 +445,8 @@ async fn the_workspace_has_one_history() {
         json!({ "id": null, "name": "Outsider" })
     );
     assert_eq!(find("Initial files")["parent"], Value::Null);
-    assert_eq!(
-        title["lines"],
-        json!({ "main.typ": { "added": 1, "removed": 3 } })
-    );
-    assert_eq!(
-        find("Initial files")["lines"]["main.typ"],
-        json!({ "added": 3, "removed": 0 })
-    );
     let one = ada.get(&format!("/api/w/docs/log/{}", remote.head())).await;
-    assert_eq!(one.json()["lines"], title["lines"]);
+    assert_eq!(&one.json(), title);
     let saved: Vec<&Value> = entries
         .as_array()
         .unwrap()
@@ -504,7 +485,7 @@ async fn the_workspace_has_one_history() {
     assert_eq!(all["names"], json!([]));
     let called = |log: &Value| -> Vec<Value> {
         let entries = log["entries"].as_array().unwrap();
-        entries.iter().map(|e| e["path"].clone()).collect()
+        entries.iter().map(|e| e["paths"][0].clone()).collect()
     };
     assert_eq!(
         called(&journal),
@@ -545,6 +526,21 @@ async fn the_workspace_has_one_history() {
     assert_eq!(
         summaries(&log("?path=journal.typ&author=Outsider").await["entries"]),
         ["Add chapters"]
+    );
+    // Any of several files, folders or people, and both of a place and a person.
+    let several = log("?path=notes.typ&path=main.typ&folder=chapters&author=Outsider").await;
+    assert_eq!(summaries(&several["entries"]), ["Add chapters"]);
+    let both = format!("?person={ada_id}&author=Outsider");
+    assert_eq!(
+        summaries(&log(&both).await["entries"]),
+        ["Title", "Edit journal", "Rename notes", "Add chapters"]
+    );
+    let places = log("?path=main.typ&path=journal.typ").await;
+    let places = summaries(&places["entries"]);
+    assert!(
+        ["Title", "Rename notes"]
+            .iter()
+            .all(|summary| places.iter().any(|place| place == summary))
     );
     // The rename is Ada's, but the file's earlier name still comes along.
     assert_eq!(
@@ -766,7 +762,7 @@ async fn the_whole_workspace_can_be_restored_to_a_commit() {
 
     // They are uncommitted edits; committing them puts main back as it was.
     assert_eq!(
-        session.view().await["changes"],
+        without_ids(&session.view().await["changes"]),
         json!([
             { "path": "main.typ", "kind": "modified" },
             { "path": "new.typ", "kind": "deleted" },
@@ -894,6 +890,32 @@ async fn the_history_shows_other_branches() {
     assert_eq!(summaries(&page["entries"]), ["On main", "Initial files"]);
     assert_eq!(page["entries"][1]["branches"], json!(["same", "trial/two"]));
     ada.get(&file).await.refused(StatusCode::NOT_FOUND);
+}
+
+/// With main renamed, a push to its new name is still listed, with a session
+/// open and without.
+#[tokio::test]
+async fn the_history_shows_other_branches_when_main_is_gone() {
+    let app = App::start().await;
+    let ada = app.staff("ada").await;
+    for name in ["read", "edited"] {
+        let remote = app.workspace(name, FILES).await;
+        let log = format!("/api/w/{name}/log");
+        ada.get(&log).await.expect(StatusCode::OK);
+        if name == "edited" {
+            ada.start_session(name).await;
+        }
+        let start = remote.head();
+        let tip = remote.push("After the rename", &[("main.typ", "= New\n")]);
+        remote.force(start);
+        remote.branch("renamed", tip);
+        remote.delete_branch("main");
+        let listed = support::eventually(async || {
+            let page = ada.get(&log).await.expect(StatusCode::OK).json();
+            summaries(&page["entries"]) == ["After the rename", "Initial files"]
+        });
+        assert!(listed.await, "{name}");
+    }
 }
 
 /// A branch that starts from a commit a merge brought in, which isn't listed,
@@ -1059,6 +1081,26 @@ async fn undoing_a_file_undoes_its_executable_bit_beside_later_edits() {
     session.commit("Not a script").await.ok();
     assert!(!remote.is_executable_at(remote.head(), "run.sh"));
     assert_eq!(remote.read("run.sh").unwrap(), "echo hi\necho bye\n");
+}
+
+#[tokio::test]
+async fn undoing_a_file_undoes_its_executable_bit_where_the_text_clashes() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", &[("run.sh", "echo hi\n")]).await;
+    let old = remote.head();
+    remote.push("Edit", &[("run.sh", "echo hey\n")]);
+    let script = remote.make_executable("Script", "run.sh");
+    remote.commit_tree_of("Back", old);
+    let commit = remote.commit_tree_of("Both", script).to_string();
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("run.sh", "echo hello\n").await.ok();
+    let body = json!({ "path": "run.sh", "commit": commit, "undo": true });
+    let done = session.post("restore", body).await.json();
+    assert_eq!(done["conflict"]["kind"], "markers");
+    session.write("run.sh", "echo hello, hi\n").await.ok();
+    session.commit("Not a script").await.ok();
+    assert!(!remote.is_executable_at(remote.head(), "run.sh"));
 }
 
 /// Main takes the session's image but not its executable bit, then goes back.

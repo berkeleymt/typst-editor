@@ -1,11 +1,13 @@
 /** What is wrong with a text, underlined in it. */
+import { unfoldEffect } from '@codemirror/language'
 import { type Diagnostic, forEachDiagnostic, setDiagnostics } from '@codemirror/lint'
 import { type EditorState, type Extension, StateEffect, StateField, Text } from '@codemirror/state'
-import { EditorView, tooltips } from '@codemirror/view'
+import { activateHover, type Command, EditorView, tooltips } from '@codemirror/view'
 
 import { rangeOf, type Section, shownLines } from './buffer-edit'
-import { sectionsIn, textIn } from './multibuffer'
+import { foldsOnto, sectionsIn, textIn } from './multibuffer'
 import { isSameText, offsetIn, type Point, pointIn, type ShownText } from './view'
+import { defineJump } from './vim'
 
 export type Place = { line: number; column: number }
 /** Something wrong with a stretch of the text. */
@@ -16,7 +18,7 @@ export function offsetOf(doc: Text, { line, column }: Place) {
   return Math.min(from + column - 1, to)
 }
 
-export function toDiagnostic(doc: Text, { severity, message, endLine, endColumn, ...start }: Mark): Diagnostic {
+function toDiagnostic(doc: Text, { severity, message, endLine, endColumn, ...start }: Mark): Diagnostic {
   let from = offsetOf(doc, start)
   let to = Math.max(from, offsetOf(doc, { line: endLine, column: endColumn }))
   if (from === to) {
@@ -27,6 +29,23 @@ export function toDiagnostic(doc: Text, { severity, message, endLine, endColumn,
   }
   return { from, to, severity, message }
 }
+
+/** Goes to the start of the closest mark after or before the cursor, going around at the end, and says what is wrong there. CodeMirror's own command starts from the mark that is selected, but Vim selects none. */
+const goToMark = (by: 1 | -1): Command => (view) => {
+  const { head } = view.state.selection.main
+  const marks: { from: number; to: number }[] = []
+  forEachDiagnostic(view.state, (_, from, to) => marks.push({ from, to }))
+  marks.sort((a, b) => a.from - b.from)
+  const mark = by > 0 ? (marks.find(({ from }) => from > head) ?? marks[0]) : (marks.findLast(({ from }) => from < head) ?? marks.at(-1))
+  if (!mark) return false
+  const { from, to } = mark
+  const folds = foldsOnto(view.state, from, to)
+  view.dispatch({ selection: { anchor: from }, effects: folds.map((fold) => unfoldEffect.of(fold)), scrollIntoView: true, userEvent: 'select' })
+  activateHover(view, from, 1, { until: (tr) => tr.docChanged || tr.newSelection.main.head < from || tr.newSelection.main.head > to })
+  return true
+}
+defineJump(']d', goToMark(1))
+defineJump('[d', goToMark(-1))
 
 /** Popups stay between the editor's left and right edges, so they don't cover the panels beside it. */
 export const popupsInside: Extension = [
@@ -94,9 +113,11 @@ function shownMarks(state: EditorState): Diagnostic[] {
   return [...state.field(marksIn).anchored.values()].flatMap(({ mark, from, to }) => {
     const section = byPath.get(mark.path)
     const text = section && textIn(section)
-    const [start, end] = text ? [offsetIn(text, from), offsetIn(text, to)] : [null, null]
-    const last = section && end !== null ? shownEnd(section, end) : null
-    const range = start !== null && last !== null && start < last && rangeOf(sections, mark.path, start, last)
+    if (!text) return []
+    const [start, end] = [offsetIn(text, from), offsetIn(text, to)]
+    if (start === null || end === null) return []
+    const last = shownEnd(section, end)
+    const range = start < last && rangeOf(sections, mark.path, start, last)
     return range ? { ...range, severity: mark.severity, message: mark.message } : []
   })
 }

@@ -1,11 +1,8 @@
-import type { Conflict } from './generated/Conflict'
-import type { Keep } from './generated/Keep'
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 
 // The server's JSON, as types generated from the Rust ones by `cargo test`.
 export type { ChangedFile } from './generated/ChangedFile'
 export type { ConflictView } from './generated/ConflictView'
-export type { Keep } from './generated/Keep'
 export type { EditSession } from './generated/EditSession'
 export type { MainView } from './generated/MainView'
 export type { PagePlace } from './generated/PagePlace'
@@ -31,6 +28,7 @@ import type { WorkspaceList } from './generated/WorkspaceList'
 import type { WorkspaceView as Workspace } from './generated/WorkspaceView'
 
 import { encodePath } from '@/typst/files'
+import { typedTextArrived } from './live'
 
 export class ApiError extends Error {
   status: number
@@ -39,8 +37,6 @@ export class ApiError extends Error {
     conflicts?: string[]
     /** Why a restore was refused: these files aren't what the person saw any more. `edited_by` can be why. */
     changed?: { path: string; edited_by: string[] }[]
-    /** The lines to undo a change in were edited since. */
-    overlaps?: boolean
     /** With `changed`: what the file is called now. */
     path?: string
   } | null
@@ -52,7 +48,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Every request of the page goes through here, so that none about a session is answered without what was just typed in it. */
 export async function request(path: string, init?: RequestInit): Promise<Response> {
+  await typedTextArrived(path)
   const response = await fetch(path, init)
   if (!response.ok) {
     throw new ApiError(response.status, await response.json().catch(() => null), response.statusText)
@@ -130,12 +128,14 @@ export const pdfUrl = (at: string, main: string) => `${at}/pdf?main=${encodeURIC
 /** The default branch as it is now. */
 export const main = (slug: string) => json<MainView>(`/api/w/${slug}/main`)
 
+/** Pushes from elsewhere show up this soon while reading. */
+export const READING_INTERVAL = 30_000
+
 export const mainQuery = (slug: string) =>
   queryOptions({
     queryKey: ['main', slug],
     queryFn: () => main(slug),
-    // Pushes from elsewhere show up while reading.
-    refetchInterval: 30_000,
+    refetchInterval: READING_INTERVAL,
   })
 
 export const startSession = (slug: string, title?: string) =>
@@ -172,20 +172,16 @@ export const duplicateFile = (slug: string, session: string, path: string) =>
 /** Saves everyone's live edits to the session now, instead of a moment after they stop typing. */
 export const saveSession = (slug: string, session: string) => json<void>(`${sessionUrl(slug, session)}/save`, post({}))
 
-/** A description of a commit of `paths` as last saved, drafted by a model; null if there is none. */
-export const draftDescription = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
-  json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ paths }), signal })
+/** A description of a commit of `files` as last saved, drafted by a model; null if there is none. */
+export const draftDescription = (slug: string, session: string, files: string[], signal?: AbortSignal) =>
+  json<DraftedDescription>(`${sessionUrl(slug, session)}/draft`, { ...post({ files }), signal })
 
-/** Compiles everything a commit of `paths` could affect; finds what works now and wouldn't after it. */
-export const checkDocuments = (slug: string, session: string, paths: string[], signal?: AbortSignal) =>
-  json<Checked>(`${sessionUrl(slug, session)}/check`, { ...post({ paths }), signal })
+/** Compiles everything a commit of `files` could affect; finds what works now and wouldn't after it. */
+export const checkDocuments = (slug: string, session: string, files: string[], signal?: AbortSignal) =>
+  json<Checked>(`${sessionUrl(slug, session)}/check`, { ...post({ files }), signal })
 
-export const commitSession = (slug: string, session: string, message: string, paths: string[]) =>
-  json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, paths }))
-
-/** Settles a conflict as it was shown: a 409 means that either side has changed since. */
-export const resolveConflict = (slug: string, session: string, { path, mine_version, theirs_version }: Conflict, choice: Keep) =>
-  json<void>(`${sessionUrl(slug, session)}/resolve`, post({ path, mine_version, theirs_version, ...choice }))
+export const commitSession = (slug: string, session: string, message: string, files: string[]) =>
+  json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, files }))
 
 /** The file's text at a commit, or null if it didn't exist then or isn't text. */
 export const fileAtQuery = (slug: string, commit: string, path: string) =>
@@ -248,3 +244,10 @@ export const prepareJumps = (at: string, main: string) => json(`${at}/jump/prepa
 /** Where a spot in the source lands on the pages, or null. */
 export const jumpToPage = (at: string, main: string, place: SourcePlace) =>
   json<PagePlace | null>(`${at}/jump/page`, post({ main, ...place })).catch(() => null)
+
+/** Puts main's side of every conflict into the files. */
+export const rebase = (slug: string, session: string) => json<{ saved: string | null }>(`${sessionUrl(slug, session)}/rebase`, post({}))
+
+/** Ends the conflict that a file shows, with the file as it is now or with the version it clashes with. */
+export const settleConflict = (slug: string, session: string, path: string, keep: 'current' | 'theirs') =>
+  json<{ saved: string | null }>(`${sessionUrl(slug, session)}/settle`, post({ path, keep }))

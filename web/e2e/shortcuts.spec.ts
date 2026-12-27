@@ -1,5 +1,3 @@
-import type { Page } from '@playwright/test'
-
 import { expect, type Person, test } from './support/fixtures.ts'
 
 const files = {
@@ -9,7 +7,6 @@ const files = {
 }
 
 /** The page and CodeMirror ask for this to tell which keys to use. */
-const onMac = (page: Page) => page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
 
 const tab = ({ page }: Person, name: string) => page.getByRole('tab', { name })
 const command = async ({ page }: Person, title: string) => {
@@ -23,7 +20,7 @@ for (const vim of [false, true]) {
     test('⌘⇧F searches only the text of every file', async ({ startSession }) => {
       const [alice] = await startSession(files, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       if (vim) await alice.useVim()
       await alice.open('main.typ')
       await page.keyboard.press('Meta+Shift+f')
@@ -44,31 +41,22 @@ for (const vim of [false, true]) {
     test('⌃⇧G opens the uncommitted changes and closes them', async ({ startSession }) => {
       const [alice] = await startSession(files, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       if (vim) await alice.useVim()
       await alice.open('main.typ')
-      const changes = page.getByRole('dialog', { name: 'Changes', exact: true })
+      const changes = page.getByRole('group', { name: 'Changes', exact: true })
+      const history = page.getByRole('dialog', { name: 'History' })
       // Also with nothing to commit: just after an edit, the list does not have it yet.
       for (const key of ['Control+Shift+g', 'Meta+s']) {
         await page.keyboard.press(key)
-        await expect(changes).toBeVisible()
+        await expect(history).toBeVisible()
         await page.keyboard.press('Control+Shift+g')
-        await expect(changes).toBeHidden()
+        await expect(history).toBeHidden()
       }
 
       await alice.typeAtEndOf(1, ' day')
-      await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'main 1 uncommitted change, history' })).toBeVisible()
       await page.keyboard.press('Control+Shift+g')
-      await expect(changes).toBeVisible()
-      await page.keyboard.press('Control+Shift+g')
-      await expect(changes).toBeHidden()
-
-      // With nothing to commit it can still be open, from the history.
-      if (vim) await alice.undo()
-      else await alice.deleteLastCharacters(1, ' day'.length)
-      await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeHidden()
-      await page.getByRole('button', { name: /, history$/ }).click()
-      await page.getByRole('row', { name: 'No changes' }).click()
       await expect(changes).toBeVisible()
       await page.keyboard.press('Control+Shift+g')
       await expect(changes).toBeHidden()
@@ -77,7 +65,7 @@ for (const vim of [false, true]) {
     test('⌘⌥B hides and shows the preview', async ({ startSession }) => {
       const [alice] = await startSession(files, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       if (vim) await alice.useVim()
       await alice.open('main.typ')
       // Option makes another character of the key.
@@ -92,7 +80,7 @@ for (const vim of [false, true]) {
     test('⌃1 to ⌃9 go to a tab', async ({ startSession }) => {
       const [alice] = await startSession(files, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       if (vim) await alice.useVim()
       await alice.open('main.typ')
       await alice.fileRow('parking.typ').dblclick()
@@ -109,7 +97,7 @@ for (const vim of [false, true]) {
     test('⌘⇧E goes to the open file in the tree, also when that is hidden or the folder closed', async ({ startSession }) => {
       const [alice] = await startSession(files, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       if (vim) await alice.useVim()
       await alice.open('guides/deep/venue.typ')
       await alice.fileRow('guides').click()
@@ -131,7 +119,7 @@ for (const vim of [false, true]) {
     test('⌃G goes to a line and ⌘L selects one', async ({ startSession }) => {
       const [alice] = await startSession(files, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       if (vim) await alice.useVim()
       await alice.open('main.typ')
       await page.keyboard.press('Control+g')
@@ -154,7 +142,7 @@ for (const vim of [false, true]) {
     test('⌃- goes back to where the cursor was in other files, and ⌃⇧- forward', async ({ startSession }) => {
       const [alice] = await startSession({ 'one.typ': 'one\ntwo', 'two.typ': 'uno\ndos\ntres', 'dot.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' }, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       if (vim) await alice.useVim()
       await alice.open('one.typ')
       await alice.goToEndOf(2)
@@ -191,7 +179,7 @@ for (const vim of [false, true]) {
     test('⌃- opens the only file again after it is closed', async ({ startSession }) => {
       const [alice] = await startSession({ 'one.typ': 'one\ntwo' }, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       if (vim) await alice.useVim()
       await alice.open('one.typ')
       await alice.goToEndOf(2)
@@ -205,7 +193,7 @@ for (const vim of [false, true]) {
     test('⌘F8 and ⌘⇧F8 go through the changes, ⌘\' opens one and ⌘" opens them all', async ({ startSession }) => {
       const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\nSix' }, 'Alice')
       const { page } = alice
-      await onMac(page)
+      await alice.useMac()
       await alice.open('main.typ')
       await alice.typeAtEndOf(2, '!')
       await alice.deleteLastCharacters(4, '\nFour'.length)
@@ -227,9 +215,17 @@ for (const vim of [false, true]) {
       await press('Meta+F8')
       await isOnLine(4)
       await press("Meta+'")
-      await expect.poll(() => alice.openedChange()).toEqual({ before: ['Four'], after: [] })
+      await expect.poll(() => alice.openedChange()).toEqual({ before: ['Two', 'Four', 'Six'], after: ['Two!'] })
       await press("Meta+'")
-      await expect.poll(() => alice.openedChange()).toEqual({ before: [], after: [] })
+      await expect.poll(() => alice.openedChange()).toEqual({ before: ['Two'], after: ['Two!'] })
+      await press('ArrowUp')
+      await isOnLine(3)
+      await press("Meta+'")
+      await expect.poll(() => alice.openedChange()).toEqual({ before: ['Two', 'Four'], after: ['Two!'] })
+      await press("Meta+'")
+      await expect.poll(() => alice.openedChange()).toEqual({ before: ['Two'], after: ['Two!'] })
+      await press('ArrowDown')
+      await isOnLine(4)
       await press('Meta+F8')
       await isOnLine(2)
       await press('Meta+Shift+F8')
@@ -244,9 +240,6 @@ for (const vim of [false, true]) {
       await press('Meta+Shift+"')
       await press('Meta+Shift+"')
       await expect.poll(() => alice.openedChange()).toEqual({ before: [], after: [] })
-      await press('Meta+Shift+"')
-      await press('Escape')
-      await expect.poll(() => alice.openedChange()).toEqual({ before: [], after: [] })
     })
   })
 }
@@ -254,7 +247,7 @@ for (const vim of [false, true]) {
 test('⌃- does not open a deleted file', async ({ startSession }) => {
   const [alice] = await startSession({ 'one.typ': 'one', 'two.typ': 'uno' }, 'Alice')
   const { page } = alice
-  await onMac(page)
+  await alice.useMac()
   await alice.open('one.typ')
   await alice.fileRow('one.typ').click({ button: 'right' })
   await page.getByRole('menuitem', { name: /^Delete/ }).click()
@@ -270,7 +263,7 @@ test('⌃- does not open a deleted file', async ({ startSession }) => {
 test('⌃- from only the preview goes to the last place, not to an older search result in the same file', async ({ startSession }) => {
   const [alice] = await startSession({ 'one.typ': 'a\nb\nneedle\nd\ne\nf\ng\nplace\ni' }, 'Alice')
   const { page } = alice
-  await onMac(page)
+  await alice.useMac()
   await alice.useVim()
   await alice.open('one.typ')
   await page.keyboard.press('Meta+Shift+f')

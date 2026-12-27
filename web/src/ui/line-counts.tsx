@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 
-import { color, text } from '@/ui/tokens.stylex'
+import { color, text } from './tokens.stylex'
 
 const styles = stylex.create({
   counts: { display: 'flex', flexShrink: 0, gap: 3, fontSize: text.small, fontVariantNumeric: 'tabular-nums' },

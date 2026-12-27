@@ -5,7 +5,7 @@ import { canType, expect, LOADING, test } from './support/fixtures.ts'
 test('on a Mac, only insert mode is a place to type', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
   const { page } = alice
-  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  await alice.useMac()
   await alice.useVim()
   await alice.open('main.typ')
   const content = alice.content
@@ -59,17 +59,21 @@ test('an iPad, which says it is a Mac, keeps a place to type for its keyboard', 
   await expect(content).toHaveAttribute('contenteditable', 'true')
 })
 
-test('read only text shows the cursor only with vim keys on', async ({ openWorkspace }) => {
+test('read only text shows a steady cursor, and a block with vim keys on', async ({ openWorkspace }) => {
   const [alice] = await openWorkspace({ 'main.typ': 'one\ntwo\nthree' }, 'Alice')
   const { page } = alice
   await page.goto(alice.session.page('main.typ'))
   await page.locator('.cm-line').nth(1).click()
-  const shownCursors = page.locator('.cm-cursor, .cm-fat-cursor').filter({ visible: true })
+  /** A line, which has no width of its own and so never counts as visible. */
+  const isSteady = async () => {
+    await expect(page.locator('.cm-cursor-primary')).toHaveCSS('display', 'block')
+    await expect(page.locator('.cm-cursorLayer:not(.cm-vimCursorLayer)')).toHaveCSS('animation-name', 'none')
+  }
   const colorOf = (line: number) =>
-    page.locator('.cm-lineNumbers .cm-gutterElement').filter({ hasText: String(line), visible: true }).evaluate((number) => getComputedStyle(number).color)
+    page.locator('.cm-diff-numbers .cm-gutterElement').filter({ hasText: String(line), visible: true }).evaluate((number) => getComputedStyle(number).color)
   await expect(page.locator('.cm-activeLineGutter').filter({ hasText: '2' })).toBeVisible()
-  await expect(shownCursors).toHaveCount(0)
-  expect(await colorOf(2)).toBe(await colorOf(1))
+  await isSteady()
+  expect(await colorOf(2)).not.toBe(await colorOf(1))
 
   await alice.toggleVim()
   await page.locator('.cm-line').nth(1).click()
@@ -85,8 +89,10 @@ test('read only text shows the cursor only with vim keys on', async ({ openWorks
   expect(await alice.text()).toBe('one\ntwo\nthree')
 
   await alice.toggleVim()
-  await expect(shownCursors).toHaveCount(0)
-  expect(await colorOf(2)).toBe(await colorOf(1))
+  await page.locator('.cm-line').nth(1).click()
+  await expect(block).toHaveCount(0)
+  await isSteady()
+  expect(await colorOf(2)).not.toBe(await colorOf(1))
 })
 
 test(':e opens files, and alone asks which', async ({ startSession }) => {
@@ -139,7 +145,6 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   await alice.useVim()
   await alice.open('main.typ')
   await alice.goToEndOf(4)
-  // Only once: the answer to a second one could move the cursor after Ctrl+O.
   await page.keyboard.type('gd')
   await expect(cursorLine).toContainText('#let answer-line', LOADING)
   await page.keyboard.press('Control+o')
@@ -159,6 +164,72 @@ test('gd opens definitions, and Ctrl+O goes back', async ({ startSession }) => {
   await expect(cursorLine).toHaveText('#title[Hi]')
   await page.keyboard.press('Control+i')
   await expect(cursorLine).toContainText('#let title(body)')
+})
+
+test('a definition found late is not gone to after another key or click', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '#import "lib.typ": *\n#let here = 1\n#here\n#far\nlast\n', 'lib.typ': '#let far = 2\n' }, 'Alice')
+  const { page } = alice
+  const cursorLine = page.locator('.cm-activeLine')
+  await page.addInitScript(() => {
+    const held: (() => void)[] = []
+    const asked = new Set<number>()
+    let isHolding = false
+    const idOf = (data: unknown, method?: string) => {
+      const message = typeof data === 'string' ? JSON.parse(data) : {}
+      return !method || message.method === method ? message.id : undefined
+    }
+    window.Worker = class extends Worker {
+      postMessage(message: unknown) {
+        asked.add(idOf(message, 'textDocument/definition'))
+        super.postMessage(message)
+      }
+      addEventListener(type: string, listener: (event: Event) => void) {
+        super.addEventListener(type, (event) => {
+          const id = event instanceof MessageEvent ? idOf(event.data) : undefined
+          if (isHolding && id !== undefined && asked.has(id)) held.push(() => listener(event))
+          else listener(event)
+        })
+      }
+    }
+    Object.assign(window, {
+      hold: () => void (isHolding = true),
+      heldCount: () => held.length,
+      release: () => {
+        isHolding = false
+        for (const answer of held.splice(0)) answer()
+      },
+    })
+  })
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.goToEndOf(3)
+  await page.keyboard.type('gd')
+  await expect(cursorLine).toHaveText('#let here = 1', LOADING)
+
+  const ask = async (line: number) => {
+    await alice.goToEndOf(line)
+    await page.keyboard.type('0l')
+    await page.evaluate('hold()')
+    await page.keyboard.type('gd')
+    await expect.poll(() => page.evaluate('heldCount()')).toBe(1)
+  }
+  await ask(3)
+  await page.keyboard.type('jj')
+  await page.evaluate('release()')
+  await expect(cursorLine).toHaveText('last')
+  await ask(3)
+  await alice.goToEndOf(5)
+  await page.evaluate('release()')
+  await expect(cursorLine).toHaveText('last')
+
+  // Asked again, with the first answer coming before the last key.
+  await ask(4)
+  await page.keyboard.type('0lg')
+  await page.evaluate('release()')
+  await page.keyboard.type('d')
+  await expect(cursorLine).toHaveText('#let far = 2')
+  await page.keyboard.press('Control+o')
+  await expect(cursorLine).toHaveText('#far')
 })
 
 test('Ctrl+O and Ctrl+I go through the places jumped from in every file', async ({ startSession }) => {
@@ -267,8 +338,8 @@ test('Ctrl+O finds a file that someone else renamed', async ({ startSession }) =
 
 test('Ctrl+O finds a file that was first edited in the changes, and then renamed by someone else', async ({ startSession }) => {
   const [alice, bob] = await startSession({ 'one.typ': 'one', 'two.typ': 'two' }, 'Alice', 'Bob')
-  const { page, session } = alice
-  expect((await page.context().request.put(`${session.api}/files/one.typ`, { data: 'one new' })).ok()).toBe(true)
+  const { page } = alice
+  await alice.replace('one.typ', 'one new')
   await alice.useVim()
   await alice.open('two.typ')
   await (await alice.openChanges()).getByRole('row', { name: 'one.typ', exact: true }).click()
@@ -414,4 +485,165 @@ test('the block cursor is as wide on a space as on a letter', async ({ startSess
   await page.keyboard.press('c')
   await expect.poll(() => block.evaluate((cursor) => getComputedStyle(cursor).clipPath)).not.toBe('none')
   expect(await widthOf()).toBeCloseTo(width, 1)
+})
+
+test('c on selected lines leaves one to type in', async ({ startSession }) => {
+  const text = 'one\ntwo\nthree\nfour\n'
+  const [alice] = await startSession({ 'a.typ': text }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  const cases = [
+    { from: 'two', keys: 'Vjcnew', after: 'one\nnew\nfour\n' },
+    { from: 'three', keys: 'Vkcnew', after: 'one\nnew\nfour\n' },
+    { from: 'two', keys: 'VSnew', after: 'one\nnew\nthree\nfour\n' },
+    { from: 'two', keys: 'vCnew', after: 'one\nnew\nthree\nfour\n' },
+    { from: 'two', keys: '0vlcn', after: 'one\nno\nthree\nfour\n' },
+  ]
+  for (const { from, keys, after } of cases) {
+    await page.locator('.cm-line').getByText(from, { exact: true }).click()
+    await page.keyboard.type(keys)
+    await expect.poll(() => alice.savedText('a.typ')).toBe(after)
+    await page.keyboard.press('Escape')
+    await page.keyboard.type('u')
+    await expect.poll(() => alice.savedText('a.typ')).toBe(text)
+  }
+
+  // The dot repeats it, and what was there can be put elsewhere.
+  await page.locator('.cm-line').getByText('one', { exact: true }).click()
+  await page.keyboard.type('Vcnew')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jj.')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\nfour\n')
+  await page.keyboard.type('jp')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\ntwo\nnew\nfour\nthree\n')
+})
+
+test('changing lines keeps an empty one to put elsewhere, and S takes the whole lines of a block', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'two\n\nfour\n', 'b.typ': 'abcde\nfghij\nk\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('a.typ')
+  await page.locator('.cm-line').getByText('two', { exact: true }).click()
+  await page.keyboard.type('Vjcnew')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('jp')
+  await expect.poll(() => alice.savedText('a.typ')).toBe('new\nfour\ntwo\n\n')
+
+  await alice.open('b.typ')
+  for (const [key, after] of [
+    ['S', 'new\nk\n'],
+    ['C', 'anew\nfnew\nk\n'],
+  ]) {
+    await page.locator('.cm-line').getByText('abcde', { exact: true }).click()
+    await page.keyboard.type('0l')
+    await page.keyboard.press('Control+v')
+    await page.keyboard.type(`jl${key}new`)
+    await expect.poll(() => alice.savedText('b.typ')).toBe(after)
+    await page.keyboard.press('Escape')
+    await page.keyboard.type('u')
+    await expect.poll(() => alice.savedText('b.typ')).toBe('abcde\nfghij\nk\n')
+  }
+})
+
+test(']c and [c go through the changes of a file, with a count and with an operator', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'One\nTwo\nThree\nFour\nFive\nSix\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  const isOnLine = (line: number) => expect(page.getByText(`Ln ${line}, Col 1`, { exact: true })).toBeVisible()
+  await alice.content.locator('.cm-line').first().click()
+  await page.keyboard.type('gg]c')
+  await isOnLine(1)
+  await page.keyboard.type('2GA!')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('5GA!')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => alice.markedLines()).toEqual(['2 changed', '5 changed'])
+
+  await page.keyboard.type('gg]c')
+  await isOnLine(2)
+  await page.keyboard.type(']c')
+  await isOnLine(5)
+  await page.keyboard.type(']c')
+  await isOnLine(2)
+  await page.keyboard.type('[c')
+  await isOnLine(5)
+  await page.keyboard.type('gg2]c')
+  await isOnLine(5)
+  await page.keyboard.press('Control+o')
+  await isOnLine(1)
+  await page.keyboard.type('3Gd]c')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('One\nTwo!\nFive!\nSix\n')
+})
+
+test('an operator with ]c or ]d does nothing where there is no change or error to go to', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': '😀 Hello\nTwo\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.content.locator('.cm-line').first().click()
+  await page.keyboard.type('ggd]cd]dv]c')
+  await expect(page.getByText('VISUAL')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('c]c')
+  await expect(page.getByText('NORMAL')).toBeVisible()
+  await expect(alice.content.locator('.cm-line').first()).toHaveText('😀 Hello')
+  // On the only change there is.
+  await page.keyboard.type('jA!')
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('0d]cgg.A!')
+  await expect.poll(() => alice.savedText('main.typ')).toBe('😀 Hello!\nTwo!\n')
+})
+
+test(']d and [d go through the errors of a file and say what is wrong', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Doors\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Doors', LOADING)
+  await alice.content.click()
+  await page.keyboard.press('i')
+  await alice.replaceText('Doors\n#let = 1\nRow\n#let = 2\n')
+  await expect(page.locator('.cm-lintRange-error')).toHaveCount(2, LOADING)
+  await page.keyboard.press('Escape')
+  const isOnLine = (line: number) => expect(page.getByText(new RegExp(`^Ln ${line}, Col \\d+$`))).toBeVisible()
+  await alice.content.locator('.cm-line').first().click()
+  await page.keyboard.type('gg]d')
+  await isOnLine(2)
+  await expect(page.locator('.cm-tooltip-lint')).toBeVisible()
+  await expect(page.getByText('NORMAL')).toBeVisible()
+  await page.keyboard.type(']d')
+  await isOnLine(4)
+  await page.keyboard.type(']d')
+  await isOnLine(2)
+  await page.keyboard.type('[d')
+  await isOnLine(4)
+  await page.keyboard.type('gg2]d')
+  await isOnLine(4)
+  await page.keyboard.type('gg]d')
+  await isOnLine(2)
+  // Right after it.
+  await page.keyboard.type('l[d')
+  await isOnLine(2)
+  await page.keyboard.type(']dv[d')
+  await isOnLine(2)
+  await expect(page.getByText('VISUAL')).toBeVisible()
+})
+
+test('[d goes to where errors that overlap start', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Doors\n' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await expect(alice.preview).toContainText('Doors', LOADING)
+  await alice.content.click()
+  await page.keyboard.press('i')
+  // Both `2` and `2x` are marked.
+  await alice.replaceText('#(-2x) Doors\n')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.cm-lintRange-error').first()).toBeVisible(LOADING)
+  await alice.content.locator('.cm-line').first().click()
+  await page.keyboard.type('0f)[d')
+  await expect(page.getByText('Ln 1, Col 4', { exact: true })).toBeVisible()
 })

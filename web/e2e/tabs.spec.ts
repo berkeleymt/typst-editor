@@ -5,11 +5,12 @@ import { expect, LOADING, type Person, test } from './support/fixtures.ts'
 
 const tabs = (page: Page) => page.getByRole('tab')
 const editor = (page: Page) => page.locator('.cm-content')
-const backToNow = (page: Page) => page.getByRole('link', { name: 'Back to now' })
+const openCurrent = (page: Page) => page.getByRole('link', { name: 'Open current file' })
 
 async function openCommit({ page }: Person, summary: string) {
   await page.getByRole('button', { name: /, history$/ }).click()
   await page.getByRole('dialog', { name: 'History' }).getByRole('row', { name: summary }).click()
+  await page.getByRole('link', { name: 'Open changes' }).click()
   await expect(page.getByRole('article', { name: summary })).toBeVisible()
 }
 
@@ -85,15 +86,17 @@ test("the files, search and preview are those of the open tab's commit", async (
   await expect(preview).toContainText('badgers', LOADING)
   // One header says which commit it is, of the changes and of a file.
   const bar = page.getByRole('status').filter({ hasText: 'Change main.typ, old.typ' })
-  await expect(page.getByRole('article').getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await expect(page.getByRole('article')).toBeVisible()
+  await expect(openCurrent(page)).toHaveCount(0)
   await expect(bar).toHaveCount(0)
   // Committing is still about what isn't committed now.
-  await expect(page.getByRole('button', { name: '1 uncommitted change' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Change main\.typ, old\.typ 1 uncommitted change, history$/ })).toBeVisible()
   await alice.fileRow('old.typ').click()
   await expect(editor(page)).toHaveText('Walrus')
   await expect(tabs(page)).toHaveText([/main\.typ/, /old\.typ [0-9a-f]{7}/])
   await expect(bar).toBeVisible()
-  await expect(backToNow(page)).toHaveCount(1)
+  // Nothing is called that now.
+  await expect(openCurrent(page)).toHaveCount(0)
   await page.getByRole('button', { name: 'Search files and text' }).click()
   await page.keyboard.type('badgers')
   await page.getByRole('menuitem', { name: /Sixteen badgers/ }).click()
@@ -103,7 +106,7 @@ test("the files, search and preview are those of the open tab's commit", async (
   // Each tab brings its own commit along.
   await tabs(page).first().click()
   await expect(editor(page)).toHaveText('Forty otters!')
-  await expect(backToNow(page)).toHaveCount(0)
+  await expect(openCurrent(page)).toHaveCount(0)
   await expect(alice.fileRow('old.typ')).toHaveCount(0)
   await expect(preview).toContainText('otters!', LOADING)
   await tabs(page).last().click()
@@ -124,7 +127,7 @@ test('pressing a tab puts the cursor in what it shows', async ({ startSession })
   for (const [tab, isReadOnly] of [[0, false], [1, true], [0, false], [1, true], [0, false]] as const) {
     await tabs(page).nth(tab).click()
     await expect(tabs(page).nth(tab)).toHaveAttribute('aria-selected', 'true')
-    await expect(backToNow(page)).toHaveCount(isReadOnly ? 1 : 0)
+    await expect(openCurrent(page)).toHaveCount(isReadOnly ? 1 : 0)
     await expect(editor(page)).toBeFocused()
   }
 })
@@ -165,36 +168,36 @@ test('a tab closed while its file is being renamed stays closed', async ({ start
   await expect(page).toHaveURL(/a\.typ/)
 })
 
-test('Back to now goes to the same file, or to what was open last if that is gone', async ({ startSession }) => {
-  const [alice] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other', 'old.typ': 'Walrus' }, 'Alice')
-  const { page } = alice
+test('an old file leads to the current one, and closing the last tab leaves the current files', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Walrus', 'old.typ': 'Old' }, 'Alice')
+  const { page, session } = alice
+  await alice.replace('main.typ', 'Otter')
   await alice.remove('old.typ')
-  await alice.commit('Drop the walrus')
-  await alice.open('other.typ')
-  await openCommit(alice, 'Change main.typ, other.typ, old.typ')
+  await alice.commit('Swap the animal')
+  await openCommit(alice, 'Change main.typ, old.typ')
+  const commit = new URL(page.url()).searchParams.get('commit')!
   await alice.fileRow('main.typ').click()
-  await expect(editor(page)).toHaveText('Main')
-  await backToNow(page).click()
-  await expect(backToNow(page)).toHaveCount(0)
-  await expect(editor(page)).toHaveText('Main')
-
-  await openCommit(alice, 'Change main.typ, other.typ, old.typ')
-  await alice.fileRow('old.typ').click()
   await expect(editor(page)).toHaveText('Walrus')
-  await backToNow(page).click()
-  await expect(backToNow(page)).toHaveCount(0)
-  await expect(editor(page)).toHaveText('Main')
+  await openCurrent(page).click()
+  await expect(editor(page)).toHaveText('Otter')
+  await expect(openCurrent(page)).toHaveCount(0)
 
-  // What was open last can be deleted meanwhile.
-  await alice.open('other.typ')
-  await openCommit(alice, 'Change main.typ, other.typ, old.typ')
-  await alice.fileRow('old.typ').click()
-  await expect(editor(page)).toHaveText('Walrus')
-  await alice.remove('other.typ')
-  await expect(backToNow(page)).toHaveAttribute('href', /main\.typ/)
-  await backToNow(page).click()
-  await expect(backToNow(page)).toHaveCount(0)
-  await expect(editor(page)).toHaveText('Main')
+  // Opened by its link, a commit can be the only tab.
+  await page.goto(`${session.page('')}?commit=${commit}`)
+  await expect(page.getByRole('article')).toBeVisible()
+  await page.getByRole('button', { name: 'Close main.typ', exact: true }).click()
+  await expect(tabs(page)).toHaveCount(1)
+  await expect(alice.fileRow('old.typ')).toBeVisible()
+  await page.getByRole('button', { name: /^Close / }).click()
+  await expect(page.getByText('No file open')).toBeVisible()
+  await expect(alice.fileRow('old.typ')).toHaveCount(0)
+  await alice.fileRow('main.typ').click()
+  await expect(editor(page)).toHaveText('Otter')
+
+  // No tabs show around a commit that isn't there.
+  await page.goto(`${session.page('main.typ')}?commit=${'0'.repeat(40)}`)
+  await page.getByRole('link', { name: 'Open current files' }).click()
+  await expect(editor(page)).toHaveText('Otter')
 })
 
 test('a commit opens by the start of its id, in one tab', async ({ startSession }) => {
@@ -277,6 +280,5 @@ test("a commit's buttons are all in sight in a narrow pane", async ({ startSessi
   await page.setViewportSize({ width: 960, height: 800 })
   const article = page.getByRole('article')
   await expect.poll(async () => (await article.boundingBox())!.width).toBeLessThan(200)
-  await expect(article.getByRole('link', { name: 'Back to now' })).toBeInViewport({ ratio: 1 })
   await expect(article.getByRole('button', { name: 'More actions' }).first()).toBeInViewport({ ratio: 1 })
 })

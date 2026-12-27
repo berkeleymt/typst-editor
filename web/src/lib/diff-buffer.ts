@@ -1,8 +1,8 @@
 import type { Awareness } from 'y-protocols/awareness'
 import type * as Y from 'yjs'
 
-import { diffRows, type DiffRow, type Line } from './diff-rows'
-import { type Parts, partsOf, type Shown } from './excerpts'
+import { type ChangedLines, diffBlocks, type Line } from './diff-rows'
+import { isLive, type Parts, partsOf, type Shown } from './excerpts'
 import type { TextId } from './view'
 
 /** A text that can be typed in, shared with everyone who has it open. `awareness` has their cursors in it. */
@@ -18,14 +18,14 @@ export type FileContent<Now extends LiveText | FrozenText = LiveText | FrozenTex
   | { kind: 'deleted'; before: FrozenText }
   /** `id` is of the text there is, for coming back to the file. */
   | { kind: 'note'; note: string; id?: FrozenText['id'] }
-  /** Only its header is shown. */
-  | { kind: 'closed'; id: FrozenText['id'] }
 
 export type BufferFile<Now extends LiveText | FrozenText = LiveText | FrozenText> = FileContent<Now> & {
   path: string
   /** Where it was, if it moved. */
   from?: string | null
   counts?: { added: number; removed: number } | null
+  /** What happened to it, if `counts` don't say so. */
+  status?: 'Added' | 'Changed' | 'Deleted' | 'Resolved a conflict'
   canEdit?: boolean
   /** More of it is still to come. */
   isLoading?: boolean
@@ -33,91 +33,99 @@ export type BufferFile<Now extends LiveText | FrozenText = LiveText | FrozenText
   images?: { before: Blob | null; after: Blob | null }
 }
 
-const isLive = (text: LiveText | FrozenText): text is LiveText => typeof text.text !== 'string'
-
 export const liveOf = (file: BufferFile): LiveText | null => ('now' in file && isLive(file.now) ? file.now : null)
+/** A file's text before the change. One that wasn't there had none. */
+export const oldTextOf = (file: BufferFile): string => ('before' in file ? file.before.text : '')
 export const liveTextOf = (file: BufferFile): Y.Text | null => liveOf(file)?.text ?? null
+
+/** Without carriage returns, which editors and shared texts don't have. */
+export const unixLines = (text: string) => text.replace(/\r\n?/g, '\n')
 
 /** A file's text at a moment, and which parts of it are shown. */
 export type Source = { text: string; parts: Parts }
 
 /** What the file has at this moment: an empty text when it was deleted, and nothing when only a note is there. */
 export function sourceOf(file: BufferFile): Source | undefined {
-  if (file.kind === 'note' || file.kind === 'closed') return undefined
+  if (file.kind === 'note') return undefined
   return file.kind === 'deleted' ? { text: '', parts: 'all' } : { text: file.now.text.toString(), parts: partsOf(file.now) }
 }
 
-/** What isn't shown just above a line: that much of the file's text, which has that many lines, in place of `before` lines of the old text. */
-export type Gap = { length: number; lines: number; before: number }
+/** What isn't shown just above a line: that much of the file's text, which has that many lines. */
+export type Gap = { length: number; lines: number }
+
+/** A run of changed lines. Its removed lines are in the buffer only while it is open. */
+export type Change = { lines: ChangedLines; removed: BufferLine[]; isOpen: boolean }
 
 export type BufferLine = {
-  kind: 'same' | 'added' | 'removed' | 'note' | 'closed'
+  /** `file` is all there is of a closed file: its path. */
+  kind: 'same' | 'added' | 'removed' | 'note' | 'file'
   text: string
   number?: number
   /** Where the changed words are in `text`. */
   words: { from: number; to: number }[]
   gap?: Gap
+  /** The change it is part of. */
+  change?: Change
 }
 
-/** The file's lines as they are in the buffer when it has `source`: removed ones above the ones that took their place. */
-export function linesOf(file: BufferFile, source = sourceOf(file)): BufferLine[] {
-  const lines = allLinesOf(file, source?.text ?? '')
-  return !source || source.parts === 'all' ? lines : linesIn(lines, source.parts)
+/** The file's lines as they are in the buffer when it has `source`, with removed ones above the ones that took their place, and all of its changes. */
+export function linesOf(file: BufferFile, source = sourceOf(file), isOpen: (lines: ChangedLines) => boolean = () => true): { lines: BufferLine[]; changes: Change[] } {
+  const all = allLinesOf(file, source?.text ?? '', isOpen)
+  return !source || source.parts === 'all' ? all : { ...all, lines: linesIn(all.lines, source.parts) }
 }
 
 /** The lines in these parts of the text. A removed line is with the one below it. */
 function linesIn(lines: BufferLine[], parts: Exclude<Parts, 'all'>): BufferLine[] {
   const shown: BufferLine[] = []
-  const lastCurrent = lines.findLastIndex(({ kind }) => kind !== 'removed')
   let at = 0
   let part = 0
   let gap: Gap | undefined
   let removed: BufferLine[] = []
   let isShown = true
-  lines.forEach((line, i) => {
-    if (line.kind === 'removed') return void removed.push(line)
+  for (const line of lines) {
+    if (line.kind === 'removed') {
+      removed.push(line)
+      continue
+    }
     while (part < parts.length - 1 && parts[part].to < at) part++
     const { from, to } = parts[part]
-    // The last line break isn't a line of its own among changes.
-    isShown = (from <= at && at <= to) || (i === lastCurrent && to >= at)
+    isShown = from <= at && at <= to
     if (isShown) {
       const [first, ...rest] = [...removed, line]
       shown.push(gap ? { ...first, gap } : first, ...rest)
       gap = undefined
     } else {
-      gap ??= { length: 0, lines: 0, before: 0 }
-      gap = { length: gap.length + line.text.length + 1, lines: gap.lines + 1, before: gap.before + removed.length + (line.kind === 'same' ? 1 : 0) }
+      gap ??= { length: 0, lines: 0 }
+      gap = { length: gap.length + line.text.length + 1, lines: gap.lines + 1 }
     }
     at += line.text.length + 1
     removed = []
-  })
+  }
   return isShown ? [...shown, ...removed] : shown
 }
 
-function allLinesOf(file: BufferFile, source: string): BufferLine[] {
-  if (file.kind === 'note') return [{ kind: 'note', text: file.note, words: [] }]
-  // Every file has a line of its own, for where it starts.
-  if (file.kind === 'closed') return [{ kind: 'closed', text: '', words: [] }]
-  if (file.kind === 'same') return source.split('\n').map((text, i) => ({ kind: 'same', text, number: i + 1, words: [] }))
+function allLinesOf(file: BufferFile, source: string, isOpen: (lines: ChangedLines) => boolean): { lines: BufferLine[]; changes: Change[] } {
+  if (file.kind === 'note') return { lines: [{ kind: 'note', text: file.note, words: [] }], changes: [] }
+  if (file.kind === 'same') return { lines: source.split('\n').map((text, i) => ({ kind: 'same', text, number: i + 1, words: [] })), changes: [] }
   const lines: BufferLine[] = []
-  let run: DiffRow[] = []
-  const endRun = () => {
-    for (const { before } of run) if (before) lines.push(lineOf(before, 'removed'))
-    for (const { after } of run) if (after) lines.push(lineOf(after, 'added'))
-    run = []
-  }
-  for (const row of diffRows('before' in file ? file.before.text : '', source)) {
-    if (!row.same) {
-      run.push(row)
+  const changes: Change[] = []
+  let [now, old] = [0, 0]
+  for (const { same, before, after } of diffBlocks(oldTextOf(file), source)) {
+    const place = { from: now, to: (now += after.length), old_from: old, old_to: (old += before.length) }
+    if (same) {
+      // One at a time, as a long file can have more unchanged lines than one call takes.
+      for (const line of after) lines.push(lineOf(line, 'same'))
       continue
     }
-    endRun()
-    if (row.after) lines.push(lineOf(row.after, 'same'))
+    const change: Change = { lines: place, removed: [], isOpen: file.kind === 'deleted' || isOpen(place) }
+    change.removed = before.map((line) => ({ ...lineOf(line, 'removed'), change }))
+    changes.push(change)
+    if (change.isOpen) lines.push(...change.removed)
+    lines.push(...after.map((line) => ({ ...lineOf(line, 'added'), change })))
   }
-  endRun()
-  // Somewhere to type in an empty file.
-  if (liveTextOf(file) && source === '') lines.push({ kind: 'added', text: '', number: 1, words: [] })
-  return lines
+  // After its last line break, a text has one more line to type in.
+  if (file.kind !== 'deleted' && (source === '' || source.endsWith('\n'))) lines.push({ kind: 'same', text: '', number: now + 1, words: [] })
+  return { lines, changes }
 }
 
 function lineOf({ number, spans }: Line, kind: BufferLine['kind']): BufferLine {
@@ -132,21 +140,24 @@ function lineOf({ number, spans }: Line, kind: BufferLine['kind']): BufferLine {
 
 const CONTEXT = 3
 
-/** Long runs of unchanged lines away from any change, as first and last line index. */
-export function quietRuns(lines: BufferLine[]): { first: number; last: number }[] {
+/** Long runs of unchanged lines away from any change, as first and last line index. The empty line at the end of a text stays out of them. */
+export function quietRuns(lines: BufferLine[], changes: Change[]): { first: number; last: number }[] {
   const runs: { first: number; last: number }[] = []
-  let start = 0
-  const end = (stop: number) => {
-    const first = start === 0 ? 0 : start + CONTEXT
-    const last = stop === lines.length ? stop - 1 : stop - 1 - CONTEXT
+  // A closed change without lines of its own is between two lines.
+  const between = new Set(changes.flatMap(({ lines: { from, to }, isOpen }) => (from === to && !isOpen ? [from + 1] : [])))
+  const count = lines.length > 1 && lines.at(-1)!.text === '' ? lines.length - 1 : lines.length
+  // The top and the bottom are as changes just far enough away to have none of their lines around them in here.
+  let start = -CONTEXT
+  const end = (stop: number, next: number) => {
+    const [first, last] = [start + CONTEXT, stop - 1 - CONTEXT]
     // Folding a line or two saves nothing.
     if (last - first >= 3) runs.push({ first, last })
+    start = next
   }
-  lines.forEach((line, i) => {
-    if (line.kind === 'same') return
-    end(i)
-    start = i + 1
-  })
-  end(lines.length)
+  for (let i = 0; i < count; i++) {
+    if (lines[i].kind !== 'same') end(i, i + 1)
+    else if (between.has(lines[i].number!)) end(i, i)
+  }
+  end(count + CONTEXT, count)
   return runs
 }

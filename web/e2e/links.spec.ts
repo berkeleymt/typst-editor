@@ -79,25 +79,26 @@ test('commits, versions and changes open in a new tab', async ({ startSession })
   await edited.close()
   await page.keyboard.press('Escape')
 
-  await page.getByRole('button', { name: 'main, history' }).click()
+  await page.getByRole('button', { name: /, history$/ }).click()
   const commit = page.getByRole('dialog', { name: 'History' }).getByRole('row', { name: 'Swap the animal' })
   const opened = await openInNewTab(page, commit.getByText('Swap the animal'))
   await expect(opened.getByRole('article', { name: 'Swap the animal' })).toBeVisible(LOADING)
   // Every link there is to the same commit.
   const old = await openInNewTab(opened, file(new Person('Alice', { page: opened, network: alice.network }, alice.session), 'main.typ'))
   await expect(editor(old)).toHaveText('Walrus', LOADING)
-  await old.close()
-  const now = await openInNewTab(opened, opened.getByRole('link', { name: 'Back to now' }))
+  const now = await openInNewTab(old, old.getByRole('link', { name: 'Open current file' }))
   // With Alice's cursor in it, from the page this one came from.
   await expect(editor(now)).toContainText('Otter', LOADING)
   await now.close()
+  await old.close()
   await opened.close()
 
   await page.getByRole('textbox', { name: 'Find a commit' }).or(page.getByRole('searchbox', { name: 'Find a commit' })).press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await expect(commit).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('link', { name: 'Back to now' })).toBeVisible()
+  await page.getByRole('link', { name: 'Open changes' }).click()
+  await expect(page.getByRole('article', { name: 'Swap the animal' })).toBeVisible()
 })
 
 test('a problem opens at its line, here or in a new tab', async ({ startSession }) => {

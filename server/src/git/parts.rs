@@ -1,9 +1,14 @@
 //! Cuts a file changed on both sides into what merges by itself and what
 //! clashes, from the same line diffs and by the same rule as Git's own merge.
 
+use std::iter::Peekable;
+use std::ops::Range;
+use std::vec;
+
 use anyhow::Result;
-use git2::{DiffOptions, Patch};
 use serde::Serialize;
+
+use super::ops::line_hunks;
 
 /// A piece of a file changed in two places.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -23,37 +28,9 @@ pub enum Part {
     },
 }
 
-/// Lines `from` to `to` of one text are lines `new_from` to `new_to` of another.
-struct Change {
-    from: usize,
-    to: usize,
-    new_from: usize,
-    new_to: usize,
-}
-
-fn changes(old: &str, new: &str) -> Result<Vec<Change>> {
-    let mut options = DiffOptions::new();
-    options.context_lines(0).interhunk_lines(0).force_text(true);
-    let (old, new) = (old.as_bytes(), new.as_bytes());
-    let patch = Patch::from_buffers(old, None, new, None, Some(&mut options))?;
-    // Lines are counted from 1, and an empty range is given by the line before it.
-    let range = |start: u32, lines: u32| {
-        let from = start as usize - usize::from(lines > 0);
-        (from, from + lines as usize)
-    };
-    (0..patch.num_hunks())
-        .map(|i| {
-            let (hunk, _) = patch.hunk(i)?;
-            let (from, to) = range(hunk.old_start(), hunk.old_lines());
-            let (new_from, new_to) = range(hunk.new_start(), hunk.new_lines());
-            Ok(Change {
-                from,
-                to,
-                new_from,
-                new_to,
-            })
-        })
-        .collect()
+/// The lines of `old` that differ and those of `new` in their place.
+fn changes(old: &str, new: &str) -> Result<Vec<(Range<usize>, Range<usize>)>> {
+    line_hunks(old.as_bytes(), new.as_bytes())
 }
 
 fn lines(text: &str) -> Vec<&str> {
@@ -111,64 +88,91 @@ fn compare(parts: &mut Parts, mine: &str, theirs: &str) -> Result<()> {
     let changes = changes(mine, theirs)?;
     let (mine, theirs) = (lines(mine), lines(theirs));
     let mut done = 0;
-    for change in changes {
-        parts.agree(&mine[done..change.from]);
-        let theirs = &theirs[change.new_from..change.new_to];
-        let mine = &mine[change.from..change.to];
-        parts.clash(mine, theirs, change.from, change.new_from);
-        done = change.to;
+    for (ours, others) in changes {
+        parts.agree(&mine[done..ours.start]);
+        let (at, theirs_at) = (ours.start, others.start);
+        done = ours.end;
+        parts.clash(&mine[ours], &theirs[others], at, theirs_at);
     }
     parts.agree(&mine[done..]);
     Ok(())
 }
 
+/// One side of a merge, read from top to bottom.
+struct Side<'a> {
+    lines: Vec<&'a str>,
+    changes: Peekable<vec::IntoIter<(Range<usize>, Range<usize>)>>,
+    /// Where the last change it took ends, in the base and here: from there to its
+    /// next change, both have the same lines.
+    same_from: (usize, usize),
+}
+
+impl<'a> Side<'a> {
+    fn new(base: &str, side: &'a str) -> Result<Self> {
+        Ok(Self {
+            lines: lines(side),
+            changes: changes(base, side)?.into_iter().peekable(),
+            same_from: (0, 0),
+        })
+    }
+
+    /// The line of the base where its next change starts.
+    fn next_start(&mut self) -> Option<usize> {
+        self.changes.peek().map(|(old, _)| old.start)
+    }
+
+    /// Takes its next change if that starts at line `to` of the base or before,
+    /// and says where in the base it ends.
+    fn take(&mut self, to: usize) -> Option<usize> {
+        let (old, new) = self.changes.next_if(|(old, _)| old.start <= to)?;
+        self.same_from = (old.end, new.end);
+        Some(old.end)
+    }
+
+    /// Where line `at` of the base is here: a line before its next change.
+    fn line(&self, at: usize) -> usize {
+        let (base, here) = self.same_from;
+        here + at - base
+    }
+}
+
 /// Changes that overlap or touch are one clash, unless both sides made the same.
 fn merge(parts: &mut Parts, base: &str, mine: &str, theirs: &str) -> Result<()> {
-    let mut ours = changes(base, mine)?.into_iter().peekable();
-    let mut others = changes(base, theirs)?.into_iter().peekable();
-    let (base, mine, theirs) = (lines(base), lines(mine), lines(theirs));
-    // How far each version is done.
-    let (mut base_done, mut mine_done, mut theirs_done) = (0, 0, 0);
-    loop {
-        let starts = [ours.peek(), others.peek()];
-        let Some(from) = starts.into_iter().flatten().map(|c| c.from).min() else {
-            break;
-        };
-        parts.agree(&base[base_done..from]);
-        let mine_from = mine_done + from - base_done;
-        let theirs_from = theirs_done + from - base_done;
+    let (mut ours, mut others) = (Side::new(base, mine)?, Side::new(base, theirs)?);
+    let base = lines(base);
+    let mut done = 0;
+    while let Some(from) = [ours.next_start(), others.next_start()]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        parts.agree(&base[done..from]);
+        let (at, theirs_at) = (ours.line(from), others.line(from));
+        let (mut is_ours, mut is_theirs) = (false, false);
         let mut to = from;
-        let (mut last_ours, mut last_other) = (None, None);
         loop {
-            if let Some(change) = ours.next_if(|c| c.from <= to) {
-                to = to.max(change.to);
-                last_ours = Some(change);
-            } else if let Some(change) = others.next_if(|c| c.from <= to) {
-                to = to.max(change.to);
-                last_other = Some(change);
+            if let Some(end) = ours.take(to) {
+                is_ours = true;
+                to = to.max(end);
+            } else if let Some(end) = others.take(to) {
+                is_theirs = true;
+                to = to.max(end);
             } else {
                 break;
             }
         }
-        // After its last change, a side has the same lines as `base`.
-        let end = |last: &Option<Change>, start: usize| match last {
-            Some(change) => change.new_to + to - change.to,
-            None => start + to - from,
-        };
-        mine_done = end(&last_ours, mine_from);
-        theirs_done = end(&last_other, theirs_from);
-        base_done = to;
-        let ours = &mine[mine_from..mine_done];
-        let others = &theirs[theirs_from..theirs_done];
-        if last_ours.is_none() {
-            parts.agree(others);
-        } else if last_other.is_none() || ours == others {
-            parts.agree(ours);
+        let mine = &ours.lines[at..ours.line(to)];
+        let theirs = &others.lines[theirs_at..others.line(to)];
+        if !is_ours {
+            parts.agree(theirs);
+        } else if !is_theirs || mine == theirs {
+            parts.agree(mine);
         } else {
-            parts.clash(ours, others, mine_from, theirs_from);
+            parts.clash(mine, theirs, at, theirs_at);
         }
+        done = to;
     }
-    parts.agree(&base[base_done..]);
+    parts.agree(&base[done..]);
     Ok(())
 }
 
@@ -176,61 +180,127 @@ fn merge(parts: &mut Parts, base: &str, mine: &str, theirs: &str) -> Result<()> 
 /// they overlap its own. Unlike in `parts`, changes may touch: a paragraph can
 /// come back above one that was edited. What `mine` already has isn't repeated.
 pub fn also(base: &str, mine: &str, other: &str) -> Result<Option<String>> {
-    // A last line is the same line with and without a line break, which one gets
-    // when another is added below it.
-    let is_crlf = [base, mine, other].iter().any(|text| text.contains("\r\n"));
-    let ending = if is_crlf { "\r\n" } else { "\n" };
-    let is_open = |text: &str| !text.is_empty() && !text.ends_with('\n');
-    let close = |text: &str| format!("{text}{}", if is_open(text) { ending } else { "" });
-    let is_same_end = is_open(base) == is_open(mine) && base.lines().last() == mine.lines().last();
-    let stays_open = is_open(if is_same_end { other } else { mine });
-    let (base, mine, other) = (close(base), close(mine), close(other));
-    let Some(mut text) = also_closed(&base, &mine, &other)? else {
-        return Ok(None);
+    let closed = Closed::new(base, mine, other);
+    let text = also_closed(&closed.base, &closed.mine, &closed.other)?;
+    Ok(text.map(|text| closed.reopen(text)))
+}
+
+/// The same, with clashes for the changes that do overlap.
+pub fn also_or_clash(base: &str, mine: &str, other: &str) -> Result<Vec<Part>> {
+    let closed = Closed::new(base, mine, other);
+    let (base, mine, other) = (&*closed.base, &*closed.mine, &*closed.other);
+    let clear = only_beside(base, mine, other)?;
+    let mut parts = match also_closed(base, mine, &clear)? {
+        Some(mine) => parts(Some(&clear), &mine, other)?,
+        None => parts(Some(base), mine, other)?,
     };
-    if stays_open && text.ends_with(ending) {
-        text.truncate(text.len() - ending.len());
+    if let Some(Part::Agreed { text }) = parts.last_mut() {
+        *text = closed.reopen(std::mem::take(text));
     }
-    Ok(Some(text))
+    Ok(parts)
+}
+
+/// Texts that all end in a line break.
+struct Closed {
+    base: String,
+    mine: String,
+    other: String,
+    ending: &'static str,
+    stays_open: bool,
+}
+
+impl Closed {
+    fn new(base: &str, mine: &str, other: &str) -> Self {
+        // A last line is the same line with and without a line break, which one gets
+        // when another is added below it.
+        let is_crlf = [base, mine, other].iter().any(|text| text.contains("\r\n"));
+        let ending = if is_crlf { "\r\n" } else { "\n" };
+        let is_open = |text: &str| !text.is_empty() && !text.ends_with('\n');
+        let close = |text: &str| format!("{text}{}", if is_open(text) { ending } else { "" });
+        let is_same_end =
+            is_open(base) == is_open(mine) && base.lines().last() == mine.lines().last();
+        let stays_open = is_open(if is_same_end { other } else { mine });
+        Self {
+            base: close(base),
+            mine: close(mine),
+            other: close(other),
+            ending,
+            stays_open,
+        }
+    }
+
+    fn reopen(&self, mut text: String) -> String {
+        if self.stays_open && text.ends_with(self.ending) {
+            text.truncate(text.len() - self.ending.len());
+        }
+        text
+    }
+}
+
+/// Lines of a text, and what a changed version has in their place.
+struct Edit<'a> {
+    at: Range<usize>,
+    new: Vec<&'a str>,
+}
+
+impl Edit<'_> {
+    fn overlaps(&self, other: &Self) -> bool {
+        (self.at.start < other.at.end && other.at.start < self.at.end) || self.at == other.at
+    }
+
+    /// Whether making this one also makes `other`: they are the same, or what
+    /// `other` only adds is at either end of what this one puts there.
+    fn includes(&self, other: &Self) -> bool {
+        (self.at == other.at && self.new == other.new)
+            || (other.at.is_empty()
+                && ((self.at.start == other.at.start && self.new.starts_with(&other.new))
+                    || (self.at.end == other.at.end && self.new.ends_with(&other.new))))
+    }
+}
+
+fn edits<'a>(old: &str, new: &'a str) -> Result<Vec<Edit<'a>>> {
+    let changes = changes(old, new)?.into_iter();
+    let new = lines(new);
+    let edits = changes.map(|(at, by)| Edit {
+        at,
+        new: new[by].to_vec(),
+    });
+    Ok(edits.collect())
+}
+
+/// `base` with these edits, from top to bottom, made in it.
+fn edited(base: &str, edits: &[Edit]) -> String {
+    let base = lines(base);
+    let mut kept: Vec<&str> = Vec::new();
+    let mut done = 0;
+    for edit in edits {
+        kept.extend(&base[done..edit.at.start]);
+        kept.extend(&edit.new);
+        done = edit.at.end;
+    }
+    kept.extend(&base[done..]);
+    kept.concat()
+}
+
+/// `base` with only those changes to `other` that don't overlap those to `mine`.
+fn only_beside(base: &str, mine: &str, other: &str) -> Result<String> {
+    let (ours, mut others) = (edits(base, mine)?, edits(base, other)?);
+    others.retain(|other| !ours.iter().any(|our| our.overlaps(other)));
+    Ok(edited(base, &others))
 }
 
 fn also_closed(base: &str, mine: &str, other: &str) -> Result<Option<String>> {
-    let (ours, others) = (changes(base, mine)?, changes(base, other)?);
-    let (base, mine, other) = (lines(base), lines(mine), lines(other));
-    let ours: Vec<_> = ours
+    let (mut all, mut others) = (edits(base, mine)?, edits(base, other)?);
+    others.retain(|other| !all.iter().any(|our| our.includes(other)));
+    if others
         .iter()
-        .map(|c| (c.from, c.to, &mine[c.new_from..c.new_to]))
-        .collect();
-    let mut all = ours.clone();
-    for change in &others {
-        let (from, to) = (change.from, change.to);
-        let new = &other[change.new_from..change.new_to];
-        let mut is_done = false;
-        for &(our_from, our_to, our_new) in &ours {
-            let is_insert = from == to;
-            if (our_from, our_to, our_new) == (from, to, new)
-                || (is_insert && our_from == from && our_new.starts_with(new))
-                || (is_insert && our_to == to && our_new.ends_with(new))
-            {
-                is_done = true;
-            } else if (our_from < to && from < our_to) || (our_from, our_to) == (from, to) {
-                return Ok(None);
-            }
-        }
-        if !is_done {
-            all.push((from, to, new));
-        }
+        .any(|other| all.iter().any(|our| our.overlaps(other)))
+    {
+        return Ok(None);
     }
-    all.sort_by_key(|&(from, to, _)| (from, to));
-    let mut kept: Vec<&str> = Vec::new();
-    let mut done = 0;
-    for (from, to, new) in all {
-        kept.extend(&base[done..from]);
-        kept.extend(new);
-        done = to;
-    }
-    kept.extend(&base[done..]);
-    Ok(Some(kept.concat()))
+    all.extend(others);
+    all.sort_by_key(|edit| (edit.at.start, edit.at.end));
+    Ok(Some(edited(base, &all)))
 }
 
 /// What was the last line may not end in a line break, and gets one if lines follow.
@@ -250,6 +320,20 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn only_changes_that_overlap_clash() {
+        let agreed = |text: &str| Part::Agreed { text: text.into() };
+        let clash = Part::Clash {
+            mine: "1\n".into(),
+            theirs: "i\n".into(),
+            at: 0,
+            theirs_at: 0,
+        };
+        // The second change is right above one of `mine`.
+        let parts = also_or_clash("a\nb\nc\nd", "1\nb\nc\nD", "i\nb\nC\nd").unwrap();
+        assert_eq!(parts, [clash, agreed("b\nC\nD")]);
+    }
 
     #[test]
     fn changes_are_made_beside_others_but_not_over_them() {

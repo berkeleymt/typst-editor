@@ -15,7 +15,7 @@ export { expect }
 export const LOADING = { timeout: 90_000 }
 
 /** Fails with what the server said unless it answered that all is well. */
-async function ok(answer: Promise<APIResponse>): Promise<APIResponse> {
+async function ok(answer: APIResponse | Promise<APIResponse>): Promise<APIResponse> {
   const response = await answer
   expect(response.ok(), await response.text()).toBe(true)
   return response
@@ -25,7 +25,7 @@ async function ok(answer: Promise<APIResponse>): Promise<APIResponse> {
 export const canType = (page: Page) =>
   page.locator('.cm-content').evaluate((dom) => {
     const { view } = (dom as unknown as { cmTile: { view: import('@codemirror/view').EditorView } }).cmTile
-    const lines = [...dom.querySelectorAll('.cm-line:not(.cm-diff-removed, .cm-diff-note)')]
+    const lines = [...dom.querySelectorAll('.cm-line:not(.cm-diff-removed, .cm-diff-note, .cm-diff-file)')]
     return lines.every((line) => view.state.update({ changes: { from: view.posAtDOM(line), insert: 'x' } }).docChanged)
   })
 
@@ -78,6 +78,11 @@ export class Person {
     this.vim = true
   }
 
+  /** Has the pages loaded from now on see a Mac, where shortcuts use ⌘. */
+  async useMac() {
+    await this.page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  }
+
   /** Turns vim keys on or off while a file is open. */
   async toggleVim() {
     await this.page.getByRole('button', { name: 'Editor settings' }).click()
@@ -89,6 +94,27 @@ export class Person {
   async open(path: string) {
     await this.page.goto(this.session.link(path))
     await this.content.waitFor()
+  }
+
+  /** Loads the workspace showing every uncommitted change, scrolled to this file's. */
+  async showChanges(path: string) {
+    await this.page.goto(`${new URL(this.page.url()).pathname}?file=${path}&changes=${path}`)
+  }
+
+  /** Changes these files as an upload does, and shows the changes from the first of them on. */
+  async makeChanges(files: Record<string, string>) {
+    for (const [path, text] of Object.entries(files)) await this.replace(path, text)
+    const [first] = Object.keys(files)
+    await this.showChanges(first)
+    // The others can be too far down to be there.
+    await expect(this.page.getByRole('link', { name: `Edit file ${first}` })).toBeVisible()
+    await expect(this.page.getByText('Loading…')).toHaveCount(0)
+  }
+
+  /** The same, once every changed file has connected and can be typed in. */
+  async editChanges(files: Record<string, string>) {
+    await this.makeChanges(files)
+    await expect.poll(() => canType(this.page)).toBe(true)
   }
 
   /** Moves to another file without loading the page again, so it works offline. */
@@ -105,11 +131,11 @@ export class Person {
     await this.content.waitFor()
   }
 
-  /** The open file's text, without the names shown at other people's cursors. */
+  /** The open file's text. */
   text(): Promise<string> {
     return this.content.evaluate((content) => {
       const copy = content.cloneNode(true) as HTMLElement
-      copy.querySelectorAll('.cm-ySelectionCaret').forEach((caret) => caret.remove())
+      copy.querySelectorAll('.cm-conflictButtons').forEach((buttons) => buttons.remove())
       return [...copy.querySelectorAll('.cm-line')].map((line) => line.textContent).join('\n')
     })
   }
@@ -118,7 +144,7 @@ export class Person {
   markedLines(): Promise<string[]> {
     return this.content.evaluate((content) => {
       const lines = [...content.querySelectorAll('.cm-line')].map((line) => line.getBoundingClientRect())
-      return [...document.querySelectorAll('.cm-changeGutter .cm-change')].map((mark) => {
+      return [...document.querySelectorAll('.cm-diff-numbers .cm-change')].map((mark) => {
         const { top, bottom } = mark.parentElement!.getBoundingClientRect()
         const line = lines.findIndex((box) => box.top < (top + bottom) / 2 && box.bottom > (top + bottom) / 2)
         return `${line + 1} ${mark.classList[1].replace('cm-change-', '')}`
@@ -128,16 +154,14 @@ export class Person {
 
   /** Clicks the nth mark in the gutter, counting from 1. */
   async clickMark(n: number) {
-    await this.page.locator('.cm-changeGutter .cm-change').nth(n - 1).click()
+    await this.page.locator('.cm-diff-numbers .cm-change').nth(n - 1).click()
   }
 
   /** What an opened change shows was there before, and the new lines it points out. */
   openedChange(): Promise<{ before: string[]; after: string[] }> {
     return this.content.evaluate((content) => {
-      const copy = content.cloneNode(true) as HTMLElement
-      copy.querySelectorAll('.cm-ySelectionCaret').forEach((caret) => caret.remove())
-      const texts = (selector: string) => [...copy.querySelectorAll(selector)].map((line) => line.textContent)
-      return { before: texts('.cm-oldLine'), after: texts('.cm-newLine') }
+      const texts = (selector: string) => [...content.querySelectorAll(selector)].map((line) => line.textContent)
+      return { before: texts('.cm-diff-removed'), after: texts('.cm-diff-added') }
     })
   }
 
@@ -148,18 +172,20 @@ export class Person {
   }
 
   /** Types at the end of a line, one key at a time. */
-  async typeAtEndOf(line: number, text: string) {
-    await this.goToEndOf(line)
-    if (this.vim) await this.page.keyboard.press('A')
-    await this.type(text)
-    if (this.vim) await this.page.keyboard.press('Escape')
+  typeAtEndOf(line: number, text: string) {
+    return this.appendTo(line, () => this.type(text))
   }
 
   /** Puts this in at the end of a line all at once. Undo takes typing back in parts if it paused on the way. */
-  async insertAtEndOf(line: number, text: string) {
+  insertAtEndOf(line: number, text: string) {
+    return this.appendTo(line, () => this.page.keyboard.insertText(text))
+  }
+
+  /** Writes at the end of a line, in insert mode where there are vim keys. */
+  private async appendTo(line: number, write: () => Promise<void>) {
     await this.goToEndOf(line)
     if (this.vim) await this.page.keyboard.press('A')
-    await this.page.keyboard.insertText(text)
+    await write()
     if (this.vim) await this.page.keyboard.press('Escape')
   }
 
@@ -222,8 +248,8 @@ export class Person {
 
   /** The list of what isn't committed, which the button at the top opens once there is something. */
   async openChanges() {
-    await this.page.getByRole('button', { name: /uncommitted changes?$/ }).click()
-    return this.page.getByRole('dialog', { name: 'Changes', exact: true })
+    await this.page.getByRole('button', { name: /uncommitted changes?, history$/ }).click()
+    return this.page.getByRole('group', { name: 'Changes', exact: true })
   }
 
   /** Commits these files to the default branch, or every changed file if none are named. */
@@ -259,19 +285,19 @@ export class Person {
     return (await response.json()).commit
   }
 
-  /** Waits until the file conflicts with main, and keeps one side. */
+  /** Waits until the file conflicts with main, and keeps one side. For several files, main's versions first: rebasing is for all of them. */
   async settle(path: string, keep: 'mine' | 'theirs') {
     const { request } = this.context
-    let shown: { mine_version: string; theirs_version: string } | undefined
     await expect
       .poll(async () => {
         const session = await (await request.get(this.session.api)).json()
-        shown = session.conflicts.find((conflict: { path: string }) => conflict.path === path)
-        return shown
+        return [...session.conflicts, ...session.unsettled].some((conflict: { path: string }) => conflict.path === path)
       })
-      .toBeDefined()
-    const { mine_version, theirs_version } = shown!
-    await ok(request.post(`${this.session.api}/resolve`, { data: { path, keep, mine_version, theirs_version } }))
+      .toBe(true)
+    const mine = await request.get(`${this.session.api}/files/${path}`)
+    await ok(request.post(`${this.session.api}/rebase`, { data: {} }))
+    if (keep === 'mine' && mine.ok()) await this.replace(path, await mine.body())
+    await ok(request.post(`${this.session.api}/settle`, { data: { path, keep: keep === 'mine' ? 'current' : 'theirs' } }))
   }
 
   /** Replaces the whole file through the API, as an upload does. */
@@ -317,12 +343,18 @@ export class Person {
     await ok(this.context.request.delete(`${this.session.api}/files/${path}`))
   }
 
+  /** The id of each of these files. */
+  async idsOf(...paths: string[]): Promise<Map<string, string>> {
+    const { files } = (await (await ok(this.context.request.get(this.session.api))).json()) as { files: { id: string; path: string }[] }
+    return new Map(paths.map((path) => [path, files.find((file) => file.path === path)!.id]))
+  }
+
   /** The file as the server has saved it to the session, or null while it has no such file. */
   async savedText(path: string): Promise<string | null> {
     // Not an error: one would end `expect.poll` instead of having it look again.
     const response = await this.context.request.get(`${this.session.api}/files/${path}`)
     if (response.status() === 404) return null
-    return (await ok(Promise.resolve(response))).text()
+    return (await ok(response)).text()
   }
 
   /** The texts this page shows because they couldn't be sent, each in its file's tab. */
@@ -476,11 +508,17 @@ export async function tick(changes: Locator, path: string) {
   await expect(box).toBeChecked({ checked: !wasOn })
 }
 
-/** What a line says, without the names at colleagues' cursors in it. */
-export const withoutNames = (text: string) => text.replace(/\u2060+[^\u2060]+\u2060+/g, '')
+/** Matches a line that says just this. */
+export const saying = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 
-/** Matches a line that says this, whoever's cursor is at either end of it. */
-export function saying(text: string) {
-  const name = '(\\u2060+[^\\u2060]+\\u2060+)?'
-  return new RegExp(`^${name}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${name}$`)
+/** Whose cursor is in a line. */
+export async function namesIn(line: Locator) {
+  const { y, height } = (await line.boundingBox())!
+  return line.page().locator('.cm-colleagueRow').evaluateAll(
+    (cursors, [top, bottom]) => cursors.filter((cursor) => {
+      const box = cursor.getBoundingClientRect()
+      return box.top < bottom && box.bottom > top
+    }).map((cursor) => cursor.textContent),
+    [y, y + height],
+  )
 }
