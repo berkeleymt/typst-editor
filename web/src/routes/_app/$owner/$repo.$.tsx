@@ -481,7 +481,7 @@ function Workspace({ slug }: { slug: string }) {
   // Everyone else here, and the files they have open.
   const { data: me } = useSuspenseQuery(meQuery)
   const present = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.getPeople() ?? nobody)
-  const others = useMemo(() => present.filter((p) => p.id !== me?.id).map((p) => ({ id: p.id, name: p.name, avatarUrl: p.avatar_url, paths: joined?.files.flatMap(({ id, path }) => (p.files.includes(id) ? path : [])) ?? [] })), [present, me, joined])
+  const others = useMemo(() => present.filter((p) => p.id !== me?.id).map((p) => ({ id: p.id, name: p.name, avatar_url: p.avatar_url, paths: joined?.files.flatMap(({ id, path }) => (p.files.includes(id) ? path : [])) ?? [] })), [present, me, joined])
   const people = useMemo(() => {
     const byPath = new Map<string, Person[]>()
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])

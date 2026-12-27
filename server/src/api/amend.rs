@@ -132,7 +132,7 @@ pub async fn amend<T: Send + 'static>(
             let ids = repo.run(move |r| Ok(ids_at(&open.file_ids(r)?, &path)));
             let ids = ids.await?;
             let authors = db::authors_of(&db, session, Some(&ids)).await?;
-            let edited_by = authors.into_iter().map(|(_, name, _)| name).collect();
+            let edited_by = authors.into_iter().map(|author| author.name).collect();
             settled.push((settles, ids, edited_by));
         }
         // Before anything is kept, and not after the files are replaced: failing
@@ -251,7 +251,7 @@ async fn changed_since(
     let mut all = Vec::new();
     for (path, mut edited_by) in changed.await? {
         let id = files.find(&path);
-        for (_, name, _) in db::authors_of(db, session, Some(id.as_slice())).await? {
+        for db::Author { name, .. } in db::authors_of(db, session, Some(id.as_slice())).await? {
             if !edited_by.contains(&name) {
                 edited_by.push(name);
             }

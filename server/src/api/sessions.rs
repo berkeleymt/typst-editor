@@ -109,6 +109,7 @@ struct SessionFile {
 struct Editor {
     id: String,
     name: String,
+    avatar_url: Option<String>,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -128,8 +129,12 @@ async fn editors_of(
     files: Option<&[Uuid]>,
 ) -> Result<Vec<Editor>, ApiError> {
     let authors = db::authors_of(db, session_id, files).await?;
-    let editors = authors.into_iter();
-    Ok(editors.map(|(id, name, _)| Editor { id, name }).collect())
+    let editors = authors.into_iter().map(|author| Editor {
+        id: author.id,
+        name: author.name,
+        avatar_url: author.avatar_url,
+    });
+    Ok(editors.collect())
 }
 
 async fn show_session(

@@ -1,4 +1,4 @@
-export type Person = { id: string; name: string; avatarUrl?: string | null }
+export type Person = { id: string; name: string; avatar_url?: string | null }
 
 // Eight well-spread hues, so two people are rarely a near match.
 const HUES = [25, 62, 105, 152, 195, 258, 305, 350]

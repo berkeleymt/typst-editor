@@ -43,7 +43,7 @@ const initials = (name: string) =>
 export function Avatar({ person, size = 20 }: { person: Person; size?: number }) {
   return (
     <span role="img" aria-label={person.name} {...stylex.props(styles.base, styles.avatar(size, personColor(person.id)))}>
-      {person.avatarUrl ? <img src={person.avatarUrl} alt="" {...stylex.props(styles.image)} /> : <span {...stylex.props(styles.initials)}>{initials(person.name)}</span>}
+      {person.avatar_url ? <img src={person.avatar_url} alt="" {...stylex.props(styles.image)} /> : <span {...stylex.props(styles.initials)}>{initials(person.name)}</span>}
     </span>
   )
 }

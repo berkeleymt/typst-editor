@@ -4,4 +4,4 @@
  * Who did something in the workspace's history. `id` is set when the name
  * in git belongs to someone who has signed in here.
  */
-export type LogAuthor = { id: string | null, name: string, };
+export type LogAuthor = { id: string | null, name: string, avatar_url: string | null, };

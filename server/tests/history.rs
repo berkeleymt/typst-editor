@@ -422,7 +422,10 @@ async fn the_workspace_has_one_history() {
     let title = &entries[0];
     assert_eq!(title["id"], remote.head().to_string());
     assert_eq!(title["parent"], edited.to_string());
-    assert_eq!(title["author"], json!({ "id": ada_id, "name": "Ada" }));
+    assert_eq!(
+        title["author"],
+        json!({ "id": ada_id, "name": "Ada", "avatar_url": null })
+    );
     assert_eq!(
         title["files"],
         json!([{ "path": "main.typ", "kind": "modified" }])
@@ -442,7 +445,7 @@ async fn the_workspace_has_one_history() {
     );
     assert_eq!(
         find("Add chapters")["author"],
-        json!({ "id": null, "name": "Outsider" })
+        json!({ "id": null, "name": "Outsider", "avatar_url": null })
     );
     assert_eq!(find("Initial files")["parent"], Value::Null);
     let one = ada.get(&format!("/api/w/docs/log/{}", remote.head())).await;
@@ -457,7 +460,7 @@ async fn the_workspace_has_one_history() {
     assert_eq!(saved[0]["id"], dropped["saved"]);
     assert_eq!(
         saved[0]["author"],
-        json!({ "id": grace_id, "name": "Grace" })
+        json!({ "id": grace_id, "name": "Grace", "avatar_url": null })
     );
     assert_eq!(saved[0]["files"][0]["path"], "chapters/one.typ");
     assert_eq!(saved[0]["session"], session.id);
@@ -559,10 +562,10 @@ async fn the_workspace_has_one_history() {
     assert_eq!(
         reader.get("/api/w/docs/log/people").await.json(),
         json!([
-            { "id": ada_id, "name": "Ada" },
-            { "id": grace_id, "name": "Grace" },
-            { "id": null, "name": "Outsider" },
-            { "id": null, "name": "Someone Else" },
+            { "id": ada_id, "name": "Ada", "avatar_url": null },
+            { "id": grace_id, "name": "Grace", "avatar_url": null },
+            { "id": null, "name": "Outsider", "avatar_url": null },
+            { "id": null, "name": "Someone Else", "avatar_url": null },
         ])
     );
 

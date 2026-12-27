@@ -206,6 +206,10 @@ impl Oidc {
     }
 }
 
+/// Starts the one `groups` entry that isn't a permission: the address of the
+/// person's Discord avatar, which Dex has no claim for.
+const AVATAR_PREFIX: &str = "discord:avatar:";
+
 /// Reads the claims we use from an ID token that has already been verified.
 fn user_claims(id_token: &CoreIdToken) -> Result<UserClaims> {
     #[derive(Deserialize)]
@@ -214,7 +218,6 @@ fn user_claims(id_token: &CoreIdToken) -> Result<UserClaims> {
         name: Option<String>,
         preferred_username: Option<String>,
         email: Option<String>,
-        picture: Option<String>,
         #[serde(default)]
         groups: Vec<String>,
     }
@@ -222,6 +225,10 @@ fn user_claims(id_token: &CoreIdToken) -> Result<UserClaims> {
     let jwt = id_token.to_string();
     let payload = jwt.split('.').nth(1).context("malformed ID token")?;
     let p: Payload = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+    let (avatars, groups): (Vec<_>, Vec<_>) = p
+        .groups
+        .into_iter()
+        .partition(|group| group.starts_with(AVATAR_PREFIX));
     Ok(UserClaims {
         name: p
             .name
@@ -230,7 +237,9 @@ fn user_claims(id_token: &CoreIdToken) -> Result<UserClaims> {
             .unwrap_or_else(|| p.sub.clone()),
         id: p.sub,
         email: p.email,
-        avatar_url: p.picture,
-        groups: p.groups,
+        avatar_url: avatars
+            .first()
+            .map(|entry| entry[AVATAR_PREFIX.len()..].to_owned()),
+        groups,
     })
 }
