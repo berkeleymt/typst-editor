@@ -374,10 +374,13 @@ function Workspace({ slug }: { slug: string }) {
 
   // Back, Forward, a reload and links from elsewhere all come here. The steps written above show their tab already.
   const step = useRouterState({ select: (state) => state.resolvedLocation })
-  const visitStep = useEffectEvent(() => {
+  function isStepShown() {
     const { location } = router.history
-    if (!step || step.state.__TSR_key !== location.state.__TSR_key || step.publicHref !== location.href) return
-    const { tab: id } = location.state
+    return step?.state.__TSR_key === location.state.__TSR_key && step?.publicHref === location.href
+  }
+  const visitStep = useEffectEvent(() => {
+    if (!isStepShown()) return
+    const { tab: id } = router.history.location.state
     const isArriving = !hasVisited.current
     hasVisited.current = true
     if (isArriving && !asked) return void (list.active && writeStep(list.active, visitOf, true))
@@ -538,7 +541,8 @@ function Workspace({ slug }: { slug: string }) {
     const before = list.active
     list.locate(locate)
     const { active } = list
-    if (before && active && hrefTo(before.address) !== hrefTo(active.address)) writeStep(active, visitOf, true)
+    // A step that is still loading stays: `visitStep` gives it the name of now.
+    if (isStepShown() && before && active && hrefTo(before.address) !== hrefTo(active.address)) writeStep(active, visitOf, true)
   })
   useEffect(() => nameTabs(), [kept, locate])
   const { data: uses } = useQuery({ ...usesQuery(at ?? '', files ?? []), enabled: !!at && !!files })
