@@ -5,10 +5,11 @@ import { logEntryQuery } from '@/lib/history'
 import { nameOf, parentOf } from '@/lib/paths'
 import { allTabs, type Tabs } from '@/lib/tabs'
 import type { OpenTab } from '@/ui/file-tabs'
+import type { ChangeKind } from '@/ui/file-tree'
 import { GitCommitHorizontal, History, Search } from '@/ui/icons'
 
-/** How each tab looks in the row. `changed` has the files that aren't committed. */
-export function useOpenTabs(slug: string, tabs: Tabs, changed: { has: (path: string) => boolean }, hrefOf: (address: Address) => string): OpenTab[] {
+/** How each tab looks in the row. `changes` has the files that aren't committed. */
+export function useOpenTabs(slug: string, tabs: Tabs, changes: Map<string, ChangeKind>, hrefOf: (address: Address) => string): OpenTab[] {
   const all = allTabs(tabs)
   const paths = new Set(all.flatMap(({ address: { show } }) => (show.kind === 'file' ? show.path : [])))
   const commits = [...new Set(all.flatMap(({ address: { commit, show } }) => (commit !== 'now' && show.kind === 'changes' ? commit : [])))]
@@ -25,6 +26,6 @@ export function useOpenTabs(slug: string, tabs: Tabs, changed: { has: (path: str
     const name = nameOf(show.path)
     const isShared = [...paths].some((path) => path !== show.path && nameOf(path) === name)
     const detail = [isShared && (parentOf(show.path) || '/'), commit !== 'now' && commit.slice(0, 7)].filter(Boolean).join(' ')
-    return { ...tab, name, detail, isChanged: commit === 'now' && changed.has(show.path) }
+    return { ...tab, name, detail, change: commit === 'now' ? changes.get(show.path) : undefined }
   })
 }

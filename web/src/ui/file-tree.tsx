@@ -117,7 +117,8 @@ class RowLayout<T> extends ListLayout<T, RowOptions> {
 }
 
 export type ChangeKind = 'added' | 'modified' | 'deleted' | 'renamed' | 'conflict'
-const marks = {
+/** How each is told, in the tree and on the tabs. */
+export const marks = {
   added: { letter: 'A', name: 'added', style: styles.added },
   modified: { letter: 'M', name: 'changed', style: styles.modified },
   deleted: { letter: 'D', name: 'deleted', style: styles.removed },
