@@ -1,4 +1,5 @@
 # Development dependencies: `docker compose up -d`.
+# Ports are open to this computer only: the passwords here are public.
 services:
   postgres:
     image: postgres:17
@@ -7,7 +8,7 @@ services:
       POSTGRES_PASSWORD: typst
       POSTGRES_DB: typst
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres:/var/lib/postgresql/data
 
@@ -15,7 +16,7 @@ services:
     image: ghcr.io/dexidp/dex:v2.44.0
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     ports:
-      - "5556:5556"
+      - "127.0.0.1:5556:5556"
     volumes:
       - ./dev/dex.yaml:/etc/dex/config.yaml:ro
 
@@ -25,7 +26,7 @@ services:
     image: ghcr.io/dexidp/dex:v2.44.0
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     ports:
-      - "5557:5557"
+      - "127.0.0.1:5557:5557"
     volumes:
       - ./dev/dex-e2e.yaml:/etc/dex/config.yaml:ro
 

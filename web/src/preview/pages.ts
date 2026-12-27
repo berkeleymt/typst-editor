@@ -9,6 +9,8 @@ import { fetchKept } from '@/lib/kept'
 
 import type { DrawnPage, Pages } from './protocol'
 
+/** What the renderer's SVG ends with. A link can have `<script` in it, but never a bare quote. */
+const SCRIPT = '<script type="text/javascript">'
 const PAGE = '<g class="typst-page"'
 
 /** A 53-bit hash (cyrb53) and the length. The browser's own hashes only work over HTTPS. */
@@ -44,8 +46,8 @@ export class PageDrawer {
     const renderer = await this.load()
     const svg = await renderer.renderSvg({ artifactContent: vector, format: 'vector' })
     // `<svg …>`, what the pages share, each page, then a script we don't use.
-    const [head, ...pages] = svg.split(PAGE)
-    if (pages.length > 0) pages.push(pages.pop()!.replace(/<script[^]*$/, ''))
+    const [drawn] = svg.split(SCRIPT)
+    const [head, ...pages] = drawn.split(PAGE)
 
     const keys = new Map<string, string>()
     const order: string[] = []

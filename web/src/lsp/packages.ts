@@ -1,10 +1,8 @@
 /** Downloads Universe packages for tinymist, which can't fetch or unpack them itself. */
 import type { Spec } from '@/typst/files'
 
-const text = (bytes: Uint8Array) => {
-  const end = bytes.indexOf(0)
-  return new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end))
-}
+/** Shorter texts are filled up with zeros. */
+const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).split('\0')[0]
 
 /** The regular files in a tar archive. */
 function* untar(archive: Uint8Array): Generator<[string, Uint8Array]> {

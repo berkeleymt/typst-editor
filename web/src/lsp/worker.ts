@@ -19,12 +19,13 @@ export type Refresh = { refresh: string[]; files: string[] }
 /** The text of a file the editor closed, saved or not. */
 export type Closed = { closed: { uri: string; text: string } }
 
-const ROOT = 'file:///w/'
+const ROOT = '/w/'
 type Rpc = { jsonrpc: '2.0'; id?: number | string; method?: string; params?: unknown; result?: unknown; error?: unknown }
 
 let filesUrl = ''
 let workspaceFiles = new Set<string>()
 let server: TinymistLanguageServer
+/** The files tinymist wants to hear about, by their path from the root. */
 const watched = new Set<string>()
 /** Files whose text came from an editor that closed. tinymist may use them without asking to watch them. */
 const given = new Set<string>()
@@ -41,8 +42,33 @@ const isError = (value: unknown): value is { code: number; message: string } =>
   typeof (value as { code?: unknown }).code === 'number' &&
   typeof (value as { message?: unknown }).message === 'string'
 
-/** The path of a file URI from the root, as we name it. */
+/** The path from the root of a file URI from the page. */
 const pathOf = (uri: string) => decodeURIComponent(new URL(uri).pathname)
+
+/**
+ * The URI to give tinymist for a path. In WebAssembly it doesn't decode the path
+ * of a `file:` URI, but it does decode an `untitled:` one, which it puts in a
+ * folder of its own: the `..` leads out of that.
+ */
+const toTinymist = (path: string) => `untitled:..${encodePath(path)}`
+
+/** What tinymist calls a path: in WebAssembly it doesn't encode it first, so a `#` or `%` stays as it is. */
+const writtenByTinymist = (path: string) => new URL(`file://${path}`).href
+
+/** The path a URI from tinymist stands for. */
+function fromTinymist(uri: string) {
+  const path = uri.slice('file://'.length).replace(/(%[\da-f]{2})+/gi, (encoded) => {
+    try {
+      return decodeURIComponent(encoded)
+    } catch {
+      return encoded
+    }
+  })
+  if (workspaceFiles.has(path.slice(ROOT.length)) && writtenByTinymist(path) === uri) return path
+  // A name can itself have something like `%20` in it.
+  const literal = [...workspaceFiles].find((file) => file.includes('%') && writtenByTinymist(ROOT + file) === uri)
+  return literal === undefined ? path : ROOT + literal
+}
 
 function base64(bytes: Uint8Array) {
   let binary = ''
@@ -50,19 +76,20 @@ function base64(bytes: Uint8Array) {
   return btoa(binary)
 }
 
-async function read(uri: string) {
-  const path = pathOf(uri)
+const contentOf = (bytes: Uint8Array) => ({ type: 'ok', content: base64(bytes) })
+
+async function read(path: string) {
   try {
     let bytes = packages.files.get(path)
     if (!bytes) {
-      if (!path.startsWith('/w/')) throw new Error('outside the workspace')
-      const response = await fetch(`${filesUrl}/${encodePath(path.slice(3))}`)
+      if (!path.startsWith(ROOT)) throw new Error('outside the workspace')
+      const response = await fetch(`${filesUrl}/${encodePath(path.slice(ROOT.length))}`)
       if (!response.ok) throw new Error(`${response.status}`)
       bytes = new Uint8Array(await response.arrayBuffer())
     }
-    return { uri, content: { type: 'ok', content: base64(bytes) } }
+    return contentOf(bytes)
   } catch (error) {
-    return { uri, content: { type: 'err', error: String(error) } }
+    return { type: 'err', error: String(error) }
   }
 }
 
@@ -71,25 +98,19 @@ const reading = new Set<Promise<void>>()
 /** How many times tinymist has asked for files. */
 let asked = 0
 
-async function sendFiles(uris: string[], isSync: boolean, texts = new Map<string, string>()) {
-  if (uris.length === 0) return
-  const inserts = await Promise.all(
-    uris.map((uri) => {
-      const text = texts.get(uri)
-      if (text === undefined) return read(uri)
-      return { uri, content: { type: 'ok', content: base64(new TextEncoder().encode(text)) } }
-    }),
-  )
+async function sendFiles(paths: string[], isSync: boolean, contentAt: (path: string) => object = read) {
+  if (paths.length === 0) return
+  const inserts = await Promise.all(paths.map(async (path) => ({ uri: toTinymist(path), content: await contentAt(path) })))
   await server.on_request('tinymist/fsChange', { inserts, removes: [], isSync })
   pump()
 }
 
 const packages = new LanguagePackages((paths) =>
-  sendFiles(paths.filter((path) => /\.(typ|toml)$/.test(path)).map(fileUri), false),
+  sendFiles(paths.filter((path) => /\.(typ|toml)$/.test(path)), false),
 )
 
 function resolvePackage(spec: Spec): string | undefined {
-  if (spec.namespace === 'local') return `/w/${localPackage(spec, (path) => workspaceFiles.has(path))}`
+  if (spec.namespace === 'local') return `${ROOT}${localPackage(spec, (path) => workspaceFiles.has(path))}`
   return spec.namespace === 'preview' ? packages.resolve(spec) : undefined
 }
 
@@ -99,16 +120,19 @@ const NEEDS_PACKAGES = new Set(['textDocument/completion', 'textDocument/definit
 /** The editor only knows plain locations, not links. */
 function toLocations(result: unknown) {
   if (!Array.isArray(result)) return result
-  return result.map((link) => ('targetUri' in link ? { uri: link.targetUri, range: link.targetSelectionRange } : link))
+  return result.map((link) => {
+    const { uri, range } = 'targetUri' in link ? { uri: link.targetUri, range: link.targetSelectionRange } : link
+    return { uri: fileUri(fromTinymist(uri)), range }
+  })
 }
 
 /** Requests tinymist makes of its client. */
 function fromServer({ id, method, params }: { id: number; method: string; params: any }) {
   let result: unknown = null
   if (method === 'tinymist/fs/watch') {
-    for (const uri of params.removes as string[]) watched.delete(uri)
-    const added = (params.inserts as string[]).filter((uri) => !watched.has(uri))
-    for (const uri of added) watched.add(uri)
+    for (const uri of params.removes as string[]) watched.delete(fromTinymist(uri))
+    const added = (params.inserts as string[]).map(fromTinymist).filter((path) => !watched.has(path))
+    for (const path of added) watched.add(path)
     if (added.length > 0) {
       asked++
       const read = sendFiles(added, true).finally(() => reading.delete(read))
@@ -122,6 +146,30 @@ function fromServer({ id, method, params }: { id: number; method: string; params
     server.on_response({ id, result })
     pump()
   })
+}
+
+/** The same message, with the file it is about named so that tinymist finds it. */
+function forTinymist(message: Rpc): Rpc {
+  const params = message.params as { textDocument?: { uri: string } } | undefined
+  if (!params?.textDocument) return message
+  const { textDocument } = params
+  return { ...message, params: { ...params, textDocument: { ...textDocument, uri: toTinymist(pathOf(textDocument.uri)) } } }
+}
+
+/**
+ * Asks until the answer needed no files that tinymist had not read yet, like
+ * imports and their imports, or packages that started to download.
+ */
+async function withFilesRead(ask: () => Promise<unknown>) {
+  await packages.settled()
+  for (let tries = 0; tries < 8; tries++) {
+    const before = asked
+    const result = await ask()
+    const downloaded = await packages.settled()
+    if (!downloaded && asked === before && reading.size === 0) return result
+    await Promise.all(reading)
+  }
+  return ask()
 }
 
 async function fromPage(message: Rpc) {
@@ -141,19 +189,7 @@ async function fromPage(message: Rpc) {
     pump()
     return result
   }
-  const waits = NEEDS_PACKAGES.has(message.method)
-  if (waits) await packages.settled()
-  let before = asked
-  let result = await ask()
-  // Answering may have needed files tinymist had not read yet, like imports
-  // and their imports, or packages that started to download.
-  for (let tries = 0; waits && tries < 8; tries++) {
-    const downloaded = await packages.settled()
-    if (!downloaded && asked === before && reading.size === 0) break
-    await Promise.all(reading)
-    before = asked
-    result = await ask()
-  }
+  let result = await (NEEDS_PACKAGES.has(message.method) ? withFilesRead(ask) : ask())
   if (message.method === 'textDocument/definition') {
     // tinymist finds nothing with the cursor right after a name at the end of a line.
     const { position, ...rest } = message.params as { position: { line: number; character: number } }
@@ -165,39 +201,42 @@ async function fromPage(message: Rpc) {
   post(isError(result) ? { jsonrpc: '2.0', id: message.id, error: result } : { jsonrpc: '2.0', id: message.id, result })
 }
 
+async function start() {
+  await quiet()
+  await init({ module_or_path: fetchKept(wasmUrl) })
+  await quiet()
+  server = new TinymistLanguageServer({
+    sendEvent: (event: number) => {
+      pendingEvents.push(event)
+      queueMicrotask(pump)
+    },
+    sendRequest: fromServer,
+    sendNotification: ({ method, params }: { method: string; params: unknown }) => {
+      // Its log is noisy and its diagnostics duplicate the preview's.
+      if (method !== 'tmLog') post({ jsonrpc: '2.0', method, params })
+    },
+    resolveFn: resolvePackage,
+  })
+}
+
+async function handle(data: string | Setup | Refresh | Closed) {
+  if (typeof data === 'string') return fromPage(forTinymist(JSON.parse(data)))
+  if ('setup' in data) {
+    filesUrl = data.setup.filesUrl
+    return start()
+  }
+  if ('closed' in data) {
+    const path = pathOf(data.closed.uri)
+    given.add(path)
+    return sendFiles([path], false, () => contentOf(new TextEncoder().encode(data.closed.text)))
+  }
+  workspaceFiles = new Set(data.files)
+  const changed = data.refresh.map((path) => ROOT + path)
+  return sendFiles(changed.filter((path) => watched.has(path) || given.has(path)), false)
+}
+
 // Messages are handled one at a time, in order, once the server is up.
 let queue: Promise<unknown> = Promise.resolve()
-self.onmessage = (event: MessageEvent<string | Setup | Refresh | Closed>) => {
-  const data = event.data
-  queue = queue
-    .then(async () => {
-      if (typeof data === 'string') return fromPage(JSON.parse(data))
-      if ('closed' in data) {
-        const { uri, text } = data.closed
-        given.add(uri)
-        return sendFiles([uri], false, new Map([[uri, text]]))
-      }
-      if ('refresh' in data) {
-        workspaceFiles = new Set(data.files)
-        const changed = new Set(data.refresh)
-        return sendFiles([...new Set([...watched, ...given])].filter((uri) => uri.startsWith(ROOT) && changed.has(pathOf(uri).slice(3))), false)
-      }
-      filesUrl = data.setup.filesUrl
-      await quiet()
-      await init({ module_or_path: fetchKept(wasmUrl) })
-      await quiet()
-      server = new TinymistLanguageServer({
-        sendEvent: (event: number) => {
-          pendingEvents.push(event)
-          queueMicrotask(pump)
-        },
-        sendRequest: fromServer,
-        sendNotification: ({ method, params }: { method: string; params: unknown }) => {
-          // Its log is noisy and its diagnostics duplicate the preview's.
-          if (method !== 'tmLog') post({ jsonrpc: '2.0', method, params })
-        },
-        resolveFn: resolvePackage,
-      })
-    })
-    .catch((error) => console.error('tinymist', error))
+self.onmessage = ({ data }: MessageEvent<string | Setup | Refresh | Closed>) => {
+  queue = queue.then(() => handle(data)).catch((error) => console.error('tinymist', error))
 }
