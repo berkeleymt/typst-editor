@@ -1,0 +1,110 @@
+diff --git a/vim.js b/vim.js
+index 3cafa6bcf0c99f2ae25a5da8936d3f29445f2d6d..7f875503fc5907b56040d45c35015ef41fc58d88 100644
+--- a/vim.js
++++ b/vim.js
+@@ -334,7 +334,6 @@ export function initVim(CM) {
+     // @ts-ignore
+     CM.off(cm.getInputField(), 'paste', getOnPasteFn(cm));
+     cm.state.vim = null;
+-    if (highlightTimeout) clearTimeout(highlightTimeout);
+   }
+ 
+   /** @arg {CodeMirrorV} cm */
+@@ -1755,6 +1754,7 @@ export function initVim(CM) {
+       getSearchState(cm).setReversed(!forward);
+       var promptPrefix = (forward) ? '/' : '?';
+       var originalQuery = getSearchState(cm).getQuery();
++      var originalOverlay = getSearchState(cm).getOverlay();
+       var originalScrollPos = cm.getScrollInfo();
+       var lastQuery = ""
+       /** @arg {string} query  @arg {boolean} ignoreCase  @arg {boolean} smartCase */
+@@ -1828,8 +1828,9 @@ export function initVim(CM) {
+             (keyName == '<BS>' && query == '')) {
+           vimGlobalState.searchHistoryController.pushInput(query);
+           vimGlobalState.searchHistoryController.reset();
+-          updateSearchQuery(cm, originalQuery?.source || "");
++          getSearchState(cm).setQuery(originalQuery);
+           clearSearchHighlight(cm);
++          if (originalOverlay) highlightSearchMatches(cm, originalOverlay.query);
+           cm.scrollTo(originalScrollPos.left, originalScrollPos.top);
+           CM.e_stop(e);
+           clearInputState(cm);
+@@ -1913,9 +1914,9 @@ export function initVim(CM) {
+         // an error, the elements don't overlap.
+         vimGlobalState.exCommandHistoryController.pushInput(input);
+         vimGlobalState.exCommandHistoryController.reset();
++        clearSearchHighlight(cm);
+         exCommandDispatcher.processCommand(cm, input);
+         if (cm.state.vim) clearInputState(cm);
+-        clearSearchHighlight(cm);
+       }
+       /**
+        * @arg {KeyboardEvent&{target:HTMLInputElement}} e
+@@ -5027,10 +5028,6 @@ export function initVim(CM) {
+   
+   /**@type {SearchStateInterface} */
+   class SearchState {
+-    constructor() {
+-      /**@type{number|undefined} */
+-      this.highlightTimeout;
+-    }
+     getQuery() {
+       return vimGlobalState.query;
+     };
+@@ -5413,32 +5410,24 @@ export function initVim(CM) {
+       query: query
+     };
+   }
+-  var highlightTimeout = 0;
+   /** @arg {CodeMirrorV} cm  @arg {RegExp} query */
+   function highlightSearchMatches(cm, query) {
+-    clearTimeout(highlightTimeout);
+     var searchState = getSearchState(cm);
+-    searchState.highlightTimeout = highlightTimeout;
+-    highlightTimeout = setTimeout(function() {
+-      if (!cm.state.vim) return;
+-      var searchState = getSearchState(cm);
+-      searchState.highlightTimeout = undefined;
+-      var overlay = searchState.getOverlay();
+-      if (!overlay || query != overlay.query) {
+-        if (overlay) {
+-          cm.removeOverlay(overlay);
+-        }
+-        overlay = searchOverlay(query);
+-        cm.addOverlay(overlay);
+-        if (cm.showMatchesOnScrollbar) {
+-          if (searchState.getScrollbarAnnotate()) {
+-            searchState.getScrollbarAnnotate().clear();
+-          }
+-          searchState.setScrollbarAnnotate(cm.showMatchesOnScrollbar(query));
++    var overlay = searchState.getOverlay();
++    if (!overlay || query != overlay.query) {
++      if (overlay) {
++        cm.removeOverlay(overlay);
++      }
++      overlay = searchOverlay(query);
++      cm.addOverlay(overlay);
++      if (cm.showMatchesOnScrollbar) {
++        if (searchState.getScrollbarAnnotate()) {
++          searchState.getScrollbarAnnotate().clear();
+         }
+-        searchState.setOverlay(overlay);
++        searchState.setScrollbarAnnotate(cm.showMatchesOnScrollbar(query));
+       }
+-    }, 50);
++      searchState.setOverlay(overlay);
++    }
+   }
+   /** @arg {CodeMirror} cm @arg {boolean} prev @arg {RegExp} query @arg {number | undefined} [repeat] */
+   function findNext(cm, prev, query, repeat) {
+@@ -5522,10 +5511,6 @@ export function initVim(CM) {
+   /** @arg {CodeMirrorV} cm */
+   function clearSearchHighlight(cm) {
+     var state = getSearchState(cm);
+-    if (state.highlightTimeout) {
+-      clearTimeout(state.highlightTimeout);
+-      state.highlightTimeout = undefined;
+-    }
+     cm.removeOverlay(getSearchState(cm).getOverlay());
+     state.setOverlay(null);
+     if (state.getScrollbarAnnotate()) {

@@ -647,3 +647,82 @@ test('[d goes to where errors that overlap start', async ({ startSession }) => {
   await page.keyboard.type('0f)[d')
   await expect(page.getByText('Ln 1, Col 4', { exact: true })).toBeVisible()
 })
+
+test('search highlights stay away once they are cleared', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\none\ntwo' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.content.click()
+  const matches = page.locator('.cm-searchMatch')
+  // Longer than the extension once took to show them.
+  const expectNone = async () => {
+    await page.waitForTimeout(200)
+    await expect(matches).toHaveCount(0, { timeout: 1 })
+  }
+
+  await page.keyboard.type('/one')
+  await expect(matches).toHaveCount(2)
+  await page.keyboard.press('Enter')
+  await expect(matches).toHaveCount(2)
+  await page.keyboard.type(':noh')
+  await page.keyboard.press('Enter')
+  await expectNone()
+
+  // Cancelling another search doesn't bring the last one back.
+  await page.keyboard.type('/two')
+  await expect(matches).toHaveText(['two', 'two'])
+  await page.keyboard.press('Escape')
+  await expectNone()
+
+  // Right after a search too.
+  await page.keyboard.type('n')
+  await page.keyboard.press('Escape')
+  await expectNone()
+
+  await page.keyboard.type('n')
+  await expect(matches).toHaveText(['one', 'one'])
+})
+
+test('cancelling a search brings back what was highlighted before it', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\ntwo\none\ntwo' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.content.click()
+  const matches = page.locator('.cm-searchMatch')
+
+  // Left without running it, so there is no search to go back to.
+  await page.keyboard.type(':s/one')
+  await expect(matches).toHaveText(['one', 'one'])
+  await alice.content.click()
+  await page.keyboard.type('/two')
+  await expect(matches).toHaveText(['two', 'two'])
+  await page.keyboard.press('Escape')
+  await expect(matches).toHaveText(['one', 'one'])
+
+  await page.keyboard.type('/two')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('/one')
+  await expect(matches).toHaveText(['one', 'one'])
+  await page.keyboard.press('Escape')
+  await expect(matches).toHaveText(['two', 'two'])
+})
+
+test('cancelling a search leaves n going to every match of the one before', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'one\nONE\ntwo\none' }, 'Alice')
+  const { page } = alice
+  await alice.useVim()
+  await alice.open('main.typ')
+  await alice.content.click()
+  const matches = page.locator('.cm-searchMatch')
+
+  await page.keyboard.type('gg/one')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('gg/two')
+  await expect(matches).toHaveText(['two'])
+  await page.keyboard.press('Escape')
+  await expect(matches).toHaveText(['one', 'ONE', 'one'])
+  await page.keyboard.type('ggn')
+  await expect(page.locator('.cm-activeLine')).toHaveText('ONE')
+})

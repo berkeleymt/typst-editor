@@ -69,13 +69,8 @@ function unsentIn({ by, doc }: SessionWorkspace['files'][number]) {
 /** The files that are typed in or asked about in an editor. */
 class SessionWorkspace extends Workspace implements Texts {
   files: (WorkspaceFile & { by: OpenText })[] = []
-  private versions = new Map<string, number>()
-
-  private nextVersion(uri: string) {
-    const version = (this.versions.get(uri) ?? -1) + 1
-    this.versions.set(uri, version)
-    return version
-  }
+  /** Counts the texts sent of all files together, so one that is opened again never goes back. */
+  private version = 0
 
   syncFiles() {
     return this.files.flatMap((file) => {
@@ -83,7 +78,7 @@ class SessionWorkspace extends Workspace implements Texts {
       if (changes.empty) return []
       const update = { changes, file, prevDoc: file.doc }
       file.doc = changes.apply(file.doc)
-      file.version = this.nextVersion(file.uri)
+      file.version = this.version++
       return [update]
     })
   }
@@ -95,7 +90,7 @@ class SessionWorkspace extends Workspace implements Texts {
   openText(path: string, text: OpenText) {
     if (this.fileAt(path)) return
     const uri = uriOf(path)
-    const file = { uri, languageId: 'typst', version: this.nextVersion(uri), doc: Text.of(text.now().split('\n')), by: text, getView: () => null }
+    const file = { uri, languageId: 'typst', version: this.version++, doc: Text.of(text.now().split('\n')), by: text, getView: () => null }
     this.files.push(file)
     this.client.didOpen(file)
   }
@@ -125,19 +120,12 @@ function start(key: string, filesUrl: string): Server {
   const turn = after(PREVIEW_MOUNT_MS).then(() => Promise.race([previewStarted(), after(PREVIEW_START_MS)]))
   const send = (message: string | Setup | Refresh | Closed) => void turn.then(() => worker.postMessage(message))
   send({ setup: { filesUrl } })
-  const handlers = new Map<(value: string) => void, (event: MessageEvent<string>) => void>()
+  const handlers = new Set<(message: string) => void>()
+  worker.addEventListener('message', ({ data }: MessageEvent<string>) => handlers.forEach((handler) => handler(data)))
   const transport: Transport = {
     send,
-    subscribe(handler) {
-      const listener = (event: MessageEvent<string>) => handler(event.data)
-      handlers.set(handler, listener)
-      worker.addEventListener('message', listener)
-    },
-    unsubscribe(handler) {
-      const listener = handlers.get(handler)
-      if (listener) worker.removeEventListener('message', listener)
-      handlers.delete(handler)
-    },
+    subscribe: (handler) => void handlers.add(handler),
+    unsubscribe: (handler) => void handlers.delete(handler),
   }
   const client = new LSPClient({
     rootUri: ROOT,
@@ -195,18 +183,19 @@ export function updateLanguage(
   session: string,
   { files, open }: { files: SessionFile[]; open: (place: SourcePlace) => void },
 ) {
-  if (current?.key !== `${workspace}/${session}`) return
-  current.open = open
-  const before = current.files
-  current.files = new Map(files.map((file) => [file.path, file.blob]))
-  const paths = new Set([...before.keys(), ...current.files.keys()])
+  const server = current
+  if (server?.key !== `${workspace}/${session}`) return
+  server.open = open
+  const before = server.files
+  server.files = new Map(files.map((file) => [file.path, file.blob]))
+  const paths = new Set([...before.keys(), ...server.files.keys()])
   // An open Typst file's text comes from its editor, also when it is closed.
-  const typing = new Set((current.client.workspace as SessionWorkspace).files.map((file) => pathOf(file.uri)))
+  const typing = new Set((server.client.workspace as SessionWorkspace).files.map((file) => pathOf(file.uri)))
   const changed = [...paths].filter((path) => {
-    const blob = current?.files.get(path)
+    const blob = server.files.get(path)
     return before.get(path) !== blob && !(blob && typing.has(path))
   })
   if (changed.length > 0) {
-    current.send({ refresh: changed, files: [...current.files.keys()] })
+    server.send({ refresh: changed, files: [...server.files.keys()] })
   }
 }

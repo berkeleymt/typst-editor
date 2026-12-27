@@ -39,19 +39,13 @@ export class UniversePackages {
    * The package's folder, or undefined if Universe has no such package. When
    * the download fails the folder is empty, and the next `resolve` tries again.
    */
-  resolve({ name, version }: Spec, untar: Untar, onUnpacked?: (paths: string[]) => void): string | undefined {
+  resolve({ name, version }: Spec, untar: Untar): string | undefined {
     const dir = `${UniversePackages.ROOT}${name}/${version}`
     if (!this.known.has(dir)) {
       const { status, data } = fetchSync(`/api/typst/packages/preview/${name}-${version}.tar.gz`)
       if (data) {
-        const paths: string[] = []
-        untar(data, (path, content) => {
-          const full = `${dir}/${path.replace(/^\.\//, '')}`
-          this.files.set(full, content)
-          paths.push(full)
-        })
+        untar(data, (path, content) => this.files.set(`${dir}/${path.replace(/^\.\//, '')}`, content))
         this.known.set(dir, 'unpacked')
-        onUnpacked?.(paths)
       } else if (status === 404) {
         this.known.set(dir, 'missing')
       }

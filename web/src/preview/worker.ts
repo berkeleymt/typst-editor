@@ -23,7 +23,10 @@ const post = (message: FromWorker) => self.postMessage(message)
 let filesUrl = ''
 /** Blob id per workspace path (no leading slash). */
 let tree = new Map<string, string>()
-const cache = new Map<string, { blob: string; data: Uint8Array; quoted?: string[] }>()
+/** A file as it was saved, and every text in quotes in it if it is a Typst file. */
+type Saved = { blob: string; data: Uint8Array; quoted: string[] }
+/** The files read so far, by their path in the workspace. */
+const cache = new Map<string, Saved>()
 const universe = new UniversePackages()
 const inUniverse = (path: string) => path.startsWith(UniversePackages.ROOT)
 
@@ -46,19 +49,16 @@ class WorkspaceFiles implements FsAccessModel {
   }
   readAll(path: string) {
     if (inUniverse(path)) return universe.files.get(path)
-    const blob = tree.get(path.slice(1))
-    if (!blob) return undefined
-    const cached = cache.get(path)
-    if (cached?.blob === blob) return cached.data
-    const { data } = fetchSync(`${filesUrl}/${encodePath(path.slice(1))}`)
+    const own = path.slice(1)
+    const blob = tree.get(own)
+    if (blob === undefined) return undefined
+    const saved = upToDate(own)
+    if (saved) return saved.data
+    const { data } = fetchSync(urlOf(own))
+    if (data) return keep(own, blob, data).data
     // Typst remembers what it read; ask for it to be read again after a failure.
-    if (!data) {
-      this.missing.add(path)
-      return undefined
-    }
-    const file = { blob, data: forTypst(path, data) }
-    cache.set(path, file)
-    return file.data
+    this.missing.add(path)
+    return undefined
   }
 }
 
@@ -73,7 +73,33 @@ class Packages implements PackageRegistry {
 
 const files = new WorkspaceFiles()
 const drawer = new PageDrawer()
-let compiler: TypstCompiler | undefined
+/** Made by `init`, which is always the first message. */
+let compiler: TypstCompiler
+
+const urlOf = (path: string) => `${filesUrl}/${encodePath(path)}`
+
+/** What was read of a file, unless it has been saved again since. */
+function upToDate(path: string): Saved | undefined {
+  const saved = cache.get(path)
+  return saved?.blob === tree.get(path) ? saved : undefined
+}
+
+function keep(path: string, blob: string, downloaded: Uint8Array): Saved {
+  const data = forTypst(path, downloaded)
+  const saved = { blob, data, quoted: quotedIn(path, () => new TextDecoder().decode(data)) }
+  cache.set(path, saved)
+  return saved
+}
+
+/** Reads a file ahead of Typst, which tries again itself if that fails, and says what is wrong. */
+async function load(path: string, download: (url: string, blob: string) => Promise<Uint8Array>): Promise<Saved | undefined> {
+  const saved = upToDate(path)
+  if (saved) return saved
+  const blob = tree.get(path)!
+  const data = await download(urlOf(path), blob).catch(() => null)
+  return data ? keep(path, blob, data) : undefined
+}
+
 /** What Typst is to read for this file. */
 function forTypst(path: string, data: Uint8Array): Uint8Array {
   let text: string
@@ -94,8 +120,8 @@ const closed = new Map<string, string>()
 /** Makes Typst read this file again, or take the editor's text if it has some. */
 function changed(path: string) {
   const text = live.get(path)
-  if (text === undefined) compiler?.unmapShadow(`/${path}`)
-  else compiler?.addSource(`/${path}`, mineOnly(text, path.endsWith('.typ')))
+  if (text === undefined) compiler.unmapShadow(`/${path}`)
+  else compiler.addSource(`/${path}`, mineOnly(text, path.endsWith('.typ')))
 }
 
 function setTree(next: typeof tree, nextUrl: string) {
@@ -108,12 +134,12 @@ function setTree(next: typeof tree, nextUrl: string) {
     if (isSameSource && next.get(path) === blob) continue
     closed.delete(path)
     live.delete(path)
-    compiler?.unmapShadow(`/${path}`)
+    changed(path)
   }
   for (const path of new Set([...before.keys(), ...next.keys()])) {
     if (before.get(path) !== next.get(path) && !live.has(path)) changed(path)
   }
-  for (const path of cache.keys()) if (!next.has(path.slice(1))) cache.delete(path)
+  for (const path of cache.keys()) if (!next.has(path)) cache.delete(path)
 }
 
 let bundledFonts: Uint8Array[] = []
@@ -126,29 +152,17 @@ const wantedFonts = (paths: string[]) => [bundledFonts.length, ...paths.map((pat
 async function updateFonts() {
   const paths = [...tree.keys()].filter(isFont)
   const wanted = wantedFonts(paths)
-  if (!compiler || wanted === loadedFonts) return
+  if (wanted === loadedFonts) return
   const builder = createTypstFontBuilder()
   await builder.init({ getModule: () => compilerWasm })
   // Together, and from the last visit where possible: a workspace can have dozens, and every document waits for them.
-  await Promise.all(
-    paths.map(async (path) => {
-      const blob = tree.get(path)!
-      if (cache.get(`/${path}`)?.blob === blob) return
-      const data = await fetchBlob(`${filesUrl}/${encodePath(path)}`, blob).catch(() => null)
-      if (data) cache.set(`/${path}`, { blob, data: forTypst(path, data) })
-    }),
-  )
-  let complete = true
-  for (const path of paths) {
-    const data = files.readAll(`/${path}`)
-    if (data) await builder.addFontData(data)
-    else complete = false
-  }
+  await Promise.all(paths.map((path) => load(path, fetchBlob)))
+  const own = paths.map((path) => files.readAll(`/${path}`))
   // Of two that match equally well Typst takes the first, so the workspace's come first.
-  for (const font of bundledFonts) await builder.addFontData(font)
-  await builder.build(async (fonts) => compiler?.setFonts(fonts))
+  for (const font of [...own, ...bundledFonts]) if (font) await builder.addFontData(font)
+  await builder.build(async (fonts) => compiler.setFonts(fonts))
   // One that couldn't be read is tried again with the next compile.
-  if (complete) loadedFonts = wanted
+  if (own.every(Boolean)) loadedFonts = wanted
 }
 
 const fontUrl = (name: string) => `/api/typst/fonts/${name}`
@@ -200,12 +214,11 @@ async function init() {
     quiet().then(() => drawer.load()),
   ])
   await quiet()
-  const created = createTypstCompiler()
-  await created.init({
+  compiler = createTypstCompiler()
+  await compiler.init({
     getModule: () => module,
     beforeBuild: [loadFonts(bundledFonts, { assets: false }), withAccessModel(files), withPackageRegistry(new Packages())],
   })
-  compiler = created
   loadedFonts = wantedFonts([])
 }
 
@@ -229,8 +242,14 @@ async function bloated() {
 
 type RawDiagnostic = { package: string; path: string; range: string; severity: string; message: string }
 
-/** Where a diagnostic starts and ends, counted from 0. The compiler reports `line:column-line:column`. */
-function spanOf({ range }: RawDiagnostic) {
+/** A place as Typst counts it, from 0. */
+type Spot = { line: number; column: number }
+
+/** A diagnostic with the lines of the file it is in, and where in them it is. */
+type Found = RawDiagnostic & { lines: Line[]; start: Spot; end: Spot }
+
+/** Where a diagnostic starts and ends. The compiler reports `line:column-line:column`. */
+function spanOf({ range }: RawDiagnostic): { start: Spot; end: Spot } {
   const [start, end] = range.split('-').map((place) => {
     const [line, column] = place.split(':').map(Number)
     return { line: line || 0, column: column || 0 }
@@ -255,15 +274,14 @@ function linesOf(path: string): Line[] {
   const text = live.get(path.slice(1)) ?? new TextDecoder().decode(files.readAll(path))
   const lines: Line[] = []
   let [start, editorLine, editorStart] = [0, 1, 0]
-  const add = (end: number) => lines.push({ text: text.slice(start, end), editorLine, editorColumn: start - editorStart + 1 })
-  for (const { 0: ending, index } of text.matchAll(/\r\n|[\n\v\f\r\x85\u2028\u2029]/g)) {
-    add(index)
+  // The end of the text ends a line too.
+  for (const { 0: ending, index } of text.matchAll(/\r\n|[\n\v\f\r\x85\u2028\u2029]|$/g)) {
+    lines.push({ text: text.slice(start, index), editorLine, editorColumn: start - editorStart + 1 })
     start = index + ending.length
     if (!/[\r\n]/.test(ending)) continue
     editorLine++
     editorStart = start
   }
-  add(text.length)
   return lines
 }
 
@@ -271,14 +289,13 @@ function linesOf(path: string): Line[] {
 const sliceOf = (line: Line | undefined, from: number, to: number) => [...(line?.text ?? '')].slice(from, to).join('')
 
 /** One of Typst's places as the editor counts it, from 1. */
-function editorSpot(lines: Line[], { line, column }: { line: number; column: number }) {
+function editorSpot(lines: Line[], { line, column }: Spot): Spot {
   const at = lines[line]
   return { line: at?.editorLine ?? 1, column: (at?.editorColumn ?? 1) + sliceOf(at, 0, column).length }
 }
 
 /** The path or package name a diagnostic is about, if it is written out there in quotes. */
-function quotedAt(d: RawDiagnostic, lines: Line[]): string | undefined {
-  const { start, end } = spanOf(d)
+function quotedAt({ lines, start, end }: Found): string | undefined {
   if (start.line !== end.line) return undefined
   return /^"([^"\\]*)"$/.exec(sliceOf(lines[start.line], start.column, end.column))?.[1]
 }
@@ -293,8 +310,14 @@ function resolvePath(from: string, path: string) {
   return `/${parts.join('/')}`
 }
 
-/** Every quoted text in some Typst source, which includes the path of each file it imports, includes or reads. */
-const quotedIn = (text: string) => [...text.matchAll(/"([^"\\\n]+)"/g)].map((match) => match[1])
+/** Every quoted text in a Typst file, which includes the path of each file it imports, includes or reads. */
+const quotedIn = (path: string, text: () => string) => (path.endsWith('.typ') ? [...text().matchAll(/"([^"\\\n]+)"/g)].map((match) => match[1]) : [])
+
+async function download(url: string) {
+  const response = await fetch(url)
+  if (response.status !== 200) throw new Error(`${url} answered ${response.status}`)
+  return new Uint8Array(await response.arrayBuffer())
+}
 
 /**
  * Reads the files a document is made of before Typst asks for them. Typst
@@ -303,31 +326,20 @@ const quotedIn = (text: string) => [...text.matchAll(/"([^"\\\n]+)"/g)].map((mat
  */
 async function loadFilesOf(main: string) {
   const seen = new Set<string>()
-  const load = async (path: string): Promise<void> => {
-    const blob = tree.get(path)
-    if (!blob || seen.has(path)) return
+  const loadWithQuoted = async (path: string): Promise<void> => {
+    if (!tree.has(path) || seen.has(path)) return
     seen.add(path)
     const text = live.get(path)
-    let file = cache.get(`/${path}`)
-    if (text === undefined && file?.blob !== blob) {
-      const response = await fetch(`${filesUrl}/${encodePath(path)}`).catch(() => null)
-      const data = response?.status === 200 && (await response.arrayBuffer().catch(() => null))
-      // Typst tries again itself, and says what is wrong.
-      if (!data) return
-      file = { blob, data: forTypst(path, new Uint8Array(data)) }
-      cache.set(`/${path}`, file)
-    }
-    if (!path.endsWith('.typ')) return
-    const quoted = text !== undefined ? quotedIn(text) : (file!.quoted ??= quotedIn(new TextDecoder().decode(file!.data)))
-    await Promise.all(quoted.map((quote) => load(resolvePath(`/${path}`, quote).slice(1))))
+    const quoted = text === undefined ? (await load(path, download))?.quoted : quotedIn(path, () => text)
+    await Promise.all((quoted ?? []).map((quote) => loadWithQuoted(resolvePath(`/${path}`, quote).slice(1))))
   }
-  await load(main)
+  await loadWithQuoted(main)
 }
 
 /** Which of the missing files a diagnostic is about, if that is certain. */
-function missingAt(d: RawDiagnostic, lines: Line[]): string | undefined {
+function missingAt(d: Found): string | undefined {
   const missing = [...files.missing]
-  const quoted = quotedAt(d, lines)
+  const quoted = quotedAt(d)
   const spec = /^@preview\/([^:]+):(.+)$/.exec(quoted ?? '')
   const folder = spec && `${UniversePackages.ROOT}${spec[1]}/${spec[2]}/`
   const written = quoted === undefined ? undefined : rootOf(d) + resolvePath(d.path, quoted)
@@ -335,26 +347,28 @@ function missingAt(d: RawDiagnostic, lines: Line[]): string | undefined {
   return found ?? (missing.length === 1 ? missing[0] : undefined)
 }
 
+const isFolder = (path: string) => [...tree.keys()].some((file) => `/${file}`.startsWith(`${path}/`))
+
+/** Why a file couldn't be read, given its path if that is certain. */
+function whyMissing(path: string | undefined): string {
+  if (!path) return 'file not found'
+  if (!inUniverse(path)) return `file not found (searched at ${path.slice(1)})`
+  const failed = universe.failed(path)
+  return failed ? `couldn't download ${failed}; the next edit tries again` : `file not found in the package (${path.slice(UniversePackages.ROOT.length)})`
+}
+
 /** The compiler calls every file that isn't there a directory; says what is really wrong. */
-function explain(d: RawDiagnostic, lines: Line[]): string {
+function explain(d: Found): string {
   const wrong = 'failed to load file (is a directory)'
   if (!d.message.startsWith(wrong)) return d.message
-  const path = missingAt(d, lines)
-  let actual = 'file not found'
-  if (path && inUniverse(path)) {
-    const name = universe.failed(path)
-    actual = name ? `couldn't download ${name}; the next edit tries again` : `file not found in the package (${path.slice(UniversePackages.ROOT.length)})`
-  } else if (path) {
-    if ([...tree.keys()].some((file) => file.startsWith(`${path.slice(1)}/`))) return d.message
-    actual = `file not found (searched at ${path.slice(1)})`
-  }
-  return actual + d.message.slice(wrong.length)
+  const path = missingAt(d)
+  if (path && isFolder(path)) return d.message
+  return whyMissing(path) + d.message.slice(wrong.length)
 }
 
 /** Says what to type for a price or an email address, which Typst takes for math or a reference. */
-function withEscape(message: string, d: RawDiagnostic, lines: Line[]): string {
-  if (d.package || d.severity !== 'error') return message
-  const { start } = spanOf(d)
+function withEscape(message: string, { package: inPackage, severity, lines, start }: Found): string {
+  if (inPackage || severity !== 'error') return message
   const line = lines[start.line]
   const at = sliceOf(line, start.column, start.column + 1)
   if (at === '@' && message.includes('does not exist')) return `${message}. If this is an email address or a plain @, type \\@ instead.`
@@ -372,12 +386,12 @@ function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
   const list: Diagnostic[] = []
   // There can be thousands of errors in one file.
   const read = new Map<string, Line[]>()
-  for (const d of raw) {
-    const span = spanOf(d)
-    const file = rootOf(d) + d.path
+  for (const reported of raw) {
+    const file = rootOf(reported) + reported.path
     const lines = read.get(file) ?? linesOf(file)
     read.set(file, lines)
-    const [start, end] = [editorSpot(lines, span.start), editorSpot(lines, span.end)]
+    const d: Found = { ...reported, lines, ...spanOf(reported) }
+    const [start, end] = [editorSpot(lines, d.start), editorSpot(lines, d.end)]
     const place: DiagnosticPlace = {
       path: d.path.replace(/^\//, ''),
       package: d.package || undefined,
@@ -385,7 +399,7 @@ function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
       column: start.column,
       endLine: end.line,
       endColumn: end.column,
-      message: withEscape(explain(d, lines), d, lines),
+      message: withEscape(explain(d), d),
     }
     // After each error come the places that led to it, as hints.
     if (d.severity === 'hint') list.at(-1)?.trace.push(place)
@@ -397,7 +411,6 @@ function toDiagnostics(raw: RawDiagnostic[]): Diagnostic[] {
 let lastCompiled: { id: number; target: Target } | undefined
 
 async function compile(id: number, target: Target) {
-  if (!compiler) return
   lastCompiled = { id, target }
   const { main } = target
   post({ type: 'compiling', id })
