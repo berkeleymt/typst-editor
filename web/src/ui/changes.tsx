@@ -241,7 +241,7 @@ const look = EditorView.theme({
   '.cm-change-removed': { insetBlock: '-2px auto' },
   '.cm-change-removedBelow': { insetBlock: 'auto 0' },
   '.cm-line:has(> .cm-changeButtons)': { position: 'relative' },
-  '.cm-changeButtons': { position: 'absolute', top: '0', right: '6px', display: 'flex', gap: '4px', borderRadius: radius.inner, backgroundColor: color.panel, opacity: '0' },
+  '.cm-changeButtons': { position: 'absolute', top: 'calc((1lh - 20px) / 2)', right: '2px', display: 'flex', borderRadius: radius.inner, backgroundColor: color.panel, opacity: '0' },
   '.cm-change-pointed .cm-changeButtons, .cm-changeButtons:focus-within': { opacity: '1' },
   '@media (hover: none)': { '.cm-changeButtons': { opacity: '1' } },
 })
