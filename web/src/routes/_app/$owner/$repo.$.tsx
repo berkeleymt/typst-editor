@@ -77,7 +77,7 @@ import { toast, toastError } from '@/ui/toast'
 import { color, radius } from '@/ui/tokens.stylex'
 import { BranchButton, CommitButton } from '@/workspace/branch-button'
 import { ChangesPane, type Jump } from '@/workspace/changes-pane'
-import { ChangesPanel, type CommitForm, emptyForm, keptBack } from '@/workspace/changes-panel'
+import { ChangesPanel, keptBack, useCommitForm } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
 import { LeftoverTexts, useLeftovers } from '@/workspace/leftover-texts'
@@ -327,7 +327,7 @@ function Workspace({ slug }: { slug: string }) {
     setPalette(mode)
   }
   // Kept here, so that closing the list doesn't lose what was typed.
-  const [commitForm, setCommitForm] = useState<CommitForm>(emptyForm)
+  const [commitForm, setCommitForm] = useCommitForm(slug)
   const [isChangeOpen, setIsChangeOpen] = useState(false)
   /** The file whose conflicts are shown beside each other. */
   const [sideBySide, setSideBySide] = useState<string | null>(null)

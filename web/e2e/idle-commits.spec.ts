@@ -71,3 +71,31 @@ test('a file waits while a change in it is open', async ({ startSession, server 
   await alice.page.keyboard.press('Escape')
   await expect.poll(() => server.read(repo, 'a.typ')).toBe('One\nTwo!\nThree\n')
 })
+
+test('a reload keeps what was left out and the description being written', async ({ startSession, server }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { repo } = alice.session
+  await alice.open('b.typ')
+  await alice.typeAtEndOf(1, '!')
+  let panel = await alice.openChanges()
+  await tick(panel, 'b.typ')
+  // The panel is open again after it.
+  await alice.page.reload()
+  await expect(panel.getByRole('checkbox', { name: 'b.typ', exact: true })).not.toBeChecked()
+  await past()
+  expect(server.read(repo, 'b.typ')).toBe('B\n')
+
+  await panel.getByLabel('What changed').fill('My own careful message')
+  await tick(panel, 'b.typ')
+  await alice.page.reload()
+  await expect(panel.getByLabel('What changed')).toHaveValue('My own careful message')
+  await past()
+  expect(server.read(repo, 'b.typ')).toBe('B\n')
+  await panel.getByRole('button', { name: 'Commit 1 file to main' }).click()
+  await expect.poll(() => server.newestMessage(repo)).toContain('My own careful message')
+  await alice.page.reload()
+  await alice.open('b.typ')
+  await alice.typeAtEndOf(1, '?')
+  panel = await alice.openChanges()
+  await expect(panel.getByLabel('What changed')).toHaveValue('')
+})

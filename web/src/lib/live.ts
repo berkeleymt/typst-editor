@@ -107,6 +107,7 @@ const SLOW_MS = 1_000
 const MOST_AFTER_LEAVING = 60_000
 
 /** Where this device keeps which folders are open in a workspace's file tree. */
+export const commitFormKey = (workspace: string) => `typst-editor:commit-form:${workspace}`
 export const foldersKey = (workspace: string) => `typst-editor:folders:${workspace}`
 
 /** Heard by every tab, the signing-out one included. */
@@ -120,6 +121,7 @@ export async function forgetDocuments() {
   for (const key of Object.keys(localStorage)) {
     if (KEPT_HERE.some((start) => key.startsWith(start))) localStorage.removeItem(key)
   }
+  for (const key of Object.keys(sessionStorage)) if (key.startsWith(commitFormKey(''))) sessionStorage.removeItem(key)
   await globalThis.caches?.delete(WORKSPACE_CACHE).catch(() => false)
 }
 

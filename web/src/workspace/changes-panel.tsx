@@ -6,6 +6,7 @@ import { Button as Pressable, Disclosure, DisclosurePanel, Link } from 'react-ar
 import { ApiError, commitSession, mainQuery, openCommit, type SessionView, sessionQuery } from '@/lib/api'
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
+import { commitFormKey } from '@/lib/live'
 import { nameOf } from '@/lib/paths'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
@@ -55,6 +56,20 @@ export type CommitForm = {
   left: Set<string>
 }
 export const emptyForm: CommitForm = { typed: null, left: new Set() }
+
+/** The workspace's form, kept for this browser tab, so that it is still there after a reload. */
+export function useCommitForm(workspace: string) {
+  const key = commitFormKey(workspace)
+  const [form, setForm] = useState<CommitForm>(() => {
+    const { typed = null, left = [] }: { typed?: string | null; left?: string[] } = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+    return { typed, left: new Set(left) }
+  })
+  useEffect(() => {
+    if (form === emptyForm) sessionStorage.removeItem(key)
+    else sessionStorage.setItem(key, JSON.stringify({ typed: form.typed, left: [...form.left] }))
+  }, [key, form])
+  return [form, setForm] as const
+}
 
 export type CommitProps = {
   /** Has a bar for its title. */
