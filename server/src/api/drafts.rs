@@ -16,7 +16,7 @@ use crate::{
     AppState,
     auth::perms::{Access, Write},
     db,
-    git::ops,
+    git::{RepoHandle, ops},
 };
 
 /// How much of the changes a commit description is drafted from.
@@ -69,20 +69,39 @@ async fn draft_description(
     Path((_, session_id)): Path<(String, Uuid)>,
     Json(request): Json<DraftRequest>,
 ) -> Result<Json<DraftedDescription>, ApiError> {
-    let none = Json(DraftedDescription { text: None });
+    let (_, repo, _) = session(&state, &access.workspace, session_id).await?;
+    let text = drafted(
+        &state,
+        access.workspace.id,
+        &repo,
+        session_id,
+        &request.files,
+    )
+    .await?;
+    Ok(Json(DraftedDescription { text }))
+}
+
+/// A description of a commit of these files, if there is one to be had.
+pub(super) async fn drafted(
+    state: &AppState,
+    workspace_id: Uuid,
+    repo: &RepoHandle,
+    session_id: Uuid,
+    files: &BTreeSet<Uuid>,
+) -> Result<Option<String>, ApiError> {
     let Some(drafter) = &state.drafter else {
-        return Ok(none);
+        return Ok(None);
     };
     let mut hurried = drafter.hurried();
     loop {
         hurried.mark_unchanged();
-        let changes = changes_to_describe(&state, &access, session_id, &request.files).await?;
+        let changes = changes_to_describe(state, repo, session_id, files).await?;
         // Asked right before sending: an admin may have turned drafts off meanwhile.
-        if changes.is_empty() || !db::draft_descriptions(&state.db, access.workspace.id).await? {
-            return Ok(none);
+        if changes.is_empty() || !db::draft_descriptions(&state.db, workspace_id).await? {
+            return Ok(None);
         }
-        match drafter.describe(session_id, &request.files, changes) {
-            Ok(draft) => return Ok(Json(DraftedDescription { text: draft.await })),
+        match drafter.describe(session_id, files, changes) {
+            Ok(draft) => return Ok(draft.await),
             // By then there may be newer changes, so they are read again.
             Err(turn) => {
                 let _ = tokio::time::timeout_at(turn, hurried.changed()).await;
@@ -93,12 +112,12 @@ async fn draft_description(
 
 async fn changes_to_describe(
     state: &AppState,
-    access: &Access<Write>,
+    repo: &RepoHandle,
     session_id: Uuid,
     ids: &BTreeSet<Uuid>,
 ) -> Result<String, ApiError> {
     let ids = ids.clone();
-    let (_, repo, open) = session(state, &access.workspace, session_id).await?;
+    let open = db::open_commit(&state.db, session_id).await?;
     Ok(repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;

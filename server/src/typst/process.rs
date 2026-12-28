@@ -231,7 +231,7 @@ static CHECKING: Semaphore = Semaphore::const_new(1);
 /// How long one check may go on; what is left by then stays unchecked.
 const CHECK_FOR: Duration = Duration::from_secs(20);
 
-/// A document that compiled before and doesn't any more.
+/// A document that a commit would leave broken.
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct BrokenDocument {
@@ -248,13 +248,15 @@ pub struct Checked {
     pub unchecked: usize,
 }
 
-/// A document to check, and what it was called before.
+/// A document to check.
 pub struct Document {
     pub path: String,
-    pub was: String,
+    /// What it was called before. `None` if it doesn't matter whether it compiled then.
+    pub was: Option<String>,
 }
 
-/// Which of `documents` compile at `before` and not at `after`.
+/// Which of `documents` don't compile at `after`, though they did at `before`
+/// if that matters.
 pub async fn check(
     repo: PathBuf,
     packages: PathBuf,
@@ -296,10 +298,14 @@ pub async fn check(
     let mut unchecked = documents.len();
     let all = async {
         for Document { path, was } in documents {
-            if let Some(error) = first_error(after, path.clone()).await?
-                && first_error(before, was).await?.is_none()
-            {
-                broken.push(BrokenDocument { path, error });
+            if let Some(error) = first_error(after, path.clone()).await? {
+                let was_broken = match was {
+                    Some(was) => first_error(before, was).await?.is_some(),
+                    None => false,
+                };
+                if !was_broken {
+                    broken.push(BrokenDocument { path, error });
+                }
             }
             unchecked -= 1;
         }

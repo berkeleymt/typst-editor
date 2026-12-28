@@ -87,6 +87,7 @@ async fn serve() -> Result<()> {
     tokio::spawn(delete_expired_sessions(db));
     // GitHub's webhook announces outside pushes right away; this catches any it misses.
     tokio::spawn(sync_being_edited(state.clone()));
+    tokio::spawn(api::commit_idle_files(state.clone()));
 
     let mut app = Router::new().merge(api::routes()).merge(auth::routes());
     if let Some(dir) = &config.static_dir {

@@ -110,6 +110,7 @@ API's JSON, from the Rust types; commit what it changes.
 | `STAFF_GROUP` | The `groups` value given edit access to each new workspace |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The GitHub App the server fetches and pushes as (key in PEM form); unset, remotes are used without credentials |
 | `GITHUB_WEBHOOK_SECRET` | Verifies deliveries to `/api/github/webhook` (the App's push events); unset, the webhook is off |
+| `IDLE_COMMIT_SECS` | How long after its last edit a changed file is committed by itself, if it compiles and has no conflict; defaults to 300 |
 | `SYNC_INTERVAL_SECS` | How often repositories with open sessions are checked for outside pushes; defaults to 30 |
 | `GIT_TIMEOUT_SECS` | How long the git remote may go silent, or a request for a GitHub token take, before giving up on it; defaults to 20 |
 | `TYPST_TIMEOUT_SECS` | How long compiling one document may take; defaults to 30 |

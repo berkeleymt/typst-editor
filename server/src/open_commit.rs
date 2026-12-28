@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use git2::Oid;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
@@ -64,7 +65,9 @@ pub async fn replace(
     let edits = match by {
         Some(by) => {
             let changed = repo.run(move |r| changed_between(r, from, to)).await?;
-            changed.into_iter().map(|id| (id, by.clone())).collect()
+            let now = OffsetDateTime::now_utc();
+            let changed = changed.into_iter();
+            changed.map(|id| ((id, by.clone()), now)).collect()
         }
         None => Authors::new(),
     };
@@ -81,9 +84,10 @@ pub async fn replace_typed(
     saved: Vec<Saved>,
 ) -> Result<Replaced> {
     let (mut edits, mut snapshots) = (Authors::new(), HashMap::new());
+    let now = OffsetDateTime::now_utc();
     for doc in saved {
         let authors = doc.authors.into_iter();
-        edits.extend(authors.map(|user| (doc.id, user)));
+        edits.extend(authors.map(|user| ((doc.id, user), now)));
         snapshots.insert(doc.id, doc.snapshot);
     }
     replace_with(db, repo, session, from, to, edits, snapshots).await
@@ -111,7 +115,7 @@ async fn replace_with(
             }
             let files = ops::Uncommitted::read(r, open)?;
             let changed = files.changed();
-            authors.retain(|(id, _)| changed.contains(id));
+            authors.retain(|(id, _), _| changed.contains(id));
 
             let (before, saved, now) = (from.file_ids(r)?, to.file_ids(r)?, files.ids);
             let mut documents = Vec::new();

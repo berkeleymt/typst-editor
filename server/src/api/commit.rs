@@ -1,8 +1,8 @@
 //! Committing a session to the default branch.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -11,6 +11,7 @@ use axum::{
 use git2::{Oid, Repository};
 use serde::Deserialize;
 use serde_json::json;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{ApiError, author, bad, email_or_placeholder, exclusive, in_repo, session, written};
@@ -46,7 +47,15 @@ struct CommitRequest {
 
 /// The commit that was made; `None` if there was nothing to commit. The paths
 /// of conflicts that were in the way, if there were any.
-type Outcome = Result<Option<Oid>, Vec<String>>;
+pub(super) type Outcome = Result<Option<Oid>, Vec<String>>;
+
+/// What a commit is made for.
+pub(super) enum For<'a> {
+    /// Someone who pressed Commit, for these files or all.
+    Person(&'a User, Option<BTreeSet<Uuid>>),
+    /// These files, if by now nobody has edited them for this long.
+    Idle(BTreeSet<Uuid>, Duration),
+}
 
 async fn commit(
     State(state): State<AppState>,
@@ -70,9 +79,8 @@ async fn commit(
             &repo,
             session_id,
             &branch,
-            &access.user,
             message,
-            request.files,
+            For::Person(&access.user, request.files),
         )
         .await
     });
@@ -101,22 +109,31 @@ async fn commit(
 /// Commits what the session has now, holding nobody up: people go on editing
 /// while the remote is asked. The session then follows the default branch, as
 /// after any push, and finds the commit there.
-async fn make(
+pub(super) async fn make(
     state: &AppState,
     repo: &RepoHandle,
     session_id: Uuid,
     branch: &str,
-    user: &User,
     message: String,
-    files: Option<BTreeSet<Uuid>>,
+    made_for: For<'_>,
 ) -> Result<Outcome, ApiError> {
     let db = &state.db;
+    let (user, files, idle) = match made_for {
+        For::Person(user, files) => (Some(user), files, None),
+        For::Idle(files, idle) => (None, Some(files), Some(idle)),
+    };
     // What is there as this is asked for, also if another commit is on its way.
     let there = exclusive(state, repo, session_id, move |db, repo, open| async move {
         let files = match files {
             Some(ids) => Some(in_repo(&repo, move |r| chosen(r, open, ids)).await?),
             None => None,
         };
+        if let (Some(files), Some(idle)) = (&files, idle) {
+            let since = OffsetDateTime::now_utc() - idle;
+            if !files.is_subset(&db::idle_files(&db, session_id, since).await?) {
+                return Err(bad("someone is editing these files"));
+            }
+        }
         let ids = files
             .as_ref()
             .map(|ids| Vec::from_iter(ids.iter().copied()));
@@ -125,21 +142,22 @@ async fn make(
     });
     let (open, files, editors) = there.await?;
 
+    let (by, author) = match (user, editors.first()) {
+        (Some(user), _) => (user.id.clone(), author(user)),
+        (None, Some(editor)) => (editor.id.clone(), author_of(editor)),
+        (None, None) => return Err(anyhow!("nobody edited these files").into()),
+    };
     // Credit everyone who edited the files being committed, not only whoever
     // clicked commit.
     let co_authors: Vec<String> = editors
         .into_iter()
-        .filter(|editor| editor.id != user.id)
-        .map(|editor| {
-            let email = email_or_placeholder(&editor.id, editor.email);
-            let author = Author::new(&editor.name, &email);
-            format!("Co-authored-by: {author}")
-        })
+        .filter(|editor| editor.id != by)
+        .map(|editor| format!("Co-authored-by: {}", author_of(&editor)))
         .collect();
     let message = ops::with_trailers(&message, &co_authors);
 
     let _following = repo.following.lock().await;
-    let (author, token) = (author(user), repo.token().await?);
+    let token = repo.token().await?;
     let to = branch.to_owned();
     let outcome = repo
         .run_remote(move |r| send(r, session_id, open, files, &author, &message, &to, &token))
@@ -156,6 +174,11 @@ async fn make(
         tracing::warn!(session = %session_id, "noting a commit: {e:#}");
     }
     Ok(outcome)
+}
+
+fn author_of(editor: &db::Author) -> Author {
+    let email = email_or_placeholder(&editor.id, editor.email.clone());
+    Author::new(&editor.name, &email)
 }
 
 /// The files to commit when those with `ids` were chosen. Only the session's
@@ -228,7 +251,7 @@ fn send(
     }
 }
 
-fn is_refused(e: &anyhow::Error) -> bool {
+pub(super) fn is_refused(e: &anyhow::Error) -> bool {
     matches!(
         e.downcast_ref(),
         Some(RemoteError::Refused(_) | RemoteError::NoBranch(_))
