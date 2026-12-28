@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { type MouseEvent, type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Button, Collection, type DropTarget, ListLayout, type ListLayoutOptions, Rect, Tree, TreeItem, TreeItemContent, useDragAndDrop, Virtualizer } from 'react-aria-components'
 
-import { Avatar } from './avatar'
+import { AvatarStack } from './avatar'
 import { ArrowUpRight, ChevronRight, CircleAlert, Copy, Download, FileIcon, FilePlus, Folder, FolderIcon, FolderPlus, Grip, History, Image, Link, Pencil, Trash2, Undo, Upload } from './icons'
 import { isMac, matches } from '../lib/commands'
 import { nameOf, parentOf } from '../lib/paths'
@@ -20,6 +20,8 @@ import { color, motion, radius, text } from './tokens.stylex'
 
 const TOP = 6
 
+const listOf = new Intl.ListFormat('en')
+
 const styles = stylex.create({
   root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
   tree: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingInline: 6 },
@@ -36,7 +38,7 @@ const styles = stylex.create({
     cursor: 'default',
     userSelect: 'none',
   },
-  person: { display: 'grid', flexShrink: 0 },
+  people: { display: 'grid', flexShrink: 0 },
   bareTree: { paddingInline: 8 },
   guide: (depth: number, start: number) => ({ position: 'absolute', insetBlock: 0, left: start + 7 + depth * 14, width: 1, backgroundColor: color.line }),
   hovered: { backgroundColor: color.hover },
@@ -78,7 +80,6 @@ const styles = stylex.create({
     minWidth: 0,
     height: 24,
     paddingInline: 5,
-    marginLeft: -6,
     borderRadius: radius.inner,
     backgroundColor: color.card,
     boxShadow: `0 0 0 1.5px ${color.accentText}`,
@@ -118,7 +119,8 @@ class RowLayout<T> extends ListLayout<T, RowOptions> {
 }
 
 export type ChangeKind = 'added' | 'modified' | 'deleted' | 'renamed' | 'conflict'
-const marks = {
+/** How each is told, in the tree and on the tabs. */
+export const marks = {
   added: { letter: 'A', name: 'added', style: styles.added },
   modified: { letter: 'M', name: 'changed', style: styles.modified },
   deleted: { letter: 'D', name: 'deleted', style: styles.removed },
@@ -615,11 +617,11 @@ export function FileTree({ title, heading, actions, files, selected, changes, re
                   ) : (
                     <span {...stylex.props(shared.truncate, shared.grow, change === 'deleted' && styles.deleted)}>{node.name}</span>
                   )}
-                  {here.map((p) => (
-                    <span key={p.id} title={`${p.name} has this file open`} {...stylex.props(styles.person)}>
-                      <Avatar person={p} size={17} />
+                  {here.length > 0 && (
+                    <span title={`${listOf.format(here.map((p) => p.name))} ${here.length === 1 ? 'has' : 'have'} this file open`} {...stylex.props(styles.people)}>
+                      <AvatarStack people={here} size={18} />
                     </span>
-                  ))}
+                  )}
                   {!node.children && errors?.has(node.path) && (
                     <span role="img" aria-label="Has errors" title="Has errors" {...stylex.props(styles.error)}>
                       <CircleAlert size={14} />

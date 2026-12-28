@@ -2,6 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Button, Tab, TabList, Tabs } from 'react-aria-components'
 
+import { type ChangeKind, marks } from './file-tree'
 import { X } from './icons'
 import { RowLink } from './link'
 import { cls, shared } from './styles'
@@ -49,8 +50,6 @@ const styles = stylex.create({
   close: { display: 'grid', placeItems: 'center', flexShrink: 0, width: 18, height: 18, borderRadius: radius.inner, color: 'inherit' },
   closeHovered: { backgroundColor: color.pressed, color: color.ink },
   hidden: { opacity: 0 },
-  mark: { display: 'flex', pointerEvents: 'none' },
-  dot: { width: 6, height: 6, borderRadius: radius.full, backgroundColor: color.ink3 },
 })
 
 export type OpenTab = {
@@ -62,8 +61,8 @@ export type OpenTab = {
   href?: string
   /** What is opened next takes its place. */
   isPassing?: boolean
-  /** It has changes that aren't committed; the close button is a dot until pointed at. */
-  isChanged?: boolean
+  /** What happened to the file since the last commit; its name has the color of that. */
+  change?: ChangeKind
 }
 
 type Props = {
@@ -140,7 +139,7 @@ export function FileTabs({ tabs, selected, onKeep, onSelect, onClose }: Props) {
       <Tabs key={tabs.length > 0 ? 'some' : 'none'} selectedKey={selected ?? ''} onSelectionChange={(key) => !isBetween && onSelect(String(key))} className={cls(styles.tabs)}>
         <div ref={scroller} {...stylex.props(styles.scroller)}>
           <TabList aria-label="Open files" items={tabs} className={cls(styles.list)}>
-            {({ id, name, detail, icon, href, isPassing, isChanged }) => {
+            {({ id, name, detail, icon, href, isPassing, change }) => {
               const label = detail ? `${name} ${detail}` : name
               return (
                 <Tab
@@ -162,19 +161,18 @@ export function FileTabs({ tabs, selected, onKeep, onSelect, onClose }: Props) {
                         styles={[styles.content]}
                       >
                         {icon && <span {...stylex.props(styles.icon)}>{icon}</span>}
-                        <span {...stylex.props(shared.truncate, isPassing && styles.passing)}>
+                        <span {...stylex.props(shared.truncate, isPassing && styles.passing, change && marks[change].style)}>
                           {name}
                           {detail && <span {...stylex.props(styles.detail)}> {detail}</span>}
                         </span>
                       </RowLink>
                       <Button
-                        aria-label={isChanged ? `Close ${label}, not committed` : `Close ${label}`}
+                        aria-label={change ? `Close ${label}, not committed` : `Close ${label}`}
                         excludeFromTabOrder
                         onPress={() => onClose(id)}
-                        className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !isChanged && !s.isHovered && !s.isSelected && styles.hidden)}
+                        className={(b) => cls(styles.close, b.isHovered && styles.closeHovered, !s.isHovered && !s.isSelected && styles.hidden)}
                       >
-                        {/* Pointing swaps the two, and a press on one that goes away is no click. */}
-                        <span {...stylex.props(styles.mark)}>{isChanged && !s.isHovered ? <span {...stylex.props(styles.dot)} /> : <X size={13} />}</span>
+                        <X size={13} />
                       </Button>
                     </>
                   )}

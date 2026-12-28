@@ -1,10 +1,14 @@
 import type { ChangeKind } from '../ui/file-tree'
 import type { Person } from '../ui/person'
 
+/** Stands in for a sign-in photo. */
+const photo = (backdrop: string, skin: string, shirt: string) =>
+  `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path fill="${backdrop}" d="M0 0h64v64H0z"/><circle cx="32" cy="26" r="12" fill="${skin}"/><ellipse cx="32" cy="62" rx="22" ry="20" fill="${shirt}"/></svg>`)}`
+
 export const people: Person[] = [
   { id: 'a1', name: 'Mina Park' },
-  { id: 'b2', name: 'Theo Alvarez' },
-  { id: 'j9', name: 'Priya Nair' },
+  { id: 'b2', name: 'Theo Alvarez', avatar_url: photo('#9cc3d5', '#c68e6a', '#27485c') },
+  { id: 'j9', name: 'Priya Nair', avatar_url: photo('#e3b778', '#8a5638', '#6b2f4a') },
   { id: 'd4', name: 'Jonah Weiss' },
   { id: 'e5', name: 'Sofia Lind' },
   { id: 'f6', name: 'Kai Tanaka' },
