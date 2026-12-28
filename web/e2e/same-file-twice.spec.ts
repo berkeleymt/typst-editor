@@ -137,6 +137,37 @@ test('Back leads to a tab whose file has a new name since', async ({ startSessio
   await expect(tabs(page)).toHaveCount(2)
 })
 
+test('Back still goes there if the open file is renamed while that loads', async ({ startSession }) => {
+  const [alice, bob] = await startSession({ 'main.typ': 'Main', 'other.typ': 'Other' }, 'Alice', 'Bob')
+  const { page, session } = alice
+  await alice.open('other.typ')
+  await alice.typeAtEndOf(1, '!')
+  const commit = await alice.commitIfChanged('Add a mark')
+  const old = `${session.page('other.typ')}?commit=${commit}`
+  await page.goto(old)
+  await expect(page.getByText('Other!').first()).toBeVisible(LOADING)
+  await alice.switchTo('main.typ')
+  // So that the commit has to load again.
+  await page.reload()
+  await expect(alice.content).toHaveText('Main', LOADING)
+
+  const files = `**/history/${commit}/files`
+  let answer = () => {}
+  const answered = new Promise<void>((resolve) => (answer = resolve))
+  await page.route(files, async (route) => {
+    await answered
+    await route.continue()
+  })
+  const asked = page.waitForRequest(files)
+  await page.evaluate(() => window.history.back())
+  await asked
+  await bob.rename('main.typ', 'renamed.typ')
+  await expect(tabs(page).filter({ hasText: 'renamed.typ' })).toBeVisible()
+  answer()
+  await expect(page).toHaveURL(old)
+  await expect(tabs(page).and(page.locator('[aria-selected=true]'))).toHaveText(/other\.typ/)
+})
+
 test('a link goes to the tab that shows it, or opens one', async ({ startSession }) => {
   const [alice] = await startSession({ 'main.typ': LONG, 'other.typ': 'Other' }, 'Alice')
   const { page, session } = alice
