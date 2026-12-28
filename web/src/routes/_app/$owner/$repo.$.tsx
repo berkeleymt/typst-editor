@@ -47,7 +47,7 @@ import { endEditing, foldersKey, type Present, typedTextArrived } from '@/lib/li
 import { nameOf } from '@/lib/paths'
 import { announceTyping } from '@/lib/quiet'
 import { findByName, isValidPath, movedPath } from '@/lib/tree'
-import { activeTab, allTabs, isSameTab, locatedTabs, type Tab, TabList } from '@/lib/tabs'
+import { activeTab, isSameTab, locatedTabs, type Tab, TabList } from '@/lib/tabs'
 import { useStoredSwitch } from '@/lib/use-stored-switch'
 import { DraftAhead } from '@/lib/use-drafted-description'
 import { documentsAmong, usersOf } from '@/lib/uses'
@@ -432,7 +432,7 @@ function Workspace({ slug }: { slug: string }) {
     activate(next?.address.commit ?? 'now', () => list.close(ids), leaveFor(next?.address ?? null, next?.id))
   }
   /** Closes every tab with it. */
-  const close = (closed: Address) => closeTabs(allTabs(list.get()).flatMap((tab) => (isSameAddress(tab.address, closed) ? tab.id : [])))
+  const close = (closed: Address) => closeTabs(list.get().all.flatMap((tab) => (isSameAddress(tab.address, closed) ? tab.id : [])))
   /** For when the editor comes back: the cursor is then where it was. */
   function keepPlace() {
     if (active) setGoTo({ tab: active, place: cursor.get() })
@@ -557,7 +557,7 @@ function Workspace({ slug }: { slug: string }) {
   })
 
   function jumpTo(key: string, id: string | undefined) {
-    const there = allTabs(tabs).filter(({ address }) => jumpKey(address) === key && (address.show.kind !== 'file' || address.commit === commit))
+    const there = tabs.all.filter(({ address }) => jumpKey(address) === key && (address.show.kind !== 'file' || address.commit === commit))
     const tab = there.find((tab) => tab.id === id) ?? there.find((tab) => tab.id === active?.id) ?? there[0]
     if (!tab || tab.address.show.kind === 'file') {
       showSource()
@@ -579,8 +579,8 @@ function Workspace({ slug }: { slug: string }) {
       shown: address ? jumpKey(address) : undefined,
       tab: active?.id,
       keyOf: browsed ? (key) => key : keyOfFile,
-      has: (key) => files?.some((f) => (browsed ? f.path : keyOfFile(f.path)) === key) || allTabs(tabs).some(({ address }) => jumpKey(address) === key),
-      isOpen: (id) => allTabs(tabs).some((tab) => tab.id === id),
+      has: (key) => files?.some((f) => (browsed ? f.path : keyOfFile(f.path)) === key) || tabs.all.some(({ address }) => jumpKey(address) === key),
+      isOpen: (id) => tabs.all.some((tab) => tab.id === id),
       open: jumpTo,
     }),
   )
@@ -923,7 +923,7 @@ function Workspace({ slug }: { slug: string }) {
   }
 
   const openTabs = useOpenTabs(slug, tabs, changes, hrefTo)
-  const tabIn = (id: string) => allTabs(tabs).find((tab) => tab.id === id)!
+  const tabIn = (id: string) => tabs.all.find((tab) => tab.id === id)!
   const keepActive = () => {
     if (list.active) list.keep(list.active.id)
   }

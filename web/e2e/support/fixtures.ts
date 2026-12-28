@@ -362,8 +362,8 @@ export class Person {
     const { page, session } = this
     const before = page.url()
     const paths = await page.evaluate((key): string[] => {
-      const { kept } = JSON.parse(sessionStorage.getItem(key) ?? '{"kept":[]}') as { kept: { address: { show: { path?: string } } }[] }
-      return [...new Set(kept.flatMap(({ address }) => address.show.path ?? []))]
+      const { all } = JSON.parse(sessionStorage.getItem(key) ?? '{"all":[]}') as { all: { address: { show: { path?: string } }; isPassing: boolean }[] }
+      return [...new Set(all.flatMap(({ address, isPassing }) => (isPassing ? [] : (address.show.path ?? []))))]
     }, `typst-editor:tab-list:${session.workspace}`)
     const found: { path: string; text: string }[] = []
     const goTo = async (url: string) => {
