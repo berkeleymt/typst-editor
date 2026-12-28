@@ -15,7 +15,8 @@ use git2::Repository;
 
 use super::file_ids::{FileIds, Names};
 use super::likeness::{Files, Likeness, Moves, is_same_kind, stays};
-use super::{Entry, changed_lines, folders_of, line_hunks, lines};
+use super::{Entry, changed_lines, folders_of, lines};
+use crate::git::parts::regions;
 
 /// The open commit after moving onto main.
 #[derive(Debug)]
@@ -496,59 +497,28 @@ fn with_shared_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<Vec<u8>> {
 /// clash stay as they are in each; all other lines of `main` are in both.
 fn merge_lines(base: &[u8], main: &[u8], ours: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     let base = &with_shared_lines(base, main, ours)?;
-    #[derive(Clone, Copy, PartialEq)]
-    enum By {
-        Main,
-        Us,
-    }
-    let (by_main, by_us) = (line_hunks(base, main)?, line_hunks(base, ours)?);
+    let regions = regions(base, ours, main)?;
     let (base, main, ours) = (lines(base), lines(main), lines(ours));
-    let mut edits: Vec<_> = by_us
-        .into_iter()
-        .map(|(old, new)| (old, By::Us, &ours[new]))
-        .chain(
-            by_main
-                .into_iter()
-                .map(|(old, new)| (old, By::Main, &main[new])),
-        )
-        .collect();
-    edits.sort_by_key(|(old, ..)| (old.start, old.end));
-
     let (mut new_base, mut new_ours) = (Vec::new(), Vec::new());
     let mut done = 0;
-    // Edits that overlap or touch are settled together.
-    let mut reached = 0;
-    let groups = edits.chunk_by(|(before, ..), (next, ..)| {
-        reached = reached.max(before.end);
-        next.start <= reached
-    });
-    for group in groups {
-        let start = group[0].0.start;
-        let end = group.iter().map(|(old, ..)| old.end).max().unwrap_or(start);
-        let version = |side: By| {
-            let (mut text, mut at) = (Vec::new(), start);
-            for (old, _, new) in group.iter().filter(|(_, by, _)| *by == side) {
-                text.extend_from_slice(&base[at..old.start]);
-                text.extend_from_slice(new);
-                at = old.end;
-            }
-            text.extend_from_slice(&base[at..end]);
-            text
-        };
-        let (was, mains, our) = (&base[start..end], version(By::Main), version(By::Us));
-        for text in [&mut new_base, &mut new_ours] {
-            text.extend_from_slice(&base[done..start]);
-        }
+    for region in regions {
+        let unchanged = &base[done..region.base.start];
+        done = region.base.end;
+        let was = &base[region.base];
+        let (mains, our) = (&main[region.theirs], &ours[region.mine]);
         // As for whole files: what we left alone, or made what main made, is main's.
         let is_settled = our == was || our == mains;
-        new_base.extend_from_slice(if is_settled { &mains } else { was });
-        new_ours.extend_from_slice(if is_settled { &mains } else { &our });
-        done = end;
+        let (was, our) = if is_settled {
+            (mains, mains)
+        } else {
+            (was, our)
+        };
+        new_base.extend(unchanged.iter().chain(was));
+        new_ours.extend(unchanged.iter().chain(our));
     }
     // The rest, which nobody changed.
-    for text in [&mut new_base, &mut new_ours] {
-        text.extend_from_slice(&base[done..]);
-    }
+    new_base.extend_from_slice(&base[done..]);
+    new_ours.extend_from_slice(&base[done..]);
     Ok((new_base.concat(), new_ours.concat()))
 }
 

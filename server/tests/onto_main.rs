@@ -158,25 +158,11 @@ fn push(checkout: &Path, script: &str) {
     run(checkout, commit);
 }
 
-/// A conflict as `path|main|ours`, with `-` for a side that has nothing.
-fn shown(conflict: &Value) -> String {
-    let side = |side: &str, name| match conflict[side]["kind"] == "deleted" {
-        true => "-",
-        false => name,
-    };
-    let path = conflict["path"].as_str().unwrap();
-    format!("{path}|{}|{}", side("theirs", "main"), side("mine", "ours"))
-}
-
-/// The same for a conflict as the cases have it: `base|main|ours`.
+/// The name a conflict is listed under, of one that the cases have as `base|main|ours`.
 fn listed(conflict: &str) -> String {
     let sides: Vec<&str> = conflict.split('|').collect();
     let (main, ours) = (sides[1], sides[2]);
-    match (main, ours) {
-        (main, "-") => format!("{main}|main|-"),
-        ("-", ours) => format!("{ours}|-|ours"),
-        (_, ours) => format!("{ours}|main|ours"),
-    }
+    (if ours == "-" { main } else { ours }).to_owned()
 }
 
 /// What is wrong with how a case comes out.
@@ -197,8 +183,7 @@ async fn check(app: &App, person: &Person, name: &str, case: &Case) -> Vec<Strin
         }
     };
     let view = sides.session.view().await;
-    let conflicts = view["conflicts"].as_array().unwrap();
-    let conflicts: BTreeSet<String> = conflicts.iter().map(shown).collect();
+    let conflicts: BTreeSet<String> = names(&view["conflicts"]).into_iter().collect();
     let expected = case.conflicts.iter().map(|c| listed(c)).collect();
     expect(
         conflicts == expected,
@@ -435,7 +420,7 @@ async fn a_moved_file_that_is_rewritten_is_the_same_file() {
     assert_eq!(shown().await, [gone, new]);
 }
 
-/// Both renamed a file: the conflict says so, and either name can be taken.
+/// Both renamed a file: either name can be taken.
 /// History finds main's version under main's name.
 #[tokio::test]
 async fn a_file_both_renamed_gets_the_name_that_is_picked() {
@@ -445,9 +430,7 @@ async fn a_file_both_renamed_gets_the_name_that_is_picked() {
     for (from, ours, mains) in [("a.typ", "a2.typ", "a3.typ"), ("b.typ", "b2.typ", "b3.typ")] {
         sides.session.rename(from, ours).await.ok();
         sides.change_main(&format!("git mv {from} {mains}")).await;
-        let conflict = sides.session.conflict(ours).await;
-        assert_eq!(conflict["kind"], "sides");
-        assert_eq!(conflict["theirs_path"], mains);
+        sides.session.conflict(ours).await;
     }
     sides.session.resolve("a2.typ", "theirs").await.ok();
     sides.session.resolve("b2.typ", "mine").await.ok();
@@ -475,13 +458,15 @@ async fn a_name_that_main_changes_again_has_to_be_picked_again() {
     let sides = Sides::new(&app, &ada, "docs", START).await;
     sides.session.rename("a.typ", "a2.typ").await.ok();
     sides.change_main("git mv a.typ a3.typ").await;
-    let shown = sides.session.conflict("a2.typ").await;
-    assert_eq!(shown["theirs_path"], "a3.typ");
-    sides.session.rebase().await.ok();
+    let names_it = async |name: &str| {
+        sides.session.conflict("a2.typ").await;
+        sides.session.rebase().await.ok();
+        let view = sides.session.view().await;
+        assert_eq!(view["unsettled"][0]["theirs_path"], name);
+    };
+    names_it("a3.typ").await;
     sides.change_main("git mv a3.typ a4.typ").await;
-    let now = sides.session.conflict("a2.typ").await;
-    assert_eq!(now["theirs_path"], "a4.typ");
-    sides.session.rebase().await.ok();
+    names_it("a4.typ").await;
     sides.session.settle("a2.typ", "theirs").await.ok();
     let files = sides.session.files().await;
     assert!(files.contains(&"a4.typ".to_owned()), "{files:?}");

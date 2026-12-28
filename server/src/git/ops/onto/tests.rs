@@ -7,7 +7,7 @@ use git2::{Oid, Repository};
 
 use super::super::likeness::{Files, files_in};
 use super::cases::{CASES, Case, HELPERS, START, Step};
-use super::{Clash, ClashSides, FileIds, Moved, at_or_inside, is_inside, move_onto};
+use super::{Clash, ClashSides, FileIds, Moved, at_or_inside, is_inside, merge_lines, move_onto};
 
 /// A checkout for each side, with one repository behind both.
 struct Sides {
@@ -273,5 +273,27 @@ fn a_file_put_where_main_moved_one_away_does_not_follow() -> Result<()> {
         let after = sides.move_onto(&base, &main, &kept, &moved.ids)?;
         ensure!(after.clashes.is_empty() && after.ours == ours);
     }
+    Ok(())
+}
+
+#[test]
+fn edits_that_touch_clash_except_where_both_sides_made_the_same() -> Result<()> {
+    let merged = |base: &str, main: &str, ours: &str| -> Result<(String, String)> {
+        let (base, ours) = merge_lines(base.as_bytes(), main.as_bytes(), ours.as_bytes())?;
+        Ok((String::from_utf8(base)?, String::from_utf8(ours)?))
+    };
+    let texts = |base: &str, ours: &str| (base.to_owned(), ours.to_owned());
+
+    let touching = merged("a\nb\nc\n", "A\nb\nc\n", "a\nB\nc\n")?;
+    assert_eq!(touching, texts("a\nb\nc\n", "a\nB\nc\n"));
+
+    let shared_and_mains = merged("a\nb\nc\n", "A\nB\nc\n", "A\nb\nc\n")?;
+    assert_eq!(shared_and_mains, texts("A\nB\nc\n", "A\nB\nc\n"));
+
+    let shared_and_a_clash = merged("a\nb\nc\n", "A\nB\nc\n", "A\nx\nc\n")?;
+    assert_eq!(shared_and_a_clash, texts("A\nb\nc\n", "A\nx\nc\n"));
+
+    let apart = merged("a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n")?;
+    assert_eq!(apart, texts("A\nb\nc\n", "A\nb\nC\n"));
     Ok(())
 }
