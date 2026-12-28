@@ -764,6 +764,25 @@ test('a revert of a file that was deleted since asks for a version of it from th
   await expect(page.getByText('gone.typ has a conflict')).toHaveCount(0)
 })
 
+test('Revert works when the page scrolls while it is pressed', async ({ startSession }) => {
+  const [alice] = await startSession({ 'main.typ': 'Old.' }, 'Alice')
+  const { page } = alice
+  await alice.replace('main.typ', 'New.')
+  await alice.commit('Edit a file')
+  await openHistory(alice)
+  await look(page, 'Edit a file')
+  const revert = shown(page).getByRole('button', { name: 'Revert main.typ' })
+  await expect(revert).toBeEnabled()
+  const scroller = shown(page).locator('.cm-scroller')
+  await revert.hover()
+  await page.mouse.down()
+  await page.mouse.wheel(0, 7)
+  await expect.poll(() => scroller.evaluate(({ scrollTop }) => scrollTop)).toBe(7)
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  await page.mouse.up()
+  await expect.poll(() => alice.savedText('main.typ')).toBe('Old.')
+})
+
 test('undoing a choice in the editor makes it a conflict again', async ({ startSession }) => {
   const [alice] = await startSession(GUIDE, 'Alice')
   await alice.replace('main.typ', STRICTER)

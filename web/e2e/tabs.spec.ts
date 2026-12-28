@@ -286,7 +286,7 @@ test('the first file in a commit is as close to its header as the others', async
   await alice.open('a.typ')
   await openCommit(alice, 'Change a.typ, b.typ')
   const gapBelow = async (path: string, words: string) => {
-    const header = await page.locator('.cm-diff-header').filter({ hasText: path }).boundingBox()
+    const header = await page.locator('.cm-diff-row').filter({ hasText: path }).boundingBox()
     const line = await page.locator('.cm-line').getByText(words, { exact: true }).boundingBox()
     return line!.y - header!.y - header!.height
   }
