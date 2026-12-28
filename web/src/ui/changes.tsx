@@ -42,7 +42,7 @@ function mark(state: EditorState): RangeSet<GutterMarker> {
     const removed = change.isOpen ? change.removed.length : 0
     let index = 0
     for (let at = from; at <= to; at = state.doc.lineAt(at).to + 1, index++) {
-      const kind = change.isOpen ? (index < removed ? 'openRemoved' : 'openAdded') : index < lines.old_to - lines.old_from ? 'changed' : 'added'
+      const kind = change.isOpen ? (index < removed ? 'openRemoved' : 'openAdded') : lines.old_from < lines.old_to ? 'changed' : 'added'
       found.push(new Bar(kind).range(at))
     }
   }

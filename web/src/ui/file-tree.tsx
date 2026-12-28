@@ -78,7 +78,6 @@ const styles = stylex.create({
     minWidth: 0,
     height: 24,
     paddingInline: 5,
-    marginLeft: -6,
     borderRadius: radius.inner,
     backgroundColor: color.card,
     boxShadow: `0 0 0 1.5px ${color.accentText}`,
@@ -118,7 +117,8 @@ class RowLayout<T> extends ListLayout<T, RowOptions> {
 }
 
 export type ChangeKind = 'added' | 'modified' | 'deleted' | 'renamed' | 'conflict'
-const marks = {
+/** How each is told, in the tree and on the tabs. */
+export const marks = {
   added: { letter: 'A', name: 'added', style: styles.added },
   modified: { letter: 'M', name: 'changed', style: styles.modified },
   deleted: { letter: 'D', name: 'deleted', style: styles.removed },
