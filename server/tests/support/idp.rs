@@ -22,6 +22,7 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 pub const CLIENT_ID: &str = "typst";
 pub const CLIENT_SECRET: &str = "test-client-secret";
@@ -34,6 +35,8 @@ pub struct Idp {
     refreshes: Arc<AtomicUsize>,
     /// Taken while answers to refreshes are held back.
     answering: Arc<tokio::sync::Mutex<()>>,
+    /// What the answer to the next sign-in waits for.
+    sign_in_held: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
     down: Arc<AtomicBool>,
 }
 
@@ -65,6 +68,7 @@ impl Idp {
             state: Arc::default(),
             refreshes: Arc::default(),
             answering: Arc::default(),
+            sign_in_held: Arc::default(),
             down: Arc::default(),
         };
         let router = Router::new()
@@ -101,6 +105,19 @@ impl Idp {
     /// replaced all the same.
     pub async fn hold_refreshes(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.answering.clone().lock_owned().await
+    }
+
+    /// Holds back the answer to the next sign-in, and no other, until dropped.
+    /// The person's token is replaced all the same.
+    pub fn hold_next_sign_in(&self) -> oneshot::Sender<()> {
+        let (hold, held) = oneshot::channel();
+        *self.sign_in_held.lock().unwrap() = Some(held);
+        hold
+    }
+
+    /// Whether the sign-in to hold back has come.
+    pub fn is_holding_sign_in(&self) -> bool {
+        self.sign_in_held.lock().unwrap().is_none()
     }
 
     /// Answers everything with an error, as the proxy before the issuer does
@@ -248,6 +265,11 @@ async fn token(State(idp): State<Idp>, Form(form): Form<Token>) -> Response {
     if refresh {
         idp.refreshes.fetch_add(1, Ordering::SeqCst);
         drop(idp.answering.lock().await);
+    } else {
+        let held = idp.sign_in_held.lock().unwrap().take();
+        if let Some(held) = held {
+            let _ = held.await;
+        }
     }
     answer
 }
