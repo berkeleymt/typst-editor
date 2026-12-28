@@ -2,7 +2,6 @@ import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 
 // The server's JSON, as types generated from the Rust ones by `cargo test`.
 export type { ChangedFile } from './generated/ChangedFile'
-export type { ConflictView } from './generated/ConflictView'
 export type { EditSession } from './generated/EditSession'
 export type { MainView } from './generated/MainView'
 export type { PagePlace } from './generated/PagePlace'

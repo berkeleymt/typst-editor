@@ -42,7 +42,6 @@ use git2::{
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::parts::{Part, parts};
 use likeness::files_in;
 use onto::{Clash, at_or_inside, clashes};
 
@@ -535,96 +534,20 @@ const OURS_TRAILER: &str = "Session-side: ";
 #[ts(export)]
 pub struct Conflict {
     pub path: String,
-    /// What the default branch renamed the file to, if the session gave it another name.
-    pub theirs_path: Option<String>,
-    #[serde(flatten)]
-    #[ts(flatten)]
-    pub between: Between,
-}
-
-/// How the two sides of a conflict can be put together.
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Between {
-    /// Both are text, so the file can show both versions of what clashes.
-    Texts {
-        /// The file cut into what merges by itself and what is to be settled.
-        parts: Vec<Part>,
-    },
-    /// They can't be put together, so it is one side or the other.
-    Sides { mine: Side, theirs: Side },
-}
-
-/// What one side of a conflict has at its path.
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Side {
-    /// A text file, or a link, whose text is where it leads.
-    Text {
-        text: String,
-    },
-    /// A file that isn't text.
-    Binary,
-    /// Taking it takes the folder and drops the other side's file.
-    Folder,
-    Deleted,
+    /// The default branch has a folder there, which this file can't replace.
+    pub theirs_is_folder: bool,
 }
 
 /// The files that main changed as well, in a way that doesn't merge.
 pub fn conflicts(repo: &Repository, open: Open) -> Result<Vec<Conflict>> {
     let trees = Trees::read(repo, open)?;
-    // A side that has no name for the file deleted it.
-    let side = |tree: &git2::Tree, path: Option<&str>| -> Result<Side> {
-        let Some(path) = path else {
-            return Ok(Side::Deleted);
-        };
-        let Some((id, _)) = entry_at(tree, path) else {
-            return Ok(Side::Deleted);
-        };
-        if is_folder(tree, path) {
-            return Ok(Side::Folder);
-        }
-        let Ok(blob) = repo.find_blob(id) else {
-            return Ok(Side::Binary);
-        };
-        Ok(match String::from_utf8(blob.content().to_vec()) {
-            Ok(text) => Side::Text { text },
-            Err(_) => Side::Binary,
-        })
-    };
-    trees
-        .clashes(repo)?
-        .into_iter()
-        .map(|clash| {
-            let (mine_at, theirs_at) = (clash.ours(), clash.main());
-            let mine = side(&trees.ours, mine_at)?;
-            let theirs = side(&trees.main, theirs_at)?;
-            let is_linked = mine_at.is_some_and(|path| is_link(&trees.ours, path))
-                || theirs_at.is_some_and(|path| is_link(&trees.main, path));
-            let theirs_path = theirs_path(&clash);
-            let between = match (mine, theirs) {
-                (Side::Text { text: mine }, Side::Text { text: theirs })
-                    if !is_linked && !(theirs_path.is_some() && mine == theirs) =>
-                {
-                    let base = match side(&trees.base, clash.base.as_deref())? {
-                        Side::Text { text } => Some(text),
-                        _ => None,
-                    };
-                    Between::Texts {
-                        parts: parts(base.as_deref(), &mine, &theirs)?,
-                    }
-                }
-                (mine, theirs) => Between::Sides { mine, theirs },
-            };
-            Ok(Conflict {
-                between,
-                path: clash.path().to_owned(),
-                theirs_path: theirs_path.map(str::to_owned),
-            })
-        })
-        .collect()
+    let conflicts = trees.clashes(repo)?.into_iter().map(|clash| Conflict {
+        path: clash.path().to_owned(),
+        theirs_is_folder: clash
+            .main()
+            .is_some_and(|path| is_folder(&trees.main, path)),
+    });
+    Ok(conflicts.collect())
 }
 
 /// What the default branch renamed the file to, if the session gave it another name.
@@ -976,10 +899,6 @@ fn with_entries<'r>(
 fn entry_at(tree: &git2::Tree, path: &str) -> Option<Entry> {
     let entry = tree.get_path(Path::new(path)).ok()?;
     Some((entry.id(), entry.filemode()))
-}
-
-fn is_link(tree: &git2::Tree, path: &str) -> bool {
-    entry_at(tree, path).is_some_and(|(_, mode)| mode == i32::from(FileMode::Link))
 }
 
 fn is_folder(tree: &git2::Tree, path: &str) -> bool {
@@ -1406,7 +1325,6 @@ mod tests {
         let found = conflicts(&repo, followed).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "main.typ");
-        assert!(matches!(&found[0].between, Between::Texts { .. }));
     }
 
     #[test]
