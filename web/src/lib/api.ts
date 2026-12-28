@@ -182,40 +182,6 @@ export const checkDocuments = (slug: string, session: string, files: string[], s
 export const commitSession = (slug: string, session: string, message: string, files: string[]) =>
   json<{ commit: string | null }>(`${sessionUrl(slug, session)}/commit`, post({ message, files }))
 
-/** The file's text at a commit, or null if it didn't exist then or isn't text. */
-export const fileAtQuery = (slug: string, commit: string, path: string) =>
-  queryOptions({
-    queryKey: ['file-at', slug, commit, path],
-    queryFn: async () => {
-      try {
-        const bytes = await request(fileUrlAt(commitUrl(slug, commit), path)).then((r) => r.arrayBuffer())
-        return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-      } catch {
-        return null
-      }
-    },
-    // A commit never changes.
-    staleTime: Infinity,
-  })
-
-
-/** A session's file before the session changed it; empty if the session added it. `base` is the session's base commit. */
-export const baseFileQuery = (slug: string, session: string, base: string, path: string) =>
-  queryOptions({
-    queryKey: ['base-file', slug, session, base, path],
-    queryFn: async () => {
-      try {
-        const bytes = await request(`${sessionUrl(slug, session)}/base/${encodePath(path)}`).then((r) => r.arrayBuffer())
-        // The editor's text keeps a byte order mark too.
-        return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 404) return ''
-        throw e
-      }
-    },
-    staleTime: Infinity,
-  })
-
 export const searchQuery = (at: string, q: string) =>
   queryOptions({
     queryKey: ['search', at, q],

@@ -1,8 +1,9 @@
 import { useQueries } from '@tanstack/react-query'
 
 import type { ChangedFile } from '@/lib/api'
+import { committedFileQuery } from '@/lib/contents'
 import type { BufferFile } from '@/lib/diff-buffer'
-import { contentQuery, type LogEntry } from '@/lib/history'
+import type { LogEntry } from '@/lib/history'
 import { Button as PushButton, IconButton } from '@/ui/button'
 import { History, MoreHorizontal, Undo as UndoIcon } from '@/ui/icons'
 import { Menu } from '@/ui/menu'
@@ -23,8 +24,8 @@ export function statusOf(entry: LogEntry, file: ChangedFile, { counts, isLoading
 /** Whether a file is there after an entry. Git doesn't say so when settling a conflict kept it deleted. */
 export function useIsThere(slug: string, entry: LogEntry, files: ChangedFile[]): (file: ChangedFile) => boolean {
   const settled = files.filter((file) => isSettledIn(entry, file))
-  const results = useQueries({ queries: settled.map(({ path }) => contentQuery(slug, entry.id, path)) })
-  const settledThere = new Map(settled.map(({ path }, i) => [path, results[i].data?.kind === 'text' || results[i].data?.kind === 'binary']))
+  const results = useQueries({ queries: settled.map(({ path }) => committedFileQuery(slug, entry.id, path)) })
+  const settledThere = new Map(settled.map(({ path }, i) => [path, !!results[i].data]))
   return (file) => settledThere.get(file.path) ?? file.kind !== 'deleted'
 }
 

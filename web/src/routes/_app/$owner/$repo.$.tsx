@@ -8,7 +8,6 @@ import type * as Y from 'yjs'
 import {
   deleteFile,
   duplicateFile,
-  fileAtQuery,
   fileUrlAt,
   jumpToPage,
   jumpToSource,
@@ -37,6 +36,7 @@ import { HistoryMenu } from '@/history/history-menu'
 import { Loading } from '@/history/notes'
 import { type Address, type AddressSearch, changesOf, type CommitId, fileIn, type FinishedId, isSameAddress, keyOf, locatedAt, readAddress, searchOf, type Show, type Words, writeAddress } from '@/lib/address'
 import { type Command, isMac, useCommands } from '@/lib/commands'
+import { committedFileQuery } from '@/lib/contents'
 import { rememberEditing, wasEditing } from '@/lib/editing'
 import { type FileRef, idAt, isSameFile, locator, readFileRef, writeFileRef } from '@/lib/file-ids'
 import { searchAgain } from '@/lib/found'
@@ -490,7 +490,7 @@ function Workspace({ slug }: { slug: string }) {
     for (const person of others) for (const path of person.paths) byPath.set(path, [...(byPath.get(path) ?? []), person])
     return byPath
   }, [others])
-  const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => version?.kind === 'reading' && void queryClient.prefetchQuery(fileAtQuery(slug, version.commit, path)))
+  const loadAhead = useLoadAhead(sessionId ? socket : null, (path) => version?.kind === 'reading' && void queryClient.prefetchQuery(committedFileQuery(slug, version.commit, path)))
   useKeptOpen(socket, sessionId && textFile ? joined && idAt(joined, textFile) : undefined, textFile)
 
   // The preview follows the open file unless it is kept on one. Beside an image or anything else without pages, it stays on the last document.

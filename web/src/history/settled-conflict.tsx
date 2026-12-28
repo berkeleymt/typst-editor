@@ -2,8 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import * as stylex from '@stylexjs/stylex'
 import { useMemo } from 'react'
 
+import { committedFileQuery, type Content, contentOf } from '@/lib/contents'
 import type { ResolvedConflict } from '@/lib/generated/ResolvedConflict'
-import { type Content, contentQuery } from '@/lib/history'
 import { imageOf } from '@/lib/images'
 import { Button } from '@/ui/button'
 import { Diff } from '@/ui/diff'
@@ -33,9 +33,9 @@ type Props = {
 /** Both originals of a settled conflict side by side, for above what was committed. */
 export function SettledConflict({ slug, conflict, path, onRestore, isRestoring }: Props) {
   const { commit: oursCommit, path: oursPath } = conflict.ours[path]
-  const ours = useQuery(contentQuery(slug, oursCommit, oursPath))
+  const ours = useQuery({ ...committedFileQuery(slug, oursCommit, oursPath), select: contentOf })
   const { commit: theirsCommit, path: theirsPath } = conflict.theirs[path]
-  const theirs = useQuery(contentQuery(slug, theirsCommit, theirsPath))
+  const theirs = useQuery({ ...committedFileQuery(slug, theirsCommit, theirsPath), select: contentOf })
   const oursImage = useMemo(() => imageOf(ours.data, oursPath), [ours.data, oursPath])
   const theirsImage = useMemo(() => imageOf(theirs.data, theirsPath), [theirs.data, theirsPath])
   const error = ours.error ?? theirs.error
