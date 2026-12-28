@@ -94,7 +94,9 @@ async fn commit(
     open: Oid,
     idle: BTreeSet<Uuid>,
 ) -> Result<bool, ApiError> {
-    let mut files = repo.run(move |r| without_conflicts(r, open, idle)).await?;
+    let clear = repo.run(move |r| without_conflicts(r, open, idle)).await?;
+    let mut files = clear.clone();
+    let mut breaking = BTreeSet::new();
     let branch = &workspace.default_branch;
     loop {
         if files.is_empty() {
@@ -104,8 +106,14 @@ async fn commit(
         if found.checked.broken.is_empty() {
             break;
         }
-        let to_blame = to_blame(&found);
-        files.retain(|id| !to_blame.contains(id));
+        match to_blame(&found) {
+            Blame::Broken(ids) => files.retain(|id| !ids.contains(id)),
+            // What was left out before may have been broken only by these.
+            Blame::Breaking(ids) => {
+                breaking.extend(ids);
+                files = &clear - &breaking;
+            }
+        }
         files = repo.run(move |r| with_all_needed(r, open, files)).await?;
     }
 
@@ -150,10 +158,16 @@ fn with_all_needed(
     Ok(files)
 }
 
-/// The files to leave out because of what was found broken: those broken
-/// themselves, but not by using another such file, which may be the only one at
-/// fault. Without any, those that something broken uses.
-fn to_blame(found: &Found) -> BTreeSet<Uuid> {
+/// The files to leave out because of what was found broken.
+enum Blame {
+    /// They are broken themselves, and not by using another such file, which may
+    /// be the only one at fault.
+    Broken(BTreeSet<Uuid>),
+    /// None is broken itself, but something broken uses these.
+    Breaking(BTreeSet<Uuid>),
+}
+
+fn to_blame(found: &Found) -> Blame {
     let broken: BTreeSet<&String> = found.checked.broken.iter().map(|d| &d.path).collect();
     let is_broken = |names: &[String]| names.iter().any(|name| broken.contains(name));
     let reaches = |from: &[String], to: &dyn Fn(&String) -> bool| {
@@ -167,20 +181,20 @@ fn to_blame(found: &Found) -> BTreeSet<Uuid> {
     });
     let first: BTreeSet<Uuid> = first.map(|(id, _)| **id).collect();
     if !first.is_empty() {
-        return first;
+        return Blame::Broken(first);
     }
     // Files that use each other.
     if !own.is_empty() {
-        return own.into_iter().map(|(id, _)| *id).collect();
+        return Blame::Broken(own.into_iter().map(|(id, _)| *id).collect());
     }
     let users = others
         .iter()
         .filter(|(_, names)| reaches(names, &|path| broken.contains(path)));
     let used: BTreeSet<Uuid> = users.map(|(id, _)| **id).collect();
     if used.is_empty() {
-        return found.files.keys().copied().collect();
+        return Blame::Breaking(found.files.keys().copied().collect());
     }
-    used
+    Blame::Breaking(used)
 }
 
 /// What a commit of these files says without a draft.

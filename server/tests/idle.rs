@@ -130,3 +130,21 @@ async fn a_restart_does_not_forget_what_is_idle() {
     assert!(has(&remote, "simple.typ", "= Plain\n").await);
     assert_eq!(remote.log()[0].message.trim(), "Rename simple.typ");
 }
+
+#[tokio::test]
+async fn an_edit_is_not_held_up_by_a_file_it_uses() {
+    let app = app(&[]).await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let edited = "#import \"style.typ\": gold\n#text(gold)[Barn owls]\n";
+    session.write("poster.typ", edited).await.ok();
+    session
+        .write("style.typ", "#let amber = orange\n")
+        .await
+        .ok();
+    assert!(has(&remote, "poster.typ", edited).await);
+    a_while().await;
+    assert_eq!(session.changes().await, ["style.typ"]);
+    assert_eq!(remote.read("style.typ").unwrap(), "#let gold = orange\n");
+}
