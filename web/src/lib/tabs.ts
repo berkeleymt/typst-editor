@@ -3,8 +3,11 @@ import { Emitter } from './emitter'
 import type { Locate } from './file-ids'
 import type { View } from './view'
 
-/** `id` is its own for as long as it is open, so that two tabs can show the same. */
-export type Tab = { id: string; address: Address; view: View }
+/**
+ * `id` is its own for as long as it is open, so that two tabs can show the same.
+ * Whatever is opened next takes the place of the passing one.
+ */
+export type Tab = { id: string; address: Address; view: View; isPassing: boolean }
 
 /** Where an editor starts, and what it tells how it is left. */
 export type SavedView = {
@@ -16,33 +19,31 @@ export type SavedView = {
 
 /** Works on pages without https too, unlike `crypto.randomUUID`. */
 const newId = () => Array.from(crypto.getRandomValues(new Uint32Array(2)), (part) => part.toString(36)).join('')
-const opened = (address: Address, id = newId()): Tab => ({ id, address, view: { kind: 'new' } })
+const opened = (address: Address, id = newId()): Tab => ({ id, address, view: { kind: 'new' }, isPassing: false })
 
 /** Every open tab, and which one is showing. */
 export type Tabs = {
-  kept: Tab[]
-  /** The one that whatever is opened next takes the place of. It comes after the others. */
-  passing: Tab | null
+  /** At most one is passing, and it comes after the others. */
+  all: Tab[]
   /** Null when nothing is open. */
   active: string | null
 }
 
 const storageKey = (workspace: string) => `typst-editor:tab-list:${workspace}`
 
-/** The same tabs, each as `change` gives it; one it gives null for is closed. */
-const eachTab = ({ kept, passing }: Pick<Tabs, 'kept' | 'passing'>, change: (tab: Tab) => Tab | null) => ({
-  kept: kept.flatMap((tab) => change(tab) ?? []),
-  passing: passing && change(passing),
-})
+type StoredTab = Omit<Tab, 'id' | 'isPassing'> & Partial<Tab>
+/** Until December 2026 the passing tab was stored apart from the others, which were `kept`. */
+type StoredTabs = Partial<{ all: StoredTab[]; kept: StoredTab[]; passing: StoredTab | null; active: string | null }>
 
 /** Tabs saved before they had ids get one. */
 function stored(workspace: string): Tabs {
-  const { kept = [], passing = null, active = null }: Partial<Tabs> = JSON.parse(sessionStorage.getItem(storageKey(workspace)) ?? '{}')
-  return { ...eachTab({ kept, passing }, (tab) => ({ ...tab, id: tab.id ?? newId() })), active }
+  const { kept = [], passing, active = null, ...saved }: StoredTabs = JSON.parse(sessionStorage.getItem(storageKey(workspace)) ?? '{}')
+  const all = saved.all ?? (passing ? [...kept, { ...passing, isPassing: true }] : kept)
+  return { all: all.map((tab) => ({ ...tab, id: tab.id ?? newId(), isPassing: tab.isPassing ?? false })), active }
 }
 
-export const allTabs = ({ kept, passing }: Pick<Tabs, 'kept' | 'passing'>) => (passing ? [...kept, passing] : kept)
-export const activeTab = (tabs: Tabs) => allTabs(tabs).find(({ id }) => id === tabs.active) ?? null
+const staying = (all: Tab[]) => all.filter(({ isPassing }) => !isPassing)
+export const activeTab = (tabs: Tabs) => tabs.all.find(({ id }) => id === tabs.active) ?? null
 export const isSameTab = (a: Tab | null, b: Tab | null) => a?.id === b?.id && isSameAddress(a?.address ?? null, b?.address ?? null)
 
 /** The same tabs, each file with the name it has now. */
@@ -51,7 +52,8 @@ export function locatedTabs(tabs: Tabs, locate: Locate): Tabs {
     const address = locatedAt(tab.address, locate)
     return address === tab.address ? tab : { ...tab, address }
   }
-  const [before, after] = [allTabs(tabs), allTabs(eachTab(tabs, located))]
+  const before = tabs.all
+  const after = before.map(located)
   if (after.every((tab, i) => tab === before[i])) return tabs
   // The tab of a file that is gone, whose name is another one's now, goes if that one has a tab.
   const successorOf = (tab: Tab) => {
@@ -60,7 +62,7 @@ export function locatedTabs(tabs: Tabs, locate: Locate): Tabs {
     return after.find((other, i) => other.id !== tab.id && isSameAddress(other.address, is) && isSameAddress(before[i].address, is))
   }
   const active = after.find(({ id }) => id === tabs.active)
-  return { ...eachTab(tabs, (tab) => (successorOf(tab) ? null : located(tab))), active: (active && successorOf(active)?.id) ?? tabs.active }
+  return { all: after.filter((tab) => !successorOf(tab)), active: (active && successorOf(active)?.id) ?? tabs.active }
 }
 
 /** The tabs of one workspace, which decide what is shown. Kept for this browser tab, so that they are still there after a reload. */
@@ -90,14 +92,14 @@ export class TabList extends Emitter {
   }
 
   private byId(id: string | undefined) {
-    return allTabs(this.tabs).find((tab) => tab.id === id)
+    return this.tabs.all.find((tab) => tab.id === id)
   }
 
   /** The tab that shows `address`: the active one if that does. */
   find(address: Address): Tab | null {
     const { active } = this
     if (active && isSameAddress(active.address, address)) return active
-    return allTabs(this.tabs).find((tab) => isSameAddress(tab.address, address)) ?? null
+    return this.tabs.all.find((tab) => isSameAddress(tab.address, address)) ?? null
   }
 
   select(id: string | null) {
@@ -109,16 +111,21 @@ export class TabList extends Emitter {
   open(address: Address, id?: string) {
     const found = this.find(address)
     if (found) return this.select(found.id)
-    const passing = opened(address, id)
-    this.set({ ...this.tabs, passing, active: passing.id })
+    const passing = { ...opened(address, id), isPassing: true }
+    this.set({ all: [...staying(this.tabs.all), passing], active: passing.id })
     return passing
+  }
+
+  /** Puts one that stays after the others that do, or at `at`. */
+  private add(tab: Tab, active: string | null, at = staying(this.tabs.all).length) {
+    this.set({ all: this.tabs.all.toSpliced(at, 0, tab), active })
   }
 
   /** Has a tab for it that stays, without showing it. */
   hold(address: Address) {
     const found = this.find(address)
     if (found) this.keep(found.id)
-    else this.set({ ...this.tabs, kept: [...this.tabs.kept, opened(address)] })
+    else this.add(opened(address), this.tabs.active)
   }
 
   /** Shows it in one more tab. The active tab's twin starts where that one is, and is beside it. */
@@ -128,9 +135,7 @@ export class TabList extends Emitter {
     const isTwin = !!active && isSameAddress(active.address, address)
     if (isTwin) this.keep(active.id)
     const tab = isTwin ? { ...opened(address), view: active.view } : opened(address)
-    const { kept } = this.tabs
-    const at = isTwin ? kept.findIndex(({ id }) => id === active.id) + 1 : kept.length
-    this.set({ ...this.tabs, kept: kept.toSpliced(at, 0, tab), active: tab.id })
+    this.add(tab, tab.id, isTwin ? this.tabs.all.findIndex(({ id }) => id === active.id) + 1 : undefined)
     return tab
   }
 
@@ -145,27 +150,30 @@ export class TabList extends Emitter {
   arrive(id: string | undefined, address: Address) {
     if (this.byId(id) || this.find(address)) return void this.visit(id, address)
     const tab = opened(address, id)
-    this.set({ ...this.tabs, kept: [...this.tabs.kept, tab], active: tab.id })
+    this.add(tab, tab.id)
   }
 
   /** Lets it stay. */
   keep(id: string) {
-    const { kept, passing } = this.tabs
-    if (passing?.id === id) this.set({ ...this.tabs, kept: [...kept, passing], passing: null })
+    if (this.byId(id)?.isPassing) this.change(id, { isPassing: false })
+  }
+
+  private change(id: string, to: Partial<Tab>) {
+    this.set({ ...this.tabs, all: this.tabs.all.map((tab) => (tab.id === id ? { ...tab, ...to } : tab)) })
   }
 
   /** What is shown once these are closed: the active tab or the first one left after it, or else the last one left. */
   without(ids: string[]): Tab | null {
     const { active } = this
     if (!active) return null
-    const all = allTabs(this.tabs)
+    const { all } = this.tabs
     const stays = ({ id }: Tab) => !ids.includes(id)
     return all.slice(all.indexOf(active)).find(stays) ?? all.findLast(stays) ?? null
   }
 
   close(ids: string[]) {
     const next = this.without(ids)
-    this.set({ ...eachTab(this.tabs, (tab) => (ids.includes(tab.id) ? null : tab)), active: next?.id ?? null })
+    this.set({ all: this.tabs.all.filter(({ id }) => !ids.includes(id)), active: next?.id ?? null })
     return next
   }
 
@@ -191,8 +199,7 @@ export class TabList extends Emitter {
   private save = () => {
     const view = this.shown?.read()
     if (!this.shown || !view) return
-    const { id } = this.shown
-    this.set({ ...this.tabs, ...eachTab(this.tabs, (tab) => (tab.id === id ? { ...tab, view } : tab)) })
+    this.change(this.shown.id, { view })
   }
 
   /** Keeps the names that the files have now, for after a reload. */
