@@ -779,7 +779,7 @@ function Workspace({ slug }: { slug: string }) {
   const clashCount = [...changes.values()].filter((kind) => kind === 'conflict').length
   const isStuck = clashCount > 0 && changedCount === clashCount
   /** A file here where main has a folder stays out of it: it has to be renamed. */
-  const inFoldersPlace = conflicts.filter((conflict) => conflict.kind === 'sides' && conflict.theirs.kind === 'folder')
+  const inFoldersPlace = conflicts.filter((conflict) => conflict.theirs_is_folder)
   const rebasable = conflicts.filter((conflict) => !inFoldersPlace.includes(conflict))
   const rebaseNow = useMutation({
     mutationFn: () => rebase(slug, joinedId!),

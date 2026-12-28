@@ -595,9 +595,7 @@ async fn a_conflict_in_a_file_left_out_does_not_block_the_commit() {
     let view = session.view().await;
     assert_eq!(names(&view["changes"]), ["notes.typ"]);
     assert_eq!(view["conflicts"][0]["path"], "notes.typ");
-    let clash = &view["conflicts"][0]["parts"][0];
-    assert_eq!(clash["mine"], "Ada's notes.\n");
-    assert_eq!(clash["theirs"], "Main's notes.\n");
+    assert_eq!(session.read("notes.typ").await.text(), "Ada's notes.\n");
     session.resolve("notes.typ", "mine").await.ok();
     session.commit("Notes").await.ok();
     assert_eq!(remote.read("notes.typ").unwrap(), "Ada's notes.\n");
@@ -787,10 +785,10 @@ async fn a_rename_is_one_change() {
     assert_eq!(text, "Notes.\nNow a journal.\n");
 }
 
-/// A conflict names the people in the session whose edits are on our side,
-/// counted since the file was last committed.
+/// A session names the people who made its uncommitted changes, also where
+/// main changed the file too.
 #[tokio::test]
-async fn a_conflict_says_who_edited_our_side() {
+async fn a_session_says_who_made_its_uncommitted_changes() {
     let app = App::start().await;
     let remote = app.workspace("docs", FILES).await;
     for name in ["ada", "grace", "edsger"] {
@@ -801,7 +799,7 @@ async fn a_conflict_says_who_edited_our_side() {
     let edsger = app.sign_in("edsger").await;
     let session = ada.start_session("docs").await;
 
-    // Edsger edits the file and it is committed: his edits are no longer "ours to merge".
+    // Edsger edits the file and it is committed: his edits no longer count.
     let mut e = edsger.session("docs", &session.id).live().await;
     e.open("notes.typ").await;
     e.append("notes.typ", "Edsger.\n").await;
@@ -821,8 +819,9 @@ async fn a_conflict_says_who_edited_our_side() {
         .ok();
     remote.push("Outside", &[("notes.typ", "Rewritten on main.\n")]);
 
-    let conflict = session.conflict("notes.typ").await;
-    let mut by: Vec<&str> = conflict["edited_by"]
+    session.conflict("notes.typ").await;
+    let view = session.view().await;
+    let mut by: Vec<&str> = view["edited_by"]
         .as_array()
         .unwrap()
         .iter()
@@ -830,9 +829,7 @@ async fn a_conflict_says_who_edited_our_side() {
         .collect();
     by.sort();
     assert_eq!(by, ["Ada", "Grace"]);
-    assert!(conflict["edited_by"][0]["id"].is_string());
-    // All the changes are to this file.
-    assert_eq!(session.view().await["edited_by"], conflict["edited_by"]);
+    assert!(view["edited_by"][0]["id"].is_string());
 }
 
 /// A document that can't be compiled within the limits is refused, and
