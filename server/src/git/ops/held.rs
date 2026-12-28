@@ -1,6 +1,6 @@
 //! What git has no place for in the open commit itself: which file is which
-//! (see `FileIds`), and the conflicts that the files show. Both are kept in a
-//! commit that is the open commit's second parent. It has the versions that
+//! (see `FileIds`), the conflicts that the files show, and our sides of settled
+//! ones that wait for a commit (see `settled`). All are kept in a commit that is the open commit's second parent. It has the versions that
 //! clash; the markers in a file's text only show them, so one that someone
 //! breaks doesn't end the conflict.
 //!
@@ -14,6 +14,7 @@ use ts_rs::TS;
 use super::{
     Entry, FileIds, Open, editor_signature, empty_tree, file_at, is_folder,
     markers::{first_leftover, has_marker, is_broken, with_conflicts, with_mains},
+    settled::Waiting,
     tree_of, with_entries,
 };
 
@@ -23,6 +24,9 @@ const OLD_SIDE: &str = "Conflicts";
 
 /// The blob in it that has the ids.
 const IDS: &str = "files";
+
+/// The blob in it that has the sides that wait, if any do.
+const WAITING: &str = "settled";
 
 /// A conflict in one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +68,15 @@ pub(super) fn read_ids(repo: &Repository, commit: Oid) -> Result<Option<FileIds>
     FileIds::from_text(std::str::from_utf8(ids.content())?).map(Some)
 }
 
+/// The settled sides kept in `commit`, that of the latest conflict first.
+pub(super) fn read_waiting(repo: &Repository, commit: Oid) -> Result<Vec<Waiting>> {
+    let Some((waiting, _)) = file_at(&tree_of(repo, commit)?, WAITING) else {
+        return Ok(Vec::new());
+    };
+    let waiting = repo.find_blob(waiting)?;
+    serde_json::from_slice(waiting.content()).context("the settled sides")
+}
+
 /// The conflicts kept in `commit`.
 pub(super) fn read(repo: &Repository, commit: Oid) -> Result<Vec<Held>> {
     let commit = repo.find_commit(commit)?;
@@ -92,11 +105,20 @@ pub(super) fn read(repo: &Repository, commit: Oid) -> Result<Vec<Held>> {
         .collect()
 }
 
-/// Keeps both in a commit.
-pub(super) fn write(repo: &Repository, ids: &FileIds, held: &[Held]) -> Result<Oid> {
+/// Keeps all of it in a commit.
+pub(super) fn write(
+    repo: &Repository,
+    ids: &FileIds,
+    held: &[Held],
+    waiting: &[Waiting],
+) -> Result<Oid> {
     let mut message = format!("{SIDE}\n\n");
     let ids = repo.blob(ids.to_text()?.as_bytes())?;
     let mut files = vec![(IDS.to_owned(), Some((ids, FileMode::Blob.into())))];
+    if !waiting.is_empty() {
+        let waiting = repo.blob(&serde_json::to_vec(waiting)?)?;
+        files.push((WAITING.to_owned(), Some((waiting, FileMode::Blob.into()))));
+    }
     for (i, held) in held.iter().enumerate() {
         let line = Line {
             path: held.path.clone(),

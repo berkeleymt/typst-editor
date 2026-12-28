@@ -139,7 +139,7 @@ pub async fn amend<T: Send + 'static>(
         // there would leave the old text in open documents.
         db::record_edit(&db, session).await?;
         let by = user.id.clone();
-        let (kept, replaced) = repo
+        let (to, kept, replaced) = repo
             .run(move |r| {
                 let by = ops::By {
                     author: &author(&user),
@@ -168,22 +168,23 @@ fn ids_at(files: &FileIds, path: &str) -> Vec<Uuid> {
 }
 
 /// Keeps what is replaced when `open` becomes `to`. `settled` are the conflicts
-/// that this ends, each with the ids of its files and who edited the session's side. Answers with the
-/// commit that has it, if there is something, and the files, by the names they had.
+/// that this ends, each with the ids of its files and who edited the session's side.
+/// Answers with `to`, where those sides wait for a commit, the commit that has what is
+/// replaced, if there is something, and the files, by the names they had.
 fn keep(
     r: &Repository,
     session: Uuid,
     (open, to): (Open, Open),
     settled: Vec<(Settles, Vec<Uuid>, Vec<String>)>,
     by: ops::By,
-) -> anyhow::Result<(Option<Oid>, Vec<String>)> {
+) -> anyhow::Result<(Open, Option<Oid>, Vec<String>)> {
     let (files, files_now) = (open.file_ids(r)?, to.file_ids(r)?);
     let name_now = |path: &str| {
         let now = files.at(path).and_then(|id| files_now.path(id));
         now.unwrap_or(path).to_owned()
     };
     let (mut last_kept, mut all_replaced) = (None, Vec::new());
-    let mut done = BTreeSet::new();
+    let (mut done, mut waiting) = (BTreeSet::new(), Vec::new());
     for (settles, ids, edited_by) in settled {
         // What the session had: its file, or every file in its folder. Taking
         // main's side can give it main's name.
@@ -198,15 +199,21 @@ fn keep(
             }
             files.push((now, entry));
         }
+        let path = name_now(&settles.path);
         let side = ops::OurSide {
             main: open.main,
-            path: name_now(&settles.path),
-            main_path: settles.main_path,
+            path: path.clone(),
+            main_path: settles.main_path.clone(),
             files,
-            ids,
             edited_by,
         };
         let kept = ops::keep_settled(r, session, side, &replaced_now, by, None)?;
+        waiting.push(ops::Waiting {
+            commit: kept,
+            ids,
+            path,
+            main_path: settles.main_path,
+        });
         if !replaced.is_empty() {
             last_kept = Some(kept);
             all_replaced.extend(replaced);
@@ -232,7 +239,8 @@ fn keep(
     }
     let kept = ops::keep_replaced(r, session, open, had, by)?;
     all_replaced.extend(replaced);
-    Ok((last_kept.or(kept), all_replaced))
+    let to = to.with_waiting(r, waiting)?;
+    Ok((to, last_kept.or(kept), all_replaced))
 }
 
 /// Which of these files are something else in the open commit than in `seen`,

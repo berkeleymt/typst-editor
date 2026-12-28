@@ -11,7 +11,8 @@
 //! Changing a file replaces the open commit, never what it is based on.
 //!
 //! The open commit has a second parent that says which file is which, and has
-//! the versions that clash of files that show conflicts (see `held`).
+//! the versions that clash of files that show conflicts, and our sides of settled
+//! ones (see `held`).
 
 use anyhow::{Context, Result, ensure};
 use git2::{Commit, Oid, Repository, Signature, Tree};
@@ -23,7 +24,9 @@ use super::{
     likeness::{Files, Likeness, files_in},
     onto::move_onto,
     sent::forget_sent,
-    set_ref, signature, tree_of, with_entries,
+    set_ref,
+    settled::{Waiting, is_in},
+    signature, tree_of, with_entries,
 };
 
 /// The summary of every base commit.
@@ -82,7 +85,7 @@ impl Open {
     pub fn new(repo: &Repository, main: Oid) -> Result<Self> {
         let main = repo.find_commit(main)?;
         let tree = main.tree()?;
-        Self::on(repo, &main, &tree, &tree, FileIds::default(), &[])
+        Self::on(repo, &main, &tree, &tree, FileIds::default(), &[], &[])
     }
 
     /// The open commit with `files`, on a new base on `main` with `base_files`.
@@ -94,11 +97,12 @@ impl Open {
         files: &Tree,
         ids: FileIds,
         held: &[Held],
+        waiting: &[Waiting],
     ) -> Result<Self> {
         let sig = editor_signature()?;
         let base = repo.commit(None, &sig, &sig, BASE, base_files, &[main])?;
         let ids = ids.matched(&files_in(repo, base_files)?, &files_in(repo, files)?);
-        let side = held::write(repo, &ids, held)?;
+        let side = held::write(repo, &ids, held, waiting)?;
         Self::over(repo, main.id(), base, files, &sig, side)
     }
 
@@ -138,7 +142,7 @@ impl Open {
         let base = files_in(repo, &tree_of(repo, self.base)?)?;
         let ids = ids.matched(&base, &files_in(repo, files)?);
         let held = held::renamed(self.all_held(repo)?, &had, &ids);
-        let side = held::write(repo, &ids, &held)?;
+        let side = held::write(repo, &ids, &held, &self.waiting_on(repo, self.main, &ids)?)?;
         Self::over(repo, self.main, self.base, files, &signature(author)?, side)
     }
 
@@ -166,7 +170,7 @@ impl Open {
                 ids.set_base(id, Some(from.to_owned()));
             }
         }
-        let side = held::write(repo, &ids.matched(&base, &ours), &self.all_held(repo)?)?;
+        let side = held::write(repo, &ids.matched(&base, &ours), &self.all_held(repo)?, &[])?;
         let sig = repo.find_commit(self.id)?;
         Self::over(repo, self.main, self.base, &tree, &sig.author(), side)
     }
@@ -186,7 +190,41 @@ impl Open {
 
     /// The same with these conflicts instead.
     fn holding(self, repo: &Repository, held: &[Held]) -> Result<Self> {
-        let side = held::write(repo, &self.file_ids(repo)?, held)?;
+        self.beside(repo, held, &self.waiting(repo)?)
+    }
+
+    /// Our sides of settled conflicts that wait for a commit, that of the latest first.
+    pub(super) fn waiting(self, repo: &Repository) -> Result<Vec<Waiting>> {
+        let waiting = self.side.map(|side| held::read_waiting(repo, side));
+        Ok(waiting.transpose()?.unwrap_or_default())
+    }
+
+    /// Those that still wait on `main`, once the files are those with these `ids`.
+    pub(super) fn waiting_on(
+        self,
+        repo: &Repository,
+        main: Oid,
+        ids: &FileIds,
+    ) -> Result<Vec<Waiting>> {
+        let had = self.file_ids(repo)?;
+        let mut waiting = Vec::new();
+        for side in self.waiting(repo)? {
+            if main == self.main || !is_in(repo, main, side.commit)? {
+                waiting.push(side.renamed(&had, ids));
+            }
+        }
+        Ok(waiting)
+    }
+
+    /// The same with these sides waiting too, that of the latest conflict first.
+    pub fn with_waiting(self, repo: &Repository, mut sides: Vec<Waiting>) -> Result<Self> {
+        sides.extend(self.waiting(repo)?);
+        self.beside(repo, &self.all_held(repo)?, &sides)
+    }
+
+    /// The same files with these conflicts and sides.
+    fn beside(self, repo: &Repository, held: &[Held], waiting: &[Waiting]) -> Result<Self> {
+        let side = held::write(repo, &self.file_ids(repo)?, held, waiting)?;
         if Some(side) == self.side {
             return Ok(self);
         }
@@ -250,13 +288,14 @@ impl Open {
             (base, ours, held, now)
         };
         let held = held::updated(repo, held, &ours);
+        let waiting = self.waiting_on(repo, main, &ids)?;
         let is_same = main == self.main
-            && Some(held::write(repo, &ids, &held)?) == self.side
+            && Some(held::write(repo, &ids, &held, &waiting)?) == self.side
             && base.id() == tree_of(repo, self.base)?.id()
             && ours.id() == tree_of(repo, self.id)?.id();
         match is_same {
             true => Ok(self),
-            false => Self::on(repo, &main_commit, &base, &ours, ids, &held),
+            false => Self::on(repo, &main_commit, &base, &ours, ids, &held, &waiting),
         }
     }
 
@@ -363,6 +402,7 @@ pub fn from_autosaves(repo: &Repository, autosaves: &str, recorded: Oid) -> Resu
         &base.tree()?,
         &newest.tree()?,
         FileIds::default(),
+        &[],
         &[],
     )
 }
