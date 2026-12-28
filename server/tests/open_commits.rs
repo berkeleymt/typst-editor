@@ -764,3 +764,133 @@ async fn files_from_before_get_the_ids_of_their_documents() {
             .unwrap();
     assert_eq!(authors, [(diary, "ada".to_owned())]);
 }
+
+/// Leaves the session as a server did that only kept our sides of settled
+/// conflicts in refs, and didn't say in the open commit which of them wait.
+async fn forget_settled(app: &App, session: Uuid) {
+    let (repo, open) = open_commit(app, session).await;
+    let mut db = connect(app).await;
+    let open = repo.find_commit(open).unwrap();
+    let (base, side) = (open.parent(0).unwrap(), open.parent(1).unwrap());
+    let sig = side.author();
+    let settled = side.tree().unwrap();
+    let settled = settled.get_name("settled").expect("sides that wait");
+    let settled = repo.find_blob(settled.id()).unwrap();
+    for waiting in serde_json::from_slice::<Vec<Value>>(settled.content()).unwrap() {
+        let commit = Oid::from_str(waiting["commit"].as_str().unwrap()).unwrap();
+        let mut message = repo
+            .find_commit(commit)
+            .unwrap()
+            .message()
+            .unwrap()
+            .to_owned();
+        for id in waiting["ids"].as_array().unwrap() {
+            message.push_str(&format!("\nSession-file: {}", id.as_str().unwrap()));
+        }
+        let kept = repo.find_commit(commit).unwrap();
+        let old = kept.amend(None, None, None, None, Some(&message), None);
+        let old = old.unwrap();
+        let name = |commit| format!("refs/editor/settled/{session}/{commit}");
+        repo.reference(&name(old), old, false, "").unwrap();
+        repo.find_reference(&name(commit))
+            .unwrap()
+            .delete()
+            .unwrap();
+    }
+    let mut without = repo.treebuilder(Some(&side.tree().unwrap())).unwrap();
+    without.remove("settled").unwrap();
+    let without = repo.find_tree(without.write().unwrap()).unwrap();
+    let message = side.message().unwrap();
+    let side = repo.commit(None, &sig, &sig, message, &without, &[]);
+    let side = repo.find_commit(side.unwrap()).unwrap();
+    let (author, message) = (open.author(), open.message().unwrap());
+    let tree = open.tree().unwrap();
+    let old = repo
+        .commit(None, &author, &author, message, &tree, &[&base, &side])
+        .unwrap();
+    let name = format!("refs/editor/open/{session}/{old}");
+    repo.reference(&name, old, false, "").unwrap();
+    sqlx::query("UPDATE edit_sessions SET open_commit = $2 WHERE id = $1")
+        .bind(session)
+        .bind(old.to_string())
+        .execute(&mut db)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE sessions_without_settled")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 21")
+        .execute(&mut db)
+        .await
+        .unwrap();
+}
+
+/// Conflicts that were settled before the open commit said so go with their
+/// files, by the names those have now, and once.
+#[tokio::test]
+async fn sides_that_waited_before_the_update_still_go_with_their_files() {
+    let mut app = App::start().await;
+    let files = [
+        ("a.typ", "= A\n\nStart.\n\nThe end of a.\n"),
+        ("b.typ", "B.\n"),
+        ("c.typ", "C.\n"),
+        ("other.typ", "Other.\n"),
+    ];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    let mine = "= A\n\nMine.\n\nThe end of a.\n";
+    let theirs = "= A\n\nTheirs.\n\nThe end of a.\n";
+    session.write("a.typ", mine).await.ok();
+    session.write("b.typ", "My b.\n").await.ok();
+    session.write("c.typ", "My c.\n").await.ok();
+    for (path, text, side) in [
+        ("c.typ", "Their c.\n", "mine"),
+        ("b.typ", "Their b.\n", "theirs"),
+        ("a.typ", theirs, "mine"),
+    ] {
+        remote.push("Theirs", &[(path, text)]);
+        session.conflict(path).await;
+        session.resolve(path, side).await.ok();
+    }
+    session.rename("b.typ", "bee.typ").await.ok();
+    session.commit_only("C", &["c.typ"]).await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 2);
+    let head = remote.rename("a.typ", "main/a.typ", theirs);
+    session.follows(head).await;
+    session.rename("main/a.typ", "ours.typ").await.ok();
+    session.write("other.typ", "Mine.\n").await.ok();
+
+    let id = Uuid::parse_str(&session.id).unwrap();
+    app.crash();
+    forget_settled(&app, id).await;
+    app.restart().await;
+    // Another start changes nothing.
+    let (_, open) = open_commit(&app, id).await;
+    app.restart().await;
+    assert_eq!(open_commit(&app, id).await.1, open);
+
+    let ada = app.staff("ada").await;
+    let session = ada.session("docs", &id.to_string());
+    session.commit_only("Other", &["other.typ"]).await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 1);
+    for (path, was, text) in [("ours.typ", "a.typ", mine), ("bee.typ", "b.typ", "My b.\n")] {
+        session.commit_only("One", &[path]).await.ok();
+        let parents = remote.parents(remote.head());
+        assert_eq!(parents.len(), 2);
+        assert_eq!(remote.read_at(parents[1], was).unwrap(), text);
+        let history = ada.log("docs", "commit", &format!("path={path}")).await;
+        assert_eq!(history[0]["resolved"]["paths"], json!([path]));
+        assert_eq!(history[0]["resolved"]["ours"][path]["path"], was);
+    }
+    session.write("bee.typ", "Later.\n").await.ok();
+    session.commit("Later").await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 1);
+
+    let saved = ada.log("docs", "saved", "").await;
+    let saved = saved.iter().find(|e| e["summary"] == "Saved copy of b.typ");
+    let commit = saved.expect("what main's version replaced")["id"].as_str();
+    let text = ada.saved_file("docs", commit.unwrap(), "b.typ").await;
+    assert!(text.contains("My b."), "{text}");
+}

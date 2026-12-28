@@ -107,7 +107,7 @@ async fn changes_to_describe(
             let ids = files.with_needed(ids);
             // Settled by taking the default branch's version, so there is no change to show.
             let taken = match ops::Split::new(r, open, Some(&ids))? {
-                Ok(split) => split.settled(r, session_id)?,
+                Ok(split) => split.settled(r)?,
                 Err(_) => Vec::new(),
             };
             let mut taken: Vec<String> = taken.into_iter().map(|side| side.path).collect();

@@ -210,7 +210,7 @@ fn send(
             Ok(split) => split,
             Err(in_the_way) => return Ok(Err(in_the_way)),
         };
-        let Some(commit) = split.commit(r, session, author, message)? else {
+        let Some(commit) = split.commit(r, author, message)? else {
             // An earlier commit that nobody heard back about may have it all.
             return Ok(Ok(landed));
         };

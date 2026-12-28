@@ -1336,3 +1336,52 @@ async fn a_file_put_where_a_link_was_stays_when_main_moves_the_link() {
     live.append("other.typ", "More.\n").await;
     session.saved("other.typ", "Ours.\nMore.\n").await;
 }
+
+/// A file that had the name of a deleted one for a while isn't what was settled.
+#[tokio::test]
+async fn a_settled_side_does_not_go_with_a_file_that_took_its_name() {
+    let app = App::start().await;
+    let files = [("a.typ", "A.\n"), ("b.typ", "Quite another text.\n")];
+    let remote = app.workspace("docs", &files).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("a.typ", "Mine.\n").await.ok();
+    remote.push("Theirs", &[("a.typ", "Theirs.\n")]);
+    session.conflict("a.typ").await;
+    session.resolve("a.typ", "mine").await.ok();
+    session.remove("a.typ").await.ok();
+    session.rename("b.typ", "a.typ").await.ok();
+    session.rename("a.typ", "c.typ").await.ok();
+
+    session.commit_only("Delete", &["a.typ"]).await.ok();
+    let parents = remote.parents(remote.head());
+    assert_eq!(parents.len(), 2);
+    assert_eq!(remote.read_at(parents[1], "a.typ").unwrap(), "Mine.\n");
+    let history = ada.log("docs", "commit", "").await;
+    assert_eq!(history[0]["resolved"]["paths"], json!(["a.typ"]));
+    session.commit("Rename").await.ok();
+    assert_eq!(remote.parents(remote.head()).len(), 1);
+}
+
+/// Main's file, taken in place of a folder, is what was settled, whatever it is
+/// called later.
+#[tokio::test]
+async fn a_file_taken_over_a_folder_keeps_its_side_when_renamed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("forms/waiver.typ", "Waiver.\n").await.ok();
+    remote.push("Theirs", &[("forms", "Their forms.\n")]);
+    session.conflict("forms").await;
+    session.resolve("forms", "theirs").await.ok();
+    session.rename("forms", "intake").await.ok();
+    session.rename("intake", "intake.typ").await.ok();
+    session.commit("Rename").await.ok();
+
+    let history = ada.log("docs", "commit", "path=intake.typ").await;
+    let side = &history[0]["resolved"]["ours"]["intake.typ"];
+    let commit = side["commit"].as_str().expect("the session's side");
+    let text = ada.saved_file("docs", commit, "forms/waiver.typ").await;
+    assert_eq!(text, "Waiver.\n");
+}
