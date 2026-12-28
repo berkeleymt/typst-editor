@@ -1,7 +1,7 @@
 /* oxlint-disable react/only-export-components -- The icons are components, which the rule cannot see as functions make them. */
 /*
  * Every icon in the app, under names of our own, so the icon set is this file's choice alone.
- * They are Zed's, and Lucide's where Zed has none.
+ * They are Zed's, and Lucide's where Zed has none, or has only one of a pair that is seen side by side.
  */
 import * as lucide from 'lucide-react'
 import { createElement, type SVGProps } from 'react'
@@ -39,7 +39,6 @@ export const File = zed('file')
 export const FileText = zed('file_text_outlined')
 export const Folder = zed('folder')
 export const FolderOpen = zed('folder_open')
-export const FolderPlus = zed('folder_add')
 export const GitBranch = zed('git_branch')
 export const GitCommitHorizontal = zed('git_commit')
 export const History = zed('history_rerun')
@@ -66,6 +65,7 @@ export const X = zed('close')
 
 export const Bold = fromLucide(lucide.Bold)
 export const FilePlus = fromLucide(lucide.FilePlus)
+export const FolderPlus = fromLucide(lucide.FolderPlus)
 export const Grip = fromLucide(lucide.GripVertical)
 export const Italic = fromLucide(lucide.Italic)
 export const Moon = fromLucide(lucide.Moon)
