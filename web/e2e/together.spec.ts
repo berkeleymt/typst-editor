@@ -367,7 +367,7 @@ test('reloading after an update keeps the text typed in a file deleted meanwhile
     await alice.remove('main.typ')
     await bob.page.getByRole('button', { name: 'Reload', exact: true }).click()
     await expect(bob.page.getByText("Your last edits to main.typ couldn't be sent. The file was deleted.")).toBeVisible()
-    expect(await bob.leftoversHere('main.typ')).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
+    expect(await bob.leftoversHere()).toEqual([{ path: 'main.typ', text: 'Alpha unsent\nBravo\nCharlie' }])
   } finally {
     await server.kill()
     await server.start()
@@ -546,7 +546,7 @@ for (const { back, bring, joined } of [
     await bob.goOnline()
     await expect.poll(() => bob.text()).toMatch(joined)
     await expect.poll(() => alice.savedText('main.typ')).toMatch(joined)
-    expect(await bob.leftoversHere('main.typ')).toEqual([])
+    expect(await bob.leftoversHere()).toEqual([])
   })
 }
 
@@ -574,7 +574,7 @@ test('a warning comes before losing edits with the page, and only then', async (
 
   await alice.remove('main.typ')
   await bob.goOnline()
-  await expect.poll(() => bob.leftoversHere('main.typ')).toHaveLength(1)
+  await expect.poll(() => bob.leftoversHere()).toHaveLength(1)
   expect(await tryToLeave()).toBe(false)
   await page.getByRole('button', { name: 'Dismiss' }).click()
   expect(await tryToLeave()).toBe(true)
@@ -591,6 +591,19 @@ test('a file that was not open yet opens once connected again', async ({ startSe
 })
 
 const LONG = '\nMore'.repeat(60)
+
+test('text from a file renamed before it was deleted is kept', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await bob.open('main.typ')
+  await alice.rename('main.typ', 'renamed.typ')
+  await expect(bob.page).toHaveURL(bob.session.page('renamed.typ'))
+  bob.network.goSilent()
+  await bob.typeAtEndOf(1, ' late')
+  await alice.remove('renamed.typ')
+  bob.network.recover()
+  await expect(bob.page.getByRole('tab', { name: 'main.typ' })).toBeVisible()
+  await expect.poll(() => bob.leftovers()).toEqual([{ path: 'renamed.typ', text: 'Alpha late\nBravo\nCharlie' }])
+})
 
 test('text from a file deleted twice is kept both times', async ({ startSession }) => {
   const [alice, bob] = await startSession({ ...FILES, 'main.typ': `First${LONG}` }, 'Alice', 'Bob')
