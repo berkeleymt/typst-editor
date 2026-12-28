@@ -2,10 +2,11 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
 import type { ChangedFile } from '@/lib/api'
+import { committedFileQuery, type Content, contentOf } from '@/lib/contents'
 import type { BufferFile, FrozenText } from '@/lib/diff-buffer'
 import { countLines } from '@/lib/diff-rows'
 import type { Shown } from '@/lib/excerpts'
-import { type Content, contentQuery, filesAtQuery, type LogEntry } from '@/lib/history'
+import { filesAtQuery, type LogEntry } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
 import { MAX_COUNTED_BYTES } from '@/workspace/changes-panel'
 import { isImage } from '@/workspace/source'
@@ -58,8 +59,8 @@ export function useKnown(slug: string, entry: LogEntry, files: ChangedFile[]): K
 export function useFileAt(slug: string, entry: LogEntry, file: ChangedFile, isRead = true): FinishedFile {
   const { isWhole, before, now } = useMemo(() => sidesOf(entry, file), [entry, file])
   const { path } = file
-  const old = useQuery({ ...contentQuery(slug, before?.commit ?? '', before?.path ?? ''), enabled: isRead && !!before })
-  const next = useQuery({ ...contentQuery(slug, now?.commit ?? '', now?.path ?? ''), enabled: isRead && !!now })
+  const old = useQuery({ ...committedFileQuery(slug, before?.commit ?? '', before?.path ?? ''), select: contentOf, enabled: isRead && !!before })
+  const next = useQuery({ ...committedFileQuery(slug, now?.commit ?? '', now?.path ?? ''), select: contentOf, enabled: isRead && !!now })
   const message = (old.error ?? next.error)?.message
   return useMemo((): FinishedFile => {
     const id = (now ?? before)!

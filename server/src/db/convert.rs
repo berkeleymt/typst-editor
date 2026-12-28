@@ -2,7 +2,7 @@
 //! open commits, and the versions saved before migration 15 and
 //! conflicts settled before migration 17 become commits. Before migration 19, live
 //! documents are brought in line with git, and after migration 20 the files of
-//! open commits get ids.
+//! open commits get ids. After migration 21 they get the sides that wait.
 
 use anyhow::{Context, Result};
 use git2::{Oid, Repository};
@@ -46,7 +46,8 @@ pub(super) async fn migrate(conn: &mut PgConnection, repos: &Repos) -> Result<()
         bring_documents_in_line(conn, repos).await?;
     }
     migrator.run(&mut *conn).await?;
-    give_files_ids(conn, repos).await
+    give_files_ids(conn, repos).await?;
+    list_settled_sides(conn, repos).await
 }
 
 /// Whether the tables have had a migration later than this one.
@@ -279,7 +280,6 @@ async fn keep_settled_conflicts(conn: &mut PgConnection, repos: &Repos) -> Resul
                 path: settled.path,
                 main_path: settled.main_path,
                 files,
-                ids: Vec::new(),
                 edited_by: settled.edited_by,
             };
             let by = ops::By {
@@ -422,6 +422,47 @@ async fn give_files_ids(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
         .await?;
         // What was set aside for it goes too.
         sqlx::query("DELETE FROM sessions_without_ids WHERE session_id = $1")
+            .bind(session)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+/// Makes the open commits say which of our sides of settled conflicts wait for a
+/// commit. One that fails stays as it was until the next start.
+async fn list_settled_sides(conn: &mut PgConnection, repos: &Repos) -> Result<()> {
+    let sessions: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT s.id, s.workspace_id, s.open_commit
+         FROM edit_sessions s JOIN sessions_without_settled w ON w.session_id = s.id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for (session, workspace, open) in sessions {
+        let path = repos.path(workspace);
+        let made = tokio::task::spawn_blocking(move || {
+            let repo = Repository::open_bare(path)?;
+            let open = ops::Open::read(&repo, Oid::from_str(&open)?)?;
+            let open = open.with_settled_before(&repo, session)?;
+            ops::keep_open(&repo, session, open.id)?;
+            anyhow::Ok(open.id)
+        });
+        // What is wrong with one repository must not keep the others from starting.
+        let open = match made.await? {
+            Ok(open) => open,
+            Err(e) => {
+                tracing::error!(%session, %workspace, "listing settled conflicts: {e:#}");
+                continue;
+            }
+        };
+        let mut tx = conn.begin().await?;
+        sqlx::query("UPDATE edit_sessions SET open_commit = $2 WHERE id = $1")
+            .bind(session)
+            .bind(open.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM sessions_without_settled WHERE session_id = $1")
             .bind(session)
             .execute(&mut *tx)
             .await?;

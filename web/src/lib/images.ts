@@ -1,4 +1,4 @@
-import type { Content } from './history'
+import type { Content } from './contents'
 
 const TYPES = new Map([
   ['png', 'image/png'],

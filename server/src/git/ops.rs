@@ -12,6 +12,7 @@ mod replaced;
 mod search;
 mod sent;
 mod settled;
+mod settled_before;
 mod split;
 mod uncommitted;
 mod uses;
@@ -27,7 +28,7 @@ use replaced::unquoted;
 pub use replaced::*;
 pub use search::*;
 pub use sent::{drop_sent, keep_sent};
-pub use settled::{OurSide, Settled, keep_settled};
+pub use settled::{OurSide, Settled, Waiting, keep_settled};
 pub use split::Split;
 pub use uncommitted::{Uncommitted, UncommittedFile};
 pub use uses::*;
@@ -787,8 +788,9 @@ pub fn rebase(
     all_held.sort_by(|a, b| a.path.cmp(&b.path));
     let held = held::updated(repo, all_held, &ours);
     let main = repo.find_commit(open.main)?;
+    let waiting = open.waiting(repo)?;
     Ok(Ok(Rebased {
-        open: Open::on(repo, &main, &base, &ours, ids, &held)?,
+        open: Open::on(repo, &main, &base, &ours, ids, &held, &waiting)?,
         put_in,
     }))
 }
@@ -819,8 +821,9 @@ pub fn take_folder(repo: &Repository, open: Open, path: &str) -> Result<Option<R
     let base = with_mains(trees.base.clone(), clash.base.as_deref())?;
     let ours = with_mains(trees.ours.clone(), clash.ours())?;
     let main = repo.find_commit(open.main)?;
+    let (held, waiting) = (open.all_held(repo)?, open.waiting(repo)?);
     Ok(Some(Resolved {
-        open: Open::on(repo, &main, &base, &ours, trees.ids, &open.all_held(repo)?)?,
+        open: Open::on(repo, &main, &base, &ours, trees.ids, &held, &waiting)?,
         main_path: Some(main_at),
     }))
 }
@@ -1035,8 +1038,7 @@ mod tests {
         message: &str,
     ) -> std::result::Result<Option<Oid>, Vec<String>> {
         let split = Split::new(repo, follow(repo, open), None).unwrap()?;
-        let session = Uuid::nil();
-        Ok(split.commit(repo, session, &author(), message).unwrap())
+        Ok(split.commit(repo, &author(), message).unwrap())
     }
 
     fn paths(repo: &Repository, commit: Oid) -> Vec<String> {
