@@ -78,7 +78,6 @@ const styles = stylex.create({
     minWidth: 0,
     height: 24,
     paddingInline: 5,
-    marginLeft: -6,
     borderRadius: radius.inner,
     backgroundColor: color.card,
     boxShadow: `0 0 0 1.5px ${color.accentText}`,
