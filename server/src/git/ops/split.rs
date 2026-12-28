@@ -88,8 +88,8 @@ impl<'r> Split<'r> {
     }
 
     /// Our sides of settled conflicts that the commit takes along.
-    pub fn settled(&self, repo: &'r Repository, session: Uuid) -> Result<Vec<Settled>> {
-        settled_with(repo, session, self.open, &self.left, &self.files(repo)?)
+    pub fn settled(&self, repo: &'r Repository) -> Result<Vec<Settled>> {
+        settled_with(repo, self.open, &self.left, &self.files(repo)?)
     }
 
     /// Makes the commit, for `push` to move the branch to. `None` if the
@@ -97,7 +97,6 @@ impl<'r> Split<'r> {
     pub fn commit(
         &self,
         repo: &'r Repository,
-        session: Uuid,
         author: &Author,
         message: &str,
     ) -> Result<Option<Oid>> {
@@ -105,7 +104,7 @@ impl<'r> Split<'r> {
         if files.id() == self.trees.main.id() {
             return Ok(None);
         }
-        let settled = self.settled(repo, session)?;
+        let settled = self.settled(repo)?;
         let summary = message.lines().next().unwrap_or_default();
         let mut parents = vec![repo.find_commit(self.open.main)?];
         if let Some(sides) = joined(repo, &settled, summary)? {

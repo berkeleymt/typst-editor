@@ -12,7 +12,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{ApiError, repo, session, written};
@@ -91,7 +90,7 @@ struct SessionView {
     edited_by: Vec<Editor>,
     /// Files also changed on the default branch that don't merge; they block
     /// committing them.
-    conflicts: Vec<ConflictView>,
+    conflicts: Vec<ops::Conflict>,
     /// Files that show a conflict, which block committing them too.
     unsettled: Vec<ops::Unsettled>,
 }
@@ -112,38 +111,13 @@ struct Editor {
     avatar_url: Option<String>,
 }
 
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export)]
-struct ConflictView {
-    #[serde(flatten)]
-    conflict: ops::Conflict,
-    /// Who in the session edited the file since it was last committed: whose
-    /// lines `mine` holds. Not known line by line.
-    edited_by: Vec<Editor>,
-}
-
-/// Who made the uncommitted changes to these files, or to all if `None`.
-async fn editors_of(
-    db: &PgPool,
-    session_id: Uuid,
-    files: Option<&[Uuid]>,
-) -> Result<Vec<Editor>, ApiError> {
-    let authors = db::authors_of(db, session_id, files).await?;
-    let editors = authors.into_iter().map(|author| Editor {
-        id: author.id,
-        name: author.name,
-        avatar_url: author.avatar_url,
-    });
-    Ok(editors.collect())
-}
-
 async fn show_session(
     State(state): State<AppState>,
     access: Access<Read>,
     Path((_, session_id)): Path<(String, Uuid)>,
 ) -> Result<Json<SessionView>, ApiError> {
     let (session, repo, open) = session(&state, &access.workspace, session_id).await?;
-    let (open, ids, files, changes, conflicts, unsettled) = repo
+    let (open, files, changes, conflicts, unsettled) = repo
         .run(move |r| {
             let open = ops::Open::read(r, open)?;
             let ids = open.file_ids(r)?;
@@ -154,7 +128,6 @@ async fn show_session(
             }
             Ok((
                 open,
-                ids,
                 files,
                 ops::changes(r, open)?,
                 ops::conflicts(r, open)?,
@@ -162,24 +135,20 @@ async fn show_session(
             ))
         })
         .await?;
-    let edited_by = editors_of(&state.db, session.id, None).await?;
-    let mut views = Vec::new();
-    for conflict in conflicts {
-        let file = ids.find(&conflict.path);
-        let edited_by = editors_of(&state.db, session.id, Some(file.as_slice())).await?;
-        views.push(ConflictView {
-            conflict,
-            edited_by,
-        });
-    }
+    let authors = db::authors_of(&state.db, session.id, None).await?;
+    let edited_by = authors.into_iter().map(|author| Editor {
+        id: author.id,
+        name: author.name,
+        avatar_url: author.avatar_url,
+    });
     Ok(Json(SessionView {
         session,
         base_commit: open.base.to_string(),
         main_commit: open.main.to_string(),
         files,
         changes,
-        edited_by,
-        conflicts: views,
+        edited_by: edited_by.collect(),
+        conflicts,
         unsettled,
     }))
 }

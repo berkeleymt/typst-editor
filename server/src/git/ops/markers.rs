@@ -68,7 +68,7 @@ fn marked(parts: Vec<Part>, mine: &str, theirs: &str, name: &str) -> String {
     for part in parts {
         match part {
             Part::Agreed { text: agreed } => text.push_str(&agreed),
-            Part::Clash { mine, theirs, .. } => {
+            Part::Clash { mine, theirs } => {
                 let (mine, theirs) = (closed(mine), closed(theirs));
                 text = closed(text);
                 text.push_str(&format!(

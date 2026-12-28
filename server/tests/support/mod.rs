@@ -596,7 +596,7 @@ impl Session<'_> {
         let view = self.view().await;
         let mut conflicts = view["conflicts"].as_array().unwrap().iter();
         let shown = conflicts.find(|c| c["path"] == file);
-        if shown.is_some_and(|c| c["theirs"]["kind"] == "folder") {
+        if shown.is_some_and(|c| c["theirs_is_folder"] == true) {
             return self.settle(file, keep).await;
         }
         let mine = self.read(file).await;
