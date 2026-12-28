@@ -57,9 +57,9 @@ export type CommitForm = {
 }
 export const emptyForm: CommitForm = { typed: null, left: new Set() }
 
-/** The workspace's form, kept for this browser tab, so that it is still there after a reload. */
-export function useCommitForm(workspace: string) {
-  const key = commitFormKey(workspace)
+/** The person's form, kept for this browser tab, so that it is still there after a reload, until there is nothing left to commit. */
+export function useCommitForm(person: string, workspace: string, session: SessionView | undefined) {
+  const key = commitFormKey(person, workspace)
   const [form, setForm] = useState<CommitForm>(() => {
     const { typed = null, left = [] }: { typed?: string | null; left?: string[] } = JSON.parse(sessionStorage.getItem(key) ?? '{}')
     return { typed, left: new Set(left) }
@@ -68,6 +68,10 @@ export function useCommitForm(workspace: string) {
     if (form === emptyForm) sessionStorage.removeItem(key)
     else sessionStorage.setItem(key, JSON.stringify({ typed: form.typed, left: [...form.left] }))
   }, [key, form])
+  const isDone = session?.changes.length === 0
+  useEffect(() => {
+    if (isDone) setForm(emptyForm)
+  }, [isDone])
   return [form, setForm] as const
 }
 

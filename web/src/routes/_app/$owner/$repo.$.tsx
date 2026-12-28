@@ -326,8 +326,6 @@ function Workspace({ slug }: { slug: string }) {
     announceTyping()
     setPalette(mode)
   }
-  // Kept here, so that closing the list doesn't lose what was typed.
-  const [commitForm, setCommitForm] = useCommitForm(slug)
   const [isChangeOpen, setIsChangeOpen] = useState(false)
   /** The file whose conflicts are shown beside each other. */
   const [sideBySide, setSideBySide] = useState<string | null>(null)
@@ -485,6 +483,8 @@ function Workspace({ slug }: { slug: string }) {
   const textFile = exists && !isImage(file) ? file : undefined
   // Everyone else here, and the files they have open.
   const { data: me } = useSuspenseQuery(meQuery)
+  // Kept here, so that closing the list doesn't lose what was typed.
+  const [commitForm, setCommitForm] = useCommitForm(me?.id ?? '', slug, joined)
   const present = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.getPeople() ?? nobody)
   const others = useMemo(() => present.filter((p) => p.id !== me?.id).map((p) => ({ id: p.id, name: p.name, avatar_url: p.avatar_url, paths: joined?.files.flatMap(({ id, path }) => (p.files.includes(id) ? path : [])) ?? [] })), [present, me, joined])
   const people = useMemo(() => {

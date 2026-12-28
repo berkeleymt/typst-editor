@@ -99,3 +99,20 @@ test('a reload keeps what was left out and the description being written', async
   panel = await alice.openChanges()
   await expect(panel.getByLabel('What changed')).toHaveValue('')
 })
+
+test('a description goes with the changes it was for', async ({ startSession, server }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  const { repo } = alice.session
+  await alice.open('a.typ')
+  await alice.typeAtEndOf(1, '!')
+  const panel = await alice.openChanges()
+  await panel.getByLabel('What changed').fill('My own careful message')
+  await alice.page.keyboard.press('Escape')
+  await alice.goToEndOf(1)
+  await alice.page.keyboard.press('Backspace')
+  await expect(alice.page.getByRole('button', { name: 'main, history' })).toBeVisible()
+  await alice.open('b.typ')
+  await alice.typeAtEndOf(1, '!')
+  await expect.poll(() => server.read(repo, 'b.typ'), { timeout: 40_000 }).toBe('B!\n')
+  expect(server.newestMessage(repo)).not.toContain('My own careful message')
+})
