@@ -140,7 +140,14 @@ impl Waiting {
     /// The same once the files `before` are `after`.
     pub(super) fn renamed(self, before: &FileIds, after: &FileIds) -> Self {
         let names = |id: Option<Uuid>| after.names(id?);
-        let ours = names(before.find(&self.path)).and_then(|now| {
+        // Another file can have the name of one that was deleted.
+        let is_it = |id: &Uuid| {
+            let had = before.names(*id);
+            had.is_some_and(|had| had.all().any(|name| name == self.path))
+        };
+        let own = self.ids.iter().copied().find(is_it);
+        // A folder of ours has the name of main's file.
+        let ours = names(own.or_else(|| before.from(&self.path))).and_then(|now| {
             let name = now.path.as_ref().or(now.base.as_ref());
             name.cloned()
         });
