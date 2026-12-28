@@ -85,10 +85,6 @@ async fn refresh_if_due(state: &AppState, session_id: &str) {
     let _ = refresh.await;
 }
 
-/// How long a sign-in may take to save its refresh token after the issuer
-/// has stopped taking the earlier one.
-const SIGN_IN_SAVED: std::time::Duration = std::time::Duration::from_secs(1);
-
 async fn refresh(state: &AppState, user_id: &str, sealed: &[u8]) -> anyhow::Result<()> {
     let token = String::from_utf8(seal::open(&state.config.secret_key, sealed)?)?;
     match state.oidc.refresh(token).await {
@@ -101,9 +97,10 @@ async fn refresh(state: &AppState, user_id: &str, sealed: &[u8]) -> anyhow::Resu
         }
         // Either the issuer no longer vouches for them (left the server, or
         // revoked), or they signed in on another device meanwhile, which
-        // replaces the token.
+        // replaces the token. Once the lock is ours, that sign-in has saved
+        // the new one.
         Err(RefreshError::Refused) => {
-            tokio::time::sleep(SIGN_IN_SAVED).await;
+            let _signing_in = state.signing_in.lock().await;
             db::delete_sessions_with_token(&state.db, user_id, sealed).await?
         }
         Err(RefreshError::Unknown(e)) => return Err(e),
@@ -178,7 +175,12 @@ async fn callback(
         return LoginError("this sign-in expired; try again".into()).shown("/");
     };
     let return_to = flow.return_to.clone();
-    match sign_in(&state, q, flow).await {
+    // In a task of its own, like a refresh: the tab can close at any point.
+    let signed_in = {
+        let state = state.clone();
+        tokio::spawn(async move { sign_in(&state, q, flow).await })
+    };
+    match signed_in.await.expect("signing in doesn't panic") {
         Ok(session) => {
             let jar = jar.remove(removal(LOGIN_COOKIE)).add(session);
             (jar, Redirect::to(&return_to)).into_response()
@@ -203,6 +205,9 @@ async fn sign_in(
         return Err(LoginError("this sign-in did not match; try again".into()));
     }
 
+    // One at a time: the issuer takes only the last refresh token it gave a
+    // person, so that has to be the last one saved.
+    let _signing_in = state.signing_in.lock().await;
     let tokens = state
         .oidc
         .redeem(code, flow.pkce_verifier, flow.nonce)
