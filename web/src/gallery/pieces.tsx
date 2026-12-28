@@ -95,10 +95,10 @@ export function Pieces() {
         </Panel>
       </Section>
 
-      <Section title="Open files" note="A dot marks changes that aren't committed. Point at a tab to close it.">
+      <Section title="Open files" note="A name's color says how the file changed since the last commit. Point at a tab to close it.">
         <Panel>
           <FileTabs
-            tabs={tabs.map((id) => ({ id, name: id.split('/').at(-1)!, isChanged: changes.has(id) }))}
+            tabs={tabs.map((id) => ({ id, name: id.split('/').at(-1)!, change: changes.get(id) }))}
             selected={tab}
             onSelect={setTab}
             onClose={(path) => {
