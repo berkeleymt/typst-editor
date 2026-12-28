@@ -865,7 +865,7 @@ pub fn rebase(
     all_held.sort_by(|a, b| a.path.cmp(&b.path));
     let held = held::updated(repo, all_held, &ours);
     let main = repo.find_commit(open.main)?;
-    let waiting = open.waiting_on(repo, open.main, &ids)?;
+    let waiting = open.waiting(repo)?;
     Ok(Ok(Rebased {
         open: Open::on(repo, &main, &base, &ours, ids, &held, &waiting)?,
         put_in,

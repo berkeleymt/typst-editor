@@ -1396,3 +1396,26 @@ async fn a_settled_side_does_not_go_with_a_file_that_took_its_name() {
     session.commit("Rename").await.ok();
     assert_eq!(remote.parents(remote.head()).len(), 1);
 }
+
+/// Main's file, taken in place of a folder, is what was settled, whatever it is
+/// called later.
+#[tokio::test]
+async fn a_file_taken_over_a_folder_keeps_its_side_when_renamed() {
+    let app = App::start().await;
+    let remote = app.workspace("docs", FILES).await;
+    let ada = app.staff("ada").await;
+    let session = ada.start_session("docs").await;
+    session.write("forms/waiver.typ", "Waiver.\n").await.ok();
+    remote.push("Theirs", &[("forms", "Their forms.\n")]);
+    session.conflict("forms").await;
+    session.resolve("forms", "theirs").await.ok();
+    session.rename("forms", "intake").await.ok();
+    session.rename("intake", "intake.typ").await.ok();
+    session.commit("Rename").await.ok();
+
+    let history = ada.log("docs", "commit", "path=intake.typ").await;
+    let side = &history[0]["resolved"]["ours"]["intake.typ"];
+    let commit = side["commit"].as_str().expect("the session's side");
+    let text = ada.saved_file("docs", commit, "forms/waiver.typ").await;
+    assert_eq!(text, "Waiver.\n");
+}

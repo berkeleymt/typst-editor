@@ -4,7 +4,7 @@
 //! parent, so a wrong choice can be seen and undone from the history.
 //!
 //! Until then the open commit says which sides wait for that (see `held`), and
-//! what their files are called.
+//! the ids of their files.
 
 use anyhow::Result;
 use git2::{Oid, Repository, Signature, Time, Tree};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    EDITED_BY_TRAILER, Entry, FileIds, MAIN_PATH_TRAILER, OURS_PATH_TRAILER, OURS_TRAILER, Open,
+    EDITED_BY_TRAILER, Entry, MAIN_PATH_TRAILER, OURS_PATH_TRAILER, OURS_TRAILER, Open,
     SETTLED_TRAILER, changed_files, editor_signature, entry_at, file_at, overlaps,
     replaced::{By, quoted, replaced_trailers, saved_summary, unquoted},
     set_ref, trailer, tree_of, with_entries, with_trailers,
@@ -115,12 +115,12 @@ pub struct Waiting {
     /// What `keep_settled` made.
     #[serde(with = "oid")]
     pub commit: Oid,
-    /// The files it is about.
+    /// The files it is about. No commit takes it while one of them is left.
     pub ids: Vec<Uuid>,
-    /// What the file, or the folder of ours, is called now.
-    pub path: String,
-    /// What main calls it now; `None` if it had deleted it.
-    pub main_path: Option<String>,
+    /// The file that has its name, and the one that has main's; `None` if there
+    /// was none, as for a folder. It is called what they are.
+    pub file: Option<Uuid>,
+    pub main_file: Option<Uuid>,
 }
 
 mod oid {
@@ -133,33 +133,6 @@ mod oid {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Oid, D::Error> {
         Oid::from_str(&String::deserialize(from)?).map_err(D::Error::custom)
-    }
-}
-
-impl Waiting {
-    /// The same once the files `before` are `after`.
-    pub(super) fn renamed(self, before: &FileIds, after: &FileIds) -> Self {
-        let names = |id: Option<Uuid>| after.names(id?);
-        // Another file can have the name of one that was deleted.
-        let is_it = |id: &Uuid| {
-            let had = before.names(*id);
-            had.is_some_and(|had| had.all().any(|name| name == self.path))
-        };
-        let own = self.ids.iter().copied().find(is_it);
-        // A folder of ours has the name of main's file.
-        let ours = names(own.or_else(|| before.from(&self.path))).and_then(|now| {
-            let name = now.path.as_ref().or(now.base.as_ref());
-            name.cloned()
-        });
-        let mains = self.main_path.map(|path| {
-            let now = names(before.from(&path)).and_then(|now| now.base.clone());
-            now.unwrap_or(path)
-        });
-        Self {
-            path: ours.unwrap_or(self.path),
-            main_path: mains,
-            ..self
-        }
     }
 }
 
@@ -200,23 +173,28 @@ pub(super) fn settled_with(
         if !is_in(repo, open.main, kept.main)? {
             continue;
         }
+        // One that is gone is called what it was.
+        let now = side.file.and_then(|id| files.names(id));
+        let now = now.and_then(|names| names.path.as_ref().or(names.base.as_ref()));
+        let path = now.unwrap_or(&kept.path);
+        let mains = side.main_file.and_then(|id| files.names(id)?.base.as_ref());
+        let main_path = kept.main_path.as_ref().map(|path| mains.unwrap_or(path));
         let of_files = side.ids.iter().filter_map(|id| files.names(*id));
-        let mut names = of_files
+        let names = of_files
             .flat_map(|names| names.all())
-            .chain([&*side.path])
-            .chain(side.main_path.as_deref());
-        if names.any(|name| left.iter().any(|path| overlaps(name, path))) {
+            .chain([&**path])
+            .chain(main_path.map(|path| &**path));
+        let is_left = |name: &str| left.iter().any(|path| overlaps(name, path));
+        if names.into_iter().any(is_left) {
             continue;
         }
-        let main_path = side
-            .main_path
-            .clone()
-            .filter(|path| entry_at(&main_tree, path).is_some());
-        let path = match &main_path {
-            Some(main_path) if entry_at(tree, &side.path).is_none() => main_path.clone(),
-            _ => side.path.clone(),
+        let main_path = main_path.filter(|path| entry_at(&main_tree, path).is_some());
+        let path = match main_path {
+            Some(main_path) if entry_at(tree, path).is_none() => main_path,
+            _ => path,
         };
-        let main_path = main_path.filter(|main_path| *main_path != path);
+        let main_path = main_path.filter(|main_path| *main_path != path).cloned();
+        let path = path.clone();
         settled.push(Settled {
             kept,
             path,

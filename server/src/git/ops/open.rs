@@ -142,7 +142,7 @@ impl Open {
         let base = files_in(repo, &tree_of(repo, self.base)?)?;
         let ids = ids.matched(&base, &files_in(repo, files)?);
         let held = held::renamed(self.all_held(repo)?, &had, &ids);
-        let side = held::write(repo, &ids, &held, &self.waiting_on(repo, self.main, &ids)?)?;
+        let side = held::write(repo, &ids, &held, &self.waiting(repo)?)?;
         Self::over(repo, self.main, self.base, files, &signature(author)?, side)
     }
 
@@ -199,18 +199,12 @@ impl Open {
         Ok(waiting.transpose()?.unwrap_or_default())
     }
 
-    /// Those that still wait on `main`, once the files are those with these `ids`.
-    pub(super) fn waiting_on(
-        self,
-        repo: &Repository,
-        main: Oid,
-        ids: &FileIds,
-    ) -> Result<Vec<Waiting>> {
-        let had = self.file_ids(repo)?;
+    /// Those that `main` doesn't have.
+    fn waiting_on(self, repo: &Repository, main: Oid) -> Result<Vec<Waiting>> {
         let mut waiting = Vec::new();
         for side in self.waiting(repo)? {
             if main == self.main || !is_in(repo, main, side.commit)? {
-                waiting.push(side.renamed(&had, ids));
+                waiting.push(side);
             }
         }
         Ok(waiting)
@@ -288,7 +282,7 @@ impl Open {
             (base, ours, held, now)
         };
         let held = held::updated(repo, held, &ours);
-        let waiting = self.waiting_on(repo, main, &ids)?;
+        let waiting = self.waiting_on(repo, main)?;
         let is_same = main == self.main
             && Some(held::write(repo, &ids, &held, &waiting)?) == self.side
             && base.id() == tree_of(repo, self.base)?.id()

@@ -62,31 +62,26 @@ impl Open {
             .filter_map(|line| line.strip_prefix(FILE_TRAILER));
         let mut ids: Vec<Uuid> = ids.map(Uuid::parse_str).collect::<Result<_, _>>()?;
         let files = Uncommitted::read(repo, self)?;
+        let is_folder = entry_at(&tree_of(repo, commit)?, &kept.path)
+            .is_some_and(|(_, mode)| mode == i32::from(git2::FileMode::Tree));
+        // The first is the file itself, unless they are those of a folder.
+        let own = ids.first().copied();
+        let own = own.filter(|id| !is_folder && files.ids.names(*id).is_some());
+        let file = own.or_else(|| files.ids.find(&ours));
         if ids.is_empty() {
             let mut names = files.ids.iter().flat_map(|(_, names)| names.all());
-            ids = match files.ids.find(&ours) {
+            ids = match file {
                 Some(id) => vec![id],
                 None if names.any(|path| overlaps(path, &ours)) => Vec::new(),
                 // It may be any of those that are changed.
                 None => files.changed().into_iter().collect(),
             };
-            return Ok(Waiting {
-                commit,
-                ids,
-                path: ours,
-                main_path,
-            });
         }
-        // A folder has no id, so it is called what it was.
-        let is_folder = entry_at(&tree_of(repo, commit)?, &kept.path)
-            .is_some_and(|(_, mode)| mode == i32::from(git2::FileMode::Tree));
-        let file = ids.first().filter(|_| !is_folder);
-        let now = file.and_then(|id| files.ids.path(*id));
         Ok(Waiting {
             commit,
-            path: now.map_or(ours, str::to_owned),
-            main_path,
             ids,
+            file,
+            main_file: main_path.and_then(|path| files.ids.from(&path)),
         })
     }
 }

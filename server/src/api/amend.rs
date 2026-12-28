@@ -208,11 +208,12 @@ fn keep(
             edited_by,
         };
         let kept = ops::keep_settled(r, session, side, &replaced_now, by, None)?;
+        let mains = settles.main_path.as_deref();
         waiting.push(ops::Waiting {
             commit: kept,
             ids,
-            path,
-            main_path: settles.main_path,
+            file: files_now.find(&path),
+            main_file: mains.and_then(|path| files_now.from(path)),
         });
         if !replaced.is_empty() {
             last_kept = Some(kept);
