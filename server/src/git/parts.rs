@@ -98,20 +98,91 @@ fn compare(parts: &mut Parts, mine: &str, theirs: &str) -> Result<()> {
     Ok(())
 }
 
+/// Changes that overlap or touch are one clash, unless both sides made the same.
+fn merge(parts: &mut Parts, base: &str, mine: &str, theirs: &str) -> Result<()> {
+    let regions = regions(base.as_bytes(), mine.as_bytes(), theirs.as_bytes())?;
+    let (base, mine, theirs) = (lines(base), lines(mine), lines(theirs));
+    let mut done = 0;
+    for region in regions {
+        parts.agree(&base[done..region.base.start]);
+        done = region.base.end;
+        let (at, theirs_at) = (region.mine.start, region.theirs.start);
+        let (mine, theirs) = (&mine[region.mine], &theirs[region.theirs]);
+        match region.by {
+            By::Theirs => parts.agree(theirs),
+            By::Both if mine != theirs => parts.clash(mine, theirs, at, theirs_at),
+            By::Mine | By::Both => parts.agree(mine),
+        }
+    }
+    parts.agree(&base[done..]);
+    Ok(())
+}
+
+/// Lines of the base that changed, and what each side has in their place.
+/// Changes that overlap or touch are in one region; between regions, all three
+/// have the same lines.
+pub(super) struct Region {
+    pub base: Range<usize>,
+    pub mine: Range<usize>,
+    pub theirs: Range<usize>,
+    by: By,
+}
+
+enum By {
+    Mine,
+    Theirs,
+    Both,
+}
+
+/// What changed from `base` on either side, from top to bottom.
+pub(super) fn regions(base: &[u8], mine: &[u8], theirs: &[u8]) -> Result<Vec<Region>> {
+    let (mut ours, mut others) = (Side::new(base, mine)?, Side::new(base, theirs)?);
+    let mut regions = Vec::new();
+    while let Some(from) = [ours.next_start(), others.next_start()]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        let (at, theirs_at) = (ours.line(from), others.line(from));
+        let (mut is_ours, mut is_theirs) = (false, false);
+        let mut to = from;
+        loop {
+            if let Some(end) = ours.take(to) {
+                is_ours = true;
+                to = to.max(end);
+            } else if let Some(end) = others.take(to) {
+                is_theirs = true;
+                to = to.max(end);
+            } else {
+                break;
+            }
+        }
+        regions.push(Region {
+            base: from..to,
+            mine: at..ours.line(to),
+            theirs: theirs_at..others.line(to),
+            by: match (is_ours, is_theirs) {
+                (true, true) => By::Both,
+                (true, false) => By::Mine,
+                _ => By::Theirs,
+            },
+        });
+    }
+    Ok(regions)
+}
+
 /// One side of a merge, read from top to bottom.
-struct Side<'a> {
-    lines: Vec<&'a str>,
+struct Side {
     changes: Peekable<vec::IntoIter<(Range<usize>, Range<usize>)>>,
     /// Where the last change it took ends, in the base and here: from there to its
     /// next change, both have the same lines.
     same_from: (usize, usize),
 }
 
-impl<'a> Side<'a> {
-    fn new(base: &str, side: &'a str) -> Result<Self> {
+impl Side {
+    fn new(base: &[u8], side: &[u8]) -> Result<Self> {
         Ok(Self {
-            lines: lines(side),
-            changes: changes(base, side)?.into_iter().peekable(),
+            changes: line_hunks(base, side)?.into_iter().peekable(),
             same_from: (0, 0),
         })
     }
@@ -134,46 +205,6 @@ impl<'a> Side<'a> {
         let (base, here) = self.same_from;
         here + at - base
     }
-}
-
-/// Changes that overlap or touch are one clash, unless both sides made the same.
-fn merge(parts: &mut Parts, base: &str, mine: &str, theirs: &str) -> Result<()> {
-    let (mut ours, mut others) = (Side::new(base, mine)?, Side::new(base, theirs)?);
-    let base = lines(base);
-    let mut done = 0;
-    while let Some(from) = [ours.next_start(), others.next_start()]
-        .into_iter()
-        .flatten()
-        .min()
-    {
-        parts.agree(&base[done..from]);
-        let (at, theirs_at) = (ours.line(from), others.line(from));
-        let (mut is_ours, mut is_theirs) = (false, false);
-        let mut to = from;
-        loop {
-            if let Some(end) = ours.take(to) {
-                is_ours = true;
-                to = to.max(end);
-            } else if let Some(end) = others.take(to) {
-                is_theirs = true;
-                to = to.max(end);
-            } else {
-                break;
-            }
-        }
-        let mine = &ours.lines[at..ours.line(to)];
-        let theirs = &others.lines[theirs_at..others.line(to)];
-        if !is_ours {
-            parts.agree(theirs);
-        } else if !is_theirs || mine == theirs {
-            parts.agree(mine);
-        } else {
-            parts.clash(mine, theirs, at, theirs_at);
-        }
-        done = to;
-    }
-    parts.agree(&base[done..]);
-    Ok(())
 }
 
 /// `mine` with the changes from `base` to `other` made in it too, or `None` if
