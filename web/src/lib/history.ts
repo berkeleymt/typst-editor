@@ -1,9 +1,8 @@
 import type { Unsettled } from './generated/Unsettled'
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
-import { encodePath } from '@/typst/files'
 import type { ChangedLines, LineCount } from './diff-rows'
-import { ApiError, commitUrl, filesAtUrl, fileUrlAt, json, main, openCommit, post, request, sessionUrl } from './api'
+import { filesAtUrl, json, main, openCommit, post, sessionUrl } from './api'
 import type { ChangedFile } from './generated/ChangedFile'
 import type { LogAuthor } from './generated/LogAuthor'
 import type { LogEntry } from './generated/LogEntry'
@@ -60,48 +59,6 @@ export const filesAtQuery = (slug: string, commit: string) =>
     queryKey: ['files-at', slug, commit],
     queryFn: () => json<MainView>(filesAtUrl(slug, commit)),
     staleTime: Infinity,
-  })
-
-export type Content = { kind: 'text'; text: string } | { kind: 'binary'; bytes: ArrayBuffer } | { kind: 'missing' }
-
-async function readContent(url: string): Promise<Content> {
-  let bytes: ArrayBuffer
-  try {
-    bytes = await (await request(url)).arrayBuffer()
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 404) return { kind: 'missing' }
-    throw e
-  }
-  try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    // Like git, which takes a file with a null in it for data.
-    return text.includes('\0') ? { kind: 'binary', bytes } : { kind: 'text', text }
-  } catch {
-    return { kind: 'binary', bytes }
-  }
-}
-
-/** A file at a commit, which never changes. */
-export const contentQuery = (slug: string, commit: string, path: string) =>
-  queryOptions({
-    queryKey: ['content', slug, commit, path],
-    queryFn: () => readContent(fileUrlAt(commitUrl(slug, commit), path)),
-    staleTime: Infinity,
-  })
-
-/** A session's file: as it is now (`version` is its blob), or before the session changed it (`version` is the session's base commit). */
-export const sessionContentQuery = (slug: string, session: string, side: 'files' | 'base', path: string, version: string) =>
-  queryOptions({
-    queryKey: ['session-content', slug, session, side, path, version],
-    queryFn: () => readContent(`${sessionUrl(slug, session)}/${side}/${encodePath(path)}`),
-    staleTime: Infinity,
-  })
-
-/** A file as it is now. `at` is a `sessionUrl` or a `commitUrl`. */
-export const currentContentQuery = (at: string, path: string) =>
-  queryOptions({
-    queryKey: ['current-content', at, path],
-    queryFn: () => readContent(fileUrlAt(at, path)),
   })
 
 /** Read each time a version is opened, and not again while it is: the commit with what the files were then, of the session if there was one. */

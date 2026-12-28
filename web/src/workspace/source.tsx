@@ -3,10 +3,10 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { type ComponentProps, type Ref, type RefObject, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 
-import { baseFileQuery, fileAtQuery, meQuery } from '../lib/api'
+import { meQuery } from '../lib/api'
 import type { User } from '../lib/colleagues'
+import { committedFileQuery, contentOf, fileQuery, originalOf, sessionFileQuery, utf8Of } from '../lib/contents'
 import { type BufferFile, type FrozenText, type LiveText, unixLines } from '../lib/diff-buffer'
-import { currentContentQuery } from '../lib/history'
 import { imageOf } from '../lib/images'
 import type { FileRef } from '../lib/file-ids'
 import type { LiveFile, SessionSocket } from '../lib/live'
@@ -40,7 +40,7 @@ type EditorOptions = Pick<ComponentProps<typeof DiffBuffer>, 'marks' | 'jumps' |
 /** An image as it is at `at`, a `sessionUrl` or a `commitUrl`. */
 export function ImageView({ at, path }: { at: string; path: string }) {
   // Until the new one is here, so the image doesn't blink when a session starts.
-  const { data: content } = useQuery({ ...currentContentQuery(at, path), placeholderData: (old) => old })
+  const { data: content } = useQuery({ ...fileQuery(at, 'files', path), select: contentOf, placeholderData: (old) => old })
   const src = useDataUrl(useMemo(() => imageOf(content, path), [content, path]))
   return <div {...stylex.props(styles.imagePane)}>{src && <img src={src} alt={path} {...stylex.props(shared.checkered, styles.image)} />}</div>
 }
@@ -55,8 +55,10 @@ type CommittedProps = EditorOptions & { workspace: string; commit: string; path:
 
 /** A file as it is at a commit. */
 export function CommittedSource({ workspace, commit, path, blob, editor, ...options }: CommittedProps) {
-  const { data: text } = useQuery({
-    ...fileAtQuery(workspace, commit, path),
+  const { data: text, isError } = useQuery({
+    ...committedFileQuery(workspace, commit, path),
+    select: utf8Of,
+    retry: false,
     // When the branch moves, the old text stays until the new one is here.
     placeholderData: (old, query) => (query?.queryKey[3] === path ? old : undefined),
   })
@@ -65,7 +67,7 @@ export function CommittedSource({ workspace, commit, path, blob, editor, ...opti
     [path, blob, text],
   )
 
-  if (text === null) return <NotText path={path} />
+  if (text === null || isError) return <NotText path={path} />
   return files && <DiffBuffer {...options} isOneFile autoFocus label={path} handle={editor} files={files} />
 }
 
@@ -115,7 +117,8 @@ export function LiveSource({ handle, socket, file, path, base, onLiveText, onEdi
     [path, editor],
   )
   const { data: original } = useQuery({
-    ...baseFileQuery(socket.workspace, socket.sessionId, base.commit, base.path),
+    ...sessionFileQuery(socket.workspace, socket.sessionId, 'base', base.path, base.commit),
+    select: originalOf,
     // Until the new one is here, so the marks don't blink.
     placeholderData: (old) => old,
   })

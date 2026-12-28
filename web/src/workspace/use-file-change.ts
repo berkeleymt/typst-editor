@@ -2,9 +2,9 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
 import type { SessionView } from '@/lib/api'
+import { type Content, contentOf, sessionFileQuery } from '@/lib/contents'
 import { unixLines } from '@/lib/diff-buffer'
 import { countLines } from '@/lib/diff-rows'
-import { type Content, sessionContentQuery } from '@/lib/history'
 import { imageOf, isSame } from '@/lib/images'
 import { isImage } from './source'
 
@@ -21,12 +21,14 @@ export function useFileChange(slug: string, session: SessionView, path: string, 
   const oldPath = change?.kind === 'renamed' ? change.from : path
   const isRead = enabled && !!change && (withImages || !isImage(path))
   const base = useQuery({
-    ...sessionContentQuery(slug, session.id, 'base', oldPath, session.base_commit),
+    ...sessionFileQuery(slug, session.id, 'base', oldPath, session.base_commit),
+    select: contentOf,
     enabled: isRead && change.kind !== 'added',
     placeholderData: keepPreviousData,
   })
   const current = useQuery({
-    ...sessionContentQuery(slug, session.id, 'files', path, blob),
+    ...sessionFileQuery(slug, session.id, 'files', path, blob),
+    select: contentOf,
     enabled: isRead && change.kind !== 'deleted',
     placeholderData: keepPreviousData,
   })

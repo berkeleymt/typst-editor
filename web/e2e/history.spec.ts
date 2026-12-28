@@ -1277,8 +1277,11 @@ test('the files of an old version are only its own, and pointing at one loads it
   await page.getByLabel('Folder name').fill('drafts')
   await page.keyboard.press('Enter')
   await expect(alice.fileRow('drafts')).toBeVisible()
+  // The version doesn't change the notes, so showing it hasn't read them.
+  await alice.replace('main.typ', 'Main, edited')
+  await alice.commit('Edit main', 'main.typ')
   await openHistory(alice)
-  await look(page, 'Change main.typ, notes.md')
+  await look(page, 'Edit main')
   await expect(alice.fileRow('notes.md')).toBeVisible()
   await expect(alice.fileRow('drafts')).toHaveCount(0)
 
