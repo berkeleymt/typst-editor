@@ -33,6 +33,37 @@ async fn signing_in_keeps_working_when_the_issuer_rotates_its_keys() {
     assert!(promoted, "Ada's new group never showed up");
 }
 
+/// The issuer sends the Discord avatar as one more group. It is shown wherever
+/// the person is, and gives no permission.
+#[tokio::test]
+async fn people_are_shown_with_their_discord_avatars() {
+    let app = App::start().await;
+    app.workspace("docs", &[("main.typ", "= Title\n")]).await;
+    let url = "https://cdn.discordapp.com/avatars/1/a.png";
+    let avatar = format!("discord:avatar:{url}");
+    app.idp.person("ada", &[STAFF, &avatar]);
+    let ada = app.sign_in("ada").await;
+
+    let me = ada.get("/api/me").await.json();
+    assert_eq!(me["avatar_url"], url);
+    assert_eq!(me["groups"], json!([STAFF]));
+
+    let session = ada.start_session("docs").await;
+    session.write("main.typ", "= Mine\n").await.ok();
+    assert_eq!(session.view().await["edited_by"][0]["avatar_url"], url);
+    session.commit("Mine").await.ok();
+    let log = ada.get("/api/w/docs/log").await.json();
+    assert_eq!(log["entries"][0]["author"]["avatar_url"], url);
+    // The first commit's author never signed in here.
+    assert_eq!(log["entries"][1]["author"]["avatar_url"], json!(null));
+
+    // Taking it off at Discord takes it off here.
+    app.idp.person("ada", &[STAFF]);
+    let gone =
+        support::eventually(async || ada.get("/api/me").await.json()["avatar_url"].is_null());
+    assert!(gone.await, "Ada's old avatar stayed");
+}
+
 /// The server starts while the issuer is down. Whoever is signed in works on,
 /// and once the issuer is back people can sign in without another restart.
 #[tokio::test]

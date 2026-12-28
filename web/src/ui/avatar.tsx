@@ -64,7 +64,7 @@ function Letters({ children }: { children: string }) {
 export function Avatar({ person, size = 20 }: { person: Person; size?: number }) {
   return (
     <span role="img" aria-label={person.name} {...stylex.props(styles.base, styles.avatar(size, personColor(person.id)))}>
-      {person.avatarUrl ? <img src={person.avatarUrl} alt="" {...stylex.props(styles.image)} /> : <Letters>{initials(person.name)}</Letters>}
+      {person.avatar_url ? <img src={person.avatar_url} alt="" {...stylex.props(styles.image)} /> : <Letters>{initials(person.name)}</Letters>}
     </span>
   )
 }

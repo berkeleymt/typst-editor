@@ -129,9 +129,10 @@ async fn make(
     // clicked commit.
     let co_authors: Vec<String> = editors
         .into_iter()
-        .filter(|(id, _, _)| *id != user.id)
-        .map(|(id, name, email)| {
-            let author = Author::new(&name, &email_or_placeholder(&id, email));
+        .filter(|editor| editor.id != user.id)
+        .map(|editor| {
+            let email = email_or_placeholder(&editor.id, editor.email);
+            let author = Author::new(&editor.name, &email);
             format!("Co-authored-by: {author}")
         })
         .collect();

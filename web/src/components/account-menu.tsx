@@ -29,7 +29,7 @@ export function AccountMenu() {
   return (
     <Menu label="Account" align="end" entries={[{ label: 'Sign out', run: () => void signOut() }]}>
       <Button variant="ghost">
-        <Avatar person={{ id: me.id, name: me.name, avatarUrl: me.avatar_url }} />
+        <Avatar person={me} />
         {me.name}
       </Button>
     </Menu>
