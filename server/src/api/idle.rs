@@ -4,12 +4,17 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::Mutex,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use git2::Oid;
+use sqlx::PgPool;
 use time::OffsetDateTime;
-use tokio::time::MissedTickBehavior;
+use tokio::{
+    task::JoinHandle,
+    time::{Instant, MissedTickBehavior},
+};
 use uuid::Uuid;
 
 use super::{
@@ -20,6 +25,7 @@ use super::{
 };
 use crate::{
     AppState,
+    collab::Collab,
     db::{self, WorkspaceRepo},
     git::{RepoHandle, ops},
     sync,
@@ -27,12 +33,15 @@ use crate::{
 
 /// The idle files of each session, with its open commit, that couldn't be
 /// committed: trying again is no use until something changed.
-type Waiting = Mutex<HashMap<Uuid, (Oid, BTreeSet<Uuid>)>>;
+type Waiting = Arc<Mutex<HashMap<Uuid, (Oid, BTreeSet<Uuid>)>>>;
 
 /// Goes on for as long as the server runs.
 pub async fn commit_idle_files(state: AppState) {
     let waiting = Waiting::default();
-    let mut tick = tokio::time::interval(state.config.sync_interval);
+    let mut running: HashMap<Uuid, JoinHandle<()>> = HashMap::new();
+    // After a restart, browsers first say again which files they keep.
+    let start = Instant::now() + state.config.reconnect_time();
+    let mut tick = tokio::time::interval_at(start, state.config.sync_interval);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
@@ -43,12 +52,20 @@ pub async fn commit_idle_files(state: AppState) {
                 continue;
             }
         };
-        let commits = workspaces.iter().map(async |workspace| {
-            if let Err(e) = in_workspace(&state, workspace, &waiting).await {
-                tracing::warn!(repo = %workspace.repo, "looking for idle files: {e:#}");
+        // Each on its own, so that a slow one holds up no other.
+        running.retain(|_, task| !task.is_finished());
+        for workspace in workspaces {
+            if running.contains_key(&workspace.id) {
+                continue;
             }
-        });
-        futures_util::future::join_all(commits).await;
+            let (id, state, waiting) = (workspace.id, state.clone(), waiting.clone());
+            let task = tokio::spawn(async move {
+                if let Err(e) = in_workspace(&state, &workspace, &waiting).await {
+                    tracing::warn!(repo = %workspace.repo, "looking for idle files: {e:#}");
+                }
+            });
+            running.insert(id, task);
+        }
     }
 }
 
@@ -58,8 +75,13 @@ async fn in_workspace(
     waiting: &Waiting,
 ) -> anyhow::Result<()> {
     for session in db::sessions(&state.db, workspace.id).await? {
-        let since = OffsetDateTime::now_utc() - state.config.idle_commit;
-        let idle = db::idle_files(&state.db, session.id, since).await?;
+        let idle = idle_files(
+            &state.db,
+            &state.collab,
+            session.id,
+            state.config.idle_commit,
+        )
+        .await?;
         let now = (session.open_commit.0, idle);
         if now.1.is_empty() || waiting.lock().unwrap().get(&session.id) == Some(&now) {
             continue;
@@ -83,6 +105,17 @@ async fn in_workspace(
         }
     }
     Ok(())
+}
+
+/// The changed files that nobody has edited for this long, nor keeps from being committed.
+pub(super) async fn idle_files(
+    db: &PgPool,
+    collab: &Collab,
+    session: Uuid,
+    time: Duration,
+) -> anyhow::Result<BTreeSet<Uuid>> {
+    let idle = db::idle_files(db, session, OffsetDateTime::now_utc() - time).await?;
+    Ok(&idle - &collab.kept(session))
 }
 
 /// Commits those of the `idle` files that are ready. Answers with whether there were any.

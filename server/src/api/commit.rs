@@ -11,10 +11,12 @@ use axum::{
 use git2::{Oid, Repository};
 use serde::Deserialize;
 use serde_json::json;
-use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{ApiError, author, bad, email_or_placeholder, exclusive, in_repo, session, written};
+use super::{
+    ApiError, author, bad, email_or_placeholder, exclusive, idle::idle_files, in_repo, session,
+    written,
+};
 use crate::{
     AppState,
     auth::perms::{Access, Write},
@@ -122,17 +124,17 @@ pub(super) async fn make(
         For::Person(user, files) => (Some(user), files, None),
         For::Idle(files, idle) => (None, Some(files), Some(idle)),
     };
+    let collab = state.collab.clone();
     // What is there as this is asked for, also if another commit is on its way.
     let there = exclusive(state, repo, session_id, move |db, repo, open| async move {
         let files = match files {
             Some(ids) => Some(in_repo(&repo, move |r| chosen(r, open, ids)).await?),
             None => None,
         };
-        if let (Some(files), Some(idle)) = (&files, idle) {
-            let since = OffsetDateTime::now_utc() - idle;
-            if !files.is_subset(&db::idle_files(&db, session_id, since).await?) {
-                return Err(bad("someone is editing these files"));
-            }
+        if let (Some(files), Some(idle)) = (&files, idle)
+            && !files.is_subset(&idle_files(&db, &collab, session_id, idle).await?)
+        {
+            return Err(bad("someone isn't done with these files"));
         }
         let ids = files
             .as_ref()

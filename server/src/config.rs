@@ -82,6 +82,12 @@ impl Config {
         })
     }
 
+    /// How long idle files wait for browsers that lost their connection, or the
+    /// server, to say again which ones they keep.
+    pub fn reconnect_time(&self) -> Duration {
+        self.live_timeout.min(self.idle_commit)
+    }
+
     pub fn secure_cookies(&self) -> bool {
         self.public_url.starts_with("https://")
     }

@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query'
-import { type ReactNode, useDeferredValue, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Dialog, DialogTrigger, GridList, GridListItem, GridListLoadMoreItem } from 'react-aria-components'
 
 import type { SessionView } from '@/lib/api'
@@ -80,6 +80,8 @@ type Props = {
   slug: string
   /** The default branch's name. */
   branch: string
+  /** The newest commit on it, as far as known. */
+  head: string | undefined
   /** A `BranchButton` or `CommitButton`. */
   trigger: ReactNode
   /** Null while it is closed. */
@@ -119,10 +121,17 @@ export function HistoryMenu({ filters, onOpenChange, trigger, ...list }: Props) 
 
 type CommitsProps = Omit<Props, 'filters' | 'onOpenChange' | 'trigger'> & { filters: HistoryFilter[]; onClose: () => void }
 
-function Commits({ slug, branch, filters, onFilters, query, onQuery, working, changes, isCommitting, onCommitting, hrefOfWorking, selected, onClose, onOpen, hrefOf }: CommitsProps) {
+function Commits({ slug, branch, head, filters, onFilters, query, onQuery, working, changes, isCommitting, onCommitting, hrefOfWorking, selected, onClose, onOpen, hrefOf }: CommitsProps) {
   const [words, setWords] = useState(query)
   const q = useDeferredValue(words.trim())
   const log = useInfiniteQuery({ ...logQuery(slug, filters, q), placeholderData: keepPreviousData })
+  const [listedHead, setListedHead] = useState(head)
+  const { refetch } = log
+  useEffect(() => {
+    if (head === listedHead) return
+    setListedHead(head)
+    void refetch()
+  }, [head, listedHead, refetch])
   // Something new shifts the pages after it, which can repeat an entry.
   const entries = useMemo(() => [...new Map(log.data?.pages.flatMap((page) => page.entries).map((entry) => [entry.id, entry])).values()], [log.data])
   const list = useRef<HTMLDivElement>(null)

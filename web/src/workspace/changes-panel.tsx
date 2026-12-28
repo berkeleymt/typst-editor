@@ -94,6 +94,12 @@ export function picksOf(session: SessionView, { left }: CommitForm) {
   return { paths: uncommittedPaths(session), clashing, allowed: allowed.map((c) => c.path), picked: picked.map((c) => c.path), ids: picked.flatMap((c) => c.id ?? []) }
 }
 
+/** The files that this person isn't done with: those left out of the next commit, all while they describe it, and the one with an open change. */
+export function keptBack(session: SessionView | undefined, { typed, left }: CommitForm, open: string | null) {
+  const described = typed?.trim() ? (session?.changes.flatMap(({ id }) => id ?? []) ?? []) : []
+  return [...new Set([...left, ...described, ...(open ? [open] : [])])].toSorted()
+}
+
 /** The files you tick go to the default branch as one commit. */
 export function ChangesPanel({ flush, autoFocus, slug, session, branch, changes, renames, isSaving, form, onForm, selected, onSelect, hrefOf, onResolve, resolveLabel, onCommitted, onHeld, onOpenAt, hrefAt }: CommitProps) {
   const queryClient = useQueryClient()

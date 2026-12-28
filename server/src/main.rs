@@ -76,7 +76,7 @@ async fn serve() -> Result<()> {
         db: db.clone(),
         oidc,
         repos,
-        collab: collab::Collab::new(db.clone()),
+        collab: collab::Collab::new(db.clone(), config.reconnect_time()),
         packages: Arc::new(typst::PackageCache::new(config.data_dir.join("packages"))),
         drafter: config
             .openrouter_api_key

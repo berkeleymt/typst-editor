@@ -4,6 +4,7 @@
 //! that was applied, so when something fails, the browsers concerned are cut off
 //! and catch up as they connect again.
 
+mod keeping;
 pub mod text;
 mod wire;
 
@@ -19,6 +20,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::future::BoxFuture;
+use keeping::Keeping;
 use serde::Serialize;
 use sqlx::PgPool;
 use text::{Edit, TEXT, unix_lines, whole};
@@ -112,6 +114,9 @@ pub struct Collab {
     db: PgPool,
     sessions: Mutex<HashMap<Uuid, mpsc::Sender<Cmd>>>,
     next_conn: AtomicU64,
+    keeping: Arc<Keeping>,
+    /// How long what a browser keeps stays so once it is gone.
+    keep_for: Duration,
 }
 
 /// One browser's place in a session; dropping it leaves.
@@ -119,6 +124,9 @@ pub struct Connection {
     conn: ConnId,
     session: mpsc::Sender<Cmd>,
     pub out: mpsc::Receiver<Out>,
+    id: Uuid,
+    keeping: Arc<Keeping>,
+    keep_for: Duration,
 }
 
 impl Connection {
@@ -128,10 +136,16 @@ impl Connection {
             session: self.session.clone(),
         }
     }
+
+    /// Keeps only these files from being committed by themselves, for as long as this is there.
+    pub fn keep(&self, files: BTreeSet<Uuid>) {
+        self.keeping.keep(self.id, self.conn, files);
+    }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        self.keeping.leave(self.conn, self.keep_for);
         let _ = self.session.try_send(Cmd::Leave { conn: self.conn });
     }
 }
@@ -160,11 +174,13 @@ impl FrameSender {
 }
 
 impl Collab {
-    pub fn new(db: PgPool) -> Arc<Self> {
+    pub fn new(db: PgPool, keep_for: Duration) -> Arc<Self> {
         Arc::new(Self {
             db,
             sessions: Mutex::default(),
             next_conn: AtomicU64::new(1),
+            keeping: Arc::default(),
+            keep_for,
         })
     }
 
@@ -195,7 +211,19 @@ impl Collab {
             .await
             .ok()
             .context("the session task stopped")?;
-        Ok(Connection { conn, session, out })
+        Ok(Connection {
+            conn,
+            session,
+            out,
+            id: ctx.id,
+            keeping: self.keeping.clone(),
+            keep_for: self.keep_for,
+        })
+    }
+
+    /// The files that someone in the session keeps from being committed by themselves.
+    pub fn kept(&self, session: Uuid) -> BTreeSet<Uuid> {
+        self.keeping.files(session)
     }
 
     /// Sends the session task a command, and waits for what it answers on `done`.

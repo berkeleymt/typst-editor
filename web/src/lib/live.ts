@@ -216,6 +216,7 @@ export class SessionSocket extends Emitter {
   private notices: SessionNotice[] = []
   private people: Present[] = []
   private lookingAt: string | null = null
+  private keeping: string[] = []
 
   private constructor(workspace: string, sessionId: string, person: string) {
     super()
@@ -248,6 +249,7 @@ export class SessionSocket extends Emitter {
     this.isShown = false
     this.onTreeChange = () => {}
     this.lookAt(null)
+    this.keep([])
     this.files.clear()
     this.letGoOfUnused()
   }
@@ -275,6 +277,17 @@ export class SessionSocket extends Emitter {
 
   private sayLookingAt() {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'looking', file: this.lookingAt }))
+  }
+
+  /** Keeps only these files, by id, from being committed by themselves while this page is open. */
+  keep(files: string[]) {
+    if (this.keeping.join() === files.join()) return
+    this.keeping = files
+    this.sayKeeping()
+  }
+
+  private sayKeeping() {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'keeping', files: this.keeping }))
   }
 
   /** What the server announced since this page opened, oldest first. */
@@ -305,6 +318,7 @@ export class SessionSocket extends Emitter {
       window.clearInterval(this.heartbeat)
       this.heartbeat = window.setInterval(() => this.beat(ws), HEARTBEAT_MS)
       this.sayLookingAt()
+      this.sayKeeping()
       this.send(Kind.Connect, (encoder) => {
         for (const { id, doc } of this.documents.values()) {
           writeId(encoder, id)
