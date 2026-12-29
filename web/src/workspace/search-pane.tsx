@@ -5,9 +5,10 @@ import type * as Y from 'yjs'
 
 import type { Words } from '@/lib/address'
 import { commitUrl, type SessionView, sessionUrl } from '@/lib/api'
-import { type BufferFile, type FrozenText, type LiveText, liveTextOf } from '@/lib/diff-buffer'
+import { fileQuery, searchedTextOf } from '@/lib/contents'
+import { type BufferFile, type FrozenText, type LiveText, liveTextOf, unixLines } from '@/lib/diff-buffer'
 import { around, type Shown, showAlso, showing, showMoreIn } from '@/lib/excerpts'
-import { type Found, type FoundFile, foundQuery, foundTextQuery, locateFound, MORE_MATCHES, withFound } from '@/lib/found'
+import { type Found, type FoundFile, foundQuery, locateFound, MORE_MATCHES, withFound } from '@/lib/found'
 import type { Locate } from '@/lib/file-ids'
 import type { SessionSocket } from '@/lib/live'
 import { matchesIn } from '@/lib/matches'
@@ -303,6 +304,13 @@ type ReadMatchesProps = { at: string; id: FrozenText['id']; file: Listed; words:
 
 /** Reads one file for the results; draws nothing itself. */
 function ReadMatches({ at, id, ...props }: ReadMatchesProps) {
-  const { data: now, isError } = useQuery(foundTextQuery(at, id))
+  const { path } = id
+  const isCommitted = 'commit' in id
+  const version = isCommitted ? id.commit : id.blob
+  const { data, isError } = useQuery({ ...fileQuery(at, 'files', path, version), select: searchedTextOf })
+  const now = useMemo(
+    () => (typeof data === 'string' ? { id: isCommitted ? { path, commit: version } : { path, blob: version }, text: unixLines(data) } : data),
+    [path, isCommitted, version, data],
+  )
   return <Excerpted<FrozenText> {...props} now={isError ? null : now} canEdit={false} />
 }

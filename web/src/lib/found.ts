@@ -1,7 +1,7 @@
 import { type QueryClient, queryOptions } from '@tanstack/react-query'
 
 import type { Words } from './address'
-import { fileUrlAt, json, request, sessionQuery, sessionUrl } from './api'
+import { json, sessionQuery, sessionUrl } from './api'
 import type { LiveText, FrozenText } from './diff-buffer'
 import type { Shown } from './excerpts'
 import { type FileRef, idAt, isSameFile, type Locate } from './file-ids'
@@ -47,35 +47,6 @@ export const foundQuery = (at: string, base: string, session: { slug: string; id
     gcTime: Infinity,
     // Places in shared texts are only the same if they are the same objects.
     structuralSharing: false,
-  })
-
-/** The text of a file, decoded as the server's `readable` in `search.rs` does; null if it isn't text. */
-function readable(data: ArrayBuffer): string | null {
-  const decode = (encoding: string) => {
-    try {
-      return new TextDecoder(encoding, { fatal: true }).decode(data)
-    } catch {
-      return null
-    }
-  }
-  const bytes = new Uint8Array(data)
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decode('utf-16le')
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decode('utf-16be')
-  if (bytes.includes(0) || new TextDecoder('latin1').decode(bytes.subarray(0, 5)) === '%PDF-') return null
-  const isControl = (byte: number) => (byte < 32 && ![9, 10, 12, 13].includes(byte)) || byte === 127
-  return decode('utf-8') ?? (bytes.some(isControl) ? null : decode('windows-1252'))
-}
-
-/** A file at `at` that is only read, in any encoding that the search knows; null if it isn't text. */
-export const foundTextQuery = (at: string, id: FrozenText['id']) =>
-  queryOptions({
-    queryKey: ['found-text', at, id],
-    queryFn: async (): Promise<FrozenText | null> => {
-      const text = readable(await (await request(fileUrlAt(at, id.path))).arrayBuffer())
-      // The editor has no carriage returns.
-      return text === null ? null : { id, text: text.replace(/\r\n?/g, '\n') }
-    },
-    staleTime: Infinity,
   })
 
 /** Makes the lists of a session again: something replaced its files. */

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::json;
-use support::{ADMINS, App, STAFF};
+use support::{ADMINS, App, Person, STAFF};
 
 /// Dex replaces its signing keys every few hours. Sign-ins and group
 /// rechecks made after that must keep working without a restart.
@@ -145,6 +145,21 @@ async fn losing_access_ends_an_open_editor() {
     assert_eq!(reader.unsent("main.typ"), 1);
 }
 
+/// Until their groups are due to be rechecked.
+async fn due() {
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+}
+
+/// Several rechecks, so a token lost in the first would be noticed.
+async fn stay_signed_in(people: &[&Person]) {
+    for _ in 0..3 {
+        due().await;
+        for person in people {
+            person.get("/api/me").await.expect(StatusCode::OK);
+        }
+    }
+}
+
 /// Rechecking someone's groups uses up their refresh token. Whatever happens
 /// to the request that started it, they stay signed in everywhere.
 #[tokio::test]
@@ -152,16 +167,6 @@ async fn a_group_recheck_never_signs_anyone_out() {
     let app = App::start().await;
     let laptop = app.staff("ada").await;
     let phone = app.sign_in("ada").await;
-    let due = || tokio::time::sleep(Duration::from_millis(1200));
-    // Several rechecks, so a token lost in the first would be noticed.
-    let still_in = async |people: &[&support::Person]| {
-        for _ in 0..3 {
-            due().await;
-            for person in people {
-                person.get("/api/me").await.expect(StatusCode::OK);
-            }
-        }
-    };
 
     // The tab closes while the issuer is answering.
     due().await;
@@ -172,7 +177,7 @@ async fn a_group_recheck_never_signs_anyone_out() {
         asked = support::eventually(async || app.idp.refreshes() > before) => assert!(asked),
     }
     drop(held);
-    still_in(&[&laptop, &phone]).await;
+    stay_signed_in(&[&laptop, &phone]).await;
 
     // Signing out on one device while it is.
     due().await;
@@ -185,7 +190,7 @@ async fn a_group_recheck_never_signs_anyone_out() {
         drop(held);
     };
     tokio::join!(recheck, sign_out);
-    still_in(&[&phone]).await;
+    stay_signed_in(&[&phone]).await;
 
     // Signing in on another device while it is.
     due().await;
@@ -199,5 +204,64 @@ async fn a_group_recheck_never_signs_anyone_out() {
         tablet
     };
     let (_, tablet) = tokio::join!(recheck, sign_in);
-    still_in(&[&phone, &tablet]).await;
+    stay_signed_in(&[&phone, &tablet]).await;
+}
+
+/// Each sign-in replaces the person's refresh token at the issuer. The one
+/// kept must be the issuer's latest, or the next recheck signs them out.
+#[tokio::test]
+async fn signing_in_twice_at_once_keeps_both_signed_in() {
+    let app = App::start().await;
+    app.idp.person("ada", &[STAFF]);
+
+    let hold = app.idp.hold_next_sign_in();
+    let second = async {
+        assert!(support::eventually(async || app.idp.is_holding_sign_in()).await);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            drop(hold);
+        };
+        tokio::join!(app.sign_in("ada"), release).0
+    };
+    let (laptop, phone) = tokio::join!(app.sign_in("ada"), second);
+
+    stay_signed_in(&[&laptop, &phone]).await;
+}
+
+/// A recheck that is refused because of a sign-in waits for that sign-in,
+/// however long it takes.
+#[tokio::test]
+async fn a_slow_sign_in_keeps_other_browsers_signed_in() {
+    let app = App::start().await;
+    let laptop = app.staff("ada").await;
+
+    let hold = app.idp.hold_next_sign_in();
+    let recheck = async {
+        assert!(support::eventually(async || app.idp.is_holding_sign_in()).await);
+        let release = async {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            drop(hold);
+        };
+        let people = [&laptop];
+        tokio::join!(stay_signed_in(&people), release);
+    };
+    let (phone, ()) = tokio::join!(app.sign_in("ada"), recheck);
+
+    stay_signed_in(&[&laptop, &phone]).await;
+}
+
+/// The tab closes while the issuer is answering a sign-in.
+#[tokio::test]
+async fn a_sign_in_cut_short_keeps_other_browsers_signed_in() {
+    let app = App::start().await;
+    let laptop = app.staff("ada").await;
+
+    let hold = app.idp.hold_next_sign_in();
+    tokio::select! {
+        _ = app.sign_in("ada") => panic!("signed in without the issuer"),
+        held = support::eventually(async || app.idp.is_holding_sign_in()) => assert!(held),
+    }
+    drop(hold);
+
+    stay_signed_in(&[&laptop]).await;
 }

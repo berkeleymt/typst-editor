@@ -8,7 +8,7 @@ import { type Tree, TreeFragment } from '@lezer/common'
 import { highlightTree } from '@lezer/highlight'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
 import * as stylex from '@stylexjs/stylex'
-import { type ReactNode, type Ref, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, type Ref, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import * as Y from 'yjs'
 
@@ -42,9 +42,8 @@ const MORE = 10
 const styles = stylex.create({
   root: { position: 'relative', height: '100%', minHeight: 0, overflow: 'hidden' },
   editor: { height: '100%' },
-  // In what scrolls, to be as wide as the rows in the text, but taking up no room there. Over the cursors, which are at 150.
-  stuck: { position: 'sticky', top: 0, zIndex: 200, flexShrink: 0, width: '100%', height: 0, marginInlineStart: '-100%' },
-  covered: { visibility: 'hidden' },
+  // Stays in sight for as long as its file does.
+  stuck: { position: 'sticky', top: 0, pointerEvents: 'auto' },
 })
 
 class NumberMarker extends GutterMarker {
@@ -430,7 +429,9 @@ const look = EditorView.theme({
   // A whole number of stripes to a line, so they run on evenly from one removed line to the next.
   '.cm-content, .cm-gutters': { lineHeight: 'round(1.65em, 2px)' },
   '.cm-gutters': { zIndex: '1' },
-  '.cm-diff-header': { position: 'relative', zIndex: '2', marginLeft: `-${BESIDE}px` },
+  '.cm-diff-header': { position: 'relative', zIndex: '2', marginLeft: `-${BESIDE}px`, paddingTop: `calc(1lh + ${ROW_SPACE}px)` },
+  // Over the cursors, which are at 150.
+  '.cm-diff-band': { position: 'absolute', insetInline: '0', zIndex: '200', pointerEvents: 'none' },
   '.cm-diff-gap': {
     position: 'relative',
     zIndex: '2',
@@ -769,7 +770,7 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
   const [reading] = useState(() => new Compartment())
   const [writing] = useState(() => new Compartment())
   const [headers] = useState(() => new Map<string, HTMLElement>())
-  const [stuck, setStuck] = useState<{ path: string; shift: number; scroller: HTMLElement } | null>(null)
+  const [bands] = useState(() => new Map<string, HTMLElement>())
   const isHeld = useRef(false)
   /** How it was left. */
   const back = useRef<{ view: Left; isPlaced: boolean } | null>(null)
@@ -789,6 +790,17 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
   /** Files opened with all else unfolded, whose texts are still to come. */
   const unfolding = useRef(new Set<string>())
   const isAllHere = files.every(({ isLoading, path }) => !isLoading || closed.has(path))
+
+  /** Holds the row of an open file, outside the text, which draws only what is near the screen. */
+  function bandOf(path: string) {
+    let dom = bands.get(path)
+    if (!dom) {
+      dom = document.createElement('div')
+      dom.className = 'cm-diff-band'
+      bands.set(path, dom)
+    }
+    return dom
+  }
 
   function rowOf(path: string, isClosed = false) {
     const key = `${isClosed ? 'closed' : 'open'} ${path}`
@@ -865,7 +877,6 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     setClosed(next)
     restore(editor)
     if (path !== undefined) editor.scrollDOM.scrollTop = topOf() - under
-    stick(editor)
   }
 
   /** Closes or opens a file from its row, with the cursor then on it or at the start of its text. */
@@ -906,22 +917,23 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     return true
   })
 
-  /** Keeps the row of the open file at the top in sight, until the next one pushes it out. */
-  function stick(editor: EditorView) {
+  /** Puts the band of each open file over all of the file, for its row to stay in. */
+  const placeBands = useEffectEvent((editor: EditorView) => {
     if (isOneFile) return
     const sections = editor.state.field(sectionsIn)
-    const top = editor.scrollDOM.scrollTop
-    const { from } = editor.lineBlockAtHeight(top)
-    const section = sectionAt(sections, from)
-    if (!section || section.isClosed || editor.lineBlockAt(section.from).top >= top) return setStuck(null)
-    const next = sections.find((s) => s.from > from)
-    const height = rowHeight(editor)
-    const room = next ? editor.lineBlockAt(next.from).top - top : height
-    const shift = Math.min(0, Math.round(room - height))
-    const { path } = section.file
-    setStuck((old) => (old?.path === path && old.shift === shift ? old : { path, shift, scroller: editor.scrollDOM }))
-  }
-  const scrolled = useEffectEvent(stick)
+    const tops = sections.map(({ from }) => editor.lineBlockAt(from).top)
+    const placed = new Set<HTMLElement>()
+    for (const [i, { file, isClosed }] of sections.entries()) {
+      if (isClosed) continue
+      const band = bandOf(file.path)
+      const bottom = tops[i + 1] ?? editor.lineBlockAt(editor.state.doc.length).bottom
+      band.style.top = `${tops[i]}px`
+      band.style.height = `${bottom - tops[i]!}px`
+      if (!band.isConnected) editor.scrollDOM.append(band)
+      placed.add(band)
+    }
+    for (const band of bands.values()) if (!placed.has(band)) band.remove()
+  })
 
   /** Scrolls to the row that was at the top. */
   function goBack(editor: EditorView) {
@@ -1074,7 +1086,7 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
       queueMicrotask(() => {
         if (view.current !== update.view) return
         jumped(update.view)
-        scrolled(update.view)
+        placeBands(update.view)
       })
     }),
     writing.of(writingWith(user, language)),
@@ -1095,8 +1107,6 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     const { list } = jumpsAtStart()
     const editor = new EditorView({ parent: parent.current!, state: EditorState.create({ extensions: [list.extension, extensions()] }) })
     view.current = editor
-    const onScroll = () => scrolled(editor)
-    editor.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       view.current = null
       editor.destroy()
@@ -1161,7 +1171,6 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     const folds = came.flatMap((section) => foldsIn(editor.state, section.from, endOf(section)))
     if (folds.length > 0) editor.dispatch({ effects: folds.map((range) => unfoldEffect.of(range)) })
     reveal(editor)
-    stick(editor)
   })
   useEffect(() => {
     if (view.current) show(view.current)
@@ -1211,32 +1220,29 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     isHeld.current = false
   }
 
-  const top = stuck && files.find((f) => f.path === stuck.path)
   const rowProps = (file: BufferFile) => ({ file, onToggle: () => toggle(file.path), onSelectTo: () => selectTo(file.path), link: linkTo?.(file) ?? null, linkKeys: vimKeys ? 'g f' : undefined, actions: actions?.(file) })
   return (
     <div ref={root} onWheel={letGo} onTouchMove={letGo} onPointerDown={letGo} onKeyDown={letGo} {...stylex.props(styles.root)}>
       <div ref={parent} {...stylex.props(styles.editor)} />
-      {top && createPortal(
-        <div inert={stuck.shift < 0} style={{ transform: `translateY(${stuck.shift}px)` }} {...stylex.props(styles.stuck)}>
-          <FileRow {...rowProps(top)} isOpen />
-        </div>,
-        stuck.scroller,
-      )}
       {!isOneFile && files.map((file) =>
         closed.has(file.path) ? (
           createPortal(<FileRow {...rowProps(file)} isOpen={false} />, rowOf(file.path, true), `closed ${file.path}`)
         ) : (
-          createPortal(
-            <>
-              {reader?.(file.path)}
-              <div {...stylex.props(file === top && styles.covered)}>
+          <Fragment key={file.path}>
+            {createPortal(
+              <div {...stylex.props(styles.stuck)}>
                 <FileRow {...rowProps(file)} isOpen />
-              </div>
-              {below?.(file)}
-            </>,
-            rowOf(file.path),
-            file.path,
-          )
+              </div>,
+              bandOf(file.path),
+            )}
+            {createPortal(
+              <>
+                {reader?.(file.path)}
+                {below?.(file)}
+              </>,
+              rowOf(file.path),
+            )}
+          </Fragment>
         ),
       )}
     </div>

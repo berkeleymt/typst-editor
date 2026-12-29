@@ -34,6 +34,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub db: PgPool,
     pub oidc: Arc<auth::Oidc>,
+    /// Held from asking the issuer for a new session's tokens until they are saved.
+    pub signing_in: Arc<tokio::sync::Mutex<()>>,
     pub repos: Arc<git::Repos>,
     pub collab: Arc<collab::Collab>,
     pub packages: Arc<typst::PackageCache>,
@@ -75,6 +77,7 @@ async fn serve() -> Result<()> {
         config: config.clone(),
         db: db.clone(),
         oidc,
+        signing_in: Arc::default(),
         repos,
         collab: collab::Collab::new(db.clone(), config.reconnect_time()),
         packages: Arc::new(typst::PackageCache::new(config.data_dir.join("packages"))),

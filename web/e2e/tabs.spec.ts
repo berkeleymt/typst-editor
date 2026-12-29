@@ -43,6 +43,28 @@ test('whatever is opened next takes over the one passing tab', async ({ startSes
   await expect(tabs(page)).toHaveText([/a\.typ/, /c\.typ/, /b\.typ/, /Change a\.typ/])
 })
 
+test('tabs saved with the passing one apart from the others are all still there', async ({ startSession }) => {
+  const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B', 'c.typ': 'C' }, 'Alice')
+  const { page, session } = alice
+  const saved = (path: string) => ({ id: `tab-${path}`, address: { commit: 'now', show: { kind: 'file', path } }, view: { kind: 'new' } })
+  const tabList = { kept: [saved('a.typ'), saved('b.typ')], passing: saved('c.typ'), active: 'tab-b.typ' }
+  await page.addInitScript(([key, value]) => {
+    if (sessionStorage.getItem('was-updated')) return
+    sessionStorage.setItem('was-updated', '')
+    sessionStorage.setItem(key, value)
+  }, [`typst-editor:tab-list:${session.workspace}`, JSON.stringify(tabList)] as const)
+  await page.goto(session.page('b.typ'))
+  await expect(editor(page)).toHaveText('B')
+  await expect(tabs(page)).toHaveText([/a\.typ/, /b\.typ/, /c\.typ/])
+  await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true')
+  await page.reload()
+  await expect(editor(page)).toHaveText('B')
+  await expect(tabs(page)).toHaveText([/a\.typ/, /b\.typ/, /c\.typ/])
+  // The passing one is still the one that goes.
+  await openCommit(alice, 'Change a.typ, b.typ, c.typ')
+  await expect(tabs(page)).toHaveText([/a\.typ/, /b\.typ/, /Change a\.typ/])
+})
+
 test('typing in the changes or following a link in them keeps their tab', async ({ startSession }) => {
   const [alice] = await startSession({ 'a.typ': 'A', 'b.typ': 'B' }, 'Alice')
   const { page } = alice
@@ -264,7 +286,7 @@ test('the first file in a commit is as close to its header as the others', async
   await alice.open('a.typ')
   await openCommit(alice, 'Change a.typ, b.typ')
   const gapBelow = async (path: string, words: string) => {
-    const header = await page.locator('.cm-diff-header').filter({ hasText: path }).boundingBox()
+    const header = await page.locator('.cm-diff-row').filter({ hasText: path }).boundingBox()
     const line = await page.locator('.cm-line').getByText(words, { exact: true }).boundingBox()
     return line!.y - header!.y - header!.height
   }
