@@ -286,10 +286,11 @@ function Commits({ slug, branch, filters, onFilters, query, onQuery, working, ch
             onQuery(query)
           }}
           onWords={setWords}
+          searched={isWorkingShown || !(log.isPending || log.isPlaceholderData) ? q : null}
           onArrowDown={() => list.current?.querySelector<HTMLElement>('[role=row]')?.focus()}
           onEnter={() => {
             if (isWorkingShown) chooseWorking()
-            else if (shown && !log.isPlaceholderData) open(shown)
+            else if (shown) open(shown)
           }}
           onClose={onClose}
         >

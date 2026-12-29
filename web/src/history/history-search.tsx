@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex'
 import { useQuery } from '@tanstack/react-query'
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useId, useState } from 'react'
 import { Input, SearchField } from 'react-aria-components'
 
 import { fuzzyFilter } from '@/lib/fuzzy'
@@ -57,6 +57,8 @@ type Props = {
   onQuery: (query: string) => void
   /** What the commits are searched for: `query` without the `@` being typed. */
   onWords: (words: string) => void
+  /** The words that what is listed was found by. Null while it is on its way. */
+  searched: string | null
   onArrowDown: () => void
   onEnter: () => void
   onClose: () => void
@@ -65,11 +67,13 @@ type Props = {
 }
 
 /** Words to find commits by, after the files, folders and people picked with `@`. */
-export function HistorySearch({ slug, input, autoFocus, filters, onFilters, query, onQuery, onWords, onArrowDown, onEnter, onClose, children }: Props) {
+export function HistorySearch({ slug, input, autoFocus, filters, onFilters, query, onQuery, onWords, searched, onArrowDown, onEnter, onClose, children }: Props) {
   const [caret, setCaret] = useState(query.length)
   const [active, setActive] = useState(0)
   /** Where the `@` is that Escape closed the list of. */
   const [dismissed, setDismissed] = useState<number | null>(null)
+  /** Whether Enter was pressed, for what is found by what is in the box now. */
+  const [isEntered, setIsEntered] = useState(false)
   const listId = useId()
   const found = mentionAt(query, caret)
   const mention = found?.start === dismissed ? null : found
@@ -104,26 +108,46 @@ export function HistorySearch({ slug, input, autoFocus, filters, onFilters, quer
     if (currentId) document.getElementById(currentId)?.scrollIntoView({ block: 'nearest' })
   }, [currentId])
 
+  const enter = useEffectEvent(() => {
+    setIsEntered(false)
+    // Someone who went on to the commits is choosing one there.
+    if (document.activeElement !== input.current) return
+    if (!isListed) onEnter()
+    else if (current) pick(current)
+  })
+  const isFound = isListed ? !isLoading : searched === words.trim()
+  useEffect(() => {
+    if (isEntered && isFound) enter()
+  }, [isEntered, isFound])
+
+  function filterBy(filters: HistoryFilter[]) {
+    setIsEntered(false)
+    onFilters(filters)
+  }
+
   function pick(filter: HistoryFilter) {
     if (!mention) return
-    onFilters([...filters, filter])
+    filterBy([...filters, filter])
     onQuery(without(query, mention.start, caret))
     setActive(0)
     input.current?.focus()
   }
 
   function remove(filter: HistoryFilter) {
-    onFilters(filters.filter((other) => other !== filter))
+    filterBy(filters.filter((other) => other !== filter))
     input.current?.focus()
   }
 
   function onListKey(e: KeyboardEvent) {
     if (!isListed || !mention || e.nativeEvent.isComposing) return
-    if (e.key === 'Escape') setDismissed(mention.start)
-    else if (e.key === 'ArrowDown') setActive((Math.min(active, options.length - 1) + 1) % Math.max(1, options.length))
+    if (e.key === 'Escape') {
+      setDismissed(mention.start)
+      setIsEntered(false)
+    } else if (e.key === 'ArrowDown') setActive((Math.min(active, options.length - 1) + 1) % Math.max(1, options.length))
     else if (e.key === 'ArrowUp') setActive((Math.min(active, options.length - 1) - 1 + options.length) % Math.max(1, options.length))
     else if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey && current)) {
       if (current) pick(current)
+      else setIsEntered(true)
     } else return
     e.preventDefault()
     e.stopPropagation()
@@ -165,14 +189,15 @@ export function HistorySearch({ slug, input, autoFocus, filters, onFilters, quer
           const caret = input.current?.selectionStart ?? query.length
           setCaret(caret)
           setActive(0)
+          setIsEntered(false)
           if (mentionAt(query, caret)?.start !== dismissed) setDismissed(null)
           onQuery(query)
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') onArrowDown()
-          else if (e.key === 'Enter') onEnter()
+          else if (e.key === 'Enter') setIsEntered(true)
           // Not while it is held down to empty the box.
-          else if (e.key === 'Backspace' && !query && !e.repeat && !e.nativeEvent.isComposing) onFilters(filters.slice(0, -1))
+          else if (e.key === 'Backspace' && !query && !e.repeat && !e.nativeEvent.isComposing) filterBy(filters.slice(0, -1))
           // React Aria's own Escape would only empty the box.
           else if (e.key === 'Escape') onClose()
         }}
