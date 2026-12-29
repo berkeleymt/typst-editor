@@ -77,7 +77,7 @@ import { toast, toastError } from '@/ui/toast'
 import { color, radius } from '@/ui/tokens.stylex'
 import { BranchButton, CommitButton } from '@/workspace/branch-button'
 import { ChangesPane, type Jump } from '@/workspace/changes-pane'
-import { ChangesPanel, type CommitForm, emptyForm } from '@/workspace/changes-panel'
+import { ChangesPanel, keptBack, useCommitForm } from '@/workspace/changes-panel'
 import { Cursor } from '@/workspace/cursor'
 import { useSession } from '@/workspace/held-session'
 import { LeftoverTexts, useLeftovers } from '@/workspace/leftover-texts'
@@ -227,6 +227,7 @@ function Workspace({ slug }: { slug: string }) {
   const joinedId = (canEdit && isEditing && openId) || null
   // Also for only reading, as it knows which file is which when a name changes.
   const { data: named } = useQuery({ ...sessionQuery(slug, openId ?? ''), enabled: canEdit && !!openId, refetchInterval: joinedId ? false : READING_INTERVAL })
+  const { data: main } = useQuery({ ...mainQuery(slug), enabled: !canEdit })
   const joined = joinedId ? named : undefined
   const locate = useMemo(() => locator(named, joinedId !== null), [named, joinedId])
   const tabs = useMemo(() => locatedTabs(kept, locate), [kept, locate])
@@ -325,8 +326,7 @@ function Workspace({ slug }: { slug: string }) {
     announceTyping()
     setPalette(mode)
   }
-  // Kept here, so that closing the list doesn't lose what was typed.
-  const [commitForm, setCommitForm] = useState<CommitForm>(emptyForm)
+  const [isChangeOpen, setIsChangeOpen] = useState(false)
   /** The file whose conflicts are shown beside each other. */
   const [sideBySide, setSideBySide] = useState<string | null>(null)
   const [isShowingSettings, setIsShowingSettings] = useState(false)
@@ -483,6 +483,8 @@ function Workspace({ slug }: { slug: string }) {
   const textFile = exists && !isImage(file) ? file : undefined
   // Everyone else here, and the files they have open.
   const { data: me } = useSuspenseQuery(meQuery)
+  // Kept here, so that closing the list doesn't lose what was typed.
+  const [commitForm, setCommitForm] = useCommitForm(me?.id ?? '', slug, joined)
   const present = useSyncExternalStore(socket?.subscribe ?? never, () => socket?.getPeople() ?? nobody)
   const others = useMemo(() => present.filter((p) => p.id !== me?.id).map((p) => ({ id: p.id, name: p.name, avatar_url: p.avatar_url, paths: joined?.files.flatMap(({ id, path }) => (p.files.includes(id) ? path : [])) ?? [] })), [present, me, joined])
   const people = useMemo(() => {
@@ -536,6 +538,8 @@ function Workspace({ slug }: { slug: string }) {
   }, [isLoaded])
   const shownId = shown && joined ? (idAt(joined, shown) ?? null) : null
   useEffect(() => socket?.lookAt(shownId), [socket, shownId])
+  const keeping = keptBack(joined, commitForm, isChangeOpen ? shownId : null).join()
+  useEffect(() => socket?.keep(keeping ? keeping.split(',') : []), [socket, keeping])
   // The address and what is kept for after a reload have the names of now.
   const nameTabs = useEffectEvent(() => {
     const before = list.active
@@ -917,6 +921,7 @@ function Workspace({ slug }: { slug: string }) {
           base={{ commit: version.session.base_commit, path: renames.get(file) ?? file }}
           onLiveText={setLiveText}
           onEdit={keepActive}
+          onChangeOpen={setIsChangeOpen}
         />
       )
     )
@@ -1111,6 +1116,7 @@ function Workspace({ slug }: { slug: string }) {
       <HistoryMenu
         slug={slug}
         branch={branch}
+        head={named?.main_commit ?? main?.commit}
         trigger={
           browsed ? (
             <CommitButton commit={browsed} summary={entry?.summary} count={changedCount} />

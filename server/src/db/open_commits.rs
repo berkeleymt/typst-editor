@@ -3,6 +3,7 @@
 use anyhow::{Result, ensure};
 use git2::Oid;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::Authors;
@@ -18,7 +19,7 @@ pub enum DocumentNow {
 
 /// Points the session at the open commit `to` instead of `from`, in one step
 /// with what goes along: `documents` that changed, and `authors`, who changed
-/// what. A document with a new snapshot has no edits that git lacks any more.
+/// what and when. A document with a new snapshot has no edits that git lacks any more.
 /// Fails if the session isn't at `from`, as whatever was done to it since would
 /// be lost.
 pub async fn replace_open_commit(
@@ -61,21 +62,22 @@ pub async fn replace_open_commit(
             .await?;
     }
 
-    let (files, users): (Vec<Uuid>, Vec<&str>) = authors
+    let (files, (users, times)): (Vec<Uuid>, (Vec<&str>, Vec<OffsetDateTime>)) = authors
         .iter()
-        .map(|(file, user)| (*file, user.as_str()))
+        .map(|((file, user), edited_at)| (*file, (user.as_str(), *edited_at)))
         .unzip();
     sqlx::query("DELETE FROM open_commit_authors WHERE session_id = $1")
         .bind(session_id)
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "INSERT INTO open_commit_authors (session_id, file_id, user_id)
-         SELECT $1, * FROM unnest($2::uuid[], $3::text[])",
+        "INSERT INTO open_commit_authors (session_id, file_id, user_id, edited_at)
+         SELECT $1, * FROM unnest($2::uuid[], $3::text[], $4::timestamptz[])",
     )
     .bind(session_id)
     .bind(&files)
     .bind(&users)
+    .bind(&times)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

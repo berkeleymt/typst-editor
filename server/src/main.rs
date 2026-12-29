@@ -79,7 +79,7 @@ async fn serve() -> Result<()> {
         oidc,
         signing_in: Arc::default(),
         repos,
-        collab: collab::Collab::new(db.clone()),
+        collab: collab::Collab::new(db.clone(), config.reconnect_time()),
         packages: Arc::new(typst::PackageCache::new(config.data_dir.join("packages"))),
         drafter: config
             .openrouter_api_key
@@ -90,6 +90,7 @@ async fn serve() -> Result<()> {
     tokio::spawn(delete_expired_sessions(db));
     // GitHub's webhook announces outside pushes right away; this catches any it misses.
     tokio::spawn(sync_being_edited(state.clone()));
+    tokio::spawn(api::commit_idle_files(state.clone()));
 
     let mut app = Router::new().merge(api::routes()).merge(auth::routes());
     if let Some(dir) = &config.static_dir {

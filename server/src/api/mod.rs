@@ -9,6 +9,7 @@ mod drafts;
 mod files;
 mod github;
 mod history;
+mod idle;
 mod live;
 mod resolve;
 mod restore;
@@ -39,6 +40,8 @@ use crate::{
     },
     open_commit::Replaced,
 };
+
+pub use idle::commit_idle_files;
 
 pub fn routes() -> Router<AppState> {
     Router::new()

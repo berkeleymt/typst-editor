@@ -71,7 +71,8 @@ export class Server {
     psql('postgres', `DROP DATABASE IF EXISTS ${this.database} WITH (FORCE)`, `CREATE DATABASE ${this.database}`)
   }
 
-  async start(app = join(ROOT, 'web/dist')) {
+  /** `idleCommit` is after how many seconds files are committed by themselves. */
+  async start(app = join(ROOT, 'web/dist'), idleCommit = 300) {
     if (await fetch(this.url).then(() => true, () => false)) throw new Error(`something is already running on ${this.url}`)
     this.daemon ??= await this.takePushes()
     const log = openSync(this.log, 'a')
@@ -94,6 +95,7 @@ export class Server {
         ADMIN_GROUP: 'authors',
         STAFF_GROUP: 'authors',
         SYNC_INTERVAL_SECS: '1',
+        IDLE_COMMIT_SECS: String(idleCommit),
       },
     })
     closeSync(log)
@@ -142,6 +144,11 @@ export class Server {
       rmSync(`${file}.br`, { force: true })
     }
     await this.start(app)
+  }
+
+  /** Leaves nobody's uncommitted changes. Only while it is stopped. */
+  forgetSessions() {
+    psql(this.database, 'DELETE FROM edit_sessions')
   }
 
   /** Stops it the hard way, as a crash would: nothing gets a chance to be saved. */

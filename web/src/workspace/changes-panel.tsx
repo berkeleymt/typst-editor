@@ -6,6 +6,7 @@ import { Button as Pressable, Disclosure, DisclosurePanel, Link } from 'react-ar
 import { ApiError, commitSession, mainQuery, openCommit, type SessionView, sessionQuery } from '@/lib/api'
 import { matches } from '@/lib/commands'
 import type { BrokenDocument } from '@/lib/generated/BrokenDocument'
+import { commitFormKey } from '@/lib/live'
 import { nameOf } from '@/lib/paths'
 import { useBrokenDocuments } from '@/lib/use-broken-documents'
 import { useDraftedDescription } from '@/lib/use-drafted-description'
@@ -56,6 +57,24 @@ export type CommitForm = {
 }
 export const emptyForm: CommitForm = { typed: null, left: new Set() }
 
+/** The person's form, kept for this browser tab, so that it is still there after a reload, until there is nothing left to commit. */
+export function useCommitForm(person: string, workspace: string, session: SessionView | undefined) {
+  const key = commitFormKey(person, workspace)
+  const [form, setForm] = useState<CommitForm>(() => {
+    const { typed = null, left = [] }: { typed?: string | null; left?: string[] } = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+    return { typed, left: new Set(left) }
+  })
+  useEffect(() => {
+    if (form === emptyForm) sessionStorage.removeItem(key)
+    else sessionStorage.setItem(key, JSON.stringify({ typed: form.typed, left: [...form.left] }))
+  }, [key, form])
+  const isDone = session?.changes.length === 0
+  useEffect(() => {
+    if (isDone) setForm(emptyForm)
+  }, [isDone])
+  return [form, setForm] as const
+}
+
 export type CommitProps = {
   /** Has a bar for its title. */
   flush?: boolean
@@ -92,6 +111,12 @@ export function picksOf(session: SessionView, { left }: CommitForm) {
   const allowed = session.changes.filter((c) => !clashing.has(c.path))
   const picked = allowed.filter((c) => c.id && !left.has(c.id))
   return { paths: uncommittedPaths(session), clashing, allowed: allowed.map((c) => c.path), picked: picked.map((c) => c.path), ids: picked.flatMap((c) => c.id ?? []) }
+}
+
+/** The files that this person isn't done with: those left out of the next commit, all while they describe it, and the one with an open change. */
+export function keptBack(session: SessionView | undefined, { typed, left }: CommitForm, open: string | null) {
+  const described = typed?.trim() ? (session?.changes.flatMap(({ id }) => id ?? []) ?? []) : []
+  return [...new Set([...left, ...described, ...(open ? [open] : [])])].toSorted()
 }
 
 /** The files you tick go to the default branch as one commit. */

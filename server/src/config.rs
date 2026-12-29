@@ -33,6 +33,8 @@ pub struct Config {
     pub typst_timeout: Duration,
     /// How often to check repositories with open sessions for outside pushes.
     pub sync_interval: Duration,
+    /// How long after its last edit a changed file is committed by itself.
+    pub idle_commit: Duration,
     /// How long a git remote may go silent before giving up on it.
     pub git_timeout: Duration,
     /// Verifies GitHub's webhook deliveries; without it the webhook is off.
@@ -71,12 +73,19 @@ impl Config {
             live_timeout: seconds("LIVE_TIMEOUT_SECS", 30),
             typst_timeout: seconds("TYPST_TIMEOUT_SECS", 30),
             sync_interval: seconds("SYNC_INTERVAL_SECS", 30),
+            idle_commit: seconds("IDLE_COMMIT_SECS", 300),
             git_timeout: seconds("GIT_TIMEOUT_SECS", 20),
             github_webhook_secret: optional("GITHUB_WEBHOOK_SECRET"),
             openrouter_api_key: optional("OPENROUTER_API_KEY"),
             openrouter_url: var_or("OPENROUTER_URL", "https://openrouter.ai/api/v1"),
             static_dir: env::var_os("STATIC_DIR").map(PathBuf::from),
         })
+    }
+
+    /// How long idle files wait for browsers that lost their connection, or the
+    /// server, to say again which ones they keep.
+    pub fn reconnect_time(&self) -> Duration {
+        self.live_timeout.min(self.idle_commit)
     }
 
     pub fn secure_cookies(&self) -> bool {

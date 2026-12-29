@@ -1,6 +1,6 @@
 //! A session's websocket.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use axum::{
     Json, Router,
@@ -197,11 +197,15 @@ const PONG: &str = "pong";
 enum FromBrowser {
     /// It shows this file now, or none.
     Looking { file: Option<Uuid> },
+    /// These files aren't to be committed by themselves: the person left them
+    /// out of the next commit, is describing it, or has a change in them open.
+    Keeping { files: BTreeSet<Uuid> },
 }
 
 async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration, allowed: Allowed) {
     let (mut to_browser, mut from_browser) = socket.split();
     let frames = connection.sender();
+    let can_edit = allowed.role >= Write::NEEDS;
     let mut heard = tokio::time::Instant::now();
     let mut lost_access = allowed.watch();
     loop {
@@ -231,8 +235,10 @@ async fn relay(socket: WebSocket, mut connection: Connection, timeout: Duration,
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
-                        if let Ok(FromBrowser::Looking { file }) = serde_json::from_str(text.as_str()) {
-                            frames.looking(file).await;
+                        match serde_json::from_str(text.as_str()) {
+                            Ok(FromBrowser::Looking { file }) => frames.looking(file).await,
+                            Ok(FromBrowser::Keeping { files }) if can_edit => connection.keep(files),
+                            _ => {}
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,

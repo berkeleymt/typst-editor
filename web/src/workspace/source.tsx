@@ -100,10 +100,12 @@ type LiveProps = EditorOptions & {
   onLiveText: (live: { path: string; text: Y.Text } | null) => void
   /** This person changed something. */
   onEdit: () => void
+  /** Reports whether a change in the file is open. */
+  onChangeOpen: (isOpen: boolean) => void
 }
 
 /** A file of the session, edited together with everyone else who has it open. */
-export function LiveSource({ handle, socket, file, path, base, onLiveText, onEdit, editor, sideBySide, ...options }: LiveProps) {
+export function LiveSource({ handle, socket, file, path, base, onLiveText, onEdit, onChangeOpen, editor, sideBySide, ...options }: LiveProps) {
   useImperativeHandle(
     handle,
     () => ({
@@ -140,6 +142,8 @@ export function LiveSource({ handle, socket, file, path, base, onLiveText, onEdi
     return () => onLiveText(null)
   }, [onLiveText, path, live])
 
+  useEffect(() => () => onChangeOpen(false), [onChangeOpen])
+
   if (state === 'gone') return <NotText path={path} />
   if (state === 'loading' && connection === 'updated') return <EmptyState icon={<FileText size={20} />} title="The editor was updated">Reload to open {path}.</EmptyState>
   if (state === 'loading' && connection !== 'connected' && connection !== 'connecting') return <EmptyState icon={<FileText size={20} />} title="You're disconnected">{path} opens once you're connected again.</EmptyState>
@@ -149,7 +153,7 @@ export function LiveSource({ handle, socket, file, path, base, onLiveText, onEdi
       <div {...stylex.props(styles.live)}>
         {/* Kept, as picking a side is an edit there, and to come back to it as it was. */}
         <div {...stylex.props(styles.fill, sideBySide && styles.hidden)}>
-          <DiffBuffer key={live.id.document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} onEdit={onEdit} />
+          <DiffBuffer key={live.id.document} {...options} isOneFile autoFocus label={path} handle={editor} files={files} user={user} language={language} onEdit={onEdit} onChangeOpen={onChangeOpen} />
         </div>
         {sideBySide && (
           <div {...stylex.props(styles.fill)}>

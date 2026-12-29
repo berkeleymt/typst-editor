@@ -107,6 +107,8 @@ const SLOW_MS = 1_000
 const MOST_AFTER_LEAVING = 60_000
 
 /** Where this device keeps which folders are open in a workspace's file tree. */
+const COMMIT_FORMS = 'typst-editor:commit-form:'
+export const commitFormKey = (person: string, workspace: string) => `${COMMIT_FORMS}${person}:${workspace}`
 export const foldersKey = (workspace: string) => `typst-editor:folders:${workspace}`
 
 /** Heard by every tab, the signing-out one included. */
@@ -120,6 +122,7 @@ export async function forgetDocuments() {
   for (const key of Object.keys(localStorage)) {
     if (KEPT_HERE.some((start) => key.startsWith(start))) localStorage.removeItem(key)
   }
+  for (const key of Object.keys(sessionStorage)) if (key.startsWith(COMMIT_FORMS)) sessionStorage.removeItem(key)
   await globalThis.caches?.delete(WORKSPACE_CACHE).catch(() => false)
 }
 
@@ -216,6 +219,7 @@ export class SessionSocket extends Emitter {
   private notices: SessionNotice[] = []
   private people: Present[] = []
   private lookingAt: string | null = null
+  private keeping: string[] = []
 
   private constructor(workspace: string, sessionId: string, person: string) {
     super()
@@ -248,6 +252,7 @@ export class SessionSocket extends Emitter {
     this.isShown = false
     this.onTreeChange = () => {}
     this.lookAt(null)
+    this.keep([])
     this.files.clear()
     this.letGoOfUnused()
   }
@@ -275,6 +280,17 @@ export class SessionSocket extends Emitter {
 
   private sayLookingAt() {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'looking', file: this.lookingAt }))
+  }
+
+  /** Keeps only these files, by id, from being committed by themselves while this page is open. */
+  keep(files: string[]) {
+    if (this.keeping.join() === files.join()) return
+    this.keeping = files
+    this.sayKeeping()
+  }
+
+  private sayKeeping() {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'keeping', files: this.keeping }))
   }
 
   /** What the server announced since this page opened, oldest first. */
@@ -305,6 +321,7 @@ export class SessionSocket extends Emitter {
       window.clearInterval(this.heartbeat)
       this.heartbeat = window.setInterval(() => this.beat(ws), HEARTBEAT_MS)
       this.sayLookingAt()
+      this.sayKeeping()
       this.send(Kind.Connect, (encoder) => {
         for (const { id, doc } of this.documents.values()) {
           writeId(encoder, id)

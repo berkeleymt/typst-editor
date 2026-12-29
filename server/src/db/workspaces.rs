@@ -248,7 +248,7 @@ pub async fn workspace_ids(db: &PgPool) -> Result<Vec<Uuid>> {
     Ok(all.fetch_all(db).await?)
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct WorkspaceRepo {
     pub id: Uuid,
     pub repo: String,

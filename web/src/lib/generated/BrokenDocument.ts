@@ -2,6 +2,6 @@
 import type { Diagnostic } from "./Diagnostic";
 
 /**
- * A document that compiled before and doesn't any more.
+ * A document that a commit would leave broken.
  */
 export type BrokenDocument = { path: string, error: Diagnostic, };

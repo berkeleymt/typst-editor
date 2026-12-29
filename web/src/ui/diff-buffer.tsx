@@ -717,6 +717,8 @@ type Props = {
       language: Extension
       /** Someone here changed these files. */
       onEdit: (paths: string[]) => void
+      /** Whether any change in these files is open. */
+      onChangeOpen?: (isOpen: boolean) => void
     }
   | {
       files: BufferFile<FrozenText>[]
@@ -727,6 +729,7 @@ type Props = {
       user?: undefined
       language?: undefined
       onEdit?: undefined
+      onChangeOpen?: undefined
     }
 )
 
@@ -757,7 +760,7 @@ export type DiffBufferHandle = {
 }
 
 /** Every file's changes as one text to read and edit, with one cursor, selection and search through all of it. A closed file is one line of it. */
-export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus = false, files, jump, savedView, vimKeys = false, relativeNumbers = false, jumps, readOnly, onUndo, user, language, onEdit, onVimMode, closedAtFirst, linkTo, actions, read: reader, below, onShowMore, find, marks, handle }: Props) {
+export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus = false, files, jump, savedView, vimKeys = false, relativeNumbers = false, jumps, readOnly, onUndo, user, language, onEdit, onChangeOpen, onVimMode, closedAtFirst, linkTo, actions, read: reader, below, onShowMore, find, marks, handle }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const parent = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
@@ -982,6 +985,8 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
     onEdit?.(all.map(({ path }) => path))
   })
 
+  const isChangeOpen = useEffectEvent((state: EditorState) => onChangeOpen?.(state.field(sectionsIn).some(({ lines }) => lines.some(({ change }) => change?.isOpen))))
+
   const settled = (editor: EditorView) => {
     const spec = view.current === editor && !editor.composing && settle(editor.state)
     if (spec) editor.dispatch(spec)
@@ -1074,6 +1079,7 @@ export function DiffBuffer({ label, isOneFile = false, goTo, onCursor, autoFocus
       // Vim goes on to move the cursor by the lines as it left them, so not before it is done.
       if (update.docChanged) queueMicrotask(() => settled(update.view))
       if (update.selectionSet || update.docChanged) cursorMoved(update.state)
+      if (update.startState.field(sectionsIn) !== update.state.field(sectionsIn)) isChangeOpen(update.state)
       if (!update.geometryChanged) return
       const { scrollDOM } = update.view
       root.current?.style.setProperty('--below', `${Math.max(scrollDOM.clientHeight - rowHeight(update.view), 0)}px`)
