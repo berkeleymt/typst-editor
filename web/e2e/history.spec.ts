@@ -547,6 +547,64 @@ test('an @ that nothing is called finds commits with it in their message', async
   await expect(shown(page)).toHaveAccessibleName('Use @preview/cetz for the map')
 })
 
+/** Keeps the answers to requests from arriving until the returned function is called. */
+async function holdBack(page: Page, url: RegExp) {
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  await page.route(url, async (route) => {
+    await released
+    await route.continue()
+  })
+  return release
+}
+
+test('Enter pressed before the search is done opens what it finds', async ({ startSession }) => {
+  const [alice] = await startSession(FILES, 'Alice')
+  await alice.replace('main.typ', '= Welcome\n')
+  await alice.commit('Welcome everyone')
+  await alice.replace('main.typ', '= Good morning\n')
+  await alice.commit('Say good morning')
+  const { page } = alice
+  await openList(page)
+  const release = await holdBack(page, /\/log\?.*q=/)
+  await find(page).pressSequentially('welcome')
+  await page.keyboard.press('Enter')
+  // Typing on asks for something else, so that Enter is over.
+  await page.keyboard.type(' every')
+  release()
+  await expect(version(page, 'Say good morning')).toHaveCount(0)
+  await expect(version(page, 'Welcome everyone')).toBeVisible()
+  await expect(shown(page)).toHaveCount(0)
+
+  await find(page).fill('')
+  await expect(version(page, 'Say good morning')).toBeVisible()
+  const releaseNext = await holdBack(page, /\/log\?.*q=/)
+  await find(page).pressSequentially('everyone')
+  await page.keyboard.press('Enter')
+  await expect(version(page, 'Say good morning')).toBeVisible()
+  releaseNext()
+  await expect(shown(page)).toHaveAccessibleName('Welcome everyone')
+})
+
+test('Enter pressed before the files and people to pick from are there picks the first match', async ({ startSession }) => {
+  const [alice, bob] = await startSession(FILES, 'Alice', 'Bob')
+  await bob.replace('main.typ', '= Welcome\n')
+  await bob.commit('Welcome everyone')
+  await alice.replace('main.typ', '= Good morning\n')
+  await alice.commit('Use @preview/cetz')
+  const { page } = alice
+  await openList(page)
+  const release = await holdBack(page, /\/log\/(paths|people)$/)
+  await find(page).pressSequentially('@bob')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('listbox', { name: 'Files and people' })).toHaveText('Loading…')
+  release()
+  await expect(page.getByRole('button', { name: 'Remove @Bob' })).toBeVisible()
+  await expect(find(page)).toHaveValue('')
+  await expect(version(page, 'Use @preview/cetz')).toHaveCount(0)
+  await expect(version(page, 'Welcome everyone')).toBeVisible()
+})
+
 test('the last file to pick with @ can be clicked in a short window', async ({ startSession }) => {
   const names = Array.from({ length: 20 }, (_, i) => `file${i + 10}.typ`)
   const [alice] = await startSession(Object.fromEntries(names.map((name) => [name, name])), 'Alice')
